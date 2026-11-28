@@ -24,31 +24,46 @@ const MS_COFF_LOADER_NAME: &str = "MS Common Object File Format (COFF)";
 const ELF_LOADER_NAME: &str = "Executable and Linking Format (ELF)";
 const MACHO_LOADER_NAME: &str = "Mac OS X Mach-O";
 
+/// A Ghidra language identifier.
 #[derive(Debug, Clone, PartialEq, Eq, Archive, Deserialize, Serialize)]
 pub struct GhidraLanguageId(pub String);
 
+/// A compiler specification identifier.
 #[derive(Debug, Clone, PartialEq, Eq, Archive, Deserialize, Serialize)]
 pub struct CompilerSpecId(pub String);
 
+/// A language and compiler specification pair.
 #[derive(Debug, Clone, PartialEq, Eq, Archive, Deserialize, Serialize)]
 pub struct LanguageCompilerSpecPair {
+    /// The Ghidra language identifier.
     pub language_id: GhidraLanguageId,
+    /// The compiler specification identifier.
     pub compiler_spec_id: CompilerSpecId,
 }
 
+/// A load specification for a binary.
 #[derive(Debug, Clone, PartialEq, Eq, Archive, Deserialize, Serialize)]
 pub struct BinaryLoadSpec {
+    /// The binary format name.
     pub format: String,
+    /// The image base address.
     pub image_base: u64,
+    /// The selected language and compiler specification pair.
     pub pair: LanguageCompilerSpecPair,
+    /// Whether this load specification is preferred.
     pub preferred: bool,
+    /// The source of this load specification.
     pub source: String,
 }
 
+/// A descriptor for a target architecture.
 #[derive(Debug, Clone, PartialEq, Eq, Archive, Deserialize, Serialize)]
 pub struct ArchitectureDescriptor {
+    /// The processor name.
     pub processor: String,
+    /// The endianness.
     pub endian: String,
+    /// The bitness.
     pub bitness: u8,
     pub variant: String,
     pub abi: Option<String>,
