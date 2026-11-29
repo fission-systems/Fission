@@ -263,6 +263,15 @@ impl OptimizationRules {
         if op.inputs.len() != 2 {
             return None;
         }
+        let out = op.output.as_ref()?;
+        if out.size == 0
+            || op.inputs[0].size == 0
+            || op.inputs[1].size == 0
+            || out.size != op.inputs[0].size
+            || out.size != op.inputs[1].size
+        {
+            return None;
+        }
 
         // x & 0 => 0
         if op.inputs[1].is_zero() || op.inputs[0].is_zero() {
