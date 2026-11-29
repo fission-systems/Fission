@@ -50,28 +50,37 @@ pub struct ArchitectureDescriptor {
     pub processor: String,
     pub endian: String,
     pub bitness: u8,
+    /// Architecture variant name.
     pub variant: String,
+    /// Optional ABI name.
     pub abi: Option<String>,
+    /// Machine identifier as reported by the binary format.
     pub raw_machine: String,
 }
 
+/// Error returned when architecture selection cannot resolve a load spec.
 #[derive(Debug, Clone, Error, PartialEq, Eq)]
 pub enum ArchitectureSelectionError {
+    /// No supported machine was found for the format and machine.
     #[error("unsupported machine for {format}: {machine}")]
     UnsupportedMachine { format: String, machine: String },
+    /// More than one load spec matched the format and machine.
     #[error("ambiguous load spec for {format}: {machine}")]
     AmbiguousLoadSpec { format: String, machine: String },
+    /// No language was found for the format and machine.
     #[error("missing language for {format}: {machine}")]
     MissingLanguage { format: String, machine: String },
 }
 
 impl GhidraLanguageId {
+    /// Returns the language identifier as a string slice.
     pub fn as_str(&self) -> &str {
         &self.0
     }
 }
 
 impl CompilerSpecId {
+    /// Returns the compiler spec identifier as a string slice.
     pub fn as_str(&self) -> &str {
         &self.0
     }
