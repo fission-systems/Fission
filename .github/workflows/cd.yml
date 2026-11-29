@@ -40,6 +40,11 @@ jobs:
           - os: ubuntu-22.04-arm
             target: aarch64-unknown-linux-gnu
             exe: fission_cli
+          # Bionic (Android/Termux) host build. Cross-compiled from Linux x64
+          # with the Android NDK; the archive runs on ARM64 Android devices.
+          - os: ubuntu-latest
+            target: aarch64-linux-android
+            exe: fission_cli
           - os: macos-latest
             target: aarch64-apple-darwin
             exe: fission_cli
@@ -77,6 +82,29 @@ jobs:
         with:
           key: ${{ matrix.target }}
 
+      - name: Setup Android SDK/NDK
+        if: matrix.target == 'aarch64-linux-android'
+        uses: android-actions/setup-android@v3
+        with:
+          packages: 'ndk;26.3.11579264'
+
+      - name: Configure Android cross-linker
+        if: matrix.target == 'aarch64-linux-android'
+        shell: bash
+        run: |
+          set -euo pipefail
+          NDK="$ANDROID_HOME/ndk/26.3.11579264"
+          CLANG="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android24-clang"
+          {
+            echo "ANDROID_NDK_HOME=$NDK"
+            echo "CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=$CLANG"
+            echo "CC_aarch64_linux_android=$CLANG"
+            echo "AR_aarch64_linux_android=$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-ar"
+            echo "CMAKE_SYSTEM_NAME=Android"
+            echo "ANDROID_PLATFORM=android-24"
+            echo "ANDROID_ABI=arm64-v8a"
+          } >> "$GITHUB_ENV"
+
       - name: Build fission-cli (Release)
         run: cargo build -p fission-cli --locked --release --target ${{ matrix.target }}
 
@@ -86,7 +114,12 @@ jobs:
           set -euo pipefail
           CLI="target/${{ matrix.target }}/release/${{ matrix.exe }}"
           test -s "${CLI}"
-          "${CLI}" --version
+          if [[ "${{ matrix.target }}" == "aarch64-linux-android" ]]; then
+            "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf" \
+              -h "${CLI}" | grep -q 'Machine: AArch64'
+          else
+            "${CLI}" --version
+          fi
 
       - name: Benchmark consumer smoke (Linux x64)
         if: matrix.target == 'x86_64-unknown-linux-gnu'
@@ -122,6 +155,7 @@ jobs:
       # no FISSION_* environment: what a user does. The v0.2.x flat layout
       # failed exactly this and nothing ran it.
       - name: Packaged archive smoke
+        if: matrix.target != 'aarch64-linux-android'
         shell: bash
         env:
           TARGET: ${{ matrix.target }}
@@ -133,7 +167,7 @@ jobs:
             crates/fission-sleigh/testdata/a64_csel_select.so
 
       - name: install.sh smoke (Unix)
-        if: runner.os != 'Windows'
+        if: runner.os != 'Windows' && matrix.target != 'aarch64-linux-android'
         shell: bash
         run: |
           set -euo pipefail
@@ -222,6 +256,7 @@ jobs:
           targets=(
             fission-x86_64-unknown-linux-gnu.tar.gz
             fission-aarch64-unknown-linux-gnu.tar.gz
+            fission-aarch64-linux-android.tar.gz
             fission-aarch64-apple-darwin.tar.gz
             fission-x86_64-apple-darwin.tar.gz
             fission-x86_64-pc-windows-msvc.zip
