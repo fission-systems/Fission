@@ -66,5 +66,5 @@ windows = { version = "0.54", features = [
 [target.'cfg(target_os = "macos")'.dependencies]
 libc = { version = "0.2", optional = true }
 
-[target.'cfg(target_os = "linux")'.dependencies]
+[target.'cfg(any(target_os = "linux", target_os = "android"))'.dependencies]
 nix = { version = "0.28", features = ["ptrace", "process"], optional = true }
