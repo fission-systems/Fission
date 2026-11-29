@@ -137,7 +137,10 @@ jobs:
           cache-on-failure: true
 
       - name: Install cargo-nextest
-        if: ${{ matrix.lane != 'extras' || inputs.run_interactive_runtime_tests || inputs.run_script_emulator_tests }}
+        # The extras lane runs nextest only through feature_suite.sh: the
+        # interactive_runtime and script_emulator suites, and cli_alt's Sentry
+        # telemetry tests. Install it whenever one of those runs.
+        if: ${{ matrix.lane != 'extras' || inputs.run_interactive_runtime_tests || inputs.run_script_emulator_tests || inputs.run_cli_alt_feature_checks }}
         uses: taiki-e/install-action@11535f61e49cc8fdbdbb5aacee608b494b699f42 # nextest
         with:
           tool: nextest
