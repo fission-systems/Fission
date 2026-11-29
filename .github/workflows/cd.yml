@@ -116,7 +116,7 @@ jobs:
           test -s "${CLI}"
           if [[ "${{ matrix.target }}" == "aarch64-linux-android" ]]; then
             "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf" \
-              -h "${CLI}" | grep -q 'Machine: AArch64'
+              -h "${CLI}" | grep -qi 'aarch64'
           else
             "${CLI}" --version
           fi
