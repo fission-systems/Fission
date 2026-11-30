@@ -12,7 +12,17 @@ name: Mutation testing (weekly)
 # claimed as complete across different diff populations.
 #
 # Report-only: missed mutants are diagnostic leads, never a merge/release gate.
-# The workflow fails only on tool/infrastructure failures.
+# The workflow fails only on tool/infrastructure failures, which includes any
+# assigned shard that did not reconcile to `completed` (job failure, missing or
+# mismatched result, baseline failure, unattempted mutants).
+#
+# This is SAMPLING, not full coverage of each week's diff. A run attempts at
+# most 4 shards (~480 mutants) and a cohort lives 42 days (6 weekly runs, so at
+# most 24 shards), while a busy week can produce thousands of mutants (the #1417
+# review counted about 5,448 = 46 shards, so roughly 9% per cohort). Such a
+# cohort expires with `not_run` mutants and never claims completion. The step
+# summary labels each cohort `sample` or `full if scheduled`; raise
+# SHARDS_PER_RUN in scripts/ci/mutants_cohort.py (and CI budget) to cover more.
 
 on:
   schedule:
@@ -61,21 +71,11 @@ jobs:
       - uses: taiki-e/install-action@25f51f6b1bf4c37e2e1cd51ed1e4163e8f69e4f9 # v2
         with:
           tool: cargo-mutants@${{ env.CARGO_MUTANTS_VERSION }},cargo-nextest@${{ env.CARGO_NEXTEST_VERSION }}
-      - name: Restore prior compact cohort manifest (if present)
+      - name: Restore prior compact cohort manifest (main's scheduled/dispatched runs only)
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/prev-state"
-          run_ids="$(gh run list --repo "$GITHUB_REPOSITORY" --workflow mutants.yml --status completed --limit 10 --json databaseId --jq '.[].databaseId' || true)"
-          for run_id in $run_ids; do
-            if gh run download "$run_id" --repo "$GITHUB_REPOSITORY" --name mutants-cohort-state --dir "$RUNNER_TEMP/prev-state" 2>/dev/null; then
-              if [ -f "$RUNNER_TEMP/prev-state/cohort-state.json" ]; then
-                echo "Restored cohort state from run $run_id"
-                break
-              fi
-            fi
-          done
+          MUTANTS_STATE_BRANCH: main
+        run: bash scripts/ci/mutants_restore_state.sh "$RUNNER_TEMP/prev-state"
       - name: Snapshot diff and list deterministic cohort mutants
         id: snapshot
         run: |
@@ -98,7 +98,10 @@ jobs:
           fi
           git diff "$base_sha" "$head_sha" -- 'crates/**/*.rs' ':!crates/**/tests/**' > "$RUNNER_TEMP/cohort.diff"
           if [ -s "$RUNNER_TEMP/cohort.diff" ]; then
-            cargo mutants --list --json --in-diff "$RUNNER_TEMP/cohort.diff" --sharding round-robin > "$RUNNER_TEMP/mutants-list.json"
+            # No --sharding here: cargo-mutants rejects it without --shard (exit 1).
+            # The full list is sharded by assign_shard(), which is round-robin
+            # (index % shard_count) exactly like `--sharding round-robin --shard k/n`.
+            cargo mutants --list --json --in-diff "$RUNNER_TEMP/cohort.diff" > "$RUNNER_TEMP/mutants-list.json"
           else
             echo '[]' > "$RUNNER_TEMP/mutants-list.json"
           fi
@@ -243,9 +246,12 @@ jobs:
           path: ${{ runner.temp }}/results
           merge-multiple: false
       - name: Reconcile outcomes and write diagnostic summary
+        id: reconcile
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/results" "$RUNNER_TEMP/next-state"
+          # Exits 3 (after writing every output) when an assigned shard did not
+          # complete; missed mutants alone never fail the run.
           python3 scripts/ci/mutants_cohort.py reconcile \
             --state-in "$RUNNER_TEMP/plan/planned-state.json" \
             --assignments-in "$RUNNER_TEMP/plan/assignments.json" \
@@ -253,9 +259,18 @@ jobs:
             --state-out "$RUNNER_TEMP/next-state/cohort-state.json" \
             --summary-out "$RUNNER_TEMP/next-state/diagnostic-summary.json" \
             --markdown-out "$RUNNER_TEMP/next-state/summary.md" \
+            --github-output "$GITHUB_OUTPUT" \
+            --fail-on-shard-failure \
             --run-id "${{ github.run_id }}"
-          cat "$RUNNER_TEMP/next-state/summary.md" >> "$GITHUB_STEP_SUMMARY"
+      - name: Publish step summary
+        if: ${{ !cancelled() }}
+        run: |
+          if [ -f "$RUNNER_TEMP/next-state/summary.md" ]; then
+            cat "$RUNNER_TEMP/next-state/summary.md" >> "$GITHUB_STEP_SUMMARY"
+          fi
+      # Published even when a shard failed, so retries and attempt counts persist.
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: ${{ !cancelled() }}
         with:
           name: mutants-cohort-state
           path: ${{ runner.temp }}/next-state

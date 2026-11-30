@@ -40,6 +40,11 @@ MAX_ACTIVE_COHORTS = 3
 MAX_COHORT_AGE_DAYS = 42
 MANIFEST_RETENTION_DAYS = 90
 MAX_SHARD_RETRIES = 2
+# The workflow is scheduled weekly; capacity arithmetic below assumes that cadence.
+RUNS_PER_WEEK = 1
+# `reconcile --fail-on-shard-failure` exits with this code, after every output
+# file is written, when a shard assigned to this run did not complete.
+EXIT_SHARD_FAILURES = 3
 
 ACTIVE_COHORT_STATUSES = frozenset({"pending", "in_progress"})
 TERMINAL_MUTANT_STATUSES = frozenset({"caught", "missed", "timeout", "unviable"})
@@ -593,6 +598,59 @@ def reconcile_shard(
     _recompute_cohort_status(cohort)
 
 
+def shard_failures(
+    state: dict[str, Any], assignments: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """Shards assigned to this run that did not end `completed` after reconciliation.
+
+    A missed mutant is report-only. These are different: the shard produced no
+    trustworthy result (job failure, missing/mismatched artifact, baseline
+    failure, mutants left unattempted), so the run must be red even though the
+    shard is retried on a later run.
+    """
+    cohort_by_id = {c["cohort_id"]: c for c in state.get("cohorts", [])}
+    failures: list[dict[str, Any]] = []
+    for item in assignments:
+        cohort = cohort_by_id.get(item["cohort_id"])
+        shard_rec = None if cohort is None else cohort["shards"].get(str(int(item["shard"])))
+        if shard_rec is None:
+            failures.append(
+                {
+                    "cohort_id": item["cohort_id"],
+                    "shard": int(item["shard"]),
+                    "status": "missing_from_state",
+                    "last_error": "assigned shard not found in cohort state",
+                }
+            )
+        elif shard_rec["status"] != "completed":
+            failures.append(
+                {
+                    "cohort_id": item["cohort_id"],
+                    "shard": shard_rec["shard"],
+                    "status": shard_rec["status"],
+                    "last_error": shard_rec.get("last_error"),
+                }
+            )
+    return failures
+
+
+def lifetime_shard_capacity(
+    *,
+    shards_per_run: int = SHARDS_PER_RUN,
+    max_cohort_age_days: int = MAX_COHORT_AGE_DAYS,
+    runs_per_week: int = RUNS_PER_WEEK,
+) -> int:
+    """Most shards one cohort can receive in its lifetime if it had every run to itself."""
+    runs = (max_cohort_age_days // 7) * runs_per_week
+    return shards_per_run * runs
+
+
+def _cohort_lifetime_days(cohort: dict[str, Any]) -> int:
+    created = parse_utc(cohort["created_at"])
+    expires = parse_utc(cohort["expires_at"])
+    return max(0, int((expires - created).total_seconds() // 86400))
+
+
 def summarize_cohort(cohort: dict[str, Any], *, now: datetime) -> dict[str, Any]:
     counts = {
         "caught": 0,
@@ -630,6 +688,10 @@ def summarize_cohort(cohort: dict[str, Any], *, now: datetime) -> dict[str, Any]
         and counts["not_run"] == 0
         and counts["infra_error"] == 0
     )
+    # A cohort bigger than every run it could ever receive cannot complete; its
+    # numbers are a sample of the diff, and must be read that way.
+    capacity = lifetime_shard_capacity(max_cohort_age_days=_cohort_lifetime_days(cohort))
+    sampled = cohort["shard_count"] > capacity
 
     return {
         "cohort_id": cohort["cohort_id"],
@@ -659,11 +721,17 @@ def summarize_cohort(cohort: dict[str, Any], *, now: datetime) -> dict[str, Any]
         "attempted_coverage_ratio": round(attempted_ratio, 4),
         "killed_ratio_of_eligible": round(killed_ratio, 4),
         "completion_claim_allowed": completion_allowed,
+        "lifetime_shard_capacity": capacity,
+        "coverage_mode": "sample" if sampled else "full_if_scheduled",
     }
 
 
 def summarize_state(
-    state: dict[str, Any], *, now: datetime, run_id: str
+    state: dict[str, Any],
+    *,
+    now: datetime,
+    run_id: str,
+    failed_shards: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     cohorts = [summarize_cohort(c, now=now) for c in state.get("cohorts", [])]
     active = [c for c in cohorts if c["status"] in ACTIVE_COHORT_STATUSES]
@@ -688,6 +756,7 @@ def summarize_state(
             "max_cohort_age_days": MAX_COHORT_AGE_DAYS,
             "manifest_retention_days": MANIFEST_RETENTION_DAYS,
             "max_shard_retries": MAX_SHARD_RETRIES,
+            "lifetime_shard_capacity": lifetime_shard_capacity(),
         },
         "backlog_summary": {
             "total_cohorts": len(cohorts),
@@ -700,8 +769,18 @@ def summarize_state(
                 1 for c in cohorts if c["status"] == "incomplete_failed"
             ),
         },
+        "failed_shards": list(failed_shards or []),
         "cohorts": cohorts,
     }
+
+
+def _coverage_mode_label(cohort_summary: dict[str, Any]) -> str:
+    if cohort_summary["coverage_mode"] == "sample":
+        return (
+            f"sample ({cohort_summary['shards_total']} shards > "
+            f"{cohort_summary['lifetime_shard_capacity']} lifetime capacity)"
+        )
+    return "full if scheduled"
 
 
 def format_markdown_summary(summary: dict[str, Any]) -> str:
@@ -709,13 +788,21 @@ def format_markdown_summary(summary: dict[str, Any]) -> str:
     lines = [
         "## Immutable Mutation Cohort Report (Report-Only)",
         "",
+        f"> **Sampling, not full coverage.** Each run attempts at most "
+        f"{summary['limits']['shards_per_run']} shards "
+        f"(~{summary['limits']['shards_per_run'] * summary['limits']['target_mutants_per_shard']} "
+        "mutants). A cohort larger than its lifetime capacity can never complete before "
+        "it expires; its `Attempted %` is the share of that cohort's mutants actually "
+        "run, not a statement about the whole diff. Only `Complete? yes` means every "
+        "mutant of the cohort was attempted.",
+        "",
         f"- **Policy**: `{summary['policy_mode']}` (`cargo-mutants {summary['tool_versions']['cargo_mutants']}`, `cargo-nextest {summary['tool_versions']['cargo_nextest']}`)",
         f"- **Backlog**: {b['active_cohorts']} active (oldest {b['oldest_active_age_days']}d), "
         f"{b['completed_cohorts']} completed, {b['expired_cohorts']} expired, "
         f"{b['evicted_cohorts']} evicted, {b['incomplete_failed_cohorts']} incomplete/failed",
         "",
-        "| Cohort | Status | Shards (done/total) | Age (d) | Caught | Missed | Timeout | Unviable | Not Run | Infra Err | Attempted % | Complete? |",
-        "|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|",
+        "| Cohort | Status | Shards (done/total) | Age (d) | Caught | Missed | Timeout | Unviable | Not Run | Infra Err | Attempted % | Complete? | Mode |",
+        "|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|---|",
     ]
     for c in summary["cohorts"]:
         lines.append(
@@ -730,10 +817,27 @@ def format_markdown_summary(summary: dict[str, Any]) -> str:
             f"| {c['not_run']} "
             f"| {c['infra_error']} "
             f"| {c['attempted_coverage_ratio'] * 100:.1f}% "
-            f"| {'yes' if c['completion_claim_allowed'] else 'no'} |"
+            f"| {'yes' if c['completion_claim_allowed'] else 'no'} "
+            f"| {_coverage_mode_label(c)} |"
         )
     if not summary["cohorts"]:
-        lines.append("| _(none)_ | - | 0/0 | 0.0 | 0 | 0 | 0 | 0 | 0 | 0 | 100.0% | - |")
+        lines.append("| _(none)_ | - | 0/0 | 0.0 | 0 | 0 | 0 | 0 | 0 | 0 | 100.0% | - | - |")
+    failed = summary.get("failed_shards") or []
+    if failed:
+        lines += [
+            "",
+            f"### Shard reconciliation failures ({len(failed)}) — this run is red",
+            "",
+            "These shards produced no trustworthy result and will be retried; "
+            "missed mutants alone never cause this.",
+            "",
+        ]
+        for f in failed:
+            lines.append(
+                f"- cohort `{f['cohort_id']}` shard {f['shard']}: "
+                f"`{f['status']}` ({f.get('last_error') or 'no detail'})"
+            )
+        lines.append("")
     return "\n".join(lines) + "\n"
 
 
@@ -863,7 +967,8 @@ def _cmd_reconcile(args: argparse.Namespace) -> int:
         now=now,
         max_shard_retries=args.max_shard_retries,
     )
-    summary = summarize_state(next_state, now=now, run_id=args.run_id)
+    failures = shard_failures(next_state, assignments)
+    summary = summarize_state(next_state, now=now, run_id=args.run_id, failed_shards=failures)
     markdown = format_markdown_summary(summary)
 
     Path(args.state_out).parent.mkdir(parents=True, exist_ok=True)
@@ -876,6 +981,20 @@ def _cmd_reconcile(args: argparse.Namespace) -> int:
         Path(args.markdown_out).parent.mkdir(parents=True, exist_ok=True)
         Path(args.markdown_out).write_text(markdown, encoding="utf-8")
 
+    if args.github_output:
+        with open(args.github_output, "a", encoding="utf-8") as fh:
+            fh.write(f"failed_shards={len(failures)}\n")
+
+    # Every output above is written first so the state artifact can still be
+    # published; only then does a failed shard turn the run red.
+    if failures and args.fail_on_shard_failure:
+        for f in failures:
+            print(
+                f"::error::mutation shard failed: cohort {f['cohort_id']} shard {f['shard']} "
+                f"status={f['status']} ({f.get('last_error') or 'no detail'})",
+                file=sys.stderr,
+            )
+        return EXIT_SHARD_FAILURES
     return 0
 
 
@@ -910,6 +1029,12 @@ def main(argv: list[str] | None = None) -> int:
     p_rec.add_argument("--run-id", required=True)
     p_rec.add_argument("--now")
     p_rec.add_argument("--max-shard-retries", type=int, default=MAX_SHARD_RETRIES)
+    p_rec.add_argument("--github-output")
+    p_rec.add_argument(
+        "--fail-on-shard-failure",
+        action="store_true",
+        help=f"exit {EXIT_SHARD_FAILURES} (after writing all outputs) if an assigned shard did not complete",
+    )
 
     args = parser.parse_args(argv)
     if args.cmd == "plan":
