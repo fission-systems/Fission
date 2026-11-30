@@ -340,6 +340,8 @@ pub struct VarSortEnv {
     /// IDs first bound inside the open transaction, if one is open.
     journal: Option<Vec<SymNodeId>>,
     rollback_count: u64,
+    /// Bounds for the transactional `try_bind_*` / `validate_*_in_env` entry points.
+    budget: ValidationBudget,
 }
 
 impl Default for VarSortEnv {
@@ -356,6 +358,7 @@ impl Clone for VarSortEnv {
             has_arrays: self.has_arrays,
             journal: self.journal.clone(),
             rollback_count: self.rollback_count,
+            budget: self.budget,
         }
     }
 }
@@ -369,7 +372,20 @@ impl VarSortEnv {
             has_arrays: false,
             journal: None,
             rollback_count: 0,
+            budget: ValidationBudget::default(),
         }
+    }
+
+    /// Bound later `try_bind_*` / [`validate_expr_in_env`] /
+    /// [`validate_assertion_in_env`] calls on this environment to `budget`
+    /// instead of [`ValidationBudget::default`].
+    pub fn set_validation_budget(&mut self, budget: ValidationBudget) {
+        self.budget = budget;
+    }
+
+    #[must_use]
+    pub fn validation_budget(&self) -> ValidationBudget {
+        self.budget
     }
 
     #[must_use]
@@ -467,8 +483,9 @@ impl VarSortEnv {
     pub fn try_bind_assertions(&mut self, exprs: &[SymExpr]) -> Result<(), ValidationError> {
         self.transaction(|env| {
             let mut dag = ValidatedDag::new();
+            let budget = env.budget;
             for expr in exprs {
-                let id = dag.intern_validated(expr, env, ValidationBudget::default())?;
+                let id = dag.intern_validated(expr, env, budget)?;
                 let sort = dag.sort(id);
                 if *sort != Sort::BitVector(1) {
                     return Err(ValidationError::InvalidAssertionSort { sort: sort.clone() });
@@ -1685,7 +1702,8 @@ pub fn validate_expr_with_budget(
 /// Validate `expr` against an existing [`VarSortEnv`], checking sort rules and
 /// variable ID consistency across all visited nodes.
 pub fn validate_expr_in_env(expr: &SymExpr, env: &mut VarSortEnv) -> Result<Sort, ValidationError> {
-    let (sort, _) = validate_expr_with_budget(expr, env, ValidationBudget::default())?;
+    let budget = env.budget;
+    let (sort, _) = validate_expr_with_budget(expr, env, budget)?;
     Ok(sort)
 }
 
@@ -1695,7 +1713,8 @@ pub fn validate_assertion_in_env(
     env: &mut VarSortEnv,
 ) -> Result<(), ValidationError> {
     let mut dag = ValidatedDag::new();
-    let root = dag.intern_validated(expr, env, ValidationBudget::default())?;
+    let budget = env.budget;
+    let root = dag.intern_validated(expr, env, budget)?;
     let sort = dag.sort(root);
     if *sort != Sort::BitVector(1) {
         return Err(ValidationError::InvalidAssertionSort { sort: sort.clone() });

@@ -940,6 +940,19 @@ fn path_exploration_and_obligation_budget_caps_stay_unproven() {
     );
 }
 
+/// Run `f` on a thread with a large stack. Lowering a chain of hundreds of
+/// sequential `if`s recurses once per statement, and an unoptimized build
+/// (`--cargo-profile dev`) has frames big enough to overflow the 2 MiB test
+/// thread stack long before the solver's own depth limit.
+fn on_big_stack<F: FnOnce() + Send + 'static>(f: F) {
+    std::thread::Builder::new()
+        .stack_size(256 * 1024 * 1024)
+        .spawn(f)
+        .expect("spawn")
+        .join()
+        .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+}
+
 fn pre_eq_const(name: &str, val: i64, ty: &NirType) -> PreHirExpr {
     PreHirExpr::Binary {
         op: PreHirBinaryOp::Eq,
@@ -949,17 +962,24 @@ fn pre_eq_const(name: &str, val: i64, ty: &NirType) -> PreHirExpr {
     }
 }
 
-fn hir_eq_const(name: &str, val: i64, ty: &NirType) -> HirExpr {
+fn hir_eq_const(name: &str, val: i64, ty: &NirType, commuted: bool) -> HirExpr {
+    let var = Box::new(HirExpr::Var(name.to_string()));
+    let konst = Box::new(HirExpr::Const(val, ty.clone()));
+    let (lhs, rhs) = if commuted { (konst, var) } else { (var, konst) };
     HirExpr::Binary {
         op: HirBinaryOp::Eq,
-        lhs: Box::new(HirExpr::Var(name.to_string())),
-        rhs: Box::new(HirExpr::Const(val, ty.clone())),
+        lhs,
+        rhs,
         ty: NirType::Bool,
     }
 }
 
 /// `if (x == 0) return 0; if (x == 1) return 1; ... return n;` -- `n + 1` leaves.
-fn chain_functions(n: i64) -> (PreHirFunction, HirFunction) {
+///
+/// With `commuted`, the HIR side writes `k == x` instead of `x == k`: the same
+/// function, but the two query trees are no longer structurally identical, so
+/// the solver cannot fold the comparison away and must do real work.
+fn chain_functions(n: i64, commuted: bool) -> (PreHirFunction, HirFunction) {
     let u16 = NirType::Int {
         bits: 16,
         signed: false,
@@ -973,7 +993,7 @@ fn chain_functions(n: i64) -> (PreHirFunction, HirFunction) {
             else_body: Vec::new().into(),
         });
         hir_body.push(HirStmt::If {
-            cond: hir_eq_const("x", i, &u16),
+            cond: hir_eq_const("x", i, &u16, commuted),
             then_body: vec![HirStmt::Return(Some(HirExpr::Const(i, u16.clone())))].into(),
             else_body: Vec::new().into(),
         });
@@ -1094,55 +1114,59 @@ fn caller_supplied_paths_that_match_the_bodies_keep_their_verdict() {
 
 #[test]
 fn lowered_paths_are_covered_and_exclusive_by_construction_without_solver_work() {
-    // 512 leaves exceeds the 256-leaf solver-check budget; the verdict must not
-    // depend on that budget because AST lowering partitions the domain by
-    // construction (each `If` forks on `c` / `!c` under the same prefix).
-    let (pre, hir) = chain_functions(511);
-    let rep = check_symbolic_equivalence_report(&pre, &hir);
-    assert_eq!(rep.outcome, SymbolicOutcome::Equivalent);
-    assert_eq!(rep.verdict, ValidationVerdict::Equivalent);
-    assert_eq!(rep.evidence.strength, EvidenceStrength::Universal);
-    let oblig = rep.path_obligations.expect("obligations");
-    assert_eq!(oblig.prehir.return_leaf_count, 512);
-    assert_eq!(
-        oblig.prehir.path_coverage,
-        ObligationStatus::DischargedByConstruction
-    );
-    assert_eq!(
-        oblig.prehir.path_exclusivity,
-        ObligationStatus::DischargedByConstruction
-    );
-    assert!(oblig.all_required_discharged);
+    on_big_stack(|| {
+        // 512 leaves exceeds the 256-leaf solver-check budget; the verdict must not
+        // depend on that budget because AST lowering partitions the domain by
+        // construction (each `If` forks on `c` / `!c` under the same prefix).
+        let (pre, hir) = chain_functions(511, false);
+        let rep = check_symbolic_equivalence_report(&pre, &hir);
+        assert_eq!(rep.outcome, SymbolicOutcome::Equivalent);
+        assert_eq!(rep.verdict, ValidationVerdict::Equivalent);
+        assert_eq!(rep.evidence.strength, EvidenceStrength::Universal);
+        let oblig = rep.path_obligations.expect("obligations");
+        assert_eq!(oblig.prehir.return_leaf_count, 512);
+        assert_eq!(
+            oblig.prehir.path_coverage,
+            ObligationStatus::DischargedByConstruction
+        );
+        assert_eq!(
+            oblig.prehir.path_exclusivity,
+            ObligationStatus::DischargedByConstruction
+        );
+        assert!(oblig.all_required_discharged);
+    });
 }
 
 #[test]
 fn opt_in_solver_checks_independently_discharge_lowered_paths() {
-    let (pre, hir) = chain_functions(15);
-    let rep = check_symbolic_equivalence_with_options(
-        &pre,
-        &hir,
-        SymbolicVerificationOptions {
-            solver_check_lowered_paths: true,
-            ..SymbolicVerificationOptions::default()
-        },
-    );
-    assert_eq!(rep.outcome, SymbolicOutcome::Equivalent);
-    let oblig = rep.path_obligations.expect("obligations");
-    assert_eq!(oblig.prehir.path_coverage, ObligationStatus::Discharged);
-    assert_eq!(oblig.prehir.path_exclusivity, ObligationStatus::Discharged);
-    assert_eq!(oblig.hir.path_coverage, ObligationStatus::Discharged);
+    on_big_stack(|| {
+        let (pre, hir) = chain_functions(15, false);
+        let rep = check_symbolic_equivalence_with_options(
+            &pre,
+            &hir,
+            SymbolicVerificationOptions {
+                solver_check_lowered_paths: true,
+                ..SymbolicVerificationOptions::default()
+            },
+        );
+        assert_eq!(rep.outcome, SymbolicOutcome::Equivalent);
+        let oblig = rep.path_obligations.expect("obligations");
+        assert_eq!(oblig.prehir.path_coverage, ObligationStatus::Discharged);
+        assert_eq!(oblig.prehir.path_exclusivity, ObligationStatus::Discharged);
+        assert_eq!(oblig.hir.path_coverage, ObligationStatus::Discharged);
 
-    // The opt-in checks keep their budget: past it they do not discharge.
-    let (pre, hir) = chain_functions(511);
-    let over = check_symbolic_equivalence_with_options(
-        &pre,
-        &hir,
-        SymbolicVerificationOptions {
-            solver_check_lowered_paths: true,
-            ..SymbolicVerificationOptions::default()
-        },
-    );
-    assert_eq!(over.verdict, ValidationVerdict::Inconclusive);
+        // The opt-in checks keep their budget: past it they do not discharge.
+        let (pre, hir) = chain_functions(511, false);
+        let over = check_symbolic_equivalence_with_options(
+            &pre,
+            &hir,
+            SymbolicVerificationOptions {
+                solver_check_lowered_paths: true,
+                ..SymbolicVerificationOptions::default()
+            },
+        );
+        assert_eq!(over.verdict, ValidationVerdict::Inconclusive);
+    });
 }
 
 #[test]
@@ -1296,4 +1320,45 @@ fn lowered_leaves_partition_the_input_domain() {
             assert_eq!(hits, 1, "{name}: x={input} matched {hits} leaves, want 1");
         }
     }
+}
+
+#[test]
+fn large_structurally_distinct_path_chains_are_not_refused_by_the_solver_budgets() {
+    on_big_stack(|| {
+        // The return query is a path-condition ITE chain whose *tree* grows with the
+        // square of the leaf count. When the two sides differ structurally the
+        // solver cannot fold the comparison away; a fixed 1M-visit validation limit
+        // used to answer `Unknown` from 384 leaves on (2.36M visits at 512).
+        for n in [255, 511, 767] {
+            let (pre, hir) = chain_functions(n, true);
+            let rep = check_symbolic_equivalence_report(&pre, &hir);
+            assert_eq!(
+                rep.outcome,
+                SymbolicOutcome::Equivalent,
+                "{} leaves: {:?}",
+                n + 1,
+                rep.outcome
+            );
+            assert_eq!(rep.evidence.strength, EvidenceStrength::Universal);
+        }
+    });
+}
+
+#[test]
+fn large_path_chain_that_really_differs_is_still_diverged() {
+    on_big_stack(|| {
+        // Negative control for the test above: the budget raise must not turn a
+        // genuine difference into a proof. HIR returns `n + 1` on the last path.
+        let (pre, mut hir) = chain_functions(511, true);
+        let u16 = NirType::Int {
+            bits: 16,
+            signed: false,
+        };
+        *hir.body.last_mut().expect("final return") =
+            HirStmt::Return(Some(HirExpr::Const(999, u16)));
+        assert!(matches!(
+            check_symbolic_equivalence_report(&pre, &hir).outcome,
+            SymbolicOutcome::Diverged(_)
+        ));
+    });
 }

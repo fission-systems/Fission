@@ -987,8 +987,34 @@ fn bool_or(a: &SymExpr, b: &SymExpr) -> SymExpr {
     }
 }
 
-fn default_solver_sat(constraint: &SymExpr) -> Result<SatResult, String> {
+/// Tree-visit bound for the symbolic tier's solver queries.
+///
+/// A return query is a path-condition ITE chain: every leaf's predicate repeats
+/// its prefix, so the *tree* (what validation and lowering walk) grows with the
+/// square of the leaf count even though its hash-consed DAG stays linear.
+/// Measured on a chain of structurally different PreHIR/HIR bodies: 512 leaves
+/// = 2.36M visits (6.6k unique DAG nodes, 11.5k AIG nodes), 1024 leaves = 9.4M
+/// (13.3k, 23.5k). The solver's expression-depth limit (2048, two levels per
+/// leaf of an ITE chain) stops such chains at about 1000 leaves regardless, so
+/// 16M is roughly twice the largest query the tier can build. The unique-node
+/// and AIG bounds stay at their defaults (250k / 2M): those queries use under
+/// 2% of them.
+const SYMBOLIC_QUERY_EXPR_VISITS: usize = 16_000_000;
+
+/// A solver bounded for the symbolic tier's queries (see
+/// [`SYMBOLIC_QUERY_EXPR_VISITS`]).
+fn symbolic_query_solver() -> Solver {
     let mut solver = Solver::new();
+    let defaults = fission_solver::aig::LoweringBudget::default();
+    solver.set_lowering_budget(fission_solver::aig::LoweringBudget {
+        max_expr_visits: SYMBOLIC_QUERY_EXPR_VISITS,
+        ..defaults
+    });
+    solver
+}
+
+fn default_solver_sat(constraint: &SymExpr) -> Result<SatResult, String> {
+    let mut solver = symbolic_query_solver();
     solver.assert(constraint.clone());
     solver.check_sat().map_err(|err| err.to_string())
 }
@@ -1794,7 +1820,7 @@ fn solve_prepared_symbolic_query(
     hir: &HirFunction,
     query: PreparedSymbolicQuery,
 ) -> SymbolicEquivalenceReport {
-    let mut solver = Solver::new();
+    let mut solver = symbolic_query_solver();
     let param_node_ids: Vec<_> = query
         .param_specs
         .iter()
