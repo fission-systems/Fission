@@ -126,7 +126,7 @@ pub const MACHO_CPU_TYPE_POWERPC64: i32 = 0x01000012;
 // Archive Formats
 // =============================================================================
 
-/// AR archive signature "!<arch>\n"
+/// AR archive signature "!&lt;arch&gt;\n"
 pub const AR_MAGIC: &[u8; 8] = b"!<arch>\n";
 
 /// COFF archive signature

@@ -545,7 +545,7 @@ impl PathConfig {
 
     /// Parent directory for Go API snapshot JSON files (`typeinfo/golang/`).
     ///
-    /// Pass the result into [`fission_signatures::golang_typeinfo::GoTypeinfoDatabase::load_for_binary`]
+    /// Pass the result into `fission_signatures::golang_typeinfo::GoTypeinfoDatabase::load_for_binary`
     /// as `typeinfo_dir` (it will append `golang/` itself).
     pub fn get_golang_typeinfo_dir(&self) -> Option<PathBuf> {
         if let Some(ref base) = self.signatures_base {
