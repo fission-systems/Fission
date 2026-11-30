@@ -189,6 +189,10 @@ pub(crate) struct PreviewBuilder<'a> {
     /// binding types derived from it, so speculative lowering that is later
     /// discarded can restore both. Only real changes are logged.
     pub(crate) register_param_width_undo: Vec<RegisterParamWidthUndo>,
+    /// Reverse def-use over `scalar_ssa` for width-evidence queries, built on
+    /// first use.
+    pub(crate) register_param_use_index:
+        std::cell::OnceCell<std::rc::Rc<super::memory::param_width_evidence::SsaUseIndex>>,
     pub(crate) entry_arity: usize,
     /// Declaration-level fixed prefix for a variadic function, cached from
     /// the type context so register lowering does not repeatedly walk hints.

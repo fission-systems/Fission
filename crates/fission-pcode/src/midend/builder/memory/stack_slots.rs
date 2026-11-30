@@ -157,9 +157,13 @@ impl<'a> PreviewBuilder<'a> {
     /// the current site, are consumed. See `param_width_evidence`.
     fn register_read_upper_half_is_consumed(&self, vn: &Varnode) -> bool {
         self.current_lowering_site.is_some_and(|site| {
+            let index = self.register_param_use_index.get_or_init(|| {
+                std::rc::Rc::new(param_width_evidence::SsaUseIndex::build(&self.scalar_ssa))
+            });
             param_width_evidence::upper_half_of_read_is_consumed(
                 self.pcode,
                 &self.scalar_ssa,
+                index,
                 site,
                 vn,
             )

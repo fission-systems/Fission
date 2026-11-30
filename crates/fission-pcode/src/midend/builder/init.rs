@@ -416,6 +416,7 @@ impl<'a> PreviewBuilder<'a> {
             register_param_aliases,
             register_param_width_evidence: HashMap::default(),
             register_param_width_undo: Vec::new(),
+            register_param_use_index: std::cell::OnceCell::new(),
             entry_arity,
             declared_variadic_fixed_arity,
             suppress_entry_register_params: false,

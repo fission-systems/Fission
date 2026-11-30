@@ -6373,3 +6373,42 @@ fn register_param_proven_wide_read_is_not_narrowed_by_a_later_32_bit_read() {
         }
     );
 }
+
+#[test]
+fn register_param_stays_32_bit_when_the_full_register_is_spilled_to_the_stack() {
+    // `mov [rsp], rdi` spills an `int` argument at full width and the reload
+    // reads only the low half; the ABI leaves the upper half undefined, so
+    // the stored value is not a 64-bit use.
+    let ops = vec![
+        edi_entry_read(),
+        op(
+            1,
+            PcodeOpcode::Store,
+            None,
+            vec![
+                constant_sized(3, 4),
+                unique_sized(0x9400, 8),
+                register(0x38, 8),
+            ],
+        ),
+    ];
+    assert_eq!(rdi_param_bits_after_edi_then_rdi_read(ops, 1), 32);
+}
+
+#[test]
+fn register_param_widens_to_64_bit_when_the_register_is_a_memory_address() {
+    let ops = vec![
+        edi_entry_read(),
+        op(
+            1,
+            PcodeOpcode::Load,
+            Some(unique_sized(0x9500, 4)),
+            vec![constant_sized(3, 4), register(0x38, 8)],
+        ),
+    ];
+    assert_eq!(
+        rdi_param_bits_after_edi_then_rdi_read(ops, 1),
+        64,
+        "an address is read in full"
+    );
+}

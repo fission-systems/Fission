@@ -17,8 +17,10 @@
 //! position. Bit `k` of `+ - * & | ^ ~ -`, `<<`, copies and extensions
 //! depends only on input bits `<= k`, so those *carry* the taint to the same
 //! position of their output. Any other consumer -- compare, right shift,
-//! division, load/store, call, branch, float -- reads the bits and counts as
-//! *consumed*.
+//! division, load/store address, call, branch, float -- reads the bits and
+//! counts as *consumed*. A value *stored* to memory is dropped, not consumed:
+//! the ABI leaves the upper half of an `int` argument undefined, so a 64-bit
+//! spill of it is not a 64-bit use.
 //!
 //! A tainted value with no explicit use is neither: an implicit read (the
 //! return register, an argument register a call forwards) is not an operand
@@ -131,7 +133,47 @@ fn transfer(op: &PcodeOp, input_index: usize, position: u32) -> Transfer {
                 _ => Transfer::Consumed,
             }
         }
+        // `STORE(space, address, value)`. The stored value is not a use of
+        // its bits: a full-width spill of an `int` argument (`mov [rsp],
+        // rdi`) writes the undefined upper half and the reload reads only the
+        // low half back. Following the value through the slot would need the
+        // memory SSA; until then a stored value is no evidence. The address
+        // is a pointer and is read in full.
+        Op::Store if input_index == 2 => Transfer::Dropped,
         _ => Transfer::Consumed,
+    }
+}
+
+/// Reverse def-use over the scalar SSA: where each value is read, and which
+/// phi outputs it feeds. Built once per function and shared by every query.
+#[derive(Debug, Default)]
+pub(crate) struct SsaUseIndex {
+    uses: BTreeMap<SsaValueId, Vec<(SsaUseSite, u32)>>,
+    phi_outputs: BTreeMap<SsaValueId, Vec<SsaValueId>>,
+}
+
+impl SsaUseIndex {
+    pub(in crate::midend::builder) fn build(ssa: &NirScalarSsa) -> Self {
+        let mut index = Self::default();
+        for (use_site, pieces) in &ssa.operation_inputs {
+            for piece in pieces {
+                index
+                    .uses
+                    .entry(piece.value)
+                    .or_default()
+                    .push((*use_site, piece.byte_offset));
+            }
+        }
+        for phi in ssa.phis.values().flatten() {
+            for operand in &phi.operands {
+                index
+                    .phi_outputs
+                    .entry(operand.value)
+                    .or_default()
+                    .push(phi.output);
+            }
+        }
+        index
     }
 }
 
@@ -143,6 +185,7 @@ fn transfer(op: &PcodeOp, input_index: usize, position: u32) -> Transfer {
 pub(in crate::midend::builder) fn upper_half_of_read_is_consumed(
     pcode: &PcodeFunction,
     ssa: &NirScalarSsa,
+    index: &SsaUseIndex,
     site: LoweringSite,
     vn: &Varnode,
 ) -> bool {
@@ -180,25 +223,6 @@ pub(in crate::midend::builder) fn upper_half_of_read_is_consumed(
     }
     if pending.is_empty() {
         return false;
-    }
-
-    // Reverse def-use over the SSA, built once for this query.
-    let mut uses: BTreeMap<SsaValueId, Vec<(SsaUseSite, u32)>> = BTreeMap::new();
-    for (use_site, pieces) in &ssa.operation_inputs {
-        for piece in pieces {
-            uses.entry(piece.value)
-                .or_default()
-                .push((*use_site, piece.byte_offset));
-        }
-    }
-    let mut phi_outputs: BTreeMap<SsaValueId, Vec<SsaValueId>> = BTreeMap::new();
-    for phi in ssa.phis.values().flatten() {
-        for operand in &phi.operands {
-            phi_outputs
-                .entry(operand.value)
-                .or_default()
-                .push(phi.output);
-        }
     }
 
     // Lowest taint position already explored per value; a lower position
@@ -264,7 +288,7 @@ pub(in crate::midend::builder) fn upper_half_of_read_is_consumed(
                 continue;
             }
             explored.insert(value, value_position);
-            for &(next_site, piece_offset) in uses.get(&value).into_iter().flatten() {
+            for &(next_site, piece_offset) in index.uses.get(&value).into_iter().flatten() {
                 pending.push((
                     next_site,
                     piece_offset
@@ -272,7 +296,7 @@ pub(in crate::midend::builder) fn upper_half_of_read_is_consumed(
                         .saturating_add(value_position),
                 ));
             }
-            for &phi_output in phi_outputs.get(&value).into_iter().flatten() {
+            for &phi_output in index.phi_outputs.get(&value).into_iter().flatten() {
                 values.push((phi_output, value_position));
             }
         }
