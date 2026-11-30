@@ -1247,6 +1247,7 @@ dependencies = [
  "fission-core",
  "fission-loader",
  "libloading",
+ "tracing",
 ]
 
 [[package]]
