@@ -90,6 +90,32 @@ fn coff_without_symbol_table_does_not_read_header_as_string_table() {
 }
 
 #[test]
+fn coff_without_symbol_table_ignores_header_even_when_it_looks_like_a_string_table() {
+    // Header words 0..4 read as a little-endian u32 are `machine | (num_sections << 16)`
+    // = 0x0001_8664 = 99_940. A buffer longer than that makes the pre-fix code accept
+    // bytes[0..99_940] (the COFF header itself) as the string table when
+    // `pointer_to_symbol_table == 0`, so section name `/4` resolved to the header's
+    // time-date-stamp bytes instead of an empty name.
+    let mut bytes = vec![0u8; 100_000];
+    bytes[0..2].copy_from_slice(&IMAGE_FILE_MACHINE_AMD64.to_le_bytes());
+    bytes[2..4].copy_from_slice(&1u16.to_le_bytes());
+    bytes[4..8].copy_from_slice(b"ABCD"); // time_date_stamp, i.e. string-table offset 4
+    bytes[20..22].copy_from_slice(b"/4");
+    bytes[36..40].copy_from_slice(&4u32.to_le_bytes());
+    bytes[40..44].copy_from_slice(&64u32.to_le_bytes());
+    let chars = IMAGE_SCN_CNT_CODE | IMAGE_SCN_MEM_EXECUTE | IMAGE_SCN_MEM_READ;
+    bytes[56..60].copy_from_slice(&chars.to_le_bytes());
+
+    let binary = CoffLoader::parse(DataBuffer::Heap(bytes), "big_no_symtab.obj".to_string())
+        .expect("COFF without symbol table should still parse");
+    assert_eq!(binary.sections.len(), 1);
+    assert_eq!(
+        binary.sections[0].name, "",
+        "COFF header bytes must never be reinterpreted as the string table"
+    );
+}
+
+#[test]
 fn malformed_coff_overflow_headers_are_refused_without_panicking() {
     let mut overflow_symtab = vec![0u8; 96];
     overflow_symtab[0..2].copy_from_slice(&IMAGE_FILE_MACHINE_AMD64.to_le_bytes());

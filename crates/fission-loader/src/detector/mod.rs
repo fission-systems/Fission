@@ -531,10 +531,14 @@ fn detect_by_strings(binary: &LoadedBinary, result: &mut DetectionResult) {
     // GCC detection - convert only the bounded snippet around `GCC:` to UTF-8
     if let Some(pos) = find_bytes(data, b"GCC:") {
         let tail = &data[pos..];
-        let end = tail
-            .iter()
-            .position(|&b| b == 0)
-            .unwrap_or_else(|| 50.min(tail.len()));
+        // Keep the terminating NUL so `extract_gcc_version` sees a terminated
+        // string and does not apply its 50-byte cap to a complete comment
+        // (e.g. Arm toolchain strings whose version starts past byte 50). The
+        // cap only applies when no NUL is found.
+        let end = match tail.iter().position(|&b| b == 0) {
+            Some(nul) => nul + 1,
+            None => 50.min(tail.len()),
+        };
         let snippet = String::from_utf8_lossy(&tail[..end]);
         let version = extract_gcc_version(&snippet);
         result.add(Detection::new(
