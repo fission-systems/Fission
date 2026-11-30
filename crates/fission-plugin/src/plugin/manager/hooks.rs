@@ -128,11 +128,15 @@ impl PluginManager {
                     }),
                     Err(payload) => {
                         complete = false;
+                        let message = format_panic_payload(&*payload);
+                        tracing::warn!(
+                            %plugin_id,
+                            panic = %message,
+                            "plugin event callback panicked; panic isolated and recorded in the delivery report"
+                        );
                         plugin_outcomes.push(PluginDeliveryRecord {
                             plugin_id,
-                            outcome: SubscriberOutcome::Panicked {
-                                message: format_panic_payload(&*payload),
-                            },
+                            outcome: SubscriberOutcome::Panicked { message },
                         });
                         if failure_policy == FailurePolicy::StopOnFirstFailure {
                             stop_remaining = true;
@@ -192,13 +196,18 @@ impl PluginManager {
                 }),
                 Err(payload) => {
                     complete = false;
+                    let message = format_panic_payload(&*payload);
+                    tracing::warn!(
+                        hook_id = hook.id,
+                        plugin_id = %hook.plugin_id,
+                        panic = %message,
+                        "plugin hook panicked; panic isolated and recorded in the delivery report"
+                    );
                     hook_outcomes.push(HookDeliveryRecord {
                         hook_id: hook.id,
                         plugin_id: hook.plugin_id.clone(),
                         priority: hook.priority,
-                        outcome: SubscriberOutcome::Panicked {
-                            message: format_panic_payload(&*payload),
-                        },
+                        outcome: SubscriberOutcome::Panicked { message },
                     });
                     if failure_policy == FailurePolicy::StopOnFirstFailure {
                         stop_remaining = true;

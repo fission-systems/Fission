@@ -23,9 +23,15 @@
 //!   [`SubscriptionCriticality::Critical`] stop subsequent delivery and propagate their panic when
 //!   `propagate_critical_panics` is enabled.
 //! - **Bounded reentrant publish**: Nested `publish` calls from within a subscriber on the same
-//!   thread targeting the same bus are either queued breadth-first into the active outer wave
-//!   ([`ReentrantPolicy::QueueBounded`], default max 64) or bounded in recursion depth
-//!   ([`ReentrantPolicy::DirectBounded`]), using an unwind-safe RAII frame guard.
+//!   thread targeting the same bus are, by default, delivered synchronously and inline
+//!   ([`ReentrantPolicy::DirectBounded`], depth bound [`DEFAULT_MAX_REENTRANT_DEPTH`]), exactly
+//!   the order the bus had before dispatch policies existed: the nested event reaches every
+//!   subscriber before the publishing handler returns. Deferred delivery is an explicit opt-in
+//!   ([`ReentrantPolicy::QueueBounded`]): nested events are queued breadth-first and drained by
+//!   the outermost publish after its own snapshot. Both modes use an unwind-safe RAII frame
+//!   guard. No nested event is dropped silently: a nested event beyond the bound is rejected,
+//!   the publisher sees a `Rejected*` [`ReentrantStatus`] and an incomplete report, and a
+//!   `tracing::warn` is emitted (so the plain `publish`, which discards the report, still logs).
 
 use std::any::Any;
 use std::cell::RefCell;
@@ -151,18 +157,34 @@ pub enum FailurePolicy {
     PropagatePanic,
 }
 
+/// Default bound on simultaneously active same-bus dispatch frames (outermost publish included)
+/// for [`ReentrantPolicy::DirectBounded`].
+pub const DEFAULT_MAX_REENTRANT_DEPTH: usize = 256;
+
 /// Policy governing same-thread, same-bus reentrant `publish` calls.
+///
+/// The default is [`ReentrantPolicy::DirectBounded`]: synchronous inline delivery, matching the
+/// bus's behaviour before dispatch policies existed. [`ReentrantPolicy::QueueBounded`] changes the
+/// delivery order (nested events run after the outer snapshot) and is therefore opt-in only.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReentrantPolicy {
-    /// Queue nested events up to `max_queued` for the active outer dispatch wave to drain FIFO.
+    /// Opt-in deferred delivery. Queue nested events for the outermost publish to drain FIFO after
+    /// its own snapshot. `max_queued` bounds the nested events accepted over the whole outer wave
+    /// (not the queue length at one instant); further nested events are rejected
+    /// ([`ReentrantStatus::RejectedQueueFull`]).
     QueueBounded { max_queued: usize },
-    /// Execute nested events inline up to `max_depth` nested calls before rejecting.
+    /// Execute nested events inline. `max_depth` bounds the number of simultaneously active
+    /// dispatch frames *including the outermost publish*, so at most `max_depth - 1` publishes
+    /// can be nested inside it; a nested publish that would exceed it is rejected
+    /// ([`ReentrantStatus::RejectedDepthExceeded`]).
     DirectBounded { max_depth: usize },
 }
 
 impl Default for ReentrantPolicy {
     fn default() -> Self {
-        Self::QueueBounded { max_queued: 64 }
+        Self::DirectBounded {
+            max_depth: DEFAULT_MAX_REENTRANT_DEPTH,
+        }
     }
 }
 
@@ -206,7 +228,13 @@ pub struct SubscriberDeliveryRecord {
 /// How a publish call interacted with same-thread reentrancy controls.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReentrantStatus {
-    ExecutedInline { depth: usize },
+    ExecutedInline {
+        depth: usize,
+    },
+    /// Accepted for delivery by the outermost publish, but **not delivered yet**: the report of
+    /// the queued call has no records, and `complete == true` only means "not rejected". The
+    /// actual outcomes are in the outer report (`reentrant_drained`, `drained_failures`,
+    /// `complete`).
     QueuedForOuterWave,
     RejectedQueueFull,
     RejectedDepthExceeded,
@@ -221,6 +249,9 @@ pub struct EventDeliveryReport {
     pub reentrant_drained: usize,
     pub reentrant_rejected: usize,
     pub drained_failures: usize,
+    /// `true` when every attempted delivery succeeded and nothing was rejected. For a report with
+    /// [`ReentrantStatus::QueuedForOuterWave`] this only means the event was accepted; delivery
+    /// is still pending and is reported by the outer publish.
     pub complete: bool,
 }
 
@@ -399,7 +430,9 @@ impl EventBus {
     }
 
     /// Publish an event with the default policy (deterministic order, recoverable panic isolation,
-    /// bounded reentrant queue), discarding the detailed delivery report.
+    /// synchronous inline reentrant delivery bounded by [`DEFAULT_MAX_REENTRANT_DEPTH`]),
+    /// discarding the detailed delivery report. Panics and rejected nested events are logged via
+    /// `tracing::warn`; use [`EventBus::publish_checked`] to inspect them.
     pub fn publish(&self, event: FissionEvent) {
         let _ = self.publish_with_policy(event, DispatchPolicy::default());
     }
@@ -451,6 +484,11 @@ impl EventBus {
                             })
                         } else {
                             entry.wave_rejected += 1;
+                            tracing::warn!(
+                                ?event_type,
+                                max_queued,
+                                "nested event rejected: reentrant queue is full (event not delivered)"
+                            );
                             EntryDecision::ReturnEarly(EventDeliveryReport {
                                 event_type,
                                 reentrant_status: ReentrantStatus::RejectedQueueFull,
@@ -465,6 +503,11 @@ impl EventBus {
                     ReentrantPolicy::DirectBounded { max_depth } => {
                         if entry.depth >= max_depth {
                             entry.wave_rejected += 1;
+                            tracing::warn!(
+                                ?event_type,
+                                max_depth,
+                                "nested event rejected: reentrant depth bound exceeded (event not delivered)"
+                            );
                             EntryDecision::ReturnEarly(EventDeliveryReport {
                                 event_type,
                                 reentrant_status: ReentrantStatus::RejectedDepthExceeded,
@@ -621,6 +664,13 @@ impl EventBus {
                     }
                     complete = false;
                     let message = format_panic_payload(&*payload);
+                    tracing::warn!(
+                        subscription_id = entry.id,
+                        owner = ?entry.owner,
+                        event_type = ?event.event_type(),
+                        panic = %message,
+                        "event subscriber panicked; panic isolated and recorded in the delivery report"
+                    );
                     records.push(SubscriberDeliveryRecord {
                         subscription_id: entry.id,
                         priority: entry.priority,

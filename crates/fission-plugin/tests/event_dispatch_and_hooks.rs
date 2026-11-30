@@ -409,3 +409,89 @@ fn plugin_manager_hooks_deterministic_tie_breaking_and_panic_isolation() {
             .all(|h| h.outcome == SubscriberOutcome::SkippedAfterFailure)
     );
 }
+
+/// Default `publish()` must deliver every nested event a handler publishes, as `main` did.
+/// On the PR head the default `QueueBounded { 64 }` silently dropped the 65th and later.
+#[test]
+fn default_publish_delivers_every_nested_event_from_one_handler() {
+    let bus = Arc::new(EventBus::new());
+    let nested_seen = Arc::new(AtomicUsize::new(0));
+
+    let publisher = bus.clone();
+    bus.subscribe_with_priority(EventPriority::High, move |event| {
+        if matches!(event, FissionEvent::AppStarted) {
+            for i in 0..100u32 {
+                publisher.publish(FissionEvent::DebugStep { thread_id: i });
+            }
+        }
+    });
+    let seen = nested_seen.clone();
+    bus.subscribe(move |event| {
+        if matches!(event, FissionEvent::DebugStep { .. }) {
+            seen.fetch_add(1, Ordering::SeqCst);
+        }
+    });
+
+    let report = bus.publish_checked(FissionEvent::AppStarted);
+    assert_eq!(nested_seen.load(Ordering::SeqCst), 100);
+    assert_eq!(report.reentrant_rejected, 0);
+    assert!(report.complete);
+}
+
+/// Default nested `publish()` is synchronous and inline, like `main`: the nested event reaches
+/// every subscriber before the publishing handler returns, and before later subscribers see
+/// the outer event.
+#[test]
+fn default_nested_publish_is_inline_in_main_order() {
+    let bus = Arc::new(EventBus::new());
+    let log = Arc::new(Mutex::new(Vec::<String>::new()));
+
+    let publisher = bus.clone();
+    let a_log = log.clone();
+    bus.subscribe(move |event| match event {
+        FissionEvent::AppStarted => {
+            a_log.lock().unwrap().push("A:outer".into());
+            publisher.publish(FissionEvent::DebugStep { thread_id: 1 });
+            a_log.lock().unwrap().push("A:after-nested".into());
+        }
+        _ => a_log.lock().unwrap().push("A:nested".into()),
+    });
+    let b_log = log.clone();
+    bus.subscribe(move |event| match event {
+        FissionEvent::AppStarted => b_log.lock().unwrap().push("B:outer".into()),
+        _ => b_log.lock().unwrap().push("B:nested".into()),
+    });
+
+    bus.publish(FissionEvent::AppStarted);
+    assert_eq!(
+        *log.lock().unwrap(),
+        vec![
+            "A:outer",
+            "A:nested",
+            "B:nested",
+            "A:after-nested",
+            "B:outer"
+        ]
+    );
+}
+
+/// Beyond the default depth bound a nested publish is rejected visibly: the publisher gets a
+/// `RejectedDepthExceeded` report and the outer report is marked incomplete (never silent).
+#[test]
+fn default_publish_rejection_is_visible_to_the_publisher() {
+    let bus = Arc::new(EventBus::new());
+    let publisher = bus.clone();
+    let rejected = Arc::new(AtomicUsize::new(0));
+    let rej = rejected.clone();
+    bus.subscribe(move |_| {
+        let nested = publisher.publish_checked(FissionEvent::DebugStep { thread_id: 0 });
+        if nested.reentrant_status == ReentrantStatus::RejectedDepthExceeded {
+            assert!(!nested.complete);
+            rej.fetch_add(1, Ordering::SeqCst);
+        }
+    });
+    let report = bus.publish_checked(FissionEvent::AppStarted);
+    assert_eq!(rejected.load(Ordering::SeqCst), 1);
+    assert_eq!(report.reentrant_rejected, 1);
+    assert!(!report.complete);
+}
