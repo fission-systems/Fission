@@ -497,3 +497,109 @@ fn address_boundary_reject_overflow_vs_wrap_at_index_width() {
         SatResult::Sat
     );
 }
+
+/// An oracle that does not declare a snapshot identity cannot vouch for a
+/// binding that names one: accepting it published a model scoped to a snapshot
+/// nothing had checked (#1273 review).
+#[test]
+fn binding_snapshot_requires_oracle_to_declare_the_same_snapshot() {
+    let snap = MemorySnapshotId::new(999);
+    let binding = MemoryBinding::new("ram_view", 0, snap, 64, 8);
+    let sel = select_space_byte_at("ram_view", 64, 8, 0x2000);
+
+    // Oracle declares no snapshot (the trait default): explicit binding rejected.
+    let undeclared = SnapshotOracle::new(None).with_byte(0, 0x2000, 0x11);
+    let mut solver = Solver::new();
+    assert_eq!(
+        solver
+            .check_sat_with_memory_bindings(
+                Some(&undeclared),
+                std::slice::from_ref(&binding),
+                &[eq_const(sel.clone(), 0x11, 8)],
+            )
+            .unwrap(),
+        SatResult::Unknown
+    );
+    assert!(matches!(
+        solver.last_unknown(),
+        Some(UnknownReason::OracleIdentityMismatch(_))
+    ));
+    assert!(solver.published_model().is_none());
+    assert!(
+        solver
+            .last_oracle_scope()
+            .is_none_or(|scope| scope.snapshot_id.is_none()),
+        "an unverified snapshot must never be reported in the scope"
+    );
+
+    // Same when the binding comes from the oracle's own `memory_bindings`.
+    let mut self_bound = SnapshotOracle::new(None).with_byte(0, 0x2000, 0x11);
+    self_bound.bindings = vec![binding.clone()];
+    assert_eq!(
+        solver
+            .check_sat_with_oracle(Some(&self_bound), &[eq_const(sel.clone(), 0x11, 8)])
+            .unwrap(),
+        SatResult::Unknown
+    );
+    assert!(matches!(
+        solver.last_unknown(),
+        Some(UnknownReason::OracleIdentityMismatch(_))
+    ));
+    assert!(solver.published_model().is_none());
+
+    // Positive control: the oracle that declares the same snapshot is accepted.
+    let declared = SnapshotOracle::new(Some(snap)).with_byte(0, 0x2000, 0x11);
+    assert_eq!(
+        solver
+            .check_sat_with_memory_bindings(
+                Some(&declared),
+                std::slice::from_ref(&binding),
+                &[eq_const(sel, 0x11, 8)],
+            )
+            .unwrap(),
+        SatResult::Sat
+    );
+    assert_eq!(
+        solver.published_model().unwrap().oracle_scope.snapshot_id,
+        Some(snap)
+    );
+}
+
+/// The sort check reads a cached index of stored variable sorts; the cache must
+/// follow later assertions and registered nodes, not freeze at the first query.
+#[test]
+fn binding_sort_check_sees_expressions_added_after_a_cached_query() {
+    let snap = MemorySnapshotId::new(5);
+    let binding = MemoryBinding::new("ram_view", 0, snap, 64, 8);
+    let oracle = SnapshotOracle::new(Some(snap)).with_byte(0, 0x10, 0x01);
+    let good = select_space_byte_at("ram_view", 64, 8, 0x10);
+
+    let mut solver = Solver::new();
+    solver.assert(eq_const(good.clone(), 0x01, 8));
+    let query = |solver: &mut Solver| {
+        solver
+            .check_sat_with_memory_bindings(Some(&oracle), std::slice::from_ref(&binding), &[])
+            .unwrap()
+    };
+    assert_eq!(query(&mut solver), SatResult::Sat);
+    assert_eq!(query(&mut solver), SatResult::Sat); // served from the cache
+
+    // A later assertion declares the bound name with a different index width.
+    let wrong = select_space_byte_at("ram_view", 32, 8, 0x10);
+    solver.assert(eq_const(wrong, 0x01, 8));
+    assert_eq!(query(&mut solver), SatResult::Unknown);
+    assert!(matches!(
+        solver.last_unknown(),
+        Some(UnknownReason::OracleIdentityMismatch(_))
+    ));
+
+    // Same through the node table.
+    let mut solver = Solver::new();
+    assert_eq!(query(&mut solver), SatResult::Sat);
+    solver.register_node(SymExpr::new_array_var("ram_view", 32, 8));
+    assert_eq!(query(&mut solver), SatResult::Unknown);
+    assert!(matches!(
+        solver.last_unknown(),
+        Some(UnknownReason::OracleIdentityMismatch(_))
+    ));
+}

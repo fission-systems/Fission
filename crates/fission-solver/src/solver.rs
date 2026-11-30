@@ -202,6 +202,20 @@ pub struct Solver {
     oracle_epoch: u64,
     last_oracle_scope: Option<OracleModelScope>,
     published_model: Option<PublishedModel>,
+    /// Bumped whenever the node table gains or replaces an entry.
+    nodes_revision: u64,
+    /// Declared sorts of every named variable in the node table and the
+    /// assertion list, valid for the `(assertion_revision, nodes_revision)` it
+    /// was built at. Memory-binding sort checks read this instead of walking
+    /// every stored expression on each query.
+    declared_var_sorts: Option<DeclaredVarSorts>,
+}
+
+#[derive(Debug, Clone)]
+struct DeclaredVarSorts {
+    assertion_revision: u64,
+    nodes_revision: u64,
+    by_name: HashMap<String, HashSet<Sort>>,
 }
 
 impl Default for Solver {
@@ -279,6 +293,8 @@ impl Solver {
             oracle_epoch: 0,
             last_oracle_scope: None,
             published_model: None,
+            nodes_revision: 0,
+            declared_var_sorts: None,
         }
     }
 
@@ -492,6 +508,7 @@ impl Solver {
     pub fn register_node(&mut self, expr: SymExpr) -> SymNodeId {
         let id = crate::ast::VAR_COUNTER.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         self.declare_registered(&expr);
+        self.nodes_revision = self.nodes_revision.wrapping_add(1);
         self.nodes.insert(id, expr);
         id
     }
@@ -505,6 +522,7 @@ impl Solver {
             sort: Sort::BitVector(width_bits),
         };
         self.declare_registered(&expr);
+        self.nodes_revision = self.nodes_revision.wrapping_add(1);
         self.nodes.insert(id, expr);
         id
     }
@@ -525,6 +543,7 @@ impl Solver {
         {
             self.identity.try_bind_var(*var_id, sort)?;
         }
+        self.nodes_revision = self.nodes_revision.wrapping_add(1);
         let old = self.nodes.insert(id, expr);
         if old.is_some() {
             self.invalidate_model();
@@ -624,31 +643,7 @@ impl Solver {
         if !self.bv_theory.unsupported().is_empty() {
             return Err(SatResult::Unknown);
         }
-        let mut lower = |expressions: &[SymExpr]| {
-            let mut literals = Vec::new();
-            for expression in expressions {
-                let lowered = self.bv_theory.lower_to_literal(expression, &mut self.sat);
-                let unsupported = self.bv_theory.aig.take_unsupported();
-                if !unsupported.is_empty() {
-                    tracing::debug!(?unsupported, "cannot lower query constraint");
-                    // Taken out of the AIG's record so that it does not
-                    // outlive this query -- which is also why it has to be
-                    // reported here: `last_unknown` falls back to that record.
-                    self.last_unknown = Some(UnknownReason::Unsupported(unsupported));
-                    return Err(SatResult::Unknown);
-                }
-                match lowered {
-                    LoweredAssumption::Literal(lit) => literals.push(lit),
-                    LoweredAssumption::TriviallyTrue => {}
-                    LoweredAssumption::Refuted | LoweredAssumption::TriviallyFalse => {
-                        return Err(SatResult::Unsat);
-                    }
-                }
-            }
-            Ok(literals)
-        };
-
-        let assumptions = lower(extra)?;
+        let assumptions = self.lower_temporary_expressions(extra)?;
         if extra
             .iter()
             .any(|expr| self.array_theory.has_new_terms(expr))
@@ -657,7 +652,7 @@ impl Solver {
             for expr in extra {
                 array_theory.add_expr(expr);
             }
-            for lemma in lower(&array_theory.take_lemmas())? {
+            for lemma in self.lower_temporary_expressions(&array_theory.take_lemmas())? {
                 if !self.sat.add_clause(vec![lemma]) {
                     return Err(SatResult::Unsat);
                 }
@@ -694,6 +689,9 @@ impl Solver {
             let unsupported = self.bv_theory.aig.take_unsupported();
             if !unsupported.is_empty() {
                 tracing::debug!(?unsupported, "cannot lower query constraint");
+                // Taken out of the AIG's record so that it does not outlive
+                // this query -- which is also why it has to be reported here:
+                // `last_unknown` falls back to that record.
                 self.last_unknown = Some(UnknownReason::Unsupported(unsupported));
                 return Err(SatResult::Unknown);
             }
@@ -708,8 +706,46 @@ impl Solver {
         Ok(literals)
     }
 
+    /// Declared variable sorts across the node table and assertion list,
+    /// rebuilt only when either changed since the last query.
+    fn declared_var_sorts(&mut self) -> &HashMap<String, HashSet<Sort>> {
+        let fresh = self.declared_var_sorts.as_ref().is_some_and(|cache| {
+            cache.assertion_revision == self.assertion_revision
+                && cache.nodes_revision == self.nodes_revision
+        });
+        if !fresh {
+            let mut by_name: HashMap<String, HashSet<Sort>> = HashMap::new();
+            let mut record = |expr: &SymExpr| {
+                expr.visit_preorder(&mut |node| {
+                    if let SymExpr::Var { name, sort, .. } = node {
+                        by_name
+                            .entry(name.clone())
+                            .or_default()
+                            .insert(sort.clone());
+                    }
+                });
+            };
+            for expr in self.nodes.values() {
+                record(expr);
+            }
+            for expr in &self.assertions {
+                record(expr);
+            }
+            self.declared_var_sorts = Some(DeclaredVarSorts {
+                assertion_revision: self.assertion_revision,
+                nodes_revision: self.nodes_revision,
+                by_name,
+            });
+        }
+        &self
+            .declared_var_sorts
+            .as_ref()
+            .expect("declared sorts were just built")
+            .by_name
+    }
+
     fn resolve_memory_config(
-        &self,
+        &mut self,
         oracle: Option<&dyn MemoryOracle>,
         explicit_bindings: &[MemoryBinding],
         extra: &[SymExpr],
@@ -737,25 +773,20 @@ impl Solver {
 
         let mut by_name: HashMap<String, MemoryBinding> = HashMap::new();
         let mut unique_bindings = Vec::new();
-        let mut first_snap: Option<MemorySnapshotId> = None;
-        let mut all_same_snap = true;
 
         for binding in &effective {
             binding
                 .validate()
                 .map_err(UnknownReason::OracleIdentityMismatch)?;
-            if let Some(expected_snap) = oracle_snap {
-                if expected_snap != binding.snapshot_id {
-                    return Err(UnknownReason::OracleIdentityMismatch(format!(
-                        "binding '{}' snapshot {:?} differs from oracle snapshot {:?}",
-                        binding.array_name, binding.snapshot_id, expected_snap
-                    )));
-                }
-            }
-            match first_snap {
-                None => first_snap = Some(binding.snapshot_id),
-                Some(s) if s != binding.snapshot_id => all_same_snap = false,
-                _ => {}
+            // A binding names an immutable snapshot, so the oracle must declare
+            // that same snapshot: one that declares none cannot vouch for it,
+            // and the snapshot would otherwise be published in the model scope
+            // without anything having checked it.
+            if oracle_snap != Some(binding.snapshot_id) {
+                return Err(UnknownReason::OracleIdentityMismatch(format!(
+                    "binding '{}' names snapshot {:?} but the oracle declares {:?}",
+                    binding.array_name, binding.snapshot_id, oracle_snap
+                )));
             }
             if let Some(prev) = by_name.get(&binding.array_name) {
                 if prev != binding {
@@ -771,47 +802,60 @@ impl Solver {
         }
 
         // Check declared array variable sorts against every explicit binding.
+        // Stored expressions are read from a per-revision index; only the
+        // query's own `extra` expressions are walked.
         let mut sort_error: Option<String> = None;
-        let mut check_expr_sorts = |expr: &SymExpr| {
-            expr.visit_preorder(&mut |node| {
-                if sort_error.is_some() {
-                    return;
+        let check_sort = |name: &str, sort: &Sort, binding: &MemoryBinding| -> Option<String> {
+            match array_sort_widths(sort) {
+                Some((idx_w, val_w))
+                    if idx_w == binding.index_bits && val_w == binding.value_bits =>
+                {
+                    None
                 }
-                if let SymExpr::Var { name, sort, .. } = node {
-                    if let Some(binding) = by_name.get(name) {
-                        match array_sort_widths(sort) {
-                            Some((idx_w, val_w))
-                                if idx_w == binding.index_bits && val_w == binding.value_bits => {}
-                            Some((idx_w, val_w)) => {
-                                sort_error = Some(format!(
-                                    "array '{name}' sort ({idx_w}->{val_w}) does not match binding ({}->{})",
-                                    binding.index_bits, binding.value_bits
-                                ));
-                            }
-                            None => {
-                                sort_error = Some(format!(
-                                    "variable '{name}' is bound as memory but has non-array sort {sort:?}"
-                                ));
-                            }
+                Some((idx_w, val_w)) => Some(format!(
+                    "array '{name}' sort ({idx_w}->{val_w}) does not match binding ({}->{})",
+                    binding.index_bits, binding.value_bits
+                )),
+                None => Some(format!(
+                    "variable '{name}' is bound as memory but has non-array sort {sort:?}"
+                )),
+            }
+        };
+        {
+            let declared = self.declared_var_sorts();
+            // `unique_bindings` keeps the declaration order, so the first error
+            // reported does not depend on hash order.
+            'stored: for binding in &unique_bindings {
+                let name = &binding.array_name;
+                if let Some(sorts) = declared.get(name) {
+                    for sort in sorts {
+                        if let Some(err) = check_sort(name, sort, binding) {
+                            sort_error = Some(err);
+                            break 'stored;
                         }
                     }
                 }
-            });
-        };
-        for expr in self.nodes.values() {
-            check_expr_sorts(expr);
+            }
         }
-        for expr in &self.assertions {
-            check_expr_sorts(expr);
-        }
-        for expr in extra {
-            check_expr_sorts(expr);
+        if sort_error.is_none() {
+            for expr in extra {
+                expr.visit_preorder(&mut |node| {
+                    if sort_error.is_some() {
+                        return;
+                    }
+                    if let SymExpr::Var { name, sort, .. } = node {
+                        if let Some(binding) = by_name.get(name) {
+                            sort_error = check_sort(name, sort, binding);
+                        }
+                    }
+                });
+            }
         }
         if let Some(err) = sort_error {
             return Err(UnknownReason::OracleIdentityMismatch(err));
         }
 
-        let scope_snapshot = oracle_snap.or(if all_same_snap { first_snap } else { None });
+        let scope_snapshot = oracle_snap;
         Ok(ResolvedMemoryConfig::Explicit {
             snapshot_id: scope_snapshot,
             by_name,
