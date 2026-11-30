@@ -523,6 +523,12 @@ fn prepare_dynlink_x86_64(
                     "dynlink: dependency closure unavailable ({err:#}); using HLE GOT (pass --lib-path or FISSION_LIB_PATH to load staged libraries)"
                 );
                 closure_error = Some(format!("{err:#}"));
+                // The HLE GOT path still needs the main image's own
+                // self-contained fixups (RELATIVE tables, vtables, ...) and its
+                // exports; skipping them left every PIE pointer table zeroed.
+                let fallback = apply_main_fixups_without_closure(state, binary)?;
+                shared.globals = fallback.globals;
+                shared.hle_modeled_libs = fallback.hle_modeled_libs;
             }
             Err(err) => return Err(err),
         }
@@ -1354,10 +1360,11 @@ fn build_global_symbol_scope(
                 None => {
                     chosen.insert(name, (addr, bind, module.to_string()));
                 }
+                // Linux (glibc `do_lookup_x`, musl `find_sym`) binds to the first
+                // definition in scope order, weak or strong: a later strong
+                // definition does not displace an earlier weak one.
                 Some(&(prev_addr, prev_bind, ref prev_mod)) => {
-                    if prev_bind == STB_WEAK && bind == STB_GLOBAL {
-                        chosen.insert(name, (addr, bind, module.to_string()));
-                    } else if prev_bind == STB_GLOBAL && bind == STB_GLOBAL && prev_mod != module {
+                    if prev_bind == STB_GLOBAL && bind == STB_GLOBAL && prev_mod != module {
                         conflicts.push(SymbolConflict {
                             symbol: name,
                             chosen_module: prev_mod.clone(),
@@ -1384,13 +1391,60 @@ fn build_global_symbol_scope(
     Ok((globals, conflicts))
 }
 
-#[allow(dead_code)]
-fn load_shared_libraries(
+/// What the HLE GOT path keeps from the main image when the strict closure
+/// could not be satisfied.
+struct MainOnlyFixups {
+    globals: std::collections::HashMap<String, u64>,
+    hle_modeled_libs: Vec<String>,
+}
+
+/// Lenient, main-image-only relocation used when there are no library roots
+/// and the strict pipeline refused (an unmodeled `DT_NEEDED`, or a relocation
+/// outside the strict subset such as `R_X86_64_COPY`). Unlike the strict
+/// pipeline it never fails on what it cannot resolve: RELATIVE / ABS64 /
+/// self-defined symbol slots are written, everything else is left for the HLE
+/// GOT patching. It is committed to `state` only if every write succeeds.
+fn apply_main_fixups_without_closure(
     state: &mut MachineState,
     binary: &LoadedBinary,
-) -> Result<SharedLoadResult> {
-    let search = lib_search_paths();
-    load_shared_libraries_with_paths(state, binary, &search)
+) -> Result<MainOnlyFixups> {
+    let main_data = binary.inner().data.as_slice();
+    let main_is_dyn = Elf(main_data).u16(16) == Some(ET_DYN);
+    let main_bias = if main_is_dyn {
+        binary.inner().image_base
+    } else {
+        0
+    };
+    let (needed, bind_now) = parse_dt_needed(main_data);
+    let globals = collect_global_symbols(main_data, main_bias);
+
+    let mut hle_modeled_libs: Vec<String> = Vec::new();
+    for soname in needed {
+        if is_hle_modeled_runtime_soname(&soname) && !hle_modeled_libs.contains(&soname) {
+            hle_modeled_libs.push(soname);
+        }
+    }
+
+    let eager = bind_now && !lazy_bind_enabled();
+    let mut staged = state.clone();
+    let stats = apply_rela_x86_64(&mut staged, main_data, main_bias, |name| {
+        if eager {
+            globals.get(name).copied()
+        } else {
+            None
+        }
+    })
+    .context("apply main-image relocations without a library closure")?;
+    tracing::info!(
+        "dynlink: HLE GOT fallback — applied {} RELATIVE, {} ABS64 to the main image",
+        stats.relative,
+        stats.absolute
+    );
+    *state = staged;
+    Ok(MainOnlyFixups {
+        globals,
+        hle_modeled_libs,
+    })
 }
 
 /// Four-phase mini dynamic linker:
@@ -2012,8 +2066,9 @@ pub fn apply_rela_x86_64(
 
 /// Strict relocation pass for the mini-dynlink pipeline: validates every
 /// dynamic relocation record against the complete symbol scope, rejects
-/// unsupported relocation types/IFUNC, propagates missing required symbols,
-/// and stages all writes before updating `state`.
+/// unsupported relocation types/IFUNC and propagates missing required symbols
+/// before the first write. `state` must be a staging copy: a write that fails
+/// midway (an unmapped slot) leaves it partially updated.
 fn apply_rela_x86_64_strict(
     state: &mut MachineState,
     elf_bytes: &[u8],
@@ -2173,14 +2228,15 @@ fn apply_rela_x86_64_strict(
         }
     }
 
-    let mut staged = state.clone();
-    let ram = staged.ram_space();
+    // Every record validated above; the caller passes a staging copy of the
+    // machine state (it is discarded on error), so write in place rather than
+    // cloning the whole address space once per module.
+    let ram = state.ram_space();
     for (slot, val) in writes {
-        staged
+        state
             .write_space(ram, slot, &val.to_le_bytes())
             .with_context(|| format!("write relocation slot 0x{slot:X} for `{module_name}`"))?;
     }
-    *state = staged;
     Ok(stats)
 }
 

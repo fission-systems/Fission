@@ -62,6 +62,8 @@ const DT_VERNEED: i64 = 0x6fff_fffe;
 const DT_VERSYM: i64 = 0x6fff_fffc;
 
 const R_X86_64_64: u32 = 1;
+const R_X86_64_COPY: u32 = 5;
+const R_X86_64_RELATIVE: u32 = 8;
 const R_X86_64_JUMP_SLOT: u32 = 7;
 const R_X86_64_IRELATIVE: u32 = 37;
 
@@ -416,7 +418,7 @@ fn sibling_cross_references_and_cycles_resolve_cleanly_without_duplicate_loads()
 }
 
 #[test]
-fn symbol_conflicts_weak_override_and_hidden_visibility_follow_scope_rules() {
+fn symbol_conflicts_first_definition_wins_and_hidden_visibility_follow_scope_rules() {
     let dir = TestTempDir::new("conflicts");
     let lib_a = build_elf64(&ElfSpec {
         e_type: ET_DYN,
@@ -521,15 +523,18 @@ fn symbol_conflicts_weak_override_and_hidden_visibility_follow_scope_rules() {
     let base_a = info.loaded_lib_identities[0].base;
     let base_b = info.loaded_lib_identities[1].base;
 
-    // First strong wins (`liba.so`), strong in `libb.so` overrides weak in `liba.so`,
-    // `hidden_only` is omitted from global scope, and strong collision is recorded.
+    // The first definition in search order wins, weak or not (glibc and musl
+    // do not let a later strong definition displace an earlier weak one);
+    // `hidden_only` is omitted from global scope, and the strong/strong
+    // collision is recorded.
     assert_eq!(read_u64(&mut state, main_base + 0x1100), base_a + 0x1010);
-    assert_eq!(read_u64(&mut state, main_base + 0x1108), base_b + 0x1050);
+    assert_eq!(read_u64(&mut state, main_base + 0x1108), base_a + 0x1020);
     assert!(!info.global_symbols.contains_key("hidden_only"));
     assert_eq!(info.symbol_conflicts.len(), 1);
     assert_eq!(info.symbol_conflicts[0].symbol, "dup_strong");
     assert_eq!(info.symbol_conflicts[0].chosen_module, "liba.so");
     assert_eq!(info.symbol_conflicts[0].shadowed_module, "libb.so");
+    assert_eq!(info.symbol_conflicts[0].shadowed_addr, base_b + 0x1040);
 }
 
 #[test]
@@ -701,4 +706,118 @@ fn pinned_prelinked_fixture_requires_configured_root_and_records_identity() {
     assert_eq!(info.loaded_lib_identities[0].soname, "x64_prelinked_lib.so");
     assert_eq!(info.loaded_lib_identities[0].base, 0x700_0000);
     assert!(!info.loaded_lib_identities[0].blake3.is_empty());
+}
+
+/// A position-independent main image: `table[0]` is a RELATIVE slot whose
+/// addend is `0x12F0`, `fn_main` is a main export, and `extra_relas` /
+/// `needed` are what the case under test adds.
+fn build_pie_with_table(
+    needed: Vec<&'static str>,
+    extra_syms: Vec<SymSpec>,
+    extra_relas: Vec<RelaSpec>,
+) -> Vec<u8> {
+    let mut syms = vec![SymSpec {
+        name: "fn_main",
+        bind: STB_GLOBAL,
+        vis: STV_DEFAULT,
+        shndx: 1,
+        value: 0x1000,
+    }];
+    syms.extend(extra_syms);
+    let mut relas = vec![RelaSpec {
+        offset: 0x1100,
+        sym_idx: 0,
+        rtype: R_X86_64_RELATIVE,
+        addend: 0x12F0,
+    }];
+    relas.extend(extra_relas);
+    build_elf64(&ElfSpec {
+        e_type: ET_DYN,
+        link_base: 0,
+        soname: None,
+        needed,
+        syms,
+        relas,
+        extra_dyn_tags: vec![],
+    })
+}
+
+/// Load a PIE the way the Linux image loader does (resident at its
+/// `image_base`) and return the state, the binary and that base.
+fn map_pie(bytes: Vec<u8>) -> (MachineState, LoadedBinary, u64) {
+    let bin = LoadedBinary::from_bytes(bytes.clone(), "pie.elf".into()).unwrap();
+    let base = bin.inner().image_base;
+    let (state, _) = map_main_and_binary(bytes, base);
+    (state, bin, base)
+}
+
+/// Regression (PR #1412 review): with no library roots -- the default `emu run`
+/// -- a DT_NEEDED the emulator does not model (`libz`) made the strict closure
+/// fail, and the HLE GOT fallback then left even the main image's
+/// `R_X86_64_RELATIVE` slots at zero. Main applied them.
+#[test]
+fn no_roots_with_unmodeled_needed_still_relocates_main_relative_slots() {
+    let bytes = build_pie_with_table(vec!["libc.so.6", "libz.so.1"], vec![], vec![]);
+    let (mut state, bin, base) = map_pie(bytes);
+
+    let info = prepare_dynlink_with_search_paths(&mut state, &bin, &[]).unwrap();
+
+    assert_eq!(info.mode, DynlinkMode::HleGot);
+    assert!(
+        info.closure_error.is_some(),
+        "the closure failure is recorded"
+    );
+    assert_eq!(read_u64(&mut state, base + 0x1100), base + 0x12F0);
+    assert_eq!(
+        info.global_symbols.get("fn_main"),
+        Some(&(base + 0x1000)),
+        "main's exports stay available for lazy PLT binding"
+    );
+    assert_eq!(info.hle_modeled_libs, vec!["libc.so.6".to_string()]);
+}
+
+/// Same, with the trigger being a relocation outside the strict subset: GCC
+/// PIEs that reference `stdout`/`stderr` carry an `R_X86_64_COPY`.
+#[test]
+fn no_roots_with_copy_relocation_still_relocates_main_relative_slots() {
+    let bytes = build_pie_with_table(
+        vec!["libc.so.6"],
+        vec![SymSpec {
+            name: "stdout",
+            bind: STB_GLOBAL,
+            vis: STV_DEFAULT,
+            shndx: SHN_UNDEF,
+            value: 0,
+        }],
+        vec![RelaSpec {
+            offset: 0x1200,
+            sym_idx: 2,
+            rtype: R_X86_64_COPY,
+            addend: 0,
+        }],
+    );
+    let (mut state, bin, base) = map_pie(bytes);
+
+    let info = prepare_dynlink_with_search_paths(&mut state, &bin, &[]).unwrap();
+
+    assert_eq!(info.mode, DynlinkMode::HleGot);
+    assert!(info.closure_error.is_some());
+    assert_eq!(read_u64(&mut state, base + 0x1100), base + 0x12F0);
+    assert_eq!(info.hle_modeled_libs, vec!["libc.so.6".to_string()]);
+    assert!(info.global_symbols.contains_key("fn_main"));
+}
+
+/// With configured roots a failing closure stays an error, and the state is
+/// untouched (the fallback is only for "no roots at all").
+#[test]
+fn configured_roots_still_fail_closed_and_leave_state_untouched() {
+    let dir = TestTempDir::new("fail-closed");
+    let bytes = build_pie_with_table(vec!["libz.so.1"], vec![], vec![]);
+    let (mut state, bin, base) = map_pie(bytes);
+    let before = read_u64(&mut state, base + 0x1100);
+
+    let err = prepare_dynlink_with_search_paths(&mut state, &bin, &[dir.path().to_path_buf()])
+        .unwrap_err();
+    assert!(format!("{err:#}").contains("libz.so.1"), "{err:#}");
+    assert_eq!(read_u64(&mut state, base + 0x1100), before);
 }
