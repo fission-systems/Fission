@@ -129,6 +129,12 @@ pub trait ExecutionBackend: Send {
     ///
     /// Fails if any requested byte cannot be read; never pads unread tail bytes
     /// with zeros.
+    ///
+    /// This is the *program's* view: the live backends (Linux, macOS, Windows)
+    /// overlay the original byte over every software breakpoint they have
+    /// inserted, so the returned bytes never contain the debugger's own
+    /// breakpoint instruction. Consumers that need to know which bytes were
+    /// restored this way must not assume they are raw target memory.
     fn read_memory(&self, address: u64, size: usize) -> FissionResult<Vec<u8>>;
 
     /// Read memory from the target process up to `size` bytes.
@@ -718,7 +724,12 @@ pub trait ExecutionBackend: Send {
         (consistency, thread_enum)
     }
 
-    /// Report active debugger interventions overlapping `[start, end)` without hiding patched bytes.
+    /// Report software breakpoints the debugger has inserted in `[start, end)`.
+    ///
+    /// This describes the *target's* state: those bytes are patched in the
+    /// running process. It does not say the bytes returned by
+    /// [`ExecutionBackend::read_memory`] contain the patch, because that read
+    /// overlays the original byte.
     fn recorded_interventions(
         &self,
         start: u64,
@@ -748,9 +759,15 @@ pub trait ExecutionBackend: Send {
     /// Perform an epoch-bound bounded sparse acquisition, verifying capability authorization,
     /// pre/post process identity stability, thread/mapping churn, and debugger interventions.
     ///
-    /// Never implies that stopped threads make shared mappings immutable, never authorizes live
-    /// unstopped reads unless `options.allow_live_unstopped` is true (without auto-suspending),
-    /// and never silently overwrites observed breakpoint bytes with `original_byte`.
+    /// Never implies that stopped threads make shared mappings immutable and never authorizes
+    /// live or unknown-state reads unless `options.allow_live_unstopped` is true (without
+    /// auto-suspending).
+    ///
+    /// The bytes come from [`ExecutionBackend::read_memory`], which overlays the original byte
+    /// over inserted software breakpoints. The capture is therefore labelled
+    /// [`MemoryViewKind::LogicalUnpatched`](super::types::MemoryViewKind::LogicalUnpatched), not
+    /// raw, and carries no `SoftwareBreakpointPatched` intervention (its bytes do not show the
+    /// patch); overlapping breakpoints are named in `diagnostics` instead.
     fn acquire_epoch_bound_memory(
         &mut self,
         address: u64,
@@ -759,9 +776,9 @@ pub trait ExecutionBackend: Send {
     ) -> FissionResult<super::types::EpochBoundMemoryCapture> {
         use super::capabilities::{DebugOperation, OperationSupport};
         use super::types::{
-            AcquisitionEpoch, CaptureCoherenceStatus, CaptureConsistency, EnumerationCompleteness,
-            EpochBoundMemoryCapture, LIVE_ACQUISITION_SCHEMA_VERSION, MemoryViewKind,
-            ModuleListCompleteness, ModuleListReport,
+            AcquisitionEpoch, CaptureCoherenceStatus, CaptureConsistency, DebuggerInterventionKind,
+            EnumerationCompleteness, EpochBoundMemoryCapture, LIVE_ACQUISITION_SCHEMA_VERSION,
+            MemoryViewKind, ModuleListCompleteness, ModuleListReport,
         };
 
         fn fnv1a_update(hash: &mut u64, bytes: &[u8]) {
@@ -813,11 +830,18 @@ pub trait ExecutionBackend: Send {
             .ok_or_else(|| fission_core::err!(debug, "not attached to a target process"))?;
 
         let (consistency_before, thread_enum) = self.capture_consistency_state();
-        if consistency_before == CaptureConsistency::LiveBestEffort && !options.allow_live_unstopped
+        // Only a target positively known to be stopped (or atomically
+        // snapshotted) needs no authorization. `Unknown` means the backend
+        // cannot say whether the threads were stopped, which is the same risk
+        // as a running target, so it is gated the same way.
+        if matches!(
+            consistency_before,
+            CaptureConsistency::LiveBestEffort | CaptureConsistency::Unknown
+        ) && !options.allow_live_unstopped
         {
             return Err(fission_core::err!(
                 debug,
-                "live memory acquisition on an unstopped target requires allow_live_unstopped authorization"
+                "live memory acquisition on a target not known to be stopped ({consistency_before:?}) requires allow_live_unstopped authorization"
             ));
         }
 
@@ -908,13 +932,27 @@ pub trait ExecutionBackend: Send {
             ));
         }
 
-        let interventions = self.recorded_interventions(address, end);
-        if !interventions.is_empty() {
+        // `read_memory` returned the program's bytes with the original byte laid over each
+        // inserted breakpoint, so these breakpoints are patched in the target but not visible
+        // in the captured bytes. Say so without claiming the capture is raw.
+        let overlaid = self.recorded_interventions(address, end);
+        if !overlaid.is_empty() {
+            let addresses: Vec<String> = overlaid
+                .iter()
+                .filter_map(|iv| match iv.kind {
+                    DebuggerInterventionKind::SoftwareBreakpointPatched { address, .. } => {
+                        Some(format!("0x{address:x}"))
+                    }
+                    _ => None,
+                })
+                .collect();
             diagnostics.push(format!(
-                "{} debugger intervention(s) overlap raw observed range; raw bytes preserved without silent unpatching",
-                interventions.len()
+                "{} software breakpoint(s) are inserted in the range ({}); the captured bytes are the restored original bytes, not raw target memory",
+                overlaid.len(),
+                addresses.join(", ")
             ));
         }
+        let interventions = Vec::new();
 
         let (coherence, payload) =
             if !identity_stable || (mappings_changed && options.refuse_on_mapping_churn) {
@@ -956,7 +994,7 @@ pub trait ExecutionBackend: Send {
             },
             requested_start: address,
             requested_size: size,
-            view_kind: MemoryViewKind::RawObserved,
+            view_kind: MemoryViewKind::LogicalUnpatched,
             interventions,
             coherence,
             diagnostics,

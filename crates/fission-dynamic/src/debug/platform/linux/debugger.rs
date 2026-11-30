@@ -2,13 +2,14 @@
 //!
 //! This module provides debugging capabilities on Linux using the ptrace system call.
 
+use crate::debug::platform::proc_identity::{linux_lifetime_token, read_proc_start_time};
 use crate::debug::platform::trap::{TrapCause, classify_trap, overlay_original_bytes};
 use crate::debug::timeline::Timeline;
 use crate::debug::traits::ExecutionBackend;
 use crate::debug::types::{
     Breakpoint, DebugEvent, DebugState, DebugStatus, ModuleAddressTransform,
-    ModuleListCompleteness, ModuleListReport, ProcessInfo, ProcessMemoryMapping, ProcessModule,
-    RegisterState, ThreadInfo,
+    ModuleListCompleteness, ModuleListReport, ProcessCaptureIdentity, ProcessInfo,
+    ProcessMemoryMapping, ProcessModule, RegisterState, ThreadInfo,
 };
 use fission_core::{FissionError, Result as FissionResult};
 use fission_loader::loader::elf::{ElfLoadSegment, ElfLoader};
@@ -39,6 +40,10 @@ pub struct LinuxDebugger {
     state: DebugState,
     /// Target process ID
     target_pid: Option<u32>,
+    /// `/proc/<pid>/stat` start time read when the target was attached or
+    /// launched. A later read that differs means the PID now names another
+    /// process.
+    target_start_time: Option<u64>,
     /// Events produced synchronously while establishing the initial launch stop.
     pending_events: VecDeque<DebugEvent>,
     /// Session-owned timeline for snapshots at ptrace stop boundaries.
@@ -58,6 +63,7 @@ impl LinuxDebugger {
         Self {
             state: DebugState::default(),
             target_pid: None,
+            target_start_time: None,
             pending_events: VecDeque::new(),
             ttd_timeline: None,
             resumed_by_step: false,
@@ -579,6 +585,7 @@ impl ExecutionBackend for LinuxDebugger {
         }
 
         self.target_pid = Some(pid);
+        self.target_start_time = read_proc_start_time(pid);
         self.state.attached_pid = Some(pid);
         self.state.status = DebugStatus::Suspended;
         self.state.last_event = Some(format!("Attached to PID {}", pid));
@@ -651,6 +658,7 @@ impl ExecutionBackend for LinuxDebugger {
         }
 
         self.target_pid = Some(pid);
+        self.target_start_time = read_proc_start_time(pid);
         let registers = match self.fetch_registers(pid) {
             Ok(registers) => registers,
             Err(error) => {
@@ -727,6 +735,31 @@ impl ExecutionBackend for LinuxDebugger {
 
     fn attached_pid(&self) -> Option<u32> {
         self.target_pid
+    }
+
+    /// Bind the identity to the process's procfs start time, read *now*.
+    ///
+    /// Reading it live (not replaying the value from attach) is what lets the
+    /// pre/post comparison in `acquire_epoch_bound_memory` see a PID that was
+    /// reused mid-acquisition. When the start time recorded at attach no
+    /// longer matches, or cannot be read, the process is not the one we
+    /// attached to and no identity is returned.
+    fn capture_identity(&self, session_id: &str) -> Option<ProcessCaptureIdentity> {
+        let pid = self.target_pid?;
+        let live = read_proc_start_time(pid)?;
+        if self
+            .target_start_time
+            .is_some_and(|attached| attached != live)
+        {
+            return None;
+        }
+        Some(ProcessCaptureIdentity {
+            host_id: None,
+            session_id: session_id.to_string(),
+            pid,
+            lifetime_token: Some(linux_lifetime_token(pid, live)),
+            architecture: None,
+        })
     }
 
     fn continue_execution(&mut self) -> FissionResult<()> {

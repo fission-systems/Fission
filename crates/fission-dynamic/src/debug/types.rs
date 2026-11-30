@@ -709,6 +709,11 @@ pub struct AcquisitionEpoch {
 }
 
 /// Distinguishes raw debugger-observed bytes from logical unpatched reconstructions.
+///
+/// `ExecutionBackend::acquire_epoch_bound_memory` reads through `read_memory`,
+/// which already restores the original byte under every inserted software
+/// breakpoint, so its captures are always `LogicalUnpatched`. `RawObserved` is
+/// reserved for a backend path that reads target memory without that overlay.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MemoryViewKind {
@@ -822,6 +827,15 @@ impl EpochBoundMemoryCapture {
                     .to_string(),
             );
         }
+        // A numeric PID alone cannot tell two processes apart once the OS reuses
+        // it, so equal identities mean nothing without a lifetime token on
+        // *both* sides.
+        if self.identity.lifetime_token.is_none() || other.identity.lifetime_token.is_none() {
+            return Err(
+                "cannot merge acquisitions without a process lifetime token on both sides: a reused PID would be indistinguishable"
+                    .to_string(),
+            );
+        }
         if self.identity != other.identity {
             return Err(
                 "cannot merge acquisitions from different process identities or lifetime tokens"
@@ -842,6 +856,13 @@ impl EpochBoundMemoryCapture {
 
     /// Derive a separate [`MemoryViewKind::LogicalUnpatched`] copy without altering raw observed bytes.
     pub fn derive_logical_unpatched_view(&self) -> Result<DerivedLogicalMemoryView, String> {
+        if self.view_kind != MemoryViewKind::RawObserved {
+            return Err(format!(
+                "logical view derivation needs a {:?} capture, this one is {:?}: its bytes are already the restored view",
+                MemoryViewKind::RawObserved,
+                self.view_kind
+            ));
+        }
         let Some(ref raw_capture) = self.capture else {
             return Err("no raw capture payload available for logical view derivation".to_string());
         };

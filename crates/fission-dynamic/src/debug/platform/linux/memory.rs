@@ -7,6 +7,9 @@
 //! Note: Requires ptrace attachment or same-user ownership for access.
 
 use super::super::PlatformMemory;
+use super::super::proc_identity::{
+    ProcessIdentityStatus, linux_lifetime_token, read_proc_start_time,
+};
 use crate::debug::memory::{MemoryError, MemoryProtection, MemoryRegion};
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
@@ -52,14 +55,6 @@ fn parse_process_mappings(content: &str, path: &str) -> (Vec<LinuxProcessMapping
     (mappings, diagnostics)
 }
 
-/// Parse Linux `starttime` (22nd space-separated field in `/proc/<pid>/stat`, i.e. index 19 after `) `).
-pub fn parse_proc_stat_start_time(stat_content: &str) -> Option<u64> {
-    let close_paren = stat_content.rfind(')')?;
-    let tail = stat_content.get(close_paren + 1..)?;
-    // Fields after `(comm)`: index 0 is `state` (field 3), so field 22 (`starttime`) is index 19.
-    tail.split_whitespace().nth(19)?.parse::<u64>().ok()
-}
-
 /// Linux-specific memory manager
 ///
 /// Uses the procfs interface for process memory operations.
@@ -81,23 +76,33 @@ impl LinuxMemory {
     }
 
     /// Return a stable process lifetime token derived from PID and procfs start time.
+    ///
+    /// `None` when no process is open or its start time could not be read
+    /// (see [`Self::identity_status`]).
     pub fn process_lifetime_token(&self) -> Option<String> {
         let pid = self.target_pid?;
         let start_time = self.expected_start_time?;
-        Some(format!("linux-proc-start:{pid}:{start_time}"))
+        Some(linux_lifetime_token(pid, start_time))
     }
 
-    fn read_proc_stat_start_time(pid: u32) -> Option<u64> {
-        let stat_path = format!("/proc/{pid}/stat");
-        let content = std::fs::read_to_string(stat_path).ok()?;
-        parse_proc_stat_start_time(&content)
+    /// Whether reads are checked against PID reuse. `Unverified` means no
+    /// start time was readable at `open_process`: reads then proceed
+    /// *unchecked* and no lifetime token exists.
+    pub(crate) fn identity_status(&self) -> ProcessIdentityStatus {
+        ProcessIdentityStatus::from_start_time(self.expected_start_time)
     }
 
     fn verify_process_identity(&self, pid: u32, address: u64) -> Result<(), MemoryError> {
-        let Some(expected) = self.expected_start_time else {
+        // `Unverified` cannot be checked and is reported through
+        // `identity_status()` / the absent lifetime token; it is not an error
+        // here so a process whose procfs stat is unreadable stays usable.
+        let ProcessIdentityStatus::Verified {
+            start_time: expected,
+        } = self.identity_status()
+        else {
             return Ok(());
         };
-        match Self::read_proc_stat_start_time(pid) {
+        match read_proc_start_time(pid) {
             Some(actual) if actual == expected => Ok(()),
             _ => Err(MemoryError::ProcessExited { address }),
         }
@@ -207,7 +212,7 @@ impl PlatformMemory for LinuxMemory {
         let maps_path = Self::proc_maps_path(pid);
         if std::path::Path::new(&maps_path).exists() {
             self.target_pid = Some(pid);
-            self.expected_start_time = Self::read_proc_stat_start_time(pid);
+            self.expected_start_time = read_proc_start_time(pid);
             Ok(())
         } else {
             Err(MemoryError::ReadFailed {
@@ -373,10 +378,15 @@ mod tests {
     }
 
     #[test]
-    fn proc_stat_start_time_parser_handles_spaces_and_nested_parens() {
-        // Fields 1..=22 where comm contains spaces and parentheses.
-        let stat = "1234 (worker (v2) main) S 1 1234 1234 0 -1 4194304 100 0 0 0 1 2 0 0 20 0 4 0 987654321 1000 10";
-        assert_eq!(super::parse_proc_stat_start_time(stat), Some(987_654_321));
-        assert_eq!(super::parse_proc_stat_start_time("1234 (short) S 1"), None);
+    fn a_memory_manager_with_no_start_time_reports_unverified_and_no_token() {
+        let mut memory = LinuxMemory::new();
+        memory.target_pid = Some(1234);
+        assert_eq!(memory.identity_status(), ProcessIdentityStatus::Unverified);
+        assert_eq!(memory.process_lifetime_token(), None);
+        memory.expected_start_time = Some(55);
+        assert_eq!(
+            memory.process_lifetime_token().as_deref(),
+            Some("linux-proc-start:1234:55")
+        );
     }
 }
