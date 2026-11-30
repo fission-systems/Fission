@@ -219,6 +219,17 @@ pub struct SymbolicDomainAssumption {
 pub struct SymbolicVerificationOptions {
     pub return_mode: ReturnComparisonMode,
     pub overlap_policy: OverlapPolicy,
+    /// Opt-in independent solver validation of path coverage and exclusivity for
+    /// paths produced by this crate's own AST lowering.
+    ///
+    /// Lowering forks every `If` on `c` / `!c` under the same path prefix, so
+    /// lowered leaves partition the input domain by construction; by default
+    /// both obligations are reported as
+    /// [`ObligationStatus::DischargedByConstruction`] with no solver work. Set
+    /// this to re-check them with the solver (cost grows quickly with leaf
+    /// count; see `max_solver_checked_leaves`). Caller-supplied paths are never
+    /// trusted by construction and are always solver-checked.
+    pub solver_check_lowered_paths: bool,
     /// Maximum return leaves per side checked via solver coverage/exclusivity
     /// before reporting `ObligationStatus::SkippedBudget`.
     pub max_solver_checked_leaves: usize,
@@ -233,6 +244,7 @@ impl Default for SymbolicVerificationOptions {
         Self {
             return_mode: ReturnComparisonMode::LanguageValue,
             overlap_policy: OverlapPolicy::RequireExclusive,
+            solver_check_lowered_paths: false,
             max_solver_checked_leaves: 256,
             check_leaf_reachability: false,
             max_leaf_reachability_checks: 64,
@@ -986,6 +998,7 @@ fn check_side_path_obligations_with_runner<F>(
     paths: &LoweredFunctionPaths,
     domain: Option<&SymExpr>,
     options: SymbolicVerificationOptions,
+    from_ast_lowering: bool,
     run_sat: &mut F,
 ) -> SidePathObligationReport
 where
@@ -1086,9 +1099,18 @@ where
 
     let effective_domain = domain.cloned().unwrap_or_else(|| bool_const(true));
 
-    let (path_coverage, path_exclusivity, overlap_value_consistency) = if return_leaf_count
-        > options.max_solver_checked_leaves
+    let (path_coverage, path_exclusivity, overlap_value_consistency) = if from_ast_lowering
+        && !options.solver_check_lowered_paths
     {
+        // Every `If` forks on `c` / `!c` under the same prefix and `Goto`/`Block`
+        // keep the prefix, so lowered leaves partition the domain: no solver
+        // query is needed (the solver check is opt-in, see the option docs).
+        (
+            ObligationStatus::DischargedByConstruction,
+            ObligationStatus::DischargedByConstruction,
+            None,
+        )
+    } else if return_leaf_count > options.max_solver_checked_leaves {
         let detail = format!(
             "{side} return leaf count ({return_leaf_count}) exceeds obligation check budget ({})",
             options.max_solver_checked_leaves
@@ -1264,6 +1286,9 @@ where
 
 /// Evaluate structural exit completeness, domain coverage, path exclusivity,
 /// overlap consistency, and opt-in leaf reachability for one lowered function.
+///
+/// `paths` are treated as untrusted: coverage and exclusivity are always
+/// checked by the solver (bounded by `max_solver_checked_leaves`).
 #[must_use]
 pub fn check_side_path_obligations(
     side: &str,
@@ -1272,7 +1297,8 @@ pub fn check_side_path_obligations(
     options: SymbolicVerificationOptions,
 ) -> SidePathObligationReport {
     let mut runner = default_solver_sat;
-    check_side_path_obligations_with_runner(side, paths, domain, options, &mut runner)
+    // The caller's paths carry no provenance, so nothing is trusted by construction.
+    check_side_path_obligations_with_runner(side, paths, domain, options, false, &mut runner)
 }
 
 fn side_exclusivity_discharged(report: &SidePathObligationReport, policy: OverlapPolicy) -> bool {
@@ -1482,6 +1508,19 @@ fn summarize_obligation_failure(obligations: &SymbolicPathObligationReport) -> S
     "symbolic path obligations were not discharged".to_string()
 }
 
+/// Where a [`LoweredFunctionPaths`] pair came from, which decides whether its
+/// coverage/exclusivity may be taken by construction and whether it can back a
+/// proof at all.
+enum PathProvenance {
+    /// Produced by this crate's AST lowering of exactly the bodies being compared.
+    AstLowered,
+    /// Supplied by a caller and NOT shown to be the lowering of the bodies. The
+    /// path obligations are still solver-checked and reported, but the paths can
+    /// never support an equivalence verdict: nothing ties their return values to
+    /// the function bodies.
+    Unverified(String),
+}
+
 fn evaluate_lowered_paths_with_runner<F>(
     prehir: &PreHirFunction,
     hir: &HirFunction,
@@ -1490,12 +1529,13 @@ fn evaluate_lowered_paths_with_runner<F>(
     hir_paths: &LoweredFunctionPaths,
     options: SymbolicVerificationOptions,
     domain: Option<SymbolicDomainAssumption>,
-    from_ast_lowering: bool,
+    provenance: PathProvenance,
     run_sat: &mut F,
 ) -> SymbolicEquivalenceReport
 where
     F: FnMut(&SymExpr) -> Result<SatResult, String>,
 {
+    let from_ast_lowering = matches!(provenance, PathProvenance::AstLowered);
     let explored_paths = (prehir_paths.leaves.len() + hir_paths.leaves.len()) as u64;
     let max_paths = Some(
         prehir_paths
@@ -1518,6 +1558,7 @@ where
         prehir_paths,
         valid_domain_expr,
         options,
+        from_ast_lowering,
         run_sat,
     );
     let hir_side = check_side_path_obligations_with_runner(
@@ -1525,6 +1566,7 @@ where
         hir_paths,
         valid_domain_expr,
         options,
+        from_ast_lowering,
         run_sat,
     );
 
@@ -1638,6 +1680,18 @@ where
             Some(obligations),
             domain_info.assumptions,
             unresolved,
+            explored_paths,
+            max_paths,
+            reason,
+        );
+    }
+
+    if let PathProvenance::Unverified(reason) = provenance {
+        return inconclusive_report(
+            None,
+            Some(obligations),
+            domain_info.assumptions,
+            Vec::new(),
             explored_paths,
             max_paths,
             reason,
@@ -1925,33 +1979,9 @@ where
 
     let domain = build_domain(&domain_info.param_vars);
 
-    let prehir_paths = match lower_sym::prehir::lower_paths_checked(
-        &prehir.body,
-        &prehir.params,
-        &prehir.locals,
-        &domain_info.param_vars,
-    ) {
+    let (prehir_paths, hir_paths) = match lower_both_sides(prehir, hir, &domain_info) {
         Ok(paths) => paths,
-        Err(err) => {
-            return map_lowering_error("PreHIR", err, domain_info.assumptions, None, 0);
-        }
-    };
-    let hir_paths = match lower_sym::hir::lower_paths_checked(
-        &hir.body,
-        &hir.params,
-        &hir.locals,
-        &domain_info.param_vars,
-    ) {
-        Ok(paths) => paths,
-        Err(err) => {
-            return map_lowering_error(
-                "HIR",
-                err,
-                domain_info.assumptions,
-                None,
-                prehir_paths.leaves.len() as u64,
-            );
-        }
+        Err(report) => return *report,
     };
 
     let mut runner = default_solver_sat;
@@ -1963,14 +1993,62 @@ where
         &hir_paths,
         options,
         domain,
-        true,
+        PathProvenance::AstLowered,
         &mut runner,
     )
 }
 
-/// Verify equivalence directly from pre-lowered [`LoweredFunctionPaths`] built
-/// over the caller-supplied `param_vars` (shared across `prehir_paths`,
-/// `hir_paths`, and any `domain` predicate).
+/// Lower both bodies over the shared parameter variables in `domain_info`.
+fn lower_both_sides(
+    prehir: &PreHirFunction,
+    hir: &HirFunction,
+    domain_info: &PreparedInputDomain,
+) -> Result<(LoweredFunctionPaths, LoweredFunctionPaths), Box<SymbolicEquivalenceReport>> {
+    let prehir_paths = lower_sym::prehir::lower_paths_checked(
+        &prehir.body,
+        &prehir.params,
+        &prehir.locals,
+        &domain_info.param_vars,
+    )
+    .map_err(|err| {
+        Box::new(map_lowering_error(
+            "PreHIR",
+            err,
+            domain_info.assumptions.clone(),
+            None,
+            0,
+        ))
+    })?;
+    let hir_paths = lower_sym::hir::lower_paths_checked(
+        &hir.body,
+        &hir.params,
+        &hir.locals,
+        &domain_info.param_vars,
+    )
+    .map_err(|err| {
+        Box::new(map_lowering_error(
+            "HIR",
+            err,
+            domain_info.assumptions.clone(),
+            None,
+            prehir_paths.leaves.len() as u64,
+        ))
+    })?;
+    Ok((prehir_paths, hir_paths))
+}
+
+/// Verify equivalence from pre-lowered [`LoweredFunctionPaths`] built over the
+/// caller-supplied `param_vars` (shared across `prehir_paths`, `hir_paths`, and
+/// any `domain` predicate).
+///
+/// The supplied paths are never trusted: both bodies are re-lowered over the
+/// same `param_vars` and the supplied paths must be identical to that lowering.
+/// When they are, the call is exactly [`check_symbolic_equivalence_with_domain`].
+/// When they are not, their path obligations are still solver-checked and
+/// reported, but the verdict is capped at `Inconclusive`, because nothing ties
+/// the supplied return values to the function bodies (`return x` and
+/// `return x + 1` would otherwise "prove" equal from two identical caller-built
+/// `x` leaves).
 #[must_use]
 pub fn check_lowered_paths_equivalence(
     prehir: &PreHirFunction,
@@ -2036,6 +2114,25 @@ pub fn check_lowered_paths_equivalence(
     }
     domain_info.param_vars = param_vars.to_vec();
 
+    if lower_sym::prehir::contains_loop(&prehir.body) || lower_sym::hir::contains_loop(&hir.body) {
+        let reason = UnsupportedReason::ContainsLoop;
+        let detail = reason.to_string();
+        return unsupported_report(None, None, Vec::new(), Vec::new(), 0, None, reason, detail);
+    }
+    let (relowered_pre, relowered_hir) = match lower_both_sides(prehir, hir, &domain_info) {
+        Ok(paths) => paths,
+        Err(report) => return *report,
+    };
+    let provenance = if &relowered_pre == prehir_paths && &relowered_hir == hir_paths {
+        PathProvenance::AstLowered
+    } else {
+        PathProvenance::Unverified(
+            "supplied paths are not the lowering of the supplied function bodies; \
+             they cannot support an equivalence proof"
+                .to_string(),
+        )
+    };
+
     let mut runner = default_solver_sat;
     evaluate_lowered_paths_with_runner(
         prehir,
@@ -2045,7 +2142,7 @@ pub fn check_lowered_paths_equivalence(
         hir_paths,
         options,
         domain,
-        false,
+        provenance,
         &mut runner,
     )
 }
@@ -4405,7 +4502,7 @@ mod tests {
                 &paths,
                 options,
                 Some(dom),
-                false,
+                super::PathProvenance::Unverified("hand-built test paths".to_string()),
                 &mut runner,
             );
             assert_eq!(

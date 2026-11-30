@@ -11,8 +11,8 @@ use fission_dir::report::UnsupportedReason;
 use fission_dir::symbolic::{
     DomainNonVacuityStatus, ObligationStatus, OverlapPolicy, SymbolicDomainAssumption,
     SymbolicOutcome, SymbolicVerificationOptions, check_lowered_paths_equivalence,
-    check_symbolic_equivalence_report, check_symbolic_equivalence_with_domain,
-    check_symbolic_equivalence_with_options,
+    check_side_path_obligations, check_symbolic_equivalence_report,
+    check_symbolic_equivalence_with_domain, check_symbolic_equivalence_with_options,
 };
 use fission_midend_core::ir::{
     HirBinaryOp, HirExpr, HirFunction, HirStmt, NirBinding, NirBindingOrigin, NirType,
@@ -180,10 +180,51 @@ fn valid_acyclic_diamonds_and_backward_goto_joins_discharge_obligations() {
     );
     assert_eq!(oblig.prehir.return_leaf_count, 2);
     assert_eq!(oblig.hir.return_leaf_count, 3);
-    assert_eq!(oblig.prehir.path_coverage, ObligationStatus::Discharged);
-    assert_eq!(oblig.prehir.path_exclusivity, ObligationStatus::Discharged);
-    assert_eq!(oblig.hir.path_coverage, ObligationStatus::Discharged);
-    assert_eq!(oblig.hir.path_exclusivity, ObligationStatus::Discharged);
+    // Lowered paths are covered and exclusive by construction: no solver work.
+    assert_eq!(
+        oblig.prehir.path_coverage,
+        ObligationStatus::DischargedByConstruction
+    );
+    assert_eq!(
+        oblig.prehir.path_exclusivity,
+        ObligationStatus::DischargedByConstruction
+    );
+    assert_eq!(
+        oblig.hir.path_coverage,
+        ObligationStatus::DischargedByConstruction
+    );
+    assert_eq!(
+        oblig.hir.path_exclusivity,
+        ObligationStatus::DischargedByConstruction
+    );
+
+    // The opt-in independent solver check agrees with the construction argument.
+    let checked = check_symbolic_equivalence_with_options(
+        &pre,
+        &hir,
+        SymbolicVerificationOptions {
+            solver_check_lowered_paths: true,
+            ..SymbolicVerificationOptions::default()
+        },
+    );
+    assert_eq!(checked.outcome, SymbolicOutcome::Equivalent);
+    let checked_oblig = checked.path_obligations.expect("path obligations");
+    assert_eq!(
+        checked_oblig.prehir.path_coverage,
+        ObligationStatus::Discharged
+    );
+    assert_eq!(
+        checked_oblig.prehir.path_exclusivity,
+        ObligationStatus::Discharged
+    );
+    assert_eq!(
+        checked_oblig.hir.path_coverage,
+        ObligationStatus::Discharged
+    );
+    assert_eq!(
+        checked_oblig.hir.path_exclusivity,
+        ObligationStatus::Discharged
+    );
 
     let foundation = FoundationIdentity {
         model_version: 1,
@@ -399,6 +440,28 @@ fn overlapping_leaves_enforce_exclusivity_and_consistency_policies() {
         Some(ObligationStatus::Discharged)
     );
 
+    // Obligation level: the overlap is consistent, and `AllowConsistentOverlap`
+    // accepts it for the obligation report.
+    let side = check_side_path_obligations(
+        "PreHIR",
+        &consistent_overlap,
+        None,
+        SymbolicVerificationOptions {
+            overlap_policy: OverlapPolicy::AllowConsistentOverlap,
+            ..SymbolicVerificationOptions::default()
+        },
+    );
+    assert!(matches!(
+        side.path_exclusivity,
+        ObligationStatus::Failed { .. }
+    ));
+    assert_eq!(
+        side.overlap_value_consistency,
+        Some(ObligationStatus::Discharged)
+    );
+
+    // Verdict level: hand-built paths are not the lowering of the bodies, so
+    // they cannot back an equivalence proof even under the tolerant policy.
     let tolerant_rep = check_lowered_paths_equivalence(
         &pre,
         &hir,
@@ -411,9 +474,8 @@ fn overlapping_leaves_enforce_exclusivity_and_consistency_policies() {
         },
         None,
     );
-    assert_eq!(tolerant_rep.outcome, SymbolicOutcome::Equivalent);
-    assert_eq!(tolerant_rep.band(), AssuranceBand::ConditionallyProven);
-    assert!(!tolerant_rep.is_unconditionally_proven());
+    assert_eq!(tolerant_rep.verdict, ValidationVerdict::Inconclusive);
+    assert!(!tolerant_rep.is_proven());
 
     // Conflicting overlap: leaf 1 returns `x ^ 1` when `4 <= x < 8`.
     let conflicting_overlap = LoweredFunctionPaths {
@@ -858,6 +920,7 @@ fn path_exploration_and_obligation_budget_caps_stay_unproven() {
         &two_branch_pre,
         &hir_const,
         SymbolicVerificationOptions {
+            solver_check_lowered_paths: true,
             max_solver_checked_leaves: 1,
             ..SymbolicVerificationOptions::default()
         },
@@ -875,4 +938,209 @@ fn path_exploration_and_obligation_budget_caps_stay_unproven() {
             .iter()
             .any(|e| { e.kind == UnresolvedEffectKind::PathBudget })
     );
+}
+
+fn pre_eq_const(name: &str, val: i64, ty: &NirType) -> PreHirExpr {
+    PreHirExpr::Binary {
+        op: PreHirBinaryOp::Eq,
+        lhs: Box::new(PreHirExpr::Var(name.to_string())),
+        rhs: Box::new(PreHirExpr::Const(val, ty.clone())),
+        ty: NirType::Bool,
+    }
+}
+
+fn hir_eq_const(name: &str, val: i64, ty: &NirType) -> HirExpr {
+    HirExpr::Binary {
+        op: HirBinaryOp::Eq,
+        lhs: Box::new(HirExpr::Var(name.to_string())),
+        rhs: Box::new(HirExpr::Const(val, ty.clone())),
+        ty: NirType::Bool,
+    }
+}
+
+/// `if (x == 0) return 0; if (x == 1) return 1; ... return n;` -- `n + 1` leaves.
+fn chain_functions(n: i64) -> (PreHirFunction, HirFunction) {
+    let u16 = NirType::Int {
+        bits: 16,
+        signed: false,
+    };
+    let mut pre_body = Vec::new();
+    let mut hir_body = Vec::new();
+    for i in 0..n {
+        pre_body.push(PreHirStmt::If {
+            cond: pre_eq_const("x", i, &u16),
+            then_body: vec![PreHirStmt::Return(Some(PreHirExpr::Const(i, u16.clone())))].into(),
+            else_body: Vec::new().into(),
+        });
+        hir_body.push(HirStmt::If {
+            cond: hir_eq_const("x", i, &u16),
+            then_body: vec![HirStmt::Return(Some(HirExpr::Const(i, u16.clone())))].into(),
+            else_body: Vec::new().into(),
+        });
+    }
+    pre_body.push(PreHirStmt::Return(Some(PreHirExpr::Const(n, u16.clone()))));
+    hir_body.push(HirStmt::Return(Some(HirExpr::Const(n, u16.clone()))));
+    (
+        PreHirFunction {
+            return_type: u16.clone(),
+            params: vec![pre_param("x", u16.clone(), 0)],
+            body: pre_body,
+            ..Default::default()
+        },
+        HirFunction {
+            return_type: u16.clone(),
+            params: vec![hir_param("x", u16, 0)],
+            body: hir_body,
+            ..Default::default()
+        },
+    )
+}
+
+#[test]
+fn caller_supplied_paths_that_do_not_match_the_bodies_are_never_equivalent() {
+    // Bodies differ: `return x` vs `return x + 1`.
+    let u4 = u4_ty();
+    let pre = PreHirFunction {
+        return_type: u4.clone(),
+        params: vec![pre_param("x", u4.clone(), 0)],
+        body: vec![PreHirStmt::Return(Some(PreHirExpr::Var("x".to_string())))],
+        ..Default::default()
+    };
+    let hir = HirFunction {
+        return_type: u4.clone(),
+        params: vec![hir_param("x", u4.clone(), 0)],
+        body: vec![HirStmt::Return(Some(HirExpr::Binary {
+            op: HirBinaryOp::Add,
+            lhs: Box::new(HirExpr::Var("x".to_string())),
+            rhs: Box::new(HirExpr::Const(1, u4)),
+            ty: u4_ty(),
+        }))],
+        ..Default::default()
+    };
+    // Sanity: the lowering-driven entry point sees the divergence.
+    assert!(matches!(
+        check_symbolic_equivalence_report(&pre, &hir).outcome,
+        SymbolicOutcome::Diverged(_)
+    ));
+
+    // A caller builds paths claiming both bodies return `x`.
+    let x = SymExpr::new_var("x", 4);
+    let claim_identity = LoweredFunctionPaths {
+        leaves: vec![SymbolicPathLeaf {
+            path_cond: SymExpr::Const { val: 1, size: 1 },
+            exit: SymbolicExitKind::ReturnValue(x.clone()),
+        }],
+        explored_steps: 1,
+        budget_limit: PATH_EXPLORE_BUDGET,
+        return_bits: Some(4),
+    };
+    let rep = check_lowered_paths_equivalence(
+        &pre,
+        &hir,
+        &claim_identity,
+        &claim_identity,
+        std::slice::from_ref(&x),
+        SymbolicVerificationOptions::default(),
+        None,
+    );
+    assert_ne!(rep.verdict, ValidationVerdict::Equivalent);
+    assert_ne!(rep.outcome, SymbolicOutcome::Equivalent);
+    assert!(!rep.is_proven());
+    assert_ne!(rep.evidence.strength, EvidenceStrength::Universal);
+}
+
+#[test]
+fn caller_supplied_paths_that_match_the_bodies_keep_their_verdict() {
+    let u4 = u4_ty();
+    let pre = PreHirFunction {
+        return_type: u4.clone(),
+        params: vec![pre_param("x", u4.clone(), 0)],
+        body: vec![PreHirStmt::Return(Some(PreHirExpr::Var("x".to_string())))],
+        ..Default::default()
+    };
+    let hir = HirFunction {
+        return_type: u4.clone(),
+        params: vec![hir_param("x", u4, 0)],
+        body: vec![HirStmt::Return(Some(HirExpr::Var("x".to_string())))],
+        ..Default::default()
+    };
+    let x = SymExpr::new_var("x", 4);
+    let pre_paths = lower_sym::prehir::lower_paths(
+        &pre.body,
+        &pre.params,
+        &pre.locals,
+        std::slice::from_ref(&x),
+    )
+    .expect("lower pre");
+    let hir_paths = lower_sym::hir::lower_paths(
+        &hir.body,
+        &hir.params,
+        &hir.locals,
+        std::slice::from_ref(&x),
+    )
+    .expect("lower hir");
+    let rep = check_lowered_paths_equivalence(
+        &pre,
+        &hir,
+        &pre_paths,
+        &hir_paths,
+        std::slice::from_ref(&x),
+        SymbolicVerificationOptions::default(),
+        None,
+    );
+    assert_eq!(rep.outcome, SymbolicOutcome::Equivalent);
+    assert!(rep.is_unconditionally_proven());
+}
+
+#[test]
+fn lowered_paths_are_covered_and_exclusive_by_construction_without_solver_work() {
+    // 512 leaves exceeds the 256-leaf solver-check budget; the verdict must not
+    // depend on that budget because AST lowering partitions the domain by
+    // construction (each `If` forks on `c` / `!c` under the same prefix).
+    let (pre, hir) = chain_functions(511);
+    let rep = check_symbolic_equivalence_report(&pre, &hir);
+    assert_eq!(rep.outcome, SymbolicOutcome::Equivalent);
+    assert_eq!(rep.verdict, ValidationVerdict::Equivalent);
+    assert_eq!(rep.evidence.strength, EvidenceStrength::Universal);
+    let oblig = rep.path_obligations.expect("obligations");
+    assert_eq!(oblig.prehir.return_leaf_count, 512);
+    assert_eq!(
+        oblig.prehir.path_coverage,
+        ObligationStatus::DischargedByConstruction
+    );
+    assert_eq!(
+        oblig.prehir.path_exclusivity,
+        ObligationStatus::DischargedByConstruction
+    );
+    assert!(oblig.all_required_discharged);
+}
+
+#[test]
+fn opt_in_solver_checks_independently_discharge_lowered_paths() {
+    let (pre, hir) = chain_functions(15);
+    let rep = check_symbolic_equivalence_with_options(
+        &pre,
+        &hir,
+        SymbolicVerificationOptions {
+            solver_check_lowered_paths: true,
+            ..SymbolicVerificationOptions::default()
+        },
+    );
+    assert_eq!(rep.outcome, SymbolicOutcome::Equivalent);
+    let oblig = rep.path_obligations.expect("obligations");
+    assert_eq!(oblig.prehir.path_coverage, ObligationStatus::Discharged);
+    assert_eq!(oblig.prehir.path_exclusivity, ObligationStatus::Discharged);
+    assert_eq!(oblig.hir.path_coverage, ObligationStatus::Discharged);
+
+    // The opt-in checks keep their budget: past it they do not discharge.
+    let (pre, hir) = chain_functions(511);
+    let over = check_symbolic_equivalence_with_options(
+        &pre,
+        &hir,
+        SymbolicVerificationOptions {
+            solver_check_lowered_paths: true,
+            ..SymbolicVerificationOptions::default()
+        },
+    );
+    assert_eq!(over.verdict, ValidationVerdict::Inconclusive);
 }
