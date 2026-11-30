@@ -155,19 +155,33 @@ impl<'a> PreviewBuilder<'a> {
 
     /// Whether the upper 32 bits of the register read `vn`, being lowered at
     /// the current site, are consumed. See `param_width_evidence`.
+    ///
+    /// The answer is a pure function of the read's site and varnode, and the
+    /// same read is lowered many times (speculative lowering, inlining), so it
+    /// is computed once.
     fn register_read_upper_half_is_consumed(&self, vn: &Varnode) -> bool {
-        self.current_lowering_site.is_some_and(|site| {
-            let index = self.register_param_use_index.get_or_init(|| {
-                std::rc::Rc::new(param_width_evidence::SsaUseIndex::build(&self.scalar_ssa))
-            });
-            param_width_evidence::upper_half_of_read_is_consumed(
-                self.pcode,
-                &self.scalar_ssa,
-                index,
-                site,
-                vn,
-            )
-        })
+        let Some(site) = self.current_lowering_site else {
+            return false;
+        };
+        let key = (site.block_idx, site.op_idx, vn.space_id, vn.offset, vn.size);
+        if let Some(&known) = self.register_param_consumed_cache.borrow().get(&key) {
+            return known;
+        }
+        let index = self.register_param_use_index.get_or_init(|| {
+            std::rc::Rc::new(param_width_evidence::SsaUseIndex::build(&self.scalar_ssa))
+        });
+        let consumed = param_width_evidence::upper_half_of_read_is_consumed(
+            self.pcode,
+            &self.scalar_ssa,
+            index,
+            &self.register_param_walk_budget,
+            site,
+            vn,
+        );
+        self.register_param_consumed_cache
+            .borrow_mut()
+            .insert(key, consumed);
+        consumed
     }
 
     /// Fold one entry-register read into the parameter's width.
@@ -188,19 +202,19 @@ impl<'a> PreviewBuilder<'a> {
         if read_bits == 0 {
             return;
         }
-        let evidence = if read_bits <= 32 || self.register_read_upper_half_is_consumed(vn) {
-            Some(read_bits)
-        } else {
-            None
-        };
         let before = self
             .register_param_width_evidence
             .get(&param_index)
             .copied();
-        let Some(target_bits) = evidence.filter(|bits| before.is_none_or(|known| *bits > known))
-        else {
+        // A read no wider than what is already proved cannot add evidence;
+        // skip the SSA walk for it.
+        if before.is_some_and(|known| read_bits <= known) {
             return;
-        };
+        }
+        if read_bits > 32 && !self.register_read_upper_half_is_consumed(vn) {
+            return;
+        }
+        let target_bits = read_bits;
         self.register_param_width_undo.push(RegisterParamWidthUndo {
             param_index,
             evidence_before: before,

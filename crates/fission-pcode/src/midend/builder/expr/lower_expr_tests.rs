@@ -6608,3 +6608,43 @@ fn register_param_stays_32_bit_when_a_right_shift_then_mask_keeps_only_the_low_h
     ];
     assert_rdi_stays_32_bit_at_every_read(&ops, &[1]);
 }
+
+#[test]
+fn register_param_proof_is_withheld_once_the_function_walk_budget_is_spent() {
+    // The same branch-on-flag shape that proves 64 bits, with no steps left:
+    // exhausting the budget is "not proved", never a widening.
+    let edi = register(0x38, 4);
+    let rdi = register(0x38, 8);
+    let ops = vec![
+        edi_entry_read(),
+        op(
+            1,
+            PcodeOpcode::IntEqual,
+            Some(unique_sized(0xa800, 1)),
+            vec![rdi.clone(), constant(0)],
+        ),
+        cbranch_on(2, unique_sized(0xa800, 1)),
+    ];
+    let pcode = pcode_function(vec![block_at(0x1000, 0, ops)]);
+    let options = sysv_x64_test_options();
+    let mut builder = PreviewBuilder::new(&pcode, &options, None);
+    builder.entry_arity = 1;
+    builder.register_param_walk_budget.set(0);
+    builder.current_lowering_site = Some(LoweringSite {
+        block_idx: 0,
+        op_idx: 0,
+    });
+    builder.register_param(&edi);
+    builder.current_lowering_site = Some(LoweringSite {
+        block_idx: 0,
+        op_idx: 1,
+    });
+    builder.register_param(&rdi);
+    assert_eq!(
+        builder.params[&0].ty,
+        NirType::Int {
+            bits: 32,
+            signed: false
+        }
+    );
+}

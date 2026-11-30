@@ -54,6 +54,10 @@ const UPPER_HALF_START_BIT: u32 = 32;
 /// "not consumed": no proof, no widening.
 const VISIT_BUDGET: usize = 8192;
 
+/// Bound on the steps all reads of one function may take together; a function
+/// that spends it gets no further proofs.
+pub(crate) const FUNCTION_VISIT_BUDGET: usize = 200_000;
+
 /// Bit `i` set: bit `i` of the value may derive from the read's upper half.
 type Taint = u64;
 
@@ -67,6 +71,16 @@ enum Transfer {
     ObservedIfResultUsed,
     /// The result's bits derive from the tainted bits as given.
     Carried(Taint),
+}
+
+/// Take one step from a function's shared budget; `false` when it is spent.
+fn spend(budget: &std::cell::Cell<usize>) -> bool {
+    let left = budget.get();
+    if left == 0 {
+        return false;
+    }
+    budget.set(left - 1);
+    true
 }
 
 fn size_mask(bits: u32) -> u64 {
@@ -333,6 +347,7 @@ pub(in crate::midend::builder) fn upper_half_of_read_is_consumed(
     pcode: &PcodeFunction,
     ssa: &NirScalarSsa,
     index: &SsaUseIndex,
+    function_budget: &std::cell::Cell<usize>,
     site: LoweringSite,
     vn: &Varnode,
 ) -> bool {
@@ -382,7 +397,7 @@ pub(in crate::midend::builder) fn upper_half_of_read_is_consumed(
     let mut visited = 0usize;
     while let Some((use_site, mask)) = pending.pop() {
         visited += 1;
-        if visited > VISIT_BUDGET {
+        if visited > VISIT_BUDGET || !spend(function_budget) {
             return false;
         }
         let Some(user) = pcode
@@ -456,7 +471,7 @@ pub(in crate::midend::builder) fn upper_half_of_read_is_consumed(
         }
         while let Some((value, value_mask)) = values.pop() {
             visited += 1;
-            if visited > VISIT_BUDGET {
+            if visited > VISIT_BUDGET || !spend(function_budget) {
                 return false;
             }
             let seen = explored.entry(value).or_insert(0);

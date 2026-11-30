@@ -416,6 +416,10 @@ impl<'a> PreviewBuilder<'a> {
             register_param_aliases,
             register_param_width_evidence: HashMap::default(),
             register_param_width_undo: Vec::new(),
+            register_param_walk_budget: std::cell::Cell::new(
+                memory::param_width_evidence::FUNCTION_VISIT_BUDGET,
+            ),
+            register_param_consumed_cache: std::cell::RefCell::new(HashMap::default()),
             register_param_use_index: std::cell::OnceCell::new(),
             entry_arity,
             declared_variadic_fixed_arity,

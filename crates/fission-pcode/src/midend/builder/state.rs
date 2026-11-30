@@ -188,6 +188,13 @@ pub(crate) struct PreviewBuilder<'a> {
     /// binding types derived from it, so speculative lowering that is later
     /// discarded can restore both. Only real changes are logged.
     pub(crate) register_param_width_undo: Vec<RegisterParamWidthUndo>,
+    /// Memo of `register_read_upper_half_is_consumed`, keyed by the reading
+    /// site and the register varnode.
+    /// Steps left for width-evidence walks, shared by every read of the
+    /// function.
+    pub(crate) register_param_walk_budget: std::cell::Cell<usize>,
+    pub(crate) register_param_consumed_cache:
+        std::cell::RefCell<HashMap<(usize, usize, u64, u64, u32), bool>>,
     /// Reverse def-use over `scalar_ssa` for width-evidence queries, built on
     /// first use.
     pub(crate) register_param_use_index:
