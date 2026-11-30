@@ -1218,8 +1218,10 @@ pub(crate) fn apply_subvar_flow_pass_with_stats(
         }
     }
 
-    let mut candidates: Vec<(String, u64)> = candidate_set.into_iter().collect();
-    candidates.sort();
+    // Candidate order is main's: `FxBuildHasher` is deterministic, so iterating the same
+    // insertion sequence reproduces it exactly. Sorting here would change which candidate
+    // claims shared variables first and the order of the declared locals.
+    let candidates: Vec<(String, u64)> = candidate_set.into_iter().collect();
 
     if candidates.is_empty() {
         return (false, stats);
@@ -1253,10 +1255,7 @@ pub(crate) fn apply_subvar_flow_pass_with_stats(
             &mut stats,
         ) {
             stats.candidates_applied += 1;
-            let mut sorted_replacements: Vec<(&String, &ReplaceVar)> =
-                solver.varmap.iter().collect();
-            sorted_replacements.sort_by(|(a, _), (b, _)| a.cmp(b));
-            for (_, replace_var) in sorted_replacements {
+            for replace_var in solver.varmap.values() {
                 if local_names.insert(replace_var.new_name.clone()) {
                     // A leaf nothing in the body assigns (a formal, typically) is
                     // read through the new name, so the new name must be given its
@@ -1277,11 +1276,20 @@ pub(crate) fn apply_subvar_flow_pass_with_stats(
                 }
             }
 
-            // If this solution collides with buffered rewrites in `pending_varmap`, flush
-            // buffered rewrites first before merging, then mark only affected co-occurring
-            // variables stale so independent components require zero index rebuilds.
-            let conflicts_with_pending =
-                solver.varmap.keys().any(|k| pending_varmap.contains_key(k));
+            // Main rewrites the body after every applied candidate, so the next candidate
+            // sees (and is rewritten against) the previous one's result. Batching is only
+            // equivalent while the solutions touch disjoint statements: `rewrite_expr` picks
+            // a Binary's type from whichever operand is narrowed, so one statement holding
+            // variables of two solutions rewrites differently in one shot than in two.
+            // `stale_vars` holds every variable pending rewrites touch plus everything that
+            // shares a statement with one, so a new key in it (or one already pending) means
+            // the pending rewrites must land first. The dest keys `trace_forward` adds to
+            // `varmap` are never use-queried, which is why this checks the merged keys here
+            // rather than relying on the query-time flush.
+            let conflicts_with_pending = solver
+                .varmap
+                .keys()
+                .any(|k| pending_varmap.contains_key(k) || stale_vars.contains(k));
             if conflicts_with_pending && !pending_varmap.is_empty() {
                 rewrite_stmts(&mut func.body, &pending_varmap);
                 stats.rewrite_passes += 1;
@@ -1316,6 +1324,9 @@ pub(crate) fn apply_subvar_flow_pass_with_stats(
 pub fn apply_subvar_flow_pass(func: &mut PreHirFunction) -> bool {
     apply_subvar_flow_pass_with_stats(func).0
 }
+
+#[cfg(test)]
+mod legacy_main;
 
 #[cfg(test)]
 mod tests {
@@ -1742,584 +1753,6 @@ mod tests {
         assert!(check_back(&xor_map, 0xff00));
     }
 
-    // --- Legacy O(N^2) / whole-tree reference implementation for differential validation ---
-
-    fn legacy_collect_assignments(
-        stmts: &[PreHirStmt],
-        assigns: &mut Vec<AssignInfo>,
-        multi_def: &mut HashSet<String>,
-    ) {
-        for stmt in stmts {
-            match stmt {
-                PreHirStmt::Assign {
-                    lhs: PreHirLValue::Var(name),
-                    rhs,
-                } => {
-                    if assigns.iter().any(|a| &a.lhs == name) {
-                        multi_def.insert(name.clone());
-                    }
-                    assigns.push(AssignInfo {
-                        lhs: name.clone(),
-                        rhs: rhs.clone(),
-                    });
-                }
-                PreHirStmt::Block(body)
-                | PreHirStmt::While { body, .. }
-                | PreHirStmt::DoWhile { body, .. } => {
-                    legacy_collect_assignments(body, assigns, multi_def);
-                }
-                PreHirStmt::For {
-                    init, update, body, ..
-                } => {
-                    if let Some(i) = init {
-                        legacy_collect_assignments(
-                            std::slice::from_ref(i.as_ref()),
-                            assigns,
-                            multi_def,
-                        );
-                    }
-                    if let Some(u) = update {
-                        legacy_collect_assignments(
-                            std::slice::from_ref(u.as_ref()),
-                            assigns,
-                            multi_def,
-                        );
-                    }
-                    legacy_collect_assignments(body, assigns, multi_def);
-                }
-                PreHirStmt::If {
-                    then_body,
-                    else_body,
-                    ..
-                } => {
-                    legacy_collect_assignments(then_body, assigns, multi_def);
-                    legacy_collect_assignments(else_body, assigns, multi_def);
-                }
-                PreHirStmt::Switch { cases, default, .. } => {
-                    for case in cases {
-                        legacy_collect_assignments(&case.body, assigns, multi_def);
-                    }
-                    legacy_collect_assignments(default, assigns, multi_def);
-                }
-                _ => {}
-            }
-        }
-    }
-
-    fn legacy_expr_contains_var(expr: &PreHirExpr, var_name: &str, visits: &mut usize) -> bool {
-        *visits += 1;
-        match expr {
-            PreHirExpr::Var(name) => name == var_name,
-            PreHirExpr::Cast { expr, .. }
-            | PreHirExpr::Unary { expr, .. }
-            | PreHirExpr::Load { ptr: expr, .. }
-            | PreHirExpr::PtrOffset { base: expr, .. }
-            | PreHirExpr::AggregateCopy { src: expr, .. }
-            | PreHirExpr::FieldAccess { base: expr, .. } => {
-                legacy_expr_contains_var(expr, var_name, visits)
-            }
-            PreHirExpr::Binary { lhs, rhs, .. } => {
-                legacy_expr_contains_var(lhs, var_name, visits)
-                    || legacy_expr_contains_var(rhs, var_name, visits)
-            }
-            PreHirExpr::Call { args, .. } => args
-                .iter()
-                .any(|arg| legacy_expr_contains_var(arg, var_name, visits)),
-            PreHirExpr::Index { base, index, .. } => {
-                legacy_expr_contains_var(base, var_name, visits)
-                    || legacy_expr_contains_var(index, var_name, visits)
-            }
-            PreHirExpr::Select {
-                cond,
-                then_expr,
-                else_expr,
-                ..
-            } => {
-                legacy_expr_contains_var(cond, var_name, visits)
-                    || legacy_expr_contains_var(then_expr, var_name, visits)
-                    || legacy_expr_contains_var(else_expr, var_name, visits)
-            }
-            _ => false,
-        }
-    }
-
-    fn legacy_find_uses(
-        stmts: &[PreHirStmt],
-        var_name: &str,
-        uses: &mut Vec<UseInfo>,
-        stmt_scans: &mut usize,
-        expr_visits: &mut usize,
-    ) {
-        for stmt in stmts {
-            *stmt_scans += 1;
-            match stmt {
-                PreHirStmt::Assign {
-                    lhs: PreHirLValue::Var(dest),
-                    rhs,
-                } => legacy_analyze_expr_use(rhs, var_name, Some(dest), uses, expr_visits),
-                PreHirStmt::Assign { lhs, rhs } => {
-                    match lhs {
-                        PreHirLValue::Var(_) => {}
-                        PreHirLValue::Deref { ptr, .. } => {
-                            if legacy_expr_contains_var(ptr, var_name, expr_visits) {
-                                uses.push(UseInfo {
-                                    context: UseContext::Incompatible,
-                                });
-                            }
-                        }
-                        PreHirLValue::Index { base, index, .. } => {
-                            if legacy_expr_contains_var(base, var_name, expr_visits)
-                                || legacy_expr_contains_var(index, var_name, expr_visits)
-                            {
-                                uses.push(UseInfo {
-                                    context: UseContext::Incompatible,
-                                });
-                            }
-                        }
-                        PreHirLValue::FieldAccess { base, .. } => {
-                            if legacy_expr_contains_var(base, var_name, expr_visits) {
-                                uses.push(UseInfo {
-                                    context: UseContext::Incompatible,
-                                });
-                            }
-                        }
-                    }
-                    legacy_analyze_expr_use(rhs, var_name, None, uses, expr_visits);
-                }
-                PreHirStmt::Expr(expr) => {
-                    legacy_analyze_expr_use(expr, var_name, None, uses, expr_visits)
-                }
-                PreHirStmt::Return(Some(expr)) => {
-                    if legacy_expr_contains_var(expr, var_name, expr_visits) {
-                        if let PreHirExpr::Var(name) = expr {
-                            if name == var_name {
-                                uses.push(UseInfo {
-                                    context: UseContext::Return,
-                                });
-                                continue;
-                            }
-                        }
-                        uses.push(UseInfo {
-                            context: UseContext::Incompatible,
-                        });
-                    }
-                }
-                PreHirStmt::Block(body) => {
-                    legacy_find_uses(body, var_name, uses, stmt_scans, expr_visits)
-                }
-                PreHirStmt::While { cond, body } => {
-                    legacy_analyze_expr_use(cond, var_name, None, uses, expr_visits);
-                    legacy_find_uses(body, var_name, uses, stmt_scans, expr_visits);
-                }
-                PreHirStmt::DoWhile { body, cond } => {
-                    legacy_find_uses(body, var_name, uses, stmt_scans, expr_visits);
-                    legacy_analyze_expr_use(cond, var_name, None, uses, expr_visits);
-                }
-                PreHirStmt::For {
-                    init,
-                    cond,
-                    update,
-                    body,
-                } => {
-                    if let Some(i) = init {
-                        legacy_find_uses(
-                            std::slice::from_ref(i.as_ref()),
-                            var_name,
-                            uses,
-                            stmt_scans,
-                            expr_visits,
-                        );
-                    }
-                    if let Some(c) = cond {
-                        legacy_analyze_expr_use(c, var_name, None, uses, expr_visits);
-                    }
-                    if let Some(u) = update {
-                        legacy_find_uses(
-                            std::slice::from_ref(u.as_ref()),
-                            var_name,
-                            uses,
-                            stmt_scans,
-                            expr_visits,
-                        );
-                    }
-                    legacy_find_uses(body, var_name, uses, stmt_scans, expr_visits);
-                }
-                PreHirStmt::If {
-                    cond,
-                    then_body,
-                    else_body,
-                } => {
-                    legacy_analyze_expr_use(cond, var_name, None, uses, expr_visits);
-                    legacy_find_uses(then_body, var_name, uses, stmt_scans, expr_visits);
-                    legacy_find_uses(else_body, var_name, uses, stmt_scans, expr_visits);
-                }
-                PreHirStmt::Switch {
-                    expr,
-                    cases,
-                    default,
-                } => {
-                    legacy_analyze_expr_use(expr, var_name, None, uses, expr_visits);
-                    for case in cases {
-                        legacy_find_uses(&case.body, var_name, uses, stmt_scans, expr_visits);
-                    }
-                    legacy_find_uses(default, var_name, uses, stmt_scans, expr_visits);
-                }
-                _ => {}
-            }
-        }
-    }
-
-    fn legacy_analyze_expr_use(
-        expr: &PreHirExpr,
-        var_name: &str,
-        dest: Option<&str>,
-        uses: &mut Vec<UseInfo>,
-        expr_visits: &mut usize,
-    ) {
-        if !legacy_expr_contains_var(expr, var_name, expr_visits) {
-            return;
-        }
-        match expr {
-            PreHirExpr::Var(name) if name == var_name => {
-                if let Some(d) = dest {
-                    uses.push(UseInfo {
-                        context: UseContext::Binary {
-                            op: PreHirBinaryOp::And,
-                            other: PreHirExpr::Const(-1, NirType::Unknown),
-                            dest: d.to_string(),
-                        },
-                    });
-                } else {
-                    uses.push(UseInfo {
-                        context: UseContext::Incompatible,
-                    });
-                }
-            }
-            PreHirExpr::Binary { op, lhs, rhs, .. } => {
-                let left_var = matches!(&**lhs, PreHirExpr::Var(name) if name == var_name);
-                let right_var = matches!(&**rhs, PreHirExpr::Var(name) if name == var_name);
-                if left_var || right_var {
-                    let other = if left_var { &**rhs } else { &**lhs };
-                    let mut dummy = SubvarHirIndex {
-                        assigns: Vec::new(),
-                        def_counts: HashMap::default(),
-                        def_map: HashMap::default(),
-                        multi_defined: HashSet::default(),
-                        uses_by_var: HashMap::default(),
-                        co_occurring_vars: HashMap::default(),
-                        stmt_visits: 0,
-                    };
-                    dummy.push_binary_operand_use(var_name, *op, left_var, right_var, other, dest);
-                    if let Some(u) = dummy.uses_by_var.remove(var_name) {
-                        uses.extend(u);
-                    }
-                } else {
-                    uses.push(UseInfo {
-                        context: UseContext::Incompatible,
-                    });
-                }
-            }
-            PreHirExpr::Cast { ty, expr } => {
-                if let PreHirExpr::Var(name) = &**expr {
-                    if name == var_name {
-                        if let Some(d) = dest {
-                            uses.push(UseInfo {
-                                context: UseContext::Cast {
-                                    target_ty: ty.clone(),
-                                    dest: d.to_string(),
-                                },
-                            });
-                        } else {
-                            uses.push(UseInfo {
-                                context: UseContext::Incompatible,
-                            });
-                        }
-                        return;
-                    }
-                }
-                uses.push(UseInfo {
-                    context: UseContext::Incompatible,
-                });
-            }
-            PreHirExpr::Call { target, args, .. } => {
-                for (idx, arg) in args.iter().enumerate() {
-                    if let PreHirExpr::Var(name) = arg {
-                        if name == var_name {
-                            uses.push(UseInfo {
-                                context: UseContext::Call {
-                                    target: target.clone(),
-                                    arg_idx: idx,
-                                },
-                            });
-                            continue;
-                        }
-                    }
-                    if legacy_expr_contains_var(arg, var_name, expr_visits) {
-                        uses.push(UseInfo {
-                            context: UseContext::Incompatible,
-                        });
-                    }
-                }
-            }
-            _ => uses.push(UseInfo {
-                context: UseContext::Incompatible,
-            }),
-        }
-    }
-
-    fn legacy_apply_subvar_flow_pass(func: &mut PreHirFunction) -> (bool, usize, usize) {
-        let mut assigns = Vec::new();
-        let mut multi_defined = HashSet::default();
-        legacy_collect_assignments(&func.body, &mut assigns, &mut multi_defined);
-
-        let mut type_map = HashMap::default();
-        for binding in func.params.iter().chain(func.locals.iter()) {
-            type_map.insert(binding.name.clone(), binding.ty.clone());
-        }
-        let nz_masks = crate::global_opt::compute_nz_masks(func);
-        let mut candidate_set = HashSet::default();
-        for assign in &assigns {
-            if multi_defined.contains(&assign.lhs) {
-                continue;
-            }
-            match &assign.rhs {
-                PreHirExpr::Binary {
-                    op: PreHirBinaryOp::And,
-                    lhs,
-                    rhs,
-                    ..
-                } => {
-                    if let (PreHirExpr::Var(name), PreHirExpr::Const(mask, _)) = (&**lhs, &**rhs) {
-                        if is_valid_subvar_mask(*mask as u64) {
-                            candidate_set.insert((name.clone(), *mask as u64));
-                        }
-                    }
-                    if let (PreHirExpr::Const(mask, _), PreHirExpr::Var(name)) = (&**lhs, &**rhs) {
-                        if is_valid_subvar_mask(*mask as u64) {
-                            candidate_set.insert((name.clone(), *mask as u64));
-                        }
-                    }
-                }
-                PreHirExpr::Cast { ty, expr } => {
-                    if let PreHirExpr::Var(name) = &**expr {
-                        if let NirType::Int { bits, .. } = ty {
-                            if *bits == 8 || *bits == 16 || *bits == 32 {
-                                candidate_set.insert((name.clone(), (1u64 << bits) - 1));
-                            }
-                        }
-                    }
-                }
-                _ => {}
-            }
-        }
-        for (name, mask) in &nz_masks {
-            if is_valid_subvar_mask(*mask) {
-                if let Some(NirType::Int { bits: w, .. }) = type_map.get(name) {
-                    if let Some((bitsize, _)) = compute_sizes(*mask) {
-                        if *w > bitsize {
-                            candidate_set.insert((name.clone(), *mask));
-                        }
-                    }
-                }
-            }
-        }
-        let mut candidates: Vec<(String, u64)> = candidate_set.into_iter().collect();
-        candidates.sort();
-        if candidates.is_empty() {
-            return (false, 0, 0);
-        }
-        let mut def_map = HashMap::default();
-        for assign in assigns {
-            if !multi_defined.contains(&assign.lhs) {
-                def_map.insert(assign.lhs, assign.rhs);
-            }
-        }
-        let mut changed = false;
-        let mut total_stmt_scans = 0usize;
-        let mut total_expr_visits = 0usize;
-        for (var_name, mask) in candidates {
-            let mut solver = SubvarFlowSolver {
-                def_map: &def_map,
-                type_map: &type_map,
-                multi_defined: &multi_defined,
-                nz_masks: &nz_masks,
-                varmap: HashMap::default(),
-                pull_points: HashSet::default(),
-                worklist: vec![(var_name, mask)],
-                pull_count: 0,
-            };
-            let ok = {
-                let mut ok = true;
-                while let Some((vn, m)) = solver.worklist.pop() {
-                    if let Some(ex) = solver.varmap.get(&vn) {
-                        if ex.mask != m {
-                            ok = false;
-                            break;
-                        }
-                        continue;
-                    }
-                    let Some((bitsize, _)) = compute_sizes(m) else {
-                        ok = false;
-                        break;
-                    };
-                    let is_signed = matches!(
-                        solver.type_map.get(&vn),
-                        Some(NirType::Int { signed: true, .. })
-                    );
-                    let new_name = format!("{vn}_sub{bitsize}");
-                    solver.varmap.insert(
-                        vn.clone(),
-                        ReplaceVar {
-                            original_name: vn.clone(),
-                            mask: m,
-                            bitsize,
-                            new_name,
-                            new_type: NirType::Int {
-                                bits: bitsize,
-                                signed: is_signed,
-                            },
-                        },
-                    );
-                    if !solver.trace_backward(&vn, m) {
-                        ok = false;
-                        break;
-                    }
-                    let mut uses = Vec::new();
-                    legacy_find_uses(
-                        &func.body,
-                        &vn,
-                        &mut uses,
-                        &mut total_stmt_scans,
-                        &mut total_expr_visits,
-                    );
-                    for u in uses {
-                        match u.context {
-                            UseContext::AndMask { mask: mm, dest } => {
-                                if mm == m {
-                                    solver.pull_points.insert(dest.clone());
-                                    solver.pull_count += 1;
-                                    if let Some(rep) = solver.varmap.get(&vn).cloned() {
-                                        solver.varmap.insert(dest, rep);
-                                    }
-                                } else {
-                                    ok = false;
-                                    break;
-                                }
-                            }
-                            UseContext::Cast { target_ty, dest } => {
-                                if (m & 1) == 0 {
-                                    ok = false;
-                                    break;
-                                }
-                                let bits = match target_ty {
-                                    NirType::Int { bits, .. } => bits,
-                                    NirType::Bool => 1,
-                                    _ => {
-                                        ok = false;
-                                        break;
-                                    }
-                                };
-                                if compute_sizes(m).is_some_and(|(bs, _)| bs == bits) {
-                                    solver.pull_points.insert(dest.clone());
-                                    solver.pull_count += 1;
-                                    if let Some(rep) = solver.varmap.get(&vn).cloned() {
-                                        solver.varmap.insert(dest, rep);
-                                    }
-                                } else {
-                                    ok = false;
-                                    break;
-                                }
-                            }
-                            UseContext::Binary { op, other, dest } => match op {
-                                PreHirBinaryOp::Add | PreHirBinaryOp::Sub => {
-                                    if (m & 1) == 0 {
-                                        ok = false;
-                                        break;
-                                    }
-                                    solver.worklist.push((dest.clone(), m));
-                                    if let PreHirExpr::Var(o) = other {
-                                        solver.worklist.push((o, m));
-                                    }
-                                }
-                                PreHirBinaryOp::And | PreHirBinaryOp::Or | PreHirBinaryOp::Xor => {
-                                    solver.worklist.push((dest.clone(), m));
-                                    if let PreHirExpr::Var(o) = other {
-                                        solver.worklist.push((o, m));
-                                    }
-                                }
-                                _ => {
-                                    ok = false;
-                                    break;
-                                }
-                            },
-                            UseContext::Compare { op, other } => {
-                                let upper_bits_zero =
-                                    solver.nz_masks.get(&vn).is_some_and(|nz| nz & !m == 0);
-                                let signed = matches!(
-                                    solver.type_map.get(&vn),
-                                    Some(NirType::Int { signed: true, .. })
-                                );
-                                if !matches!(op, PreHirBinaryOp::Eq | PreHirBinaryOp::Ne)
-                                    || !upper_bits_zero
-                                    || signed
-                                    || (m & 1) == 0
-                                {
-                                    ok = false;
-                                    break;
-                                }
-                                match other {
-                                    PreHirExpr::Const(val, _) => {
-                                        if (val as u64 & !m) != 0 {
-                                            ok = false;
-                                            break;
-                                        }
-                                    }
-                                    PreHirExpr::Var(o) => solver.worklist.push((o, m)),
-                                    _ => {
-                                        ok = false;
-                                        break;
-                                    }
-                                }
-                                solver.pull_count += 1;
-                            }
-                            _ => {
-                                ok = false;
-                                break;
-                            }
-                        }
-                    }
-                    if !ok {
-                        break;
-                    }
-                }
-                ok && solver.pull_count > 0
-            };
-            if ok {
-                let mut sorted_replacements: Vec<(&String, &ReplaceVar)> =
-                    solver.varmap.iter().collect();
-                sorted_replacements.sort_by(|(a, _), (b, _)| a.cmp(b));
-                for (_, rep) in sorted_replacements {
-                    if !func.locals.iter().any(|l| l.name == rep.new_name) {
-                        let leaf = !def_map.contains_key(&rep.original_name);
-                        func.locals.push(PreHirBinding {
-                            name: rep.new_name.clone(),
-                            ty: rep.new_type.clone(),
-                            surface_type_name: None,
-                            origin: Some(NirBindingOrigin::Temp),
-                            initializer: leaf.then(|| PreHirExpr::Cast {
-                                ty: rep.new_type.clone(),
-                                expr: Box::new(PreHirExpr::Var(rep.original_name.clone())),
-                            }),
-                        });
-                    }
-                }
-                rewrite_stmts(&mut func.body, &solver.varmap);
-                changed = true;
-            }
-        }
-        (changed, total_stmt_scans, total_expr_visits)
-    }
-
     #[test]
     fn indexed_pass_matches_legacy_reference_on_multidef_nested_and_edge_cases() {
         let b = |name: &str, origin| PreHirBinding {
@@ -2421,7 +1854,7 @@ mod tests {
         };
 
         let mut legacy_func = func.clone();
-        let (legacy_changed, _, _) = legacy_apply_subvar_flow_pass(&mut legacy_func);
+        let legacy_changed = legacy_main::apply_subvar_flow_pass(&mut legacy_func);
         let (indexed_changed, stats) = apply_subvar_flow_pass_with_stats(&mut func);
 
         assert_eq!(indexed_changed, legacy_changed);
@@ -2495,14 +1928,18 @@ mod tests {
             let legacy_note = if n <= 256 {
                 let mut legacy_func = base;
                 let t1 = std::time::Instant::now();
-                let (l_changed, stmt_scans, _) = legacy_apply_subvar_flow_pass(&mut legacy_func);
+                let l_changed = legacy_main::apply_subvar_flow_pass(&mut legacy_func);
                 let legacy_us = t1.elapsed().as_micros();
                 assert_eq!(changed, l_changed);
                 assert_eq!(
                     format!("{:?}", indexed_func.body),
                     format!("{:?}", legacy_func.body)
                 );
-                format!("legacy_us={legacy_us} legacy_stmt_scans={stmt_scans}")
+                assert_eq!(
+                    format!("{:?}", indexed_func.locals),
+                    format!("{:?}", legacy_func.locals)
+                );
+                format!("legacy_us={legacy_us}")
             } else {
                 "legacy=skipped".to_string()
             };
@@ -2565,17 +2002,268 @@ mod tests {
 
             let mut legacy_func = base;
             let t1 = std::time::Instant::now();
-            let (l_changed, stmt_scans, _) = legacy_apply_subvar_flow_pass(&mut legacy_func);
+            let l_changed = legacy_main::apply_subvar_flow_pass(&mut legacy_func);
             let legacy_us = t1.elapsed().as_micros();
             assert_eq!(changed, l_changed);
             assert_eq!(
                 format!("{:?}", indexed_func.body),
                 format!("{:?}", legacy_func.body)
             );
+            assert_eq!(
+                format!("{:?}", indexed_func.locals),
+                format!("{:?}", legacy_func.locals)
+            );
             eprintln!(
-                "subvar_flow chain L={len}: indexed_us={indexed_us} stmt_visits={} legacy_us={legacy_us} legacy_stmt_scans={stmt_scans}",
+                "subvar_flow chain L={len}: indexed_us={indexed_us} stmt_visits={} legacy_us={legacy_us}",
                 stats.indexed_stmt_visits
             );
         }
+    }
+
+    fn tbind(name: &str, origin: NirBindingOrigin) -> PreHirBinding {
+        PreHirBinding {
+            name: name.to_string(),
+            ty: u64_ty(),
+            surface_type_name: None,
+            origin: Some(origin),
+            initializer: None,
+        }
+    }
+
+    fn masked(var: &str, mask: i64) -> PreHirExpr {
+        PreHirExpr::Binary {
+            op: PreHirBinaryOp::And,
+            lhs: Box::new(PreHirExpr::Var(var.into())),
+            rhs: Box::new(PreHirExpr::Const(mask, u64_ty())),
+            ty: u64_ty(),
+        }
+    }
+
+    fn assign(lhs: &str, rhs: PreHirExpr) -> PreHirStmt {
+        PreHirStmt::Assign {
+            lhs: PreHirLValue::Var(lhs.into()),
+            rhs,
+        }
+    }
+
+    /// The indexed pass must be a pure speed-up: same body, same declared locals in
+    /// the same order, same changed flag as the implementation it replaced.
+    fn assert_matches_main(func: &PreHirFunction) -> (bool, PreHirFunction) {
+        let mut legacy = func.clone();
+        let mut indexed = func.clone();
+        let legacy_changed = legacy_main::apply_subvar_flow_pass(&mut legacy);
+        let indexed_changed = apply_subvar_flow_pass(&mut indexed);
+        assert_eq!(
+            indexed_changed, legacy_changed,
+            "changed flag: {}",
+            func.name
+        );
+        assert_eq!(
+            format!("{:?}", indexed.locals),
+            format!("{:?}", legacy.locals),
+            "locals (incl. order): {}",
+            func.name
+        );
+        assert_eq!(
+            format!("{:?}", indexed.body),
+            format!("{:?}", legacy.body),
+            "body: {}",
+            func.name
+        );
+        (indexed_changed, indexed)
+    }
+
+    /// Two disjoint solutions (`x`->u8 and `z`->u16) meet in `y = a + b`. Main rewrites
+    /// the first solution before it solves the second; merging both into one rewrite
+    /// makes `rewrite_expr` pick the Binary's type from a different operand. Which
+    /// solution goes first is main's `FxHashSet` order, which depends on the names, so
+    /// the shape is run under many spellings: both orders occur, and each must match
+    /// main exactly (body and declared locals).
+    #[test]
+    fn disjoint_solutions_sharing_a_statement_are_rewritten_in_candidate_order() {
+        let mut seen_types = std::collections::BTreeSet::new();
+        for k in 0..96 {
+            let (x, z, a, b, y) = (
+                format!("x{k}"),
+                format!("z{k}"),
+                format!("a{k}"),
+                format!("b{k}"),
+                format!("y{k}"),
+            );
+            let func = PreHirFunction {
+                name: format!("shared_stmt_{k}"),
+                params: vec![
+                    tbind(&x, NirBindingOrigin::ParamIndex(0)),
+                    tbind(&z, NirBindingOrigin::ParamIndex(1)),
+                ],
+                locals: vec![
+                    tbind(&a, NirBindingOrigin::Temp),
+                    tbind(&b, NirBindingOrigin::Temp),
+                    tbind(&y, NirBindingOrigin::Temp),
+                ],
+                body: vec![
+                    assign(&a, masked(&x, 0xff)),
+                    assign(&b, masked(&z, 0xffff)),
+                    assign(
+                        &y,
+                        PreHirExpr::Binary {
+                            op: PreHirBinaryOp::Add,
+                            lhs: Box::new(PreHirExpr::Var(a.clone())),
+                            rhs: Box::new(PreHirExpr::Var(b.clone())),
+                            ty: u64_ty(),
+                        },
+                    ),
+                ],
+                ..Default::default()
+            };
+            let (changed, out) = assert_matches_main(&func);
+            assert!(changed, "the repro must actually narrow something");
+            if let PreHirStmt::Assign {
+                rhs: PreHirExpr::Binary { ty, .. },
+                ..
+            } = &out.body[2]
+            {
+                seen_types.insert(format!("{ty:?}"));
+            }
+        }
+        // Non-vacuity: the spellings must reach both candidate orders (u8 and u16).
+        assert!(
+            seen_types.len() >= 2,
+            "only one order reached: {seen_types:?}"
+        );
+    }
+
+    /// Declared locals come out in the order main produced them; the pass may not
+    /// reorder them (declaration order is visible in the printed function).
+    #[test]
+    fn narrowed_locals_keep_main_declaration_order() {
+        let n = 12;
+        let mut params = Vec::new();
+        let mut locals = Vec::new();
+        let mut body = Vec::new();
+        for i in 0..n {
+            params.push(tbind(&format!("x{i}"), NirBindingOrigin::ParamIndex(i)));
+            locals.push(tbind(&format!("t{i}"), NirBindingOrigin::Temp));
+            let mask = [0xff, 0xffff, 0xffff_ffff][i % 3];
+            body.push(assign(&format!("t{i}"), masked(&format!("x{i}"), mask)));
+        }
+        let func = PreHirFunction {
+            name: "decl_order".to_string(),
+            params,
+            locals,
+            body,
+            ..Default::default()
+        };
+        let (changed, _) = assert_matches_main(&func);
+        assert!(changed);
+    }
+
+    struct Lcg(u64);
+    impl Lcg {
+        fn next(&mut self, n: usize) -> usize {
+            self.0 = self
+                .0
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            ((self.0 >> 33) as usize) % n
+        }
+    }
+
+    /// Differential fuzz against main's verbatim implementation over small random
+    /// bodies drawn from the shapes the pass narrows: masks, casts, add/sub/bitwise
+    /// chains, equality compares, nesting under `if`, and the odd multi-def.
+    #[test]
+    fn indexed_pass_matches_main_on_random_bodies() {
+        const MASKS: [i64; 3] = [0xff, 0xffff, 0xffff_ffff];
+        let mut changed_cases = 0usize;
+        let cases = 3000usize;
+        for case in 0..cases {
+            let mut rng = Lcg(0x9e37_79b9_7f4a_7c15 ^ (case as u64).wrapping_mul(0x1000_0000_01b3));
+            let nparams = 2 + rng.next(2);
+            let nlocals = 3 + rng.next(6);
+            let params: Vec<_> = (0..nparams)
+                .map(|i| tbind(&format!("p{i}"), NirBindingOrigin::ParamIndex(i)))
+                .collect();
+            let locals: Vec<_> = (0..nlocals)
+                .map(|i| tbind(&format!("v{i}"), NirBindingOrigin::Temp))
+                .collect();
+            let pick = |rng: &mut Lcg| -> String {
+                let k = rng.next(nparams + nlocals);
+                if k < nparams {
+                    format!("p{k}")
+                } else {
+                    format!("v{}", k - nparams)
+                }
+            };
+            let nstmts = 2 + rng.next(8);
+            let mut body = Vec::new();
+            for _ in 0..nstmts {
+                let dest = format!("v{}", rng.next(nlocals));
+                let a = pick(&mut rng);
+                let b = pick(&mut rng);
+                let rhs = match rng.next(7) {
+                    0 | 1 => masked(&a, MASKS[rng.next(3)]),
+                    2 => PreHirExpr::Cast {
+                        ty: NirType::Int {
+                            bits: [8, 16, 32][rng.next(3)],
+                            signed: false,
+                        },
+                        expr: Box::new(PreHirExpr::Var(a)),
+                    },
+                    3 => PreHirExpr::Binary {
+                        op: [
+                            PreHirBinaryOp::Add,
+                            PreHirBinaryOp::Sub,
+                            PreHirBinaryOp::Xor,
+                            PreHirBinaryOp::Or,
+                            PreHirBinaryOp::And,
+                        ][rng.next(5)],
+                        lhs: Box::new(PreHirExpr::Var(a)),
+                        rhs: Box::new(PreHirExpr::Var(b)),
+                        ty: u64_ty(),
+                    },
+                    4 => PreHirExpr::Binary {
+                        op: [PreHirBinaryOp::Eq, PreHirBinaryOp::Ne, PreHirBinaryOp::Lt]
+                            [rng.next(3)],
+                        lhs: Box::new(PreHirExpr::Var(a)),
+                        rhs: Box::new(PreHirExpr::Const(rng.next(4) as i64, u64_ty())),
+                        ty: NirType::Bool,
+                    },
+                    5 => PreHirExpr::Binary {
+                        op: PreHirBinaryOp::Add,
+                        lhs: Box::new(masked(&a, MASKS[rng.next(3)])),
+                        rhs: Box::new(PreHirExpr::Var(b)),
+                        ty: u64_ty(),
+                    },
+                    _ => PreHirExpr::Var(a),
+                };
+                let stmt = assign(&dest, rhs);
+                if rng.next(5) == 0 {
+                    body.push(PreHirStmt::If {
+                        cond: PreHirExpr::Var(pick(&mut rng)),
+                        then_body: vec![stmt].into(),
+                        else_body: Vec::new().into(),
+                    });
+                } else {
+                    body.push(stmt);
+                }
+            }
+            body.push(PreHirStmt::Return(Some(PreHirExpr::Var(pick(&mut rng)))));
+            let func = PreHirFunction {
+                name: format!("fuzz_{case}"),
+                params,
+                locals,
+                body,
+                ..Default::default()
+            };
+            if assert_matches_main(&func).0 {
+                changed_cases += 1;
+            }
+        }
+        // A fuzz that never narrows anything proves nothing.
+        assert!(
+            changed_cases > cases / 20,
+            "only {changed_cases}/{cases} cases exercised a rewrite"
+        );
     }
 }
