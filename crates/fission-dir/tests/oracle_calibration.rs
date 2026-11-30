@@ -113,10 +113,10 @@ fn calibration_positive_control_and_shared_wrong_lift_blind_spot() {
 }
 
 #[test]
-fn calibration_hir_value_store_and_call_corruption_are_detected() {
+fn calibration_hir_value_corruption_is_detected_by_the_diff_comparator() {
     let samples = vec![vec![10, 3], vec![-1, 4]];
 
-    // 1. HIR-only value corruption.
+    // HIR-only value corruption, run through `diff_prehir_hir_detailed`.
     let pre = pre_bin(PreHirBinaryOp::Add, "a", "b");
     let corrupted_val_hir = hir_bin(HirBinaryOp::Xor, "a", "b");
     let val_report = diff_prehir_hir_detailed(&pre, &corrupted_val_hir, &samples);
@@ -127,8 +127,22 @@ fn calibration_hir_value_store_and_call_corruption_are_detected() {
         VerifyOutcome::Diverged(divs) => assert_eq!(divs.len(), 2),
         other => panic!("expected Diverged, got {other:?}"),
     }
+}
 
-    // 2. HIR-only store corruption (wrong byte or wrong target address).
+/// Store and call corruption are **not** detected here, and this test does not
+/// claim they are: `diff_prehir_hir_detailed` compares return values only, and
+/// the comparators that look at stores and calls (`compare_writes`,
+/// `compare_calls`) are private to `ground_truth` and need a machine run to
+/// compare against. What this pins is the precondition for those comparators:
+/// the interpreter's observation channel (`Run::writes`, `Run::calls`) records
+/// the corruption even when the return value is identical. It fails if
+/// `run_hir` stops recording a store or a call argument. It does not show that
+/// the comparators flag the difference: for calls, `ground_truth_calls.rs` and
+/// the `compare_calls` unit tests in `ground_truth.rs` cover that; for stores
+/// this suite has no injected-fault test of `compare_writes` (left open).
+#[test]
+fn calibration_store_and_call_corruption_are_visible_in_run_observations() {
+    // 1. HIR-only store corruption (wrong target address), return value unchanged.
     let params = vec![hir_param("buf", 0, ptr_ty()), hir_param("val", 1, i32_ty())];
     let clean_store_body = vec![
         HirStmt::Assign {
@@ -172,7 +186,7 @@ fn calibration_hir_value_store_and_call_corruption_are_detected() {
         "store corruption must be observable in writes map even when return value agrees"
     );
 
-    // 3. HIR-only call argument corruption.
+    // 2. HIR-only call argument corruption, return value unchanged.
     let call_params = vec![hir_param("x", 0, i32_ty())];
     let clean_call_body = vec![
         HirStmt::Expr(HirExpr::Call {

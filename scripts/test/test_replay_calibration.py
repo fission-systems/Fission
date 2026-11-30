@@ -3,7 +3,10 @@
 
 from __future__ import annotations
 
+import contextlib
 import copy
+import hashlib
+import io
 import json
 import subprocess
 import sys
@@ -27,6 +30,12 @@ class ReplayCalibrationTests(unittest.TestCase):
         self.assertGreaterEqual(d["total_cases"], 13)
         self.assertEqual(d["matched_expected"], d["total_cases"], report)
         self.assertEqual(d["false_passes"], 0, report)
+        # The matrix must be able to tell old from new: the pre-#1254 lane-equality
+        # comparison waves through identically-broken lanes, the current one must not.
+        self.assertGreaterEqual(d["legacy_false_passes"], 2, report)
+        legacy = {c["name"] for c in report["cases"] if c["legacy_false_pass"]}
+        self.assertIn("all_lanes_identically_truncated_buffer", legacy)
+        self.assertIn("all_lanes_identically_errored", legacy)
         self.assertEqual(d["false_negatives"], 0, report)
 
         matrix = report["oracle_dependency_matrix"]
@@ -55,7 +64,7 @@ class ReplayCalibrationTests(unittest.TestCase):
         self.assertEqual(d["matched_expected"], d["total_cases"])
         self.assertEqual(d["false_passes"], 0)
 
-    def test_witness_freshness_rejects_every_stale_or_incomplete_field(self) -> None:
+    def test_witness_freshness_rejects_hard_identity_and_reports_provenance(self) -> None:
         base_identity = {
             "fixture_sha256": "a" * 64,
             "source_sha256": "b" * 64,
@@ -78,21 +87,40 @@ class ReplayCalibrationTests(unittest.TestCase):
         }
         ok, reasons = replay_fixture.validate_witness_freshness(good, base_identity)
         self.assertTrue(ok, reasons)
+        self.assertEqual(replay_fixture.witness_provenance(good, base_identity), [])
 
         for field, bad_val in (
             ("version", 2),
             ("fixture_sha256", "0" * 64),
             ("source_sha256", "0" * 64),
-            ("sleigh_manifest_sha256", "0" * 64),
             ("abi", "aarch64-linux"),
             ("compiler_flags", ["-O0"]),
-            ("fission_revision", "0" * 40),
         ):
             mutated = copy.deepcopy(good)
             mutated[field] = bad_val
             fresh, mut_reasons = replay_fixture.validate_witness_freshness(mutated, base_identity)
             self.assertFalse(fresh, f"expected {field} mismatch to fail")
             self.assertTrue(mut_reasons)
+        for field in ("fixture_sha256", "source_sha256", "abi", "compiler_flags"):
+            missing = copy.deepcopy(good)
+            del missing[field]
+            fresh, _ = replay_fixture.validate_witness_freshness(missing, base_identity)
+            self.assertFalse(fresh, f"expected missing {field} to fail")
+
+        for field, bad_val in (("sleigh_manifest_sha256", "0" * 64), ("fission_revision", "0" * 40)):
+            mutated = copy.deepcopy(good)
+            mutated[field] = bad_val
+            fresh, mut_reasons = replay_fixture.validate_witness_freshness(mutated, base_identity)
+            self.assertTrue(fresh, mut_reasons)
+            self.assertEqual(
+                replay_fixture.witness_provenance(mutated, base_identity),
+                [{"field": field, "witness": bad_val, "current": base_identity[field]}],
+            )
+            strict, strict_reasons = replay_fixture.validate_witness_freshness(
+                mutated, base_identity, strict_revision=True
+            )
+            self.assertFalse(strict, f"expected --strict-revision to reject {field}")
+            self.assertTrue(any(field in r for r in strict_reasons), strict_reasons)
 
     def test_observe_native_harness_failure_never_returns_agreement(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -116,6 +144,136 @@ class ReplayCalibrationTests(unittest.TestCase):
             self.assertEqual(verdict["status"], "inconclusive")
             self.assertEqual(verdict["classification"], "inconclusive_native_harness_failure")
             self.assertFalse(replay_fixture.agrees(obs))
+
+
+FAKE_FIXTURE = b"fake-fixture-bytes"
+FAKE_HEAD = "1" * 40
+LANE = {"return_value": 5, "buffer": [19, 83, 227], "outside_writes": []}
+
+
+def _sha(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+class ReplayMainTests(unittest.TestCase):
+    """Drive `main()` end to end with the compiler, git and runner mocked out."""
+
+    def _witness(self, **overrides: object) -> dict:
+        witness = {
+            "version": 1,
+            "fixture_sha256": _sha(FAKE_FIXTURE),
+            "source_sha256": _sha(replay_fixture.SOURCE.read_bytes()),
+            "sleigh_manifest_sha256": _sha(
+                (REPO_ROOT / "utils/sleigh-specs/MANIFEST.sha256.json").read_bytes()
+            ),
+            "abi": "x86_64-linux-sysv",
+            "compiler_flags": list(replay_fixture.FLAGS),
+            "fission_revision": FAKE_HEAD,
+            "function": "mix_word",
+            "input": 5,
+            "initial_bytes": [19, 83, 227],
+            "observations": {
+                "emulator": dict(LANE),
+                "hir": dict(LANE),
+                "native": {**LANE, "return_value": 6},
+            },
+        }
+        witness.update(overrides)
+        return witness
+
+    def _replay(self, witness: dict, *extra: str) -> tuple[int, str, str]:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            runner = tmp_path / "runner"
+            runner.write_bytes(b"runner")
+            witness_path = tmp_path / "witness.json"
+            witness_path.write_text(json.dumps(witness))
+            fixture_holder: list[str] = []
+
+            def fake_run(*cmd: str | Path) -> str:
+                head = str(cmd[0])
+                if head == "cc":
+                    if "--version" in cmd:
+                        return "fake-cc 1.0\n"
+                    out = Path(str(cmd[list(map(str, cmd)).index("-o") + 1]))
+                    out.write_bytes(FAKE_FIXTURE)
+                    fixture_holder.append(str(out))
+                    return ""
+                if head == "git":
+                    return FAKE_HEAD + "\n"
+                if head == str(runner.resolve()):
+                    if cmd[1] == "python":
+                        return "def ported(x):\n    return x\n"
+                    return json.dumps({"emulator": dict(LANE), "hir": dict(LANE)})
+                if fixture_holder and head == fixture_holder[0]:
+                    return json.dumps([5, [19, 83, 227]])
+                raise AssertionError(f"unexpected command: {cmd!r}")
+
+            argv = ["replay_fixture.py", "--runner", str(runner), "--replay", str(witness_path), *extra]
+            out, err = io.StringIO(), io.StringIO()
+            code = 0
+            with (
+                mock.patch.object(sys, "argv", argv),
+                mock.patch.object(replay_fixture, "run", side_effect=fake_run),
+                mock.patch.object(replay_fixture.platform, "system", return_value="Linux"),
+                mock.patch.object(replay_fixture.platform, "machine", return_value="x86_64"),
+                contextlib.redirect_stdout(out),
+                contextlib.redirect_stderr(err),
+            ):
+                try:
+                    code = replay_fixture.main()
+                except SystemExit as exc:
+                    code = exc.code if isinstance(exc.code, int) else 1
+            return code, out.getvalue(), err.getvalue()
+
+    def test_matching_witness_replays_without_provenance_mismatch(self) -> None:
+        code, out, err = self._replay(self._witness())
+        self.assertEqual(code, 0, err)
+        self.assertIn("Agreement on 1 cases", out)
+        self.assertNotIn("provenance_mismatches", out)
+
+    def test_witness_from_another_revision_replays_and_reports_the_mismatch(self) -> None:
+        old_revision = "2" * 40
+        old_manifest = "3" * 64
+        code, out, err = self._replay(
+            self._witness(fission_revision=old_revision, sleigh_manifest_sha256=old_manifest)
+        )
+        self.assertEqual(code, 0, err)
+        self.assertIn("Agreement on 1 cases", out)
+        line = next(l for l in out.splitlines() if l.startswith("Replay provenance: "))
+        report = json.loads(line.removeprefix("Replay provenance: "))
+        by_field = {m["field"]: m for m in report["provenance_mismatches"]}
+        self.assertEqual(set(by_field), {"fission_revision", "sleigh_manifest_sha256"})
+        self.assertEqual(by_field["fission_revision"]["witness"], old_revision)
+        self.assertEqual(by_field["fission_revision"]["current"], FAKE_HEAD)
+        self.assertEqual(by_field["sleigh_manifest_sha256"]["witness"], old_manifest)
+
+    def test_strict_revision_restores_the_abort(self) -> None:
+        code, out, err = self._replay(self._witness(fission_revision="2" * 40), "--strict-revision")
+        self.assertNotEqual(code, 0)
+        self.assertIn("fission_revision", err)
+        self.assertNotIn("Agreement", out)
+
+    def test_hard_identity_mismatch_still_aborts(self) -> None:
+        for field, bad in (
+            ("fixture_sha256", "0" * 64),
+            ("source_sha256", "0" * 64),
+            ("compiler_flags", ["-O0"]),
+            ("abi", "aarch64-linux"),
+        ):
+            with self.subTest(field=field):
+                code, out, err = self._replay(self._witness(**{field: bad}))
+                self.assertNotEqual(code, 0)
+                self.assertIn(field, err)
+                self.assertNotIn("Agreement", out)
+
+    def test_hard_mismatch_aborts_even_when_revision_also_differs(self) -> None:
+        code, out, err = self._replay(
+            self._witness(fixture_sha256="0" * 64, fission_revision="2" * 40)
+        )
+        self.assertNotEqual(code, 0)
+        self.assertIn("fixture_sha256", err)
+        self.assertNotIn("Agreement", out)
 
 
 if __name__ == "__main__":

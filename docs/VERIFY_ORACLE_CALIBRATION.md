@@ -13,7 +13,7 @@ boundary with injected faults (#1254).
 | `concrete_prehir_hir` | Shared (`cspec`/SLEIGH) | Shared (`PreHIR -> HIR`) | Shared (`fission-dir/src/eval.rs`) | `diff_prehir_hir_detailed` over sampled inputs (`proved == false`) | No | Shared wrong lift or shared wrong eval; non-sampled inputs |
 | `ground_truth_emulator` | Shared (`cspec`/SLEIGH) | Emulator JIT/interp vs PreHIR/HIR | `fission-emulator` vs `eval.rs` | `check_ground_truth_with` over `InitialState` runs | No | Shared SLEIGH defects; host/hardware differences outside HLE |
 | `symbolic_prehir_hir` | Shared (`cspec`/SLEIGH) | Shared (`PreHIR/HIR -> lower_sym`) | `fission-solver` + differential `z3` | `check_symbolic_equivalence` over modeled acyclic domain | No | Shared wrong PreHIR/HIR semantics; loops/unmodeled calls/memory |
-| `native_replay_fixture` | Independent host compiler/ABI | Compiled machine binary vs emulator/HIR/Python | Host CPU vs emulator vs `run_hir` vs `python3` | `scripts/test/replay_fixture.py` `classify_observation` | Yes | Limited to fixed fixture functions and sampled inputs; requires fresh witness identity |
+| `native_replay_fixture` | Independent host compiler/ABI | Compiled machine binary vs emulator/HIR/Python | Host CPU vs emulator vs `run_hir` vs `python3` | `scripts/test/replay_fixture.py` `classify_observation` | Yes | Limited to fixed fixture functions and sampled inputs; a replayed witness must match fixture/source/flags/ABI; revision/SLEIGH differences are reported as provenance |
 
 ## Calibration Controls
 
@@ -24,9 +24,18 @@ boundary with injected faults (#1254).
   ```
   Exercises positive agreement (`proved=false`), shared wrong lift (`emulator == hir != native`),
   HIR value/store/outside-write/Python-export corruption, missing observation, truncated trace,
-  asymmetric timeout, native harness failure (even when `emulator == hir`), and stale witnesses
-  (`sleigh_manifest_sha256`, `fission_revision`, `fixture_sha256`, `source_sha256`, `abi`,
-  `compiler_flags`).
+  asymmetric timeout, native harness failure (even when `emulator == hir`), lanes that are all
+  identically truncated or errored, and witness identity: `fixture_sha256`, `source_sha256`,
+  `abi` and `compiler_flags` mismatches are rejected, while `sleigh_manifest_sha256` and
+  `fission_revision` mismatches replay and are reported as provenance (rejected only with
+  `--strict-revision`; see [VERIFY_REPLAY.md](VERIFY_REPLAY.md)).
+
+  The report's denominators carry two false-pass counts. `false_passes` is what the current
+  classifier waves through and must be 0. It is computed with the code under test, so on its own
+  it cannot tell old code from new. `legacy_false_passes` is the same controls scored by the
+  pre-#1254 lane-equality `agrees()` (kept as `legacy_agrees`, calibration only) and must be
+  above 0: it is the evidence that the matrix can fail a weaker comparator. `--calibrate` exits
+  non-zero if either condition breaks.
 
 - **Rust comparator & CLI serialization matrix:**
   - `crates/fission-dir/tests/oracle_calibration.rs`

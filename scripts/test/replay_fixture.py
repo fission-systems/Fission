@@ -96,7 +96,7 @@ ORACLE_DEPENDENCY_MATRIX = {
         "evidence_strength": "independent_sampled_native_ground_truth",
         "common_mode_blind_spots": [
             "limited to sampled inputs in INPUTS and fixed fixture functions",
-            "requires witness freshness check so stale SLEIGH/revision does not pass",
+            "a replayed witness must match fixture/source/flags/ABI; a Fission revision or SLEIGH manifest difference is reported as provenance, not checked",
         ],
     },
 }
@@ -312,28 +312,57 @@ def classify_observation(
     }
 
 
-def validate_witness_freshness(witness: object, current_identity: dict) -> tuple[bool, list[str]]:
-    """Reject stale, malformed, or cross-revision replay witnesses explicitly."""
+# A witness must be replayed against the same fixture, source, flags and ABI:
+# those define the program under test, so a difference means the witness says
+# nothing about what is being replayed. The Fission revision and SLEIGH manifest
+# only say which build produced the witness. Replaying a witness at a different
+# HEAD is the whole point (confirming that a fix changed the outcome), so a
+# difference there is provenance to report, never a reason to abort. Pass
+# `--strict-revision` to treat it as an abort anyway.
+HARD_IDENTITY_FIELDS = ("fixture_sha256", "source_sha256", "abi", "compiler_flags")
+PROVENANCE_IDENTITY_FIELDS = ("sleigh_manifest_sha256", "fission_revision")
+
+
+def witness_provenance(witness: object, current_identity: dict) -> list[dict]:
+    """Return the build-provenance fields on which the witness and this checkout differ."""
+    if not isinstance(witness, dict):
+        return []
+    return [
+        {"field": field, "witness": witness.get(field), "current": current_identity.get(field)}
+        for field in PROVENANCE_IDENTITY_FIELDS
+        if witness.get(field) != current_identity.get(field)
+    ]
+
+
+def validate_witness_freshness(
+    witness: object,
+    current_identity: dict,
+    *,
+    strict_revision: bool = False,
+) -> tuple[bool, list[str]]:
+    """Reject malformed witnesses and ones for a different fixture, source, flags or ABI.
+
+    A Fission revision or SLEIGH manifest mismatch is not rejected here (see
+    `witness_provenance`) unless `strict_revision` is set.
+    """
     reasons: list[str] = []
     if not isinstance(witness, dict):
         return False, ["witness is not a JSON object"]
     if witness.get("version") != 1:
         reasons.append(f"unsupported witness version: {witness.get('version')!r}")
 
-    checked_fields = (
-        "fixture_sha256",
-        "source_sha256",
-        "sleigh_manifest_sha256",
-        "abi",
-        "compiler_flags",
-        "fission_revision",
-    )
-    for field in checked_fields:
+    for field in HARD_IDENTITY_FIELDS:
         if field not in witness:
             reasons.append(f"witness missing identity field '{field}'")
         elif witness[field] != current_identity.get(field):
             reasons.append(
                 f"stale witness '{field}': witness={witness[field]!r} current={current_identity.get(field)!r}"
+            )
+    if strict_revision:
+        for mismatch in witness_provenance(witness, current_identity):
+            reasons.append(
+                f"--strict-revision: '{mismatch['field']}' differs: "
+                f"witness={mismatch['witness']!r} current={mismatch['current']!r}"
             )
     if "observations" in witness:
         verdict = classify_observation(witness["observations"])
@@ -377,6 +406,21 @@ def agrees(result: dict) -> bool:
     return classify_observation(result)["status"] == "agreed"
 
 
+def legacy_agrees(result: dict) -> bool:
+    """The `agrees()` this script had before #1254: raw lane equality, nothing validated.
+
+    Kept only as the calibration baseline. `run_calibration_matrix` reports how
+    many injected faults this predicate would have waved through, so the matrix
+    can tell the old comparison from the current one; production code must not
+    call it.
+    """
+    try:
+        lanes = ("emulator", "hir") + (("python",) if "python" in result else ())
+        return all(result[lane] == result["native"] for lane in lanes)
+    except (KeyError, TypeError):
+        return False  # the old code crashed here; a crash is not a pass
+
+
 def save_witness(path: Path, case: dict, identity: dict, result: dict) -> None:
     with path.open("x") as stream:
         json.dump({"version": 1, **identity, **case, "observations": result}, stream, indent=2)
@@ -417,7 +461,9 @@ def run_calibration_matrix() -> dict:
             and verdict["classification"] == exp_class
             and verdict["proved"] is False
         )
-        false_pass = exp_status != "agreed" and agrees(payload if isinstance(payload, dict) else {})
+        as_dict = payload if isinstance(payload, dict) else {}
+        false_pass = exp_status != "agreed" and agrees(as_dict)
+        legacy_false_pass = exp_status != "agreed" and legacy_agrees(as_dict)
         cases_out.append(
             {
                 "name": name,
@@ -427,6 +473,7 @@ def run_calibration_matrix() -> dict:
                 "actual_classification": verdict["classification"],
                 "matched": matched,
                 "false_pass": false_pass,
+                "legacy_false_pass": legacy_false_pass,
             }
         )
 
@@ -500,32 +547,107 @@ def run_calibration_matrix() -> dict:
         "inconclusive_native_harness_failure",
     )
 
-    # 12 & 13. Stale witnesses (SLEIGH manifest mismatch, git revision mismatch).
-    for name, field, bad_val in (
-        ("stale_witness_sleigh_manifest_mismatch", "sleigh_manifest_sha256", "f" * 64),
-        ("stale_witness_revision_mismatch", "fission_revision", "0" * 40),
-    ):
-        stale = copy.deepcopy(base_witness)
-        stale[field] = bad_val
-        fresh, reasons = validate_witness_freshness(stale, base_identity)
-        actual_class = "inconclusive_stale_witness" if not fresh else "sampled_agreement"
-        actual_status = "inconclusive" if not fresh else "agreed"
+    # 12. Every lane carries the same truncated buffer: raw lane equality (the
+    #     pre-#1254 `agrees`) passes this; length validation must not.
+    all_truncated = {lane: dict(obs, buffer=[19, 83]) for lane, obs in copy.deepcopy(baseline).items()}
+    check_obs(
+        "all_lanes_identically_truncated_buffer",
+        all_truncated,
+        "inconclusive",
+        "inconclusive_truncated_trace",
+    )
+
+    # 13. Every lane reports the same error dict: equal, and meaningless.
+    all_errored = {lane: {"error": "fixture crashed"} for lane in baseline}
+    check_obs(
+        "all_lanes_identically_errored",
+        all_errored,
+        "inconclusive",
+        "inconclusive_native_harness_failure",
+    )
+
+    # 14-17. Witness identity. Fixture/source/flags/ABI are hard requirements: a
+    # witness for a different program is rejected. Fission revision and SLEIGH
+    # manifest are provenance: replay proceeds and the mismatch is reported,
+    # unless strict_revision is requested.
+    def check_identity(
+        name: str,
+        field: str,
+        bad_val: object,
+        *,
+        strict: bool,
+        expect_rejected: bool,
+        expect_provenance: str | None,
+    ) -> None:
+        mutated = copy.deepcopy(base_witness)
+        mutated[field] = bad_val
+        fresh, reasons = validate_witness_freshness(mutated, base_identity, strict_revision=strict)
+        provenance = [m["field"] for m in witness_provenance(mutated, base_identity)]
+        matched = (
+            (not fresh) == expect_rejected
+            and (bool(reasons) == expect_rejected)
+            and (provenance == [expect_provenance] if expect_provenance else provenance == [])
+        )
         cases_out.append(
             {
                 "name": name,
-                "expected_status": "inconclusive",
-                "expected_classification": "inconclusive_stale_witness",
-                "actual_status": actual_status,
-                "actual_classification": actual_class,
-                "matched": (not fresh) and bool(reasons),
-                "false_pass": fresh,
+                "expected_status": "rejected" if expect_rejected else "replayable_with_provenance",
+                "expected_classification": "inconclusive_stale_witness"
+                if expect_rejected
+                else "provenance_reported",
+                "actual_status": "rejected" if not fresh else "replayable_with_provenance",
+                "actual_classification": "inconclusive_stale_witness"
+                if not fresh
+                else "provenance_reported",
+                "matched": matched,
+                # A witness for a different program that is accepted is a false pass;
+                # a revision/manifest mismatch being accepted is the specified behavior.
+                "false_pass": fresh and expect_rejected,
+                "legacy_false_pass": False,
                 "reasons": reasons,
+                "provenance": provenance,
             }
+        )
+
+    for field, bad_val in (
+        ("fixture_sha256", "f" * 64),
+        ("source_sha256", "f" * 64),
+        ("compiler_flags", ["-O0"]),
+        ("abi", "aarch64-linux"),
+    ):
+        check_identity(
+            f"hard_identity_mismatch_{field}_rejected",
+            field,
+            bad_val,
+            strict=False,
+            expect_rejected=True,
+            expect_provenance=None,
+        )
+    for field, bad_val in (
+        ("sleigh_manifest_sha256", "f" * 64),
+        ("fission_revision", "0" * 40),
+    ):
+        check_identity(
+            f"provenance_mismatch_{field}_replays_and_is_reported",
+            field,
+            bad_val,
+            strict=False,
+            expect_rejected=False,
+            expect_provenance=field,
+        )
+        check_identity(
+            f"strict_revision_{field}_rejected",
+            field,
+            bad_val,
+            strict=True,
+            expect_rejected=True,
+            expect_provenance=field,
         )
 
     total = len(cases_out)
     matched = sum(1 for c in cases_out if c["matched"])
     false_passes = sum(1 for c in cases_out if c["false_pass"])
+    legacy_false_passes = sum(1 for c in cases_out if c["legacy_false_pass"])
     false_negatives = sum(
         1 for c in cases_out if not c["matched"] and c["expected_status"] != "agreed"
     )
@@ -534,7 +656,12 @@ def run_calibration_matrix() -> dict:
         "denominators": {
             "total_cases": total,
             "matched_expected": matched,
+            # Faults the current classifier waved through. Must be 0.
             "false_passes": false_passes,
+            # Faults the pre-#1254 lane-equality `agrees()` waves through on the same
+            # controls. Must be > 0: it is what shows the matrix can tell old from new
+            # (a matrix the old code also passed would calibrate nothing).
+            "legacy_false_passes": legacy_false_passes,
             "false_negatives": false_negatives,
         },
         "oracle_dependency_matrix": ORACLE_DEPENDENCY_MATRIX,
@@ -558,6 +685,12 @@ def main() -> int:
         help="run the fixed native fixture in this linux/amd64 Docker image",
     )
     parser.add_argument("--witness", type=Path, default=Path("replay-witness.json"))
+    parser.add_argument(
+        "--strict-revision",
+        action="store_true",
+        help="with --replay, abort when the witness's Fission revision or SLEIGH manifest "
+        "differs from this checkout (default: report the difference as provenance)",
+    )
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--replay", type=Path)
     mode.add_argument("--function", choices=FUNCTIONS)
@@ -568,8 +701,15 @@ def main() -> int:
         report = run_calibration_matrix()
         print(json.dumps(report, indent=2, sort_keys=True))
         d = report["denominators"]
-        return 0 if d["matched_expected"] == d["total_cases"] and d["false_passes"] == 0 else 1
+        healthy = (
+            d["matched_expected"] == d["total_cases"]
+            and d["false_passes"] == 0
+            and d["legacy_false_passes"] > 0
+        )
+        return 0 if healthy else 1
 
+    if args.strict_revision and not args.replay:
+        parser.error("--strict-revision only applies with --replay")
     if not args.runner:
         parser.error("--runner is required unless --calibrate is passed")
     if not args.linux_container and (platform.system(), platform.machine()) != ("Linux", "x86_64"):
@@ -599,10 +739,17 @@ def main() -> int:
             "abi": "x86_64-linux-sysv",
             "fission_revision": run("git", "rev-parse", "HEAD").strip(),
         }
+        provenance: list[dict] = []
         if case is not None:
-            fresh, reasons = validate_witness_freshness(case, identity)
+            fresh, reasons = validate_witness_freshness(
+                case, identity, strict_revision=args.strict_revision
+            )
             if not fresh:
                 parser.error("; ".join(reasons))
+            provenance = witness_provenance(case, identity)
+            if provenance:
+                report = {"provenance_mismatches": provenance}
+                print(f"Replay provenance: {json.dumps(report, sort_keys=True)}")
         native = [str(fixture)]
         if args.linux_container:
             native = [
@@ -644,7 +791,15 @@ def main() -> int:
                 if case is None:
                     save_witness(args.witness, current, identity, result)
                     print(f"Wrote {args.witness}")
-                print(json.dumps({"verdict": verdict, "observations": result}))
+                print(
+                    json.dumps(
+                        {
+                            "verdict": verdict,
+                            "observations": result,
+                            "provenance_mismatches": provenance,
+                        }
+                    )
+                )
                 return 1
         print(f"Agreement on {len(cases)} cases (native, emulator, printed HIR; Python for mix_word)")
     return 0

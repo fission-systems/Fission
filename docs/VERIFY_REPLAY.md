@@ -27,6 +27,23 @@ inputs, initial bytes, instruction budget, and each observation. Pass
 `--replay replay-witness.json` to the same script to check that case. Use the
 same compiler and fixture bytes. `--witness <path>` chooses a new output path.
 
+### What a replay requires of the witness
+
+A witness is replayed at whatever commit you have checked out, typically a
+different one from the CI run that produced it: that is how a fix is
+confirmed. So the identity fields split in two:
+
+- **Hard requirements**: `fixture_sha256`, `source_sha256`, `compiler_flags`
+  and `abi`. They define the program under test; a witness for a different
+  fixture says nothing about this one, and `--replay` aborts on any
+  difference.
+- **Provenance**: `fission_revision` and `sleigh_manifest_sha256`. They record
+  which build produced the witness. A difference does not abort the replay; it
+  is printed as a `Replay provenance: {...}` line before the result and is
+  included as `provenance_mismatches` in the JSON printed on a divergence.
+  Read it as "this outcome was obtained with a different Fission/SLEIGH than
+  the witness". Pass `--strict-revision` to abort on it instead.
+
 ## Export one function
 
 ```bash
