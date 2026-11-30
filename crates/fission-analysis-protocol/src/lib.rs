@@ -36,32 +36,47 @@ pub struct FunctionsResponse {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CallGraphEdge {
     pub caller_addr: u64,
+    /// Address of the called function.
     pub callee_addr: u64,
+    /// Address of the call instruction.
     #[serde(default)]
     pub call_site: u64,
+    /// Whether the call is indirect.
     #[serde(default)]
     pub is_indirect: bool,
 }
 
+/// A function in the call graph.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CallGraphNode {
+    /// Address of the function.
     pub address: u64,
+    /// Name of the function.
     pub name: String,
+    /// Number of functions that call this one.
     pub caller_count: usize,
+    /// Number of functions this one calls.
     pub callee_count: usize,
 }
 
+/// The call graph result shape.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CallGraphResponse {
+    /// The functions in the graph.
     pub nodes: Vec<CallGraphNode>,
+    /// The call edges between functions.
     #[serde(default)]
     pub edges: Vec<CallGraphEdge>,
+    /// Total number of call sites in the graph.
     pub total_call_sites: usize,
 }
 
+/// One disassembled instruction.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DisasmRow {
+    /// Address of the instruction.
     pub address: u64,
+    /// The instruction bytes, hex-encoded.
     pub bytes_hex: String,
     pub text: String,
     pub target_addr: Option<u64>,
