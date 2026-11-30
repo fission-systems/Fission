@@ -105,9 +105,18 @@ jobs:
             const { data: drift } = await github.rest.repos.compareCommitsWithBasehead({
               ...repo, basehead: `${record.candidate_sha}...${sha}`, per_page: 100,
             });
+            // The manifests scripts/release/bump_version.py bumps: every
+            // [workspace] member listed in the root Cargo.toml (the same
+            // parse), not only crates/*, since xtask/ is a member too.
+            const rootManifest = (await readAtSha("Cargo.toml")) || "";
+            const membersList = rootManifest.match(/^members\s*=\s*\[([\s\S]*?)\]/m);
+            const memberManifests = new Set(
+              (membersList ? [...membersList[1].matchAll(/"([^"]+)"/g)] : [])
+                .map(m => `${m[1].replace(/\/+$/, "")}/Cargo.toml`),
+            );
             const releaseFile = f =>
               ["Cargo.lock", "mkdocs.yml", ".github/release-candidate.json"].includes(f) ||
-              /^crates\/[^/]+\/Cargo\.toml$/.test(f) ||
+              memberManifests.has(f) ||
               /^docs\/changelog\/[^/]+\.md$/.test(f);
             const foreign = (drift.files || []).map(f => f.filename).filter(f => !releaseFile(f));
             if (drift.status !== "ahead" || (drift.files || []).length >= 300 || foreign.length) {
