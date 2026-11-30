@@ -215,7 +215,7 @@ pub struct Solver {
 struct DeclaredVarSorts {
     assertion_revision: u64,
     nodes_revision: u64,
-    by_name: HashMap<String, HashSet<Sort>>,
+    by_name: HashMap<String, Vec<Sort>>,
 }
 
 impl Default for Solver {
@@ -708,20 +708,20 @@ impl Solver {
 
     /// Declared variable sorts across the node table and assertion list,
     /// rebuilt only when either changed since the last query.
-    fn declared_var_sorts(&mut self) -> &HashMap<String, HashSet<Sort>> {
+    fn declared_var_sorts(&mut self) -> &HashMap<String, Vec<Sort>> {
         let fresh = self.declared_var_sorts.as_ref().is_some_and(|cache| {
             cache.assertion_revision == self.assertion_revision
                 && cache.nodes_revision == self.nodes_revision
         });
         if !fresh {
-            let mut by_name: HashMap<String, HashSet<Sort>> = HashMap::new();
+            let mut by_name: HashMap<String, Vec<Sort>> = HashMap::new();
             let mut record = |expr: &SymExpr| {
                 expr.visit_preorder(&mut |node| {
                     if let SymExpr::Var { name, sort, .. } = node {
-                        by_name
-                            .entry(name.clone())
-                            .or_default()
-                            .insert(sort.clone());
+                        let sorts = by_name.entry(name.clone()).or_default();
+                        if !sorts.contains(sort) {
+                            sorts.push(sort.clone());
+                        }
                     }
                 });
             };
@@ -730,6 +730,11 @@ impl Solver {
             }
             for expr in &self.assertions {
                 record(expr);
+            }
+            // Node-table iteration is hash-ordered; sort so the mismatch
+            // reported does not depend on it.
+            for sorts in by_name.values_mut() {
+                sorts.sort_by_cached_key(|sort| format!("{sort:?}"));
             }
             self.declared_var_sorts = Some(DeclaredVarSorts {
                 assertion_revision: self.assertion_revision,
