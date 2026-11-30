@@ -13,6 +13,10 @@ pub enum SatResult {
     Unknown,
 }
 
+/// What a capped array theory leaves unproven. A withheld axiom lets a read
+/// differ from a write it aliases, so a model found without it proves nothing.
+const ARRAY_LEMMA_CAP_NOTE: &str = "array axiom lemma budget exceeded";
+
 /// Why a query came back [`SatResult::Unknown`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UnknownReason {
@@ -192,6 +196,10 @@ pub struct Solver {
     assertion_revision: u64,
     conflict_budget: Option<u64>,
     restart_unit: Option<u64>,
+    /// Per-lowering-call bounds applied to every backend this solver builds.
+    lowering_budget: crate::aig::LoweringBudget,
+    /// Lemma cap for every array theory this solver builds.
+    max_array_lemmas: usize,
     /// Why the most recent query was `Unknown`, if it was.
     last_unknown: Option<UnknownReason>,
     query_epoch: u64,
@@ -254,7 +262,7 @@ impl Solver {
             assertions: Vec::new(),
             model: HashMap::new(),
             nodes: HashMap::new(),
-            bv_theory: Self::fresh_bv_theory(),
+            bv_theory: Self::fresh_bv_theory(crate::aig::LoweringBudget::default()),
             array_theory: crate::theory::array::ArrayTheory::new(),
             sat,
             lowered_assertions: 0,
@@ -264,6 +272,8 @@ impl Solver {
             assertion_revision: 0,
             conflict_budget: None,
             restart_unit,
+            lowering_budget: crate::aig::LoweringBudget::default(),
+            max_array_lemmas: crate::theory::array::ArrayTheory::new().max_lemmas(),
             last_unknown: None,
             query_epoch: 0,
             oracle_epoch: 0,
@@ -271,10 +281,41 @@ impl Solver {
         }
     }
 
-    fn fresh_bv_theory() -> crate::theory::bitvector::BvTheorySolver {
+    fn fresh_bv_theory(
+        budget: crate::aig::LoweringBudget,
+    ) -> crate::theory::bitvector::BvTheorySolver {
         let mut bv_theory = crate::theory::bitvector::BvTheorySolver::new();
         bv_theory.aig.set_array_axioms_enabled(true);
+        bv_theory.aig.set_lowering_budget(budget);
         bv_theory
+    }
+
+    fn fresh_array_theory(&self) -> crate::theory::array::ArrayTheory {
+        let mut theory = crate::theory::array::ArrayTheory::new();
+        theory.set_max_lemmas(self.max_array_lemmas);
+        theory
+    }
+
+    /// Bound each lowering call (one assertion, one query constraint, one
+    /// model read) to these limits. The limits are per call: a solver that
+    /// answers many independent queries does not use them up. A call that
+    /// exceeds one makes the answer `Unknown`. Kept across backend rebuilds.
+    pub fn set_lowering_budget(&mut self, budget: crate::aig::LoweringBudget) {
+        self.lowering_budget = budget;
+        self.bv_theory.aig.set_lowering_budget(budget);
+    }
+
+    #[must_use]
+    pub fn lowering_budget(&self) -> crate::aig::LoweringBudget {
+        self.lowering_budget
+    }
+
+    /// Cap the array-axiom lemmas one array theory may emit. Reaching the cap
+    /// makes the answer `Unknown`, never `Sat`: a withheld axiom lets a read
+    /// differ from a write it aliases. Kept across backend rebuilds.
+    pub fn set_max_array_lemmas(&mut self, max_lemmas: usize) {
+        self.max_array_lemmas = max_lemmas;
+        self.array_theory.set_max_lemmas(max_lemmas);
     }
 
     // ── Read-only views ──────────────────────────────────────────────────────
@@ -358,8 +399,8 @@ impl Solver {
     /// included), AIG gates, array-theory terms and identity bindings derived
     /// from a removed or replaced assertion must not outlive it.
     fn rebuild_backend(&mut self) {
-        self.bv_theory = Self::fresh_bv_theory();
-        self.array_theory = crate::theory::array::ArrayTheory::new();
+        self.bv_theory = Self::fresh_bv_theory(self.lowering_budget);
+        self.array_theory = self.fresh_array_theory();
         self.sat = crate::sat::SatSolver::new();
         self.sat.set_conflict_budget(self.conflict_budget);
         self.sat.set_restart_unit(self.restart_unit);
@@ -455,6 +496,11 @@ impl Solver {
             self.array_theory.add_expr(expr);
             for lemma in self.array_theory.take_lemmas() {
                 self.bv_theory.assert_expr(&lemma);
+            }
+            if self.array_theory.budget_exceeded() {
+                self.bv_theory
+                    .aig
+                    .note_unsupported(ARRAY_LEMMA_CAP_NOTE.to_string());
             }
         }
         Ok(self.bv_theory.load_into_sat(&mut self.sat))
@@ -646,6 +692,12 @@ impl Solver {
             for expr in extra {
                 array_theory.add_expr(expr);
             }
+            if array_theory.budget_exceeded() {
+                self.last_unknown = Some(UnknownReason::Unsupported(vec![
+                    ARRAY_LEMMA_CAP_NOTE.to_string()
+                ]));
+                return Err(SatResult::Unknown);
+            }
             for lemma in lower(&array_theory.take_lemmas())? {
                 if !self.sat.add_clause(vec![lemma]) {
                     return Err(SatResult::Unsat);
@@ -828,6 +880,14 @@ impl Solver {
                 .extract_model_with_status(&self.sat, &self.nodes);
             if !self.bv_theory.unsupported().is_empty() {
                 self.invalidate_model();
+                return Ok(SatResult::Unknown);
+            }
+            // Lemmas the search itself asked for may have hit the cap.
+            if self.array_theory.budget_exceeded() {
+                self.invalidate_model();
+                self.last_unknown = Some(UnknownReason::Unsupported(vec![
+                    ARRAY_LEMMA_CAP_NOTE.to_string()
+                ]));
                 return Ok(SatResult::Unknown);
             }
 
@@ -1052,6 +1112,17 @@ impl Solver {
             let prior_clauses_len = self.bv_theory.cnf.clauses.len();
             let mut next_array = self.array_theory.clone();
             next_array.add_expr(expr);
+            if next_array.budget_exceeded() {
+                self.array_theory = saved_array_theory;
+                let reason = UnknownReason::Unsupported(vec![ARRAY_LEMMA_CAP_NOTE.to_string()]);
+                self.last_unknown = Some(reason.clone());
+                return EvalReport {
+                    values: Vec::new(),
+                    witnesses: Vec::new(),
+                    termination: EvalTermination::Unknown(reason),
+                    base_satisfiable: false,
+                };
+            }
             let lemmas = next_array.take_lemmas();
             for lemma in &lemmas {
                 self.bv_theory.assert_expr(lemma);

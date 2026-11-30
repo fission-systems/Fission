@@ -5,7 +5,13 @@ use crate::theory::{Theory, TheoryStatus};
 use std::collections::{HashMap, HashSet, VecDeque};
 
 /// Default upper bound on array-theory lemmas emitted per [`ArrayTheory`] instance.
-pub const DEFAULT_MAX_ARRAY_LEMMAS: usize = 100_000;
+///
+/// Read-consistency lemmas are pairwise, so `n` selects over one array need
+/// `n * (n - 1) / 2`: 500 symbolic selects need 124,750, which the cap used
+/// to cut off (the solver now answers `Unknown` at the cap, so cutting it off
+/// is no longer silent). Callers with larger problems use
+/// `Solver::set_max_array_lemmas`.
+pub const DEFAULT_MAX_ARRAY_LEMMAS: usize = 250_000;
 
 /// Compact interned identifier for array/select/store expressions stored inside
 /// [`ArrayTheory`].
@@ -193,7 +199,16 @@ impl ArrayTheory {
             self.stats.term_cache_hits += 1;
             return id;
         }
-        let id = ArrayTermId(u32::try_from(self.terms.len()).unwrap_or(u32::MAX));
+        // An id past `u32` would alias another term: stop and report the
+        // budget instead (the solver turns that into `Unknown`).
+        let Some(index) = u32::try_from(self.terms.len())
+            .ok()
+            .filter(|index| *index != u32::MAX)
+        else {
+            self.stats.budget_exceeded = true;
+            return ArrayTermId(0);
+        };
+        let id = ArrayTermId(index);
         self.terms.push(expr.clone());
         self.term_to_id.insert(expr, id);
         self.stats.terms_interned += 1;

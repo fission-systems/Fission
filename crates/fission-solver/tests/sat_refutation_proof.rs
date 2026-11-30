@@ -307,12 +307,14 @@ fn unsupported_array_and_float_and_theory_queries_do_not_forge_certificates() {
 
 #[test]
 fn budget_exhaustion_fails_closed_when_certificate_required_and_reports_unchecked_otherwise() {
-    let x = SymExpr::new_var("x", 16);
-    let y = SymExpr::new_var("y", 16);
-    // (x + y) - y != x needs multiple CDCL conflicts/DRAT steps.
-    let query = SymExpr::new_neq(
-        SymExpr::new_sub(SymExpr::new_add(x.clone(), y.clone()), y),
-        x,
+    let x = SymExpr::new_var("x", 6);
+    let y = SymExpr::new_var("y", 6);
+    // x * y != y * x needs multiple CDCL conflicts/DRAT steps. It must not be
+    // a linear term: lowering folds `(x + y) - y != x` to a constant before
+    // any search, so a budget would never be reached.
+    let query = SymExpr::Neq(
+        Box::new(SymExpr::Mul(Box::new(x.clone()), Box::new(y.clone()))),
+        Box::new(SymExpr::Mul(Box::new(y), Box::new(x))),
     );
 
     // 1. SAT conflict budget exhaustion.

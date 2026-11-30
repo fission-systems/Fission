@@ -647,7 +647,15 @@ impl ValidatedDag {
                 limit: budget.max_unique_nodes,
             });
         }
-        let id = DagNodeId(u32::try_from(self.nodes.len()).unwrap_or(u32::MAX));
+        // An id past `u32` would alias the last node's: refuse, do not wrap.
+        let id = match u32::try_from(self.nodes.len()) {
+            Ok(index) if index != u32::MAX => DagNodeId(index),
+            _ => {
+                return Err(ValidationError::UniqueNodeBudgetExceeded {
+                    limit: u32::MAX as usize,
+                })
+            }
+        };
         self.nodes.push(DagNode {
             op: op.clone(),
             sort,

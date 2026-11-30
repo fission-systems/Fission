@@ -15,6 +15,12 @@ pub const DEFAULT_MAX_LOWERING_UNIQUE_NODES: usize = 250_000;
 /// Default maximum AIG nodes (`Var` + `And`) materialized by an [`AigManager`].
 pub const DEFAULT_MAX_LOWERING_AIG_NODES: usize = 2_000_000;
 
+/// Largest AIG node count an [`AigLit`] can address: the literal is
+/// `index << 1 | inverted` in a `u32`, with index 0 reserved. A budget above
+/// this (`LoweringBudget::unlimited()`) is clamped to it, so the index can
+/// never wrap onto an existing node.
+const MAX_ADDRESSABLE_AIG_NODES: usize = (u32::MAX >> 1) as usize - 2;
+
 /// Maximum leaf terms tracked in one [`ModularAffineForm`].
 const MAX_AFFINE_TERMS: usize = 32;
 
@@ -215,6 +221,17 @@ pub struct AigManager {
     /// makes an answer about this problem untrustworthy, and the solver
     /// reports `Unknown` rather than a verdict.
     unsupported: Vec<String>,
+    /// Every note raised since the active lowering call began, *not*
+    /// deduplicated. `unsupported` drops a message it already holds, so a
+    /// node that raised an already-recorded message would be cached without
+    /// it, and a later cache hit would lower it to free bits silently. Per-node
+    /// cache notes are cut from this log instead.
+    note_log: Vec<String>,
+    /// `dag_nodes.len()` when the active lowering call began; the unique-node
+    /// budget bounds growth since then, not the manager's lifetime total.
+    dag_base: usize,
+    /// `nodes.len()` when the active lowering call began; see `dag_base`.
+    aig_base: usize,
 }
 
 impl Default for AigManager {
@@ -241,6 +258,9 @@ impl AigManager {
             last_cnf_node: 0,
             array_axioms_enabled: false,
             unsupported: Vec::new(),
+            note_log: Vec::new(),
+            dag_base: 0,
+            aig_base: 0,
         }
     }
 
@@ -305,11 +325,18 @@ impl AigManager {
         self.note_unsupported(format!("lowering budget exceeded: {kind}"));
     }
 
+    /// Whether one more AIG node would pass this call's budget, or the
+    /// largest node count a literal can address.
+    fn aig_budget_reached(&self) -> bool {
+        self.nodes.len().saturating_sub(self.aig_base) >= self.budget.max_aig_nodes
+            || self.nodes.len() >= MAX_ADDRESSABLE_AIG_NODES
+    }
+
     fn allocate_raw_var(&mut self) -> Option<AigLit> {
         if self.call_budget_exceeded.is_some() {
             return None;
         }
-        if self.nodes.len() >= self.budget.max_aig_nodes {
+        if self.aig_budget_reached() {
             self.record_budget_exceeded(LoweringBudgetKind::AigNodes {
                 limit: self.budget.max_aig_nodes,
             });
@@ -434,7 +461,7 @@ impl AigManager {
             self.stats.strash_hits += 1;
             return AigLit::new(idx, false);
         }
-        if self.nodes.len() >= self.budget.max_aig_nodes {
+        if self.aig_budget_reached() {
             self.record_budget_exceeded(LoweringBudgetKind::AigNodes {
                 limit: self.budget.max_aig_nodes,
             });
@@ -503,6 +530,7 @@ impl AigManager {
     }
 
     pub fn note_unsupported(&mut self, what: String) {
+        self.note_log.push(what.clone());
         if !self.unsupported.contains(&what) {
             self.unsupported.push(what);
         }
@@ -852,6 +880,11 @@ impl AigManager {
     pub fn lower_expr(&mut self, expr: &SymExpr) -> Vec<AigLit> {
         let started = Instant::now();
         self.call_budget_exceeded = None;
+        // Budgets bound this call, not the manager's lifetime: a solver that
+        // lowers thousands of independent expressions must not spend them down.
+        self.dag_base = self.dag_nodes.len();
+        self.aig_base = self.nodes.len();
+        self.note_log.clear();
 
         let mut select_exprs: HashMap<DagNodeId, &SymExpr> = HashMap::new();
         let root_id = match self.intern_expr_iterative(expr, &mut select_exprs) {
@@ -890,12 +923,20 @@ impl AigManager {
             self.stats.dag_cache_hits += 1;
             return Ok(id);
         }
-        if self.dag_nodes.len() >= self.budget.max_unique_nodes {
+        if self.dag_nodes.len().saturating_sub(self.dag_base) >= self.budget.max_unique_nodes {
             return Err(LoweringBudgetKind::UniqueNodes {
                 limit: self.budget.max_unique_nodes,
             });
         }
-        let id = DagNodeId(u32::try_from(self.dag_nodes.len()).unwrap_or(u32::MAX));
+        // An id past `u32` would alias the last node's: refuse, do not wrap.
+        let id = match u32::try_from(self.dag_nodes.len()) {
+            Ok(index) if index != u32::MAX => DagNodeId(index),
+            _ => {
+                return Err(LoweringBudgetKind::UniqueNodes {
+                    limit: u32::MAX as usize,
+                })
+            }
+        };
         self.dag_nodes.push(AigDagNode {
             op: op.clone(),
             sort,
@@ -1341,7 +1382,14 @@ impl AigManager {
 
     fn record_dag_entry(&mut self, id: DagNodeId, bits: Vec<AigLit>, prior_unsupported: usize) {
         if self.call_budget_exceeded.is_none() {
-            let unsupported = self.unsupported[prior_unsupported..].to_vec();
+            // Cut from the undeduplicated log: every note raised while this
+            // node lowered, including ones the global list already held.
+            let mut unsupported: Vec<String> = Vec::new();
+            for note in &self.note_log[prior_unsupported.min(self.note_log.len())..] {
+                if !unsupported.contains(note) {
+                    unsupported.push(note.clone());
+                }
+            }
             self.dag_lowered
                 .insert(id, LoweredDagEntry { bits, unsupported });
         }
@@ -1414,7 +1462,7 @@ impl AigManager {
                         continue;
                     }
 
-                    let prior_unsupported = self.unsupported.len();
+                    let prior_unsupported = self.note_log.len();
                     let node_sort = self.dag_nodes[id.0 as usize].sort.clone();
                     let is_pure_bv = self.dag_nodes[id.0 as usize].is_pure_bv;
 
@@ -1686,6 +1734,9 @@ impl AigManager {
                     prior_unsupported,
                 } => {
                     if let Some(entry) = self.dag_lowered.get(&id).cloned() {
+                        for msg in entry.unsupported {
+                            self.note_unsupported(msg);
+                        }
                         if id == root_id && stack.is_empty() {
                             root_bits = Some(entry.bits);
                         }
