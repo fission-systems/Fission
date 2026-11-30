@@ -327,9 +327,30 @@ impl Solver {
     /// model read) to these limits. The limits are per call: a solver that
     /// answers many independent queries does not use them up. A call that
     /// exceeds one makes the answer `Unknown`. Kept across backend rebuilds.
+    ///
+    /// The same limits apply to the well-formedness validation that runs before
+    /// each lowering (validation walks the same expression tree), but only to
+    /// raise them: validation is never held to less than its default, so a
+    /// small lowering budget still trips in lowering, while a caller that
+    /// legitimately builds large trees (for example a path-condition ITE chain
+    /// whose tree size grows with the square of its leaves) is not refused by a
+    /// fixed validation limit it cannot change.
     pub fn set_lowering_budget(&mut self, budget: crate::aig::LoweringBudget) {
         self.lowering_budget = budget;
         self.bv_theory.aig.set_lowering_budget(budget);
+        self.identity
+            .set_validation_budget(Self::validation_budget_for(budget));
+    }
+
+    fn validation_budget_for(
+        budget: crate::aig::LoweringBudget,
+    ) -> crate::validate::ValidationBudget {
+        let default = crate::validate::ValidationBudget::default();
+        crate::validate::ValidationBudget {
+            max_depth: default.max_depth,
+            max_expr_visits: default.max_expr_visits.max(budget.max_expr_visits),
+            max_unique_nodes: default.max_unique_nodes.max(budget.max_unique_nodes),
+        }
     }
 
     #[must_use]
@@ -435,6 +456,8 @@ impl Solver {
         self.has_false_assertion = false;
         self.persistent_error = None;
         self.identity = VarSortEnv::new();
+        self.identity
+            .set_validation_budget(Self::validation_budget_for(self.lowering_budget));
         let mut ids: Vec<SymNodeId> = self.nodes.keys().copied().collect();
         ids.sort_unstable();
         for key in ids {
