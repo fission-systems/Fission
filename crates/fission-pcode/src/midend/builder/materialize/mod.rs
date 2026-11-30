@@ -1177,7 +1177,7 @@ impl<'a> PreviewBuilder<'a> {
             self.invalidate_materialization_dependent_caches();
             Some(previous)
         });
-        let saved_observed_max_bits = self.register_param_observed_max_bits.clone();
+        let register_param_width_mark = self.register_param_width_checkpoint();
         let rhs = if scoped_loop_keys.is_some()
             && let Some(block_idx) = block_idx_for_rhs
         {
@@ -1200,11 +1200,11 @@ impl<'a> PreviewBuilder<'a> {
         let rhs = match rhs {
             Ok(Some(rhs)) => rhs,
             Ok(None) => {
-                self.register_param_observed_max_bits = saved_observed_max_bits;
+                self.rollback_register_param_widths(register_param_width_mark);
                 return Ok(None);
             }
             Err(err) => {
-                self.register_param_observed_max_bits = saved_observed_max_bits;
+                self.rollback_register_param_widths(register_param_width_mark);
                 return Err(err);
             }
         };
@@ -1256,7 +1256,7 @@ impl<'a> PreviewBuilder<'a> {
             self.telemetry
                 .materialization
                 .representative_downgrade_count += 1;
-            self.register_param_observed_max_bits = saved_observed_max_bits;
+            self.rollback_register_param_widths(register_param_width_mark);
             return Ok(None);
         }
         let no_consumer_profile =
@@ -1316,7 +1316,7 @@ impl<'a> PreviewBuilder<'a> {
                     // when builder-side suppression is disabled (normalize DCE
                     // deletes it); do not let its speculative read lock an ABI
                     // parameter's width.
-                    self.register_param_observed_max_bits = saved_observed_max_bits;
+                    self.rollback_register_param_widths(register_param_width_mark);
                     if suppression_enabled {
                         self.trace_no_consumer_suppressed(block_addr, op.seq_num, output, &rhs);
                         return Ok(None);

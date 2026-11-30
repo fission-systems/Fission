@@ -5,6 +5,15 @@ use std::cell::RefCell;
 pub(super) type BuilderCacheMap<K, V> = rustc_hash::FxHashMap<K, V>;
 pub(super) type BuilderCacheSet<T> = rustc_hash::FxHashSet<T>;
 
+/// One logged change to a register parameter's observed width and binding
+/// type; see `PreviewBuilder::register_param_width_undo`.
+#[derive(Debug, Clone)]
+pub(crate) struct RegisterParamWidthUndo {
+    pub(crate) param_index: usize,
+    pub(crate) observed_before: Option<u32>,
+    pub(crate) ty_before: Option<NirType>,
+}
+
 #[derive(Debug, Clone)]
 pub(crate) struct PreviewBuilder<'a> {
     pub(crate) pcode: &'a PcodeFunction,
@@ -174,6 +183,10 @@ pub(crate) struct PreviewBuilder<'a> {
     /// reads so subsequent sub-register reads never narrow a wider parameter
     /// and subsequent wider reads widen an earlier sub-register read.
     pub(crate) register_param_observed_max_bits: HashMap<usize, u32>,
+    /// Undo log for `register_param_observed_max_bits` and the parameter
+    /// binding types derived from it, so speculative lowering that is later
+    /// discarded can restore both. Only real changes are logged.
+    pub(crate) register_param_width_undo: Vec<RegisterParamWidthUndo>,
     pub(crate) entry_arity: usize,
     /// Declaration-level fixed prefix for a variadic function, cached from
     /// the type context so register lowering does not repeatedly walk hints.

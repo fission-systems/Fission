@@ -6032,3 +6032,220 @@ fn int_right_on_wider_signed_carrier_coerces_to_unsigned_lane_view() {
         }
     );
 }
+
+fn unique_sized(offset: u64, size: u32) -> Varnode {
+    Varnode {
+        space_id: UNIQUE_SPACE_ID,
+        offset,
+        size,
+        is_constant: false,
+        constant_val: 0,
+    }
+}
+
+/// Width of SysV `param_1` (`rdi`) after the entry reads `edi` at op 0 and
+/// then reads all of `rdi` as an input of op `rdi_read_op`.
+fn rdi_param_bits_after_edi_then_rdi_read(ops: Vec<PcodeOp>, rdi_read_op: usize) -> u32 {
+    let edi = register(0x38, 4);
+    let rdi = register(0x38, 8);
+    let pcode = pcode_function(vec![block_at(0x1000, 0, ops)]);
+    let options = sysv_x64_test_options();
+    let mut builder = PreviewBuilder::new(&pcode, &options, None);
+    builder.entry_arity = 1;
+    builder.current_lowering_site = Some(LoweringSite {
+        block_idx: 0,
+        op_idx: 0,
+    });
+    assert_eq!(builder.register_param(&edi).as_deref(), Some("param_1"));
+    builder.current_lowering_site = Some(LoweringSite {
+        block_idx: 0,
+        op_idx: rdi_read_op,
+    });
+    assert_eq!(builder.register_param(&rdi).as_deref(), Some("param_1"));
+    match builder.params[&0].ty {
+        NirType::Int { bits, .. } => bits,
+        ref other => panic!("param_1 is not an integer: {other:?}"),
+    }
+}
+
+fn edi_entry_read() -> PcodeOp {
+    op(
+        0,
+        PcodeOpcode::Copy,
+        Some(unique_sized(0x9000, 4)),
+        vec![register(0x38, 4)],
+    )
+}
+
+#[test]
+fn register_param_stays_32_bit_when_wide_read_only_feeds_a_32_bit_result() {
+    // `lea eax, [rdi + 1]`: all of `rdi` is read, the low 32 bits are kept.
+    let wide = unique_sized(0x9100, 8);
+    let eax = register(0x00, 4);
+    let ops = vec![
+        edi_entry_read(),
+        op(
+            1,
+            PcodeOpcode::IntAdd,
+            Some(wide.clone()),
+            vec![register(0x38, 8), constant(1)],
+        ),
+        op(
+            2,
+            PcodeOpcode::SubPiece,
+            Some(eax.clone()),
+            vec![wide, constant_sized(0, 4)],
+        ),
+        op(3, PcodeOpcode::IntZExt, Some(register(0x00, 8)), vec![eax]),
+    ];
+    assert_eq!(
+        rdi_param_bits_after_edi_then_rdi_read(ops, 1),
+        32,
+        "a 64-bit read that only feeds a truncated result is not 64-bit evidence"
+    );
+}
+
+#[test]
+fn register_param_stays_32_bit_when_upper_half_is_masked_before_the_compare() {
+    let masked = unique_sized(0x9100, 8);
+    let ops = vec![
+        edi_entry_read(),
+        op(
+            1,
+            PcodeOpcode::IntAnd,
+            Some(masked.clone()),
+            vec![register(0x38, 8), constant(0xffff_ffff)],
+        ),
+        op(
+            2,
+            PcodeOpcode::IntLess,
+            Some(unique_sized(0x9200, 1)),
+            vec![masked, constant(5)],
+        ),
+    ];
+    assert_eq!(rdi_param_bits_after_edi_then_rdi_read(ops, 1), 32);
+}
+
+#[test]
+fn register_param_widens_to_64_bit_when_the_upper_half_reaches_a_compare() {
+    // `rdi + 1` carried through a multiply into a full-width compare.
+    let sum = unique_sized(0x9100, 8);
+    let scaled = unique_sized(0x9200, 8);
+    let ops = vec![
+        edi_entry_read(),
+        op(
+            1,
+            PcodeOpcode::IntAdd,
+            Some(sum.clone()),
+            vec![register(0x38, 8), constant(1)],
+        ),
+        op(
+            2,
+            PcodeOpcode::IntMult,
+            Some(scaled.clone()),
+            vec![sum, constant(3)],
+        ),
+        op(
+            3,
+            PcodeOpcode::IntLess,
+            Some(unique_sized(0x9300, 1)),
+            vec![scaled, constant(0x1_0000_0000)],
+        ),
+    ];
+    assert_eq!(
+        rdi_param_bits_after_edi_then_rdi_read(ops, 1),
+        64,
+        "an upper half that reaches a compare is genuine 64-bit use"
+    );
+}
+
+#[test]
+fn register_param_widens_to_64_bit_when_subpiece_reads_the_upper_bytes() {
+    let high = unique_sized(0x9100, 4);
+    let ops = vec![
+        edi_entry_read(),
+        op(
+            1,
+            PcodeOpcode::SubPiece,
+            Some(high.clone()),
+            vec![register(0x38, 8), constant_sized(4, 4)],
+        ),
+        op(
+            2,
+            PcodeOpcode::IntEqual,
+            Some(unique_sized(0x9200, 1)),
+            vec![high, constant_sized(0, 4)],
+        ),
+    ];
+    assert_eq!(rdi_param_bits_after_edi_then_rdi_read(ops, 1), 64);
+}
+
+#[test]
+fn register_param_unproven_wide_read_with_no_explicit_use_does_not_widen() {
+    let ops = vec![
+        edi_entry_read(),
+        op(
+            1,
+            PcodeOpcode::Copy,
+            Some(unique_sized(0x9100, 8)),
+            vec![register(0x38, 8)],
+        ),
+    ];
+    assert_eq!(rdi_param_bits_after_edi_then_rdi_read(ops, 1), 32);
+}
+
+#[test]
+fn register_param_width_rollback_restores_binding_type_and_observed_width() {
+    let sum = unique_sized(0x9100, 8);
+    let ops = vec![
+        edi_entry_read(),
+        op(
+            1,
+            PcodeOpcode::IntAdd,
+            Some(sum.clone()),
+            vec![register(0x38, 8), constant(1)],
+        ),
+        op(
+            2,
+            PcodeOpcode::IntLess,
+            Some(unique_sized(0x9300, 1)),
+            vec![sum, constant(0x1_0000_0000)],
+        ),
+    ];
+    let pcode = pcode_function(vec![block_at(0x1000, 0, ops)]);
+    let options = sysv_x64_test_options();
+    let mut builder = PreviewBuilder::new(&pcode, &options, None);
+    builder.entry_arity = 1;
+    let int = |bits| NirType::Int {
+        bits,
+        signed: false,
+    };
+
+    builder.current_lowering_site = Some(LoweringSite {
+        block_idx: 0,
+        op_idx: 0,
+    });
+    builder.register_param(&register(0x38, 4));
+    assert_eq!(builder.params[&0].ty, int(32));
+
+    // A speculative lowering widens `param_1`, then is discarded.
+    let mark = builder.register_param_width_checkpoint();
+    builder.current_lowering_site = Some(LoweringSite {
+        block_idx: 0,
+        op_idx: 1,
+    });
+    builder.register_param(&register(0x38, 8));
+    assert_eq!(builder.params[&0].ty, int(64), "precondition: proven widen");
+    builder.rollback_register_param_widths(mark);
+    assert_eq!(
+        builder.params[&0].ty,
+        int(32),
+        "rollback must restore the binding type, not only the observed width"
+    );
+    assert_eq!(builder.register_param_observed_max_bits[&0], 32);
+
+    // The same read, kept this time, widens again: the evidence was undone,
+    // not lost.
+    builder.register_param(&register(0x38, 8));
+    assert_eq!(builder.params[&0].ty, int(64));
+}

@@ -9,6 +9,7 @@ use super::*;
 use indexmap::IndexMap;
 mod state;
 pub(super) use state::PreviewBuilder;
+use state::RegisterParamWidthUndo;
 
 mod calls;
 mod control;

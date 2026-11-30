@@ -121,19 +121,88 @@ impl<'a> PreviewBuilder<'a> {
         result
     }
 
+    /// Mark the register-parameter width state so a speculative lowering can
+    /// be undone with [`Self::rollback_register_param_widths`].
+    pub(in crate::midend::builder) fn register_param_width_checkpoint(&self) -> usize {
+        self.register_param_width_undo.len()
+    }
+
+    /// Undo every register-parameter width change recorded since `mark`:
+    /// both the observed evidence and the binding type it produced. Restoring
+    /// only the evidence would leave a speculative read's widening in
+    /// `binding.ty` while the evidence says it never happened.
+    pub(in crate::midend::builder) fn rollback_register_param_widths(&mut self, mark: usize) {
+        while self.register_param_width_undo.len() > mark {
+            let Some(undo) = self.register_param_width_undo.pop() else {
+                break;
+            };
+            match undo.observed_before {
+                Some(bits) => {
+                    self.register_param_observed_max_bits
+                        .insert(undo.param_index, bits);
+                }
+                None => {
+                    self.register_param_observed_max_bits
+                        .remove(&undo.param_index);
+                }
+            }
+            if let Some(ty) = undo.ty_before
+                && let Some(binding) = self.params.get_mut(&undo.param_index)
+            {
+                binding.ty = ty;
+            }
+        }
+    }
+
+    /// Whether the upper 32 bits of the register read `vn`, being lowered at
+    /// the current site, are consumed. See `param_width_evidence`.
+    fn register_read_upper_half_is_consumed(&self, vn: &Varnode) -> bool {
+        self.current_lowering_site.is_some_and(|site| {
+            param_width_evidence::upper_half_of_read_is_consumed(
+                self.pcode,
+                &self.scalar_ssa,
+                site,
+                vn,
+            )
+        })
+    }
+
+    /// Fold one entry-register read into the parameter's width.
+    ///
+    /// The first read replaces whatever the binding was created with (an
+    /// unconfirmed `pointer_size` placeholder from
+    /// `ensure_incoming_stack_param_binding`, or the same read's width). Later
+    /// reads only widen, so a sub-register read such as `dil` never narrows a
+    /// parameter an `edi` read already sized. A later read wider than 32 bits
+    /// widens only when the bits above 32 are consumed: `lea eax, [rdi + 1]`
+    /// reads all of `rdi` for an `int` parameter, and treating that as width
+    /// evidence retyped `int` parameters as `long long`.
     fn refine_register_param_type_from_varnode(&mut self, param_index: usize, vn: &Varnode) {
         let new_bits = vn.size.saturating_mul(8);
         if new_bits == 0 {
             return;
         }
-        let first_observed = !self
+        let observed_before = self
             .register_param_observed_max_bits
-            .contains_key(&param_index);
-        let target_bits = *self
-            .register_param_observed_max_bits
-            .entry(param_index)
-            .and_modify(|max_bits| *max_bits = (*max_bits).max(new_bits))
-            .or_insert(new_bits);
+            .get(&param_index)
+            .copied();
+        let target_bits = match observed_before {
+            None => new_bits,
+            Some(max_bits) if new_bits <= max_bits => return,
+            Some(_) if new_bits <= 32 => new_bits,
+            Some(_) if self.register_read_upper_half_is_consumed(vn) => new_bits,
+            Some(_) => return,
+        };
+        self.register_param_width_undo.push(RegisterParamWidthUndo {
+            param_index,
+            observed_before,
+            ty_before: self
+                .params
+                .get(&param_index)
+                .map(|binding| binding.ty.clone()),
+        });
+        self.register_param_observed_max_bits
+            .insert(param_index, target_bits);
         let Some(binding) = self.params.get_mut(&param_index) else {
             return;
         };
@@ -147,7 +216,7 @@ impl<'a> PreviewBuilder<'a> {
         else {
             return;
         };
-        let should_update = if first_observed {
+        let should_update = if observed_before.is_none() {
             target_bits != current_bits
         } else {
             target_bits > current_bits
