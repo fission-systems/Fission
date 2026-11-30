@@ -2,7 +2,9 @@
 //!
 //! This module provides debugging capabilities on Linux using the ptrace system call.
 
-use crate::debug::platform::proc_identity::{linux_lifetime_token, read_proc_start_time};
+use crate::debug::platform::proc_identity::{
+    LifetimeEvidence, lifetime_evidence, read_proc_start_time,
+};
 use crate::debug::platform::trap::{TrapCause, classify_trap, overlay_original_bytes};
 use crate::debug::timeline::Timeline;
 use crate::debug::traits::ExecutionBackend;
@@ -741,23 +743,24 @@ impl ExecutionBackend for LinuxDebugger {
     ///
     /// Reading it live (not replaying the value from attach) is what lets the
     /// pre/post comparison in `acquire_epoch_bound_memory` see a PID that was
-    /// reused mid-acquisition. When the start time recorded at attach no
-    /// longer matches, or cannot be read, the process is not the one we
-    /// attached to and no identity is returned.
+    /// reused mid-acquisition. A token is issued only when the start time
+    /// recorded at attach can be compared with the live one and they agree;
+    /// when either is unreadable the identity carries no token (the capture is
+    /// then `Partial` and unmergeable), and when they differ the process is not
+    /// the one we attached to and no identity is returned.
     fn capture_identity(&self, session_id: &str) -> Option<ProcessCaptureIdentity> {
         let pid = self.target_pid?;
-        let live = read_proc_start_time(pid)?;
-        if self
-            .target_start_time
-            .is_some_and(|attached| attached != live)
-        {
-            return None;
-        }
+        let lifetime_token =
+            match lifetime_evidence(pid, self.target_start_time, read_proc_start_time(pid)) {
+                LifetimeEvidence::Token(token) => Some(token),
+                LifetimeEvidence::Replaced => return None,
+                LifetimeEvidence::Unverifiable => None,
+            };
         Some(ProcessCaptureIdentity {
             host_id: None,
             session_id: session_id.to_string(),
             pid,
-            lifetime_token: Some(linux_lifetime_token(pid, live)),
+            lifetime_token,
             architecture: None,
         })
     }

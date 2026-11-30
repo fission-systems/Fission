@@ -405,6 +405,10 @@ fn capture_over_a_software_breakpoint_is_the_restored_view_not_raw() {
         .unwrap()
         .breakpoints
         .push(software_breakpoint(0x401000, 0x55));
+    // A disabled breakpoint is not inserted: it is neither overlaid nor reported.
+    let mut disabled = software_breakpoint(0x401002, 0x11);
+    disabled.enabled = false;
+    backend.inner.lock().unwrap().breakpoints.push(disabled);
 
     let cap = backend
         .acquire_epoch_bound_memory(0x401000, 4, LiveAcquisitionOptions::default())
@@ -438,6 +442,11 @@ fn capture_over_a_software_breakpoint_is_the_restored_view_not_raw() {
             .iter()
             .any(|d| d.contains("0x401000") && d.contains("restored original bytes")),
         "diagnostics: {:?}",
+        cap.diagnostics
+    );
+    assert!(
+        cap.diagnostics.iter().all(|d| !d.contains("0x401002")),
+        "disabled breakpoint must not be reported as inserted: {:?}",
         cap.diagnostics
     );
     // It is already the restored view, so deriving another one is refused.

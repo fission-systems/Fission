@@ -827,7 +827,10 @@ pub trait ExecutionBackend: Send {
 
         let identity_before = self
             .capture_identity(&options.session_id)
-            .ok_or_else(|| fission_core::err!(debug, "not attached to a target process"))?;
+            .ok_or_else(|| fission_core::err!(
+                debug,
+                "no process identity: not attached, or the target was replaced under its PID since attach"
+            ))?;
 
         let (consistency_before, thread_enum) = self.capture_consistency_state();
         // Only a target positively known to be stopped (or atomically
@@ -935,19 +938,23 @@ pub trait ExecutionBackend: Send {
         // `read_memory` returned the program's bytes with the original byte laid over each
         // inserted breakpoint, so these breakpoints are patched in the target but not visible
         // in the captured bytes. Say so without claiming the capture is raw.
-        let overlaid = self.recorded_interventions(address, end);
+        // Only enabled breakpoints are inserted in the target (and so overlaid on read).
+        let overlaid: Vec<u64> = self
+            .recorded_interventions(address, end)
+            .into_iter()
+            .filter_map(|iv| match iv.kind {
+                DebuggerInterventionKind::SoftwareBreakpointPatched {
+                    address,
+                    enabled: true,
+                    ..
+                } => Some(address),
+                _ => None,
+            })
+            .collect();
         if !overlaid.is_empty() {
-            let addresses: Vec<String> = overlaid
-                .iter()
-                .filter_map(|iv| match iv.kind {
-                    DebuggerInterventionKind::SoftwareBreakpointPatched { address, .. } => {
-                        Some(format!("0x{address:x}"))
-                    }
-                    _ => None,
-                })
-                .collect();
+            let addresses: Vec<String> = overlaid.iter().map(|a| format!("0x{a:x}")).collect();
             diagnostics.push(format!(
-                "{} software breakpoint(s) are inserted in the range ({}); the captured bytes are the restored original bytes, not raw target memory",
+                "{} enabled software breakpoint(s) are inserted in the range ({}); the captured bytes are the restored original bytes, not raw target memory",
                 overlaid.len(),
                 addresses.join(", ")
             ));
