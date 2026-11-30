@@ -2,8 +2,8 @@ use crate::analysis::callgraph::CallGraph;
 use crate::analysis::control_flow_facts::{decode_memory_context_for, function_max_bytes};
 use crate::analysis::xrefs::XrefDatabase;
 use fission_analysis_db::{
-    FactSource, ProgramSnapshot, RejectedRow, SnapshotIntegrityIssue, SnapshotPublication,
-    SymbolKind,
+    CheckedProgramView, FactSource, ProgramJoinError, ProgramSnapshot, RejectedRow,
+    SnapshotIntegrityIssue, SnapshotPublication, SymbolKind,
 };
 use fission_cspec::register_model_for_language;
 use fission_cspec::{RegisterNamer, infer_entry_register_param_arity};
@@ -313,7 +313,7 @@ fn snapshot_for_fact_store(
 impl FactStore {
     pub fn from_binary(binary: &LoadedBinary) -> Self {
         let (program, diagnostics) = snapshot_for_fact_store(binary);
-        let mut store = Self::from_program_with_signature_matching(binary, program, true);
+        let mut store = Self::from_validated_program_with_signature_matching(binary, program, true);
         store.program_publication = diagnostics;
         store
     }
@@ -324,16 +324,61 @@ impl FactStore {
     /// [`Self::from_binary`] so its global signature facts remain available.
     pub fn from_binary_without_signature_matches(binary: &LoadedBinary) -> Self {
         let (program, diagnostics) = snapshot_for_fact_store(binary);
-        let mut store = Self::from_program_with_signature_matching(binary, program, false);
+        let mut store =
+            Self::from_validated_program_with_signature_matching(binary, program, false);
         store.program_publication = diagnostics;
         store
     }
 
-    pub fn from_program(binary: &LoadedBinary, program: Arc<ProgramSnapshot>) -> Self {
-        Self::from_program_with_signature_matching(binary, program, true)
+    /// Checked constructor validating canonical snapshot integrity and exact
+    /// identity/load-mapping/spec/decision alignment before joining `binary`
+    /// with `program`.
+    ///
+    /// There is deliberately no infallible `from_program`: a rejected join
+    /// used to be answered with an empty store plus a `warn!`, which a caller
+    /// could not tell apart from a program that simply has no facts. The
+    /// rejection is the `Err` here, so the caller must decide what to do.
+    pub fn try_from_program(
+        binary: &LoadedBinary,
+        program: Arc<ProgramSnapshot>,
+    ) -> Result<Self, ProgramJoinError> {
+        let view = CheckedProgramView::new(binary, program)?;
+        Ok(Self::from_checked_view(&view, true))
     }
 
-    fn from_program_with_signature_matching(
+    /// Checked constructor without global FID signature scanning.
+    pub fn try_from_program_without_signature_matches(
+        binary: &LoadedBinary,
+        program: Arc<ProgramSnapshot>,
+    ) -> Result<Self, ProgramJoinError> {
+        let view = CheckedProgramView::new(binary, program)?;
+        Ok(Self::from_checked_view(&view, false))
+    }
+
+    /// Join an already-validated [`CheckedProgramView`] with zero redundant
+    /// re-validation cost.
+    pub fn from_checked_view(
+        view: &CheckedProgramView<'_>,
+        include_signature_matches: bool,
+    ) -> Self {
+        Self::from_validated_program_with_signature_matching(
+            view.binary(),
+            view.program_arc(),
+            include_signature_matches,
+        )
+    }
+
+    /// Checked constructor requiring [`SnapshotPublication::Valid`] and
+    /// matching program identity.
+    pub fn try_from_publication(
+        binary: &LoadedBinary,
+        publication: SnapshotPublication,
+    ) -> Result<Self, ProgramJoinError> {
+        let view = CheckedProgramView::from_publication(binary, publication)?;
+        Ok(Self::from_checked_view(&view, true))
+    }
+
+    fn from_validated_program_with_signature_matching(
         binary: &LoadedBinary,
         program: Arc<ProgramSnapshot>,
         include_signature_matches: bool,
@@ -1881,8 +1926,10 @@ mod tests {
         let program = Arc::new(
             ProgramSnapshot::try_from_loaded_binary(&binary).expect("valid snapshot from fixture"),
         );
-        let first = FactStore::from_program(&binary, Arc::clone(&program));
-        let second = FactStore::from_program(&binary, Arc::clone(&program));
+        let first = FactStore::try_from_program(&binary, Arc::clone(&program))
+            .expect("matching snapshot joins");
+        let second = FactStore::try_from_program(&binary, Arc::clone(&program))
+            .expect("matching snapshot joins");
         let first_program = first.program_arc();
         let second_program = second.program_arc();
 
