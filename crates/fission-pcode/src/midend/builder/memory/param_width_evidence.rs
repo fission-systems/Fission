@@ -23,9 +23,9 @@
 //! A tainted value with no explicit use is neither: an implicit read (the
 //! return register, an argument register a call forwards) is not an operand
 //! of any p-code op, so it is not evidence. That direction is deliberate. A
-//! missed `long` parameter keeps the width the first read gave it, which is
-//! what happened before widening existed; a wrongly proved one retypes a
-//! correct `int`.
+//! missed `long` parameter keeps the width its other reads prove (the first
+//! read's width if none does), as before this analysis existed; a wrongly
+//! proved one retypes a correct `int`.
 //!
 //! ISA-agnostic ([ADR 0009]): the analysis sees register-space storage
 //! partitions and p-code semantics only.

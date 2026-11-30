@@ -5,12 +5,12 @@ use std::cell::RefCell;
 pub(super) type BuilderCacheMap<K, V> = rustc_hash::FxHashMap<K, V>;
 pub(super) type BuilderCacheSet<T> = rustc_hash::FxHashSet<T>;
 
-/// One logged change to a register parameter's observed width and binding
+/// One logged change to a register parameter's width evidence and binding
 /// type; see `PreviewBuilder::register_param_width_undo`.
 #[derive(Debug, Clone)]
 pub(crate) struct RegisterParamWidthUndo {
     pub(crate) param_index: usize,
-    pub(crate) observed_before: Option<u32>,
+    pub(crate) evidence_before: Option<Option<u32>>,
     pub(crate) ty_before: Option<NirType>,
 }
 
@@ -177,13 +177,15 @@ pub(crate) struct PreviewBuilder<'a> {
     /// leave the loop.
     pub(crate) instruction_loop_exit: Option<usize>,
     pub(crate) register_param_aliases: HashMap<u64, usize>,
-    /// Maximum bit width observed across entry-owned register reads for each
-    /// parameter index. Distinguishes unconfirmed `pointer_size` placeholders
-    /// inserted by `ensure_incoming_stack_param_binding` from genuine register
-    /// reads so subsequent sub-register reads never narrow a wider parameter
-    /// and subsequent wider reads widen an earlier sub-register read.
-    pub(crate) register_param_observed_max_bits: HashMap<usize, u32>,
-    /// Undo log for `register_param_observed_max_bits` and the parameter
+    /// Width evidence per register parameter index. A key is present once an
+    /// entry-owned register read of that parameter was lowered; the value is
+    /// the widest bit width any read *proved* (a read of at most 32 bits, or
+    /// a wider read whose upper 32 bits are consumed), or `None` while no
+    /// read has proved one. The binding type follows the evidence, so a later
+    /// sub-register read neither narrows an `edi`-sized parameter nor lets an
+    /// unproven 64-bit read widen it.
+    pub(crate) register_param_width_evidence: HashMap<usize, Option<u32>>,
+    /// Undo log for `register_param_width_evidence` and the parameter
     /// binding types derived from it, so speculative lowering that is later
     /// discarded can restore both. Only real changes are logged.
     pub(crate) register_param_width_undo: Vec<RegisterParamWidthUndo>,

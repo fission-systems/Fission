@@ -128,22 +128,21 @@ impl<'a> PreviewBuilder<'a> {
     }
 
     /// Undo every register-parameter width change recorded since `mark`:
-    /// both the observed evidence and the binding type it produced. Restoring
-    /// only the evidence would leave a speculative read's widening in
+    /// both the width evidence and the binding type it produced. Restoring
+    /// only the evidence would leave a speculative read's retyping in
     /// `binding.ty` while the evidence says it never happened.
     pub(in crate::midend::builder) fn rollback_register_param_widths(&mut self, mark: usize) {
         while self.register_param_width_undo.len() > mark {
             let Some(undo) = self.register_param_width_undo.pop() else {
                 break;
             };
-            match undo.observed_before {
-                Some(bits) => {
-                    self.register_param_observed_max_bits
-                        .insert(undo.param_index, bits);
+            match undo.evidence_before {
+                Some(evidence) => {
+                    self.register_param_width_evidence
+                        .insert(undo.param_index, evidence);
                 }
                 None => {
-                    self.register_param_observed_max_bits
-                        .remove(&undo.param_index);
+                    self.register_param_width_evidence.remove(&undo.param_index);
                 }
             }
             if let Some(ty) = undo.ty_before
@@ -169,59 +168,54 @@ impl<'a> PreviewBuilder<'a> {
 
     /// Fold one entry-register read into the parameter's width.
     ///
-    /// The first read replaces whatever the binding was created with (an
-    /// unconfirmed `pointer_size` placeholder from
-    /// `ensure_incoming_stack_param_binding`, or the same read's width). Later
-    /// reads only widen, so a sub-register read such as `dil` never narrows a
-    /// parameter an `edi` read already sized. A later read wider than 32 bits
-    /// widens only when the bits above 32 are consumed: `lea eax, [rdi + 1]`
-    /// reads all of `rdi` for an `int` parameter, and treating that as width
-    /// evidence retyped `int` parameters as `long long`.
+    /// A read is *evidence* of its own width when it is at most 32 bits, or
+    /// when it is wider and its upper 32 bits are consumed. A wider read that
+    /// is not proved to use them is no evidence at all: `lea eax, [rdi + 1]`
+    /// reads all of `rdi` for an `int` parameter, and counting it retyped
+    /// `int` parameters as `long long`. The parameter is as wide as the
+    /// widest evidence, so a later `dil` read never narrows a parameter an
+    /// `edi` read already sized. With no evidence yet, the first read's own
+    /// width stands (it also replaces the unconfirmed `pointer_size`
+    /// placeholder from `ensure_incoming_stack_param_binding`), and later
+    /// evidence replaces it -- narrowing it too, as an `edi` read after an
+    /// unproven `rdi` read always did.
     fn refine_register_param_type_from_varnode(&mut self, param_index: usize, vn: &Varnode) {
-        let new_bits = vn.size.saturating_mul(8);
-        if new_bits == 0 {
+        let read_bits = vn.size.saturating_mul(8);
+        if read_bits == 0 {
             return;
         }
-        let observed_before = self
-            .register_param_observed_max_bits
+        let evidence = if read_bits <= 32 || self.register_read_upper_half_is_consumed(vn) {
+            Some(read_bits)
+        } else {
+            None
+        };
+        let before = self
+            .register_param_width_evidence
             .get(&param_index)
             .copied();
-        let target_bits = match observed_before {
-            None => new_bits,
-            Some(max_bits) if new_bits <= max_bits => return,
-            Some(_) if new_bits <= 32 => new_bits,
-            Some(_) if self.register_read_upper_half_is_consumed(vn) => new_bits,
-            Some(_) => return,
+        let proven = before.flatten().max(evidence);
+        let target_bits = match (before, proven) {
+            (_, Some(bits)) if before.flatten() != Some(bits) => bits,
+            (None, None) => read_bits,
+            _ => return,
         };
         self.register_param_width_undo.push(RegisterParamWidthUndo {
             param_index,
-            observed_before,
+            evidence_before: before,
             ty_before: self
                 .params
                 .get(&param_index)
                 .map(|binding| binding.ty.clone()),
         });
-        self.register_param_observed_max_bits
-            .insert(param_index, target_bits);
+        self.register_param_width_evidence
+            .insert(param_index, proven);
         let Some(binding) = self.params.get_mut(&param_index) else {
             return;
         };
         if binding.surface_type_name.is_some() {
             return;
         }
-        let NirType::Int {
-            bits: current_bits,
-            signed,
-        } = binding.ty
-        else {
-            return;
-        };
-        let should_update = if observed_before.is_none() {
-            target_bits != current_bits
-        } else {
-            target_bits > current_bits
-        };
-        if should_update {
+        if let NirType::Int { signed, .. } = binding.ty {
             binding.ty = NirType::Int {
                 bits: target_bits,
                 signed,

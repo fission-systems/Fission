@@ -6242,10 +6242,134 @@ fn register_param_width_rollback_restores_binding_type_and_observed_width() {
         int(32),
         "rollback must restore the binding type, not only the observed width"
     );
-    assert_eq!(builder.register_param_observed_max_bits[&0], 32);
+    assert_eq!(builder.register_param_width_evidence[&0], Some(32));
 
     // The same read, kept this time, widens again: the evidence was undone,
     // not lost.
     builder.register_param(&register(0x38, 8));
     assert_eq!(builder.params[&0].ty, int(64));
+}
+
+#[test]
+fn register_param_unproven_wide_first_read_keeps_its_width_alone() {
+    let ops = vec![op(
+        0,
+        PcodeOpcode::Copy,
+        Some(unique_sized(0x9100, 8)),
+        vec![register(0x38, 8)],
+    )];
+    let pcode = pcode_function(vec![block_at(0x1000, 0, ops)]);
+    let options = sysv_x64_test_options();
+    let mut builder = PreviewBuilder::new(&pcode, &options, None);
+    builder.entry_arity = 1;
+    builder.current_lowering_site = Some(LoweringSite {
+        block_idx: 0,
+        op_idx: 0,
+    });
+    assert_eq!(
+        builder.register_param(&register(0x38, 8)).as_deref(),
+        Some("param_1")
+    );
+    assert_eq!(
+        builder.params[&0].ty,
+        NirType::Int {
+            bits: 64,
+            signed: false
+        },
+        "no read proves a width: the first read's own width stands"
+    );
+}
+
+#[test]
+fn register_param_unproven_wide_first_read_is_narrowed_by_a_later_32_bit_read() {
+    // `lea eax, [rdi + 1]` first, then `mov [rsp + 8], edi`: the 32-bit read
+    // is the only evidence, as it was before the evidence rule.
+    let wide = unique_sized(0x9100, 8);
+    let eax = register(0x00, 4);
+    let ops = vec![
+        op(
+            0,
+            PcodeOpcode::IntAdd,
+            Some(wide.clone()),
+            vec![register(0x38, 8), constant(1)],
+        ),
+        op(
+            1,
+            PcodeOpcode::SubPiece,
+            Some(eax),
+            vec![wide, constant_sized(0, 4)],
+        ),
+        op(
+            2,
+            PcodeOpcode::Copy,
+            Some(unique_sized(0x9000, 4)),
+            vec![register(0x38, 4)],
+        ),
+    ];
+    let pcode = pcode_function(vec![block_at(0x1000, 0, ops)]);
+    let options = sysv_x64_test_options();
+    let mut builder = PreviewBuilder::new(&pcode, &options, None);
+    builder.entry_arity = 1;
+    let int = |bits| NirType::Int {
+        bits,
+        signed: false,
+    };
+    builder.current_lowering_site = Some(LoweringSite {
+        block_idx: 0,
+        op_idx: 0,
+    });
+    builder.register_param(&register(0x38, 8));
+    assert_eq!(builder.params[&0].ty, int(64));
+    builder.current_lowering_site = Some(LoweringSite {
+        block_idx: 0,
+        op_idx: 2,
+    });
+    builder.register_param(&register(0x38, 4));
+    assert_eq!(builder.params[&0].ty, int(32));
+}
+
+#[test]
+fn register_param_proven_wide_read_is_not_narrowed_by_a_later_32_bit_read() {
+    let sum = unique_sized(0x9100, 8);
+    let ops = vec![
+        op(
+            0,
+            PcodeOpcode::IntAdd,
+            Some(sum.clone()),
+            vec![register(0x38, 8), constant(1)],
+        ),
+        op(
+            1,
+            PcodeOpcode::IntLess,
+            Some(unique_sized(0x9300, 1)),
+            vec![sum, constant(0x1_0000_0000)],
+        ),
+        op(
+            2,
+            PcodeOpcode::Copy,
+            Some(unique_sized(0x9000, 4)),
+            vec![register(0x38, 4)],
+        ),
+    ];
+    let pcode = pcode_function(vec![block_at(0x1000, 0, ops)]);
+    let options = sysv_x64_test_options();
+    let mut builder = PreviewBuilder::new(&pcode, &options, None);
+    builder.entry_arity = 1;
+    builder.current_lowering_site = Some(LoweringSite {
+        block_idx: 0,
+        op_idx: 0,
+    });
+    builder.register_param(&register(0x38, 8));
+    builder.current_lowering_site = Some(LoweringSite {
+        block_idx: 0,
+        op_idx: 2,
+    });
+    builder.register_param(&register(0x38, 4));
+    assert_eq!(
+        builder.params[&0].ty,
+        NirType::Int {
+            bits: 64,
+            signed: false
+        }
+    );
 }
