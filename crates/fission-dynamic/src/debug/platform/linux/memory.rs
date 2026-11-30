@@ -324,7 +324,9 @@ impl PlatformMemory for LinuxMemory {
 
 #[cfg(test)]
 mod tests {
-    use super::{LinuxMemory, decode_proc_maps_path, parse_process_mappings};
+    use super::{
+        LinuxMemory, ProcessIdentityStatus, decode_proc_maps_path, parse_process_mappings,
+    };
 
     #[test]
     fn proc_maps_parser_preserves_file_coordinates_and_decodes_path() {
