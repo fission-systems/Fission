@@ -277,8 +277,6 @@ pub struct ProgramPublicationDiagnostics {
     /// Faults of the snapshot as a whole. When non-empty no loader fact was
     /// published and the program snapshot is empty.
     pub snapshot_issues: Vec<SnapshotIntegrityIssue>,
-    /// Cross-program identity or snapshot validation failure rejected at join time.
-    pub join_error: Option<ProgramJoinError>,
 }
 
 fn snapshot_for_fact_store(
@@ -308,7 +306,6 @@ fn snapshot_for_fact_store(
         Arc::new(ProgramPublicationDiagnostics {
             rejected_rows: outcome.rejected_rows,
             snapshot_issues,
-            join_error: None,
         }),
     )
 }
@@ -336,6 +333,11 @@ impl FactStore {
     /// Checked constructor validating canonical snapshot integrity and exact
     /// identity/load-mapping/spec/decision alignment before joining `binary`
     /// with `program`.
+    ///
+    /// There is deliberately no infallible `from_program`: a rejected join
+    /// used to be answered with an empty store plus a `warn!`, which a caller
+    /// could not tell apart from a program that simply has no facts. The
+    /// rejection is the `Err` here, so the caller must decide what to do.
     pub fn try_from_program(
         binary: &LoadedBinary,
         program: Arc<ProgramSnapshot>,
@@ -374,35 +376,6 @@ impl FactStore {
     ) -> Result<Self, ProgramJoinError> {
         let view = CheckedProgramView::from_publication(binary, publication)?;
         Ok(Self::from_checked_view(&view, true))
-    }
-
-    /// Join `binary` and `program` if and only if validation passes; on
-    /// mismatch or invalid snapshot, fails closed with an empty fact store and
-    /// attaches the typed [`ProgramJoinError`] diagnostic instead of silently
-    /// merging cross-program facts.
-    pub fn from_program(binary: &LoadedBinary, program: Arc<ProgramSnapshot>) -> Self {
-        match Self::try_from_program(binary, program) {
-            Ok(store) => store,
-            Err(error) => {
-                tracing::warn!(%error, "rejected mismatched/invalid FactStore::from_program join");
-                Self {
-                    program: Arc::new(ProgramSnapshot::empty()),
-                    program_publication: Arc::new(ProgramPublicationDiagnostics {
-                        rejected_rows: Vec::new(),
-                        snapshot_issues: match &error {
-                            ProgramJoinError::InvalidSnapshot(report) => report.issues.clone(),
-                            ProgramJoinError::IdentityMismatch(_) => Vec::new(),
-                        },
-                        join_error: Some(error),
-                    }),
-                    learned: LearnedFactOverlay::default(),
-                    loader_type_facts: Arc::new(Vec::new()),
-                    dwarf_functions: Arc::new(HashMap::new()),
-                    pdb_functions: Arc::new(HashMap::new()),
-                    decode_cache: DecodeCache::default(),
-                }
-            }
-        }
     }
 
     fn from_validated_program_with_signature_matching(
@@ -687,18 +660,6 @@ impl FactStore {
     /// Everything publishing the loader's facts left out or refused.
     pub fn program_publication_diagnostics(&self) -> &ProgramPublicationDiagnostics {
         &self.program_publication
-    }
-
-    /// Cross-program identity or integrity error recorded when [`Self::from_program`]
-    /// failed closed.
-    pub fn join_error(&self) -> Option<&ProgramJoinError> {
-        self.program_publication.join_error.as_ref()
-    }
-
-    /// True if no snapshot-level integrity issue or cross-program join mismatch occurred.
-    pub fn is_join_valid(&self) -> bool {
-        self.program_publication.snapshot_issues.is_empty()
-            && self.program_publication.join_error.is_none()
     }
 
     /// Run exact Ghidra-style FID matching when sufficient decoded instruction
@@ -1965,8 +1926,10 @@ mod tests {
         let program = Arc::new(
             ProgramSnapshot::try_from_loaded_binary(&binary).expect("valid snapshot from fixture"),
         );
-        let first = FactStore::from_program(&binary, Arc::clone(&program));
-        let second = FactStore::from_program(&binary, Arc::clone(&program));
+        let first = FactStore::try_from_program(&binary, Arc::clone(&program))
+            .expect("matching snapshot joins");
+        let second = FactStore::try_from_program(&binary, Arc::clone(&program))
+            .expect("matching snapshot joins");
         let first_program = first.program_arc();
         let second_program = second.program_arc();
 

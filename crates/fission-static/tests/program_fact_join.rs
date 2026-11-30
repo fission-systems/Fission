@@ -83,7 +83,6 @@ fn build_elf64_fixture(
 
 #[test]
 fn rejects_cross_program_overlapping_va_join_and_never_merges_facts() {
-    let va = 0x401000_u64;
     let bin_a = build_elf64_fixture(
         "/tmp/bin_a.elf",
         vec![0x90; 16],
@@ -114,14 +113,6 @@ fn rejects_cross_program_overlapping_va_join_and_never_merges_facts() {
             .iter()
             .any(|m| matches!(m, ProgramJoinMismatch::ContentHashMismatch { .. }))
     );
-
-    // Compatibility wrapper `from_program` MUST fail closed with empty evidence instead of merging!
-    let failed_store = FactStore::from_program(&bin_b, snap_a);
-    assert!(!failed_store.is_join_valid());
-    assert!(failed_store.join_error().is_some());
-    assert_eq!(failed_store.resolved_name(va), None);
-    assert!(failed_store.dwarf_function(va).is_none());
-    assert!(failed_store.merged_inferred_types(va).is_empty());
 }
 
 #[test]
@@ -256,7 +247,6 @@ fn rejects_updated_project_decisions_and_allows_moved_matching_binary() {
     );
     let ok_v2 = FactStore::try_from_program(&binary, Arc::clone(&snap_v2))
         .expect("matching updated snapshot succeeds");
-    assert!(ok_v2.is_join_valid());
     assert_eq!(ok_v2.resolved_name(0x401000), Some("target_fn"));
 
     // Moving the binary to a different path with identical identity & decisions still joins cleanly!
@@ -327,7 +317,6 @@ fn rejects_invalid_partial_and_empty_snapshots_and_shares_valid_arc() {
     let store_1 = FactStore::from_checked_view(&view, false);
     let store_2 = FactStore::from_checked_view(&view, true);
     assert!(Arc::ptr_eq(&store_1.program_arc(), &store_2.program_arc()));
-    assert!(store_1.is_join_valid());
     assert_eq!(store_1.resolved_name(0x401000), Some("valid_fn"));
     assert_eq!(
         store_1.dwarf_function(0x401000).map(|d| d.name.as_str()),

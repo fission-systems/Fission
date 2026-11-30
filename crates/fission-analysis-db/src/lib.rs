@@ -165,7 +165,7 @@ fn load_mapping_digest_for_blocks(blocks: &[MemoryBlock]) -> u64 {
 
 fn project_decision_state_from_binary(binary: &LoadedBinary) -> (u64, bool) {
     let mut hash = FNV_OFFSET_BASIS;
-    let mut has_decisions = !binary.user_signatures.is_empty()
+    let has_decisions = !binary.user_signatures.is_empty()
         || !binary.user_comments.is_empty()
         || !binary.user_breakpoints.is_empty()
         || !binary.user_watchpoints.is_empty();
@@ -209,19 +209,6 @@ fn project_decision_state_from_binary(binary: &LoadedBinary) -> (u64, bool) {
         fnv_write_u64(&mut hash, wp.address);
         fnv_write_u64(&mut hash, wp.size);
         fnv_write_bytes(&mut hash, &[u8::from(wp.on_read), u8::from(wp.on_write)]);
-    }
-
-    let sidecar_path = std::path::Path::new(&binary.path).with_extension("fission.json");
-    match std::fs::read(&sidecar_path) {
-        Ok(bytes) => {
-            has_decisions = true;
-            fnv_write_bytes(&mut hash, &[1]);
-            fnv_write_u64(&mut hash, bytes.len() as u64);
-            fnv_write_bytes(&mut hash, &bytes);
-        }
-        Err(_) => {
-            fnv_write_bytes(&mut hash, &[0]);
-        }
     }
 
     (hash, has_decisions)
@@ -2388,6 +2375,44 @@ mod tests {
         );
         assert_eq!(left.memory_blocks()[0].size, 0x120);
         assert_eq!(left.memory_blocks()[0].virtual_size, 0x100);
+    }
+
+    /// Snapshot identity is a pure function of the loaded binary: a project
+    /// sidecar that appears (or changes) on disk beside the binary must not
+    /// move it. Project decisions reach identity only through the typed
+    /// `user_*` facts the project layer loads into the `LoadedBinary`.
+    #[test]
+    fn identity_does_not_depend_on_sidecar_files_on_disk() {
+        let dir = std::env::temp_dir().join(format!(
+            "fission-analysis-db-sidecar-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        std::fs::create_dir_all(&dir).expect("create scratch dir");
+        let mut binary = fixture(false);
+        binary.path = dir.join("cat.exe").to_string_lossy().into_owned();
+
+        let before_identity = ProgramViewIdentity::from_loaded_binary(&binary);
+        let before_snapshot = ProgramSnapshot::try_from_loaded_binary(&binary).expect("valid");
+
+        // The project layer names its sidecar `<binary file name>.fission.json`;
+        // also plant the extension-replaced spelling so neither can leak in.
+        for name in ["cat.exe.fission.json", "cat.fission.json"] {
+            std::fs::write(dir.join(name), br#"{"renames":{"0x1000":"main"}}"#)
+                .expect("write sidecar");
+        }
+
+        let after_identity = ProgramViewIdentity::from_loaded_binary(&binary);
+        let after_snapshot = ProgramSnapshot::try_from_loaded_binary(&binary).expect("valid");
+        let _ = std::fs::remove_dir_all(&dir);
+
+        assert_eq!(before_identity, after_identity);
+        assert_eq!(before_snapshot.identity(), after_snapshot.identity());
+        assert!(!after_identity.has_project_decisions);
+        // The earlier snapshot still joins with the binary once a sidecar exists.
+        before_snapshot
+            .validate_for_loaded_binary(&binary)
+            .expect("identity must not move when a sidecar appears");
     }
 
     #[test]

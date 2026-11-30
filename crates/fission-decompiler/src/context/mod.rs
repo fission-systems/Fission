@@ -59,14 +59,6 @@ impl<'bin> DecompContext<'bin> {
         }
     }
 
-    pub fn from_program(
-        binary: &'bin LoadedBinary,
-        program: Arc<ProgramSnapshot>,
-        address: u64,
-    ) -> Self {
-        Self::from_facts(binary, FactStore::from_program(binary, program), address)
-    }
-
     /// Checked constructor returning [`ProgramJoinError`] if `program` fails
     /// canonical validation or does not match `binary`.
     pub fn try_from_program(
