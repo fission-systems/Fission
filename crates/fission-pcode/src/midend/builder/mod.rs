@@ -1414,7 +1414,7 @@ impl<'a> PreviewBuilder<'a> {
             .param_slot_for_varnode(output)
             .filter(|&index| index < self.named_entry_param_arity())
             .filter(|_| !separates_entry_value)
-            .and_then(|_| self.register_param(output));
+            .and_then(|_| self.register_param_for_write(output));
         let hw_name: Option<String> = if param_name.is_none()
             && !output.is_constant
             && is_register_space_id(output.space_id)

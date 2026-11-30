@@ -178,8 +178,9 @@ pub(crate) struct PreviewBuilder<'a> {
     pub(crate) instruction_loop_exit: Option<usize>,
     pub(crate) register_param_aliases: HashMap<u64, usize>,
     /// Width evidence per register parameter index: the widest bit width any
-    /// entry-owned register read of that parameter *proved* (a read of at most
-    /// 32 bits, or a wider read whose upper 32 bits are consumed). A parameter
+    /// register *read* of that parameter proved (a read of at most 32 bits, or
+    /// a wider read whose upper 32 bits reach a terminal consumer); writes to
+    /// the register family (`register_param_for_write`) are not evidence. A parameter
     /// with no entry has no proof yet. The binding type follows the evidence,
     /// so a later sub-register read neither narrows an `edi`-sized parameter
     /// nor lets an unproven 64-bit read widen it.
@@ -188,11 +189,11 @@ pub(crate) struct PreviewBuilder<'a> {
     /// binding types derived from it, so speculative lowering that is later
     /// discarded can restore both. Only real changes are logged.
     pub(crate) register_param_width_undo: Vec<RegisterParamWidthUndo>,
-    /// Memo of `register_read_upper_half_is_consumed`, keyed by the reading
-    /// site and the register varnode.
     /// Steps left for width-evidence walks, shared by every read of the
     /// function.
     pub(crate) register_param_walk_budget: std::cell::Cell<usize>,
+    /// Memo of `register_read_upper_half_is_consumed`, keyed by the reading
+    /// site and the register varnode.
     pub(crate) register_param_consumed_cache:
         std::cell::RefCell<HashMap<(usize, usize, u64, u64, u32), bool>>,
     /// Reverse def-use over `scalar_ssa` for width-evidence queries, built on

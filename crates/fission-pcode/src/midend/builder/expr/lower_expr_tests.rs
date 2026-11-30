@@ -6648,3 +6648,290 @@ fn register_param_proof_is_withheld_once_the_function_walk_budget_is_spent() {
         }
     );
 }
+
+/// `shl`'s carry and sign/zero flags as the lifter builds them: a compare of
+/// the shifted value, multiplied and or-ed into the flag register, which the
+/// next arithmetic instruction overwrites.
+fn shl_dead_flag_ops(amount: Varnode) -> Vec<PcodeOp> {
+    let shifted = unique_sized(0xc000, 8);
+    let carry = register(0x200, 1);
+    let zero = register(0x202, 1);
+    vec![
+        edi_entry_read(),
+        op(
+            1,
+            PcodeOpcode::IntLeft,
+            Some(shifted.clone()),
+            vec![register(0x38, 8), amount],
+        ),
+        op(
+            2,
+            PcodeOpcode::IntSLess,
+            Some(unique_sized(0xc100, 1)),
+            vec![shifted.clone(), constant(0)],
+        ),
+        op(
+            3,
+            PcodeOpcode::IntMult,
+            Some(unique_sized(0xc200, 1)),
+            vec![unique_sized(0xc100, 1), constant_sized(1, 1)],
+        ),
+        op(
+            4,
+            PcodeOpcode::IntOr,
+            Some(carry.clone()),
+            vec![unique_sized(0xc200, 1), unique_sized(0xc300, 1)],
+        ),
+        op(
+            5,
+            PcodeOpcode::IntEqual,
+            Some(unique_sized(0xc400, 1)),
+            vec![shifted, constant(0)],
+        ),
+        op(
+            6,
+            PcodeOpcode::IntAnd,
+            Some(unique_sized(0xc500, 1)),
+            vec![unique_sized(0xc400, 1), constant_sized(1, 1)],
+        ),
+        op(
+            7,
+            PcodeOpcode::IntOr,
+            Some(zero),
+            vec![unique_sized(0xc500, 1), unique_sized(0xc600, 1)],
+        ),
+        // The next `add eax, edi` overwrites carry from its own operands.
+        op(
+            8,
+            PcodeOpcode::IntCarry,
+            Some(carry),
+            vec![register(0x00, 4), register(0x38, 4)],
+        ),
+    ]
+}
+
+#[test]
+fn register_param_stays_32_bit_when_shl_by_an_immediate_only_builds_dead_flags() {
+    assert_rdi_stays_32_bit_at_every_read(&shl_dead_flag_ops(constant_sized(2, 1)), &[1]);
+}
+
+#[test]
+fn register_param_stays_32_bit_when_sal_by_one_only_builds_dead_flags() {
+    assert_rdi_stays_32_bit_at_every_read(&shl_dead_flag_ops(constant_sized(0, 1)), &[1]);
+}
+
+#[test]
+fn register_param_stays_32_bit_when_shl_by_cl_only_builds_dead_flags() {
+    assert_rdi_stays_32_bit_at_every_read(&shl_dead_flag_ops(register(0x08, 1)), &[1]);
+}
+
+#[test]
+fn register_param_widens_to_64_bit_when_a_flag_chain_reaches_a_branch() {
+    // The same carry chain, branched on instead of overwritten.
+    let mut ops = shl_dead_flag_ops(constant_sized(2, 1));
+    ops.truncate(5);
+    ops.push(cbranch_on(5, register(0x200, 1)));
+    assert_eq!(rdi_param_bits_after_edi_then_rdi_read(ops, 1), 64);
+}
+
+/// `rdi` is 64-bit when the value `ops` build from its read at op 1 is
+/// finally tested at bit 63 and branched on.
+fn assert_taint_reaches_the_top_bit(mut ops: Vec<PcodeOp>, last: Varnode) {
+    let seq = ops.len() as u32;
+    ops.push(op(
+        seq,
+        PcodeOpcode::IntAnd,
+        Some(unique_sized(0xd800, 8)),
+        vec![last, constant(i64::MIN)],
+    ));
+    ops.push(op(
+        seq + 1,
+        PcodeOpcode::IntNotEqual,
+        Some(unique_sized(0xd900, 1)),
+        vec![unique_sized(0xd800, 8), constant(0)],
+    ));
+    ops.push(cbranch_on(seq + 2, unique_sized(0xd900, 1)));
+    assert_eq!(rdi_param_bits_after_edi_then_rdi_read(ops, 1), 64);
+}
+
+#[test]
+fn register_param_widens_to_64_bit_when_a_carry_spreads_the_taint_upward() {
+    // `(rdi >> 32) + 1` taints bits 0..31, and the add's carry can reach bit
+    // 63: an identity transfer would lose it at the `& 1 << 63`.
+    let shifted = unique_sized(0xd000, 8);
+    let sum = unique_sized(0xd100, 8);
+    let ops = vec![
+        edi_entry_read(),
+        op(
+            1,
+            PcodeOpcode::IntRight,
+            Some(shifted.clone()),
+            vec![register(0x38, 8), constant_sized(32, 1)],
+        ),
+        op(
+            2,
+            PcodeOpcode::IntAdd,
+            Some(sum.clone()),
+            vec![shifted, constant(1)],
+        ),
+    ];
+    assert_taint_reaches_the_top_bit(ops, sum);
+}
+
+#[test]
+fn register_param_widens_to_64_bit_when_a_sign_extension_fills_the_top_bits() {
+    // `sext((rdi >> 32):4)`: bit 31 of the low word is tainted, so every
+    // extension bit up to 63 is too.
+    let shifted = unique_sized(0xd000, 8);
+    let low = unique_sized(0xd100, 4);
+    let extended = unique_sized(0xd200, 8);
+    let ops = vec![
+        edi_entry_read(),
+        op(
+            1,
+            PcodeOpcode::IntRight,
+            Some(shifted.clone()),
+            vec![register(0x38, 8), constant_sized(32, 1)],
+        ),
+        op(
+            2,
+            PcodeOpcode::SubPiece,
+            Some(low.clone()),
+            vec![shifted, constant_sized(0, 4)],
+        ),
+        op(3, PcodeOpcode::IntSExt, Some(extended.clone()), vec![low]),
+    ];
+    assert_taint_reaches_the_top_bit(ops, extended);
+}
+
+#[test]
+fn register_param_widens_to_64_bit_when_an_arithmetic_right_shift_fills_the_sign() {
+    // `rdi >> 4` (arithmetic): bit 63 is tainted, so bits 60..63 of the
+    // result are too.
+    let shifted = unique_sized(0xd000, 8);
+    let ops = vec![
+        edi_entry_read(),
+        op(
+            1,
+            PcodeOpcode::IntSRight,
+            Some(shifted.clone()),
+            vec![register(0x38, 8), constant_sized(4, 1)],
+        ),
+    ];
+    assert_taint_reaches_the_top_bit(ops, shifted);
+}
+
+#[test]
+fn register_param_widens_to_64_bit_through_a_loop_phi() {
+    // `rax = rdi` before a loop that increments `rax` and branches back on a
+    // compare: the upper half reaches the compare only through the phi at
+    // the loop head. The CFG comes from the branch target and layout
+    // fall-through, as the builder derives it.
+    let rax = register(0x00, 8);
+    let flag = unique_sized(0xe100, 1);
+    let entry = block_at(
+        0x1000,
+        0,
+        vec![
+            edi_entry_read(),
+            op(
+                1,
+                PcodeOpcode::Copy,
+                Some(rax.clone()),
+                vec![register(0x38, 8)],
+            ),
+        ],
+    );
+    let body = block_at(
+        0x1010,
+        1,
+        vec![
+            op(
+                2,
+                PcodeOpcode::IntAdd,
+                Some(rax.clone()),
+                vec![rax.clone(), constant(1)],
+            ),
+            op(
+                3,
+                PcodeOpcode::IntLess,
+                Some(flag.clone()),
+                vec![rax, constant(5)],
+            ),
+            op(4, PcodeOpcode::CBranch, None, vec![constant(0x1010), flag]),
+        ],
+    );
+    let pcode = pcode_function(vec![entry, body]);
+    let options = sysv_x64_test_options();
+    let mut builder = PreviewBuilder::new(&pcode, &options, None);
+    builder.entry_arity = 1;
+    assert!(
+        builder
+            .scalar_ssa
+            .phis
+            .values()
+            .any(|phis| !phis.is_empty()),
+        "the loop head must have a phi for this test to mean anything"
+    );
+    builder.current_lowering_site = Some(LoweringSite {
+        block_idx: 0,
+        op_idx: 0,
+    });
+    builder.register_param(&register(0x38, 4));
+    builder.current_lowering_site = Some(LoweringSite {
+        block_idx: 0,
+        op_idx: 1,
+    });
+    builder.register_param(&register(0x38, 8));
+    assert_eq!(
+        builder.params[&0].ty,
+        NirType::Int {
+            bits: 64,
+            signed: false
+        }
+    );
+}
+
+#[test]
+fn register_param_write_target_is_not_width_evidence() {
+    // A write into the parameter's register family names the parameter but
+    // is not a read of the incoming value.
+    let pcode = pcode_function(vec![block_at(0x1000, 0, vec![])]);
+    let options = sysv_x64_test_options();
+    let mut builder = PreviewBuilder::new(&pcode, &options, None);
+    builder.entry_arity = 7;
+    builder.ensure_incoming_stack_param_binding(
+        6,
+        NirType::Int {
+            bits: 32,
+            signed: false,
+        },
+    );
+    let placeholder = NirType::Int {
+        bits: 64,
+        signed: false,
+    };
+    assert_eq!(builder.params[&0].ty, placeholder);
+
+    assert_eq!(
+        builder
+            .register_param_for_write(&register(0x38, 4))
+            .as_deref(),
+        Some("param_1")
+    );
+    assert_eq!(builder.params[&0].ty, placeholder);
+    assert!(!builder.register_param_width_evidence.contains_key(&0));
+
+    assert_eq!(
+        builder.register_param(&register(0x38, 4)).as_deref(),
+        Some("param_1")
+    );
+    assert_eq!(
+        builder.params[&0].ty,
+        NirType::Int {
+            bits: 32,
+            signed: false
+        },
+        "the same register as a read is evidence"
+    );
+}

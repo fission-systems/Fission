@@ -20,11 +20,14 @@
 //!   and a constant `AND`; none of its taint survives the `AND`.
 //! - `+ - *` and a variable shift spread it (a carry or a shifted-in bit moves
 //!   upward, a variable right shift downward); `^ | ~` and copies keep it.
-//! - A consumer *consumes* the mask when it is an address, a branch, a call or
-//!   a return, or when it is any other op (compare, divide, float, ...) whose
-//!   result has an explicit use. A flag nobody reads is not a use: `sub rdi,
-//!   1` computes carry, overflow and sign flags from all 64 bits of `rdi` on
-//!   every execution, and counting them widened `int` parameters.
+//! - A *terminal consumer* consumes the mask: an address, a branch, a call or
+//!   a return. Any other op that reads tainted bits (compare, divide, float,
+//!   ...) makes its whole result tainted, and that result counts only if it in
+//!   turn reaches a terminal consumer. A flag nobody branches on is not a use:
+//!   `sub rdi, 1` computes carry, overflow and sign flags from all 64 bits of
+//!   `rdi` on every execution, and `shl` builds its carry through a chain of
+//!   compare, multiply and or that the next arithmetic instruction overwrites;
+//!   counting either widened `int` parameters.
 //! - A value *stored* to memory is dropped, not consumed: the ABI leaves the
 //!   upper half of an `int` argument undefined, so a 64-bit spill of it is not
 //!   a 64-bit use. The store's address is consumed.
@@ -67,7 +70,8 @@ enum Transfer {
     Dropped,
     /// The op reads the tainted bits (an address, a branch, a call, a return).
     Consumed,
-    /// The op reads the tainted bits, but only matters if its result is used.
+    /// The op reads the tainted bits; its whole result is then tainted and
+    /// counts only if it reaches a terminal consumer.
     ObservedIfResultUsed,
     /// The result's bits derive from the tainted bits as given.
     Carried(Taint),
@@ -332,10 +336,6 @@ impl SsaUseIndex {
         }
         index
     }
-
-    fn value_has_explicit_use(&self, value: SsaValueId) -> bool {
-        self.uses.contains_key(&value) || self.phi_outputs.contains_key(&value)
-    }
 }
 
 /// Whether bits `>= 32` of the register read `vn`, performed by the op at
@@ -439,20 +439,17 @@ pub(in crate::midend::builder) fn upper_half_of_read_is_consumed(
         let out_mask = match transfer(user, input_index, mask, &constant_input) {
             Transfer::Dropped => continue,
             Transfer::Consumed => return true,
-            Transfer::ObservedIfResultUsed => {
-                if user.output.is_none() {
-                    return true;
-                }
-                let used = ssa.operation_outputs.get(&op_site).is_some_and(|pieces| {
-                    pieces
-                        .iter()
-                        .any(|piece| index.value_has_explicit_use(piece.value))
-                });
-                if used {
-                    return true;
-                }
-                continue;
-            }
+            // The op reads the tainted bits, so every bit of its result may
+            // depend on them. That result only matters if it goes on to a
+            // terminal consumer: follow it as a fully tainted value. A flag a
+            // later instruction overwrites, or one that only feeds other dead
+            // flag ops (`shl`'s carry is `slt`, `mul`, `or` into CF), never
+            // reaches one.
+            Transfer::ObservedIfResultUsed => match &user.output {
+                None => return true,
+                Some(output) if output.size > 8 => continue,
+                Some(output) => size_mask(output.size.saturating_mul(8)),
+            },
             Transfer::Carried(out_mask) => out_mask,
         };
         let Some(pieces) = ssa.operation_outputs.get(&op_site) else {

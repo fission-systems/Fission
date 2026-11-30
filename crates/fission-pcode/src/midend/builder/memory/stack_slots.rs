@@ -253,7 +253,24 @@ impl<'a> PreviewBuilder<'a> {
         abi.classify_stack_slot_origin(base, offset)
     }
 
+    /// The parameter name for a *read* of an ABI register. The read is also
+    /// width evidence for the parameter.
     pub(in crate::midend::builder) fn register_param(&mut self, vn: &Varnode) -> Option<String> {
+        self.register_param_with_evidence(vn, true)
+    }
+
+    /// The parameter name for a *write target* in the parameter's register
+    /// family. A write is not a read of the entry value, so it is no width
+    /// evidence: `mov eax, ...` into the alias of an `edi`-sized parameter
+    /// says nothing about how wide the incoming value is.
+    pub(in crate::midend::builder) fn register_param_for_write(
+        &mut self,
+        vn: &Varnode,
+    ) -> Option<String> {
+        self.register_param_with_evidence(vn, false)
+    }
+
+    fn register_param_with_evidence(&mut self, vn: &Varnode, is_read: bool) -> Option<String> {
         if !self.options.is_64bit
             && !matches!(
                 self.options.calling_convention,
@@ -291,7 +308,9 @@ impl<'a> PreviewBuilder<'a> {
                     initializer: None,
                 });
             self.used_param_local_names.insert(alias_name.clone());
-            self.refine_register_param_type_from_varnode(param_index, vn);
+            if is_read {
+                self.refine_register_param_type_from_varnode(param_index, vn);
+            }
             return Some(alias_name);
         }
         let Some(index) = abi.param_slot_for_varnode(vn) else {
@@ -300,7 +319,7 @@ impl<'a> PreviewBuilder<'a> {
         if index >= entry_arity {
             return None;
         }
-        Some(self.ensure_register_param_binding(vn, index))
+        Some(self.ensure_register_param_binding_with(vn, index, is_read))
     }
 
     /// Register an ABI parameter slot as a binding after an owner has proved
@@ -313,6 +332,15 @@ impl<'a> PreviewBuilder<'a> {
         &mut self,
         vn: &Varnode,
         param_index: usize,
+    ) -> String {
+        self.ensure_register_param_binding_with(vn, param_index, true)
+    }
+
+    fn ensure_register_param_binding_with(
+        &mut self,
+        vn: &Varnode,
+        param_index: usize,
+        is_read: bool,
     ) -> String {
         let abi = self.abi_state();
         debug_assert_eq!(abi.param_slot_for_varnode(vn), Some(param_index));
@@ -327,7 +355,9 @@ impl<'a> PreviewBuilder<'a> {
                 initializer: None,
             });
         self.used_param_local_names.insert(name.clone());
-        self.refine_register_param_type_from_varnode(param_index, vn);
+        if is_read {
+            self.refine_register_param_type_from_varnode(param_index, vn);
+        }
         name
     }
 
