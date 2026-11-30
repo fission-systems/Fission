@@ -197,6 +197,9 @@ jobs:
       - name: Release tooling tests
         run: python3 -m unittest discover -s scripts/release -p 'test_*.py'
 
+      - name: Verification oracle calibration tests
+        run: python3 -m unittest discover -s scripts/test -p 'test_*.py'
+
       - name: Install actionlint
         if: needs.changes.outputs.run_actionlint == 'true'
         run: go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
@@ -460,6 +463,11 @@ jobs:
   # old payload, so a later label needs a new push), and only after the
   # required Linux tests pass, so required jobs claim runners first. On
   # 2026-11-24 it was 10-11 of 24 running jobs while required jobs queued.
+  # The base is the merge ref's first parent, chosen in the reusable workflow,
+  # not `pull_request.base.sha` (the stale merge-base: main's drift would count
+  # as the PR's effect). `merge_group` is deliberately not run: a queue entry's
+  # first parent would be the right base too, but a queued PR was already
+  # reported on its pull_request run and this job is too long to repeat there.
   base-vs-head:
     needs: [changes, test-linux]
     if: >-
@@ -473,7 +481,6 @@ jobs:
       contents: read
       actions: read
     with:
-      base_sha: ${{ github.event.pull_request.base.sha }}
       output_diff: ${{ needs.changes.outputs.run_decomp_corpus == 'true' }}
 
   # Report-only, not part of CI Summary: flaky tests (failed, then passed on

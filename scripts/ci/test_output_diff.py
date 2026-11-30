@@ -1,4 +1,5 @@
 import json
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -32,6 +33,27 @@ class OutputDiffTests(unittest.TestCase):
             self.assertEqual(output_diff.units(entries, Path(root), 8), {("gcc-O0", "b"), ("i686-gcc-O0", "c")})
             self.assertEqual(output_diff.units(list(reversed(entries)), Path(root), 8),
                              {("gcc-O0", "b"), ("i686-gcc-O0", "c")})
+
+    def test_the_report_names_the_base_and_how_its_output_was_obtained(self):
+        reused = output_diff.provenance("b" * 40, "a" * 40, "reused")
+        self.assertIn("b" * 40, reused)
+        self.assertIn("reused main's output ledger sweep of `" + "a" * 40, reused)
+        absent = output_diff.provenance("b" * 40, "a" * 40, "built")
+        self.assertIn("decompiled in this job", absent)
+        self.assertIn("no run for `" + "a" * 40, absent)
+        self.assertIn("did not match", output_diff.provenance("b" * 40, "a" * 40, "built-mismatch"))
+
+    def test_the_base_checkout_must_be_at_the_selected_base(self):
+        with tempfile.TemporaryDirectory() as repo:
+            for args in (["init", "-q"], ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q",
+                                          "--allow-empty", "-m", "x"]):
+                subprocess.run(["git", "-C", repo, *args], check=True, capture_output=True)
+            head = output_diff.checkout_sha(Path(repo))
+            self.assertEqual(len(head), 40)
+            with patch("sys.argv", ["output_diff.py", "--data", repo, "--freshbench", "x", "--base-cli", "x",
+                                    "--head-cli", "x", "--base-repo", repo, "--out", repo,
+                                    "--base-sha", "0" * 40]):
+                self.assertEqual(output_diff.main(), 1)
 
 
 if __name__ == "__main__":

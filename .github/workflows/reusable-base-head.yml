@@ -1,7 +1,12 @@
 name: Reusable base-vs-head decompiler comparison
 
 # Fast Gate calls this for decompiler changes, or a PR labelled
-# type:performance, after the Linux tests pass. It builds the base and head CLIs once
+# type:performance, after the Linux tests pass. The head is the checkout (a PR's
+# merge ref); the base is its first parent (scripts/ci/base_sha.py), the base
+# branch tip the merge ref was built on. Not `pull_request.base.sha`: that is
+# the PR's stale merge-base, and the merge ref already holds everything main
+# gained since, so main's own drift would be reported as the PR's effect.
+# It builds the base and head CLIs once
 # and, on a fixed FreshBench M1 sample, reports to the job summary:
 # - speed: instructions executed by each (scripts/ci/speed_compare.py),
 #   flagged at +3%;
@@ -15,10 +20,6 @@ name: Reusable base-vs-head decompiler comparison
 on:
   workflow_call:
     inputs:
-      base_sha:
-        description: "Commit to compare against (the PR or merge group base)"
-        required: true
-        type: string
       output_diff:
         description: "Also diff decompiler output and scores"
         required: false
@@ -40,12 +41,15 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     env:
-      BASE_SHA: ${{ inputs.base_sha }}
+      # Named in the summary only; never the base. See base_sha.py.
+      DECLARED_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
           persist-credentials: false
+      - name: Select the base (the merge commit's first parent)
+        run: python3 scripts/ci/base_sha.py --github-env
       - uses: ./.github/actions/setup-utils
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
@@ -90,7 +94,7 @@ jobs:
             python3 scripts/ci/output_diff.py --data "$RUNNER_TEMP/freshbench" \
               --freshbench "$RUNNER_TEMP/freshbench-tool/bin/freshbench" \
               --base-cli "$RUNNER_TEMP/base_cli" --head-cli "$RUNNER_TEMP/head_cli" \
-              --base-repo "$RUNNER_TEMP/base" --fetch-base-run --out output-diff
+              --base-repo "$RUNNER_TEMP/base" --base-sha "$BASE_SHA" --fetch-base-run --out output-diff
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:
