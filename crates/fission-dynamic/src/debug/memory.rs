@@ -141,6 +141,10 @@ pub enum MemoryGapReason {
     ProcessExited,
     /// Acquisition stopped due to configured byte/span budget.
     Budget,
+    /// The range lies outside every span this acquisition requested from the
+    /// target, so no read was attempted. A derived artifact that needs these
+    /// bytes records them as missing rather than inventing content.
+    NotAcquired,
     /// Other explicit read failure reported by the backend.
     ReadError { detail: String },
 }
@@ -174,6 +178,10 @@ impl MemoryGapReason {
             Self::Budget => MemoryError::BudgetExceeded {
                 requested: size,
                 limit: 0,
+            },
+            Self::NotAcquired => MemoryError::ReadFailed {
+                address,
+                reason: "range was outside the acquired spans; no read was attempted".to_string(),
             },
             Self::ReadError { detail } => MemoryError::ReadFailed {
                 address,

@@ -3,8 +3,8 @@
 use fission_dynamic::debug::forensics::{
     AcquisitionStatus, ByteSourceKind, ImportCandidate, ModuleAcquisitionOptions,
     ModuleMemoryAcquisition, PeRebuildOptions, PeReconstructionMode, acquire_module_memory,
-    default_acquisition_path, default_manifest_path, rebuild_imports_derived,
-    reconstruct_pe_from_acquisition,
+    default_acquisition_path, default_manifest_path, derived_artifact_from_unmanifested_pe,
+    rebuild_imports_derived, reconstruct_pe_from_acquisition, write_file_no_clobber,
 };
 use fission_dynamic::debug::memory::{
     MemoryError, MemoryGapReason, MemoryManager, MemoryProtection, MemoryRegion, SparseByte,
@@ -345,7 +345,7 @@ fn partial_capture_separates_raw_evidence_from_reconstructed_pe_and_iat_derivati
     assert_eq!(derived.manifest.parent_missing_bytes, 0x1000);
     assert_eq!(
         derived.manifest.root_acquisition_digest,
-        acquisition.artifact_digest
+        Some(acquisition.artifact_digest.clone())
     );
     assert_eq!(
         derived.manifest.parent_artifact_digest,
@@ -448,7 +448,7 @@ fn partial_capture_separates_raw_evidence_from_reconstructed_pe_and_iat_derivati
     // Lineage chain links back to both immediate parent and root raw acquisition; original file & digest are intact!
     assert_eq!(
         rebuilt.manifest.root_acquisition_digest,
-        acquisition.artifact_digest
+        Some(acquisition.artifact_digest.clone())
     );
     assert_eq!(
         rebuilt.manifest.parent_artifact_digest,
@@ -563,4 +563,189 @@ fn failed_acquisition_refuses_pe_fabrication_and_short_read_does_not_zero_pad() 
         )
         .is_err()
     );
+}
+
+/// Section bytes that lie outside the captured span were never read. They must be
+/// reported as missing (a gap), not relabelled as "alignment padding" and dropped
+/// from the observed/missing accounting.
+#[test]
+fn uncaptured_section_bytes_are_reported_as_gap_not_padding() {
+    let base = 0x1_4000_0000u64;
+    let (mock, _extra_va) = build_fixture_process_image(base);
+    let mut mm = MemoryManager::with_backend(mock);
+
+    // Primary capture ends at base + 0x1100: only the first 0x100 bytes of `.text`
+    // (VA 0x1000, 0x180 bytes of code) are inside it.
+    let acquisition = acquire_module_memory(
+        &mut mm,
+        base,
+        &ModuleAcquisitionOptions {
+            explicit_span_bytes: Some(0x1100),
+            ..Default::default()
+        },
+    )
+    .expect("acquire module");
+    let derived = reconstruct_pe_from_acquisition(&acquisition, &PeRebuildOptions::default())
+        .expect("reconstruct PE");
+
+    let mapping = |name: &str| {
+        derived
+            .manifest
+            .va_to_file_mappings
+            .iter()
+            .find(|m| m.region_name == name)
+            .unwrap_or_else(|| panic!("mapping {name}"))
+    };
+
+    // `.text`: 0x100 bytes read, 0x80 bytes never read -> Partial, not Complete.
+    let text = mapping(".text");
+    assert_eq!(text.observed_bytes, 0x100);
+    assert_eq!(text.missing_bytes, 0x80);
+    assert_eq!(text.status, AcquisitionStatus::Partial);
+
+    // `.data` (0x100 bytes of file content) lies entirely past the capture.
+    let data = mapping(".data");
+    assert_eq!(data.observed_bytes, 0);
+    assert_eq!(data.missing_bytes, 0x100);
+    assert_eq!(data.status, AcquisitionStatus::Failed);
+
+    // `.secret` is entirely past the capture too.
+    let secret = mapping(".secret");
+    assert_eq!(secret.observed_bytes, 0);
+    assert_eq!(secret.missing_bytes, 0x1000);
+
+    // Every file byte of the uncaptured part of `.text` is a gap fill, never padding.
+    for off in 0x500u64..0x580 {
+        let src = derived.manifest.resolve_file_offset(off).unwrap();
+        assert_eq!(
+            src,
+            ByteSourceKind::SynthesizedGapFill {
+                source_va: base + 0x1000 + (off - 0x400),
+                reason: MemoryGapReason::NotAcquired,
+            },
+            "file offset {off:#x}"
+        );
+    }
+    // The genuine alignment padding after the code stays padding.
+    assert!(matches!(
+        derived.manifest.resolve_file_offset(0x590).unwrap(),
+        ByteSourceKind::SynthesizedAlignmentPadding { .. }
+    ));
+    // Uncaptured bytes are synthesized zeros, so they must not count as observed.
+    assert_eq!(derived.manifest.derived_observed_bytes, 0x400 + 0x100);
+}
+
+/// Section accounting must add up: every byte of a section's file content is
+/// either observed or missing, never neither.
+#[test]
+fn section_mappings_partition_observed_and_missing_bytes() {
+    let base = 0x1_4000_0000u64;
+    for span in [0x1000u64, 0x1100, 0x2080, 0x5000] {
+        let (mock, _extra) = build_fixture_process_image(base);
+        let mut mm = MemoryManager::with_backend(mock);
+        let acquisition = acquire_module_memory(
+            &mut mm,
+            base,
+            &ModuleAcquisitionOptions {
+                explicit_span_bytes: Some(span),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let derived =
+            reconstruct_pe_from_acquisition(&acquisition, &PeRebuildOptions::default()).unwrap();
+        for m in &derived.manifest.va_to_file_mappings {
+            let want = match m.region_name.as_str() {
+                "PE_HEADERS" => 0x400,
+                ".text" => 0x180,
+                ".data" => 0x100,
+                ".bss" => 0,
+                ".secret" => 0x1000,
+                other => panic!("unexpected mapping {other}"),
+            };
+            assert_eq!(
+                m.observed_bytes + m.missing_bytes,
+                want,
+                "span {span:#x}, mapping {}",
+                m.region_name
+            );
+        }
+    }
+}
+
+#[test]
+fn unmanifested_input_is_not_labelled_padding_and_has_no_acquisition_root() {
+    let bytes = vec![0x4Du8, 0x5A, 0, 0];
+    let artifact = derived_artifact_from_unmanifested_pe(bytes, "input.exe");
+    assert_eq!(artifact.manifest.root_acquisition_digest, None);
+    assert_eq!(
+        artifact.manifest.resolve_file_offset(2),
+        Some(ByteSourceKind::ExternalUnmanifestedInput {
+            origin: "input.exe".to_string()
+        })
+    );
+    artifact
+        .manifest
+        .validate_provenance(artifact.bytes.len() as u64)
+        .unwrap();
+}
+
+#[test]
+fn acquisition_digest_covers_totals_failure_reasons_and_capture_time() {
+    let base = 0x1_0000_0000u64;
+    let mut mm = MemoryManager::with_backend(MockProcessMemory::new(vec![MockSegment {
+        base,
+        bytes: vec![0x4Du8; 0x100],
+        prot: MemoryProtection::RW,
+        name: "partial.bin".into(),
+        fault: None,
+    }]));
+    let acquisition = acquire_module_memory(
+        &mut mm,
+        base,
+        &ModuleAcquisitionOptions {
+            explicit_span_bytes: Some(0x200),
+            captured_at_unix_ms: Some(1_700_000_000_000),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert!(acquisition.verify_digest());
+    assert!(!acquisition.failure_reasons.is_empty());
+
+    let mut t = acquisition.clone();
+    t.total_missing_bytes = 0;
+    assert!(!t.verify_digest(), "total_missing_bytes is covered");
+    let mut t = acquisition.clone();
+    t.total_observed_bytes += 1;
+    assert!(!t.verify_digest(), "total_observed_bytes is covered");
+    let mut t = acquisition.clone();
+    t.total_requested_bytes += 1;
+    assert!(!t.verify_digest(), "total_requested_bytes is covered");
+    let mut t = acquisition.clone();
+    t.failure_reasons.clear();
+    assert!(!t.verify_digest(), "failure_reasons is covered");
+    let mut t = acquisition.clone();
+    t.captured_at_unix_ms = Some(1);
+    assert!(!t.verify_digest(), "captured_at_unix_ms is covered");
+}
+
+#[test]
+fn no_clobber_write_publishes_whole_file_and_leaves_no_temporary() {
+    let dir = temp_dir("noclobber");
+    let path = dir.join("artifact.bin");
+    write_file_no_clobber(&path, b"first").unwrap();
+    assert_eq!(fs::read(&path).unwrap(), b"first");
+
+    // A second write is refused and leaves the first content untouched.
+    assert!(write_file_no_clobber(&path, b"second").is_err());
+    assert_eq!(fs::read(&path).unwrap(), b"first");
+
+    // Neither the success nor the refusal leaves a temporary file behind.
+    let names: Vec<_> = fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(names, vec!["artifact.bin".to_string()]);
+    let _ = fs::remove_dir_all(&dir);
 }

@@ -18,6 +18,7 @@ use super::platform::windows_layout::{
 };
 use fission_evidence::ContentDigest;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::Path;
@@ -82,11 +83,16 @@ struct CanonicalAcquisitionDigestInput<'a> {
     base_address: u64,
     module_name: &'a Option<String>,
     process_id: Option<u32>,
+    captured_at_unix_ms: Option<u64>,
     max_bytes_budget: usize,
     max_span_budget: usize,
     mappings: &'a [AcquiredMappingMetadata],
     primary_capture: &'a SparseMemoryCapture,
     extra_captures: &'a [SparseMemoryCapture],
+    total_requested_bytes: u64,
+    total_observed_bytes: u64,
+    total_missing_bytes: u64,
+    failure_reasons: &'a [String],
 }
 
 /// Immutable raw forensic capture of a target module's virtual memory.
@@ -118,11 +124,16 @@ impl ModuleMemoryAcquisition {
             base_address: self.base_address,
             module_name: &self.module_name,
             process_id: self.process_id,
+            captured_at_unix_ms: self.captured_at_unix_ms,
             max_bytes_budget: self.max_bytes_budget,
             max_span_budget: self.max_span_budget,
             mappings: &self.mappings,
             primary_capture: &self.primary_capture,
             extra_captures: &self.extra_captures,
+            total_requested_bytes: self.total_requested_bytes,
+            total_observed_bytes: self.total_observed_bytes,
+            total_missing_bytes: self.total_missing_bytes,
+            failure_reasons: &self.failure_reasons,
         };
         let bytes = serde_json::to_vec(&canonical).expect("canonical acquisition JSON serializes");
         ContentDigest::of(&bytes)
@@ -213,6 +224,50 @@ pub enum ByteSourceKind {
     SynthesizedImportSection {
         rule: String,
     },
+    /// Bytes supplied by a file that has no manifest. They are neither observed
+    /// memory nor synthesized by this crate: nothing here vouches for them.
+    ExternalUnmanifestedInput {
+        origin: String,
+    },
+}
+
+impl ByteSourceKind {
+    /// The same source label shifted `delta` bytes into the span it describes.
+    /// Only sources that name a virtual address depend on the offset.
+    fn advanced(&self, delta: u64) -> Self {
+        match self {
+            Self::ObservedMemory { source_va } => Self::ObservedMemory {
+                source_va: source_va + delta,
+            },
+            Self::SynthesizedGapFill { source_va, reason } => Self::SynthesizedGapFill {
+                source_va: source_va + delta,
+                reason: reason.clone(),
+            },
+            other => other.clone(),
+        }
+    }
+
+    /// Whether a span of `self` that is `len` bytes long continues into `next`.
+    fn continues_into(&self, len: u64, next: &Self) -> bool {
+        match (self, next) {
+            (Self::ObservedMemory { source_va: a }, Self::ObservedMemory { source_va: b }) => {
+                *b == a + len
+            }
+            (
+                Self::SynthesizedGapFill {
+                    source_va: a,
+                    reason: ra,
+                },
+                Self::SynthesizedGapFill {
+                    source_va: b,
+                    reason: rb,
+                },
+            ) => *b == a + len && ra == rb,
+            // Labels that do not carry an address are equal or they are not the same source.
+            (Self::ObservedMemory { .. } | Self::SynthesizedGapFill { .. }, _) => false,
+            (a, b) => a == b,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -289,7 +344,10 @@ pub struct TransformationRecord {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DerivedPeManifest {
     pub schema_version: String,
-    pub root_acquisition_digest: ContentDigest,
+    /// Digest of the raw acquisition this artifact descends from. `None` when
+    /// the input never came from an acquisition (an unmanifested external file),
+    /// so a manifest cannot claim a root it does not have.
+    pub root_acquisition_digest: Option<ContentDigest>,
     pub parent_artifact_digest: ContentDigest,
     pub derived_bytes_digest: ContentDigest,
     pub parent_capture_status: AcquisitionStatus,
@@ -318,19 +376,7 @@ impl DerivedPeManifest {
     /// at a specific derived-file byte offset.
     pub fn resolve_file_offset(&self, offset: u64) -> Option<ByteSourceKind> {
         let span = self.trace_file_offset(offset)?;
-        let delta = offset - span.file_offset;
-        Some(match &span.source {
-            ByteSourceKind::ObservedMemory { source_va } => ByteSourceKind::ObservedMemory {
-                source_va: source_va + delta,
-            },
-            ByteSourceKind::SynthesizedGapFill { source_va, reason } => {
-                ByteSourceKind::SynthesizedGapFill {
-                    source_va: source_va + delta,
-                    reason: reason.clone(),
-                }
-            }
-            other => other.clone(),
-        })
+        Some(span.source.advanced(offset - span.file_offset))
     }
 
     pub fn validate_provenance(&self, file_len: u64) -> Result<(), String> {
@@ -416,14 +462,39 @@ fn append_suffix(base: &Path, suffix: &str) -> std::path::PathBuf {
     std::path::PathBuf::from(os)
 }
 
-/// Atomic no-clobber file creation (`create_new(true)` + owner-only permissions on Unix).
+/// Publish `bytes` at `path` without ever replacing an existing file, and without
+/// ever leaving a partially written file at `path`.
+///
+/// The content is written and synced to a private temporary file in the same
+/// directory, then hard-linked to `path`: the link fails if `path` exists
+/// (atomic no-clobber, unlike `rename`, which replaces on every platform
+/// Fission supports) and a reader of `path` sees either nothing or the whole
+/// file. The temporary name is removed afterwards. This requires a filesystem
+/// with hard links; where linking fails the error is returned rather than
+/// falling back to a non-atomic write. A crash can leave the temporary file
+/// behind, never a truncated artifact.
 pub fn write_file_no_clobber(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+
     if path.exists() {
         return Err(format!(
             "refusing to overwrite existing forensic artifact {}",
             path.display()
         ));
     }
+    let file_name = path
+        .file_name()
+        .ok_or_else(|| format!("{} has no file name", path.display()))?;
+    let mut tmp_name = std::ffi::OsString::from(".");
+    tmp_name.push(file_name);
+    tmp_name.push(format!(
+        ".{}.{}.tmp",
+        std::process::id(),
+        SEQ.fetch_add(1, Ordering::Relaxed)
+    ));
+    let tmp_path = path.with_file_name(tmp_name);
+
     let mut opts = OpenOptions::new();
     opts.write(true).create_new(true);
     #[cfg(unix)]
@@ -431,14 +502,29 @@ pub fn write_file_no_clobber(path: &Path, bytes: &[u8]) -> Result<(), String> {
         use std::os::unix::fs::OpenOptionsExt;
         opts.mode(0o600);
     }
-    let mut file = opts
-        .open(path)
-        .map_err(|e| format!("failed to create {}: {e}", path.display()))?;
-    file.write_all(bytes)
-        .map_err(|e| format!("failed to write {}: {e}", path.display()))?;
-    file.sync_all()
-        .map_err(|e| format!("failed to sync {}: {e}", path.display()))?;
-    Ok(())
+    let written = (|| -> Result<(), String> {
+        let mut file = opts
+            .open(&tmp_path)
+            .map_err(|e| format!("failed to create {}: {e}", tmp_path.display()))?;
+        file.write_all(bytes)
+            .map_err(|e| format!("failed to write {}: {e}", tmp_path.display()))?;
+        file.sync_all()
+            .map_err(|e| format!("failed to sync {}: {e}", tmp_path.display()))
+    })();
+    let published = written.and_then(|()| {
+        fs::hard_link(&tmp_path, path).map_err(|e| {
+            if e.kind() == std::io::ErrorKind::AlreadyExists {
+                format!(
+                    "refusing to overwrite existing forensic artifact {}",
+                    path.display()
+                )
+            } else {
+                format!("failed to publish {}: {e}", path.display())
+            }
+        })
+    });
+    let _ = fs::remove_file(&tmp_path);
+    published
 }
 
 fn build_budget_capped_capture(
@@ -703,13 +789,134 @@ fn collect_gap_reasons(capture: &SparseMemoryCapture, out: &mut Vec<String>) {
     }
 }
 
+/// Provenance of an output image, kept as non-overlapping spans keyed by start
+/// offset. Painting a range replaces whatever covered it, so memory use is
+/// proportional to the number of painted ranges (sections, capture segments,
+/// header patches), never to the length of the image.
+struct ProvenanceMap {
+    spans: BTreeMap<u64, (u64, ByteSourceKind)>,
+}
+
+impl ProvenanceMap {
+    /// A map covering `0..len` with a single `base` span.
+    fn new(len: u64, base: ByteSourceKind) -> Self {
+        let mut spans = BTreeMap::new();
+        if len > 0 {
+            spans.insert(0, (len, base));
+        }
+        Self { spans }
+    }
+
+    fn from_spans(spans: &[ByteProvenanceSpan]) -> Self {
+        Self {
+            spans: spans
+                .iter()
+                .map(|s| (s.file_offset, (s.len, s.source.clone())))
+                .collect(),
+        }
+    }
+
+    /// Label `[start, start + len)` as `source`, replacing earlier labels there.
+    fn paint(&mut self, start: u64, len: u64, source: ByteSourceKind) {
+        if len == 0 {
+            return;
+        }
+        let end = start + len;
+        // Spans never overlap, so ends increase with starts: walk back from the
+        // last span that starts before `end` until one ends at or before `start`.
+        let overlapping: Vec<u64> = self
+            .spans
+            .range(..end)
+            .rev()
+            .take_while(|(k, (l, _))| **k + *l > start)
+            .map(|(k, _)| *k)
+            .collect();
+        for key in overlapping {
+            let Some((span_len, span_src)) = self.spans.remove(&key) else {
+                continue;
+            };
+            let span_end = key + span_len;
+            if key < start {
+                self.spans.insert(key, (start - key, span_src.clone()));
+            }
+            if span_end > end {
+                self.spans
+                    .insert(end, (span_end - end, span_src.advanced(end - key)));
+            }
+        }
+        self.spans.insert(start, (len, source));
+    }
+
+    /// Ordered spans with adjacent continuations merged, plus the observed and
+    /// synthesized byte totals.
+    fn into_spans(self) -> (Vec<ByteProvenanceSpan>, u64, u64) {
+        let mut out: Vec<ByteProvenanceSpan> = Vec::new();
+        let mut observed = 0u64;
+        let mut synthesized = 0u64;
+        for (file_offset, (len, source)) in self.spans {
+            match source {
+                ByteSourceKind::ObservedMemory { .. } => observed += len,
+                _ => synthesized += len,
+            }
+            if let Some(last) = out.last_mut()
+                && last.end() == file_offset
+                && last.source.continues_into(last.len, &source)
+            {
+                last.len += len;
+                continue;
+            }
+            out.push(ByteProvenanceSpan {
+                file_offset,
+                len,
+                source,
+            });
+        }
+        (out, observed, synthesized)
+    }
+}
+
+/// Zero fill and label the virtual-address range `range`, which no capture
+/// covers, as [`MemoryGapReason::NotAcquired`]. Returns the byte count.
+fn fill_not_acquired(
+    range: std::ops::Range<u64>,
+    va_start: u64,
+    file_offset: usize,
+    out_bytes: &mut [u8],
+    provenance: &mut ProvenanceMap,
+) -> u64 {
+    if range.end <= range.start {
+        return 0;
+    }
+    let len = range.end - range.start;
+    let dst = file_offset + (range.start - va_start) as usize;
+    out_bytes[dst..dst + len as usize].fill(0);
+    provenance.paint(
+        dst as u64,
+        len,
+        ByteSourceKind::SynthesizedGapFill {
+            source_va: range.start,
+            reason: MemoryGapReason::NotAcquired,
+        },
+    );
+    len
+}
+
+/// Copy the part of `capture` that overlaps `[va_start, va_start + copy_len)`
+/// into `out_bytes` at `file_offset`, labelling every byte of that range.
+///
+/// Observed runs are copied and labelled as observed memory. Recorded gaps are
+/// zero filled and labelled with their reason. Addresses the capture does not
+/// cover at all were never requested from the target; they are zero filled and
+/// labelled [`MemoryGapReason::NotAcquired`], so they are counted as missing
+/// instead of being left unaccounted. Returns `(observed, missing)`; the two
+/// always sum to `copy_len`.
 fn copy_capture_into_file(
     capture: &SparseMemoryCapture,
     va_start: u64,
     copy_len: u64,
     file_offset: usize,
     out_bytes: &mut [u8],
-    provenance: &mut [ByteSourceKind],
+    provenance: &mut ProvenanceMap,
 ) -> (u64, u64) {
     if copy_len == 0 {
         return (0, 0);
@@ -717,6 +924,7 @@ fn copy_capture_into_file(
     let va_end = va_start + copy_len;
     let mut observed = 0u64;
     let mut missing = 0u64;
+    let mut cursor = va_start;
 
     for seg in capture.segments() {
         let s_start = seg.start();
@@ -729,6 +937,13 @@ fn copy_capture_into_file(
         }
         let overlap_start = s_start.max(va_start);
         let overlap_end = s_end.min(va_end);
+        missing += fill_not_acquired(
+            cursor..overlap_start,
+            va_start,
+            file_offset,
+            out_bytes,
+            provenance,
+        );
         let overlap_len = (overlap_end - overlap_start) as usize;
         let dst_off = file_offset + (overlap_start - va_start) as usize;
 
@@ -737,31 +952,31 @@ fn copy_capture_into_file(
                 let src_off = (overlap_start - run.start) as usize;
                 out_bytes[dst_off..dst_off + overlap_len]
                     .copy_from_slice(&run.bytes[src_off..src_off + overlap_len]);
-                for (i, slot) in provenance[dst_off..dst_off + overlap_len]
-                    .iter_mut()
-                    .enumerate()
-                {
-                    *slot = ByteSourceKind::ObservedMemory {
-                        source_va: overlap_start + i as u64,
-                    };
-                }
+                provenance.paint(
+                    dst_off as u64,
+                    overlap_len as u64,
+                    ByteSourceKind::ObservedMemory {
+                        source_va: overlap_start,
+                    },
+                );
                 observed += overlap_len as u64;
             }
             MemorySegment::Gap(gap) => {
                 out_bytes[dst_off..dst_off + overlap_len].fill(0);
-                for (i, slot) in provenance[dst_off..dst_off + overlap_len]
-                    .iter_mut()
-                    .enumerate()
-                {
-                    *slot = ByteSourceKind::SynthesizedGapFill {
-                        source_va: overlap_start + i as u64,
+                provenance.paint(
+                    dst_off as u64,
+                    overlap_len as u64,
+                    ByteSourceKind::SynthesizedGapFill {
+                        source_va: overlap_start,
                         reason: gap.reason.clone(),
-                    };
-                }
+                    },
+                );
                 missing += overlap_len as u64;
             }
         }
+        cursor = overlap_end;
     }
+    missing += fill_not_acquired(cursor..va_end, va_start, file_offset, out_bytes, provenance);
 
     (observed, missing)
 }
@@ -780,112 +995,6 @@ fn count_observed_in_range(capture: &SparseMemoryCapture, start: u64, len: u64) 
         observed += r_end.min(end) - run.start.max(start);
     }
     observed
-}
-
-fn compress_provenance(per_byte: &[ByteSourceKind]) -> (Vec<ByteProvenanceSpan>, u64, u64) {
-    let mut spans: Vec<ByteProvenanceSpan> = Vec::new();
-    let mut observed_bytes = 0u64;
-    let mut synthesized_bytes = 0u64;
-
-    for (idx, kind) in per_byte.iter().enumerate() {
-        let off = idx as u64;
-        match kind {
-            ByteSourceKind::ObservedMemory { .. } => observed_bytes += 1,
-            _ => synthesized_bytes += 1,
-        }
-        let merged = if let Some(last) = spans.last_mut() {
-            match (&last.source, kind) {
-                (
-                    ByteSourceKind::ObservedMemory { source_va: prev_va },
-                    ByteSourceKind::ObservedMemory { source_va: cur_va },
-                ) if *cur_va == prev_va + last.len => {
-                    last.len += 1;
-                    true
-                }
-                (
-                    ByteSourceKind::SynthesizedGapFill {
-                        source_va: prev_va,
-                        reason: prev_reason,
-                    },
-                    ByteSourceKind::SynthesizedGapFill {
-                        source_va: cur_va,
-                        reason: cur_reason,
-                    },
-                ) if *cur_va == prev_va + last.len && prev_reason == cur_reason => {
-                    last.len += 1;
-                    true
-                }
-                (
-                    ByteSourceKind::SynthesizedAlignmentPadding { rule: r1 },
-                    ByteSourceKind::SynthesizedAlignmentPadding { rule: r2 },
-                )
-                | (
-                    ByteSourceKind::SynthesizedImportSection { rule: r1 },
-                    ByteSourceKind::SynthesizedImportSection { rule: r2 },
-                ) if r1 == r2 => {
-                    last.len += 1;
-                    true
-                }
-                (
-                    ByteSourceKind::SynthesizedHeaderPatch {
-                        rule: r1,
-                        field: f1,
-                    },
-                    ByteSourceKind::SynthesizedHeaderPatch {
-                        rule: r2,
-                        field: f2,
-                    },
-                ) if r1 == r2 && f1 == f2 => {
-                    last.len += 1;
-                    true
-                }
-                _ => false,
-            }
-        } else {
-            false
-        };
-        if !merged {
-            spans.push(ByteProvenanceSpan {
-                file_offset: off,
-                len: 1,
-                source: kind.clone(),
-            });
-        }
-    }
-
-    (spans, observed_bytes, synthesized_bytes)
-}
-
-fn expand_provenance(
-    spans: &[ByteProvenanceSpan],
-    file_len: usize,
-) -> Result<Vec<ByteSourceKind>, String> {
-    let mut out = Vec::with_capacity(file_len);
-    for span in spans {
-        for i in 0..span.len {
-            let expanded = match &span.source {
-                ByteSourceKind::ObservedMemory { source_va } => ByteSourceKind::ObservedMemory {
-                    source_va: source_va + i,
-                },
-                ByteSourceKind::SynthesizedGapFill { source_va, reason } => {
-                    ByteSourceKind::SynthesizedGapFill {
-                        source_va: source_va + i,
-                        reason: reason.clone(),
-                    }
-                }
-                other => other.clone(),
-            };
-            out.push(expanded);
-        }
-    }
-    if out.len() != file_len {
-        return Err(format!(
-            "expanded provenance length {} does not match image length {}",
-            out.len(),
-            file_len
-        ));
-    }
-    Ok(out)
 }
 
 fn record_uncovered_primary_ranges(
@@ -1003,12 +1112,12 @@ pub fn reconstruct_pe_from_acquisition(
     }
 
     let mut out_bytes = vec![0u8; file_len_usize];
-    let mut provenance = vec![
+    let mut provenance = ProvenanceMap::new(
+        file_len,
         ByteSourceKind::SynthesizedAlignmentPadding {
             rule: "pe_file_layout_zero_padding".to_string(),
-        };
-        file_len_usize
-    ];
+        },
+    );
 
     let header_len = u64::from(headers.size_of_headers);
     let (hdr_obs, hdr_miss) = copy_capture_into_file(
@@ -1059,13 +1168,15 @@ pub fn reconstruct_pe_from_acquisition(
         covered_primary_intervals.push((va, va.saturating_add(copy_len)));
 
         if target_raw_len > copy_len {
-            let pad_start = raw_ptr_usize + copy_len as usize;
-            let pad_end = raw_ptr_usize + target_raw_len as usize;
-            for slot in &mut provenance[pad_start..pad_end] {
-                *slot = ByteSourceKind::SynthesizedAlignmentPadding {
+            // The section's virtual size ends before its raw size does: the rest
+            // of the file region is alignment, not memory that was ever read.
+            provenance.paint(
+                raw_ptr + copy_len,
+                target_raw_len - copy_len,
+                ByteSourceKind::SynthesizedAlignmentPadding {
                     rule: "pe_section_raw_alignment_padding".to_string(),
-                };
-            }
+                },
+            );
         }
 
         let sec_status = if sec_obs == 0 {
@@ -1117,11 +1228,11 @@ pub fn reconstruct_pe_from_acquisition(
     }
 
     let (byte_provenance, derived_observed_bytes, derived_synthesized_bytes) =
-        compress_provenance(&provenance);
+        provenance.into_spans();
     let derived_bytes_digest = ContentDigest::of(&out_bytes);
     let manifest = DerivedPeManifest {
         schema_version: DERIVED_PE_MANIFEST_SCHEMA_VERSION.to_string(),
-        root_acquisition_digest: acquisition.artifact_digest.clone(),
+        root_acquisition_digest: Some(acquisition.artifact_digest.clone()),
         parent_artifact_digest: acquisition.artifact_digest.clone(),
         derived_bytes_digest: derived_bytes_digest.clone(),
         parent_capture_status: acquisition.status,
@@ -1219,14 +1330,16 @@ pub fn rebuild_imports_derived(
     let mut new_bytes = parent.bytes.clone();
     let layout = append_import_section_with_layout(&mut new_bytes, &specs)?;
 
-    let mut provenance = expand_provenance(&parent.manifest.byte_provenance, parent.bytes.len())?;
+    let mut provenance = ProvenanceMap::from_spans(&parent.manifest.byte_provenance);
     let mut patch = |offset: usize, len: usize, field: &str| {
-        for slot in &mut provenance[offset..offset + len] {
-            *slot = ByteSourceKind::SynthesizedHeaderPatch {
+        provenance.paint(
+            offset as u64,
+            len as u64,
+            ByteSourceKind::SynthesizedHeaderPatch {
                 rule: IAT_REBUILD_TRANSFORM_VERSION.to_string(),
                 field: field.to_string(),
-            };
-        }
+            },
+        );
     };
     patch(layout.new_section_header_offset, 40, "new_section_header");
     patch(layout.number_of_sections_offset, 2, "number_of_sections");
@@ -1236,21 +1349,24 @@ pub fn rebuild_imports_derived(
         patch(iat_off, 8, "iat_directory");
     }
 
-    provenance.extend(std::iter::repeat_n(
+    let appended_start = parent.bytes.len() as u64;
+    provenance.paint(
+        appended_start,
+        layout.alignment_padding_len as u64,
         ByteSourceKind::SynthesizedAlignmentPadding {
             rule: "iat_section_file_alignment".to_string(),
         },
-        layout.alignment_padding_len,
-    ));
-    provenance.extend(std::iter::repeat_n(
+    );
+    provenance.paint(
+        appended_start + layout.alignment_padding_len as u64,
+        layout.section_raw_size as u64,
         ByteSourceKind::SynthesizedImportSection {
             rule: IAT_REBUILD_TRANSFORM_VERSION.to_string(),
         },
-        layout.section_raw_size,
-    ));
+    );
 
     let (byte_provenance, derived_observed_bytes, derived_synthesized_bytes) =
-        compress_provenance(&provenance);
+        provenance.into_spans();
     let derived_bytes_digest = ContentDigest::of(&new_bytes);
     let mut va_to_file_mappings = parent.manifest.va_to_file_mappings.clone();
     let base_va = parent
@@ -1303,9 +1419,11 @@ pub fn rebuild_imports_derived(
     })
 }
 
-/// Build an explicit standalone [`DerivedPeArtifact`] from raw on-disk PE bytes when no prior
-/// manifest is present, keeping all bytes tagged cleanly as synthesized external input rather
-/// than claiming direct live-memory observation.
+/// Build a standalone [`DerivedPeArtifact`] from on-disk PE bytes that have no manifest.
+///
+/// Every byte is labelled [`ByteSourceKind::ExternalUnmanifestedInput`] and the manifest has
+/// no `root_acquisition_digest`: nothing here was observed in memory and no acquisition
+/// backs it, so the lineage starts at the input file's own digest.
 pub fn derived_artifact_from_unmanifested_pe(
     bytes: Vec<u8>,
     origin_label: &str,
@@ -1318,8 +1436,8 @@ pub fn derived_artifact_from_unmanifested_pe(
         vec![ByteProvenanceSpan {
             file_offset: 0,
             len,
-            source: ByteSourceKind::SynthesizedAlignmentPadding {
-                rule: format!("external_unmanifested_input:{origin_label}"),
+            source: ByteSourceKind::ExternalUnmanifestedInput {
+                origin: origin_label.to_string(),
             },
         }]
     };
@@ -1327,7 +1445,7 @@ pub fn derived_artifact_from_unmanifested_pe(
         bytes,
         manifest: DerivedPeManifest {
             schema_version: DERIVED_PE_MANIFEST_SCHEMA_VERSION.to_string(),
-            root_acquisition_digest: digest.clone(),
+            root_acquisition_digest: None,
             parent_artifact_digest: digest.clone(),
             derived_bytes_digest: digest,
             parent_capture_status: AcquisitionStatus::Partial,
@@ -1341,5 +1459,79 @@ pub fn derived_artifact_from_unmanifested_pe(
             unresolved_imports: Vec::new(),
             transformations: Vec::new(),
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn observed(va: u64) -> ByteSourceKind {
+        ByteSourceKind::ObservedMemory { source_va: va }
+    }
+
+    fn pad() -> ByteSourceKind {
+        ByteSourceKind::SynthesizedAlignmentPadding {
+            rule: "t".to_string(),
+        }
+    }
+
+    #[test]
+    fn paint_splits_an_enclosing_span_and_keeps_source_offsets() {
+        let mut map = ProvenanceMap::new(100, observed(1000));
+        map.paint(40, 10, pad());
+        let (spans, obs, syn) = map.into_spans();
+        assert_eq!(
+            spans,
+            vec![
+                ByteProvenanceSpan {
+                    file_offset: 0,
+                    len: 40,
+                    source: observed(1000)
+                },
+                ByteProvenanceSpan {
+                    file_offset: 40,
+                    len: 10,
+                    source: pad()
+                },
+                ByteProvenanceSpan {
+                    file_offset: 50,
+                    len: 50,
+                    source: observed(1050)
+                },
+            ]
+        );
+        assert_eq!((obs, syn), (90, 10));
+    }
+
+    #[test]
+    fn paint_replaces_overlap_across_several_spans_and_merges_continuations() {
+        let mut map = ProvenanceMap::new(30, pad());
+        map.paint(0, 10, observed(500));
+        map.paint(10, 10, observed(510));
+        map.paint(20, 10, observed(900));
+        // Overwrite the middle of the first two spans and the start of the third.
+        map.paint(5, 20, pad());
+        let (spans, obs, syn) = map.into_spans();
+        let layout: Vec<(u64, u64)> = spans.iter().map(|s| (s.file_offset, s.len)).collect();
+        assert_eq!(layout, vec![(0, 5), (5, 20), (25, 5)]);
+        assert_eq!(spans[2].source, observed(905));
+        assert_eq!((obs, syn), (10, 20));
+
+        // Two observed spans that continue each other collapse into one.
+        let mut map = ProvenanceMap::new(20, pad());
+        map.paint(0, 10, observed(7));
+        map.paint(10, 10, observed(17));
+        let (spans, _, _) = map.into_spans();
+        assert_eq!(spans.len(), 1);
+        assert_eq!(spans[0].len, 20);
+    }
+
+    #[test]
+    fn span_count_is_independent_of_image_length() {
+        let mut map = ProvenanceMap::new(200 * 1024 * 1024, pad());
+        map.paint(0x400, 150 * 1024 * 1024, observed(0x1000));
+        let (spans, _, _) = map.into_spans();
+        assert_eq!(spans.len(), 3);
     }
 }
