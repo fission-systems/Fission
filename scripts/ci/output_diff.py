@@ -21,6 +21,11 @@ commit at or before the base that changed a decompiler input. The base
 decompiles exactly as that commit does. The run is used only if it is clean
 and has the head run's scorer, corpus and function count; otherwise the base
 is decompiled here.
+
+The base is the first parent of the merge commit the head is built from
+(base_sha.py), never the PR's stale merge-base, so the diff is the PR's own
+change. `--base-sha` pins that: the base checkout must be at it, and the
+report names it and says whether the base side was reused or decompiled.
 """
 
 from __future__ import annotations
@@ -104,6 +109,31 @@ def reusable(base_run: Path | None, head_run: Path, base_commit: str) -> bool:
             and all(base[k] == head[k] for k in ("scorer", "corpus_id", "functions")))
 
 
+def checkout_sha(repo: Path) -> str:
+    return subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"], check=True, capture_output=True,
+                          text=True).stdout.strip()
+
+
+def provenance(base_sha: str | None, ledger: str | None, source: str) -> str:
+    """The report's account of the base side: the commit compared against, and
+    whether its sweep was reused from main's ledger or decompiled in this job.
+    `ledger` is the commit whose run stands for the base (the newest at or
+    before it that changed a decompiler input)."""
+    lines = []
+    if base_sha:
+        lines.append(f"Base: `{base_sha}`, the base branch tip the PR's merge commit was built on.")
+    if source == "reused":
+        lines.append(f"Base output: reused main's output ledger sweep of `{ledger}`, the newest commit at or "
+                     "before the base that changed a decompiler input.")
+    elif source == "built-mismatch":
+        lines.append(f"Base output: decompiled in this job. The ledger run of `{ledger}` did not match this "
+                     "sample (scorer, corpus or function count).")
+    else:
+        lines.append("Base output: decompiled in this job"
+                     + (f"; main's output ledger has no run for `{ledger}`." if ledger else "."))
+    return "\n".join(f"- {line}" for line in lines) + "\n\n"
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--data", type=Path, required=True)
@@ -112,11 +142,16 @@ def main() -> int:
     parser.add_argument("--head-cli", type=Path, required=True)
     parser.add_argument("--base-repo", type=Path, required=True, help="the base checkout (commit, utils/)")
     parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--base-sha", help="the commit the base checkout must be at (see base_sha.py)")
     parser.add_argument("--budget", type=int, default=BUDGET)
     parser.add_argument("--fetch-base-run", action="store_true",
                         help="use main's output ledger for the base side when it has the run (needs gh)")
     args = parser.parse_args()
 
+    if args.base_sha and checkout_sha(args.base_repo) != args.base_sha:
+        print(f"::error::the base checkout is at {checkout_sha(args.base_repo)}, not the base {args.base_sha}",
+              file=sys.stderr)
+        return 1
     entries = corpus.manifest(args.data)
     chosen = units(entries, args.data, args.budget)
     corpus.fetch_all(corpus.scoring_files(entries, chosen), args.data)
@@ -126,15 +161,19 @@ def main() -> int:
     # Separate SLEIGH frontend caches, so head never decodes with frontends
     # the base CLI compiled (the cache is keyed by spec, not by code version).
     caches = Path(tempfile.mkdtemp(prefix="output-diff-sleigh-cache-"))
+    ledger_sha, source = None, "built"
     for label, cli, repo in (("head", args.head_cli, corpus.REPO), ("base", args.base_cli, args.base_repo)):
         if label == "base" and args.fetch_base_run:
             commit = ledger_commit(repo)
+            ledger_sha = commit
             ledger = fetch_ledger_run(commit, Path(tempfile.mkdtemp(prefix="output-diff-ledger-")))
             if reusable(ledger, runs / "head", commit):
                 shutil.copytree(ledger, runs / "base")
-                print(f"base: reusing the output ledger's sweep of {commit[:12]}", flush=True)
+                print(f"base: reusing the output ledger's sweep of {commit}", flush=True)
+                source = "reused"
                 continue
             if ledger is not None:
+                source = "built-mismatch"
                 print("base: the output ledger run does not match this sample; decompiling the base", flush=True)
         os.environ["FISSION_SLEIGH_CACHE_DIR"] = str(caches / label)
         sweep(args.freshbench, args.data, cli.resolve(), repo.resolve(), label, runs)
@@ -145,7 +184,8 @@ def main() -> int:
     args.out.mkdir(parents=True, exist_ok=True)
     (args.out / "output_diff.json").write_text(data)
     header = (f"### Decompiler output diff (fixed FreshBench M1 sample, {len(chosen)} units)\n\n"
-              "Report only: scores here never fail the check. Open the changed functions before trusting a score.\n\n")
+              "Report only: scores here never fail the check. Open the changed functions before trusting a score.\n\n"
+              + provenance(args.base_sha, ledger_sha, source))
     (args.out / "output_diff.md").write_text(header + text)
     print(header + text)
     if os.environ.get("GITHUB_STEP_SUMMARY"):
