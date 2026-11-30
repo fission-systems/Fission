@@ -749,3 +749,58 @@ fn no_clobber_write_publishes_whole_file_and_leaves_no_temporary() {
     assert_eq!(names, vec!["artifact.bin".to_string()]);
     let _ = fs::remove_dir_all(&dir);
 }
+
+/// A section whose virtual range runs past the end of the 64-bit address space
+/// cannot be accounted for byte by byte. It must be rejected, not wrap (release)
+/// or panic (debug).
+#[test]
+fn section_va_range_past_u64_max_is_rejected() {
+    let base = u64::MAX - 0x2FFF;
+    let mut h = vec![0u8; 0x1000];
+    h[0..2].copy_from_slice(b"MZ");
+    h[0x3c..0x40].copy_from_slice(&0x80u32.to_le_bytes());
+    h[0x80..0x84].copy_from_slice(b"PE\0\0");
+    let fh = 0x84;
+    h[fh..fh + 2].copy_from_slice(&0x8664u16.to_le_bytes());
+    h[fh + 2..fh + 4].copy_from_slice(&1u16.to_le_bytes());
+    h[fh + 16..fh + 18].copy_from_slice(&0xF0u16.to_le_bytes());
+    let opt = fh + 20;
+    h[opt..opt + 2].copy_from_slice(&0x20bu16.to_le_bytes());
+    h[opt + 32..opt + 36].copy_from_slice(&0x1000u32.to_le_bytes());
+    h[opt + 36..opt + 40].copy_from_slice(&0x200u32.to_le_bytes());
+    h[opt + 56..opt + 60].copy_from_slice(&0x4000u32.to_le_bytes());
+    h[opt + 60..opt + 64].copy_from_slice(&0x400u32.to_le_bytes());
+    h[opt + 108..opt + 112].copy_from_slice(&16u32.to_le_bytes());
+    // One section at VA 0x1000, 0x3000 bytes: base + 0x1000 + 0x3000 > u64::MAX.
+    write_pe_section_header(
+        &mut h,
+        0,
+        opt + 0xF0,
+        b".wrap\0\0\0",
+        0x3000,
+        0x1000,
+        0x3000,
+        0x400,
+        0xC000_0040,
+    );
+    let mut mm = MemoryManager::with_backend(MockProcessMemory::new(vec![MockSegment {
+        base,
+        bytes: h,
+        prot: MemoryProtection::RW,
+        name: "wrap.exe".into(),
+        fault: None,
+    }]));
+    let acquisition = acquire_module_memory(
+        &mut mm,
+        base,
+        &ModuleAcquisitionOptions {
+            explicit_span_bytes: Some(0x1000),
+            ..Default::default()
+        },
+    )
+    .expect("acquire headers");
+
+    let err = reconstruct_pe_from_acquisition(&acquisition, &PeRebuildOptions::default())
+        .expect_err("a wrapping section range must be rejected");
+    assert!(err.contains("overflow"), "unexpected error: {err}");
+}

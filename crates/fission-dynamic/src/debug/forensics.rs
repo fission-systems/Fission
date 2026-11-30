@@ -921,7 +921,9 @@ fn copy_capture_into_file(
     if copy_len == 0 {
         return (0, 0);
     }
-    let va_end = va_start + copy_len;
+    // Callers reject ranges that wrap the address space; saturate so a violated
+    // precondition cannot panic here.
+    let va_end = va_start.saturating_add(copy_len);
     let mut observed = 0u64;
     let mut missing = 0u64;
     let mut cursor = va_start;
@@ -1120,6 +1122,10 @@ pub fn reconstruct_pe_from_acquisition(
     );
 
     let header_len = u64::from(headers.size_of_headers);
+    acquisition
+        .base_address
+        .checked_add(header_len)
+        .ok_or("PE header range overflows u64")?;
     let (hdr_obs, hdr_miss) = copy_capture_into_file(
         &acquisition.primary_capture,
         acquisition.base_address,
@@ -1147,7 +1153,7 @@ pub fn reconstruct_pe_from_acquisition(
 
     let mut covered_primary_intervals = vec![(
         acquisition.base_address,
-        acquisition.base_address + header_len,
+        acquisition.base_address.saturating_add(header_len),
     )];
     let mut omitted_ranges = Vec::new();
 
@@ -1156,6 +1162,10 @@ pub fn reconstruct_pe_from_acquisition(
             .base_address
             .checked_add(u64::from(sec.virtual_address))
             .ok_or("section VA overflows u64")?;
+        // A section that runs off the end of the address space has bytes that no
+        // address names; refuse it rather than account for part of it.
+        va.checked_add(vlen)
+            .ok_or("section VA range overflows u64")?;
         let raw_ptr_usize = usize::try_from(raw_ptr).map_err(|_| "section offset overflow")?;
         let (sec_obs, sec_miss) = copy_capture_into_file(
             &acquisition.primary_capture,
