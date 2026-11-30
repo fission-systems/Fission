@@ -2080,6 +2080,33 @@ pub fn check_lowered_paths_equivalence(
         );
     }
 
+    // Two parameters bound to one symbolic variable would make them the same
+    // input: re-lowering over aliased vars matches the supplied paths trivially
+    // (`f(a, b)`: `return a` vs `return b` would "prove" equal). Every parameter
+    // needs its own distinct variable, as `prepare_input_domain` mints them.
+    {
+        let mut seen = std::collections::HashSet::with_capacity(param_vars.len());
+        for (spec, supplied) in domain_info.param_specs.iter().zip(param_vars) {
+            if let SymExpr::Var { id, .. } = supplied
+                && !seen.insert(*id)
+            {
+                return inconclusive_report(
+                    None,
+                    None,
+                    domain_info.assumptions,
+                    Vec::new(),
+                    0,
+                    None,
+                    format!(
+                        "param var for '{}' aliases an earlier parameter's variable; \
+                         each parameter needs a distinct symbolic variable",
+                        spec.name
+                    ),
+                );
+            }
+        }
+    }
+
     for (spec, supplied) in domain_info.param_specs.iter_mut().zip(param_vars) {
         let SymExpr::Var { id, sort, .. } = supplied else {
             return inconclusive_report(

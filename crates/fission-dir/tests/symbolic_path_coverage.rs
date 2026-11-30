@@ -1144,3 +1144,156 @@ fn opt_in_solver_checks_independently_discharge_lowered_paths() {
     );
     assert_eq!(over.verdict, ValidationVerdict::Inconclusive);
 }
+
+#[test]
+fn aliased_param_vars_cannot_make_distinct_parameters_look_equal() {
+    // `f(a, b)`: PreHIR returns `a`, HIR returns `b`. Binding both parameters to
+    // ONE symbolic variable makes them the same input, so re-lowering matches the
+    // supplied paths trivially and the pair would "prove" equal.
+    let u4 = u4_ty();
+    let pre = PreHirFunction {
+        return_type: u4.clone(),
+        params: vec![pre_param("a", u4.clone(), 0), pre_param("b", u4.clone(), 1)],
+        body: vec![PreHirStmt::Return(Some(PreHirExpr::Var("a".to_string())))],
+        ..Default::default()
+    };
+    let hir = HirFunction {
+        return_type: u4.clone(),
+        params: vec![hir_param("a", u4.clone(), 0), hir_param("b", u4.clone(), 1)],
+        body: vec![HirStmt::Return(Some(HirExpr::Var("b".to_string())))],
+        ..Default::default()
+    };
+    assert!(matches!(
+        check_symbolic_equivalence_report(&pre, &hir).outcome,
+        SymbolicOutcome::Diverged(_)
+    ));
+
+    let v = SymExpr::new_var("v", 4);
+    let aliased = [v.clone(), v];
+    let pre_paths = lower_sym::prehir::lower_paths(&pre.body, &pre.params, &pre.locals, &aliased)
+        .expect("lower pre");
+    let hir_paths = lower_sym::hir::lower_paths(&hir.body, &hir.params, &hir.locals, &aliased)
+        .expect("lower hir");
+    let rep = check_lowered_paths_equivalence(
+        &pre,
+        &hir,
+        &pre_paths,
+        &hir_paths,
+        &aliased,
+        SymbolicVerificationOptions::default(),
+        None,
+    );
+    assert_ne!(rep.verdict, ValidationVerdict::Equivalent);
+    assert_ne!(rep.outcome, SymbolicOutcome::Equivalent);
+    assert!(!rep.is_proven());
+    assert_ne!(rep.evidence.strength, EvidenceStrength::Universal);
+
+    // Distinct variables behave like the lowering-driven entry point.
+    let distinct = [SymExpr::new_var("a", 4), SymExpr::new_var("b", 4)];
+    let pre_paths = lower_sym::prehir::lower_paths(&pre.body, &pre.params, &pre.locals, &distinct)
+        .expect("lower pre");
+    let hir_paths = lower_sym::hir::lower_paths(&hir.body, &hir.params, &hir.locals, &distinct)
+        .expect("lower hir");
+    let rep = check_lowered_paths_equivalence(
+        &pre,
+        &hir,
+        &pre_paths,
+        &hir_paths,
+        &distinct,
+        SymbolicVerificationOptions::default(),
+        None,
+    );
+    assert!(matches!(rep.outcome, SymbolicOutcome::Diverged(_)));
+}
+
+#[test]
+fn lowered_leaves_partition_the_input_domain() {
+    // Guards the "covered and exclusive by construction" argument: on every
+    // 4-bit input exactly one lowered leaf predicate holds, for shapes with
+    // nested forks, fall-through joins and forward/backward gotos. A construct
+    // added to `exec_from` that does not fork exhaustively breaks this test.
+    let u4 = u4_ty();
+    let x_of = |lt: i64| {
+        pre_ult(
+            PreHirExpr::Var("x".to_string()),
+            PreHirExpr::Const(lt, u4.clone()),
+        )
+    };
+    let ret = |v: i64| PreHirStmt::Return(Some(PreHirExpr::Const(v, u4.clone())));
+
+    let nested_with_join = vec![
+        PreHirStmt::If {
+            cond: x_of(8),
+            then_body: vec![PreHirStmt::If {
+                cond: x_of(4),
+                then_body: vec![ret(1)].into(),
+                else_body: Vec::new().into(),
+            }]
+            .into(),
+            else_body: vec![PreHirStmt::If {
+                cond: x_of(12),
+                then_body: vec![ret(2)].into(),
+                else_body: Vec::new().into(),
+            }]
+            .into(),
+        },
+        ret(3),
+    ];
+    let goto_diamond = vec![
+        PreHirStmt::Goto("dispatch".to_string()),
+        PreHirStmt::Label("finish_low".to_string()),
+        ret(1),
+        PreHirStmt::Label("dispatch".to_string()),
+        PreHirStmt::If {
+            cond: x_of(5),
+            then_body: vec![PreHirStmt::Goto("finish_low".to_string())].into(),
+            else_body: vec![ret(2)].into(),
+        },
+    ];
+    let block_in_if = vec![
+        PreHirStmt::If {
+            cond: x_of(3),
+            then_body: vec![PreHirStmt::Block(
+                vec![
+                    PreHirStmt::If {
+                        cond: x_of(1),
+                        then_body: vec![ret(7)].into(),
+                        else_body: Vec::new().into(),
+                    },
+                    ret(8),
+                ]
+                .into(),
+            )]
+            .into(),
+            else_body: Vec::new().into(),
+        },
+        ret(9),
+    ];
+
+    let x = SymExpr::new_var("x", 4);
+    let SymExpr::Var { id: x_id, .. } = x else {
+        unreachable!();
+    };
+    let params = vec![pre_param("x", u4.clone(), 0)];
+    for (name, body) in [
+        ("nested_with_join", nested_with_join),
+        ("goto_diamond", goto_diamond),
+        ("block_in_if", block_in_if),
+    ] {
+        let paths = lower_sym::prehir::lower_paths(&body, &params, &[], std::slice::from_ref(&x))
+            .unwrap_or_else(|e| panic!("{name}: lower: {e}"));
+        assert!(
+            !paths.has_non_return_leaves(),
+            "{name}: every leaf must return"
+        );
+        for input in 0..16_u64 {
+            let env = HashMap::from([(x_id, input)]);
+            let hits = paths
+                .leaves
+                .iter()
+                .filter(|leaf| eval_pred_exhaustive(&leaf.path_cond, &env) != 0)
+                .count();
+            assert_eq!(hits, 1, "{name}: x={input} matched {hits} leaves, want 1");
+        }
+    }
+}

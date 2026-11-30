@@ -675,6 +675,19 @@ macro_rules! define_lower_sym {
                 stmts.iter().position(|s| matches!(s, $Stmt::Label(l) if l == label))
             }
 
+            /// # Partition invariant
+            ///
+            /// The leaves returned for one call partition the inputs that reach
+            /// it: each `If` forks into `path_cond && c` and `path_cond && !c`
+            /// (exact complements), and `Goto`/`Block`/`Label` pass `path_cond`
+            /// through unchanged. The symbolic verifier relies on this to take
+            /// path coverage and exclusivity as discharged by construction
+            /// (`ObligationStatus::DischargedByConstruction`). Any new construct
+            /// that can end a path must either fork exhaustively and
+            /// exclusively or be refused;
+            /// `lowered_leaves_partition_the_input_domain` in
+            /// `tests/symbolic_path_coverage.rs` checks the invariant.
+            ///
             /// Explore every path through `stmts[start..]` under `path_cond`
             /// starting from `env`, returning one [`Leaf`] per way control
             /// can leave this call (a `Return`, a `Goto` this list's own
