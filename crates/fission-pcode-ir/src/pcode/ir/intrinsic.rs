@@ -411,6 +411,15 @@ impl BackendIntrinsicCapabilities {
             .insert((language_family_or_id.into(), name.into()), availability);
     }
 
+    /// Whether any entry claims `Verified` support. With none, no declaration can be proof
+    /// eligible, so consumers may skip building a registry whose answer is already known.
+    #[must_use]
+    pub fn any_verified(&self) -> bool {
+        self.capabilities
+            .values()
+            .any(|a| matches!(a, ImplementationAvailability::Verified { .. }))
+    }
+
     #[must_use]
     pub fn availability_for(&self, language_id: &str, name: &str) -> ImplementationAvailability {
         if let Some(exact) = self
@@ -812,11 +821,18 @@ impl IntrinsicRegistry {
                             name: decl.identity.name.clone(),
                         });
                     }
-                    decl.availability = backend_avail;
-                    if !matches!(
-                        decl.availability,
-                        ImplementationAvailability::Verified { .. }
-                    ) && matches!(
+                    // A `Verified` witness is bound to the backend that produced it. A different
+                    // backend that is itself verified says nothing about the declaration's
+                    // witness, so it is recorded as merely available; `Verified` availability
+                    // requires `VerifiedImplementation` provenance for the same backend
+                    // ([`IntrinsicDeclaration::validate`]).
+                    decl.availability = match backend_avail {
+                        ImplementationAvailability::Verified { backend } => {
+                            ImplementationAvailability::AvailableUnverified { backend }
+                        }
+                        other => other,
+                    };
+                    if matches!(
                         decl.provenance,
                         SemanticProvenance::VerifiedImplementation { .. }
                     ) {
@@ -1021,294 +1037,7 @@ fn extract_userop_id(op: &PcodeOp) -> Option<u32> {
     u32::try_from(slot0.offset).ok()
 }
 
-fn language_family(language_id: &str) -> &str {
+/// Architecture family of a Ghidra language id (`x86:LE:64:default` -> `x86`).
+pub fn language_family(language_id: &str) -> &str {
     language_id.split(':').next().unwrap_or(language_id)
-}
-
-fn promote_with_backend(
-    language_id: &str,
-    name: &str,
-    backend: &BackendIntrinsicCapabilities,
-    documented_ref: &str,
-) -> (SemanticProvenance, ImplementationAvailability) {
-    let avail = backend.availability_for(language_id, name);
-    match &avail {
-        ImplementationAvailability::Verified { backend: b } => (
-            SemanticProvenance::VerifiedImplementation {
-                backend: b.clone(),
-                witness: documented_ref.to_string(),
-            },
-            avail,
-        ),
-        _ => (
-            SemanticProvenance::ExternallyDocumented {
-                reference: documented_ref.to_string(),
-            },
-            avail,
-        ),
-    }
-}
-
-/// Build the version-scoped built-in declaration registry for a compiled SLEIGH userop table.
-///
-/// Any userop in `userops` outside the typed prototype subset stays unmentioned and therefore
-/// resolves cleanly to [`CheckedIntrinsicOutcome::OpaqueBarrier`].
-#[must_use]
-pub fn build_default_intrinsic_registry(
-    scope: IntrinsicScope,
-    userops: &BTreeMap<u32, String>,
-    backend: &BackendIntrinsicCapabilities,
-) -> IntrinsicRegistry {
-    let mut registry = IntrinsicRegistry::new(scope.clone(), userops.clone());
-    let family = language_family(&scope.language_id);
-
-    for (&id, name) in userops {
-        let maybe_decl = match (family, name.as_str()) {
-            ("x86", "crc32") => {
-                let (provenance, availability) = promote_with_backend(
-                    &scope.language_id,
-                    name,
-                    backend,
-                    "Intel SDM Vol. 2 CRC32 (Castagnoli 0x1EDC6F41)",
-                );
-                Some(IntrinsicDeclaration {
-                    identity: IntrinsicIdentity {
-                        scope: scope.clone(),
-                        userop_id: id,
-                        name: name.clone(),
-                    },
-                    signature: IntrinsicSignature {
-                        inputs: vec![
-                            OperandDecl {
-                                name: "acc".to_string(),
-                                kind: IntrinsicValueKind::BitVector,
-                                width: IntrinsicWidthConstraint::OneOfBytes(vec![4, 8]),
-                            },
-                            OperandDecl {
-                                name: "data".to_string(),
-                                kind: IntrinsicValueKind::BitVector,
-                                width: IntrinsicWidthConstraint::OneOfBytes(vec![1, 2, 4, 8]),
-                            },
-                        ],
-                        output: Some(OperandDecl {
-                            name: "crc".to_string(),
-                            kind: IntrinsicValueKind::BitVector,
-                            width: IntrinsicWidthConstraint::MatchesOperand(0),
-                        }),
-                    },
-                    effects: IntrinsicEffects::pure_total(),
-                    provenance,
-                    availability,
-                })
-            }
-            ("x86", "rdtsc") => {
-                let (provenance, availability) = promote_with_backend(
-                    &scope.language_id,
-                    name,
-                    backend,
-                    "Intel SDM Vol. 2 RDTSC",
-                );
-                Some(IntrinsicDeclaration {
-                    identity: IntrinsicIdentity {
-                        scope: scope.clone(),
-                        userop_id: id,
-                        name: name.clone(),
-                    },
-                    signature: IntrinsicSignature {
-                        inputs: Vec::new(),
-                        output: Some(OperandDecl {
-                            name: "tsc".to_string(),
-                            kind: IntrinsicValueKind::UnsignedInt,
-                            width: IntrinsicWidthConstraint::ExactBytes(8),
-                        }),
-                    },
-                    effects: IntrinsicEffects {
-                        memory: IntrinsicMemoryEffect::None,
-                        registers: IntrinsicRegisterEffect::OutputOnly,
-                        control: IntrinsicControlEffect::MayFault,
-                        environment: IntrinsicEnvironmentEffect::ReadsHardwareState,
-                        ordering: IntrinsicOrderingEffect::None,
-                    },
-                    provenance,
-                    availability,
-                })
-            }
-            ("x86", "LOCK") | ("x86", "UNLOCK") => {
-                let (provenance, availability) = promote_with_backend(
-                    &scope.language_id,
-                    name,
-                    backend,
-                    "Intel SDM Vol. 2 LOCK/UNLOCK bus serialization",
-                );
-                Some(IntrinsicDeclaration {
-                    identity: IntrinsicIdentity {
-                        scope: scope.clone(),
-                        userop_id: id,
-                        name: name.clone(),
-                    },
-                    signature: IntrinsicSignature {
-                        inputs: Vec::new(),
-                        output: None,
-                    },
-                    effects: IntrinsicEffects {
-                        memory: IntrinsicMemoryEffect::None,
-                        registers: IntrinsicRegisterEffect::OutputOnly,
-                        control: IntrinsicControlEffect::TotalNoTrap,
-                        environment: IntrinsicEnvironmentEffect::Deterministic,
-                        ordering: IntrinsicOrderingEffect::SeqCst,
-                    },
-                    provenance,
-                    availability,
-                })
-            }
-            ("x86", "syscall") => {
-                let (provenance, availability) = promote_with_backend(
-                    &scope.language_id,
-                    name,
-                    backend,
-                    "x86 SYSCALL supervisor transition",
-                );
-                Some(IntrinsicDeclaration {
-                    identity: IntrinsicIdentity {
-                        scope: scope.clone(),
-                        userop_id: id,
-                        name: name.clone(),
-                    },
-                    signature: IntrinsicSignature {
-                        inputs: Vec::new(),
-                        output: None,
-                    },
-                    effects: IntrinsicEffects {
-                        memory: IntrinsicMemoryEffect::ReadsAndWritesGlobal,
-                        registers: IntrinsicRegisterEffect::ClobbersArchitecturalState,
-                        control: IntrinsicControlEffect::MayTrapOrExit,
-                        environment: IntrinsicEnvironmentEffect::ExternalSideEffect,
-                        ordering: IntrinsicOrderingEffect::SeqCst,
-                    },
-                    provenance,
-                    availability,
-                })
-            }
-            ("AARCH64", "crc32b") | ("AARCH64", "crc32w") => {
-                let (provenance, availability) = promote_with_backend(
-                    &scope.language_id,
-                    name,
-                    backend,
-                    "ARMv8-A CRC32B/CRC32W (IEEE 0xEDB88320)",
-                );
-                Some(IntrinsicDeclaration {
-                    identity: IntrinsicIdentity {
-                        scope: scope.clone(),
-                        userop_id: id,
-                        name: name.clone(),
-                    },
-                    signature: IntrinsicSignature {
-                        inputs: vec![
-                            OperandDecl {
-                                name: "acc".to_string(),
-                                kind: IntrinsicValueKind::BitVector,
-                                width: IntrinsicWidthConstraint::ExactBytes(4),
-                            },
-                            OperandDecl {
-                                name: "data".to_string(),
-                                kind: IntrinsicValueKind::BitVector,
-                                width: IntrinsicWidthConstraint::ExactBytes(4),
-                            },
-                            OperandDecl {
-                                name: "poly".to_string(),
-                                kind: IntrinsicValueKind::BitVector,
-                                width: IntrinsicWidthConstraint::ExactBytes(4),
-                            },
-                        ],
-                        output: Some(OperandDecl {
-                            name: "crc".to_string(),
-                            kind: IntrinsicValueKind::BitVector,
-                            width: IntrinsicWidthConstraint::ExactBytes(4),
-                        }),
-                    },
-                    effects: IntrinsicEffects::pure_total(),
-                    provenance,
-                    availability,
-                })
-            }
-            ("AARCH64", "DataMemoryBarrier") => {
-                let (provenance, availability) = promote_with_backend(
-                    &scope.language_id,
-                    name,
-                    backend,
-                    "ARMv8-A DMB DataMemoryBarrier",
-                );
-                Some(IntrinsicDeclaration {
-                    identity: IntrinsicIdentity {
-                        scope: scope.clone(),
-                        userop_id: id,
-                        name: name.clone(),
-                    },
-                    signature: IntrinsicSignature {
-                        inputs: vec![
-                            OperandDecl {
-                                name: "domain".to_string(),
-                                kind: IntrinsicValueKind::UnsignedInt,
-                                width: IntrinsicWidthConstraint::RangeBytes { min: 1, max: 4 },
-                            },
-                            OperandDecl {
-                                name: "types".to_string(),
-                                kind: IntrinsicValueKind::UnsignedInt,
-                                width: IntrinsicWidthConstraint::RangeBytes { min: 1, max: 4 },
-                            },
-                        ],
-                        output: None,
-                    },
-                    effects: IntrinsicEffects {
-                        memory: IntrinsicMemoryEffect::None,
-                        registers: IntrinsicRegisterEffect::OutputOnly,
-                        control: IntrinsicControlEffect::TotalNoTrap,
-                        environment: IntrinsicEnvironmentEffect::Deterministic,
-                        ordering: IntrinsicOrderingEffect::SeqCst,
-                    },
-                    provenance,
-                    availability,
-                })
-            }
-            ("AARCH64", "CallSupervisor") => {
-                let (provenance, availability) = promote_with_backend(
-                    &scope.language_id,
-                    name,
-                    backend,
-                    "ARMv8-A SVC supervisor exception",
-                );
-                Some(IntrinsicDeclaration {
-                    identity: IntrinsicIdentity {
-                        scope: scope.clone(),
-                        userop_id: id,
-                        name: name.clone(),
-                    },
-                    signature: IntrinsicSignature {
-                        inputs: vec![OperandDecl {
-                            name: "imm16".to_string(),
-                            kind: IntrinsicValueKind::UnsignedInt,
-                            width: IntrinsicWidthConstraint::ExactBytes(2),
-                        }],
-                        output: None,
-                    },
-                    effects: IntrinsicEffects {
-                        memory: IntrinsicMemoryEffect::ReadsAndWritesGlobal,
-                        registers: IntrinsicRegisterEffect::ClobbersArchitecturalState,
-                        control: IntrinsicControlEffect::MayTrapOrExit,
-                        environment: IntrinsicEnvironmentEffect::ExternalSideEffect,
-                        ordering: IntrinsicOrderingEffect::SeqCst,
-                    },
-                    provenance,
-                    availability,
-                })
-            }
-            _ => None,
-        };
-
-        if let Some(decl) = maybe_decl {
-            let _ = registry.register(decl);
-        }
-    }
-
-    registry
 }

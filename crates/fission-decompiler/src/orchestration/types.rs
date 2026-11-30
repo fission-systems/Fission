@@ -306,6 +306,10 @@ pub struct NirWorkerRequest {
     pub name: String,
     pub options: NirRenderOptions,
     pub type_context: NirTypeContext,
+    /// Ghidra language id the p-code was lifted under. Scopes the userop contracts the optimizer
+    /// may consult; absent means every `CallOther` stays a barrier.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub language_id: Option<String>,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]

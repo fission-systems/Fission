@@ -6,7 +6,9 @@ use fission_pcode_ir::{
     IntrinsicEnvironmentEffect, IntrinsicIdentity, IntrinsicRegistry, IntrinsicScope,
     IntrinsicSignature, IntrinsicValueKind, IntrinsicWidthConstraint, OperandDecl, PcodeBasicBlock,
     PcodeFunction, PcodeOp, PcodeOpcode, SemanticProvenance, Varnode,
-    build_default_intrinsic_registry,
+};
+use fission_sleigh::runtime::{
+    build_default_intrinsic_registry, AARCH64_CRC32C_POLY, AARCH64_CRC32_POLY, X86_CRC32_POLY,
 };
 use std::collections::BTreeMap;
 
@@ -564,7 +566,7 @@ fn dead_code_eliminator_consumer_respects_verified_pure_vs_unverified_and_barrie
 }
 
 #[test]
-fn effect_lattice_join_and_crc_reference_vectors() {
+fn effect_lattice_join_and_crc_polynomial_constants() {
     // Verify effect lattice conservative join rules.
     let pure = IntrinsicEffects::pure_total();
     let fault = IntrinsicEffects {
@@ -585,26 +587,78 @@ fn effect_lattice_join_and_crc_reference_vectors() {
     assert!(!j2.is_pure_value_effect());
     assert_eq!(pure.join(barrier), barrier);
 
-    // Concrete reference fixtures matching the documented x86 Castagnoli (CRC-32C)
-    // and AArch64 IEEE 802.3 CRC32B semantics over the standard ASCII test vector b"123456789".
-    fn ref_crc32_step(acc: u32, byte: u8, reflected_poly: u32) -> u32 {
-        let mut crc = acc ^ u32::from(byte);
-        for _ in 0..8 {
-            crc = if (crc & 1) != 0 {
-                (crc >> 1) ^ reflected_poly
-            } else {
-                crc >> 1
-            };
+    // The polynomial constants are what the declarations' provenance cites; check them against the
+    // standard CRC-32 / CRC-32C check values (CRC of ASCII "123456789"), computed here by an
+    // independent bitwise reference. A wrong constant changes the check value and fails this test.
+    fn reference_crc(normal_poly: u32, data: &[u8]) -> u32 {
+        let reflected = normal_poly.reverse_bits();
+        let mut crc = !0u32;
+        for &byte in data {
+            crc ^= u32::from(byte);
+            for _ in 0..8 {
+                crc = if crc & 1 != 0 {
+                    (crc >> 1) ^ reflected
+                } else {
+                    crc >> 1
+                };
+            }
         }
-        crc
+        !crc
     }
 
-    let mut crc32c = !0u32;
-    let mut crc32_ieee = !0u32;
-    for &b in b"123456789" {
-        crc32c = ref_crc32_step(crc32c, b, 0x82F6_3B78);
-        crc32_ieee = ref_crc32_step(crc32_ieee, b, 0xEDB8_8320);
-    }
-    assert_eq!(!crc32c, 0xE306_9283, "x86 CRC32C check vector");
-    assert_eq!(!crc32_ieee, 0xCBF4_3926, "AArch64 CRC32B IEEE check vector");
+    assert_eq!(
+        reference_crc(AARCH64_CRC32_POLY, b"123456789"),
+        0xCBF4_3926,
+        "AArch64 CRC32 (crcpoly b_12=0) check value"
+    );
+    assert_eq!(
+        reference_crc(AARCH64_CRC32C_POLY, b"123456789"),
+        0xE306_9283,
+        "AArch64 CRC32C (crcpoly b_12=1) check value"
+    );
+    assert_eq!(
+        reference_crc(X86_CRC32_POLY, b"123456789"),
+        0xE306_9283,
+        "x86 CRC32 instruction is Castagnoli"
+    );
+
+    // ...and the declarations really cite those constants (not a stale literal).
+    let mut backend = BackendIntrinsicCapabilities::new();
+    backend.register(
+        "x86",
+        "crc32",
+        ImplementationAvailability::Verified {
+            backend: "unit".to_string(),
+        },
+    );
+    backend.register(
+        "AARCH64",
+        "crc32w",
+        ImplementationAvailability::Verified {
+            backend: "unit".to_string(),
+        },
+    );
+    let x86 = build_default_intrinsic_registry(
+        IntrinsicScope::new("x86:LE:64:default", "v1"),
+        &BTreeMap::from([(1, "crc32".to_string())]),
+        &backend,
+    );
+    let arm = build_default_intrinsic_registry(
+        IntrinsicScope::new("AARCH64:LE:64:v8A", "v1"),
+        &BTreeMap::from([(1, "crc32w".to_string())]),
+        &backend,
+    );
+    let witness = |reg: &IntrinsicRegistry| match &reg.declaration(1).expect("declared").provenance
+    {
+        SemanticProvenance::VerifiedImplementation { witness, .. } => witness.clone(),
+        other => panic!("expected verified provenance, got {other:?}"),
+    };
+    assert!(witness(&x86).contains(&format!("{X86_CRC32_POLY:#010x}")));
+    let arm_witness = witness(&arm);
+    assert!(arm_witness.contains(&format!("{AARCH64_CRC32_POLY:#010x}")));
+    assert!(arm_witness.contains(&format!("{AARCH64_CRC32C_POLY:#010x}")));
+    assert!(
+        arm_witness.contains("crcpoly"),
+        "AArch64 polynomial is an operand, not fixed by the op: {arm_witness}"
+    );
 }
