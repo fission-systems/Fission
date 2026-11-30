@@ -10,7 +10,7 @@ pub(super) type BuilderCacheSet<T> = rustc_hash::FxHashSet<T>;
 #[derive(Debug, Clone)]
 pub(crate) struct RegisterParamWidthUndo {
     pub(crate) param_index: usize,
-    pub(crate) evidence_before: Option<Option<u32>>,
+    pub(crate) evidence_before: Option<u32>,
     pub(crate) ty_before: Option<NirType>,
 }
 
@@ -177,14 +177,13 @@ pub(crate) struct PreviewBuilder<'a> {
     /// leave the loop.
     pub(crate) instruction_loop_exit: Option<usize>,
     pub(crate) register_param_aliases: HashMap<u64, usize>,
-    /// Width evidence per register parameter index. A key is present once an
-    /// entry-owned register read of that parameter was lowered; the value is
-    /// the widest bit width any read *proved* (a read of at most 32 bits, or
-    /// a wider read whose upper 32 bits are consumed), or `None` while no
-    /// read has proved one. The binding type follows the evidence, so a later
-    /// sub-register read neither narrows an `edi`-sized parameter nor lets an
-    /// unproven 64-bit read widen it.
-    pub(crate) register_param_width_evidence: HashMap<usize, Option<u32>>,
+    /// Width evidence per register parameter index: the widest bit width any
+    /// entry-owned register read of that parameter *proved* (a read of at most
+    /// 32 bits, or a wider read whose upper 32 bits are consumed). A parameter
+    /// with no entry has no proof yet. The binding type follows the evidence,
+    /// so a later sub-register read neither narrows an `edi`-sized parameter
+    /// nor lets an unproven 64-bit read widen it.
+    pub(crate) register_param_width_evidence: HashMap<usize, u32>,
     /// Undo log for `register_param_width_evidence` and the parameter
     /// binding types derived from it, so speculative lowering that is later
     /// discarded can restore both. Only real changes are logged.

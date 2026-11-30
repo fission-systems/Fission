@@ -8,19 +8,26 @@
 //!
 //! What does show a parameter is wider than 32 bits is a use that depends on
 //! the bits above 32. This module answers that for one register read by
-//! following the read's upper half forward through the scalar SSA until it is
-//! either dropped or consumed.
+//! following those bits forward through the scalar SSA as a *taint mask*: bit
+//! `i` of the mask is set when bit `i` of a value may derive from the read's
+//! upper half. The mask moves with the data, as Ghidra's consume masks do:
 //!
-//! The upper half is *dropped* when it can no longer influence a result:
-//! `SUBPIECE` keeps only low bytes, a constant `AND` mask clears it, a shift
-//! pushes it out of the output, or the value is narrower than the taint
-//! position. Bit `k` of `+ - * & | ^ ~ -`, `<<`, copies and extensions
-//! depends only on input bits `<= k`, so those *carry* the taint to the same
-//! position of their output. Any other consumer -- compare, right shift,
-//! division, load/store address, call, branch, float -- reads the bits and
-//! counts as *consumed*. A value *stored* to memory is dropped, not consumed:
-//! the ABI leaves the upper half of an `int` argument undefined, so a 64-bit
-//! spill of it is not a 64-bit use.
+//! - `SUBPIECE`, `>>`, `<<` and `PIECE` shift it; `ZEXT`/`SEXT` widen it;
+//!   `&` with a constant clears the bits the constant clears. A shift amount
+//!   or a mask counts as constant when it is folded from constants alone. A mask that
+//!   becomes empty is *dropped*: the upper half no longer influences anything.
+//!   `sbfiz x13, x1, #2, #32` lowers to a right shift by 62, a left shift by 2
+//!   and a constant `AND`; none of its taint survives the `AND`.
+//! - `+ - *` and a variable shift spread it (a carry or a shifted-in bit moves
+//!   upward, a variable right shift downward); `^ | ~` and copies keep it.
+//! - A consumer *consumes* the mask when it is an address, a branch, a call or
+//!   a return, or when it is any other op (compare, divide, float, ...) whose
+//!   result has an explicit use. A flag nobody reads is not a use: `sub rdi,
+//!   1` computes carry, overflow and sign flags from all 64 bits of `rdi` on
+//!   every execution, and counting them widened `int` parameters.
+//! - A value *stored* to memory is dropped, not consumed: the ABI leaves the
+//!   upper half of an `int` argument undefined, so a 64-bit spill of it is not
+//!   a 64-bit use. The store's address is consumed.
 //!
 //! A tainted value with no explicit use is neither: an implicit read (the
 //! return register, an argument register a call forwards) is not an operand
@@ -35,7 +42,9 @@
 //! [ADR 0009]: ../../../../../../../docs/adr/0009-isa-agnostic-semantic-rules.md
 
 use super::*;
-use fission_midend_core::ir::{NirScalarSsa, SsaOpSite, SsaUseSite, SsaValueId};
+use fission_midend_core::ir::{
+    NirScalarSsa, SsaOpSite, SsaUseSite, SsaValueDefinition, SsaValueId,
+};
 use std::collections::BTreeMap;
 
 /// Bit position at which a 64-bit register's upper half starts.
@@ -45,94 +54,220 @@ const UPPER_HALF_START_BIT: u32 = 32;
 /// "not consumed": no proof, no widening.
 const VISIT_BUDGET: usize = 8192;
 
+/// Bit `i` set: bit `i` of the value may derive from the read's upper half.
+type Taint = u64;
+
 /// What one tainted operand does to the taint.
 enum Transfer {
-    /// The tainted bits cannot influence the result.
+    /// The taint cannot influence the result.
     Dropped,
-    /// The op reads the tainted bits.
+    /// The op reads the tainted bits (an address, a branch, a call, a return).
     Consumed,
-    /// Bits `>=` the position of the output depend on the tainted bits.
-    Carried(u32),
+    /// The op reads the tainted bits, but only matters if its result is used.
+    ObservedIfResultUsed,
+    /// The result's bits derive from the tainted bits as given.
+    Carried(Taint),
 }
 
-fn constant_input(op: &PcodeOp, index: usize) -> Option<u64> {
-    let vn = op.inputs.get(index)?;
-    vn.is_constant.then_some(vn.constant_val as u64)
+fn size_mask(bits: u32) -> u64 {
+    if bits >= 64 {
+        u64::MAX
+    } else {
+        (1u64 << bits) - 1
+    }
 }
 
-fn transfer(op: &PcodeOp, input_index: usize, position: u32) -> Transfer {
+/// Depth bound for folding a constant out of the ops that compute it.
+const CONSTANT_FOLD_DEPTH: u32 = 4;
+
+/// The value of input `index` of the op at `site` when it is a constant, or is
+/// computed from constants alone (`sbfiz x13, x1, #2, #32` lowers its shift
+/// amount as `0x40 - 0x3e` and its mask as `~COPY(0x3ffffffff)`, not as
+/// literals).
+fn folded_constant(
+    pcode: &PcodeFunction,
+    ssa: &NirScalarSsa,
+    site: SsaUseSite,
+    depth: u32,
+) -> Option<u64> {
+    let op = pcode
+        .blocks
+        .get(site.block as usize)?
+        .ops
+        .get(site.op as usize)?;
+    let vn = op.inputs.get(site.input as usize)?;
+    if vn.is_constant {
+        return Some((vn.constant_val as u64) & size_mask(vn.size.saturating_mul(8)));
+    }
+    if depth == 0 || vn.size > 8 {
+        return None;
+    }
+    let [piece] = ssa.operation_inputs.get(&site)?.as_slice() else {
+        return None;
+    };
+    let value = ssa.value(piece.value)?;
+    let SsaValueDefinition::Operation(def) = value.definition else {
+        return None;
+    };
+    let defining = pcode
+        .blocks
+        .get(def.block as usize)?
+        .ops
+        .get(def.op as usize)?;
+    let out = defining.output.as_ref()?;
+    if out.size != vn.size || value.storage.size != vn.size {
+        return None;
+    }
+    let operand = |input: u32| {
+        folded_constant(
+            pcode,
+            ssa,
+            SsaUseSite {
+                block: def.block,
+                op: def.op,
+                input,
+            },
+            depth - 1,
+        )
+    };
+    let bits = out.size.saturating_mul(8);
+    let folded = match defining.opcode {
+        PcodeOpcode::Copy | PcodeOpcode::IntZExt => operand(0)?,
+        PcodeOpcode::IntAdd => operand(0)?.wrapping_add(operand(1)?),
+        PcodeOpcode::IntSub => operand(0)?.wrapping_sub(operand(1)?),
+        PcodeOpcode::IntMult => operand(0)?.wrapping_mul(operand(1)?),
+        PcodeOpcode::IntAnd => operand(0)? & operand(1)?,
+        PcodeOpcode::IntOr => operand(0)? | operand(1)?,
+        PcodeOpcode::IntXor => operand(0)? ^ operand(1)?,
+        PcodeOpcode::IntNegate => !operand(0)?,
+        PcodeOpcode::Int2Comp => operand(0)?.wrapping_neg(),
+        PcodeOpcode::IntLeft => shl(operand(0)?, operand(1)?),
+        PcodeOpcode::IntRight => shr(operand(0)?, operand(1)?),
+        _ => return None,
+    };
+    Some(folded & size_mask(bits))
+}
+
+fn shl(mask: u64, amount: u64) -> u64 {
+    if amount >= 64 { 0 } else { mask << amount }
+}
+
+fn shr(mask: u64, amount: u64) -> u64 {
+    if amount >= 64 { 0 } else { mask >> amount }
+}
+
+/// A carry moves bit `i` of an input into every bit `>= i` of the result.
+fn spread_up(mask: u64, out_bits: u32) -> u64 {
+    if mask == 0 {
+        return 0;
+    }
+    size_mask(out_bits) & !size_mask(mask.trailing_zeros())
+}
+
+/// A variable right shift moves bit `i` of an input into any bit `<= i`.
+fn spread_down(mask: u64) -> u64 {
+    if mask == 0 {
+        return 0;
+    }
+    size_mask(64 - mask.leading_zeros())
+}
+
+fn transfer(
+    op: &PcodeOp,
+    input_index: usize,
+    mask: Taint,
+    constant_input: &dyn Fn(usize) -> Option<u64>,
+) -> Transfer {
     use PcodeOpcode as Op;
+    let in_bits = op
+        .inputs
+        .get(input_index)
+        .map_or(0, |vn| vn.size.saturating_mul(8));
     let out_bits = op
         .output
         .as_ref()
         .map_or(0, |out| out.size.saturating_mul(8));
+    let out_mask = size_mask(out_bits);
+    let carried = |taint: u64| match taint & out_mask {
+        0 => Transfer::Dropped,
+        taint => Transfer::Carried(taint),
+    };
     match op.opcode {
-        Op::Copy | Op::Cast | Op::IntZExt | Op::IntSExt => Transfer::Carried(position),
-        Op::IntAdd
-        | Op::IntSub
-        | Op::IntMult
-        | Op::IntXor
-        | Op::IntOr
-        | Op::Int2Comp
-        | Op::IntNegate => Transfer::Carried(position),
+        Op::Copy | Op::Cast | Op::IntZExt | Op::IntXor | Op::IntOr | Op::IntNegate => carried(mask),
+        Op::IntSExt => {
+            let sign_bit = 1u64 << in_bits.saturating_sub(1).min(63);
+            let fill = if mask & sign_bit != 0 {
+                out_mask & !size_mask(in_bits)
+            } else {
+                0
+            };
+            carried(mask | fill)
+        }
+        Op::IntAdd | Op::IntSub | Op::IntMult | Op::Int2Comp => carried(spread_up(mask, out_bits)),
         Op::IntAnd => {
             let other = 1usize.saturating_sub(input_index);
-            match constant_input(op, other) {
-                Some(mask) => {
-                    let width = op
-                        .inputs
-                        .get(other)
-                        .map_or(64, |vn| vn.size.saturating_mul(8));
-                    let mask = if width >= 64 {
-                        mask
-                    } else {
-                        mask & ((1u64 << width) - 1)
-                    };
-                    if position >= 64 || (mask >> position) == 0 {
-                        Transfer::Dropped
-                    } else {
-                        Transfer::Carried(position)
-                    }
-                }
-                None => Transfer::Carried(position),
+            match constant_input(other) {
+                Some(constant) => carried(mask & constant),
+                None => carried(mask),
             }
         }
         Op::IntLeft => {
             if input_index != 0 {
-                return Transfer::Consumed;
+                return Transfer::ObservedIfResultUsed;
             }
-            match constant_input(op, 1) {
-                Some(amount) if amount < u64::from(out_bits) => {
-                    Transfer::Carried(position.saturating_add(amount as u32))
+            match constant_input(1) {
+                Some(amount) => carried(shl(mask, amount)),
+                None => carried(spread_up(mask, out_bits)),
+            }
+        }
+        Op::IntRight => {
+            if input_index != 0 {
+                return Transfer::ObservedIfResultUsed;
+            }
+            match constant_input(1) {
+                Some(amount) => carried(shr(mask, amount)),
+                None => carried(spread_down(mask)),
+            }
+        }
+        Op::IntSRight => {
+            if input_index != 0 {
+                return Transfer::ObservedIfResultUsed;
+            }
+            let sign_bit = 1u64 << in_bits.saturating_sub(1).min(63);
+            let sign_tainted = mask & sign_bit != 0;
+            match constant_input(1) {
+                Some(amount) => {
+                    let fill = if sign_tainted {
+                        out_mask & !size_mask(in_bits.saturating_sub(amount.min(64) as u32))
+                    } else {
+                        0
+                    };
+                    carried(shr(mask, amount) | fill)
                 }
-                Some(_) => Transfer::Dropped,
-                None => Transfer::Carried(position),
+                None if sign_tainted => carried(size_mask(in_bits)),
+                None => carried(spread_down(mask)),
             }
         }
         Op::SubPiece => {
             if input_index != 0 {
-                return Transfer::Consumed;
+                return Transfer::ObservedIfResultUsed;
             }
-            let Some(skipped_bytes) = constant_input(op, 1) else {
-                return Transfer::Consumed;
-            };
-            let skipped_bits = skipped_bytes.saturating_mul(8).min(u64::from(u32::MAX)) as u32;
-            let out_position = position.saturating_sub(skipped_bits);
-            if out_position >= out_bits {
-                Transfer::Dropped
-            } else {
-                Transfer::Carried(out_position)
+            match constant_input(1) {
+                Some(bytes) => carried(shr(mask, bytes.saturating_mul(8))),
+                None => Transfer::ObservedIfResultUsed,
             }
         }
         Op::Piece => {
             // `PIECE(high, low)`: the low operand occupies the low bytes.
             let low_bits = op.inputs.get(1).map_or(0, |vn| vn.size.saturating_mul(8));
             match input_index {
-                0 => Transfer::Carried(position.saturating_add(low_bits)),
-                1 => Transfer::Carried(position),
-                _ => Transfer::Consumed,
+                0 => carried(shl(mask, u64::from(low_bits))),
+                1 => carried(mask),
+                _ => Transfer::ObservedIfResultUsed,
             }
         }
+        // `LOAD(space, address)`: the address is read in full.
+        Op::Load => Transfer::Consumed,
         // `STORE(space, address, value)`. The stored value is not a use of
         // its bits: a full-width spill of an `int` argument (`mov [rsp],
         // rdi`) writes the undefined upper half and the reload reads only the
@@ -140,7 +275,15 @@ fn transfer(op: &PcodeOp, input_index: usize, position: u32) -> Transfer {
         // memory SSA; until then a stored value is no evidence. The address
         // is a pointer and is read in full.
         Op::Store if input_index == 2 => Transfer::Dropped,
-        _ => Transfer::Consumed,
+        Op::Store
+        | Op::Branch
+        | Op::CBranch
+        | Op::BranchInd
+        | Op::Call
+        | Op::CallInd
+        | Op::CallOther
+        | Op::Return => Transfer::Consumed,
+        _ => Transfer::ObservedIfResultUsed,
     }
 }
 
@@ -175,13 +318,17 @@ impl SsaUseIndex {
         }
         index
     }
+
+    fn value_has_explicit_use(&self, value: SsaValueId) -> bool {
+        self.uses.contains_key(&value) || self.phi_outputs.contains_key(&value)
+    }
 }
 
 /// Whether bits `>= 32` of the register read `vn`, performed by the op at
 /// `site`, are consumed.
 ///
 /// `false` is "not proved": the read cannot be located at `site`, the value
-/// only reaches implicit uses, or the search budget ran out.
+/// only reaches implicit uses or dead results, or the search budget ran out.
 pub(in crate::midend::builder) fn upper_half_of_read_is_consumed(
     pcode: &PcodeFunction,
     ssa: &NirScalarSsa,
@@ -200,13 +347,18 @@ pub(in crate::midend::builder) fn upper_half_of_read_is_consumed(
     else {
         return false;
     };
+    let read_bits = vn.size.saturating_mul(8);
+    if read_bits <= UPPER_HALF_START_BIT || read_bits > 64 {
+        return false;
+    }
+    let seed: Taint = size_mask(read_bits) & !size_mask(UPPER_HALF_START_BIT);
     let reads_vn = |candidate: &Varnode| {
         !candidate.is_constant
             && candidate.space_id == vn.space_id
             && candidate.offset == vn.offset
             && candidate.size == vn.size
     };
-    let mut pending: Vec<(SsaUseSite, u32)> = Vec::new();
+    let mut pending: Vec<(SsaUseSite, Taint)> = Vec::new();
     for (input, candidate) in op.inputs.iter().enumerate() {
         if reads_vn(candidate)
             && let Ok(input) = u32::try_from(input)
@@ -217,7 +369,7 @@ pub(in crate::midend::builder) fn upper_half_of_read_is_consumed(
                     op: op_idx,
                     input,
                 },
-                UPPER_HALF_START_BIT,
+                seed,
             ));
         }
     }
@@ -225,11 +377,10 @@ pub(in crate::midend::builder) fn upper_half_of_read_is_consumed(
         return false;
     }
 
-    // Lowest taint position already explored per value; a lower position
-    // taints a superset, so only a strictly lower one is revisited.
-    let mut explored: BTreeMap<SsaValueId, u32> = BTreeMap::new();
+    // Taint already explored per value; only new bits are revisited.
+    let mut explored: BTreeMap<SsaValueId, Taint> = BTreeMap::new();
     let mut visited = 0usize;
-    while let Some((use_site, position)) = pending.pop() {
+    while let Some((use_site, mask)) = pending.pop() {
         visited += 1;
         if visited > VISIT_BUDGET {
             return false;
@@ -245,59 +396,83 @@ pub(in crate::midend::builder) fn upper_half_of_read_is_consumed(
         let Some(input) = user.inputs.get(input_index) else {
             continue;
         };
-        if position >= input.size.saturating_mul(8) {
+        if input.size > 8 {
             continue;
         }
-        let out_position = match transfer(user, input_index, position) {
-            Transfer::Dropped => continue,
-            Transfer::Consumed => return true,
-            Transfer::Carried(out_position) => out_position,
-        };
-        let Some(output) = &user.output else {
-            continue;
-        };
-        if out_position >= output.size.saturating_mul(8) {
+        let mask = mask & size_mask(input.size.saturating_mul(8));
+        if mask == 0 {
             continue;
         }
-        let Some(pieces) = ssa.operation_outputs.get(&SsaOpSite {
+        let op_site = SsaOpSite {
             block: use_site.block,
             op: use_site.op,
-        }) else {
+        };
+        let constant_input = |index: usize| {
+            u32::try_from(index).ok().and_then(|input| {
+                folded_constant(
+                    pcode,
+                    ssa,
+                    SsaUseSite {
+                        block: use_site.block,
+                        op: use_site.op,
+                        input,
+                    },
+                    CONSTANT_FOLD_DEPTH,
+                )
+            })
+        };
+        let out_mask = match transfer(user, input_index, mask, &constant_input) {
+            Transfer::Dropped => continue,
+            Transfer::Consumed => return true,
+            Transfer::ObservedIfResultUsed => {
+                if user.output.is_none() {
+                    return true;
+                }
+                let used = ssa.operation_outputs.get(&op_site).is_some_and(|pieces| {
+                    pieces
+                        .iter()
+                        .any(|piece| index.value_has_explicit_use(piece.value))
+                });
+                if used {
+                    return true;
+                }
+                continue;
+            }
+            Transfer::Carried(out_mask) => out_mask,
+        };
+        let Some(pieces) = ssa.operation_outputs.get(&op_site) else {
             continue;
         };
-        let mut values: Vec<(SsaValueId, u32)> = Vec::new();
+        let mut values: Vec<(SsaValueId, Taint)> = Vec::new();
         for piece in pieces {
             let Some(value) = ssa.value(piece.value) else {
                 continue;
             };
-            let piece_start = piece.byte_offset.saturating_mul(8);
-            let piece_end = piece_start.saturating_add(value.storage.size.saturating_mul(8));
-            if out_position < piece_end {
-                values.push((piece.value, out_position.saturating_sub(piece_start)));
+            let value_mask = shr(out_mask, u64::from(piece.byte_offset.saturating_mul(8)))
+                & size_mask(value.storage.size.saturating_mul(8));
+            if value_mask != 0 {
+                values.push((piece.value, value_mask));
             }
         }
-        while let Some((value, value_position)) = values.pop() {
+        while let Some((value, value_mask)) = values.pop() {
             visited += 1;
             if visited > VISIT_BUDGET {
                 return false;
             }
-            if explored
-                .get(&value)
-                .is_some_and(|&seen| seen <= value_position)
-            {
+            let seen = explored.entry(value).or_insert(0);
+            let fresh = value_mask & !*seen;
+            if fresh == 0 {
                 continue;
             }
-            explored.insert(value, value_position);
+            *seen |= fresh;
             for &(next_site, piece_offset) in index.uses.get(&value).into_iter().flatten() {
-                pending.push((
-                    next_site,
-                    piece_offset
-                        .saturating_mul(8)
-                        .saturating_add(value_position),
-                ));
+                let read_mask = shl(fresh, u64::from(piece_offset.saturating_mul(8)));
+                if read_mask != 0 {
+                    pending.push((next_site, read_mask));
+                }
             }
             for &phi_output in index.phi_outputs.get(&value).into_iter().flatten() {
-                values.push((phi_output, value_position));
+                values.push((phi_output, fresh));
             }
         }
     }

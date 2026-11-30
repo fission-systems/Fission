@@ -6051,6 +6051,12 @@ fn register_param_stays_32_bit_when_upper_half_is_masked_before_the_compare() {
             Some(unique_sized(0x9200, 1)),
             vec![masked, constant(5)],
         ),
+        op(
+            3,
+            PcodeOpcode::CBranch,
+            None,
+            vec![constant_sized(0x2000, 8), unique_sized(0x9200, 1)],
+        ),
     ];
     assert_eq!(rdi_param_bits_after_edi_then_rdi_read(ops, 1), 32);
 }
@@ -6080,6 +6086,12 @@ fn register_param_widens_to_64_bit_when_the_upper_half_reaches_a_compare() {
             Some(unique_sized(0x9300, 1)),
             vec![scaled, constant(0x1_0000_0000)],
         ),
+        op(
+            4,
+            PcodeOpcode::CBranch,
+            None,
+            vec![constant_sized(0x2000, 8), unique_sized(0x9300, 1)],
+        ),
     ];
     assert_eq!(
         rdi_param_bits_after_edi_then_rdi_read(ops, 1),
@@ -6104,6 +6116,12 @@ fn register_param_widens_to_64_bit_when_subpiece_reads_the_upper_bytes() {
             PcodeOpcode::IntEqual,
             Some(unique_sized(0x9200, 1)),
             vec![high, constant_sized(0, 4)],
+        ),
+        op(
+            3,
+            PcodeOpcode::CBranch,
+            None,
+            vec![constant_sized(0x2000, 8), unique_sized(0x9200, 1)],
         ),
     ];
     assert_eq!(rdi_param_bits_after_edi_then_rdi_read(ops, 1), 64);
@@ -6140,6 +6158,12 @@ fn register_param_width_rollback_restores_binding_type_and_observed_width() {
             Some(unique_sized(0x9300, 1)),
             vec![sum, constant(0x1_0000_0000)],
         ),
+        op(
+            3,
+            PcodeOpcode::CBranch,
+            None,
+            vec![constant_sized(0x2000, 8), unique_sized(0x9300, 1)],
+        ),
     ];
     let pcode = pcode_function(vec![block_at(0x1000, 0, ops)]);
     let options = sysv_x64_test_options();
@@ -6171,7 +6195,7 @@ fn register_param_width_rollback_restores_binding_type_and_observed_width() {
         int(32),
         "rollback must restore the binding type, not only the observed width"
     );
-    assert_eq!(builder.register_param_width_evidence[&0], Some(32));
+    assert_eq!(builder.register_param_width_evidence[&0], 32);
 
     // The same read, kept this time, widens again: the evidence was undone,
     // not lost.
@@ -6275,6 +6299,12 @@ fn register_param_proven_wide_read_is_not_narrowed_by_a_later_32_bit_read() {
         ),
         op(
             2,
+            PcodeOpcode::CBranch,
+            None,
+            vec![constant_sized(0x2000, 8), unique_sized(0x9300, 1)],
+        ),
+        op(
+            2,
             PcodeOpcode::Copy,
             Some(unique_sized(0x9000, 4)),
             vec![register(0x38, 4)],
@@ -6340,4 +6370,241 @@ fn register_param_widens_to_64_bit_when_the_register_is_a_memory_address() {
         64,
         "an address is read in full"
     );
+}
+
+fn cbranch_on(seq: u32, flag: Varnode) -> PcodeOp {
+    op(
+        seq,
+        PcodeOpcode::CBranch,
+        None,
+        vec![constant_sized(0x2000, 8), flag],
+    )
+}
+
+/// `rdi` stays 32-bit when read as an input of each of `read_ops`.
+fn assert_rdi_stays_32_bit_at_every_read(ops: &[PcodeOp], read_ops: &[usize]) {
+    for &read_op in read_ops {
+        assert_eq!(
+            rdi_param_bits_after_edi_then_rdi_read(ops.to_vec(), read_op),
+            32,
+            "the read at op {read_op} must not widen the parameter"
+        );
+    }
+}
+
+#[test]
+fn register_param_stays_32_bit_for_the_sbfiz_shape() {
+    // `sbfiz x13, x1, #2, #32` and its sign test, as the AArch64 lifter emits
+    // them: `x1` is copied to a temporary, the shift amount is `0x40 - 0x3e`
+    // (an op over constants, not a literal) and one mask is a `COPY` of a
+    // constant. `(x >> 62 | x << 2) & 0x3fffffffc & mask` and `(x >> 31) & 1`
+    // keep only bits 0..33 of the low half; every path is branched on, so any
+    // leaked taint would be consumed.
+    let copy = unique_sized(0xb100, 8);
+    let right = unique_sized(0xb200, 8);
+    let amount = unique_sized(0xb300, 8);
+    let left = unique_sized(0xb400, 8);
+    let joined = unique_sized(0xb500, 8);
+    let masked = unique_sized(0xb600, 8);
+    let sign_shift = unique_sized(0xb700, 8);
+    let sign = unique_sized(0xb800, 8);
+    let mask_copy = unique_sized(0xb900, 8);
+    let both = unique_sized(0xba00, 8);
+    let ops = vec![
+        edi_entry_read(),
+        op(
+            1,
+            PcodeOpcode::Copy,
+            Some(mask_copy.clone()),
+            vec![constant(0x3_ffff_ffff)],
+        ),
+        op(
+            2,
+            PcodeOpcode::Copy,
+            Some(copy.clone()),
+            vec![register(0x38, 8)],
+        ),
+        op(
+            3,
+            PcodeOpcode::IntRight,
+            Some(right.clone()),
+            vec![copy.clone(), constant(0x3e)],
+        ),
+        op(
+            4,
+            PcodeOpcode::IntSub,
+            Some(amount.clone()),
+            vec![constant(0x40), constant(0x3e)],
+        ),
+        op(
+            5,
+            PcodeOpcode::IntLeft,
+            Some(left.clone()),
+            vec![copy.clone(), amount],
+        ),
+        op(
+            6,
+            PcodeOpcode::IntOr,
+            Some(joined.clone()),
+            vec![right, left],
+        ),
+        op(
+            7,
+            PcodeOpcode::IntAnd,
+            Some(masked.clone()),
+            vec![joined, constant(0x3_ffff_fffc)],
+        ),
+        op(
+            8,
+            PcodeOpcode::IntRight,
+            Some(sign_shift.clone()),
+            vec![copy, constant(0x1f)],
+        ),
+        op(
+            9,
+            PcodeOpcode::IntAnd,
+            Some(sign.clone()),
+            vec![sign_shift, constant(1)],
+        ),
+        op(
+            10,
+            PcodeOpcode::IntAnd,
+            Some(both.clone()),
+            vec![masked, mask_copy],
+        ),
+        op(
+            11,
+            PcodeOpcode::IntLess,
+            Some(unique_sized(0xbb00, 1)),
+            vec![both, constant(5)],
+        ),
+        cbranch_on(12, unique_sized(0xbb00, 1)),
+        op(
+            13,
+            PcodeOpcode::IntNotEqual,
+            Some(unique_sized(0xbc00, 1)),
+            vec![sign, constant(0)],
+        ),
+        cbranch_on(14, unique_sized(0xbc00, 1)),
+    ];
+    assert_rdi_stays_32_bit_at_every_read(&ops, &[2]);
+}
+
+#[test]
+fn register_param_stays_32_bit_when_only_dead_flags_read_the_full_register() {
+    // `mov eax, edi; sub rdi, 1; add eax, edi`: `sub` computes carry,
+    // overflow and zero flags from all 64 bits on every execution, and
+    // nothing reads them.
+    let carry = register(0x200, 1);
+    let overflow = register(0x201, 1);
+    let zero = register(0x202, 1);
+    let ops = vec![
+        edi_entry_read(),
+        op(
+            1,
+            PcodeOpcode::IntLess,
+            Some(carry),
+            vec![register(0x38, 8), constant(1)],
+        ),
+        op(
+            2,
+            PcodeOpcode::IntSBorrow,
+            Some(overflow),
+            vec![register(0x38, 8), constant(1)],
+        ),
+        op(
+            3,
+            PcodeOpcode::IntEqual,
+            Some(zero),
+            vec![register(0x38, 8), constant(1)],
+        ),
+        op(
+            4,
+            PcodeOpcode::IntSub,
+            Some(register(0x38, 8)),
+            vec![register(0x38, 8), constant(1)],
+        ),
+        op(
+            5,
+            PcodeOpcode::IntAdd,
+            Some(register(0x00, 4)),
+            vec![register(0x00, 4), register(0x38, 4)],
+        ),
+    ];
+    assert_rdi_stays_32_bit_at_every_read(&ops, &[1, 2, 3, 4]);
+}
+
+#[test]
+fn register_param_widens_to_64_bit_when_a_flag_of_the_full_register_is_branched_on() {
+    let ops = vec![
+        edi_entry_read(),
+        op(
+            1,
+            PcodeOpcode::IntEqual,
+            Some(unique_sized(0xa800, 1)),
+            vec![register(0x38, 8), constant(0)],
+        ),
+        cbranch_on(2, unique_sized(0xa800, 1)),
+    ];
+    assert_eq!(rdi_param_bits_after_edi_then_rdi_read(ops, 1), 64);
+}
+
+#[test]
+fn register_param_widens_to_64_bit_when_a_right_shift_then_mask_keeps_upper_bits() {
+    // `(rdi >> 32) & 0xff` is the high word's low byte: an upper-half use.
+    let shifted = unique_sized(0xa900, 8);
+    let masked = unique_sized(0xaa00, 8);
+    let ops = vec![
+        edi_entry_read(),
+        op(
+            1,
+            PcodeOpcode::IntRight,
+            Some(shifted.clone()),
+            vec![register(0x38, 8), constant_sized(32, 1)],
+        ),
+        op(
+            2,
+            PcodeOpcode::IntAnd,
+            Some(masked.clone()),
+            vec![shifted, constant(0xff)],
+        ),
+        op(
+            3,
+            PcodeOpcode::IntLess,
+            Some(unique_sized(0xab00, 1)),
+            vec![masked, constant(5)],
+        ),
+        cbranch_on(4, unique_sized(0xab00, 1)),
+    ];
+    assert_eq!(rdi_param_bits_after_edi_then_rdi_read(ops, 1), 64);
+}
+
+#[test]
+fn register_param_stays_32_bit_when_a_right_shift_then_mask_keeps_only_the_low_half() {
+    // `(rdi >> 8) & 0xff` is byte 1 of the register: no upper-half bit.
+    let shifted = unique_sized(0xa900, 8);
+    let masked = unique_sized(0xaa00, 8);
+    let ops = vec![
+        edi_entry_read(),
+        op(
+            1,
+            PcodeOpcode::IntRight,
+            Some(shifted.clone()),
+            vec![register(0x38, 8), constant_sized(8, 1)],
+        ),
+        op(
+            2,
+            PcodeOpcode::IntAnd,
+            Some(masked.clone()),
+            vec![shifted, constant(0xff)],
+        ),
+        op(
+            3,
+            PcodeOpcode::IntLess,
+            Some(unique_sized(0xab00, 1)),
+            vec![masked, constant(5)],
+        ),
+        cbranch_on(4, unique_sized(0xab00, 1)),
+    ];
+    assert_rdi_stays_32_bit_at_every_read(&ops, &[1]);
 }

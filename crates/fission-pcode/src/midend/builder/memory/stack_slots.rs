@@ -178,11 +178,11 @@ impl<'a> PreviewBuilder<'a> {
     /// reads all of `rdi` for an `int` parameter, and counting it retyped
     /// `int` parameters as `long long`. The parameter is as wide as the
     /// widest evidence, so a later `dil` read never narrows a parameter an
-    /// `edi` read already sized. With no evidence yet, the first read's own
-    /// width stands (it also replaces the unconfirmed `pointer_size`
-    /// placeholder from `ensure_incoming_stack_param_binding`), and later
+    /// `edi` read already sized. With no evidence yet the binding keeps the
+    /// type it was created with (the first read's own width); the first
     /// evidence replaces it -- narrowing it too, as an `edi` read after an
-    /// unproven `rdi` read always did.
+    /// unproven `rdi` read always did, and replacing the unconfirmed
+    /// `pointer_size` placeholder from `ensure_incoming_stack_param_binding`.
     fn refine_register_param_type_from_varnode(&mut self, param_index: usize, vn: &Varnode) {
         let read_bits = vn.size.saturating_mul(8);
         if read_bits == 0 {
@@ -197,11 +197,9 @@ impl<'a> PreviewBuilder<'a> {
             .register_param_width_evidence
             .get(&param_index)
             .copied();
-        let proven = before.flatten().max(evidence);
-        let target_bits = match (before, proven) {
-            (_, Some(bits)) if before.flatten() != Some(bits) => bits,
-            (None, None) => read_bits,
-            _ => return,
+        let Some(target_bits) = evidence.filter(|bits| before.is_none_or(|known| *bits > known))
+        else {
+            return;
         };
         self.register_param_width_undo.push(RegisterParamWidthUndo {
             param_index,
@@ -212,7 +210,7 @@ impl<'a> PreviewBuilder<'a> {
                 .map(|binding| binding.ty.clone()),
         });
         self.register_param_width_evidence
-            .insert(param_index, proven);
+            .insert(param_index, target_bits);
         let Some(binding) = self.params.get_mut(&param_index) else {
             return;
         };
