@@ -39,10 +39,19 @@ confirmed. So the identity fields split in two:
   difference.
 - **Provenance**: `fission_revision` and `sleigh_manifest_sha256`. They record
   which build produced the witness. A difference does not abort the replay; it
-  is printed as a `Replay provenance: {...}` line before the result and is
-  included as `provenance_mismatches` in the JSON printed on a divergence.
+  is recorded as `provenance_mismatches` in the `Replay result: {...}` line on
+  agreement and in the JSON printed on a divergence.
   Read it as "this outcome was obtained with a different Fission/SLEIGH than
   the witness". Pass `--strict-revision` to abort on it instead.
+
+Beyond being a well-formed version-1 case (`function`, `input`, `initial_bytes`),
+nothing else is checked. In particular the observations stored in the witness
+are not: replay recomputes them, and CI uploads a witness for every verdict that
+is not agreement, including inconclusive ones (a runner crash, a truncated
+trace, a witness from before the lane validation existed). Those are the cases
+worth replaying after a fix. The stored observations' verdict is reported as
+`recorded_verdict`, with the provenance, in the final `Replay result: {...}`
+line on agreement and in the JSON printed on a divergence.
 
 ## Export one function
 

@@ -28,7 +28,8 @@ boundary with injected faults (#1254).
   identically truncated or errored, and witness identity: `fixture_sha256`, `source_sha256`,
   `abi` and `compiler_flags` mismatches are rejected, while `sleigh_manifest_sha256` and
   `fission_revision` mismatches replay and are reported as provenance (rejected only with
-  `--strict-revision`; see [VERIFY_REPLAY.md](VERIFY_REPLAY.md)).
+  `--strict-revision`; see [VERIFY_REPLAY.md](VERIFY_REPLAY.md)). A witness whose stored
+  observations are inconclusive (runner crash, truncated trace, pre-#1254 shape) stays replayable.
 
   The report's denominators carry two false-pass counts. `false_passes` is what the current
   classifier waves through and must be 0. It is computed with the code under test, so on its own

@@ -89,6 +89,15 @@ class ReplayCalibrationTests(unittest.TestCase):
         self.assertTrue(ok, reasons)
         self.assertEqual(replay_fixture.witness_provenance(good, base_identity), [])
 
+        # Stored observations never make a witness unreplayable.
+        for observations in ({}, {"native": {"error": "x"}}, "garbage", None):
+            odd = {**copy.deepcopy(good), "observations": observations}
+            fresh, odd_reasons = replay_fixture.validate_witness_freshness(odd, base_identity)
+            self.assertTrue(fresh, (observations, odd_reasons))
+            self.assertEqual(
+                replay_fixture.witness_recorded_verdict(odd)["status"], "inconclusive"
+            )
+
         for field, bad_val in (
             ("version", 2),
             ("fixture_sha256", "0" * 64),
@@ -226,11 +235,16 @@ class ReplayMainTests(unittest.TestCase):
                     code = exc.code if isinstance(exc.code, int) else 1
             return code, out.getvalue(), err.getvalue()
 
+    @staticmethod
+    def _result(out: str) -> dict:
+        line = next(l for l in out.splitlines() if l.startswith("Replay result: "))
+        return json.loads(line.removeprefix("Replay result: "))
+
     def test_matching_witness_replays_without_provenance_mismatch(self) -> None:
         code, out, err = self._replay(self._witness())
         self.assertEqual(code, 0, err)
         self.assertIn("Agreement on 1 cases", out)
-        self.assertNotIn("provenance_mismatches", out)
+        self.assertEqual(self._result(out)["provenance_mismatches"], [])
 
     def test_witness_from_another_revision_replays_and_reports_the_mismatch(self) -> None:
         old_revision = "2" * 40
@@ -240,13 +254,67 @@ class ReplayMainTests(unittest.TestCase):
         )
         self.assertEqual(code, 0, err)
         self.assertIn("Agreement on 1 cases", out)
-        line = next(l for l in out.splitlines() if l.startswith("Replay provenance: "))
-        report = json.loads(line.removeprefix("Replay provenance: "))
+        report = self._result(out)
+        self.assertEqual(report["status"], "agreed")
         by_field = {m["field"]: m for m in report["provenance_mismatches"]}
         self.assertEqual(set(by_field), {"fission_revision", "sleigh_manifest_sha256"})
         self.assertEqual(by_field["fission_revision"]["witness"], old_revision)
         self.assertEqual(by_field["fission_revision"]["current"], FAKE_HEAD)
         self.assertEqual(by_field["sleigh_manifest_sha256"]["witness"], old_manifest)
+
+    def test_witness_with_inconclusive_recorded_observations_still_replays(self) -> None:
+        """CI uploads a witness for every non-agreed verdict, inconclusive ones included.
+
+        Replay recomputes the observations and never reads the stored ones, so a
+        witness whose recorded observations are inconclusive must replay, and
+        the recorded verdict is reported rather than enforced.
+        """
+        good = {**LANE}
+        cases = {
+            "native_harness_failure": (
+                {"emulator": dict(good), "hir": dict(good), "native": {"error": "runner crashed"}},
+                "inconclusive_native_harness_failure",
+            ),
+            "truncated_emulator_trace": (
+                {
+                    "emulator": {**good, "buffer": [19, 83]},
+                    "hir": dict(good),
+                    "native": dict(good),
+                },
+                "inconclusive_truncated_trace",
+            ),
+            "pre_1254_witness_without_outside_writes": (
+                {
+                    "emulator": dict(good),
+                    "hir": dict(good),
+                    "native": {k: v for k, v in good.items() if k != "outside_writes"},
+                },
+                "inconclusive_missing_observation",
+            ),
+        }
+        for name, (observations, classification) in cases.items():
+            with self.subTest(name=name):
+                code, out, err = self._replay(self._witness(observations=observations))
+                self.assertEqual(code, 0, err)
+                self.assertIn("Agreement on 1 cases", out)
+                recorded = self._result(out)["recorded_verdict"]
+                self.assertEqual(recorded["status"], "inconclusive")
+                self.assertEqual(recorded["classification"], classification)
+
+    def test_strict_revision_is_rejected_outside_replay(self) -> None:
+        for extra in (["--calibrate"], ["--function", "mix_word"]):
+            with self.subTest(extra=extra):
+                out, err = io.StringIO(), io.StringIO()
+                argv = ["replay_fixture.py", "--strict-revision", *extra]
+                with (
+                    mock.patch.object(sys, "argv", argv),
+                    contextlib.redirect_stdout(out),
+                    contextlib.redirect_stderr(err),
+                ):
+                    with self.assertRaises(SystemExit) as raised:
+                        replay_fixture.main()
+                self.assertEqual(raised.exception.code, 2)
+                self.assertIn("--strict-revision", err.getvalue())
 
     def test_strict_revision_restores_the_abort(self) -> None:
         code, out, err = self._replay(self._witness(fission_revision="2" * 40), "--strict-revision")

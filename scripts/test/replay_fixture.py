@@ -342,6 +342,7 @@ def validate_witness_freshness(
 ) -> tuple[bool, list[str]]:
     """Reject malformed witnesses and ones for a different fixture, source, flags or ABI.
 
+    The witness's stored observations are not checked (see `witness_recorded_verdict`).
     A Fission revision or SLEIGH manifest mismatch is not rejected here (see
     `witness_provenance`) unless `strict_revision` is set.
     """
@@ -364,11 +365,22 @@ def validate_witness_freshness(
                 f"--strict-revision: '{mismatch['field']}' differs: "
                 f"witness={mismatch['witness']!r} current={mismatch['current']!r}"
             )
-    if "observations" in witness:
-        verdict = classify_observation(witness["observations"])
-        if verdict["status"] == "inconclusive":
-            reasons.append(f"witness observations invalid: {verdict['classification']}")
     return len(reasons) == 0, reasons
+
+
+def witness_recorded_verdict(witness: object) -> dict | None:
+    """Classify the observations stored in a witness, for the record only.
+
+    Replay recomputes every observation and never reads these, so they cannot
+    make a witness unreplayable. CI saves a witness for every non-agreed
+    verdict, inconclusive ones included (a runner crash, a truncated trace, a
+    witness from before #1254 without `outside_writes`), and those are the
+    Fission bugs somebody replays to confirm a fix.
+    """
+    if not isinstance(witness, dict) or "observations" not in witness:
+        return None
+    verdict = classify_observation(witness["observations"])
+    return {"status": verdict["status"], "classification": verdict["classification"]}
 
 
 def observe(case: dict, runner: Path, fixture: Path, native: list[str], ported) -> dict:
@@ -644,6 +656,32 @@ def run_calibration_matrix() -> dict:
             expect_provenance=field,
         )
 
+    # 18. A witness whose *stored* observations are inconclusive (runner crash,
+    #     truncated trace, pre-#1254 shape) must stay replayable: replay recomputes
+    #     them. Rejecting it would block replaying exactly the bugs being fixed.
+    for name, mutate in (
+        ("native_harness_failure", lambda o: o.__setitem__("native", {"error": "crashed"})),
+        ("truncated_emulator_trace", lambda o: o["emulator"].__setitem__("buffer", [19, 83])),
+        ("missing_outside_writes", lambda o: o["native"].pop("outside_writes")),
+    ):
+        recorded = copy.deepcopy(base_witness)
+        mutate(recorded["observations"])
+        fresh, reasons = validate_witness_freshness(recorded, base_identity)
+        verdict = witness_recorded_verdict(recorded)
+        cases_out.append(
+            {
+                "name": f"recorded_inconclusive_observations_{name}_still_replayable",
+                "expected_status": "replayable_with_provenance",
+                "expected_classification": "provenance_reported",
+                "actual_status": "replayable_with_provenance" if fresh else "rejected",
+                "actual_classification": "provenance_reported" if fresh else "inconclusive_stale_witness",
+                "matched": fresh and verdict is not None and verdict["status"] == "inconclusive",
+                "false_pass": False,
+                "legacy_false_pass": False,
+                "reasons": reasons,
+            }
+        )
+
     total = len(cases_out)
     matched = sum(1 for c in cases_out if c["matched"])
     false_passes = sum(1 for c in cases_out if c["false_pass"])
@@ -697,6 +735,9 @@ def main() -> int:
     parser.add_argument("--python-out", type=Path)
     args = parser.parse_args()
 
+    if args.strict_revision and not args.replay:
+        parser.error("--strict-revision only applies with --replay")
+
     if args.calibrate:
         report = run_calibration_matrix()
         print(json.dumps(report, indent=2, sort_keys=True))
@@ -708,8 +749,6 @@ def main() -> int:
         )
         return 0 if healthy else 1
 
-    if args.strict_revision and not args.replay:
-        parser.error("--strict-revision only applies with --replay")
     if not args.runner:
         parser.error("--runner is required unless --calibrate is passed")
     if not args.linux_container and (platform.system(), platform.machine()) != ("Linux", "x86_64"):
@@ -740,6 +779,7 @@ def main() -> int:
             "fission_revision": run("git", "rev-parse", "HEAD").strip(),
         }
         provenance: list[dict] = []
+        recorded_verdict = None
         if case is not None:
             fresh, reasons = validate_witness_freshness(
                 case, identity, strict_revision=args.strict_revision
@@ -747,9 +787,7 @@ def main() -> int:
             if not fresh:
                 parser.error("; ".join(reasons))
             provenance = witness_provenance(case, identity)
-            if provenance:
-                report = {"provenance_mismatches": provenance}
-                print(f"Replay provenance: {json.dumps(report, sort_keys=True)}")
+            recorded_verdict = witness_recorded_verdict(case)
         native = [str(fixture)]
         if args.linux_container:
             native = [
@@ -797,11 +835,20 @@ def main() -> int:
                             "verdict": verdict,
                             "observations": result,
                             "provenance_mismatches": provenance,
+                            "recorded_verdict": recorded_verdict,
                         }
                     )
                 )
                 return 1
         print(f"Agreement on {len(cases)} cases (native, emulator, printed HIR; Python for mix_word)")
+        if case is not None:
+            result = {
+                "status": "agreed",
+                "cases": len(cases),
+                "provenance_mismatches": provenance,
+                "recorded_verdict": recorded_verdict,
+            }
+            print(f"Replay result: {json.dumps(result, sort_keys=True)}")
     return 0
 
 
