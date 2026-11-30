@@ -63,7 +63,9 @@ pub struct CallGraphResponse {
 pub struct DisasmRow {
     pub address: u64,
     pub bytes_hex: String,
+    /// Disassembly text for the instruction.
     pub text: String,
+    /// Optional target address referenced by the instruction.
     pub target_addr: Option<u64>,
     /// What the addresses in this instruction name -- an import's symbol, a
     /// function's name, the string at that address. Without it a listing shows
@@ -72,11 +74,14 @@ pub struct DisasmRow {
     pub refers_to: Option<String>,
 }
 
+/// Response containing disassembled instruction rows.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DisasmResponse {
+    /// Disassembled instruction rows.
     pub rows: Vec<DisasmRow>,
 }
 
+/// Schema identifier for indirect targets views.
 pub const INDIRECT_TARGETS_SCHEMA: &str = "fission-indirect-targets-v1";
 
 /// Whether the targets listed for a site are all it can reach.
@@ -86,6 +91,7 @@ pub const INDIRECT_TARGETS_SCHEMA: &str = "fission-indirect-targets-v1";
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TargetSetCompleteness {
+    /// The target set is open (not proven complete).
     Open,
 }
 
@@ -93,11 +99,15 @@ pub enum TargetSetCompleteness {
 /// each came from (`evidence explain --json`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct IndirectTargetsView {
+    /// Schema identifier for this view.
     pub schema: String,
     /// Content digest of the analysed image.
     pub image: String,
+    /// Address of the function analysed.
     pub function_address: u64,
+    /// Name of the function, if known.
     pub function_name: Option<String>,
+    /// Indirect call and jump sites in the function.
     pub sites: Vec<IndirectSite>,
     /// Claims about this function that do not apply to the image as it is.
     pub excluded: Vec<ExcludedEvidence>,
@@ -105,15 +115,20 @@ pub struct IndirectTargetsView {
     pub other_image_claims: usize,
 }
 
+/// Kind of indirect transfer site.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum IndirectSiteKind {
+    /// An indirect call site.
     Call,
+    /// An indirect jump site.
     Jump,
 }
 
+/// An indirect call or jump site with candidate targets.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct IndirectSite {
+    /// Address of the indirect transfer site.
     pub address: u64,
     pub kind: IndirectSiteKind,
     /// `false` when only evidence names this site: the default lift of the
