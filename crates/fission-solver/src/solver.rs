@@ -1,5 +1,6 @@
 use crate::ast::{Sort, SymExpr, SymNodeId};
 use crate::cnf::Lit;
+pub use crate::oracle::*;
 use crate::theory::bitvector::LoweredAssumption;
 use crate::validate::{validate_query_with_nodes, ValidatedQuery, ValidationError, VarSortEnv};
 use anyhow::Result;
@@ -32,6 +33,16 @@ pub enum UnknownReason {
     /// The memory oracle kept contradicting the model after the bounded
     /// number of refinement rounds.
     OracleRefinement,
+    /// Supplied memory bindings disagree with the active oracle identity or array sort.
+    OracleIdentityMismatch(String),
+    /// A queried concrete address lacked oracle backing under [`MissingBytePolicy::RejectUnknown`].
+    OracleMissingByte { space_id: u64, address: u64 },
+    /// A multibyte oracle read crossed the declared address-space boundary under [`AddressWrapPolicy::RejectOverflow`].
+    OracleBoundaryOverflow {
+        space_id: u64,
+        address: u64,
+        bit_width: u32,
+    },
 }
 
 /// Value state for one symbol in a published `Sat` model.
@@ -86,6 +97,7 @@ pub enum ModelLookup {
 pub struct PublishedModel {
     pub query_epoch: u64,
     pub oracle_epoch: Option<u64>,
+    pub oracle_scope: OracleModelScope,
     pub assumptions: Vec<SymExpr>,
     /// [`Solver::assertion_revision`] at publication; a model answers only
     /// for the assertion set it was found under.
@@ -141,10 +153,6 @@ pub struct EvalReport {
     pub base_satisfiable: bool,
 }
 
-pub trait MemoryOracle {
-    fn read_concrete(&self, space_id: u64, addr: u64) -> Option<u8>;
-}
-
 /// A basic interface for an SMT Solver (CDCL/Bitvector skeleton).
 ///
 /// # One source of truth
@@ -163,10 +171,6 @@ pub trait MemoryOracle {
 ///   derived from an assertion that is gone can never answer a later query.
 /// - Every change bumps [`Solver::assertion_revision`] and withdraws the
 ///   published model.
-///
-/// The fields used to be public, and a caller who edited `assertions` in
-/// place left the clauses of the old assertion in the SAT core: replacing
-/// `x == 0` by `x == 1` and asking under `x == 1` answered `Unsat`.
 pub struct Solver {
     /// The list of assertions (Path Conditions) that must be satisfied.
     assertions: Vec<SymExpr>,
@@ -204,13 +208,40 @@ pub struct Solver {
     last_unknown: Option<UnknownReason>,
     query_epoch: u64,
     oracle_epoch: u64,
+    last_oracle_scope: Option<OracleModelScope>,
     published_model: Option<PublishedModel>,
+    /// Bumped whenever the node table gains or replaces an entry.
+    nodes_revision: u64,
+    /// Declared sorts of every named variable in the node table and the
+    /// assertion list, valid for the `(assertion_revision, nodes_revision)` it
+    /// was built at. Memory-binding sort checks read this instead of walking
+    /// every stored expression on each query.
+    declared_var_sorts: Option<DeclaredVarSorts>,
+}
+
+#[derive(Debug, Clone)]
+struct DeclaredVarSorts {
+    assertion_revision: u64,
+    nodes_revision: u64,
+    by_name: HashMap<String, Vec<Sort>>,
 }
 
 impl Default for Solver {
     fn default() -> Self {
         Self::new()
     }
+}
+
+#[derive(Debug, Clone)]
+enum ResolvedMemoryConfig {
+    LegacyPrefix {
+        snapshot_id: Option<MemorySnapshotId>,
+    },
+    Explicit {
+        snapshot_id: Option<MemorySnapshotId>,
+        by_name: HashMap<String, MemoryBinding>,
+        list: Vec<MemoryBinding>,
+    },
 }
 
 fn collect_array_selects(expr: &SymExpr, seen: &mut HashSet<SymExpr>, out: &mut Vec<SymExpr>) {
@@ -221,28 +252,21 @@ fn collect_array_selects(expr: &SymExpr, seen: &mut HashSet<SymExpr>, out: &mut 
     });
 }
 
-fn read_oracle_value(
-    oracle: &dyn MemoryOracle,
-    space_id: u64,
-    addr: u64,
-    bit_width: u32,
-) -> Option<u64> {
-    if bit_width == 0 || bit_width > 64 {
-        return None;
+fn array_sort_widths(sort: &Sort) -> Option<(u32, u32)> {
+    match sort {
+        Sort::Array { domain, range } => {
+            let idx = match domain.as_ref() {
+                Sort::BitVector(bits) | Sort::Float(bits) => *bits,
+                _ => return None,
+            };
+            let val = match range.as_ref() {
+                Sort::BitVector(bits) | Sort::Float(bits) => *bits,
+                _ => return None,
+            };
+            Some((idx, val))
+        }
+        _ => None,
     }
-    let byte_count = u64::from(bit_width.div_ceil(8));
-    let mut val = 0u64;
-    for byte_idx in 0..byte_count {
-        let byte_addr = addr.checked_add(byte_idx)?;
-        let byte = oracle.read_concrete(space_id, byte_addr)?;
-        val |= u64::from(byte) << (byte_idx * 8);
-    }
-    let mask = if bit_width >= 64 {
-        u64::MAX
-    } else {
-        (1u64 << bit_width) - 1
-    };
-    Some(val & mask)
 }
 
 /// A constant's value: its low `size` bits, which is all lowering reads.
@@ -277,7 +301,10 @@ impl Solver {
             last_unknown: None,
             query_epoch: 0,
             oracle_epoch: 0,
+            last_oracle_scope: None,
             published_model: None,
+            nodes_revision: 0,
+            declared_var_sorts: None,
         }
     }
 
@@ -527,6 +554,7 @@ impl Solver {
     pub fn register_node(&mut self, expr: SymExpr) -> SymNodeId {
         let id = crate::ast::VAR_COUNTER.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         self.declare_registered(&expr);
+        self.nodes_revision = self.nodes_revision.wrapping_add(1);
         self.nodes.insert(id, expr);
         id
     }
@@ -540,6 +568,7 @@ impl Solver {
             sort: Sort::BitVector(width_bits),
         };
         self.declare_registered(&expr);
+        self.nodes_revision = self.nodes_revision.wrapping_add(1);
         self.nodes.insert(id, expr);
         id
     }
@@ -560,6 +589,7 @@ impl Solver {
         {
             self.identity.try_bind_var(*var_id, sort)?;
         }
+        self.nodes_revision = self.nodes_revision.wrapping_add(1);
         let old = self.nodes.insert(id, expr);
         if old.is_some() {
             self.invalidate_model();
@@ -659,31 +689,7 @@ impl Solver {
         if !self.bv_theory.unsupported().is_empty() {
             return Err(SatResult::Unknown);
         }
-        let mut lower = |expressions: &[SymExpr]| {
-            let mut literals = Vec::new();
-            for expression in expressions {
-                let lowered = self.bv_theory.lower_to_literal(expression, &mut self.sat);
-                let unsupported = self.bv_theory.aig.take_unsupported();
-                if !unsupported.is_empty() {
-                    tracing::debug!(?unsupported, "cannot lower query constraint");
-                    // Taken out of the AIG's record so that it does not
-                    // outlive this query -- which is also why it has to be
-                    // reported here: `last_unknown` falls back to that record.
-                    self.last_unknown = Some(UnknownReason::Unsupported(unsupported));
-                    return Err(SatResult::Unknown);
-                }
-                match lowered {
-                    LoweredAssumption::Literal(lit) => literals.push(lit),
-                    LoweredAssumption::TriviallyTrue => {}
-                    LoweredAssumption::Refuted | LoweredAssumption::TriviallyFalse => {
-                        return Err(SatResult::Unsat);
-                    }
-                }
-            }
-            Ok(literals)
-        };
-
-        let assumptions = lower(extra)?;
+        let assumptions = self.lower_temporary_expressions(extra)?;
         if extra
             .iter()
             .any(|expr| self.array_theory.has_new_terms(expr))
@@ -698,7 +704,7 @@ impl Solver {
                 ]));
                 return Err(SatResult::Unknown);
             }
-            for lemma in lower(&array_theory.take_lemmas())? {
+            for lemma in self.lower_temporary_expressions(&array_theory.take_lemmas())? {
                 if !self.sat.add_clause(vec![lemma]) {
                     return Err(SatResult::Unsat);
                 }
@@ -715,9 +721,222 @@ impl Solver {
         self.last_unknown.as_ref()
     }
 
+    /// Declared memory-oracle identity and observed concrete addresses from the
+    /// most recent `check_sat_with_*` query.
+    #[must_use]
+    pub fn last_oracle_scope(&self) -> Option<&OracleModelScope> {
+        self.last_oracle_scope.as_ref()
+    }
+
+    fn lower_temporary_expressions(
+        &mut self,
+        expressions: &[SymExpr],
+    ) -> std::result::Result<Vec<Lit>, SatResult> {
+        if !self.bv_theory.unsupported().is_empty() {
+            return Err(SatResult::Unknown);
+        }
+        let mut literals = Vec::new();
+        for expression in expressions {
+            let lowered = self.bv_theory.lower_to_literal(expression, &mut self.sat);
+            let unsupported = self.bv_theory.aig.take_unsupported();
+            if !unsupported.is_empty() {
+                tracing::debug!(?unsupported, "cannot lower query constraint");
+                // Taken out of the AIG's record so that it does not outlive
+                // this query -- which is also why it has to be reported here:
+                // `last_unknown` falls back to that record.
+                self.last_unknown = Some(UnknownReason::Unsupported(unsupported));
+                return Err(SatResult::Unknown);
+            }
+            match lowered {
+                LoweredAssumption::Literal(lit) => literals.push(lit),
+                LoweredAssumption::TriviallyTrue => {}
+                LoweredAssumption::Refuted | LoweredAssumption::TriviallyFalse => {
+                    return Err(SatResult::Unsat);
+                }
+            }
+        }
+        Ok(literals)
+    }
+
+    /// Declared variable sorts across the node table and assertion list,
+    /// rebuilt only when either changed since the last query.
+    fn declared_var_sorts(&mut self) -> &HashMap<String, Vec<Sort>> {
+        let fresh = self.declared_var_sorts.as_ref().is_some_and(|cache| {
+            cache.assertion_revision == self.assertion_revision
+                && cache.nodes_revision == self.nodes_revision
+        });
+        if !fresh {
+            let mut by_name: HashMap<String, Vec<Sort>> = HashMap::new();
+            let mut record = |expr: &SymExpr| {
+                expr.visit_preorder(&mut |node| {
+                    if let SymExpr::Var { name, sort, .. } = node {
+                        let sorts = by_name.entry(name.clone()).or_default();
+                        if !sorts.contains(sort) {
+                            sorts.push(sort.clone());
+                        }
+                    }
+                });
+            };
+            for expr in self.nodes.values() {
+                record(expr);
+            }
+            for expr in &self.assertions {
+                record(expr);
+            }
+            // Node-table iteration is hash-ordered; sort so the mismatch
+            // reported does not depend on it.
+            for sorts in by_name.values_mut() {
+                sorts.sort_by_cached_key(|sort| format!("{sort:?}"));
+            }
+            self.declared_var_sorts = Some(DeclaredVarSorts {
+                assertion_revision: self.assertion_revision,
+                nodes_revision: self.nodes_revision,
+                by_name,
+            });
+        }
+        &self
+            .declared_var_sorts
+            .as_ref()
+            .expect("declared sorts were just built")
+            .by_name
+    }
+
+    fn resolve_memory_config(
+        &mut self,
+        oracle: Option<&dyn MemoryOracle>,
+        explicit_bindings: &[MemoryBinding],
+        extra: &[SymExpr],
+    ) -> std::result::Result<ResolvedMemoryConfig, UnknownReason> {
+        let effective: Vec<MemoryBinding> = if !explicit_bindings.is_empty() {
+            explicit_bindings.to_vec()
+        } else if let Some(o) = oracle {
+            o.memory_bindings()
+        } else {
+            Vec::new()
+        };
+
+        if oracle.is_none() && !effective.is_empty() {
+            return Err(UnknownReason::OracleIdentityMismatch(
+                "memory bindings provided without an active MemoryOracle".to_string(),
+            ));
+        }
+
+        let oracle_snap = oracle.and_then(|o| o.snapshot_id());
+        if effective.is_empty() {
+            return Ok(ResolvedMemoryConfig::LegacyPrefix {
+                snapshot_id: oracle_snap,
+            });
+        }
+
+        let mut by_name: HashMap<String, MemoryBinding> = HashMap::new();
+        let mut unique_bindings = Vec::new();
+
+        for binding in &effective {
+            binding
+                .validate()
+                .map_err(UnknownReason::OracleIdentityMismatch)?;
+            // A binding names an immutable snapshot, so the oracle must declare
+            // that same snapshot: one that declares none cannot vouch for it,
+            // and the snapshot would otherwise be published in the model scope
+            // without anything having checked it.
+            if oracle_snap != Some(binding.snapshot_id) {
+                return Err(UnknownReason::OracleIdentityMismatch(format!(
+                    "binding '{}' names snapshot {:?} but the oracle declares {:?}",
+                    binding.array_name, binding.snapshot_id, oracle_snap
+                )));
+            }
+            if let Some(prev) = by_name.get(&binding.array_name) {
+                if prev != binding {
+                    return Err(UnknownReason::OracleIdentityMismatch(format!(
+                        "conflicting memory bindings for array '{}'",
+                        binding.array_name
+                    )));
+                }
+            } else {
+                by_name.insert(binding.array_name.clone(), binding.clone());
+                unique_bindings.push(binding.clone());
+            }
+        }
+
+        // Check declared array variable sorts against every explicit binding.
+        // Stored expressions are read from a per-revision index; only the
+        // query's own `extra` expressions are walked.
+        let mut sort_error: Option<String> = None;
+        let check_sort = |name: &str, sort: &Sort, binding: &MemoryBinding| -> Option<String> {
+            match array_sort_widths(sort) {
+                Some((idx_w, val_w))
+                    if idx_w == binding.index_bits && val_w == binding.value_bits =>
+                {
+                    None
+                }
+                Some((idx_w, val_w)) => Some(format!(
+                    "array '{name}' sort ({idx_w}->{val_w}) does not match binding ({}->{})",
+                    binding.index_bits, binding.value_bits
+                )),
+                None => Some(format!(
+                    "variable '{name}' is bound as memory but has non-array sort {sort:?}"
+                )),
+            }
+        };
+        {
+            let declared = self.declared_var_sorts();
+            // `unique_bindings` keeps the declaration order, so the first error
+            // reported does not depend on hash order.
+            'stored: for binding in &unique_bindings {
+                let name = &binding.array_name;
+                if let Some(sorts) = declared.get(name) {
+                    for sort in sorts {
+                        if let Some(err) = check_sort(name, sort, binding) {
+                            sort_error = Some(err);
+                            break 'stored;
+                        }
+                    }
+                }
+            }
+        }
+        if sort_error.is_none() {
+            for expr in extra {
+                expr.visit_preorder(&mut |node| {
+                    if sort_error.is_some() {
+                        return;
+                    }
+                    if let SymExpr::Var { name, sort, .. } = node {
+                        if let Some(binding) = by_name.get(name) {
+                            sort_error = check_sort(name, sort, binding);
+                        }
+                    }
+                });
+            }
+        }
+        if let Some(err) = sort_error {
+            return Err(UnknownReason::OracleIdentityMismatch(err));
+        }
+
+        let scope_snapshot = oracle_snap;
+        Ok(ResolvedMemoryConfig::Explicit {
+            snapshot_id: scope_snapshot,
+            by_name,
+            list: unique_bindings,
+        })
+    }
+
     pub fn check_sat_with_oracle(
         &mut self,
         oracle: Option<&dyn MemoryOracle>,
+        extra: &[SymExpr],
+    ) -> Result<SatResult> {
+        self.check_sat_with_memory_bindings(oracle, &[], extra)
+    }
+
+    /// Solve under an optional [`MemoryOracle`] and explicit immutable [`MemoryBinding`]s.
+    ///
+    /// Oracle refinement lemmas stay strictly scoped to this query via SAT
+    /// assumptions and never mutate persistent [`Self::assertions`] or permanent
+    /// solver clauses across subsequent queries.
+    pub fn check_sat_with_memory_bindings(
+        &mut self,
+        oracle: Option<&dyn MemoryOracle>,
+        bindings: &[MemoryBinding],
         extra: &[SymExpr],
     ) -> Result<SatResult> {
         self.query_epoch = self.query_epoch.saturating_add(1);
@@ -726,7 +945,8 @@ impl Solver {
             self.oracle_epoch
         });
         self.invalidate_model();
-        let result = self.check_sat_inner(oracle, extra, oracle_epoch)?;
+        self.last_oracle_scope = None;
+        let result = self.check_sat_inner(oracle, bindings, extra, oracle_epoch)?;
         if result != SatResult::Sat {
             self.invalidate_model();
         }
@@ -742,12 +962,21 @@ impl Solver {
     fn check_sat_inner(
         &mut self,
         oracle: Option<&dyn MemoryOracle>,
+        explicit_bindings: &[MemoryBinding],
         extra: &[SymExpr],
         oracle_epoch: Option<u64>,
     ) -> Result<SatResult> {
         self.last_unknown = None;
         let mut loop_count = 0;
         let mut remaining_conflicts = self.sat.conflict_budget();
+
+        let mem_config = match self.resolve_memory_config(oracle, explicit_bindings, extra) {
+            Ok(cfg) => cfg,
+            Err(reason) => {
+                self.last_unknown = Some(reason);
+                return Ok(SatResult::Unknown);
+            }
+        };
 
         // Elaborate and validate every variable sort, identity, and operator
         // well-formedness rule before short-circuiting or lowering. Pending
@@ -766,6 +995,20 @@ impl Solver {
             return Ok(SatResult::Unknown);
         }
 
+        let (initial_snapshot, initial_bindings) = match &mem_config {
+            ResolvedMemoryConfig::LegacyPrefix { snapshot_id } => (*snapshot_id, Vec::new()),
+            ResolvedMemoryConfig::Explicit {
+                snapshot_id, list, ..
+            } => (*snapshot_id, list.clone()),
+        };
+        self.last_oracle_scope = Some(OracleModelScope {
+            oracle_present: oracle.is_some(),
+            snapshot_id: initial_snapshot,
+            bindings: initial_bindings.clone(),
+            observed_reads: Vec::new(),
+            missing_reads: Vec::new(),
+        });
+
         // Concrete-boolean short-circuit (avoids incomplete AIG/CNF for Const 0/1).
         let is_false = |e: &SymExpr| matches!(e, SymExpr::Const { val: 0, size: 1 });
         if self.has_false_assertion || extra.iter().any(is_false) {
@@ -776,10 +1019,13 @@ impl Solver {
             return Ok(self.refuted());
         }
 
-        let assumptions = match self.lower_query_assumptions(extra) {
+        let mut query_assumptions = match self.lower_query_assumptions(extra) {
             Ok(assumptions) => assumptions,
             Err(result) => return Ok(result),
         };
+
+        let mut observed_reads: Vec<OracleReadRecord> = Vec::new();
+        let mut missing_reads: Vec<OracleReadRecord> = Vec::new();
 
         loop {
             loop_count += 1;
@@ -789,10 +1035,10 @@ impl Solver {
                 return Ok(SatResult::Unknown);
             }
 
-            // 3. Solve pure boolean SAT problem with assumptions
+            // 3. Solve pure boolean SAT problem under query-scoped assumptions only.
             match self.sat.solve_with_remaining_budget(
                 Some(&mut self.array_theory),
-                &assumptions,
+                &query_assumptions,
                 &mut remaining_conflicts,
             ) {
                 Some(true) => {}
@@ -802,6 +1048,9 @@ impl Solver {
                     return Ok(SatResult::Unknown);
                 }
             }
+
+            observed_reads.clear();
+            missing_reads.clear();
 
             // 4. Memory CEGAR (before publishing any candidate model)
             if let Some(oracle) = oracle {
@@ -829,13 +1078,7 @@ impl Solver {
                     let SymExpr::ArraySelect { array, index } = &expr else {
                         continue;
                     };
-                    let SymExpr::Var { name, .. } = array.as_ref() else {
-                        continue;
-                    };
-                    let Some(suffix) = name.strip_prefix("space_") else {
-                        continue;
-                    };
-                    let Ok(space_id) = suffix.parse::<u64>() else {
+                    let SymExpr::Var { name, sort, .. } = array.as_ref() else {
                         continue;
                     };
                     let bit_width = match expr.get_sort() {
@@ -844,32 +1087,127 @@ impl Solver {
                         }
                         _ => continue,
                     };
+
+                    let (
+                        space_id,
+                        snap_id,
+                        index_bits,
+                        byte_order,
+                        wrap_policy,
+                        missing_byte_policy,
+                    ) = match &mem_config {
+                        ResolvedMemoryConfig::Explicit { by_name, .. } => {
+                            let Some(binding) = by_name.get(name) else {
+                                // Ordinary or unbound arrays retain standard uninterpreted semantics.
+                                continue;
+                            };
+                            (
+                                binding.space_id,
+                                Some(binding.snapshot_id),
+                                binding.index_bits,
+                                binding.byte_order,
+                                binding.wrap_policy,
+                                binding.missing_byte_policy,
+                            )
+                        }
+                        ResolvedMemoryConfig::LegacyPrefix { snapshot_id } => {
+                            let Some(suffix) = name.strip_prefix("space_") else {
+                                continue;
+                            };
+                            let Ok(space_id) = suffix.parse::<u64>() else {
+                                continue;
+                            };
+                            let index_bits = array_sort_widths(sort)
+                                .map(|(idx_w, _)| idx_w)
+                                .unwrap_or_else(|| index.get_bit_width());
+                            (
+                                space_id,
+                                *snapshot_id,
+                                index_bits,
+                                oracle.byte_order(space_id),
+                                oracle.wrap_policy(space_id),
+                                oracle.missing_byte_policy(space_id),
+                            )
+                        }
+                    };
+
                     let c_idx = self.bv_theory.evaluate_expr_in_model(&self.sat, index);
                     let c_val = self.bv_theory.evaluate_expr_in_model(&self.sat, &expr);
 
-                    if let Some(oracle_val) = read_oracle_value(oracle, space_id, c_idx, bit_width)
-                    {
-                        if c_val != oracle_val {
-                            // Lemma: index == c_idx => ArraySelect == oracle_val
-                            let eq_idx = SymExpr::Eq(
-                                index.clone(),
-                                Box::new(SymExpr::new_const(c_idx, index.get_bit_width())),
-                            );
-                            let eq_val = SymExpr::Eq(
-                                Box::new(expr.clone()),
-                                Box::new(SymExpr::new_const(oracle_val, bit_width)),
-                            );
-                            let implies =
-                                SymExpr::Or(Box::new(SymExpr::new_not(eq_idx)), Box::new(eq_val));
-                            new_lemmas.push(implies);
+                    match read_oracle_with_policy(
+                        oracle,
+                        space_id,
+                        c_idx,
+                        index_bits,
+                        bit_width,
+                        byte_order,
+                        wrap_policy,
+                    ) {
+                        OracleReadOutcome::Value(oracle_val) => {
+                            if c_val != oracle_val {
+                                // Scoped implication assumption: index == c_idx => ArraySelect == oracle_val
+                                let eq_idx = SymExpr::Eq(
+                                    index.clone(),
+                                    Box::new(SymExpr::new_const(c_idx, index.get_bit_width())),
+                                );
+                                let eq_val = SymExpr::Eq(
+                                    Box::new(expr.clone()),
+                                    Box::new(SymExpr::new_const(oracle_val, bit_width)),
+                                );
+                                let implies = SymExpr::Or(
+                                    Box::new(SymExpr::new_not(eq_idx)),
+                                    Box::new(eq_val),
+                                );
+                                new_lemmas.push(implies);
+                            } else {
+                                observed_reads.push(OracleReadRecord {
+                                    array_name: name.clone(),
+                                    space_id,
+                                    snapshot_id: snap_id,
+                                    address: c_idx,
+                                    bit_width,
+                                    byte_order,
+                                    value: Some(oracle_val),
+                                });
+                            }
+                        }
+                        OracleReadOutcome::MissingByte(missing_addr) => match missing_byte_policy {
+                            MissingBytePolicy::RejectUnknown => {
+                                self.last_unknown = Some(UnknownReason::OracleMissingByte {
+                                    space_id,
+                                    address: missing_addr,
+                                });
+                                return Ok(SatResult::Unknown);
+                            }
+                            MissingBytePolicy::UnconstrainedFree => {
+                                missing_reads.push(OracleReadRecord {
+                                    array_name: name.clone(),
+                                    space_id,
+                                    snapshot_id: snap_id,
+                                    address: c_idx,
+                                    bit_width,
+                                    byte_order,
+                                    value: None,
+                                });
+                            }
+                        },
+                        OracleReadOutcome::BoundaryOverflow => {
+                            self.last_unknown = Some(UnknownReason::OracleBoundaryOverflow {
+                                space_id,
+                                address: c_idx,
+                                bit_width,
+                            });
+                            return Ok(SatResult::Unknown);
                         }
                     }
                 }
                 if !new_lemmas.is_empty() {
-                    for lemma in new_lemmas {
-                        self.assert(lemma);
+                    match self.lower_temporary_expressions(&new_lemmas) {
+                        Ok(lits) => query_assumptions.extend(lits),
+                        Err(SatResult::Unsat) => return Ok(self.refuted()),
+                        Err(other) => return Ok(other),
                     }
-                    continue; // Restart CEGAR loop
+                    continue; // Restart CEGAR loop under extended query-only assumptions
                 }
             }
 
@@ -891,6 +1229,15 @@ impl Solver {
                 return Ok(SatResult::Unknown);
             }
 
+            let scope = OracleModelScope {
+                oracle_present: oracle.is_some(),
+                snapshot_id: initial_snapshot,
+                bindings: initial_bindings,
+                observed_reads,
+                missing_reads,
+            };
+            self.last_oracle_scope = Some(scope.clone());
+
             let raw_model: HashMap<SymNodeId, u64> = candidate_entries
                 .iter()
                 .map(|(&id, entry)| (id, entry.raw_value()))
@@ -902,6 +1249,7 @@ impl Solver {
             self.published_model = Some(PublishedModel {
                 query_epoch: self.query_epoch,
                 oracle_epoch,
+                oracle_scope: scope,
                 assumptions: extra.to_vec(),
                 assertion_revision: self.assertion_revision,
                 entries: candidate_entries,
