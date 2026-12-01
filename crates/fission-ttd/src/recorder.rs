@@ -233,14 +233,17 @@ impl TTDRecorder {
         self.snapshots.iter()
     }
 
+    /// Return the current recording status.
     pub fn status(&self) -> RecordingStatus {
         self.status
     }
 
+    /// Return whether the recorder is currently recording.
     pub fn is_recording(&self) -> bool {
         self.status == RecordingStatus::Recording
     }
 
+    /// Return the current step count.
     pub fn step_count(&self) -> u64 {
         self.current_step
     }

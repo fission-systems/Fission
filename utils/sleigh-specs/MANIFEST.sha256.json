@@ -819,8 +819,8 @@
     },
     {
       "path": "utils/sleigh-specs/compiled/x86/x86-64.sla",
-      "sha256": "4a1cec61dc975621bb8c998c61e15133ad33c0f2b03f7aab3b572015f0e3e462",
-      "size": 509282,
+      "sha256": "219cd569d8cbddcf11f0a18c00c49c81d3ed746de44f21ead3454da3e656537c",
+      "size": 509283,
       "source_path": "vendor/ghidra/ghidra_12.2_PUBLIC/Ghidra/Processors (Ghidra 12.2 compiled .sla snapshot)"
     },
     {
@@ -4695,8 +4695,8 @@
     },
     {
       "path": "utils/sleigh-specs/languages/x86/ia.sinc",
-      "sha256": "5e140bbd24f86bb073b3877090100d144f9322bc8a6021b611c018363ebfcc45",
-      "size": 566120,
+      "sha256": "27c766a22023d2b512758019fb4776a2057b5379ea5dade80629e609464776c9",
+      "size": 566127,
       "source_path": "vendor/ghidra/ghidra_12.2_PUBLIC/Ghidra/Processors/x86/data/languages/ia.sinc"
     },
     {

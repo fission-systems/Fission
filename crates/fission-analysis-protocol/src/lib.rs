@@ -6,26 +6,39 @@
 
 use serde::{Deserialize, Serialize};
 
+/// A function entry returned by `list`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FnEntry {
+    /// Address of the function.
     pub addr: u64,
+    /// Name of the function.
     pub name: String,
+    /// Whether the function is an import.
     pub is_import: bool,
+    /// Whether the function is an export.
     pub is_export: bool,
+    /// Whether the function is a thunk.
     pub is_thunk: bool,
+    /// Size of the function.
     pub size: u64,
+    /// Calling convention of the function, if known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub calling_convention: Option<String>,
+    /// Return type of the function, if known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub return_type: Option<String>,
+    /// Parameter types of the function.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub parameter_types: Vec<String>,
+    /// Source of the function's symbol, if known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub symbol_source: Option<String>,
 }
 
+/// Response containing discovered functions.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FunctionsResponse {
+    /// Discovered functions.
     pub functions: Vec<FnEntry>,
     /// Always `false` from the CLI, which finishes discovery before printing.
     /// Kept so `list --json` keeps the key it has always carried.
@@ -33,37 +46,56 @@ pub struct FunctionsResponse {
     pub analyzing: bool,
 }
 
+/// An edge in the call graph.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CallGraphEdge {
+    /// Address of the caller.
     pub caller_addr: u64,
+    /// Address of the called function.
     pub callee_addr: u64,
+    /// Address of the call instruction.
     #[serde(default)]
     pub call_site: u64,
+    /// Whether the call is indirect.
     #[serde(default)]
     pub is_indirect: bool,
 }
 
+/// A function in the call graph.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CallGraphNode {
+    /// Address of the function.
     pub address: u64,
+    /// Name of the function.
     pub name: String,
+    /// Number of functions that call this one.
     pub caller_count: usize,
+    /// Number of functions this one calls.
     pub callee_count: usize,
 }
 
+/// The call graph result shape.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CallGraphResponse {
+    /// The functions in the graph.
     pub nodes: Vec<CallGraphNode>,
+    /// The call edges between functions.
     #[serde(default)]
     pub edges: Vec<CallGraphEdge>,
+    /// Total number of call sites in the graph.
     pub total_call_sites: usize,
 }
 
+/// One disassembled instruction.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DisasmRow {
+    /// Address of the instruction.
     pub address: u64,
+    /// The instruction bytes, hex-encoded.
     pub bytes_hex: String,
+    /// Disassembly text for the instruction.
     pub text: String,
+    /// Optional target address referenced by the instruction.
     pub target_addr: Option<u64>,
     /// What the addresses in this instruction name -- an import's symbol, a
     /// function's name, the string at that address. Without it a listing shows
@@ -72,11 +104,14 @@ pub struct DisasmRow {
     pub refers_to: Option<String>,
 }
 
+/// Response containing disassembled instruction rows.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DisasmResponse {
+    /// Disassembled instruction rows.
     pub rows: Vec<DisasmRow>,
 }
 
+/// Schema identifier for indirect targets views.
 pub const INDIRECT_TARGETS_SCHEMA: &str = "fission-indirect-targets-v1";
 
 /// Whether the targets listed for a site are all it can reach.
@@ -86,6 +121,7 @@ pub const INDIRECT_TARGETS_SCHEMA: &str = "fission-indirect-targets-v1";
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TargetSetCompleteness {
+    /// The target set is open (not proven complete).
     Open,
 }
 
@@ -93,11 +129,15 @@ pub enum TargetSetCompleteness {
 /// each came from (`evidence explain --json`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct IndirectTargetsView {
+    /// Schema identifier for this view.
     pub schema: String,
     /// Content digest of the analysed image.
     pub image: String,
+    /// Address of the function analysed.
     pub function_address: u64,
+    /// Name of the function, if known.
     pub function_name: Option<String>,
+    /// Indirect call and jump sites in the function.
     pub sites: Vec<IndirectSite>,
     /// Claims about this function that do not apply to the image as it is.
     pub excluded: Vec<ExcludedEvidence>,
@@ -105,15 +145,20 @@ pub struct IndirectTargetsView {
     pub other_image_claims: usize,
 }
 
+/// Kind of indirect transfer site.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum IndirectSiteKind {
+    /// An indirect call site.
     Call,
+    /// An indirect jump site.
     Jump,
 }
 
+/// An indirect call or jump site with candidate targets.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct IndirectSite {
+    /// Address of the indirect transfer site.
     pub address: u64,
     pub kind: IndirectSiteKind,
     /// `false` when only evidence names this site: the default lift of the
