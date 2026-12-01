@@ -66,19 +66,11 @@ pub fn validate_prehir_function(
                     &format!("fn={} locals={}", func.name, func.locals.len()),
                 ));
             } else {
-                if seen_params.contains(local.name.as_str()) {
-                    violations.push(StructuralViolation::new(
-                        IrStage::PreHir,
-                        pass,
-                        revision,
-                        IrInvariant::BindingScope,
-                        ValidationSite::Binding {
-                            name: local.name.clone(),
-                        },
-                        format!("local binding '{}' shadows parameter", local.name),
-                        &format!("fn={} shadow {}", func.name, local.name),
-                    ));
-                }
+                // A local that repeats a parameter name is NOT a PreHIR
+                // invariant: the builder legitimately declares the entry
+                // register under both roles and normalize owns the cleanup.
+                // The disjointness check lives at the HIR boundary, where the
+                // function is final (`validate_hir_function`).
                 if !seen_locals.insert(local.name.as_str()) {
                     violations.push(StructuralViolation::new(
                         IrStage::PreHir,
