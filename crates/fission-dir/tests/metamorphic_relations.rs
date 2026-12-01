@@ -1304,9 +1304,9 @@ fn diagnostic_known_decompiler_defects_are_caught_by_metamorphic_harness() {
         "diag_multi_slot_buf must hold O0 == O2 now that Issue #1425 is fixed, got {slot_out:?}"
     );
 
-    // Issue #1426: wrapping a 1-byte ALU op preceding `IntZExt` with an identity op
-    // (`tmp ^ 0` / `tmp + 0`) causes signed `char` sign-extension in HIR even though
-    // `eval_pcode_tiny_model` proves original and variant P-code agree.
+    // Issue #1426 (fixed here): wrapping a 1-byte ALU op preceding `IntZExt` with
+    // an identity op (`tmp ^ 0` / `tmp + 0`) must preserve unsigned zero-extension
+    // in HIR, just as the tiny P-code model proves the original and variant agree.
     let mem_ir = build_ir_mem_transform_fixture();
     let mem_subword_id =
         transform_identity_ops_including_subword(&mem_ir).expect("subword identity variant");
@@ -1320,8 +1320,8 @@ fn diagnostic_known_decompiler_defects_are_caught_by_metamorphic_harness() {
         true,
     );
     assert!(
-        matches!(subword_out, RelationOutcome::Diverged { ref witnesses } if !witnesses.is_empty()),
-        "subword IntZExt identity variant should expose Issue #1426 as Diverged, got {subword_out:?}"
+        matches!(subword_out, RelationOutcome::Passed { checked } if checked == samples.len()),
+        "subword IntZExt identity variant must preserve Issue #1426 semantics, got {subword_out:?}"
     );
 }
 
