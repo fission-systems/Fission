@@ -835,6 +835,28 @@ fn collect_strong_scalar_param_roots_stmts(
     }
 }
 
+fn is_pointer_difference(expr: &PreHirExpr, binding_types: &HashMap<String, NirType>) -> bool {
+    let mut cur = expr;
+    while let PreHirExpr::Cast {
+        ty: NirType::Int { .. },
+        expr: inner,
+    } = cur
+    {
+        cur = inner.as_ref();
+    }
+    let PreHirExpr::Binary {
+        op: PreHirBinaryOp::Sub,
+        lhs,
+        rhs,
+        ..
+    } = cur
+    else {
+        return false;
+    };
+    pointer_type_of_expr(lhs, binding_types).is_some()
+        && pointer_type_of_expr(rhs, binding_types).is_some()
+}
+
 fn collect_strong_scalar_param_roots_expr(
     expr: &PreHirExpr,
     dependencies: &HashMap<String, DefEntry>,
@@ -844,12 +866,22 @@ fn collect_strong_scalar_param_roots_expr(
 ) {
     match expr {
         PreHirExpr::Binary { op, lhs, rhs, .. } => {
+            // Include `Div` to stay invariant under `div_mod`'s `Shr -> Div`
+            // power-of-two rewrite; exclude `Mod` (just like `And`, which
+            // `div_mod` rewrites to `Mod`), because alignment checks like
+            // `ptr % 16` or reused carrier loads like `(acc + reused) % 256`
+            // must not demote pointer parameters.
             if matches!(
                 op,
-                PreHirBinaryOp::Shl | PreHirBinaryOp::Shr | PreHirBinaryOp::Sar
+                PreHirBinaryOp::Shl
+                    | PreHirBinaryOp::Shr
+                    | PreHirBinaryOp::Sar
+                    | PreHirBinaryOp::Div
             ) {
                 let mut names = HashSet::default();
-                if !expr_has_first_def_pointer_type(lhs, dependencies) {
+                if !expr_has_first_def_pointer_type(lhs, dependencies)
+                    && !is_pointer_difference(lhs, binding_types)
+                {
                     collect_expr_vars(lhs, &mut names);
                 }
                 if !expr_has_first_def_pointer_type(rhs, dependencies) {
@@ -2028,7 +2060,15 @@ fn mark_address_use(
 }
 
 fn mark_strong_scalar_use(expr: &PreHirExpr, roles: &mut HashMap<String, BindingUseRole>) {
-    if let PreHirExpr::Var(name) = expr {
+    let mut cur = expr;
+    while let PreHirExpr::Cast {
+        ty: NirType::Int { .. },
+        expr: inner,
+    } = cur
+    {
+        cur = inner.as_ref();
+    }
+    if let PreHirExpr::Var(name) = cur {
         roles.entry(name.clone()).or_default().strong_scalar_use = true;
     }
     collect_binding_use_roles_expr(expr, roles);
@@ -2037,7 +2077,8 @@ fn mark_strong_scalar_use(expr: &PreHirExpr, roles: &mut HashMap<String, Binding
 fn scalar_role_op(op: PreHirBinaryOp) -> bool {
     matches!(
         op,
-        PreHirBinaryOp::Mod
+        PreHirBinaryOp::Div
+            | PreHirBinaryOp::Mod
             | PreHirBinaryOp::And
             | PreHirBinaryOp::Or
             | PreHirBinaryOp::Xor
@@ -2194,5 +2235,208 @@ fn collect_binding_use_roles_expr(expr: &PreHirExpr, roles: &mut HashMap<String,
         }
         PreHirExpr::FieldAccess { base, .. } => mark_address_use(base, None, roles),
         PreHirExpr::AggregateCopy { src, .. } => mark_address_use(src, None, roles),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn binding(name: &str, ty: NirType, origin: NirBindingOrigin) -> PreHirBinding {
+        PreHirBinding {
+            name: name.to_owned(),
+            ty,
+            surface_type_name: None,
+            origin: Some(origin),
+            initializer: None,
+        }
+    }
+
+    #[test]
+    fn unsigned_power_of_two_div_preserves_scalar_param_role_like_shift() {
+        let i64_ty = NirType::Int {
+            bits: 64,
+            signed: true,
+        };
+        let u64_ty = NirType::Int {
+            bits: 64,
+            signed: false,
+        };
+        let u8_ty = NirType::Int {
+            bits: 8,
+            signed: false,
+        };
+        let u8_ptr = NirType::Ptr(Box::new(u8_ty.clone()));
+        let mut func = PreHirFunction {
+            name: "param_div_scalar".to_owned(),
+            params: vec![
+                binding("param_1", i64_ty.clone(), NirBindingOrigin::ParamIndex(0)),
+                binding("param_4", i64_ty.clone(), NirBindingOrigin::ParamIndex(3)),
+            ],
+            locals: vec![
+                binding("rbx", NirType::Unknown, NirBindingOrigin::Temp),
+                binding("p", NirType::Unknown, NirBindingOrigin::Temp),
+                binding("q", NirType::Unknown, NirBindingOrigin::Temp),
+            ],
+            body: vec![
+                PreHirStmt::Assign {
+                    lhs: PreHirLValue::Var("rbx".to_owned()),
+                    rhs: PreHirExpr::Var("param_1".to_owned()),
+                },
+                PreHirStmt::Assign {
+                    lhs: PreHirLValue::Var("p".to_owned()),
+                    rhs: PreHirExpr::Load {
+                        ptr: Box::new(PreHirExpr::Cast {
+                            ty: u8_ptr,
+                            expr: Box::new(PreHirExpr::Binary {
+                                op: PreHirBinaryOp::Add,
+                                lhs: Box::new(PreHirExpr::Var("param_4".to_owned())),
+                                rhs: Box::new(PreHirExpr::Var("rbx".to_owned())),
+                                ty: i64_ty.clone(),
+                            }),
+                        }),
+                        ty: u8_ty,
+                    },
+                },
+                PreHirStmt::Assign {
+                    lhs: PreHirLValue::Var("q".to_owned()),
+                    rhs: PreHirExpr::Binary {
+                        op: PreHirBinaryOp::Div,
+                        lhs: Box::new(PreHirExpr::Cast {
+                            ty: u64_ty.clone(),
+                            expr: Box::new(PreHirExpr::Binary {
+                                op: PreHirBinaryOp::Sub,
+                                lhs: Box::new(PreHirExpr::Binary {
+                                    op: PreHirBinaryOp::Sub,
+                                    lhs: Box::new(PreHirExpr::Var("param_4".to_owned())),
+                                    rhs: Box::new(PreHirExpr::Var("rbx".to_owned())),
+                                    ty: i64_ty.clone(),
+                                }),
+                                rhs: Box::new(PreHirExpr::Const(4, i64_ty)),
+                                ty: u64_ty.clone(),
+                            }),
+                        }),
+                        rhs: Box::new(PreHirExpr::Const(16, u64_ty.clone())),
+                        ty: u64_ty,
+                    },
+                },
+            ],
+            is_64bit: true,
+            ..Default::default()
+        };
+
+        super::apply_type_inference_pass(&mut func);
+        assert!(
+            !matches!(func.params[0].ty, NirType::Ptr(_)),
+            "param_1 must not be promoted to a pointer: {:?}",
+            func.params[0].ty
+        );
+        assert!(
+            !matches!(func.params[1].ty, NirType::Ptr(_)),
+            "param_4 used in `(u64)(param_4 - rbx - 4) / 16` must stay scalar: {:?}",
+            func.params[1].ty
+        );
+    }
+
+    #[test]
+    fn cast_wrapped_div_operand_keeps_scalar_role_on_local() {
+        let u64_ty = NirType::Int {
+            bits: 64,
+            signed: false,
+        };
+        let u32_ptr = NirType::Ptr(Box::new(NirType::Int {
+            bits: 32,
+            signed: false,
+        }));
+        let mut func = PreHirFunction {
+            name: "local_div_cast_scalar".to_owned(),
+            params: vec![],
+            locals: vec![
+                binding("x", u32_ptr, NirBindingOrigin::Temp),
+                binding("y", NirType::Unknown, NirBindingOrigin::Temp),
+            ],
+            body: vec![PreHirStmt::Assign {
+                lhs: PreHirLValue::Var("y".to_owned()),
+                rhs: PreHirExpr::Binary {
+                    op: PreHirBinaryOp::Div,
+                    lhs: Box::new(PreHirExpr::Cast {
+                        ty: u64_ty.clone(),
+                        expr: Box::new(PreHirExpr::Var("x".to_owned())),
+                    }),
+                    rhs: Box::new(PreHirExpr::Const(16, u64_ty.clone())),
+                    ty: u64_ty.clone(),
+                },
+            }],
+            is_64bit: true,
+            ..Default::default()
+        };
+
+        assert!(super::apply_type_inference_pass(&mut func));
+        assert_eq!(func.locals[0].ty, u64_ty);
+    }
+
+    #[test]
+    fn pointer_difference_divided_by_constant_keeps_pointer_params() {
+        let u64_ty = NirType::Int {
+            bits: 64,
+            signed: false,
+        };
+        let i64_ty = NirType::Int {
+            bits: 64,
+            signed: true,
+        };
+        let u32_ty = NirType::Int {
+            bits: 32,
+            signed: false,
+        };
+        let u32_ptr = NirType::Ptr(Box::new(u32_ty.clone()));
+        let mut func = PreHirFunction {
+            name: "ptr_diff_div".to_owned(),
+            params: vec![
+                binding("begin", u32_ptr.clone(), NirBindingOrigin::ParamIndex(0)),
+                binding("end", u32_ptr.clone(), NirBindingOrigin::ParamIndex(1)),
+            ],
+            locals: vec![
+                binding("v1", NirType::Unknown, NirBindingOrigin::Temp),
+                binding("v2", NirType::Unknown, NirBindingOrigin::Temp),
+                binding("count", NirType::Unknown, NirBindingOrigin::Temp),
+            ],
+            body: vec![
+                PreHirStmt::Assign {
+                    lhs: PreHirLValue::Var("v1".to_owned()),
+                    rhs: PreHirExpr::Load {
+                        ptr: Box::new(PreHirExpr::Var("begin".to_owned())),
+                        ty: u32_ty.clone(),
+                    },
+                },
+                PreHirStmt::Assign {
+                    lhs: PreHirLValue::Var("v2".to_owned()),
+                    rhs: PreHirExpr::Load {
+                        ptr: Box::new(PreHirExpr::Var("end".to_owned())),
+                        ty: u32_ty,
+                    },
+                },
+                PreHirStmt::Assign {
+                    lhs: PreHirLValue::Var("count".to_owned()),
+                    rhs: PreHirExpr::Binary {
+                        op: PreHirBinaryOp::Div,
+                        lhs: Box::new(PreHirExpr::Binary {
+                            op: PreHirBinaryOp::Sub,
+                            lhs: Box::new(PreHirExpr::Var("end".to_owned())),
+                            rhs: Box::new(PreHirExpr::Var("begin".to_owned())),
+                            ty: i64_ty,
+                        }),
+                        rhs: Box::new(PreHirExpr::Const(4, u64_ty.clone())),
+                        ty: u64_ty,
+                    },
+                },
+            ],
+            is_64bit: true,
+            ..Default::default()
+        };
+
+        super::apply_type_inference_pass(&mut func);
+        assert_eq!(func.params[0].ty, u32_ptr);
+        assert_eq!(func.params[1].ty, u32_ptr);
     }
 }
