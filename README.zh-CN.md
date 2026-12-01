@@ -21,6 +21,13 @@ Fission 将 ELF、PE 和 Mach-O 二进制反编译为 C:机器码通过 Ghidra �
 Fission 自己的 Rust 代码完成。它唯一的界面是 `fission_cli` 命令行,并为智能体和
 脚本提供带版本的 JSON 契约;刻意不提供 GUI。
 
+<p align="center">
+  <img src="docs/assets/demo/fission-demo.gif" alt="fission_cli 处理一个小型 x86-64 Linux 示例:info、list,反编译 switch、结构体访问和循环,再以 JSON 输出同一调用" width="900" />
+</p>
+
+当前 CLI 的真实运行画面,未经剪辑。示例的源码、构建脚本和录制脚本位于
+[`docs/assets/demo/`](docs/assets/demo/)。
+
 ## 安装
 
 **Homebrew**(macOS、Linux):
