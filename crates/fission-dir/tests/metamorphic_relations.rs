@@ -1265,9 +1265,11 @@ fn diagnostic_known_decompiler_defects_are_caught_by_metamorphic_harness() {
     let (p_o0, bin_o0) = load_fixture_elf("metamorphic_x64_o0.elf");
     let (p_o2, bin_o2) = load_fixture_elf("metamorphic_x64_o2.elf");
 
-    // Issue #1424: `diag_narrow_param_mix` at -O2 narrows `param_1` to `uchar` due to
-    // `movzbl %dil` despite full 32-bit entry uses, and converts `shrl` into signed `/ 8`.
-    // Emulator confirms O0 == O2 while O2 HIR diverges cleanly on concrete samples.
+    // Issue #1424 (fixed by the parameter-width evidence and the shift/divide
+    // signedness coercion): `diag_narrow_param_mix` at -O2 used to narrow `param_1`
+    // to `uchar` despite full 32-bit entry uses and to print the unsigned `shrl`
+    // as a signed `/ 8`. It is now a positive control: the relation must hold, so
+    // a regression of either half is caught here.
     let narrow_out = check_binary_metamorphic_pair(
         RelationKind::BinaryOptLevel,
         FixtureProperties::PURE_DEFINED,
@@ -1279,8 +1281,8 @@ fn diagnostic_known_decompiler_defects_are_caught_by_metamorphic_harness() {
         &samples,
     );
     assert!(
-        matches!(narrow_out, RelationOutcome::Diverged { ref witnesses } if !witnesses.is_empty()),
-        "diag_narrow_param_mix should expose Issue #1424 as Diverged, got {narrow_out:?}"
+        matches!(narrow_out, RelationOutcome::Passed { checked } if checked == samples.len()),
+        "diag_narrow_param_mix must hold O0 == O2 now that Issue #1424 is fixed, got {narrow_out:?}"
     );
 
     // Issue #1425 (fixed by #1428): `diag_multi_slot_buf` used to emit

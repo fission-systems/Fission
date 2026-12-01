@@ -73,14 +73,20 @@ pub(super) fn propagate_logical_shift_constraints_through_aliases(
     let mut work = Vec::new();
     for (name, items) in constraints.iter() {
         for item in items {
-            if let UseConstraint::LogicalShiftUnsigned { bits } = item {
-                work.push((name.clone(), *bits));
+            match item {
+                UseConstraint::LogicalShiftUnsigned { bits } => {
+                    work.push((name.clone(), *bits, false));
+                }
+                UseConstraint::LogicalShiftViewUnsigned { bits } => {
+                    work.push((name.clone(), *bits, true));
+                }
+                _ => {}
             }
         }
     }
     let mut seen = HashSet::default();
-    while let Some((name, bits)) = work.pop() {
-        if !seen.insert((name.clone(), bits)) {
+    while let Some((name, bits, via_view)) = work.pop() {
+        if !seen.insert((name.clone(), bits, via_view)) {
             continue;
         }
         let Some(sources) = aliases.get(&name) else {
@@ -90,8 +96,12 @@ pub(super) fn propagate_logical_shift_constraints_through_aliases(
             constraints
                 .entry(source.clone())
                 .or_default()
-                .push(UseConstraint::LogicalShiftUnsigned { bits });
-            work.push((source.clone(), bits));
+                .push(if via_view {
+                    UseConstraint::LogicalShiftViewUnsigned { bits }
+                } else {
+                    UseConstraint::LogicalShiftUnsigned { bits }
+                });
+            work.push((source.clone(), bits, via_view));
         }
     }
 }
