@@ -1272,6 +1272,7 @@ mod tests {
             name: "test_fn".to_string(),
             options: NirRenderOptions::default(),
             type_context: NirTypeContext::default(),
+            language_id: None,
         }
     }
 

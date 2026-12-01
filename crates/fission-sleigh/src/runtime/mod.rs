@@ -9,6 +9,7 @@ mod engine;
 mod frontend;
 mod function;
 mod instruction_reuse;
+mod intrinsics;
 mod lift;
 mod packed_decode;
 mod raw_decode_seed;
@@ -38,6 +39,9 @@ pub use function::{
     build_cfg_blocks, build_cfg_blocks_from_ops, build_cfg_blocks_with_hints,
     build_instruction_cfg_snapshot,
 };
+pub use intrinsics::{
+    build_default_intrinsic_registry, AARCH64_CRC32C_POLY, AARCH64_CRC32_POLY, X86_CRC32_POLY,
+};
 pub use registry::{
     CompiledRuntimeRegistry, ExecutionEngineKey, ProcessorDescriptor, RuntimeEntrySelection,
     RuntimeEntrySelectionError, RuntimeEntrySelectionSource, RuntimeFrontendDescriptor,
@@ -45,10 +49,24 @@ pub use registry::{
 };
 pub use spine::{LanguageRuntime, ProcessorRuntimeProfile, RuntimeAttemptReport, RuntimeEndian};
 
-/// The two tables the emulator reads out of a packaged `.sla`.
+/// The tables the emulator/lifter read out of a packaged `.sla`.
 struct SlaRuntimeMaps {
     registers: HashMap<String, (u64, u64, u32)>,
     userops: BTreeMap<u32, String>,
+    spec_version: String,
+}
+
+fn compute_sla_spec_version(bytes: &[u8]) -> String {
+    // Deterministic 128-bit FNV-1a fingerprint + byte length so any .sla edit
+    // produces a distinct version string without external hash dependencies.
+    const FNV_OFFSET_BASIS: u128 = 0x6c62272e07bb0142_62b821756295c58d;
+    const FNV_PRIME: u128 = 0x0000000001000000_000000000000013b;
+    let mut hash = FNV_OFFSET_BASIS;
+    for &b in bytes {
+        hash ^= u128::from(b);
+        hash = hash.wrapping_mul(FNV_PRIME);
+    }
+    format!("sla-{hash:032x}-len{}", bytes.len())
 }
 
 /// Which `.sla` a cached [`SlaRuntimeMaps`] was parsed from: its resolved
@@ -82,9 +100,14 @@ static SLA_RUNTIME_MAP_PARSES: std::sync::atomic::AtomicUsize =
     std::sync::atomic::AtomicUsize::new(0);
 
 fn sla_runtime_maps(load_spec: &BinaryLoadSpec) -> Option<std::sync::Arc<SlaRuntimeMaps>> {
-    use crate::compiler::{packaged_sla_for_entry_spec, sla::load_construct_templates_from_sla};
+    sla_runtime_maps_for_language(load_spec.pair.language_id.as_str())
+}
 
-    let language_id = load_spec.pair.language_id.as_str();
+fn sla_runtime_maps_for_language(language_id: &str) -> Option<std::sync::Arc<SlaRuntimeMaps>> {
+    use crate::compiler::{
+        packaged_sla_for_entry_spec, sla::load_construct_templates_from_sla_bytes,
+    };
+
     let entry = crate::compiler::runtime_entry_specs()
         .ok()?
         .iter()
@@ -106,7 +129,11 @@ fn sla_runtime_maps(load_spec: &BinaryLoadSpec) -> Option<std::sync::Arc<SlaRunt
         return Some(maps.clone());
     }
 
-    let library = load_construct_templates_from_sla(&identity.path).ok()?;
+    // One read feeds both the version fingerprint and the table decode.
+    let sla_bytes = std::fs::read(&identity.path).ok()?;
+    let spec_version = compute_sla_spec_version(&sla_bytes);
+    let library = load_construct_templates_from_sla_bytes(&identity.path, &sla_bytes).ok()?;
+    drop(sla_bytes);
     #[cfg(test)]
     SLA_RUNTIME_MAP_PARSES.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     let maps = std::sync::Arc::new(SlaRuntimeMaps {
@@ -121,6 +148,7 @@ fn sla_runtime_maps(load_spec: &BinaryLoadSpec) -> Option<std::sync::Arc<SlaRunt
             })
             .collect(),
         userops: library.userops,
+        spec_version,
     });
     Some(
         cache
@@ -154,6 +182,36 @@ pub fn userop_map_for_load_spec(
     load_spec: &BinaryLoadSpec,
 ) -> Option<std::collections::BTreeMap<u32, String>> {
     Some(sla_runtime_maps(load_spec)?.userops.clone())
+}
+
+/// Return the deterministic content version string for the packaged `.sla` backing
+/// `load_spec`, used to version-scope typed intrinsic contracts.
+pub fn sla_spec_version_for_load_spec(load_spec: &BinaryLoadSpec) -> Option<String> {
+    Some(sla_runtime_maps(load_spec)?.spec_version.clone())
+}
+
+/// Build the typed, version-scoped [`fission_pcode_ir::IntrinsicRegistry`] from the
+/// packaged `.sla` userop table for `load_spec` and the caller's backend capability matrix.
+pub fn intrinsic_registry_for_load_spec(
+    load_spec: &BinaryLoadSpec,
+    backend: &fission_pcode_ir::BackendIntrinsicCapabilities,
+) -> Option<fission_pcode_ir::IntrinsicRegistry> {
+    intrinsic_registry_for_language(load_spec.pair.language_id.as_str(), backend)
+}
+
+/// Same as [`intrinsic_registry_for_load_spec`], keyed by the Ghidra language id alone (the
+/// `.sla` is selected by language id only), for callers that carry just the id.
+pub fn intrinsic_registry_for_language(
+    language_id: &str,
+    backend: &fission_pcode_ir::BackendIntrinsicCapabilities,
+) -> Option<fission_pcode_ir::IntrinsicRegistry> {
+    let maps = sla_runtime_maps_for_language(language_id)?;
+    let scope = fission_pcode_ir::IntrinsicScope::new(language_id, maps.spec_version.as_str());
+    Some(build_default_intrinsic_registry(
+        scope,
+        &maps.userops,
+        backend,
+    ))
 }
 
 const DEFAULT_FUNCTION_INSTRUCTION_LIMIT: usize = 512;

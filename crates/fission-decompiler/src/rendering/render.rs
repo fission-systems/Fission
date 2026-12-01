@@ -8,6 +8,7 @@ use crate::{
     render_nir_with_context_output,
 };
 use fission_loader::loader::LoadedBinary;
+use fission_pcode::{BackendIntrinsicCapabilities, PcodeOpcode};
 use fission_static::analysis::decomp::facts::FactStore;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::time::Instant;
@@ -78,6 +79,47 @@ fn optimize_pcode_with_backup(
     Ok(())
 }
 
+/// Userop implementations this build can vouch for with verification evidence.
+///
+/// None yet: the emulator models some userops' effects, but nothing here proves a *pure* userop's
+/// value semantics, and absence of evidence cannot upgrade assurance. Until a backend registers
+/// `Verified` entries, [`optimizer_for_request`] never lets dead-code elimination remove a
+/// `CallOther`, which is the behaviour before the contracts existed.
+pub(crate) fn production_intrinsic_capabilities() -> BackendIntrinsicCapabilities {
+    BackendIntrinsicCapabilities::new()
+}
+
+/// Build the optimizer for one request, attaching the version-scoped userop contracts of the
+/// language the p-code was lifted under (the one real consumer of `fission-pcode-ir`'s
+/// `IntrinsicRegistry`: dead-code elimination of unused, verified-pure `CallOther` ops).
+///
+/// The registry is skipped when it cannot change the result -- no language id, no `CallOther` in
+/// the function, or no backend-verified userop -- because building it parses the language's
+/// `.sla`.
+pub(crate) fn optimizer_for_request(
+    pcode: &PcodeFunction,
+    language_id: Option<&str>,
+    capabilities: &BackendIntrinsicCapabilities,
+) -> PcodeOptimizer {
+    let optimizer = PcodeOptimizer::new(PcodeOptimizerConfig::default());
+    let Some(language_id) = language_id else {
+        return optimizer;
+    };
+    if !capabilities.any_verified()
+        || !pcode
+            .blocks
+            .iter()
+            .flat_map(|block| &block.ops)
+            .any(|op| op.opcode == PcodeOpcode::CallOther)
+    {
+        return optimizer;
+    }
+    match fission_sleigh::runtime::intrinsic_registry_for_language(language_id, capabilities) {
+        Some(registry) => optimizer.with_intrinsics(registry),
+        None => optimizer,
+    }
+}
+
 pub(crate) fn nir_diag_stage(address: u64, stage: &str, start: Instant) {
     if std::env::var_os("FISSION_PREVIEW_DIAG").is_some() {
         eprintln!(
@@ -118,6 +160,7 @@ pub(crate) fn make_nir_request(
         name: name.to_string(),
         options,
         type_context,
+        language_id: None,
     }
 }
 
@@ -471,7 +514,11 @@ pub(crate) fn render_nir_request(
                 std::io::Write::write_all(&mut f, b"[mlil-preview] stage=before_optimize\n")
             });
     }
-    let mut optimizer = PcodeOptimizer::new(PcodeOptimizerConfig::default());
+    let mut optimizer = optimizer_for_request(
+        &pcode,
+        request.language_id.as_deref(),
+        &production_intrinsic_capabilities(),
+    );
     let optimize_start = Instant::now();
     let optimize_result = optimize_pcode_with_backup(&mut pcode, |fn_ir| {
         optimizer.optimize(fn_ir);
@@ -609,7 +656,10 @@ pub(crate) fn render_nir_from_json_with_type_context(
         && !enforce_auto_gate
         && !auto_gate_eligible
         && std::env::var_os("FISSION_FORCE_IN_PROCESS").is_none();
-    let request = make_nir_request(pcode_json, address, name, options, type_context);
+    let mut request = make_nir_request(pcode_json, address, name, options, type_context);
+    request.language_id = binary
+        .load_spec()
+        .map(|spec| spec.pair.language_id.as_str().to_string());
 
     if should_use_worker {
         let worker_timeout_ms = nir_worker_timeout_ms(timeout_ms);
@@ -875,5 +925,104 @@ mod tests {
             "{}",
             isolated_err.1
         );
+    }
+
+    fn crc32_dead_function(userop_id: u32) -> PcodeFunction {
+        use fission_pcode::{PcodeBasicBlock, PcodeOp, PcodeOpcode, Varnode};
+        let unique = |offset: u64, size: u32| Varnode {
+            space_id: 3,
+            offset,
+            size,
+            is_constant: false,
+            constant_val: 0,
+        };
+        PcodeFunction {
+            blocks: vec![PcodeBasicBlock {
+                index: 0,
+                start_address: 0x1000,
+                successors: vec![],
+                ops: vec![
+                    PcodeOp {
+                        seq_num: 0,
+                        opcode: PcodeOpcode::CallOther,
+                        address: 0x1000,
+                        output: Some(unique(0, 4)),
+                        inputs: vec![
+                            Varnode::constant(i64::from(userop_id), 4),
+                            unique(8, 4),
+                            unique(16, 4),
+                        ],
+                        asm_mnemonic: None,
+                    },
+                    PcodeOp {
+                        seq_num: 1,
+                        opcode: PcodeOpcode::Return,
+                        address: 0x1004,
+                        output: None,
+                        inputs: vec![],
+                        asm_mnemonic: None,
+                    },
+                ],
+            }],
+        }
+    }
+
+    fn x86_crc32_userop_id() -> u32 {
+        let spec = BinaryLoadSpec::new("ELF", 0, "x86:LE:64:default", "gcc", "unit-test");
+        fission_sleigh::runtime::userop_map_for_load_spec(&spec)
+            .expect("x86-64 userop table")
+            .into_iter()
+            .find(|(_, name)| name == "crc32")
+            .map(|(id, _)| id)
+            .expect("x86 crc32 userop")
+    }
+
+    fn verified_x86_crc32() -> BackendIntrinsicCapabilities {
+        let mut caps = BackendIntrinsicCapabilities::new();
+        caps.register(
+            "x86",
+            "crc32",
+            fission_pcode::ImplementationAvailability::Verified {
+                backend: "unit-test".to_string(),
+            },
+        );
+        caps
+    }
+
+    /// The request path's optimizer removes an unused `crc32` CallOther only when the lifting
+    /// language is known AND the backend verifies the userop; every other combination keeps it.
+    #[test]
+    fn optimizer_for_request_removes_dead_verified_callother_only_with_evidence() {
+        let id = x86_crc32_userop_id();
+        let language = Some("x86:LE:64:default");
+        let run = |language: Option<&str>, caps: &BackendIntrinsicCapabilities| {
+            let mut pcode = crc32_dead_function(id);
+            let mut optimizer = optimizer_for_request(&pcode, language, caps);
+            optimizer.optimize(&mut pcode);
+            pcode.blocks[0].ops.len()
+        };
+
+        assert_eq!(run(language, &verified_x86_crc32()), 1, "verified: removed");
+        assert_eq!(
+            run(language, &production_intrinsic_capabilities()),
+            2,
+            "production backend verifies nothing: kept"
+        );
+        assert_eq!(
+            run(None, &verified_x86_crc32()),
+            2,
+            "unknown language: kept"
+        );
+        // The same numeric id means something else (or nothing) under another language.
+        assert_eq!(
+            run(Some("AARCH64:LE:64:v8A"), &verified_x86_crc32()),
+            2,
+            "other language: kept"
+        );
+    }
+
+    #[test]
+    fn production_backend_verifies_no_userop() {
+        assert!(!production_intrinsic_capabilities().any_verified());
     }
 }

@@ -27,6 +27,11 @@ use super::memory::{MemoryError, MemoryRegion};
 #[cfg_attr(not(any(target_os = "linux", target_os = "macos")), allow(dead_code))]
 pub(crate) mod trap;
 
+// Pure procfs start-time parsing and lifetime-token format for the Linux
+// backends; compiled everywhere so its tests run on every host.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub(crate) mod proc_identity;
+
 // The byte layouts the Windows backend reads; compiled everywhere so their
 // tests run on every host.
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
@@ -38,9 +43,9 @@ pub mod windows;
 #[cfg(target_os = "windows")]
 pub use windows::{WindowsDebugger as PlatformDebugger, WindowsMemory, enumerate_processes};
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 pub mod linux;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 pub use linux::{LinuxDebugger as PlatformDebugger, LinuxMemory, enumerate_processes};
 
 #[cfg(target_os = "macos")]
@@ -117,7 +122,7 @@ pub trait PlatformMemory: Send {
 #[cfg(target_os = "windows")]
 pub type PlatformMemoryImpl = WindowsMemory;
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 pub type PlatformMemoryImpl = LinuxMemory;
 
 #[cfg(target_os = "macos")]

@@ -43,7 +43,7 @@ pub mod resource_roots {
     pub use crate::core::resource_roots::*;
 }
 
-/// Resolved resource paths ([`ResourceProvider`]).
+/// Resolved resource paths ([`crate::core::resources::ResourceProvider`]).
 pub mod resources {
     pub use crate::core::resources::*;
 }
