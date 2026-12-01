@@ -11,7 +11,7 @@ the host.
 |---|---|---|---|
 | `TrustedNative` | Dynamic libraries (`.so`/`.dylib`/`.dll`) or host-registered Rust `FissionPlugin` | **Full host process privileges** (same address space and allocator contract) | **Not sandboxed.** Requires explicit operator opt-in (`PluginSecurityPolicy`), approved origin directory (never target binary dir), and verified manifest SHA-256 + `NATIVE_PLUGIN_ABI_VERSION`. |
 | `ConstrainedScript` | Rhai runtime (`crates/fission-script`) using `Engine::new_raw` | Curated host API (`binary`, `emit`, optional `machine`) and integer/array/string/op/output limits (`set_max_modules(0)`) | **Constrained host bindings, not OS isolation.** Shares the host process. |
-| `IsolatedExternalWorker` | External SDK child process (`crates/fission-plugin/src/worker.rs`) over bounded stdio JSON-RPC | Zero direct host memory access; all host requests mediated by `SessionAuthorizer` | **Process + resource separation.** Cleared environment, stdio-only transport, POSIX `setrlimit` caps (`RLIMIT_CPU`, `RLIMIT_NOFILE`, `RLIMIT_FSIZE`, optional `RLIMIT_AS`), bounded request/response frames, timeouts, and fail-closed `require_kernel_sandbox` option when kernel MAC confinement (seccomp/Landlock/Seatbelt) is absent. |
+| `IsolatedExternalWorker` | External SDK child process (`crates/fission-plugin/src/worker.rs`) over bounded stdio JSON-RPC | Zero direct host memory access; all host requests mediated by `SessionAuthorizer` | **Process + resource separation.** Cleared environment, stdio-only transport, POSIX `setrlimit` caps (`RLIMIT_CPU`, `RLIMIT_NOFILE`, `RLIMIT_FSIZE`, `RLIMIT_NPROC`, optional `RLIMIT_AS`), inherited descriptors marked close-on-exec, own process group killed as a tree, bounded request/response frames and read queue, a request deadline that also covers writes to the worker, and fail-closed `require_kernel_sandbox` option when kernel MAC confinement (seccomp/Landlock/Seatbelt) is absent. |
 
 ## Core Rules
 
@@ -33,3 +33,28 @@ the host.
 4. **Explicit reporting of unsupported OS isolation.**
    - `OsConfinementReport` explicitly records `kernel_sandbox_active: false` and lists `unsupported_protections` when kernel MAC confinement is unavailable on the platform/runner.
    - Callers that require kernel MAC confinement set `ExternalWorkerConfig { require_kernel_sandbox: true, .. }` to fail closed with `WorkerError::UnsupportedIsolation`.
+
+5. **Origin checks use canonical paths only.**
+   - `authorize_native_load` canonicalizes the candidate and every approved root and compares only those. `approved/../outside/x.dylib` and a symlink inside an approved directory that points outside it are rejected as `UnapprovedOrigin`. A path that cannot be canonicalized fails closed.
+   - Denied origins are matched conservatively (either spelling inside a denied directory denies), since over-denying cannot widen access.
+
+6. **The verified bytes are the loaded bytes.**
+   - The artifact is opened once, hashed from that read, and written to a private `0700` staging directory. `VerifiedNativeArtifact::staged_path()` is what must be passed to `dlopen`; the original path is never re-resolved after the check, so swapping it afterwards has no effect. `PluginManager` keeps the staged copy alive for as long as the library is mapped and removes it afterwards.
+   - **Outside the guarantee:** libraries the plugin links against (resolved by the OS loader), sibling files located via the plugin's own path (the loaded copy lives in a temp directory), and code that runs from constructors/initializers on load. A verified `TrustedNative` plugin is still full host-privilege code.
+   - External worker executables are hash-checked only when `ExternalWorkerConfig::executable_sha256` is set; the worker then runs a private `0500` copy of the hashed bytes. When it is not set the executable is an operator-supplied path and is **not** integrity-checked. Interpreter scripts passed as arguments are likewise not pinned.
+
+7. **Worker teardown cannot be stalled by the worker.**
+   - The worker is spawned as its own process-group leader (Unix); timeout, cancel, crash and `Drop` send `SIGKILL` to the whole group, so descendants that did not call `setsid`/`setpgid` die with it. A descendant that escapes the group is **not** killed and can keep running; teardown still returns within a bounded grace period and detaches the I/O threads rather than waiting for its pipes to close.
+   - Writes to the worker's stdin happen on a helper thread under the request deadline, so a worker that never reads its stdin yields `WorkerError::Timeout` instead of blocking `invoke`.
+   - The stdout reader buffers at most 32 lines of at most `max_response_bytes` each; a worker that outruns the host is killed with a protocol error rather than growing host memory.
+
+## What the worker is and is not confined from
+
+Enforced (Unix): cleared environment; stdio-only transport; descriptors above stderr are not inherited; `RLIMIT_CPU` (30 s default), `RLIMIT_NOFILE` (128), `RLIMIT_FSIZE` (0, i.e. it cannot create non-empty files), `RLIMIT_NPROC` (default 0: no `fork`/`clone`, which also forbids threads - set `ExternalWorkerLimits::max_processes` for workers that need them; the kernel does not enforce it for root or `CAP_SYS_RESOURCE`).
+
+**Not** confined, and reported as such in `OsConfinementReport::unsupported_protections`:
+
+- **Filesystem:** the worker can read anything its user can read. `RLIMIT_FSIZE` only bounds the size of files it writes.
+- **Network:** the worker may open sockets.
+- **Resident memory:** there is **no RSS cap** - `RLIMIT_RSS` is not enforced by the Linux or macOS kernels. The only memory bound is `RLIMIT_AS` via `address_space_limit_bytes`, which is **off by default** because address-space caps break runtimes that reserve large virtual ranges (Go, JVM, sanitizers). Set it for workers that tolerate it.
+- Kernel MAC (seccomp/Landlock/Seatbelt) is not implemented; use `require_kernel_sandbox: true` to fail closed where that matters.

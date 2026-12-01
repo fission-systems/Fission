@@ -195,13 +195,135 @@ pub fn compute_file_sha256(path: &Path) -> std::io::Result<String> {
         }
         hasher.update(&buf[..read]);
     }
+    Ok(hex_digest(hasher))
+}
+
+fn hex_digest(hasher: Sha256) -> String {
     let digest = hasher.finalize();
     let mut hex = String::with_capacity(64);
     for byte in digest {
         use fmt::Write;
         let _ = write!(&mut hex, "{byte:02x}");
     }
-    Ok(hex)
+    hex
+}
+
+/// Upper bound on an artifact the host will stage and hash in one pass.
+const MAX_STAGED_ARTIFACT_BYTES: u64 = 1 << 30;
+
+/// A private, host-owned copy of a verified artifact.
+///
+/// The copy is made from the *same bytes that were hashed* (the file is opened once and
+/// read once), and lives in a freshly created `0700` directory. Loading or executing the
+/// copy rather than re-resolving the original path closes the time-of-check/time-of-use
+/// window in which the original could be swapped after verification. The directory is
+/// removed on drop; on Windows a mapped library cannot be deleted, so the guard must be
+/// kept alive for as long as the library is loaded.
+#[derive(Debug)]
+pub struct StagedArtifact {
+    dir: PathBuf,
+    path: PathBuf,
+}
+
+impl StagedArtifact {
+    /// Location of the private copy (named after the original file so loaders that inspect
+    /// the extension keep working).
+    #[must_use]
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl PartialEq for StagedArtifact {
+    fn eq(&self, other: &Self) -> bool {
+        self.path == other.path
+    }
+}
+
+impl Eq for StagedArtifact {}
+
+impl Drop for StagedArtifact {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+/// Read `path` exactly once, hash those bytes, and stage them in a private directory.
+///
+/// Returns the staged copy and the SHA-256 of the bytes it contains. `executable` marks
+/// the copy `0500` instead of `0400`.
+pub(crate) fn stage_and_hash(
+    path: &Path,
+    executable: bool,
+) -> Result<(StagedArtifact, String), PolicyError> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+
+    let io_err = |e: std::io::Error| PolicyError::IoError(e.to_string());
+    let file = File::open(path).map_err(|e| match e.kind() {
+        std::io::ErrorKind::NotFound => PolicyError::ArtifactNotFound(path.to_path_buf()),
+        _ => io_err(e),
+    })?;
+    let meta = file.metadata().map_err(io_err)?;
+    if !meta.is_file() {
+        return Err(PolicyError::NotARegularFile(path.to_path_buf()));
+    }
+    let mut bytes = Vec::new();
+    file.take(MAX_STAGED_ARTIFACT_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(io_err)?;
+    if bytes.len() as u64 > MAX_STAGED_ARTIFACT_BYTES {
+        return Err(PolicyError::IoError(format!(
+            "artifact exceeds the {MAX_STAGED_ARTIFACT_BYTES}-byte staging limit"
+        )));
+    }
+    let mut hasher = Sha256::new();
+    hasher.update(&bytes);
+    let sha256 = hex_digest(hasher);
+
+    let name = path
+        .file_name()
+        .ok_or_else(|| PolicyError::IoError("artifact path has no file name".into()))?;
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let dir = std::env::temp_dir().join(format!(
+        "fission-plugin-{}-{nanos:x}-{}",
+        std::process::id(),
+        COUNTER.fetch_add(1, Ordering::Relaxed)
+    ));
+    {
+        let mut builder = std::fs::DirBuilder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+        // `create` (non-recursive) fails if the name already exists, so a pre-planted
+        // directory or symlink is never reused.
+        builder.create(&dir).map_err(io_err)?;
+    }
+    // From here on the guard owns cleanup, including on the error paths below.
+    let staged_path = dir.join(name);
+    let staged = StagedArtifact {
+        dir,
+        path: staged_path,
+    };
+    {
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(if executable { 0o500 } else { 0o400 });
+        }
+        #[cfg(not(unix))]
+        let _ = executable;
+        let mut out = options.open(&staged.path).map_err(io_err)?;
+        std::io::Write::write_all(&mut out, &bytes).map_err(io_err)?;
+        out.sync_all().map_err(io_err)?;
+    }
+    Ok((staged, sha256))
 }
 
 /// Failure from enforcing [`PluginSecurityPolicy`].
@@ -290,10 +412,38 @@ impl fmt::Display for PolicyError {
 impl std::error::Error for PolicyError {}
 
 /// Evidence returned when a native library passed origin, manifest, and digest checks.
-#[derive(Debug, Clone, PartialEq, Eq)]
+///
+/// Load [`VerifiedNativeArtifact::staged_path`], never [`canonical_path`](Self::canonical_path):
+/// the staged copy contains exactly the bytes that were hashed, whereas the original path
+/// can be replaced after verification.
+///
+/// # Guarantee boundary
+///
+/// The digest covers this one file. Libraries it links against (resolved by the OS loader),
+/// and code that runs from constructors/initializers when the library is mapped, are
+/// outside the guarantee: a verified plugin is still full host-privilege code
+/// ([`PluginTrustTier::TrustedNative`]).
+#[derive(Debug)]
 pub struct VerifiedNativeArtifact {
+    /// Canonical location the artifact was read from (for diagnostics and provenance).
     pub canonical_path: PathBuf,
     pub sha256: String,
+    staged: StagedArtifact,
+}
+
+impl VerifiedNativeArtifact {
+    /// Private copy of the verified bytes; this is the path that must be passed to `dlopen`.
+    #[must_use]
+    pub fn staged_path(&self) -> &Path {
+        self.staged.path()
+    }
+
+    /// Hand over the staging guard so it can outlive this value (it must stay alive as long
+    /// as the library is mapped).
+    #[must_use]
+    pub fn into_staged(self) -> StagedArtifact {
+        self.staged
+    }
 }
 
 fn canonicalize_best_effort(path: &Path) -> PathBuf {
@@ -420,34 +570,37 @@ impl PluginSecurityPolicy {
             return Err(PolicyError::NativePluginsDisabled);
         }
 
-        let candidate = canonicalize_best_effort(path);
+        // Origin checks compare *canonical* paths only: `approved/../outside/x` and a symlink
+        // inside an approved directory both resolve to their real location before the
+        // comparison. If the path cannot be canonicalized the load fails closed.
+        let candidate = match std::fs::canonicalize(path) {
+            Ok(canon) => canon,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                return Err(PolicyError::ArtifactNotFound(path.to_path_buf()));
+            }
+            Err(err) => return Err(PolicyError::IoError(err.to_string())),
+        };
         for denied in &self.denied_origins {
-            if candidate.starts_with(denied) || path.starts_with(denied) {
+            // Denials are matched conservatively: either spelling being inside a denied
+            // directory is enough, since over-denying cannot widen access.
+            if candidate.starts_with(denied)
+                || path.starts_with(denied)
+                || std::fs::canonicalize(denied).is_ok_and(|d| candidate.starts_with(d))
+            {
                 return Err(PolicyError::DeniedOrigin(candidate));
             }
         }
 
-        let in_approved = self
-            .approved_origins
-            .iter()
-            .any(|root| candidate.starts_with(root) || path.starts_with(root));
+        let in_approved = self.approved_origins.iter().any(|root| {
+            // Re-canonicalize the root at check time; an unresolvable root approves nothing.
+            std::fs::canonicalize(root).is_ok_and(|root| candidate.starts_with(root))
+        });
         if !in_approved {
             return Err(PolicyError::UnapprovedOrigin(candidate));
         }
 
-        let meta = match std::fs::metadata(&candidate) {
-            Ok(meta) => meta,
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-                return Err(PolicyError::ArtifactNotFound(candidate));
-            }
-            Err(err) => return Err(PolicyError::IoError(err.to_string())),
-        };
-        if !meta.is_file() {
-            return Err(PolicyError::NotARegularFile(candidate));
-        }
-
-        let actual_sha256 =
-            compute_file_sha256(&candidate).map_err(|e| PolicyError::IoError(e.to_string()))?;
+        // Open once: the bytes that are hashed are the bytes that get staged and loaded.
+        let (staged, actual_sha256) = stage_and_hash(&candidate, false)?;
 
         match manifest {
             Some(m) => {
@@ -486,6 +639,7 @@ impl PluginSecurityPolicy {
         Ok(VerifiedNativeArtifact {
             canonical_path: candidate,
             sha256: actual_sha256,
+            staged,
         })
     }
 }

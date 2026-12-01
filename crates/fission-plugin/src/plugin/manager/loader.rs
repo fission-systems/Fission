@@ -109,7 +109,7 @@ impl PluginManager {
             .authorize_native_load(path, manifest)
             .map_err(|err| format!("Failed to open plugin {:?}: {err}", path))?;
 
-        let library = unsafe { libloading::Library::new(&verified.canonical_path) }
+        let library = unsafe { libloading::Library::new(verified.staged_path()) }
             .map_err(|error| format!("Failed to open plugin {:?}: {error}", path))?;
 
         if let Ok(abi_fn) = unsafe { library.get::<PluginAbiVersion>(PLUGIN_ABI_VERSION_SYMBOL) } {
@@ -205,7 +205,9 @@ impl PluginManager {
             instance: Some(plugin),
             library: Some(library),
             destroy,
-            state: None,
+            // Keeps the staged copy alive for as long as the library is mapped (required on
+            // Windows); `state` is declared after `library`, so it drops after the unmap.
+            state: Some(Box::new(verified.into_staged())),
         };
 
         self.plugins.insert(plugin_id.clone(), loaded);
