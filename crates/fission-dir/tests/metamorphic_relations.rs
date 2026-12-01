@@ -1428,6 +1428,7 @@ fn native_host_fixture_pairs_establish_relation_independently() {
     let host_isa = format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH);
     let mut host_den_opt = fission_dir::metamorphic::RelationDenominator::default();
     let mut unexpected_divergences: Vec<String> = Vec::new();
+    let mut passed_per_fn: Vec<(&str, usize)> = Vec::new();
 
     for fn_name in ["u32_branch_mix", "u32_bounded_crc", "u32_write_byte"] {
         for s in &samples {
@@ -1446,118 +1447,47 @@ fn native_host_fixture_pairs_establish_relation_independently() {
 
         // Exercise each Fission host binary decompilation against its own native result,
         // separating supported checks from Unsupported/Diverged outcomes transparently.
-        let check_one_host_bin = |bin_path: &Path| -> RelationOutcome {
-            let Ok(host_bin) = LoadedBinary::from_file(bin_path) else {
-                return RelationOutcome::Unsupported {
-                    reason: format!("host binary loader failed for {}", bin_path.display()),
-                };
-            };
-            let addr = entry_of(&host_bin, fn_name);
-            let facts = FactStore::from_binary(&host_bin);
-            let func_info = FunctionInfo {
-                name: fn_name.to_string(),
-                address: addr,
-                ..Default::default()
-            };
-            let Ok(pair) = decompile_one(&host_bin, &facts, &func_info) else {
-                return RelationOutcome::Unsupported {
-                    reason: format!("host decompile failed for {fn_name}"),
-                };
-            };
-            if pair.hir.params.len() != 2 {
-                return RelationOutcome::Unsupported {
-                    reason: format!(
-                        "{host_isa} {fn_name}: recovered {} params (expected 2)",
-                        pair.hir.params.len()
-                    ),
-                };
-            }
-            let scratch = 0x7000_0000u64;
-            let mut witnesses = Vec::new();
-            for (idx, s) in samples.iter().enumerate() {
-                let args: [u64; 2] = match fn_name {
-                    "u32_branch_mix" => [u64::from(s.arg0), u64::from(s.arg1)],
-                    _ => [scratch, u64::from(s.arg0)],
-                };
-                let hir_args: Vec<i64> = args
-                    .iter()
-                    .zip(&pair.hir.params)
-                    .map(|(&w, p)| normalize(w as i64, &p.ty))
-                    .collect();
-                let image: Vec<(u64, u8)> = s
-                    .initial_buffer
-                    .iter()
-                    .enumerate()
-                    .map(|(i, &b)| (scratch + i as u64, b))
-                    .collect();
-                let Ok(run) = run_hir(
-                    &pair.hir.body,
-                    &pair.hir.params,
-                    &pair.hir.locals,
-                    &hir_args,
-                    &World {
-                        image: &image,
-                        ..World::default()
-                    },
-                ) else {
-                    return RelationOutcome::Unsupported {
-                        reason: format!("{host_isa} {fn_name}: run_hir unsupported construct"),
-                    };
-                };
-                let Some(ret) = run.ret else {
-                    return RelationOutcome::Unsupported {
-                        reason: format!("{host_isa} {fn_name}: HIR returned None"),
-                    };
-                };
-                let mut hir_buf = s.initial_buffer;
-                for (i, slot) in hir_buf.iter_mut().enumerate() {
-                    if let Some(&b) = run.writes.get(&(scratch + i as u64)) {
-                        *slot = b;
-                    }
-                }
-                let hir_obs = SemanticObservation {
-                    return_value: ret as u32,
-                    buffer: hir_buf,
-                };
-                let native_obs = exec_native_fixture(bin_path, fn_name, s);
-                if hir_obs != native_obs {
-                    witnesses.push(MetamorphicWitness {
-                        sample_index: idx,
-                        sample: s.clone(),
-                        detail: format!(
-                            "{host_isa} {fn_name}: hir={hir_obs:?} != native={native_obs:?}"
-                        ),
-                    });
-                }
-            }
-            if witnesses.is_empty() {
-                RelationOutcome::Passed {
-                    checked: samples.len(),
-                }
-            } else {
-                RelationOutcome::Diverged { witnesses }
-            }
+        let check_one_host_bin = |bin_path: &Path| {
+            check_host_fixture_hir(bin_path, fn_name, &host_isa, &samples, &|s| {
+                exec_native_fixture(bin_path, fn_name, s)
+            })
         };
 
-        let r0 = check_one_host_bin(&native_o0);
-        let r2 = check_one_host_bin(&native_o2);
-        let rl = check_one_host_bin(&native_layout);
+        let (r0, _) = check_one_host_bin(&native_o0);
+        let (r2, symptom2) = check_one_host_bin(&native_o2);
+        let (rl, symptoml) = check_one_host_bin(&native_layout);
         host_den_opt.record(&r0);
         host_den_opt.record(&r2);
         host_den_opt.record(&rl);
-        for (variant, outcome) in [("o0", &r0), ("o2", &r2), ("layout", &rl)] {
+        for (variant, outcome, symptom) in [
+            ("o0", &r0, &BTreeSet::new()),
+            ("o2", &r2, &symptom2),
+            ("layout", &rl, &symptoml),
+        ] {
             if let RelationOutcome::Diverged { witnesses } = outcome {
+                // A cell is excused only when it is on the known-defect list AND every
+                // witness shows that defect's symptom, so a different wrong answer in
+                // the same cell still fails.
+                let all_symptom = witnesses.iter().all(|w| symptom.contains(&w.sample_index));
                 match known_host_divergence(&host_isa, fn_name, variant) {
-                    Some(issue) => eprintln!(
+                    Some(issue) if all_symptom => eprintln!(
                         "Known host divergence {issue}: {host_isa} `{fn_name}` {variant} \
                          ({} witnesses)",
                         witnesses.len()
                     ),
-                    None => unexpected_divergences
+                    _ => unexpected_divergences
                         .push(format!("{host_isa} {fn_name} {variant}: {witnesses:?}")),
                 }
             }
         }
+        // Passed counts per function: a host-wide `Unsupported` regression (a dropped
+        // recovered parameter, a failed decompile) would otherwise leave every cell
+        // "not diverged" and the test green.
+        let passed_cells = [&r0, &r2, &rl]
+            .iter()
+            .filter(|o| matches!(o, RelationOutcome::Passed { .. }))
+            .count();
+        passed_per_fn.push((fn_name, passed_cells));
         eprintln!(
             "Host native vs Fission ({host_isa}) `{fn_name}`: o0={} o2={} layout={}",
             r0.category(),
@@ -1566,11 +1496,192 @@ fn native_host_fixture_pairs_establish_relation_independently() {
         );
     }
     assert_eq!(host_den_opt.total, 9);
+    for (fn_name, passed) in &passed_per_fn {
+        assert!(
+            *passed >= 1,
+            "{host_isa} `{fn_name}`: no variant passed against native execution \
+             ({host_den_opt:?}); every cell was Unsupported, Diverged or rejected, so the \
+             independent check established nothing for this function"
+        );
+    }
     assert!(
         unexpected_divergences.is_empty(),
         "host baseline fixtures diverged against native execution outside the known-defect list \
          ({host_den_opt:?}): {unexpected_divergences:#?}"
     );
+}
+
+/// FNV-1a offset basis: the value `u32_bounded_crc` holds before its loop runs.
+const CRC_INIT: u32 = 0x811c_9dc5;
+
+/// Source-level reference for `u32_bounded_crc`, written independently of the
+/// decompiler and of the emulator (the fixture never writes its buffer).
+fn reference_bounded_crc(sample: &MetamorphicSample) -> SemanticObservation {
+    let mut acc = CRC_INIT;
+    for i in 0..(sample.arg0 & 3) {
+        acc ^= u32::from(sample.initial_buffer[i as usize]);
+        acc = acc.wrapping_mul(16_777_619);
+    }
+    SemanticObservation {
+        return_value: acc,
+        buffer: sample.initial_buffer,
+    }
+}
+
+/// Issue #1476's symptom: the HIR returns the pre-loop accumulator constant while the
+/// reference/native result differs, with the buffer untouched on both sides.
+fn is_issue_1476_symptom(
+    fn_name: &str,
+    hir: &SemanticObservation,
+    expected: &SemanticObservation,
+) -> bool {
+    fn_name == "u32_bounded_crc"
+        && hir.return_value == CRC_INIT
+        && expected.return_value != CRC_INIT
+        && hir.buffer == expected.buffer
+}
+
+/// Decompile `fn_name` from `bin_path`, run its HIR on every sample and compare with
+/// `expected(sample)`. The second result is the set of sample indices whose divergence
+/// is exactly Issue #1476's symptom.
+fn check_host_fixture_hir(
+    bin_path: &Path,
+    fn_name: &str,
+    host_isa: &str,
+    samples: &[MetamorphicSample],
+    expected: &dyn Fn(&MetamorphicSample) -> SemanticObservation,
+) -> (RelationOutcome, BTreeSet<usize>) {
+    let unsupported = |reason: String| (RelationOutcome::Unsupported { reason }, BTreeSet::new());
+    let Ok(host_bin) = LoadedBinary::from_file(bin_path) else {
+        return unsupported(format!(
+            "host binary loader failed for {}",
+            bin_path.display()
+        ));
+    };
+    let addr = entry_of(&host_bin, fn_name);
+    let facts = FactStore::from_binary(&host_bin);
+    let func_info = FunctionInfo {
+        name: fn_name.to_string(),
+        address: addr,
+        ..Default::default()
+    };
+    let Ok(pair) = decompile_one(&host_bin, &facts, &func_info) else {
+        return unsupported(format!("host decompile failed for {fn_name}"));
+    };
+    if pair.hir.params.len() != 2 {
+        return unsupported(format!(
+            "{host_isa} {fn_name}: recovered {} params (expected 2)",
+            pair.hir.params.len()
+        ));
+    }
+    let scratch = 0x7000_0000u64;
+    let mut witnesses = Vec::new();
+    let mut symptom = BTreeSet::new();
+    for (idx, s) in samples.iter().enumerate() {
+        let args: [u64; 2] = match fn_name {
+            "u32_branch_mix" => [u64::from(s.arg0), u64::from(s.arg1)],
+            _ => [scratch, u64::from(s.arg0)],
+        };
+        let hir_args: Vec<i64> = args
+            .iter()
+            .zip(&pair.hir.params)
+            .map(|(&w, p)| normalize(w as i64, &p.ty))
+            .collect();
+        let image: Vec<(u64, u8)> = s
+            .initial_buffer
+            .iter()
+            .enumerate()
+            .map(|(i, &b)| (scratch + i as u64, b))
+            .collect();
+        let Ok(run) = run_hir(
+            &pair.hir.body,
+            &pair.hir.params,
+            &pair.hir.locals,
+            &hir_args,
+            &World {
+                image: &image,
+                ..World::default()
+            },
+        ) else {
+            return unsupported(format!(
+                "{host_isa} {fn_name}: run_hir unsupported construct"
+            ));
+        };
+        let Some(ret) = run.ret else {
+            return unsupported(format!("{host_isa} {fn_name}: HIR returned None"));
+        };
+        let mut hir_buf = s.initial_buffer;
+        for (i, slot) in hir_buf.iter_mut().enumerate() {
+            if let Some(&b) = run.writes.get(&(scratch + i as u64)) {
+                *slot = b;
+            }
+        }
+        let hir_obs = SemanticObservation {
+            return_value: ret as u32,
+            buffer: hir_buf,
+        };
+        let expected_obs = expected(s);
+        if hir_obs != expected_obs {
+            if is_issue_1476_symptom(fn_name, &hir_obs, &expected_obs) {
+                symptom.insert(idx);
+            }
+            witnesses.push(MetamorphicWitness {
+                sample_index: idx,
+                sample: s.clone(),
+                detail: format!(
+                    "{host_isa} {fn_name}: hir={hir_obs:?} != expected={expected_obs:?}"
+                ),
+            });
+        }
+    }
+    let outcome = if witnesses.is_empty() {
+        RelationOutcome::Passed {
+            checked: samples.len(),
+        }
+    } else {
+        RelationOutcome::Diverged { witnesses }
+    };
+    (outcome, symptom)
+}
+
+/// Pin Issue #1476 on checked-in gcc 13.3 x86-64 `-O2` ELFs (see the build commands in
+/// `metamorphic_fixture.c`), the way #1424/#1426 are pinned above. The host test cannot
+/// carry this: its compiler is whatever the runner has and its divergence is tolerated.
+/// This test turns red when the defect is fixed, which is the cue to delete the
+/// `known_host_divergence` entry and flip these two assertions to `Passed`.
+#[test]
+fn gcc13_x64_bounded_crc_pins_issue_1476() {
+    let samples = generate_smoke_samples(DEFAULT_METAMORPHIC_SEED, DEFAULT_SMOKE_BUDGET);
+    for file in [
+        "metamorphic_host_gcc13_x64_o2.elf",
+        "metamorphic_host_gcc13_x64_layout.elf",
+    ] {
+        let (path, _) = load_fixture_elf(file);
+        let (outcome, symptom) = check_host_fixture_hir(
+            &path,
+            "u32_bounded_crc",
+            "gcc13-x86_64",
+            &samples,
+            &reference_bounded_crc,
+        );
+        match outcome {
+            RelationOutcome::Diverged { ref witnesses } => {
+                assert!(!witnesses.is_empty(), "{file}: Diverged without witnesses");
+                assert_eq!(
+                    symptom.len(),
+                    witnesses.len(),
+                    "{file}: every divergence must be Issue #1476's symptom (HIR returns \
+                     the pre-loop constant {CRC_INIT:#x}); anything else is a different defect: \
+                     {witnesses:?}"
+                );
+            }
+            other => panic!(
+                "{file}: Issue #1476 appears fixed or the check became Unsupported \
+                 (got {other:?}); remove its `known_host_divergence` entry and assert Passed \
+                 here"
+            ),
+        }
+    }
 }
 
 /// Host divergences that are decompiler defects with an open issue, keyed by
@@ -1716,6 +1827,17 @@ fn metamorphic_manifest_is_deterministic_with_per_relation_isa_denominators() {
     assert_eq!(
         m1.denominators["binary_layout_shift::x86_64"].rejected_precondition, 1,
         "addr_sensitive_tag layout shift must record 1 RejectedPrecondition"
+    );
+    assert!(
+        m1.denominators["binary_opt_level::aarch64"].passed >= 2,
+        "AArch64 opt-level probe must establish at least 2 of 3 pairs, not only avoid \
+         divergence: {:?}",
+        m1.denominators["binary_opt_level::aarch64"]
+    );
+    assert!(
+        m1.denominators["binary_layout_shift::aarch64"].passed >= 3,
+        "AArch64 layout probe must establish all 3 pairs: {:?}",
+        m1.denominators["binary_layout_shift::aarch64"]
     );
     assert_eq!(
         m1.denominators["binary_opt_level::aarch64"].diverged, 0,

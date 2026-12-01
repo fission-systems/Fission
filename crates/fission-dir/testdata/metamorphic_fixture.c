@@ -41,6 +41,14 @@
  *     -fno-vectorize -fno-slp-vectorize -fno-unroll-loops -nostdlib -static \
  *     -fuse-ld=/opt/homebrew/bin/ld.lld -Wl,--build-id=none -Wl,-e,_start \
  *     -o metamorphic_aarch64_layout.elf metamorphic_fixture.c
+ *
+ * Issue #1476 pin (gcc 13.3 x86-64 dynamic ELFs, built in ubuntu:24.04 / linux/amd64 and
+ * checked in as metamorphic_host_gcc13_x64_{o2,layout}.elf; they are only decompiled, never
+ * executed, by the pin test):
+ *
+ *   gcc -O2 -fno-inline -fno-unroll-loops metamorphic_fixture.c -o metamorphic_host_gcc13_x64_o2.elf
+ *   gcc -O2 -fno-inline -fno-unroll-loops -DFISSION_LAYOUT_SHIFT=1 \
+ *     metamorphic_fixture.c -o metamorphic_host_gcc13_x64_layout.elf
  */
 
 #include <stdint.h>
