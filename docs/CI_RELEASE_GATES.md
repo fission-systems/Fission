@@ -323,8 +323,10 @@ records the scorer id and refuses to compare runs scored differently. Move
 Every job that scores installs it through `.github/actions/freshbench-scorer`,
 which caches the install by pinned commit and `rustc -vV`.
 
-Each shard keeps its build's `runs/score-cache.jsonl` in the Actions cache
-(per build and scorer pin; the smoke starts cold). `freshbench` keys every
+Each shard starts from the `runs/score-cache.jsonl` its build left in the
+last sweep of the same branch (an artifact per build and scorer pin, kept 35
+days; not the Actions cache, which evicts it within hours; the smoke starts
+cold). `freshbench` keys every
 score by all of its inputs, the scorer's source hash included, so a cached
 score is the one the row would get again, and a night scores only the
 outputs that changed. Shards start longest first (`SHARD_MINUTES` in

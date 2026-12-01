@@ -180,24 +180,37 @@ jobs:
       # sources), the GED budget, the function, both source graphs, the DWARF
       # signature, the data model, and the output text and its evidence
       # (ScoreCache in freshbench's dataset.rs). A hit is the score the row
-      # would get again, so the nightly keeps the file per build and scores
-      # only the outputs that changed: 12 of 3,252 sample rows in the 85 main
-      # commits of 2026-11-29/30. Scoring was 30-40% of a shard's sweep time.
-      # The smoke keeps a cold cache so it still runs every scoring stage.
-      - name: Name the score cache
+      # would get again, so each shard starts from the file its build left in
+      # the last sweep of this branch and scores only the outputs that changed:
+      # 12 of 3,252 sample rows in the 85 main commits of 2026-11-29/30.
+      # The file travels as an artifact, not in the Actions cache: the
+      # repository's cache is over its 10 GB limit with Rust caches, and a
+      # score cache saved by one run was evicted before the next one an hour
+      # later. The smoke starts cold so it still runs every scoring stage.
+      - name: Restore the score cache from this branch's last sweep
         id: score-cache
         if: env.SMOKE == ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          REF_NAME: ${{ github.ref_name }}
+          RUN_ID: ${{ github.run_id }}
         run: |
           set -euo pipefail
           commit="$(python3 -c 'import sys; sys.path.insert(0, "scripts/ci"); import freshbench_corpus as c; print(c.FRESHBENCH_COMMIT)')"
-          echo "prefix=freshbench-score-v1-$BUILD-$commit-" >> "$GITHUB_OUTPUT"
-      - name: Restore the score cache
-        if: env.SMOKE == ''
-        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
-        with:
-          path: runs/score-cache.jsonl
-          key: ${{ steps.score-cache.outputs.prefix }}${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: ${{ steps.score-cache.outputs.prefix }}
+          # A new scorer pin starts a new file; old entries could never hit.
+          name="freshbench-score-cache-$BUILD-${commit:0:12}"
+          echo "name=$name" >> "$GITHUB_OUTPUT"
+          mkdir -p runs
+          run="$(gh api "repos/$REPOSITORY/actions/artifacts?name=$name&per_page=100" \
+            --jq "[.artifacts[] | select(.expired == false and .workflow_run.head_branch == \"$REF_NAME\" and .workflow_run.id != $RUN_ID)]
+                  | sort_by(.created_at) | last | .workflow_run.id // empty")"
+          if [[ -n "$run" ]]; then
+            gh run download "$run" --repo "$REPOSITORY" --name "$name" --dir runs
+            echo "Restored $name from run $run."
+          else
+            echo "No $name on $REF_NAME yet: every row is scored."
+          fi
       - name: Static decompile and score
         run: |
           set -euo pipefail
@@ -213,12 +226,13 @@ jobs:
           # The cache only appends, so its growth is the number of scores computed.
           echo "Score cache: $cached scores restored, $(( $(wc -l < runs/score-cache.jsonl) - cached )) computed in this run." \
             | tee -a "$GITHUB_STEP_SUMMARY"
-      - name: Save the score cache
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: env.SMOKE == ''
-        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
+          name: ${{ steps.score-cache.outputs.name }}
           path: runs/score-cache.jsonl
-          key: ${{ steps.score-cache.outputs.prefix }}${{ github.run_id }}-${{ github.run_attempt }}
+          if-no-files-found: error
+          retention-days: 35
       - name: Require every stage to produce data
         if: env.SMOKE != ''
         run: python3 scripts/ci/freshbench_sweep.py smoke "runs/$BUILD" --freshbench toolchain/freshbench
