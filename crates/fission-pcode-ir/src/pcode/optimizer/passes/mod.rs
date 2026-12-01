@@ -1,5 +1,6 @@
 //! Individual P-code optimization passes.
 
+pub mod cond_const;
 mod copy_propagation;
 mod cse;
 mod dead_code;
@@ -121,6 +122,10 @@ pub(super) fn apply_temp_rewrites(
     modified
 }
 
+pub use cond_const::{
+    AnalysisOutcome, BranchFact, ByteOrder, ConditionalConstConfig, ConditionalConstFacts,
+    ConditionalConstStats, ConditionalConstantAnalysis,
+};
 pub use copy_propagation::CopyPropagator;
 pub use cse::CommonSubexpressionEliminator;
 pub use dead_code::DeadCodeEliminator;
