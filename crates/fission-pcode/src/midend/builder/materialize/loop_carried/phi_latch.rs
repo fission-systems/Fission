@@ -288,7 +288,7 @@ impl<'a> PreviewBuilder<'a> {
                 .is_some_and(|index| index < self.named_entry_param_arity())
                 && !self.definition_has_internal_seed_input(&source_op, &source_output)
             {
-                self.register_param(&source_output)?
+                self.register_param_for_write(&source_output)?
             } else {
                 self.ensure_temp_binding_for_output(&source_op, &source_output, true)
                     .name
@@ -304,7 +304,7 @@ impl<'a> PreviewBuilder<'a> {
             .is_some_and(|index| index < self.named_entry_param_arity())
             && !self.definition_has_internal_seed_input(definition_op, definition_output)
         {
-            return self.register_param(definition_output);
+            return self.register_param_for_write(definition_output);
         }
 
         let name = self

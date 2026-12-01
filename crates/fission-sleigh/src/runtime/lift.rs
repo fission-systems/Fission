@@ -1220,20 +1220,22 @@ pub(super) mod tests {
 
     #[test]
     fn aarch64_fcvt_rounding_mode_selects_the_float_rounding_operation() {
-        use PcodeOpcode::{FloatCeil, FloatFloor, FloatRound};
+        use PcodeOpcode::{FloatCeil, FloatFloor};
         // `fcvt<mode>s w0, s0` (scalar, single precision to 32-bit integer) and
         // `fcvt<mode>s s0, s0` (the SIMD scalar form), one word per rounding mode.
         // Upstream lifts every mode to a bare `trunc`; only round-toward-zero is.
+        // Ties to even (N) and ties away (A) are exact (#1056): N floors the
+        // operand and half the floor (the parity test), A floors |x|.
         let cases: [(&str, u32, &[PcodeOpcode]); 10] = [
             ("fcvtms w0, s0", 0x1e30_0000, &[FloatFloor]),
             ("fcvtps w0, s0", 0x1e28_0000, &[FloatCeil]),
-            ("fcvtns w0, s0", 0x1e20_0000, &[FloatRound]),
-            ("fcvtas w0, s0", 0x1e24_0000, &[FloatRound]),
+            ("fcvtns w0, s0", 0x1e20_0000, &[FloatFloor, FloatFloor]),
+            ("fcvtas w0, s0", 0x1e24_0000, &[FloatFloor]),
             ("fcvtzs w0, s0", 0x1e38_0000, &[]),
             ("fcvtms s0, s0", 0x5e21_b800, &[FloatFloor]),
             ("fcvtps s0, s0", 0x5ea1_a800, &[FloatCeil]),
-            ("fcvtns s0, s0", 0x5e21_a800, &[FloatRound]),
-            ("fcvtas s0, s0", 0x5e21_c800, &[FloatRound]),
+            ("fcvtns s0, s0", 0x5e21_a800, &[FloatFloor, FloatFloor]),
+            ("fcvtas s0, s0", 0x5e21_c800, &[FloatFloor]),
             ("fcvtzs s0, s0", 0x5ea1_b800, &[]),
         ];
         for (name, word, expected) in cases {
@@ -1286,18 +1288,20 @@ pub(super) mod tests {
 
     #[test]
     fn aarch64_frint_rounds_to_a_float_not_to_an_integer() {
-        use PcodeOpcode::{FloatCeil, FloatFloor, FloatInt2Float, FloatRound, FloatTrunc};
+        use PcodeOpcode::{FloatCeil, FloatFloor, FloatRound};
         // `frint<mode> s0, s0`. FRINT rounds to an integral *float*; upstream lifted
-        // every mode to FLOAT_TRUNC, a float-to-integer conversion.
+        // every mode to FLOAT_TRUNC, a float-to-integer conversion. Ties to even
+        // (N, and I/X under the default FPCR) is built from floor(x) and an
+        // evenness test on floor(floor(x) / 2); toward zero picks ceil or floor
+        // by the sign, so no mode goes through an integer (#1064).
         let cases: [(&str, u32, &[PcodeOpcode]); 7] = [
             ("frintm s0, s0", 0x1e25_4000, &[FloatFloor]),
             ("frintp s0, s0", 0x1e24_c000, &[FloatCeil]),
-            ("frintn s0, s0", 0x1e24_4000, &[FloatRound]),
+            ("frintn s0, s0", 0x1e24_4000, &[FloatFloor, FloatFloor]),
             ("frinta s0, s0", 0x1e26_4000, &[FloatRound]),
-            ("frinti s0, s0", 0x1e27_c000, &[FloatRound]),
-            ("frintx s0, s0", 0x1e27_4000, &[FloatRound]),
-            // toward zero has no float-to-float operation: through an integer
-            ("frintz s0, s0", 0x1e25_c000, &[FloatTrunc, FloatInt2Float]),
+            ("frinti s0, s0", 0x1e27_c000, &[FloatFloor, FloatFloor]),
+            ("frintx s0, s0", 0x1e27_4000, &[FloatFloor, FloatFloor]),
+            ("frintz s0, s0", 0x1e25_c000, &[FloatFloor, FloatCeil]),
         ];
         for (name, word, expected) in cases {
             assert_eq!(aarch64_float_ops(word), expected, "{name} ({word:#010x})");
@@ -1306,7 +1310,7 @@ pub(super) mod tests {
 
     #[test]
     fn aarch64_frint_vector_rounds_every_lane() {
-        use PcodeOpcode::{FloatCeil, FloatFloor, FloatTrunc};
+        use PcodeOpcode::{FloatCeil, FloatFloor};
         // `frintm v0.4s, v0.4s`, `frintp v0.4s, v0.4s`, `frintz v0.4s, v0.4s`.
         assert_eq!(
             aarch64_float_ops(0x4e21_9800),
@@ -1318,11 +1322,10 @@ pub(super) mod tests {
             [FloatCeil; 4],
             "frintp v0.4s"
         );
-        let z = aarch64_float_ops(0x4ea1_9800);
         assert_eq!(
-            z.iter().filter(|op| **op == FloatTrunc).count(),
-            4,
-            "frintz v0.4s: {z:?}"
+            aarch64_float_ops(0x4ea1_9800),
+            [FloatFloor, FloatCeil].repeat(4),
+            "frintz v0.4s"
         );
     }
 
@@ -1569,6 +1572,7 @@ impl RuntimeSleighFrontend {
             initial_context_override,
             None,
             false,
+            None,
         )
     }
 
@@ -1589,6 +1593,7 @@ impl RuntimeSleighFrontend {
             initial_context_override,
             Some(&mut seed),
             true,
+            None,
         )?;
         Ok((decoded, seed))
     }
@@ -1611,7 +1616,40 @@ impl RuntimeSleighFrontend {
             initial_context_override,
             seed.as_mut(),
             false,
+            None,
         )
+    }
+
+    /// Lift as [`Self::lift_raw_pcode_function_with_context_and_memory_context`]
+    /// (capturing a [`RawDecodeSeed`] when `capture_seed`), and also return
+    /// the instructions this lift decoded itself, with the bytes each read,
+    /// for an [`InstructionReuse`].
+    pub fn lift_raw_pcode_function_recording(
+        &self,
+        bytes: &[u8],
+        entry_address: u64,
+        contract: DecodeContract,
+        memory_context: &DecodeMemoryContext,
+        initial_context_override: Option<PackedContextOverride>,
+        capture_seed: bool,
+    ) -> Result<(
+        DecodedPcodeFunction,
+        Option<RawDecodeSeed>,
+        InstructionRecords,
+    )> {
+        let mut seed = capture_seed.then(|| RawDecodeSeed::new(self, bytes, entry_address));
+        let mut records = InstructionRecords::default();
+        let decoded = self.lift_raw_pcode_function_impl(
+            bytes,
+            entry_address,
+            contract,
+            memory_context,
+            initial_context_override,
+            seed.as_mut(),
+            capture_seed,
+            Some(&mut records),
+        )?;
+        Ok((decoded, seed, records))
     }
 
     fn lift_raw_pcode_function_impl(
@@ -1623,6 +1661,7 @@ impl RuntimeSleighFrontend {
         initial_context_override: Option<PackedContextOverride>,
         mut seed: Option<&mut RawDecodeSeed>,
         capture: bool,
+        mut records: Option<&mut InstructionRecords>,
     ) -> Result<DecodedPcodeFunction> {
         if bytes.is_empty() {
             bail!("No function bytes available at 0x{:x}", entry_address);
@@ -1699,13 +1738,30 @@ impl RuntimeSleighFrontend {
             };
             let raw = match reused {
                 Some(raw) => raw,
-                None => self
-                    .decode_instruction_and_lift_with_context_override(
-                        remaining,
-                        current,
-                        context_override,
-                    )
-                    .map_err(|err| anyhow!("decode failed at 0x{:x}: {:#}", current, err))?,
+                None => {
+                    let reads = spine::compiled_table::LiftReads::default();
+                    let raw = self
+                        .decode_instruction_and_lift_reading(
+                            remaining,
+                            current,
+                            context_override,
+                            records.is_some().then_some(&reads),
+                        )
+                        .map_err(|err| anyhow!("decode failed at 0x{:x}: {:#}", current, err))?;
+                    if let Some(records) = records.as_deref_mut() {
+                        if let Some(prefix) =
+                            reads.reproducible_prefix(raw.0.length, remaining.len())
+                        {
+                            records.push(
+                                current,
+                                context_override,
+                                &remaining[..prefix],
+                                raw.0.clone(),
+                            );
+                        }
+                    }
+                    raw
+                }
             };
             if capture {
                 if let Some(seed) = seed.as_mut() {
@@ -2672,6 +2728,7 @@ mod raw_seed_lift_tests {
                     address.context_override,
                     Some(&mut seed),
                     false,
+                    None,
                 )
                 .unwrap();
             assert_eq!(replay, baseline, "{language}");
@@ -2752,5 +2809,141 @@ mod raw_seed_lift_tests {
             )
             .unwrap_err();
         assert_eq!(format!("{a:#}"), format!("{b:#}"));
+    }
+
+    /// Bit ranges of a memory operand (`m128[64,64]`, the `[handle:offset+plus]`
+    /// selector) are loaded like the whole operand: Ghidra `PcodeEmit.dump`
+    /// treats any offset handle of a dynamic operand as dynamic, and
+    /// `generatePointerAdd` adds the byte offset to the pointer first.
+    /// Fission handled only `[handle:offset]`, so these lifts read a unique
+    /// varnode no op had written (fission-systems/Fission#1062).
+    #[test]
+    fn x86_bit_range_of_a_memory_operand_is_loaded() {
+        let frontend = RuntimeSleighFrontend::new_for_language("x86-64").expect("x86-64 frontend");
+        let lift = |bytes: &[u8]| {
+            let (ops, len) = frontend
+                .decode_and_lift_with_len(bytes, 0x100000)
+                .unwrap_or_else(|error| panic!("lift {bytes:02x?}: {error:#}"));
+            assert_eq!(len as usize, bytes.len());
+            ops
+        };
+        let rsi = |vn: &Varnode| {
+            fission_pcode_ir::space::is_register_space_id(vn.space_id) && vn.offset == 0x30
+        };
+        for bytes in [
+            &[0x66, 0x0f, 0x6c, 0x06][..], // punpcklqdq xmm0, xmmword ptr [rsi]
+            &[0x66, 0x0f, 0x3a, 0x20, 0x06, 0x05][..], // pinsrb xmm0, byte ptr [rsi], 5
+            &[0x66, 0x0f, 0x58, 0x06][..], // addpd xmm0, xmmword ptr [rsi]
+        ] {
+            let ops = lift(bytes);
+            let mut written = std::collections::HashSet::new();
+            for op in &ops {
+                for vn in &op.inputs {
+                    if fission_pcode_ir::space::is_unique_space_id(vn.space_id) {
+                        assert!(
+                            written.contains(&(vn.offset, vn.size)),
+                            "{bytes:02x?} reads unique {:#x}:{} before any op writes it: {ops:#?}",
+                            vn.offset,
+                            vn.size
+                        );
+                    }
+                }
+                if let Some(out) = &op.output {
+                    written.insert((out.offset, out.size));
+                }
+            }
+            assert!(
+                ops.iter()
+                    .any(|op| op.opcode == PcodeOpcode::Load && rsi(&op.inputs[1])),
+                "{bytes:02x?} never loads [rsi]: {ops:#?}"
+            );
+        }
+        // addpd's high lane, `m128[64,64]`, loads 8 bytes from rsi + 8.
+        let ops = lift(&[0x66, 0x0f, 0x58, 0x06]);
+        let add = ops
+            .iter()
+            .position(|op| {
+                op.opcode == PcodeOpcode::IntAdd
+                    && rsi(&op.inputs[0])
+                    && op.inputs[1].is_constant
+                    && op.inputs[1].offset == 8
+            })
+            .unwrap_or_else(|| panic!("no rsi + 8 for the high lane: {ops:#?}"));
+        let ea = ops[add].output.clone().expect("INT_ADD output");
+        assert!(ops[add + 1..].iter().any(|op| {
+            op.opcode == PcodeOpcode::Load
+                && op.inputs[1].offset == ea.offset
+                && op.inputs[1].space_id == ea.space_id
+                && op.output.as_ref().is_some_and(|out| out.size == 8)
+        }));
+    }
+
+    /// `attach variables` tables with `_` holes keep their positions: the
+    /// register a selector names is the one at that index. Dropping the holes
+    /// moved every later entry down, so `casp w2, w3, w4, w5` lifted as
+    /// `casp w2, w5, w4, w9` (fission-systems/Fission#1391).
+    #[test]
+    fn aarch64_casp_pair_registers_survive_attach_table_holes() {
+        let frontend =
+            RuntimeSleighFrontend::new_for_language("AARCH64").expect("AARCH64 frontend");
+        for (word, wide, name) in [
+            (0x0822_7c24_u32, 4_u32, "casp w2, w3, w4, w5, [x1]"),
+            (0x4822_7c24, 8, "casp x2, x3, x4, x5, [x1]"),
+        ] {
+            let (decoded, ops, len, _) = frontend
+                .decode_instruction_and_lift_with_context_override(
+                    &word.to_le_bytes(),
+                    0x100000,
+                    None,
+                )
+                .unwrap_or_else(|error| panic!("lift {name}: {error:#}"));
+            assert_eq!(len, 4);
+            assert_eq!(
+                format!("{} {}", decoded.mnemonic, decoded.operands_text),
+                name
+            );
+            let mut registers: Vec<u64> = ops
+                .iter()
+                .flat_map(|op| op.inputs.iter().chain(op.output.as_ref()))
+                .filter(|vn| fission_pcode_ir::space::is_register_space_id(vn.space_id))
+                // x0 is at 0x4000, one 8-byte slot per register; x1 is the base.
+                .filter(|vn| vn.offset >= 0x4010 && vn.size >= wide.min(4))
+                .map(|vn| (vn.offset - 0x4000) / 8)
+                .collect();
+            registers.sort_unstable();
+            registers.dedup();
+            assert_eq!(registers, [2, 3, 4, 5], "{name}: {ops:#?}");
+        }
+    }
+
+    /// x86-32 `mov r32, crN` attaches `[ CR0 _ CR2 CR3 CR4 _ _ _ ]`: CR2 is
+    /// selector 2 and CR1 is no register, so that encoding is invalid (#1391).
+    #[test]
+    fn x86_32_control_register_holes_keep_positions_and_reject_cr1() {
+        let frontend =
+            RuntimeSleighFrontend::new_for_language("x86:LE:32:default").expect("x86-32 frontend");
+        let decode = |bytes: &[u8]| {
+            frontend.decode_instruction_and_lift_with_context_override(bytes, 0x100000, None)
+        };
+        for (bytes, text) in [
+            ([0x0f, 0x20, 0xd0], "mov EAX, CR2"),
+            ([0x0f, 0x22, 0xd8], "mov CR3, EAX"),
+        ] {
+            let (decoded, _, len, _) =
+                decode(&bytes).unwrap_or_else(|error| panic!("lift {bytes:02x?}: {error:#}"));
+            assert_eq!(len, 3);
+            assert_eq!(
+                format!("{} {}", decoded.mnemonic, decoded.operands_text),
+                text
+            );
+        }
+        let error = decode(&[0x0f, 0x20, 0xc8]).expect_err("mov eax, cr1 is invalid");
+        assert!(
+            matches!(
+                error.downcast_ref::<crate::runtime::RuntimeSleighError>(),
+                Some(crate::runtime::RuntimeSleighError::DecodeNoMatch { .. })
+            ),
+            "{error:#}"
+        );
     }
 }

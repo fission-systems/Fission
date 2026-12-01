@@ -17,6 +17,7 @@
 #   --uninstall           Remove Fission-managed files/symlinks (preserves user files)
 #
 # Environment:
+#   FISSION_REPO              release repository to download from (default upstream)
 #   FISSION_ACTION            install | rollback | prune | uninstall (default: install)
 #   FISSION_VERSION           release tag to install (default: latest)
 #   FISSION_PREFIX            install prefix (default: $HOME/.local)
@@ -42,7 +43,7 @@
 
 set -eu
 
-REPO="fission-systems/Fission"
+REPO="${FISSION_REPO:-fission-systems/Fission}"
 ACTION="${FISSION_ACTION:-install}"
 PREFIX="${FISSION_PREFIX:-$HOME/.local}"
 VERSION="${FISSION_VERSION:-latest}"
@@ -186,7 +187,13 @@ detect_target() {
   esac
   case "$os" in
     Darwin) echo "$arch-apple-darwin" ;;
-    Linux) echo "$arch-unknown-linux-gnu" ;;
+    Linux)
+      if command -v getprop >/dev/null 2>&1; then
+        echo "$arch-linux-android"
+      else
+        echo "$arch-unknown-linux-gnu"
+      fi
+      ;;
     *) die "unsupported OS: $os (on Windows use the .zip from the releases page)" ;;
   esac
 }
@@ -301,7 +308,10 @@ clean_abandoned_staging() {
 
 extract_semver() {
   # Extract the first X.Y.Z semver tuple from text; prints empty string if absent.
-  printf '%s\n' "${1:-}" | sed -n 's/.*\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\).*/\1/p' | head -n 1
+  # `--version` prints "0.5.0 (v0.0.0-dryrun, commit ...)": the package version
+  # comes first, and a later tuple (the build tag) must not win, so the leading
+  # `.*` has to be non-greedy-equivalent (no digit before the match).
+  printf '%s\n' "${1:-}" | sed -n 's/^[^0-9]*\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\).*/\1/p' | head -n 1
 }
 
 compare_semver() {

@@ -60,7 +60,10 @@ if FAIL_POST and ".stage." not in invoked:
     sys.exit(1)
 
 if sys.argv[1:2] == ["--version"]:
-    print(f"fission_cli {{VERSION}} (v{{VERSION}})")
+    # The real format: package version first, then the build tag. The tag need
+    # not equal the package version (a dry-run candidate is v0.0.0-dryrun), and
+    # the installer must still read the package version.
+    print(f"fission_cli {{VERSION}} (v0.0.0-dryrun, commit 1.2.3abc)")
     sys.exit(0)
 
 if sys.argv[1:4] == ["resources", "status", "--json"]:

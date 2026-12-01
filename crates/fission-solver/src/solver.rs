@@ -1,6 +1,8 @@
 use crate::ast::{Sort, SymExpr, SymNodeId};
 use crate::cnf::Lit;
+pub use crate::oracle::*;
 use crate::theory::bitvector::LoweredAssumption;
+use crate::validate::{validate_query_with_nodes, ValidatedQuery, ValidationError, VarSortEnv};
 use anyhow::Result;
 use std::collections::{HashMap, HashSet};
 
@@ -12,9 +14,16 @@ pub enum SatResult {
     Unknown,
 }
 
+/// What a capped array theory leaves unproven. A withheld axiom lets a read
+/// differ from a write it aliases, so a model found without it proves nothing.
+const ARRAY_LEMMA_CAP_NOTE: &str = "array axiom lemma budget exceeded";
+
 /// Why a query came back [`SatResult::Unknown`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UnknownReason {
+    /// The problem holds an ill-sorted expression, overflowing width, or
+    /// conflicting variable ID declaration rejected prior to lowering.
+    InvalidExpression(Vec<ValidationError>),
     /// The problem holds something lowering has no circuit for; these are
     /// the entries of `bv_theory.unsupported()`.
     Unsupported(Vec<String>),
@@ -24,6 +33,16 @@ pub enum UnknownReason {
     /// The memory oracle kept contradicting the model after the bounded
     /// number of refinement rounds.
     OracleRefinement,
+    /// Supplied memory bindings disagree with the active oracle identity or array sort.
+    OracleIdentityMismatch(String),
+    /// A queried concrete address lacked oracle backing under [`MissingBytePolicy::RejectUnknown`].
+    OracleMissingByte { space_id: u64, address: u64 },
+    /// A multibyte oracle read crossed the declared address-space boundary under [`AddressWrapPolicy::RejectOverflow`].
+    OracleBoundaryOverflow {
+        space_id: u64,
+        address: u64,
+        bit_width: u32,
+    },
 }
 
 /// Value state for one symbol in a published `Sat` model.
@@ -56,7 +75,8 @@ pub enum AbsentModelReason {
     /// No active `Sat` query has published a model (initial state, invalidated,
     /// `Unsat`, or `Unknown`).
     NoPublishedModel,
-    /// `solver.assertions` changed since the last published model.
+    /// The persistent assertions changed (appended, replaced, removed,
+    /// reordered, truncated or cleared) since the last published model.
     AssertionsModified,
     /// The queried `SymNodeId` was not registered in `solver.nodes`.
     UnregisteredNode,
@@ -77,8 +97,11 @@ pub enum ModelLookup {
 pub struct PublishedModel {
     pub query_epoch: u64,
     pub oracle_epoch: Option<u64>,
+    pub oracle_scope: OracleModelScope,
     pub assumptions: Vec<SymExpr>,
-    assertions_snapshot: Vec<SymExpr>,
+    /// [`Solver::assertion_revision`] at publication; a model answers only
+    /// for the assertion set it was found under.
+    assertion_revision: u64,
     pub entries: HashMap<SymNodeId, ModelValue>,
 }
 
@@ -130,35 +153,95 @@ pub struct EvalReport {
     pub base_satisfiable: bool,
 }
 
-pub trait MemoryOracle {
-    fn read_concrete(&self, space_id: u64, addr: u64) -> Option<u8>;
-}
-
 /// A basic interface for an SMT Solver (CDCL/Bitvector skeleton).
+///
+/// # One source of truth
+///
+/// The persistent assertions, the registered nodes, and the backend they are
+/// lowered into (AIG, CNF, SAT clauses including learned ones, array-theory
+/// terms, and the variable identity table) are private and change together:
+///
+/// - [`Solver::assert`] appends. The new assertion alone is validated against
+///   the identity table and lowered on top of the existing backend, so
+///   append-only incremental solving pays for each assertion once.
+/// - Every other change ([`Solver::replace_assertion`],
+///   [`Solver::remove_assertion`], [`Solver::truncate_assertions`],
+///   [`Solver::clear_assertions`], [`Solver::swap_assertions`]) rebuilds the
+///   backend from the remaining assertions. Clauses -- learned ones included --
+///   derived from an assertion that is gone can never answer a later query.
+/// - Every change bumps [`Solver::assertion_revision`] and withdraws the
+///   published model.
 pub struct Solver {
     /// The list of assertions (Path Conditions) that must be satisfied.
-    pub assertions: Vec<SymExpr>,
+    assertions: Vec<SymExpr>,
     /// Compatibility mirror of the currently published `Sat` model. Cleared
     /// on assertion changes, query start, and every non-`Sat` outcome.
-    pub model: HashMap<SymNodeId, u64>,
+    model: HashMap<SymNodeId, u64>,
     /// Storage for AST nodes by ID.
-    pub nodes: HashMap<SymNodeId, SymExpr>,
+    nodes: HashMap<SymNodeId, SymExpr>,
 
-    pub bv_theory: crate::theory::bitvector::BvTheorySolver,
-    pub array_theory: crate::theory::array::ArrayTheory,
-    pub sat: crate::sat::SatSolver,
-    pub lowered_assertions: usize,
+    bv_theory: crate::theory::bitvector::BvTheorySolver,
+    array_theory: crate::theory::array::ArrayTheory,
+    sat: crate::sat::SatSolver,
+    /// How many leading assertions are validated into `identity` and lowered
+    /// into the backend. Only `assert` advances it; only a rebuild lowers it.
+    lowered_assertions: usize,
+    /// Sorts of every variable the backend knows: declared in `nodes`, used
+    /// by a lowered assertion, or lowered by a validated query since the last
+    /// rebuild. Extended atomically, so a rejected expression adds nothing.
+    identity: VarSortEnv,
+    /// The first persistent problem (an ill-formed assertion, or a registered
+    /// variable that conflicts with the identity table). Every query answers
+    /// `Unknown(InvalidExpression)` until it is removed.
+    persistent_error: Option<ValidationError>,
+    /// A lowered assertion is the constant false.
+    has_false_assertion: bool,
+    /// Bumped on every change to the assertion list.
+    assertion_revision: u64,
+    conflict_budget: Option<u64>,
+    restart_unit: Option<u64>,
+    /// Per-lowering-call bounds applied to every backend this solver builds.
+    lowering_budget: crate::aig::LoweringBudget,
+    /// Lemma cap for every array theory this solver builds.
+    max_array_lemmas: usize,
     /// Why the most recent query was `Unknown`, if it was.
     last_unknown: Option<UnknownReason>,
     query_epoch: u64,
     oracle_epoch: u64,
+    last_oracle_scope: Option<OracleModelScope>,
     published_model: Option<PublishedModel>,
+    /// Bumped whenever the node table gains or replaces an entry.
+    nodes_revision: u64,
+    /// Declared sorts of every named variable in the node table and the
+    /// assertion list, valid for the `(assertion_revision, nodes_revision)` it
+    /// was built at. Memory-binding sort checks read this instead of walking
+    /// every stored expression on each query.
+    declared_var_sorts: Option<DeclaredVarSorts>,
+}
+
+#[derive(Debug, Clone)]
+struct DeclaredVarSorts {
+    assertion_revision: u64,
+    nodes_revision: u64,
+    by_name: HashMap<String, Vec<Sort>>,
 }
 
 impl Default for Solver {
     fn default() -> Self {
         Self::new()
     }
+}
+
+#[derive(Debug, Clone)]
+enum ResolvedMemoryConfig {
+    LegacyPrefix {
+        snapshot_id: Option<MemorySnapshotId>,
+    },
+    Explicit {
+        snapshot_id: Option<MemorySnapshotId>,
+        by_name: HashMap<String, MemoryBinding>,
+        list: Vec<MemoryBinding>,
+    },
 }
 
 fn collect_array_selects(expr: &SymExpr, seen: &mut HashSet<SymExpr>, out: &mut Vec<SymExpr>) {
@@ -169,28 +252,21 @@ fn collect_array_selects(expr: &SymExpr, seen: &mut HashSet<SymExpr>, out: &mut 
     });
 }
 
-fn read_oracle_value(
-    oracle: &dyn MemoryOracle,
-    space_id: u64,
-    addr: u64,
-    bit_width: u32,
-) -> Option<u64> {
-    if bit_width == 0 || bit_width > 64 {
-        return None;
+fn array_sort_widths(sort: &Sort) -> Option<(u32, u32)> {
+    match sort {
+        Sort::Array { domain, range } => {
+            let idx = match domain.as_ref() {
+                Sort::BitVector(bits) | Sort::Float(bits) => *bits,
+                _ => return None,
+            };
+            let val = match range.as_ref() {
+                Sort::BitVector(bits) | Sort::Float(bits) => *bits,
+                _ => return None,
+            };
+            Some((idx, val))
+        }
+        _ => None,
     }
-    let byte_count = u64::from(bit_width.div_ceil(8));
-    let mut val = 0u64;
-    for byte_idx in 0..byte_count {
-        let byte_addr = addr.checked_add(byte_idx)?;
-        let byte = oracle.read_concrete(space_id, byte_addr)?;
-        val |= u64::from(byte) << (byte_idx * 8);
-    }
-    let mask = if bit_width >= 64 {
-        u64::MAX
-    } else {
-        (1u64 << bit_width) - 1
-    };
-    Some(val & mask)
 }
 
 /// A constant's value: its low `size` bits, which is all lowering reads.
@@ -204,21 +280,280 @@ fn constant_value(expr: &SymExpr) -> u64 {
 
 impl Solver {
     pub fn new() -> Self {
-        let mut bv_theory = crate::theory::bitvector::BvTheorySolver::new();
-        bv_theory.aig.set_array_axioms_enabled(true);
+        let sat = crate::sat::SatSolver::new();
+        let restart_unit = sat.restart_unit();
         Self {
             assertions: Vec::new(),
             model: HashMap::new(),
             nodes: HashMap::new(),
-            bv_theory,
+            bv_theory: Self::fresh_bv_theory(crate::aig::LoweringBudget::default()),
             array_theory: crate::theory::array::ArrayTheory::new(),
-            sat: crate::sat::SatSolver::new(),
+            sat,
             lowered_assertions: 0,
+            identity: VarSortEnv::new(),
+            persistent_error: None,
+            has_false_assertion: false,
+            assertion_revision: 0,
+            conflict_budget: None,
+            restart_unit,
+            lowering_budget: crate::aig::LoweringBudget::default(),
+            max_array_lemmas: crate::theory::array::ArrayTheory::new().max_lemmas(),
             last_unknown: None,
             query_epoch: 0,
             oracle_epoch: 0,
+            last_oracle_scope: None,
             published_model: None,
+            nodes_revision: 0,
+            declared_var_sorts: None,
         }
+    }
+
+    fn fresh_bv_theory(
+        budget: crate::aig::LoweringBudget,
+    ) -> crate::theory::bitvector::BvTheorySolver {
+        let mut bv_theory = crate::theory::bitvector::BvTheorySolver::new();
+        bv_theory.aig.set_array_axioms_enabled(true);
+        bv_theory.aig.set_lowering_budget(budget);
+        bv_theory
+    }
+
+    fn fresh_array_theory(&self) -> crate::theory::array::ArrayTheory {
+        let mut theory = crate::theory::array::ArrayTheory::new();
+        theory.set_max_lemmas(self.max_array_lemmas);
+        theory
+    }
+
+    /// Bound each lowering call (one assertion, one query constraint, one
+    /// model read) to these limits. The limits are per call: a solver that
+    /// answers many independent queries does not use them up. A call that
+    /// exceeds one makes the answer `Unknown`. Kept across backend rebuilds.
+    ///
+    /// The same limits apply to the well-formedness validation that runs before
+    /// each lowering (validation walks the same expression tree), but only to
+    /// raise them: validation is never held to less than its default, so a
+    /// small lowering budget still trips in lowering, while a caller that
+    /// legitimately builds large trees (for example a path-condition ITE chain
+    /// whose tree size grows with the square of its leaves) is not refused by a
+    /// fixed validation limit it cannot change.
+    pub fn set_lowering_budget(&mut self, budget: crate::aig::LoweringBudget) {
+        self.lowering_budget = budget;
+        self.bv_theory.aig.set_lowering_budget(budget);
+        self.identity
+            .set_validation_budget(Self::validation_budget_for(budget));
+    }
+
+    fn validation_budget_for(
+        budget: crate::aig::LoweringBudget,
+    ) -> crate::validate::ValidationBudget {
+        let default = crate::validate::ValidationBudget::default();
+        crate::validate::ValidationBudget {
+            max_depth: default.max_depth,
+            max_expr_visits: default.max_expr_visits.max(budget.max_expr_visits),
+            max_unique_nodes: default.max_unique_nodes.max(budget.max_unique_nodes),
+        }
+    }
+
+    #[must_use]
+    pub fn lowering_budget(&self) -> crate::aig::LoweringBudget {
+        self.lowering_budget
+    }
+
+    /// Cap the array-axiom lemmas one array theory may emit. Reaching the cap
+    /// makes the answer `Unknown`, never `Sat`: a withheld axiom lets a read
+    /// differ from a write it aliases. Kept across backend rebuilds.
+    pub fn set_max_array_lemmas(&mut self, max_lemmas: usize) {
+        self.max_array_lemmas = max_lemmas;
+        self.array_theory.set_max_lemmas(max_lemmas);
+    }
+
+    // ── Read-only views ──────────────────────────────────────────────────────
+
+    /// The persistent assertions, in the order they were added.
+    #[must_use]
+    pub fn assertions(&self) -> &[SymExpr] {
+        &self.assertions
+    }
+
+    /// How many leading assertions are lowered into the backend. Equal to
+    /// `assertions().len()` unless an assertion failed validation.
+    #[must_use]
+    pub fn lowered_assertion_count(&self) -> usize {
+        self.lowered_assertions
+    }
+
+    /// Changes on every edit to the assertion list (append, replace, remove,
+    /// reorder, truncate, clear).
+    #[must_use]
+    pub fn assertion_revision(&self) -> u64 {
+        self.assertion_revision
+    }
+
+    /// Registered nodes by ID.
+    #[must_use]
+    pub fn nodes(&self) -> &HashMap<SymNodeId, SymExpr> {
+        &self.nodes
+    }
+
+    /// One registered node.
+    #[must_use]
+    pub fn node(&self, id: SymNodeId) -> Option<&SymExpr> {
+        self.nodes.get(&id)
+    }
+
+    /// Compatibility mirror of the published model (raw values only); empty
+    /// unless the last query was a supported `Sat`. Prefer
+    /// [`Self::get_model_value`].
+    #[must_use]
+    pub fn model(&self) -> &HashMap<SymNodeId, u64> {
+        &self.model
+    }
+
+    /// The bit-vector backend, read-only.
+    #[must_use]
+    pub fn bv_theory(&self) -> &crate::theory::bitvector::BvTheorySolver {
+        &self.bv_theory
+    }
+
+    /// The array-theory backend, read-only.
+    #[must_use]
+    pub fn array_theory(&self) -> &crate::theory::array::ArrayTheory {
+        &self.array_theory
+    }
+
+    /// The SAT core, read-only.
+    #[must_use]
+    pub fn sat(&self) -> &crate::sat::SatSolver {
+        &self.sat
+    }
+
+    /// The variable identity table the backend is checked against.
+    #[must_use]
+    pub fn identity(&self) -> &VarSortEnv {
+        &self.identity
+    }
+
+    // ── Assertion-store mutation ─────────────────────────────────────────────
+
+    /// Withdraw the published model: its revision no longer matches, so
+    /// lookups report [`AbsentModelReason::AssertionsModified`] until the next
+    /// query replaces it.
+    fn note_assertions_changed(&mut self) {
+        self.assertion_revision = self.assertion_revision.wrapping_add(1);
+        self.model.clear();
+    }
+
+    /// Throw the backend away and lower the current assertions again. Called
+    /// after any change other than an append: SAT clauses (learned ones
+    /// included), AIG gates, array-theory terms and identity bindings derived
+    /// from a removed or replaced assertion must not outlive it.
+    fn rebuild_backend(&mut self) {
+        self.bv_theory = Self::fresh_bv_theory(self.lowering_budget);
+        self.array_theory = self.fresh_array_theory();
+        self.sat = crate::sat::SatSolver::new();
+        self.sat.set_conflict_budget(self.conflict_budget);
+        self.sat.set_restart_unit(self.restart_unit);
+        self.lowered_assertions = 0;
+        self.has_false_assertion = false;
+        self.persistent_error = None;
+        self.identity = VarSortEnv::new();
+        self.identity
+            .set_validation_budget(Self::validation_budget_for(self.lowering_budget));
+        let mut ids: Vec<SymNodeId> = self.nodes.keys().copied().collect();
+        ids.sort_unstable();
+        for key in ids {
+            if let Some(SymExpr::Var { id, sort, .. }) = self.nodes.get(&key) {
+                if let Err(err) = self.identity.try_bind_var(*id, sort) {
+                    self.persistent_error.get_or_insert(err);
+                }
+            }
+        }
+        self.note_assertions_changed();
+        let _ = self.sync_backend();
+    }
+
+    /// Replace the assertion at `index`, returning the old one; `None` (and
+    /// no change) when `index` is out of range. Rebuilds the backend.
+    pub fn replace_assertion(&mut self, index: usize, expr: SymExpr) -> Option<SymExpr> {
+        let slot = self.assertions.get_mut(index)?;
+        let old = std::mem::replace(slot, expr);
+        self.rebuild_backend();
+        Some(old)
+    }
+
+    /// Remove the assertion at `index`, returning it; `None` (and no change)
+    /// when `index` is out of range. Rebuilds the backend.
+    pub fn remove_assertion(&mut self, index: usize) -> Option<SymExpr> {
+        if index >= self.assertions.len() {
+            return None;
+        }
+        let old = self.assertions.remove(index);
+        self.rebuild_backend();
+        Some(old)
+    }
+
+    /// Keep the first `len` assertions (a scope pop). No change when `len` is
+    /// not shorter than the list. Rebuilds the backend otherwise.
+    pub fn truncate_assertions(&mut self, len: usize) {
+        if len >= self.assertions.len() {
+            return;
+        }
+        self.assertions.truncate(len);
+        self.rebuild_backend();
+    }
+
+    /// Remove every assertion. Registered nodes are kept.
+    pub fn clear_assertions(&mut self) {
+        if self.assertions.is_empty() {
+            return;
+        }
+        self.assertions.clear();
+        self.rebuild_backend();
+    }
+
+    /// Exchange two assertions. Out-of-range indices change nothing and
+    /// return `false`. The conjunction is unchanged, but the backend is still
+    /// rebuilt so that which assertion is lowered never depends on position.
+    pub fn swap_assertions(&mut self, a: usize, b: usize) -> bool {
+        if a >= self.assertions.len() || b >= self.assertions.len() {
+            return false;
+        }
+        if a != b {
+            self.assertions.swap(a, b);
+            self.rebuild_backend();
+        }
+        true
+    }
+
+    /// Validate pending assertions into the identity table and lower them.
+    /// `Err` carries the persistent problem that makes every query invalid;
+    /// `Ok(false)` means loading the clauses found the problem unsatisfiable.
+    fn sync_backend(&mut self) -> std::result::Result<bool, ValidationError> {
+        if let Some(err) = &self.persistent_error {
+            return Err(err.clone());
+        }
+        while self.lowered_assertions < self.assertions.len() {
+            let index = self.lowered_assertions;
+            if let Err(err) = self.identity.try_bind_assertion(&self.assertions[index]) {
+                self.persistent_error = Some(err.clone());
+                return Err(err);
+            }
+            self.lowered_assertions += 1;
+            let expr = &self.assertions[index];
+            if matches!(expr, SymExpr::Const { val: 0, size: 1 }) {
+                self.has_false_assertion = true;
+            }
+            self.bv_theory.assert_expr(expr);
+            self.array_theory.add_expr(expr);
+            for lemma in self.array_theory.take_lemmas() {
+                self.bv_theory.assert_expr(&lemma);
+            }
+            if self.array_theory.budget_exceeded() {
+                self.bv_theory
+                    .aig
+                    .note_unsupported(ARRAY_LEMMA_CAP_NOTE.to_string());
+            }
+        }
+        Ok(self.bv_theory.load_into_sat(&mut self.sat))
     }
 
     /// Invalidate any previously published model without disturbing previously
@@ -228,8 +563,21 @@ impl Solver {
         self.published_model = None;
     }
 
+    /// Bind a registered variable declaration into the identity table. A
+    /// conflict becomes the persistent problem, as it would if the
+    /// declaration were validated together with every query.
+    fn declare_registered(&mut self, expr: &SymExpr) {
+        if let SymExpr::Var { id, sort, .. } = expr {
+            if let Err(err) = self.identity.try_bind_var(*id, sort) {
+                self.persistent_error.get_or_insert(err);
+            }
+        }
+    }
+
     pub fn register_node(&mut self, expr: SymExpr) -> SymNodeId {
         let id = crate::ast::VAR_COUNTER.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.declare_registered(&expr);
+        self.nodes_revision = self.nodes_revision.wrapping_add(1);
         self.nodes.insert(id, expr);
         id
     }
@@ -242,37 +590,113 @@ impl Solver {
             name,
             sort: Sort::BitVector(width_bits),
         };
+        self.declare_registered(&expr);
+        self.nodes_revision = self.nodes_revision.wrapping_add(1);
         self.nodes.insert(id, expr);
         id
     }
 
+    /// Store `expr` under a caller-chosen `id` (for a variable built with
+    /// [`SymExpr::new_var`], its own ID). A variable whose sort conflicts with
+    /// the identity table is rejected and nothing is stored. Replacing an
+    /// existing entry withdraws the published model, whose entry for `id`
+    /// described the old node.
+    pub fn insert_node(
+        &mut self,
+        id: SymNodeId,
+        expr: SymExpr,
+    ) -> std::result::Result<Option<SymExpr>, ValidationError> {
+        if let SymExpr::Var {
+            id: var_id, sort, ..
+        } = &expr
+        {
+            self.identity.try_bind_var(*var_id, sort)?;
+        }
+        self.nodes_revision = self.nodes_revision.wrapping_add(1);
+        let old = self.nodes.insert(id, expr);
+        if old.is_some() {
+            self.invalidate_model();
+        }
+        Ok(old)
+    }
+
+    /// Validate all assertions currently recorded in [`Self::assertions`] and
+    /// registered variable declarations in [`Self::nodes`].
+    pub fn validate_assertions(&self) -> std::result::Result<ValidatedQuery, ValidationError> {
+        validate_query_with_nodes(&self.assertions, &[], &self.nodes)
+    }
+
+    /// Validate all permanent assertions, temporary `extra` assumptions, and
+    /// registered variable declarations under one shared sort/identity table.
+    pub fn validate_query(
+        &self,
+        extra: &[SymExpr],
+    ) -> std::result::Result<ValidatedQuery, ValidationError> {
+        validate_query_with_nodes(&self.assertions, extra, &self.nodes)
+    }
+
+    /// Validate one query expression against the identity table after
+    /// catching up the persistent assertions. Its variable bindings are kept
+    /// only when it is well formed (it is about to be lowered); a rejected
+    /// expression leaves the table unchanged.
+    fn validate_scalar_query_expr(
+        &mut self,
+        expr: &SymExpr,
+        require_bool: bool,
+    ) -> std::result::Result<(), ValidationError> {
+        self.sync_backend()?;
+        if require_bool {
+            self.identity.try_bind_assertion(expr)
+        } else {
+            match self.identity.try_bind_expr(expr)? {
+                sort @ Sort::Array { .. } => {
+                    Err(ValidationError::NonScalarOperand { op: "eval", sort })
+                }
+                _ => Ok(()),
+            }
+        }
+    }
+
     /// Add a constraint (boolean expression) to the solver context.
+    ///
+    /// Only the new assertion is validated (against the identity table) and
+    /// lowered. An ill-formed one is kept and makes every later query
+    /// `Unknown(InvalidExpression)` until it is removed; use
+    /// [`Self::try_assert`] to refuse it instead.
     pub fn assert(&mut self, expr: SymExpr) {
-        self.invalidate_model();
-        if expr.get_bit_width() != 1 {
-            tracing::warn!("Asserted expression does not evaluate to a boolean (size != 1)");
-        }
         self.assertions.push(expr);
-        // Catch up through the same cursor used by queries, including any
-        // assertions appended through the public compatibility list.
-        self.lower_pending_assertions();
-    }
-
-    fn assert_array_lemmas_for(&mut self, expr: &SymExpr) {
-        self.array_theory.add_expr(expr);
-        for lemma in self.array_theory.take_lemmas() {
-            self.bv_theory.assert_expr(&lemma);
+        self.note_assertions_changed();
+        if let Err(err) = self.sync_backend() {
+            tracing::warn!("asserted expression is invalid: {err}");
         }
     }
 
-    fn lower_pending_assertions(&mut self) -> bool {
-        while self.lowered_assertions < self.assertions.len() {
-            let expr = self.assertions[self.lowered_assertions].clone();
-            self.lowered_assertions += 1;
-            self.bv_theory.assert_expr(&expr);
-            self.assert_array_lemmas_for(&expr);
-        }
-        self.bv_theory.load_into_sat(&mut self.sat)
+    /// Append `expr` only if it is well formed against the identity table;
+    /// otherwise return the error and leave the solver unchanged.
+    pub fn try_assert(&mut self, expr: SymExpr) -> std::result::Result<(), ValidationError> {
+        self.sync_backend()?;
+        self.identity.try_bind_assertion(&expr)?;
+        // Bound already; `sync_backend` re-validates it against bindings that
+        // include its own, which cannot fail.
+        self.assertions.push(expr);
+        self.note_assertions_changed();
+        self.sync_backend().map(|_| ())
+    }
+
+    /// Bound every later query to this many SAT conflicts; one that needs
+    /// more answers `Unknown` instead of searching on. `None`, the default,
+    /// never gives up. A budget is counted in conflicts so that a verdict
+    /// does not depend on how busy the machine is.
+    pub fn set_conflict_budget(&mut self, budget: Option<u64>) {
+        self.conflict_budget = budget;
+        self.sat.set_conflict_budget(budget);
+    }
+
+    /// Set the SAT core's Luby restart unit (`None` turns restarts off). Kept
+    /// across backend rebuilds.
+    pub fn set_restart_unit(&mut self, unit: Option<u64>) {
+        self.sat.set_restart_unit(unit);
+        self.restart_unit = self.sat.restart_unit();
     }
 
     pub fn check_sat(&mut self) -> Result<SatResult> {
@@ -288,31 +712,7 @@ impl Solver {
         if !self.bv_theory.unsupported().is_empty() {
             return Err(SatResult::Unknown);
         }
-        let mut lower = |expressions: &[SymExpr]| {
-            let mut literals = Vec::new();
-            for expression in expressions {
-                let lowered = self.bv_theory.lower_to_literal(expression, &mut self.sat);
-                let unsupported = self.bv_theory.aig.take_unsupported();
-                if !unsupported.is_empty() {
-                    tracing::debug!(?unsupported, "cannot lower query constraint");
-                    // Taken out of the AIG's record so that it does not
-                    // outlive this query -- which is also why it has to be
-                    // reported here: `last_unknown` falls back to that record.
-                    self.last_unknown = Some(UnknownReason::Unsupported(unsupported));
-                    return Err(SatResult::Unknown);
-                }
-                match lowered {
-                    LoweredAssumption::Literal(lit) => literals.push(lit),
-                    LoweredAssumption::TriviallyTrue => {}
-                    LoweredAssumption::Refuted | LoweredAssumption::TriviallyFalse => {
-                        return Err(SatResult::Unsat);
-                    }
-                }
-            }
-            Ok(literals)
-        };
-
-        let assumptions = lower(extra)?;
+        let assumptions = self.lower_temporary_expressions(extra)?;
         if extra
             .iter()
             .any(|expr| self.array_theory.has_new_terms(expr))
@@ -321,7 +721,13 @@ impl Solver {
             for expr in extra {
                 array_theory.add_expr(expr);
             }
-            for lemma in lower(&array_theory.take_lemmas())? {
+            if array_theory.budget_exceeded() {
+                self.last_unknown = Some(UnknownReason::Unsupported(vec![
+                    ARRAY_LEMMA_CAP_NOTE.to_string()
+                ]));
+                return Err(SatResult::Unknown);
+            }
+            for lemma in self.lower_temporary_expressions(&array_theory.take_lemmas())? {
                 if !self.sat.add_clause(vec![lemma]) {
                     return Err(SatResult::Unsat);
                 }
@@ -331,14 +737,6 @@ impl Solver {
         Ok(assumptions)
     }
 
-    /// Bound every later query to this many SAT conflicts; one that needs
-    /// more answers `Unknown` instead of searching on. `None`, the default,
-    /// never gives up. A budget is counted in conflicts so that a verdict
-    /// does not depend on how busy the machine is.
-    pub fn set_conflict_budget(&mut self, budget: Option<u64>) {
-        self.sat.set_conflict_budget(budget);
-    }
-
     /// Why the most recent query answered `Unknown`; `None` if it reached a
     /// verdict. `eval`, `min`, `max`, `is_true` and `is_false` are built from
     /// queries, so after one of them this describes the last query it made.
@@ -346,9 +744,222 @@ impl Solver {
         self.last_unknown.as_ref()
     }
 
+    /// Declared memory-oracle identity and observed concrete addresses from the
+    /// most recent `check_sat_with_*` query.
+    #[must_use]
+    pub fn last_oracle_scope(&self) -> Option<&OracleModelScope> {
+        self.last_oracle_scope.as_ref()
+    }
+
+    fn lower_temporary_expressions(
+        &mut self,
+        expressions: &[SymExpr],
+    ) -> std::result::Result<Vec<Lit>, SatResult> {
+        if !self.bv_theory.unsupported().is_empty() {
+            return Err(SatResult::Unknown);
+        }
+        let mut literals = Vec::new();
+        for expression in expressions {
+            let lowered = self.bv_theory.lower_to_literal(expression, &mut self.sat);
+            let unsupported = self.bv_theory.aig.take_unsupported();
+            if !unsupported.is_empty() {
+                tracing::debug!(?unsupported, "cannot lower query constraint");
+                // Taken out of the AIG's record so that it does not outlive
+                // this query -- which is also why it has to be reported here:
+                // `last_unknown` falls back to that record.
+                self.last_unknown = Some(UnknownReason::Unsupported(unsupported));
+                return Err(SatResult::Unknown);
+            }
+            match lowered {
+                LoweredAssumption::Literal(lit) => literals.push(lit),
+                LoweredAssumption::TriviallyTrue => {}
+                LoweredAssumption::Refuted | LoweredAssumption::TriviallyFalse => {
+                    return Err(SatResult::Unsat);
+                }
+            }
+        }
+        Ok(literals)
+    }
+
+    /// Declared variable sorts across the node table and assertion list,
+    /// rebuilt only when either changed since the last query.
+    fn declared_var_sorts(&mut self) -> &HashMap<String, Vec<Sort>> {
+        let fresh = self.declared_var_sorts.as_ref().is_some_and(|cache| {
+            cache.assertion_revision == self.assertion_revision
+                && cache.nodes_revision == self.nodes_revision
+        });
+        if !fresh {
+            let mut by_name: HashMap<String, Vec<Sort>> = HashMap::new();
+            let mut record = |expr: &SymExpr| {
+                expr.visit_preorder(&mut |node| {
+                    if let SymExpr::Var { name, sort, .. } = node {
+                        let sorts = by_name.entry(name.clone()).or_default();
+                        if !sorts.contains(sort) {
+                            sorts.push(sort.clone());
+                        }
+                    }
+                });
+            };
+            for expr in self.nodes.values() {
+                record(expr);
+            }
+            for expr in &self.assertions {
+                record(expr);
+            }
+            // Node-table iteration is hash-ordered; sort so the mismatch
+            // reported does not depend on it.
+            for sorts in by_name.values_mut() {
+                sorts.sort_by_cached_key(|sort| format!("{sort:?}"));
+            }
+            self.declared_var_sorts = Some(DeclaredVarSorts {
+                assertion_revision: self.assertion_revision,
+                nodes_revision: self.nodes_revision,
+                by_name,
+            });
+        }
+        &self
+            .declared_var_sorts
+            .as_ref()
+            .expect("declared sorts were just built")
+            .by_name
+    }
+
+    fn resolve_memory_config(
+        &mut self,
+        oracle: Option<&dyn MemoryOracle>,
+        explicit_bindings: &[MemoryBinding],
+        extra: &[SymExpr],
+    ) -> std::result::Result<ResolvedMemoryConfig, UnknownReason> {
+        let effective: Vec<MemoryBinding> = if !explicit_bindings.is_empty() {
+            explicit_bindings.to_vec()
+        } else if let Some(o) = oracle {
+            o.memory_bindings()
+        } else {
+            Vec::new()
+        };
+
+        if oracle.is_none() && !effective.is_empty() {
+            return Err(UnknownReason::OracleIdentityMismatch(
+                "memory bindings provided without an active MemoryOracle".to_string(),
+            ));
+        }
+
+        let oracle_snap = oracle.and_then(|o| o.snapshot_id());
+        if effective.is_empty() {
+            return Ok(ResolvedMemoryConfig::LegacyPrefix {
+                snapshot_id: oracle_snap,
+            });
+        }
+
+        let mut by_name: HashMap<String, MemoryBinding> = HashMap::new();
+        let mut unique_bindings = Vec::new();
+
+        for binding in &effective {
+            binding
+                .validate()
+                .map_err(UnknownReason::OracleIdentityMismatch)?;
+            // A binding names an immutable snapshot, so the oracle must declare
+            // that same snapshot: one that declares none cannot vouch for it,
+            // and the snapshot would otherwise be published in the model scope
+            // without anything having checked it.
+            if oracle_snap != Some(binding.snapshot_id) {
+                return Err(UnknownReason::OracleIdentityMismatch(format!(
+                    "binding '{}' names snapshot {:?} but the oracle declares {:?}",
+                    binding.array_name, binding.snapshot_id, oracle_snap
+                )));
+            }
+            if let Some(prev) = by_name.get(&binding.array_name) {
+                if prev != binding {
+                    return Err(UnknownReason::OracleIdentityMismatch(format!(
+                        "conflicting memory bindings for array '{}'",
+                        binding.array_name
+                    )));
+                }
+            } else {
+                by_name.insert(binding.array_name.clone(), binding.clone());
+                unique_bindings.push(binding.clone());
+            }
+        }
+
+        // Check declared array variable sorts against every explicit binding.
+        // Stored expressions are read from a per-revision index; only the
+        // query's own `extra` expressions are walked.
+        let mut sort_error: Option<String> = None;
+        let check_sort = |name: &str, sort: &Sort, binding: &MemoryBinding| -> Option<String> {
+            match array_sort_widths(sort) {
+                Some((idx_w, val_w))
+                    if idx_w == binding.index_bits && val_w == binding.value_bits =>
+                {
+                    None
+                }
+                Some((idx_w, val_w)) => Some(format!(
+                    "array '{name}' sort ({idx_w}->{val_w}) does not match binding ({}->{})",
+                    binding.index_bits, binding.value_bits
+                )),
+                None => Some(format!(
+                    "variable '{name}' is bound as memory but has non-array sort {sort:?}"
+                )),
+            }
+        };
+        {
+            let declared = self.declared_var_sorts();
+            // `unique_bindings` keeps the declaration order, so the first error
+            // reported does not depend on hash order.
+            'stored: for binding in &unique_bindings {
+                let name = &binding.array_name;
+                if let Some(sorts) = declared.get(name) {
+                    for sort in sorts {
+                        if let Some(err) = check_sort(name, sort, binding) {
+                            sort_error = Some(err);
+                            break 'stored;
+                        }
+                    }
+                }
+            }
+        }
+        if sort_error.is_none() {
+            for expr in extra {
+                expr.visit_preorder(&mut |node| {
+                    if sort_error.is_some() {
+                        return;
+                    }
+                    if let SymExpr::Var { name, sort, .. } = node {
+                        if let Some(binding) = by_name.get(name) {
+                            sort_error = check_sort(name, sort, binding);
+                        }
+                    }
+                });
+            }
+        }
+        if let Some(err) = sort_error {
+            return Err(UnknownReason::OracleIdentityMismatch(err));
+        }
+
+        let scope_snapshot = oracle_snap;
+        Ok(ResolvedMemoryConfig::Explicit {
+            snapshot_id: scope_snapshot,
+            by_name,
+            list: unique_bindings,
+        })
+    }
+
     pub fn check_sat_with_oracle(
         &mut self,
         oracle: Option<&dyn MemoryOracle>,
+        extra: &[SymExpr],
+    ) -> Result<SatResult> {
+        self.check_sat_with_memory_bindings(oracle, &[], extra)
+    }
+
+    /// Solve under an optional [`MemoryOracle`] and explicit immutable [`MemoryBinding`]s.
+    ///
+    /// Oracle refinement lemmas stay strictly scoped to this query via SAT
+    /// assumptions and never mutate persistent [`Self::assertions`] or permanent
+    /// solver clauses across subsequent queries.
+    pub fn check_sat_with_memory_bindings(
+        &mut self,
+        oracle: Option<&dyn MemoryOracle>,
+        bindings: &[MemoryBinding],
         extra: &[SymExpr],
     ) -> Result<SatResult> {
         self.query_epoch = self.query_epoch.saturating_add(1);
@@ -357,7 +968,8 @@ impl Solver {
             self.oracle_epoch
         });
         self.invalidate_model();
-        let result = self.check_sat_inner(oracle, extra, oracle_epoch)?;
+        self.last_oracle_scope = None;
+        let result = self.check_sat_inner(oracle, bindings, extra, oracle_epoch)?;
         if result != SatResult::Sat {
             self.invalidate_model();
         }
@@ -373,6 +985,7 @@ impl Solver {
     fn check_sat_inner(
         &mut self,
         oracle: Option<&dyn MemoryOracle>,
+        explicit_bindings: &[MemoryBinding],
         extra: &[SymExpr],
         oracle_epoch: Option<u64>,
     ) -> Result<SatResult> {
@@ -380,22 +993,62 @@ impl Solver {
         let mut loop_count = 0;
         let mut remaining_conflicts = self.sat.conflict_budget();
 
-        // Concrete-boolean short-circuit (avoids incomplete AIG/CNF for Const 0/1).
-        let is_false = |e: &SymExpr| matches!(e, SymExpr::Const { val: 0, size: 1 });
-        for e in self.assertions.iter().chain(extra.iter()) {
-            if is_false(e) {
-                return Ok(SatResult::Unsat);
+        let mem_config = match self.resolve_memory_config(oracle, explicit_bindings, extra) {
+            Ok(cfg) => cfg,
+            Err(reason) => {
+                self.last_unknown = Some(reason);
+                return Ok(SatResult::Unknown);
             }
+        };
+
+        // Elaborate and validate every variable sort, identity, and operator
+        // well-formedness rule before short-circuiting or lowering. Pending
+        // persistent assertions are validated once, when they are lowered;
+        // `extra` is validated against the identity table they built and is
+        // bound into it only if the whole query is well formed.
+        let loaded = match self.sync_backend() {
+            Ok(loaded) => loaded,
+            Err(err) => {
+                self.last_unknown = Some(UnknownReason::InvalidExpression(vec![err]));
+                return Ok(SatResult::Unknown);
+            }
+        };
+        if let Err(err) = self.identity.try_bind_assertions(extra) {
+            self.last_unknown = Some(UnknownReason::InvalidExpression(vec![err]));
+            return Ok(SatResult::Unknown);
         }
 
-        if !self.lower_pending_assertions() {
+        let (initial_snapshot, initial_bindings) = match &mem_config {
+            ResolvedMemoryConfig::LegacyPrefix { snapshot_id } => (*snapshot_id, Vec::new()),
+            ResolvedMemoryConfig::Explicit {
+                snapshot_id, list, ..
+            } => (*snapshot_id, list.clone()),
+        };
+        self.last_oracle_scope = Some(OracleModelScope {
+            oracle_present: oracle.is_some(),
+            snapshot_id: initial_snapshot,
+            bindings: initial_bindings.clone(),
+            observed_reads: Vec::new(),
+            missing_reads: Vec::new(),
+        });
+
+        // Concrete-boolean short-circuit (avoids incomplete AIG/CNF for Const 0/1).
+        let is_false = |e: &SymExpr| matches!(e, SymExpr::Const { val: 0, size: 1 });
+        if self.has_false_assertion || extra.iter().any(is_false) {
+            return Ok(SatResult::Unsat);
+        }
+
+        if !loaded {
             return Ok(self.refuted());
         }
 
-        let assumptions = match self.lower_query_assumptions(extra) {
+        let mut query_assumptions = match self.lower_query_assumptions(extra) {
             Ok(assumptions) => assumptions,
             Err(result) => return Ok(result),
         };
+
+        let mut observed_reads: Vec<OracleReadRecord> = Vec::new();
+        let mut missing_reads: Vec<OracleReadRecord> = Vec::new();
 
         loop {
             loop_count += 1;
@@ -405,10 +1058,10 @@ impl Solver {
                 return Ok(SatResult::Unknown);
             }
 
-            // 3. Solve pure boolean SAT problem with assumptions
+            // 3. Solve pure boolean SAT problem under query-scoped assumptions only.
             match self.sat.solve_with_remaining_budget(
                 Some(&mut self.array_theory),
-                &assumptions,
+                &query_assumptions,
                 &mut remaining_conflicts,
             ) {
                 Some(true) => {}
@@ -418,6 +1071,9 @@ impl Solver {
                     return Ok(SatResult::Unknown);
                 }
             }
+
+            observed_reads.clear();
+            missing_reads.clear();
 
             // 4. Memory CEGAR (before publishing any candidate model)
             if let Some(oracle) = oracle {
@@ -445,13 +1101,7 @@ impl Solver {
                     let SymExpr::ArraySelect { array, index } = &expr else {
                         continue;
                     };
-                    let SymExpr::Var { name, .. } = array.as_ref() else {
-                        continue;
-                    };
-                    let Some(suffix) = name.strip_prefix("space_") else {
-                        continue;
-                    };
-                    let Ok(space_id) = suffix.parse::<u64>() else {
+                    let SymExpr::Var { name, sort, .. } = array.as_ref() else {
                         continue;
                     };
                     let bit_width = match expr.get_sort() {
@@ -460,32 +1110,127 @@ impl Solver {
                         }
                         _ => continue,
                     };
+
+                    let (
+                        space_id,
+                        snap_id,
+                        index_bits,
+                        byte_order,
+                        wrap_policy,
+                        missing_byte_policy,
+                    ) = match &mem_config {
+                        ResolvedMemoryConfig::Explicit { by_name, .. } => {
+                            let Some(binding) = by_name.get(name) else {
+                                // Ordinary or unbound arrays retain standard uninterpreted semantics.
+                                continue;
+                            };
+                            (
+                                binding.space_id,
+                                Some(binding.snapshot_id),
+                                binding.index_bits,
+                                binding.byte_order,
+                                binding.wrap_policy,
+                                binding.missing_byte_policy,
+                            )
+                        }
+                        ResolvedMemoryConfig::LegacyPrefix { snapshot_id } => {
+                            let Some(suffix) = name.strip_prefix("space_") else {
+                                continue;
+                            };
+                            let Ok(space_id) = suffix.parse::<u64>() else {
+                                continue;
+                            };
+                            let index_bits = array_sort_widths(sort)
+                                .map(|(idx_w, _)| idx_w)
+                                .unwrap_or_else(|| index.get_bit_width());
+                            (
+                                space_id,
+                                *snapshot_id,
+                                index_bits,
+                                oracle.byte_order(space_id),
+                                oracle.wrap_policy(space_id),
+                                oracle.missing_byte_policy(space_id),
+                            )
+                        }
+                    };
+
                     let c_idx = self.bv_theory.evaluate_expr_in_model(&self.sat, index);
                     let c_val = self.bv_theory.evaluate_expr_in_model(&self.sat, &expr);
 
-                    if let Some(oracle_val) = read_oracle_value(oracle, space_id, c_idx, bit_width)
-                    {
-                        if c_val != oracle_val {
-                            // Lemma: index == c_idx => ArraySelect == oracle_val
-                            let eq_idx = SymExpr::Eq(
-                                index.clone(),
-                                Box::new(SymExpr::new_const(c_idx, index.get_bit_width())),
-                            );
-                            let eq_val = SymExpr::Eq(
-                                Box::new(expr.clone()),
-                                Box::new(SymExpr::new_const(oracle_val, bit_width)),
-                            );
-                            let implies =
-                                SymExpr::Or(Box::new(SymExpr::new_not(eq_idx)), Box::new(eq_val));
-                            new_lemmas.push(implies);
+                    match read_oracle_with_policy(
+                        oracle,
+                        space_id,
+                        c_idx,
+                        index_bits,
+                        bit_width,
+                        byte_order,
+                        wrap_policy,
+                    ) {
+                        OracleReadOutcome::Value(oracle_val) => {
+                            if c_val != oracle_val {
+                                // Scoped implication assumption: index == c_idx => ArraySelect == oracle_val
+                                let eq_idx = SymExpr::Eq(
+                                    index.clone(),
+                                    Box::new(SymExpr::new_const(c_idx, index.get_bit_width())),
+                                );
+                                let eq_val = SymExpr::Eq(
+                                    Box::new(expr.clone()),
+                                    Box::new(SymExpr::new_const(oracle_val, bit_width)),
+                                );
+                                let implies = SymExpr::Or(
+                                    Box::new(SymExpr::new_not(eq_idx)),
+                                    Box::new(eq_val),
+                                );
+                                new_lemmas.push(implies);
+                            } else {
+                                observed_reads.push(OracleReadRecord {
+                                    array_name: name.clone(),
+                                    space_id,
+                                    snapshot_id: snap_id,
+                                    address: c_idx,
+                                    bit_width,
+                                    byte_order,
+                                    value: Some(oracle_val),
+                                });
+                            }
+                        }
+                        OracleReadOutcome::MissingByte(missing_addr) => match missing_byte_policy {
+                            MissingBytePolicy::RejectUnknown => {
+                                self.last_unknown = Some(UnknownReason::OracleMissingByte {
+                                    space_id,
+                                    address: missing_addr,
+                                });
+                                return Ok(SatResult::Unknown);
+                            }
+                            MissingBytePolicy::UnconstrainedFree => {
+                                missing_reads.push(OracleReadRecord {
+                                    array_name: name.clone(),
+                                    space_id,
+                                    snapshot_id: snap_id,
+                                    address: c_idx,
+                                    bit_width,
+                                    byte_order,
+                                    value: None,
+                                });
+                            }
+                        },
+                        OracleReadOutcome::BoundaryOverflow => {
+                            self.last_unknown = Some(UnknownReason::OracleBoundaryOverflow {
+                                space_id,
+                                address: c_idx,
+                                bit_width,
+                            });
+                            return Ok(SatResult::Unknown);
                         }
                     }
                 }
                 if !new_lemmas.is_empty() {
-                    for lemma in new_lemmas {
-                        self.assert(lemma);
+                    match self.lower_temporary_expressions(&new_lemmas) {
+                        Ok(lits) => query_assumptions.extend(lits),
+                        Err(SatResult::Unsat) => return Ok(self.refuted()),
+                        Err(other) => return Ok(other),
                     }
-                    continue; // Restart CEGAR loop
+                    continue; // Restart CEGAR loop under extended query-only assumptions
                 }
             }
 
@@ -498,6 +1243,23 @@ impl Solver {
                 self.invalidate_model();
                 return Ok(SatResult::Unknown);
             }
+            // Lemmas the search itself asked for may have hit the cap.
+            if self.array_theory.budget_exceeded() {
+                self.invalidate_model();
+                self.last_unknown = Some(UnknownReason::Unsupported(vec![
+                    ARRAY_LEMMA_CAP_NOTE.to_string()
+                ]));
+                return Ok(SatResult::Unknown);
+            }
+
+            let scope = OracleModelScope {
+                oracle_present: oracle.is_some(),
+                snapshot_id: initial_snapshot,
+                bindings: initial_bindings,
+                observed_reads,
+                missing_reads,
+            };
+            self.last_oracle_scope = Some(scope.clone());
 
             let raw_model: HashMap<SymNodeId, u64> = candidate_entries
                 .iter()
@@ -510,8 +1272,9 @@ impl Solver {
             self.published_model = Some(PublishedModel {
                 query_epoch: self.query_epoch,
                 oracle_epoch,
+                oracle_scope: scope,
                 assumptions: extra.to_vec(),
-                assertions_snapshot: self.assertions.clone(),
+                assertion_revision: self.assertion_revision,
                 entries: candidate_entries,
             });
             return Ok(SatResult::Sat);
@@ -539,7 +1302,7 @@ impl Solver {
     pub fn published_model(&self) -> Option<&PublishedModel> {
         self.published_model
             .as_ref()
-            .filter(|published| published.assertions_snapshot == self.assertions)
+            .filter(|published| published.assertion_revision == self.assertion_revision)
     }
 
     /// Inspect a symbol in the active published model, distinguishing between
@@ -550,7 +1313,7 @@ impl Solver {
         let Some(published) = self.published_model.as_ref() else {
             return ModelLookup::Absent(AbsentModelReason::NoPublishedModel);
         };
-        if published.assertions_snapshot != self.assertions {
+        if published.assertion_revision != self.assertion_revision {
             return ModelLookup::Absent(AbsentModelReason::AssertionsModified);
         }
         if let Some(&entry) = published.entries.get(&var_id) {
@@ -578,6 +1341,32 @@ impl Solver {
             ModelLookup::Value(ModelValue::Assigned(val)) => Some(val),
             _ => None,
         }
+    }
+
+    /// Evaluate `expr` in the published model: `None` when no model is
+    /// current, `expr` is ill formed against the identity table or not a
+    /// `1..=64`-bit scalar, or lowering it needs an operation without a
+    /// circuit. A failure here is local to this call; it does not mark the
+    /// solver's problem unsupported. Bits the SAT core never assigned read
+    /// as zero and make the value [`ModelValue::DefaultCompleted`].
+    pub fn eval_in_model(&mut self, expr: &SymExpr) -> Option<ModelValue> {
+        self.published_model()?;
+        match self.identity.try_bind_expr(expr) {
+            Ok(Sort::BitVector(bits) | Sort::Float(bits)) if (1..=64).contains(&bits) => {}
+            _ => return None,
+        }
+        let prior = self.bv_theory.unsupported().len();
+        let (value, exact) = self
+            .bv_theory
+            .evaluate_expr_in_model_with_status(&self.sat, expr);
+        if !self.bv_theory.aig.drain_unsupported_since(prior).is_empty() {
+            return None;
+        }
+        Some(if exact {
+            ModelValue::Assigned(value)
+        } else {
+            ModelValue::DefaultCompleted(value)
+        })
     }
 
     // ── High-level API (inspired by angr SimSolver) ───────────────────────────
@@ -621,9 +1410,20 @@ impl Solver {
         }
 
         self.invalidate_model();
-        // Catch up any pending permanent assertions first so pre-existing
-        // persistent unsupported errors stay distinct from this temporary query.
-        if !self.lower_pending_assertions() {
+        if let Err(err) = self.validate_scalar_query_expr(expr, false) {
+            let reason = UnknownReason::InvalidExpression(vec![err]);
+            self.last_unknown = Some(reason.clone());
+            return EvalReport {
+                values: Vec::new(),
+                witnesses: Vec::new(),
+                termination: EvalTermination::Unknown(reason),
+                base_satisfiable: false,
+            };
+        }
+        // Pending permanent assertions were caught up by the validation above,
+        // so pre-existing persistent unsupported errors stay distinct from
+        // this temporary query.
+        if !self.bv_theory.load_into_sat(&mut self.sat) {
             let result = self.refuted();
             if result == SatResult::Unsat {
                 self.last_unknown = None;
@@ -683,6 +1483,17 @@ impl Solver {
             let prior_clauses_len = self.bv_theory.cnf.clauses.len();
             let mut next_array = self.array_theory.clone();
             next_array.add_expr(expr);
+            if next_array.budget_exceeded() {
+                self.array_theory = saved_array_theory;
+                let reason = UnknownReason::Unsupported(vec![ARRAY_LEMMA_CAP_NOTE.to_string()]);
+                self.last_unknown = Some(reason.clone());
+                return EvalReport {
+                    values: Vec::new(),
+                    witnesses: Vec::new(),
+                    termination: EvalTermination::Unknown(reason),
+                    base_satisfiable: false,
+                };
+            }
             let lemmas = next_array.take_lemmas();
             for lemma in &lemmas {
                 self.bv_theory.assert_expr(lemma);
@@ -832,6 +1643,10 @@ impl Solver {
     /// Returns true if `expr` is definitely true under all satisfying assignments.
     /// Concrete shortcut: if const, compare directly.
     pub fn is_true(&mut self, expr: &SymExpr) -> bool {
+        if let Err(err) = self.validate_scalar_query_expr(expr, true) {
+            self.last_unknown = Some(UnknownReason::InvalidExpression(vec![err]));
+            return false;
+        }
         match expr {
             SymExpr::Const { .. } => constant_value(expr) != 0,
             _ => {
@@ -851,6 +1666,10 @@ impl Solver {
     /// Returns true if `expr` is definitely false under all satisfying assignments.
     /// Concrete shortcut: if const, compare directly.
     pub fn is_false(&mut self, expr: &SymExpr) -> bool {
+        if let Err(err) = self.validate_scalar_query_expr(expr, true) {
+            self.last_unknown = Some(UnknownReason::InvalidExpression(vec![err]));
+            return false;
+        }
         match expr {
             SymExpr::Const { .. } => constant_value(expr) == 0,
             _ => {
