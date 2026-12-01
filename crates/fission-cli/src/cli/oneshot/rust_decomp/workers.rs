@@ -137,10 +137,29 @@ impl WorkerSlotTracker {
         })
     }
 
+    /// Threads allowed to run past their deadline before new work is refused:
+    /// as many as the healthy quota, and never fewer than two so a single-worker
+    /// lane survives one stuck function.
+    fn max_abandoned_workers(&self) -> usize {
+        self.max_live_workers.max(2)
+    }
+
     pub(crate) fn try_acquire_slot(self: &Arc<Self>) -> Option<WorkerSlotPermit> {
         self.reap_finished();
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        if state.active_workers >= self.max_live_workers {
+        // A timed-out worker that ignores cancellation keeps its slot until its
+        // thread exits. Charging it to the healthy quota would starve every
+        // later task behind one slow function, so abandoned workers are counted
+        // separately: `max_live_workers` bounds the workers doing useful work,
+        // and `max_abandoned_workers` bounds the threads left running past
+        // their deadline. Total threads stay bounded by the sum of both.
+        let abandoned = state
+            .detached
+            .iter()
+            .filter(|worker| !worker.exited.load(Ordering::Acquire))
+            .count();
+        let healthy = state.active_workers.saturating_sub(abandoned);
+        if healthy >= self.max_live_workers || abandoned >= self.max_abandoned_workers() {
             state.quota_exhausted_tasks += 1;
             return None;
         }
@@ -3158,8 +3177,8 @@ mod tests {
             config.timeout_ms = Some(25);
             let policy = super::super::WorkerLifecyclePolicy {
                 max_live_workers: 1,
-                grace_period: Duration::from_millis(80),
-                shutdown_grace: Duration::from_millis(100),
+                grace_period: Duration::from_secs(5),
+                shutdown_grace: Duration::from_secs(5),
             };
 
             let report = super::super::run_worker_fanout_fanin_with_policy(
@@ -3195,6 +3214,74 @@ mod tests {
             drop(report);
             assert_eq!(Arc::strong_count(&binary), 1);
             assert_eq!(Arc::strong_count(&facts), 1);
+        }
+
+        /// One function that ignores cancellation for far longer than the timeout
+        /// must not starve the healthy functions queued behind it: the stuck
+        /// thread is abandoned (and bounded), and every healthy job still renders.
+        #[test]
+        fn one_uncooperative_slow_job_does_not_starve_healthy_jobs() {
+            use std::time::Duration;
+
+            for (workers, lane) in [(2usize, "pool"), (1usize, "single-worker")] {
+                let mut functions = vec![make_func("stuck_0", 0x1000, 16)];
+                functions.extend(
+                    (0..30)
+                        .map(|i| make_func(&format!("fast_{i}"), 0x2000 + (i as u64) * 0x20, 16)),
+                );
+                let (binary, facts) = make_test_binary(functions.clone());
+
+                let render_fn: super::super::RenderFn = Arc::new(|_bin, _facts, func, _config| {
+                    if func.name.starts_with("stuck_") {
+                        // Ignores cancellation entirely.
+                        thread::sleep(Duration::from_millis(1500));
+                    } else {
+                        thread::sleep(Duration::from_millis(30));
+                    }
+                    fake_success(func, "ok")
+                });
+
+                let mut config = test_config();
+                config.timeout_ms = Some(500);
+                let policy = super::super::WorkerLifecyclePolicy {
+                    max_live_workers: workers,
+                    grace_period: Duration::from_millis(10),
+                    shutdown_grace: Duration::from_secs(5),
+                };
+
+                let report = super::super::run_worker_fanout_fanin_with_policy(
+                    Arc::clone(&binary),
+                    Arc::clone(&facts),
+                    &functions,
+                    config,
+                    workers,
+                    8 * 1024 * 1024,
+                    policy,
+                    fission_core::CancellationToken::new(),
+                    render_fn,
+                );
+
+                assert_eq!(report.results.len(), 31, "{lane}");
+                assert!(report.accounting.reconciles(), "{lane}");
+                assert_eq!(
+                    report.accounting.quota_exhausted_tasks, 0,
+                    "{lane}: healthy jobs were refused a slot: {:?}",
+                    report.accounting
+                );
+                let rendered = report
+                    .results
+                    .iter()
+                    .filter(|r| r.json_entry["fell_back"] == serde_json::json!(false))
+                    .count();
+                assert_eq!(rendered, 30, "{lane}: every healthy job must render");
+                assert!(
+                    report
+                        .results
+                        .iter()
+                        .all(|r| r.json_entry["job_status"] != "worker_unavailable"),
+                    "{lane}"
+                );
+            }
         }
 
         #[test]

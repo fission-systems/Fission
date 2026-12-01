@@ -2055,8 +2055,13 @@ mod tests {
         let req = sample_request(16);
         let token = fission_core::CancellationToken::new();
         let token_canceller = token.clone();
+        let pid_file_for_canceller = pid_file.clone();
         std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(50));
+            // Cancel only once the worker has recorded its pid, so the reap
+            // assertion below always has a process to check.
+            wait_until(Duration::from_secs(20), || {
+                read_pid(&pid_file_for_canceller).is_some()
+            });
             token_canceller.cancel();
         });
 
@@ -2070,20 +2075,14 @@ mod tests {
         assert_eq!(err.kind, WorkerFailureKind::Cancelled);
         assert!(err.message.contains("nir_cancelled"), "{}", err.message);
         assert!(
-            elapsed < Duration::from_secs(3),
+            elapsed < Duration::from_secs(10),
             "expected prompt cancellation kill, took {elapsed:?}"
         );
-        if let Ok(pid_text) = std::fs::read_to_string(&pid_file)
-            && let Ok(pid) = pid_text.trim().parse::<i32>()
-        {
-            assert!(
-                !wait_until(Duration::from_millis(10), || false)
-                    && wait_until(Duration::from_secs(2), || {
-                        unsafe { libc::kill(pid, 0) != 0 }
-                    }),
-                "cancelled worker pid {pid} should be reaped"
-            );
-        }
+        let pid = read_pid(&pid_file).expect("worker must have recorded its pid before cancel");
+        assert!(
+            wait_until(Duration::from_secs(2), || !resources::process_alive(pid)),
+            "cancelled worker pid {pid} should be reaped"
+        );
     }
 }
 
