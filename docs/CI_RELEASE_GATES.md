@@ -329,7 +329,12 @@ days; not the Actions cache, which evicts it within hours; the smoke starts
 cold). `freshbench` keys every
 score by all of its inputs, the scorer's source hash included, so a cached
 score is the one the row would get again, and a night scores only the
-outputs that changed. Shards start longest first (`SHARD_MINUTES` in
+outputs that changed. Only a scheduled or dispatched run of
+`freshbench-sweep.yml` on the same branch and this repository's own code
+supplies the file (`score-cache-runs`); a pull request, a fork's `main`
+included, can upload an artifact by that name. The file only grows, by the
+rows re-scored each night, until a new scorer pin starts a new one.
+Shards start longest first (`SHARD_MINUTES` in
 `freshbench_sweep.py`, measured job times); a new build starts before them.
 
 `scripts/ci/freshbench_sweep.py report`:

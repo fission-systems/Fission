@@ -187,6 +187,10 @@ jobs:
       # repository's cache is over its 10 GB limit with Rust caches, and a
       # score cache saved by one run was evicted before the next one an hour
       # later. The smoke starts cold so it still runs every scoring stage.
+      # The file only grows: each night appends the scores of the outputs that
+      # changed (about 0.4% of rows) and keeps the rest, so it grows by that
+      # much a night until a new scorer pin starts a new file. 285,875 scores
+      # were 15 MB zipped over all 48 builds.
       - name: Restore the score cache from this branch's last sweep
         id: score-cache
         if: env.SMOKE == ''
@@ -202,15 +206,23 @@ jobs:
           name="freshbench-score-cache-$BUILD-${commit:0:12}"
           echo "name=$name" >> "$GITHUB_OUTPUT"
           mkdir -p runs
-          run="$(gh api "repos/$REPOSITORY/actions/artifacts?name=$name&per_page=100" \
-            --jq "[.artifacts[] | select(.expired == false and .workflow_run.head_branch == \"$REF_NAME\" and .workflow_run.id != $RUN_ID)]
-                  | sort_by(.created_at) | last | .workflow_run.id // empty")"
-          if [[ -n "$run" ]]; then
-            gh run download "$run" --repo "$REPOSITORY" --name "$name" --dir runs
-            echo "Restored $name from run $run."
-          else
-            echo "No $name on $REF_NAME yet: every row is scored."
-          fi
+          # Only a scheduled or dispatched run of the nightly workflow, on this
+          # branch and this repository's own code, may supply the file: a
+          # pull request (a fork's `main` included) can upload an artifact by
+          # this name, and its scores would be kept for every key they claim.
+          gh api -X GET "repos/$REPOSITORY/actions/workflows/freshbench-sweep.yml/runs" \
+            -f branch="$REF_NAME" -f status=completed -f per_page=20 > "$RUNNER_TEMP/sweep-runs.json"
+          sources="$(python3 scripts/ci/freshbench_sweep.py score-cache-runs \
+                       --branch "$REF_NAME" --exclude "$RUN_ID" < "$RUNNER_TEMP/sweep-runs.json")"
+          for run in $sources; do
+            # A run whose shard for this build failed, or whose file expired, has none.
+            if gh run download "$run" --repo "$REPOSITORY" --name "$name" --dir runs 2>/dev/null; then
+              echo "Restored $name from run $run."
+              exit 0
+            fi
+          done
+          rm -f runs/score-cache.jsonl
+          echo "No $name on $REF_NAME yet: every row is scored."
       - name: Static decompile and score
         run: |
           set -euo pipefail

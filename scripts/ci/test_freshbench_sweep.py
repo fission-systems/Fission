@@ -1,3 +1,6 @@
+import json
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -30,6 +33,39 @@ class FreshbenchSweepTests(unittest.TestCase):
     def test_shard_order_keeps_every_build(self):
         names = sorted(freshbench_sweep.SHARD_MINUTES)
         self.assertEqual(sorted(freshbench_sweep.shard_order(names)), names)
+
+    def test_score_cache_comes_only_from_trusted_runs_of_this_repository(self):
+        def run(i, event="schedule", branch="main", head=1, status="completed", created=None):
+            return {"id": i, "event": event, "head_branch": branch, "status": status,
+                    "created_at": created or f"2026-12-0{i % 9 + 1}T00:00:00Z",
+                    "repository": {"id": 1}, "head_repository": None if head is None else {"id": head}}
+
+        runs = [run(1), run(2, event="workflow_dispatch"), run(3, event="pull_request"),
+                run(4, event="pull_request_target"), run(5, event="push"), run(6, head=2),
+                run(7, head=None), run(8, branch="feature"), run(9, status="in_progress")]
+        self.assertEqual(freshbench_sweep.score_cache_runs(runs, "main", exclude=99), [2, 1])
+        self.assertEqual(freshbench_sweep.score_cache_runs(runs, "main", exclude=2), [1])
+        self.assertEqual(freshbench_sweep.score_cache_runs(runs, "feature", exclude=99), [8])
+
+    def test_a_fork_named_main_never_supplies_the_score_cache(self):
+        # A fork's branch is also `main`, and a fork can edit the workflow to
+        # run on any trigger; neither makes its run a source.
+        fork = {"id": 7, "event": "pull_request", "head_branch": "main", "status": "completed",
+                "created_at": "2026-12-02T00:00:00Z", "repository": {"id": 1}, "head_repository": {"id": 2}}
+        for event in ("pull_request", "pull_request_target", "schedule", "workflow_dispatch"):
+            self.assertEqual(freshbench_sweep.score_cache_runs([dict(fork, event=event)], "main", exclude=0), [])
+
+    def test_score_cache_runs_reads_the_api_listing(self):
+        listing = {"total_count": 1, "workflow_runs": [
+            {"id": 5, "event": "schedule", "head_branch": "main", "status": "completed",
+             "created_at": "2026-12-02T00:00:00Z", "repository": {"id": 1}, "head_repository": {"id": 1}}]}
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp) / "runs.json"
+            src.write_text(json.dumps(listing))
+            out = subprocess.run([sys.executable, str(Path(freshbench_sweep.__file__)), "score-cache-runs",
+                                  "--branch", "main", "--exclude", "9"],
+                                 stdin=src.open(), capture_output=True, text=True, check=True)
+        self.assertEqual(out.stdout, "5\n")
 
     def test_a_shard_fetches_only_the_units_its_filter_can_select(self):
         entries = [truth("gcc-O2", "a"), truth("gcc-O2", "b"), truth("gcc-O0", "a")]

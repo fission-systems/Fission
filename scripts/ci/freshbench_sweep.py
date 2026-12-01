@@ -14,6 +14,8 @@ reads the results.
                                                 the preprocessed sources every build of A shares
     freshbench_sweep.py fetch --data D --build B [--only S]
     freshbench_sweep.py smoke RUN               require every stage to have produced data
+    freshbench_sweep.py score-cache-runs --branch B --exclude RUN < runs.json
+                                                runs whose score cache a shard may restore, newest first
     freshbench_sweep.py report --freshbench F --input DIR [--baseline DIR] --out DIR
 
 `report` fails on a missing shard or on a row that had output on the last
@@ -105,6 +107,29 @@ def units_for(entries: list[dict], build: str, only: str | None) -> set[tuple[st
         if only is None or only in unit or only.startswith(unit + "/") or "/" not in only:
             chosen.add((build, entry["project"]))
     return chosen
+
+
+# The events a run of the nightly workflow can only have when someone with
+# write access started it, on this repository's own code. A pull request,
+# from a fork above all, can name its branch `main` and upload an artifact
+# with the score cache's name; restored, its scores would stand for every row
+# whose key they claim, and the carried file would keep them.
+TRUSTED_SWEEP_EVENTS = ("schedule", "workflow_dispatch")
+
+
+def score_cache_runs(runs: list[dict], branch: str, exclude: int) -> list[int]:
+    """Runs of the nightly sweep workflow (a `workflow_runs` list from the
+    REST API) a shard may take its score cache from, newest first: finished,
+    on `branch`, started by a trusted event, built from this repository and
+    not a fork, and not the run asking."""
+    ok = [r for r in runs
+          if r.get("status") == "completed"
+          and r.get("head_branch") == branch
+          and r.get("event") in TRUSTED_SWEEP_EVENTS
+          and r.get("id") != exclude
+          and (r.get("head_repository") or {}).get("id") is not None
+          and (r.get("head_repository") or {}).get("id") == (r.get("repository") or {}).get("id")]
+    return [r["id"] for r in sorted(ok, key=lambda r: r["created_at"], reverse=True)]
 
 
 def smoke(report: dict) -> list[str]:
@@ -238,6 +263,9 @@ def main() -> int:
     check = sub.add_parser("smoke")
     check.add_argument("run", type=Path)
     check.add_argument("--freshbench", type=Path, required=True)
+    cache_runs = sub.add_parser("score-cache-runs")
+    cache_runs.add_argument("--branch", required=True)
+    cache_runs.add_argument("--exclude", type=int, required=True)
     rep = sub.add_parser("report")
     rep.add_argument("--freshbench", type=Path, required=True)
     rep.add_argument("--input", type=Path, required=True)
@@ -270,6 +298,10 @@ def main() -> int:
         fetch_or_annotate(files, args.data)
         print(f"{args.build}: {len(units)} units, {len(files)} files, "
               f"{sum(f['size'] for f in files) / 1e6:.0f} MB", flush=True)
+        return 0
+    if args.command == "score-cache-runs":
+        for run in score_cache_runs(json.load(sys.stdin)["workflow_runs"], args.branch, args.exclude):
+            print(run)
         return 0
     if args.command == "smoke":
         problems = smoke(run_json(args.freshbench, "sweep", "report", str(args.run)))
