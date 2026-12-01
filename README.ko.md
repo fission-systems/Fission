@@ -62,6 +62,10 @@ curl -fsSL "https://github.com/fission-systems/Fission/releases/download/$TAG/fi
 ## 빠른 시작
 
 ```c
+// hello.c
+#include <stdio.h>
+#include <stdlib.h>
+
 int sum_to(int n)
 {
     int s = 0;
@@ -69,10 +73,16 @@ int sum_to(int n)
         s += i;
     return s;
 }
+
+int main(int argc, char **argv)
+{
+    printf("%d\n", sum_to(argc > 1 ? atoi(argv[1]) : 10));
+    return 0;
+}
 ```
 
 x86-64 Linux용 `-O1`로 컴파일했습니다(`zig cc -target x86_64-linux-gnu -O1 -fno-inline -o hello hello.c`.
-어떤 컴파일러든 되며 주소만 달라집니다):
+zig 0.15.2. 어떤 컴파일러든 되며 주소는 달라집니다):
 
 ```text
 $ fission_cli info hello
@@ -91,7 +101,7 @@ Functions (5):
   0x000001001540     102  __libc_csu_init [export]
   0x0000010015b0       6  __libc_csu_fini [export]
 
-$ fission_cli decomp hello --addr 0x10014e0 --no-header
+$ fission_cli decomp hello --name sum_to --no-header
 int sum_to(int n)
 {
     if (n >= 0) {
@@ -128,8 +138,8 @@ fission_cli --contract v1 decomp hello --name sum_to --json
 ## 지원 형식
 
 ELF, PE, Mach-O, 그리고 `--language`와 `--base`로 읽는 raw 이미지(펌웨어,
-셸코드). ELF x86-64·x86-32·ARM32와 PE x64·x86은 테스트된 조합이고, Sleigh가
-기술하는 그 밖의 아키텍처는 best-effort로 로드·디컴파일됩니다. 측정한 지원
+셸코드). ELF x86-64·x86-32·ARM32와 PE x64·x86은 테스트된 조합이고, AArch64도
+FreshBench 코퍼스에 포함됩니다. Sleigh가 기술하는 그 밖의 아키텍처는 best-effort로 로드·디컴파일됩니다. 측정한 지원
 매트릭스는 [`docs/roadmap/1.0-criteria.md`](docs/roadmap/1.0-criteria.md#support-matrix-measured-2026-11-13)에
 있습니다.
 

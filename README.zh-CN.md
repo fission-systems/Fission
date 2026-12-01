@@ -60,6 +60,10 @@ curl -fsSL "https://github.com/fission-systems/Fission/releases/download/$TAG/fi
 ## 快速上手
 
 ```c
+// hello.c
+#include <stdio.h>
+#include <stdlib.h>
+
 int sum_to(int n)
 {
     int s = 0;
@@ -67,10 +71,16 @@ int sum_to(int n)
         s += i;
     return s;
 }
+
+int main(int argc, char **argv)
+{
+    printf("%d\n", sum_to(argc > 1 ? atoi(argv[1]) : 10));
+    return 0;
+}
 ```
 
 以 `-O1` 为 x86-64 Linux 编译(`zig cc -target x86_64-linux-gnu -O1 -fno-inline -o hello hello.c`;
-任何编译器都可以,只有地址会不同):
+zig 0.15.2;任何编译器都可以,地址会有所不同):
 
 ```text
 $ fission_cli info hello
@@ -89,7 +99,7 @@ Functions (5):
   0x000001001540     102  __libc_csu_init [export]
   0x0000010015b0       6  __libc_csu_fini [export]
 
-$ fission_cli decomp hello --addr 0x10014e0 --no-header
+$ fission_cli decomp hello --name sum_to --no-header
 int sum_to(int n)
 {
     if (n >= 0) {
@@ -124,8 +134,8 @@ fission_cli --contract v1 decomp hello --name sum_to --json
 ## 支持的格式
 
 ELF、PE、Mach-O,以及通过 `--language` 和 `--base` 读取的原始映像(固件、
-shellcode)。ELF x86-64、x86-32、ARM32 以及 PE x64、x86 经过测试;Sleigh 描述的
-其他架构以尽力而为(best-effort)的方式加载和反编译。实测的支持矩阵见
+shellcode)。ELF x86-64、x86-32、ARM32 以及 PE x64、x86 经过测试;AArch64 也在 FreshBench
+语料库中。Sleigh 描述的其他架构以尽力而为(best-effort)的方式加载和反编译。实测的支持矩阵见
 [`docs/roadmap/1.0-criteria.md`](docs/roadmap/1.0-criteria.md#support-matrix-measured-2026-11-13)。
 
 ## 工作原理与评测

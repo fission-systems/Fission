@@ -60,6 +60,10 @@ curl -fsSL "https://github.com/fission-systems/Fission/releases/download/$TAG/fi
 ## Quick start
 
 ```c
+// hello.c
+#include <stdio.h>
+#include <stdlib.h>
+
 int sum_to(int n)
 {
     int s = 0;
@@ -67,10 +71,16 @@ int sum_to(int n)
         s += i;
     return s;
 }
+
+int main(int argc, char **argv)
+{
+    printf("%d\n", sum_to(argc > 1 ? atoi(argv[1]) : 10));
+    return 0;
+}
 ```
 
 Compiled for x86-64 Linux at `-O1` (`zig cc -target x86_64-linux-gnu -O1 -fno-inline -o hello hello.c`;
-any compiler works, only the addresses change):
+zig 0.15.2; any compiler works, and the addresses will differ):
 
 ```text
 $ fission_cli info hello
@@ -89,7 +99,7 @@ Functions (5):
   0x000001001540     102  __libc_csu_init [export]
   0x0000010015b0       6  __libc_csu_fini [export]
 
-$ fission_cli decomp hello --addr 0x10014e0 --no-header
+$ fission_cli decomp hello --name sum_to --no-header
 int sum_to(int n)
 {
     if (n >= 0) {
@@ -128,8 +138,8 @@ in [`docs/schemas/`](docs/schemas/).
 
 ELF, PE and Mach-O, plus raw images (firmware, shellcode) with `--language`
 and `--base`. ELF x86-64, x86-32 and ARM32 and PE x64 and x86 are tested;
-other architectures that Sleigh describes load and decompile on a best-effort
-basis. The measured matrix is in [`docs/roadmap/1.0-criteria.md`](docs/roadmap/1.0-criteria.md#support-matrix-measured-2026-11-13).
+AArch64 is also in the FreshBench corpus. Other architectures that Sleigh
+describes load and decompile on a best-effort basis. The measured matrix is in [`docs/roadmap/1.0-criteria.md`](docs/roadmap/1.0-criteria.md#support-matrix-measured-2026-11-13).
 
 ## How it works and how it is measured
 

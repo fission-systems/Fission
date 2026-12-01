@@ -62,6 +62,10 @@ curl -fsSL "https://github.com/fission-systems/Fission/releases/download/$TAG/fi
 ## クイックスタート
 
 ```c
+// hello.c
+#include <stdio.h>
+#include <stdlib.h>
+
 int sum_to(int n)
 {
     int s = 0;
@@ -69,10 +73,16 @@ int sum_to(int n)
         s += i;
     return s;
 }
+
+int main(int argc, char **argv)
+{
+    printf("%d\n", sum_to(argc > 1 ? atoi(argv[1]) : 10));
+    return 0;
+}
 ```
 
 x86-64 Linux 向けに `-O1` でコンパイルしたもの(`zig cc -target x86_64-linux-gnu -O1 -fno-inline -o hello hello.c`。
-どのコンパイラでも動き、変わるのはアドレスだけです):
+zig 0.15.2。どのコンパイラでも動き、アドレスは環境によって変わります):
 
 ```text
 $ fission_cli info hello
@@ -91,7 +101,7 @@ Functions (5):
   0x000001001540     102  __libc_csu_init [export]
   0x0000010015b0       6  __libc_csu_fini [export]
 
-$ fission_cli decomp hello --addr 0x10014e0 --no-header
+$ fission_cli decomp hello --name sum_to --no-header
 int sum_to(int n)
 {
     if (n >= 0) {
@@ -129,7 +139,8 @@ fission_cli --contract v1 decomp hello --name sum_to --json
 
 ELF、PE、Mach-O、および `--language` と `--base` で読む raw イメージ
 (ファームウェア、シェルコード)。ELF x86-64・x86-32・ARM32 と PE x64・x86 は
-テスト済みで、Sleigh が記述するその他のアーキテクチャはベストエフォートで
+テスト済みで、AArch64 も FreshBench のコーパスに含まれます。Sleigh が記述する
+その他のアーキテクチャはベストエフォートで
 読み込み・逆コンパイルできます。計測したサポート表は
 [`docs/roadmap/1.0-criteria.md`](docs/roadmap/1.0-criteria.md#support-matrix-measured-2026-11-13)
 にあります。
