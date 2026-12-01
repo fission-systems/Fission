@@ -339,6 +339,14 @@ An entry (`scripts/ci/output_ledger.py record`) holds:
 | `output-ledger-<commit>` (the entry) | 90 days | `output_ledger.py history KEY`: the main commits that changed one function's output, read from entries alone; `compare OLD NEW` for two entries |
 | `output-ledger-run-<commit>` (the sweep run) | 30 days | the PR base-vs-head check's base side |
 
+The PR base here is the first parent of the checked-out `refs/pull/N/merge`
+commit: the base branch tip that merge was built on (`scripts/ci/base_sha.py`).
+It is not `pull_request.base.sha`, the PR's merge-base, which is behind main
+whenever main has moved: the head contains main's newer commits, so comparing
+with the merge-base reports main's own drift as the PR's effect (2026-11-30:
+99 changed rows on a PR that was byte-identical on 15 fixtures). The job
+summary names the base, and says whether its sweep was reused or decompiled.
+
 Base-vs-head takes the run of the newest first-parent commit at or before
 the PR base that changed a decompiler input, because the base decompiles
 exactly as that commit does. It uses the run only when it is clean and has

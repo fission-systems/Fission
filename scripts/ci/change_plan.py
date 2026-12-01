@@ -38,7 +38,7 @@ PREMERGE = (
     ".github/workflows/reusable-premerge.yml", "scripts/ci/decompiler_smoke.py",
     "scripts/macos/", ".github/fixtures/",
     ".github/workflows/reusable-base-head.yml", "scripts/ci/output_diff.py",
-    "scripts/ci/speed_compare.py",
+    "scripts/ci/speed_compare.py", "scripts/ci/base_sha.py",
 )
 # What the native single-instruction differential checks: the SLEIGH lift
 # (runtime and specs) and the p-code interpreter that executes it, with what
