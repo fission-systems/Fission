@@ -189,23 +189,23 @@ fn wait_until_gone(pid: i32, within: Duration) -> bool {
 // 2. A worker that never reads stdin must not block `invoke` past the request timeout.
 // ---------------------------------------------------------------------------------------
 
-const FLOOD_WORKER_PY: &str = r#"
-import json, sys
+/// Sends exactly one `host_call`, then sleeps without ever reading stdin again. The host's
+/// reply is larger than a pipe buffer, so writing it blocks until the worker dies.
+const STDIN_NEVER_DRAINED_WORKER_PY: &str = r#"
+import json, sys, time
 sys.stdin.readline()          # take the request, then never read stdin again
-line = json.dumps({"type": "host_call", "id": 1,
-                   "operation": {"op": "read_analysis", "query": "q"}}) + "\n"
-while True:
-    sys.stdout.write(line)
-    sys.stdout.flush()
+sys.stdout.write(json.dumps({"type": "host_call", "id": 1,
+                             "operation": {"op": "read_analysis", "query": "q"}}) + "\n")
+sys.stdout.flush()
+time.sleep(60)
 "#;
 
 #[test]
 fn stdin_write_is_bounded_by_the_request_timeout() {
     let tmp = tempfile::tempdir().unwrap();
-    let mut cfg = python_worker(tmp.path(), "flood.py", FLOOD_WORKER_PY);
+    let mut cfg = python_worker(tmp.path(), "nodrain.py", STDIN_NEVER_DRAINED_WORKER_PY);
     cfg.capabilities = CapabilitySet::read_only();
     cfg.limits.request_timeout = Duration::from_millis(500);
-    // Replies far larger than the pipe buffer: the host's first reply cannot complete.
     let mut session = ExternalWorkerSession::spawn(cfg, authorizer()).expect("spawn");
 
     let started = Instant::now();
@@ -214,9 +214,10 @@ fn stdin_write_is_bounded_by_the_request_timeout() {
         .expect_err("a worker that never reads stdin cannot answer");
     let elapsed = started.elapsed();
 
-    assert!(
-        matches!(err, WorkerError::Timeout(_) | WorkerError::Crashed(_)),
-        "unexpected error: {err:?}"
+    assert_eq!(
+        err,
+        WorkerError::Timeout(Duration::from_millis(500)),
+        "the blocked write must surface as the request timeout"
     );
     assert!(
         elapsed < Duration::from_secs(5),
@@ -242,19 +243,24 @@ for raw in sys.stdin:
         # Inherits the worker's stdout pipe, so EOF never arrives while it lives.
         child = subprocess.Popen(["sleep", "30"])
         reply(req["id"], {"pid": child.pid})
+    elif req["method"] == "spawn_escaped_grandchild":
+        # Own session => own process group, so the host's group kill cannot reach it, and it
+        # still holds the worker's stdout pipe open.
+        child = subprocess.Popen(["sleep", "20"], start_new_session=True)
+        reply(req["id"], {"pid": child.pid})
     elif req["method"] == "hang":
         time.sleep(60)
 "#;
 
 #[cfg(unix)]
-fn grandchild_session(dir: &Path, timeout: Duration) -> (ExternalWorkerSession, i32) {
+fn grandchild_session(dir: &Path, timeout: Duration, method: &str) -> (ExternalWorkerSession, i32) {
     let mut cfg = python_worker(dir, "gc.py", GRANDCHILD_WORKER_PY);
     cfg.limits.request_timeout = timeout;
     // The probe worker has to fork `sleep`; the default NPROC=0 would (correctly) forbid it.
     cfg.limits.max_processes = None;
     let mut session = ExternalWorkerSession::spawn(cfg, authorizer()).expect("spawn");
     let res = session
-        .invoke("spawn_grandchild", serde_json::json!({}), &mut NullHandler)
+        .invoke(method, serde_json::json!({}), &mut NullHandler)
         .expect("spawn grandchild");
     let pid = res["pid"].as_i64().expect("pid") as i32;
     assert!(
@@ -268,7 +274,8 @@ fn grandchild_session(dir: &Path, timeout: Duration) -> (ExternalWorkerSession, 
 #[test]
 fn timeout_kills_grandchildren_and_returns_promptly() {
     let tmp = tempfile::tempdir().unwrap();
-    let (mut session, pid) = grandchild_session(tmp.path(), Duration::from_millis(300));
+    let (mut session, pid) =
+        grandchild_session(tmp.path(), Duration::from_millis(300), "spawn_grandchild");
 
     let started = Instant::now();
     let err = session
@@ -291,7 +298,8 @@ fn timeout_kills_grandchildren_and_returns_promptly() {
 #[test]
 fn cancel_and_drop_do_not_hang_on_grandchildren() {
     let tmp = tempfile::tempdir().unwrap();
-    let (mut session, pid) = grandchild_session(tmp.path(), Duration::from_secs(5));
+    let (mut session, pid) =
+        grandchild_session(tmp.path(), Duration::from_secs(5), "spawn_grandchild");
 
     let started = Instant::now();
     session.cancel();
@@ -303,6 +311,70 @@ fn cancel_and_drop_do_not_hang_on_grandchildren() {
     assert!(
         wait_until_gone(pid, Duration::from_secs(5)),
         "grandchild {pid} survived cancel()"
+    );
+}
+
+/// Kills the escaped grandchild even when an assertion fails, so a red test leaves no
+/// stray `sleep` behind.
+#[cfg(unix)]
+struct KillOnDrop(i32);
+
+#[cfg(unix)]
+impl Drop for KillOnDrop {
+    fn drop(&mut self) {
+        // SAFETY: SIGKILL to a pid this test spawned.
+        unsafe { libc::kill(self.0, libc::SIGKILL) };
+    }
+}
+
+/// A descendant that called `setsid` escapes the group kill and keeps the worker's stdout
+/// open. Teardown must still return within its grace period instead of waiting on it.
+#[cfg(unix)]
+#[test]
+fn escaped_grandchild_cannot_stall_cancel() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (mut session, pid) = grandchild_session(
+        tmp.path(),
+        Duration::from_secs(5),
+        "spawn_escaped_grandchild",
+    );
+    let _guard = KillOnDrop(pid);
+
+    let started = Instant::now();
+    session.cancel();
+    drop(session);
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed < Duration::from_secs(3),
+        "cancel()/drop took {elapsed:?}: it waited for an escaped grandchild's pipe"
+    );
+    // Negative control: the group kill really did not reach it.
+    assert!(
+        !pid_is_gone(pid),
+        "grandchild was expected to escape the group kill"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn escaped_grandchild_cannot_stall_timeout() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (mut session, pid) = grandchild_session(
+        tmp.path(),
+        Duration::from_millis(300),
+        "spawn_escaped_grandchild",
+    );
+    let _guard = KillOnDrop(pid);
+
+    let started = Instant::now();
+    let err = session
+        .invoke("hang", serde_json::json!({}), &mut NullHandler)
+        .expect_err("hang must time out");
+    let elapsed = started.elapsed();
+    assert!(matches!(err, WorkerError::Timeout(_)), "got {err:?}");
+    assert!(
+        elapsed < Duration::from_secs(3),
+        "timeout teardown took {elapsed:?} with an escaped grandchild"
     );
 }
 

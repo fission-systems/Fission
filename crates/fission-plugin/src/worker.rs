@@ -430,6 +430,52 @@ fn join_with_grace(handle: JoinHandle<()>, grace: Duration) {
     let _ = handle.join();
 }
 
+/// Upper bound on concurrently live workers tracked for [`kill_all_external_workers`].
+#[cfg(unix)]
+const MAX_TRACKED_WORKERS: usize = 256;
+
+/// Process-group ids of live workers. Fixed-size and lock-free on purpose so that
+/// [`kill_all_external_workers`] is safe to call from a signal handler.
+#[cfg(unix)]
+static LIVE_WORKER_GROUPS: [std::sync::atomic::AtomicI32; MAX_TRACKED_WORKERS] =
+    [const { std::sync::atomic::AtomicI32::new(0) }; MAX_TRACKED_WORKERS];
+
+#[cfg(unix)]
+fn register_worker_group(pgid: i32) -> Option<usize> {
+    LIVE_WORKER_GROUPS.iter().position(|slot| {
+        slot.compare_exchange(0, pgid, Ordering::SeqCst, Ordering::SeqCst)
+            .is_ok()
+    })
+}
+
+#[cfg(unix)]
+fn unregister_worker_group(slot: usize) {
+    LIVE_WORKER_GROUPS[slot].store(0, Ordering::SeqCst);
+}
+
+/// `SIGKILL` the process group of every live external worker.
+///
+/// Workers lead their own process group, so a terminal `Ctrl-C` (which signals only the
+/// host's foreground group) no longer reaches them, and a host that dies on a signal never
+/// runs `Drop`. A host that embeds [`ExternalWorkerSession`] should call this from its
+/// `SIGINT`/`SIGTERM` handler (or any shutdown hook that may be skipped) before exiting.
+///
+/// It only loads atomics and calls `kill(2)`, so it is async-signal-safe. It is a no-op on
+/// non-Unix platforms. No library signal handler is installed on the host's behalf.
+pub fn kill_all_external_workers() {
+    #[cfg(unix)]
+    for slot in &LIVE_WORKER_GROUPS {
+        let pgid = slot.load(Ordering::SeqCst);
+        if pgid > 0 {
+            // SAFETY: `kill(2)` on a process group registered by this module; slots are
+            // cleared before the leader is reaped, so the id cannot have been recycled.
+            unsafe {
+                libc::kill(-pgid, libc::SIGKILL);
+            }
+        }
+    }
+}
+
 /// Kill the worker and every process still in its process group.
 fn kill_process_tree(child: &mut Child) {
     #[cfg(unix)]
@@ -516,6 +562,8 @@ pub struct ExternalWorkerSession {
     rx: Receiver<ReaderEvent>,
     reader_overflow: Arc<AtomicBool>,
     reader_thread: Option<JoinHandle<()>>,
+    #[cfg(unix)]
+    registry_slot: Option<usize>,
     /// Private copy of the verified executable (kept until the worker is gone).
     _staged_executable: Option<crate::security::StagedArtifact>,
     limits: ExternalWorkerLimits,
@@ -648,6 +696,24 @@ impl ExternalWorkerSession {
             return Err(WorkerError::SpawnFailed("worker stdio pipe missing".into()));
         };
 
+        #[cfg(unix)]
+        let registry_slot = {
+            let pgid = i32::try_from(child.id()).unwrap_or(0);
+            match (pgid > 0).then(|| register_worker_group(pgid)).flatten() {
+                Some(slot) => Some(slot),
+                None => {
+                    kill_process_tree(&mut child);
+                    let _ = child.wait();
+                    if let Ok(mut auth) = authorizer.lock() {
+                        auth.revoke_session(session_id);
+                    }
+                    return Err(WorkerError::SpawnFailed(format!(
+                        "cannot track worker (more than {MAX_TRACKED_WORKERS} live workers)"
+                    )));
+                }
+            }
+        };
+
         let (rx, reader_thread, reader_overflow) = spawn_bounded_reader(
             stdout,
             config.limits.max_response_bytes,
@@ -665,6 +731,8 @@ impl ExternalWorkerSession {
             rx,
             reader_overflow,
             reader_thread: Some(reader_thread),
+            #[cfg(unix)]
+            registry_slot,
             _staged_executable: staged_executable,
             limits: config.limits,
             confinement,
@@ -701,6 +769,11 @@ impl ExternalWorkerSession {
         drop(self.writer_tx.take());
         if let Some(mut child) = self.child.take() {
             kill_process_tree(&mut child);
+            // Unregister before reaping so a recycled pgid is never signalled.
+            #[cfg(unix)]
+            if let Some(slot) = self.registry_slot.take() {
+                unregister_worker_group(slot);
+            }
             let _ = child.wait();
         }
         // The process tree is gone, so both pipes normally close and the helper threads
