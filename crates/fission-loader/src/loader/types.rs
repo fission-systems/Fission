@@ -9,6 +9,10 @@ pub use fission_core::architecture::{
 };
 pub use fission_core::common::types::{FunctionInfo, SectionInfo};
 
+/// `FunctionInfo::origin` of the function a record file's start-address record
+/// names.
+pub(crate) const START_ADDRESS_RECORD_ORIGIN: &str = "start-address-record";
+
 #[path = "types/builder.rs"]
 mod builder_methods;
 #[path = "types/discovery.rs"]
@@ -485,7 +489,7 @@ pub struct LoadedBinary {
     /// Keyed by function address for O(1) lookup during post-processing.
     /// Not serialized — rebuilt on each load from debug sections. `Arc`-
     /// wrapped (unlike most fields here, restored to the type's own "O(1)
-    /// clone" contract for this field) so `FactStore::from_program` can
+    /// clone" contract for this field) so `FactStore::try_from_program` can
     /// share the same allocation instead of deep-cloning it -- a session
     /// holds both a `LoadedBinary` and a `FactStore` built from it for its
     /// entire lifetime, so an independent copy here is pure standing

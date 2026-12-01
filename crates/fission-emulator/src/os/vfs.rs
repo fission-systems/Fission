@@ -33,6 +33,36 @@ impl VfsError {
 
 type Result<T> = std::result::Result<T, VfsError>;
 
+/// Access mode granted when a guest descriptor is opened.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VfsOpenAccess {
+    ReadOnly,
+    WriteOnly,
+    ReadWrite,
+}
+
+impl VfsOpenAccess {
+    /// Decode Linux `O_ACCMODE` (`flags & 0x3`) into a descriptor access mode.
+    #[must_use]
+    pub fn from_linux_open_flags(flags: u64) -> Self {
+        match flags & 0x3 {
+            1 => Self::WriteOnly,
+            2 => Self::ReadWrite,
+            _ => Self::ReadOnly,
+        }
+    }
+
+    #[must_use]
+    pub fn allows_read(self) -> bool {
+        matches!(self, Self::ReadOnly | Self::ReadWrite)
+    }
+
+    #[must_use]
+    pub fn allows_write(self) -> bool {
+        matches!(self, Self::WriteOnly | Self::ReadWrite)
+    }
+}
+
 /// Represents a single file inside the Virtual File System.
 #[derive(Clone, Debug)]
 pub struct SimFile {
@@ -40,6 +70,9 @@ pub struct SimFile {
     pub content: Vec<u8>,
     pub cursor: usize,
     pub eof: bool,
+    pub access: VfsOpenAccess,
+    /// Whether `mmap` may map this descriptor (`false` for stdio character streams).
+    pub mappable: bool,
     /// Optional host path for re-open / diagnostics.
     pub host_path: Option<PathBuf>,
 }
@@ -51,6 +84,8 @@ impl SimFile {
             content,
             cursor: 0,
             eof: false,
+            access: VfsOpenAccess::ReadWrite,
+            mappable: true,
             host_path: None,
         }
     }
@@ -60,19 +95,33 @@ impl SimFile {
         self
     }
 
-    pub fn read(&mut self, count: usize) -> Vec<u8> {
-        let remaining = self.content.len().saturating_sub(self.cursor);
-        let to_read = std::cmp::min(count, remaining);
-        if count > 0 && to_read < count {
+    /// How many bytes remain between `cursor` and end of file.
+    pub fn remaining(&self) -> usize {
+        self.content.len().saturating_sub(self.cursor)
+    }
+
+    /// Borrow up to `max_len` unread bytes from the current cursor without
+    /// advancing `cursor`, setting `eof`, or allocating a copy.
+    pub fn peek_at_cursor(&self, max_len: usize) -> &[u8] {
+        let start = self.cursor.min(self.content.len());
+        let end = start.saturating_add(max_len).min(self.content.len());
+        &self.content[start..end]
+    }
+
+    /// Commit a read transfer after destination bytes have been copied out.
+    pub fn advance_read(&mut self, bytes_committed: usize, reached_eof: bool) {
+        let step = bytes_committed.min(self.remaining());
+        self.cursor = self.cursor.saturating_add(step);
+        if reached_eof {
             self.eof = true;
         }
-        if to_read == 0 {
-            return Vec::new();
-        }
-        let start = self.cursor;
-        let end = start + to_read;
-        self.cursor = end;
-        self.content[start..end].to_vec()
+    }
+
+    pub fn read(&mut self, count: usize) -> Vec<u8> {
+        let data = self.peek_at_cursor(count).to_vec();
+        let reached_eof = count > 0 && data.len() < count;
+        self.advance_read(data.len(), reached_eof);
+        data
     }
 
     /// Store `data` at the cursor and advance it, growing the file (with
@@ -125,9 +174,18 @@ pub struct SimVFS {
 impl SimVFS {
     pub fn new() -> Self {
         let mut files = HashMap::new();
-        files.insert(0, SimFile::new("stdin", Vec::new()));
-        files.insert(1, SimFile::new("stdout", Vec::new()));
-        files.insert(2, SimFile::new("stderr", Vec::new()));
+        let mut stdin = SimFile::new("stdin", Vec::new());
+        stdin.access = VfsOpenAccess::ReadOnly;
+        stdin.mappable = false;
+        let mut stdout = SimFile::new("stdout", Vec::new());
+        stdout.access = VfsOpenAccess::WriteOnly;
+        stdout.mappable = false;
+        let mut stderr = SimFile::new("stderr", Vec::new());
+        stderr.access = VfsOpenAccess::WriteOnly;
+        stderr.mappable = false;
+        files.insert(0, stdin);
+        files.insert(1, stdout);
+        files.insert(2, stderr);
         Self {
             files,
             next_fd: 3,
@@ -169,10 +227,16 @@ impl SimVFS {
 
     /// Open by name: seed → host alias → empty buffer.
     pub fn open(&mut self, name: &str, content: Vec<u8>) -> u64 {
+        self.open_with_access(name, content, VfsOpenAccess::ReadWrite)
+    }
+
+    /// Open by name with explicit descriptor access permissions.
+    pub fn open_with_access(&mut self, name: &str, content: Vec<u8>, access: VfsOpenAccess) -> u64 {
         let resolved = self.resolve_content(name, content);
         let fd = self.next_fd;
         self.next_fd += 1;
         let mut file = SimFile::new(name, resolved.0);
+        file.access = access;
         file.host_path = resolved.1;
         self.files.insert(fd, file);
         fd
@@ -211,6 +275,35 @@ impl SimVFS {
         (fallback, None)
     }
 
+    pub fn contains_fd(&self, fd: u64) -> bool {
+        self.files.contains_key(&fd)
+    }
+
+    pub fn remaining(&self, fd: u64) -> Result<usize> {
+        let file = self.files.get(&fd).ok_or(VfsError::BadFd(fd))?;
+        Ok(file.remaining())
+    }
+
+    /// Borrow up to `max_len` unread bytes starting at `fd`'s current cursor
+    /// without mutating `cursor` or `eof`.
+    pub fn peek_read(&self, fd: u64, max_len: usize) -> Result<&[u8]> {
+        let file = self.files.get(&fd).ok_or(VfsError::BadFd(fd))?;
+        Ok(file.peek_at_cursor(max_len))
+    }
+
+    /// Advance `fd`'s cursor (and optional `eof` flag) by `bytes_committed`
+    /// after guest copy-out has succeeded.
+    pub fn commit_read(
+        &mut self,
+        fd: u64,
+        bytes_committed: usize,
+        reached_eof: bool,
+    ) -> Result<()> {
+        let file = self.files.get_mut(&fd).ok_or(VfsError::BadFd(fd))?;
+        file.advance_read(bytes_committed, reached_eof);
+        Ok(())
+    }
+
     pub fn read(&mut self, fd: u64, count: usize) -> Result<Vec<u8>> {
         let file = self.files.get_mut(&fd).ok_or(VfsError::BadFd(fd))?;
         Ok(file.read(count))
@@ -241,6 +334,16 @@ impl SimVFS {
 
     pub fn file_size(&self, fd: u64) -> Option<usize> {
         self.files.get(&fd).map(|f| f.size())
+    }
+
+    pub fn file_access(&self, fd: u64) -> Result<VfsOpenAccess> {
+        let file = self.files.get(&fd).ok_or(VfsError::BadFd(fd))?;
+        Ok(file.access)
+    }
+
+    pub fn is_mappable(&self, fd: u64) -> Result<bool> {
+        let file = self.files.get(&fd).ok_or(VfsError::BadFd(fd))?;
+        Ok(file.mappable)
     }
 
     /// The bytes an open FD holds in `[offset, offset + len)`, without moving
@@ -314,5 +417,27 @@ mod tests {
         assert_eq!(vfs.file_bytes(fd, 1, usize::MAX).unwrap(), b"ello");
         assert_eq!(vfs.file_bytes(fd, usize::MAX, usize::MAX).unwrap(), b"");
         assert_eq!(vfs.peek(fd, 3, 4).unwrap(), [b'l', b'o', 0, 0]);
+    }
+
+    #[test]
+    fn peek_read_preserves_cursor_until_commit_read() {
+        let mut vfs = SimVFS::new();
+        let fd = vfs.open("data", b"abcdef".to_vec());
+
+        assert_eq!(vfs.remaining(fd), Ok(6));
+        assert_eq!(vfs.peek_read(fd, 4).unwrap(), b"abcd");
+        assert_eq!(vfs.files[&fd].cursor, 0);
+        assert!(!vfs.files[&fd].eof);
+
+        vfs.commit_read(fd, 2, false).unwrap();
+        assert_eq!(vfs.files[&fd].cursor, 2);
+        assert!(!vfs.files[&fd].eof);
+        assert_eq!(vfs.peek_read(fd, 10).unwrap(), b"cdef");
+
+        vfs.commit_read(fd, 4, true).unwrap();
+        assert_eq!(vfs.files[&fd].cursor, 6);
+        assert!(vfs.files[&fd].eof);
+        assert_eq!(vfs.remaining(fd), Ok(0));
+        assert_eq!(vfs.peek_read(fd, 10).unwrap(), b"");
     }
 }

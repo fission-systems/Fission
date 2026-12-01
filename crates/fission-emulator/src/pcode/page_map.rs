@@ -48,6 +48,34 @@ pub fn page_align_up(addr: u64) -> u64 {
         .map_or(PAGE_MASK, |end| end & PAGE_MASK)
 }
 
+/// Contiguous byte span from `addr` to the end of the guest address space
+/// (`2^32` for 32-bit guests, `2^64` for 64-bit guests) without wrapping.
+#[inline]
+pub fn guest_addr_span(addr: u64, is_64bit: bool) -> u64 {
+    let space_end: u128 = if is_64bit { 1u128 << 64 } else { 1u128 << 32 };
+    space_end
+        .saturating_sub(u128::from(addr))
+        .min(u128::from(u64::MAX)) as u64
+}
+
+/// Error returned by checked `PageMap` placement primitives.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MmapPlacementError {
+    InvalidRange,
+    Exists,
+    NoMemory,
+}
+
+#[inline]
+fn checked_aligned_len(len: u64, max_address: u64) -> Option<u64> {
+    if len == 0 || len > max_address {
+        return None;
+    }
+    let end = len.checked_add(PAGE_SIZE - 1)?;
+    let aligned = end & PAGE_MASK;
+    (aligned > 0 && aligned <= max_address).then_some(aligned)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AccessKind {
     Read,
@@ -78,7 +106,7 @@ pub enum PageFault {
 }
 
 /// A contiguous guest mapping.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GuestMapping {
     pub start: u64,
     /// Exclusive end address (page-aligned).
@@ -364,20 +392,75 @@ impl PageMap {
         }
     }
 
+    /// Calculate the contiguous accessible byte count starting at `addr`, up to
+    /// `max_len`, without wrapping past the guest address-space limit.
+    ///
+    /// When `allow_unmapped` is `true`, unmapped gaps count as accessible up to
+    /// the next mapped page that refuses `kind` (matching lazy-memory demand
+    /// paging, which preserves protections on already-mapped pages).
+    pub fn accessible_extent(
+        &self,
+        addr: u64,
+        max_len: usize,
+        kind: AccessKind,
+        allow_unmapped: bool,
+    ) -> usize {
+        let limit = (max_len as u64).min(guest_addr_span(addr, self.is_64bit));
+        let mut available = 0u64;
+        while available < limit {
+            let Some(at) = addr.checked_add(available) else {
+                break;
+            };
+            match self.mapping_at(at) {
+                Some(m) => {
+                    if Self::permit(Some(m.prot), at, kind).is_err() {
+                        break;
+                    }
+                    let end = if self.is_64bit {
+                        m.end
+                    } else {
+                        m.end.min(1u64 << 32)
+                    };
+                    if end <= at {
+                        break;
+                    }
+                    available = available.saturating_add(end - at).min(limit);
+                }
+                None => {
+                    if !allow_unmapped {
+                        break;
+                    }
+                    let idx = self.mappings.partition_point(|m| m.end <= at);
+                    let remaining = limit - available;
+                    let gap = self
+                        .mappings
+                        .get(idx)
+                        .map_or(remaining, |m| m.start.saturating_sub(at).min(remaining));
+                    if gap == 0 {
+                        break;
+                    }
+                    available += gap;
+                }
+            }
+        }
+        available as usize
+    }
+
     /// Calculate the contiguous readable byte count starting at `addr`, up to `max_len`.
     ///
     /// If `addr` itself is not readable, returns 0. Otherwise, checks subsequent pages
     /// and returns the number of contiguous readable bytes before the first unmapped
     /// or unreadable page boundary, capped at `max_len`.
     pub fn readable_extent(&self, addr: u64, max_len: usize) -> usize {
-        let mut at = addr;
-        let mut available = 0u64;
-        while available < max_len as u64 && self.check_access(at, AccessKind::Read).is_ok() {
-            let Some(m) = self.mapping_at(at) else { break };
-            available = available.saturating_add(m.end - at);
-            at = m.end;
-        }
-        available.min(max_len as u64) as usize
+        self.accessible_extent(addr, max_len, AccessKind::Read, false)
+    }
+
+    /// Calculate the contiguous writable byte count starting at `addr`, up to `max_len`.
+    ///
+    /// If `addr` itself is not writable, returns 0. Otherwise, walks mapped pages
+    /// until an unmapped or non-writable page or the guest address-space limit.
+    pub fn writable_extent(&self, addr: u64, max_len: usize) -> usize {
+        self.accessible_extent(addr, max_len, AccessKind::Write, false)
     }
 
     /// Whether no page of `[start, start + len)` is mapped.
@@ -408,6 +491,160 @@ impl PageMap {
         gaps
     }
 
+    /// Snapshot the mapping vector and `mmap_hint` so a failed backing copy can
+    /// atomically roll back placement without disturbing prior mappings.
+    #[must_use]
+    pub fn snapshot_layout(&self) -> (Vec<GuestMapping>, u64) {
+        (self.mappings.clone(), self.mmap_hint)
+    }
+
+    /// Restore a previously snapshotted mapping layout and hint.
+    pub fn restore_layout(&mut self, saved: (Vec<GuestMapping>, u64)) {
+        self.mappings = saved.0;
+        self.mmap_hint = saved.1;
+    }
+
+    /// Atomically place a fixed non-replacing mapping (`MAP_FIXED_NOREPLACE`),
+    /// returning `Err(MmapPlacementError::Exists)` without mutating existing
+    /// mappings or `mmap_hint` when any page overlaps.
+    pub fn try_map_fixed_noreplace(
+        &mut self,
+        addr: u64,
+        len: u64,
+        page_prot: u8,
+        anon: bool,
+    ) -> Result<u64, MmapPlacementError> {
+        if addr == 0 || addr % PAGE_SIZE != 0 {
+            return Err(MmapPlacementError::InvalidRange);
+        }
+        let max_addr = self.max_address();
+        let aligned_len = checked_aligned_len(len, max_addr).ok_or(MmapPlacementError::NoMemory)?;
+        let Some(end) = addr.checked_add(aligned_len) else {
+            return Err(MmapPlacementError::NoMemory);
+        };
+        if end > max_addr {
+            return Err(MmapPlacementError::NoMemory);
+        }
+        if !self.overlapping(addr, end).is_empty() {
+            return Err(MmapPlacementError::Exists);
+        }
+        self.map_region(addr, aligned_len, page_prot, anon);
+        Ok(addr)
+    }
+
+    /// Place a fixed replacing mapping (`MAP_FIXED`), checking address
+    /// alignment and guest bounds before mutating `PageMap`.
+    pub fn try_map_fixed_replace(
+        &mut self,
+        addr: u64,
+        len: u64,
+        page_prot: u8,
+        anon: bool,
+    ) -> Result<u64, MmapPlacementError> {
+        if addr == 0 || addr % PAGE_SIZE != 0 {
+            return Err(MmapPlacementError::InvalidRange);
+        }
+        let max_addr = self.max_address();
+        let aligned_len = checked_aligned_len(len, max_addr).ok_or(MmapPlacementError::NoMemory)?;
+        let Some(end) = addr.checked_add(aligned_len) else {
+            return Err(MmapPlacementError::NoMemory);
+        };
+        if end > max_addr {
+            return Err(MmapPlacementError::NoMemory);
+        }
+        self.map_region(addr, aligned_len, page_prot, anon);
+        Ok(addr)
+    }
+
+    /// Place a non-fixed mapping using `hint` if non-zero and free, or the
+    /// next free hole otherwise, preserving `anon` accurately.
+    pub fn try_map_hint_or_any(
+        &mut self,
+        hint: u64,
+        len: u64,
+        page_prot: u8,
+        anon: bool,
+    ) -> Result<u64, MmapPlacementError> {
+        let max_addr = self.max_address();
+        let aligned_len = checked_aligned_len(len, max_addr).ok_or(MmapPlacementError::NoMemory)?;
+        if hint != 0 {
+            let aligned_hint = page_align_down(hint);
+            if aligned_hint >= PAGE_SIZE
+                && aligned_hint
+                    .checked_add(aligned_len)
+                    .is_some_and(|end| end <= max_addr)
+                && self
+                    .overlapping(aligned_hint, aligned_hint + aligned_len)
+                    .is_empty()
+            {
+                self.map_region(aligned_hint, aligned_len, page_prot, anon);
+                return Ok(aligned_hint);
+            }
+        }
+        let candidate = self
+            .find_free_hole(aligned_len)
+            .ok_or(MmapPlacementError::NoMemory)?;
+        self.map_region(candidate, aligned_len, page_prot, anon);
+        self.mmap_hint = candidate.saturating_add(aligned_len);
+        Ok(candidate)
+    }
+
+    fn find_free_hole(&self, aligned_len: u64) -> Option<u64> {
+        let max_addr = self.max_address();
+        let wrap_start = if self.is_64bit {
+            0x0000_0000_4000_0000
+        } else {
+            0x1000_0000
+        };
+
+        let start_hint = page_align_down(self.mmap_hint);
+        let initial_candidate = if start_hint >= PAGE_SIZE
+            && start_hint
+                .checked_add(aligned_len)
+                .is_some_and(|end| end <= max_addr)
+        {
+            start_hint
+        } else {
+            wrap_start
+        };
+
+        let ranges = if initial_candidate > wrap_start {
+            vec![
+                (initial_candidate, max_addr),
+                (wrap_start, initial_candidate),
+            ]
+        } else {
+            vec![(initial_candidate, max_addr)]
+        };
+
+        for (search_start, search_limit) in ranges {
+            let mut candidate = search_start;
+            while candidate
+                .checked_add(aligned_len)
+                .is_some_and(|end| end <= search_limit)
+            {
+                let overlap = self
+                    .mappings
+                    .iter()
+                    .find(|m| candidate < m.end && candidate.saturating_add(aligned_len) > m.start);
+
+                match overlap {
+                    Some(m) => {
+                        let next = page_align_up(m.end);
+                        if next <= candidate {
+                            candidate = candidate.saturating_add(PAGE_SIZE);
+                        } else {
+                            candidate = next;
+                        }
+                    }
+                    None => return Some(candidate),
+                }
+            }
+        }
+
+        None
+    }
+
     /// `mmap`'s placement rule. With `MAP_FIXED` the range is mapped exactly
     /// where asked, replacing whatever is there. Without it `addr` is only a
     /// hint: it is used when the range is free and ignored otherwise, so a
@@ -433,62 +670,15 @@ impl PageMap {
     /// Allocate an anonymous region of `len` bytes (page-rounded) near `mmap_hint`.
     /// Returns the base address on success, or `0` on allocation failure.
     pub fn mmap_anon(&mut self, len: u64, page_prot: u8) -> u64 {
-        if len > self.max_address() {
+        let Some(aligned_len) = checked_aligned_len(len.max(1), self.max_address()) else {
             return 0;
-        }
-        let len = page_align_up(len.max(1));
-        let max_addr = self.max_address();
-        let wrap_start = if self.is_64bit {
-            0x0000_0000_4000_0000
-        } else {
-            0x1000_0000
         };
-
-        let start_hint = page_align_down(self.mmap_hint);
-        let initial_candidate =
-            if start_hint >= PAGE_SIZE && start_hint.saturating_add(len) <= max_addr {
-                start_hint
-            } else {
-                wrap_start
-            };
-
-        let ranges = if initial_candidate > wrap_start {
-            vec![
-                (initial_candidate, max_addr),
-                (wrap_start, initial_candidate),
-            ]
-        } else {
-            vec![(initial_candidate, max_addr)]
+        let Some(candidate) = self.find_free_hole(aligned_len) else {
+            return 0;
         };
-
-        for (search_start, search_limit) in ranges {
-            let mut candidate = search_start;
-            while candidate.saturating_add(len) <= search_limit {
-                // Find first overlapping mapping in self.mappings (sorted by start)
-                let overlap = self
-                    .mappings
-                    .iter()
-                    .find(|m| candidate < m.end && candidate.saturating_add(len) > m.start);
-
-                match overlap {
-                    Some(m) => {
-                        let next = page_align_up(m.end);
-                        if next <= candidate {
-                            candidate = candidate.saturating_add(PAGE_SIZE);
-                        } else {
-                            candidate = next;
-                        }
-                    }
-                    None => {
-                        self.map_region(candidate, len, page_prot | prot::ANON, true);
-                        self.mmap_hint = candidate.saturating_add(len);
-                        return candidate;
-                    }
-                }
-            }
-        }
-
-        0
+        self.map_region(candidate, aligned_len, page_prot | prot::ANON, true);
+        self.mmap_hint = candidate.saturating_add(aligned_len);
+        candidate
     }
 
     /// Adjust the program break. Returns the new break.
@@ -880,6 +1070,45 @@ mod tests {
         // Requesting across to unmapped 0x3000
         let near_second_edge = 0x3000 - 15;
         assert_eq!(pm.readable_extent(near_second_edge, 100), 15);
+    }
+
+    #[test]
+    fn writable_extent_clamps_to_prot_and_guest_width_bounds() {
+        let mut pm = PageMap::new();
+        pm.map_region(0x1000, 0x1000, prot::RW, true);
+        pm.map_region(0x2000, 0x1000, prot::READ, true);
+        pm.map_region(0x3000, 0x1000, prot::RW, true);
+        pm.map_region(0x4000, 0x1000, prot::NONE, true);
+
+        // First page unmapped or non-writable returns 0.
+        assert_eq!(pm.writable_extent(0x0, 64), 0);
+        assert_eq!(pm.writable_extent(0x2000, 64), 0);
+        assert_eq!(pm.writable_extent(0x4000, 64), 0);
+
+        // Stops at read-only page boundary, PROT_NONE boundary, and unmapped gap.
+        assert_eq!(pm.writable_extent(0x2000 - 12, 64), 12);
+        assert_eq!(pm.writable_extent(0x4000 - 20, 64), 20);
+        assert_eq!(pm.writable_extent(0x1000, 0x2000), 0x1000);
+
+        // Lazy-memory mode skips unmapped gaps but still stops at RO/PROT_NONE.
+        assert_eq!(
+            pm.accessible_extent(0x0800, 0x2000, AccessKind::Write, true),
+            0x1800
+        );
+
+        // 64-bit top-of-space wrap protection.
+        assert_eq!(guest_addr_span(u64::MAX - 3, true), 4);
+        assert_eq!(
+            pm.accessible_extent(u64::MAX - 3, 16, AccessKind::Write, true),
+            4
+        );
+
+        // 32-bit guest width clamps at 2^32.
+        let mut pm32 = PageMap::new();
+        pm32.set_64bit(false);
+        pm32.map_region(0xFFFF_F000, 0x1000, prot::RW, true);
+        assert_eq!(pm32.writable_extent(0xFFFF_FFF8, 32), 8);
+        assert_eq!(pm32.writable_extent(0x1_0000_0000, 32), 0);
     }
     #[test]
     fn mprotect_splits_a_mapping_it_only_partly_covers() {

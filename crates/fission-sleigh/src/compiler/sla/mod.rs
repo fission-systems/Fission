@@ -36,6 +36,16 @@ pub fn load_construct_templates_from_sla(
     decode_construct_templates(&artifact)
 }
 
+/// Decode the construct templates from `.sla` bytes the caller already read, so a caller that also
+/// fingerprints the file reads it from disk once.
+pub fn load_construct_templates_from_sla_bytes(
+    path: impl AsRef<Path>,
+    bytes: &[u8],
+) -> Result<CompiledSlaTemplateLibrary> {
+    let artifact = decode_compiled_sla(path.as_ref().to_path_buf(), bytes)?;
+    decode_construct_templates(&artifact)
+}
+
 pub fn load_native_language_from_sla(path: impl AsRef<Path>) -> Result<SlaLanguage> {
     Ok(load_construct_templates_from_sla(path)?.native)
 }

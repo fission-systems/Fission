@@ -129,6 +129,7 @@ mod tests {
     #[test]
     fn preview_worker_request_roundtrip() {
         let request = NirWorkerRequest {
+            request_id: Some(7),
             pcode_json: "{\"blocks\":[]}".to_string(),
             address: 0x1234,
             name: "sub_1234".to_string(),
@@ -174,6 +175,7 @@ mod tests {
                 function_type_aliases: std::collections::HashMap::new(),
                 pointer_type_aliases: std::collections::HashMap::new(),
             },
+            language_id: Some("x86:LE:64:default".to_string()),
         };
 
         let encoded = serde_json::to_string(&request).expect("serialize worker request");
@@ -184,6 +186,7 @@ mod tests {
         assert_eq!(decoded.name, request.name);
         assert_eq!(decoded.options, request.options);
         assert_eq!(decoded.type_context, request.type_context);
+        assert_eq!(decoded.language_id, request.language_id);
     }
 
     #[test]
