@@ -268,35 +268,40 @@ fn local_function(body: Vec<PreHirStmt>, locals: Vec<PreHirBinding>) -> PreHirFu
 fn logical_shr_view_does_not_demote_a_local_that_a_signed_compare_also_uses() {
     // `(uint)x >> 1` is the builder's reading of a shift; `x < 0` is the
     // source's sign test (`sub; jg`). The sign test must win: on a `uint`
-    // it is always false.
+    // it is always false. Both statement orders are checked, because with
+    // the shift first the signed constraint is merged last and would win
+    // even without the rule under test.
     let i32_ty = NirType::Int {
         bits: 32,
         signed: true,
     };
-    let body = vec![
-        PreHirStmt::Assign {
-            lhs: PreHirLValue::Var("y".to_owned()),
-            rhs: view_shr_of("x", &i32_ty),
-        },
-        PreHirStmt::Assign {
-            lhs: PreHirLValue::Var("flag".to_owned()),
-            rhs: signed_test_of("x"),
-        },
-    ];
-    let mut func = local_function(
-        body,
-        vec![
-            make_typed_binding("x", i32_ty.clone(), NirBindingOrigin::Temp),
-            make_typed_binding("y", i32_ty.clone(), NirBindingOrigin::Temp),
-            make_typed_binding("flag", NirType::Bool, NirBindingOrigin::Temp),
-        ],
-    );
+    let shift = PreHirStmt::Assign {
+        lhs: PreHirLValue::Var("y".to_owned()),
+        rhs: view_shr_of("x", &i32_ty),
+    };
+    let sign_test = PreHirStmt::Assign {
+        lhs: PreHirLValue::Var("flag".to_owned()),
+        rhs: signed_test_of("x"),
+    };
+    for (order, body) in [
+        ("shift first", vec![shift.clone(), sign_test.clone()]),
+        ("sign test first", vec![sign_test, shift]),
+    ] {
+        let mut func = local_function(
+            body,
+            vec![
+                make_typed_binding("x", i32_ty.clone(), NirBindingOrigin::Temp),
+                make_typed_binding("y", i32_ty.clone(), NirBindingOrigin::Temp),
+                make_typed_binding("flag", NirType::Bool, NirBindingOrigin::Temp),
+            ],
+        );
 
-    apply_use_driven_type_infer_pass(&mut func);
-    assert_eq!(
-        func.locals[0].ty, i32_ty,
-        "signed compare must keep `x` signed"
-    );
+        apply_use_driven_type_infer_pass(&mut func);
+        assert_eq!(
+            func.locals[0].ty, i32_ty,
+            "signed compare must keep `x` signed ({order})"
+        );
+    }
 }
 
 #[test]
