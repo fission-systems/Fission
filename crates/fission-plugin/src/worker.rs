@@ -312,7 +312,7 @@ unsafe fn apply_rlimit(resource: libc::c_int, soft: u64) -> std::io::Result<()> 
     // async-signal-safe and `cur` is initialized cleanly by `getrlimit` on success.
     unsafe {
         let mut cur: libc::rlimit = std::mem::zeroed();
-        if libc::getrlimit(resource, &mut cur) != 0 {
+        if libc::getrlimit(resource as _, &mut cur) != 0 {
             return Err(std::io::Error::last_os_error());
         }
         let target = (soft as libc::rlim_t).min(cur.rlim_max);
@@ -320,7 +320,7 @@ unsafe fn apply_rlimit(resource: libc::c_int, soft: u64) -> std::io::Result<()> 
             rlim_cur: target,
             rlim_max: target,
         };
-        if libc::setrlimit(resource, &lim) != 0 {
+        if libc::setrlimit(resource as _, &lim) != 0 {
             return Err(std::io::Error::last_os_error());
         }
         Ok(())
@@ -389,16 +389,16 @@ impl ExternalWorkerSession {
             unsafe {
                 cmd.pre_exec(move || {
                     if let Some(cpu) = limits.cpu_time_limit_secs {
-                        apply_rlimit(libc::RLIMIT_CPU, cpu)?;
+                        apply_rlimit(libc::RLIMIT_CPU as _, cpu)?;
                     }
                     if let Some(nofile) = limits.max_open_files {
-                        apply_rlimit(libc::RLIMIT_NOFILE, nofile)?;
+                        apply_rlimit(libc::RLIMIT_NOFILE as _, nofile)?;
                     }
                     if let Some(fsize) = limits.max_file_size_bytes {
-                        apply_rlimit(libc::RLIMIT_FSIZE, fsize)?;
+                        apply_rlimit(libc::RLIMIT_FSIZE as _, fsize)?;
                     }
                     if let Some(as_bytes) = limits.address_space_limit_bytes {
-                        apply_rlimit(libc::RLIMIT_AS, as_bytes)?;
+                        apply_rlimit(libc::RLIMIT_AS as _, as_bytes)?;
                     }
                     Ok(())
                 });
