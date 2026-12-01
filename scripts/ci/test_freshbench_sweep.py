@@ -23,6 +23,14 @@ class FreshbenchSweepTests(unittest.TestCase):
                    {"path": "stripped/armv7-gcc-O0/a/x", "kind": "stripped", "project": "a"}]
         self.assertEqual(freshbench_sweep.builds(entries), ["gcc-O2", "i686-gcc-O0"])
 
+    def test_shards_start_longest_first_and_unmeasured_before_all(self):
+        order = freshbench_sweep.shard_order(["gcc-Os", "gcc-O3", "new-build", "aarch64-gcc-O3", "gcc-O2"])
+        self.assertEqual(order, ["new-build", "aarch64-gcc-O3", "gcc-O3", "gcc-O2", "gcc-Os"])
+
+    def test_shard_order_keeps_every_build(self):
+        names = sorted(freshbench_sweep.SHARD_MINUTES)
+        self.assertEqual(sorted(freshbench_sweep.shard_order(names)), names)
+
     def test_a_shard_fetches_only_the_units_its_filter_can_select(self):
         entries = [truth("gcc-O2", "a"), truth("gcc-O2", "b"), truth("gcc-O0", "a")]
         self.assertEqual(freshbench_sweep.units_for(entries, "gcc-O2", None), {("gcc-O2", "a"), ("gcc-O2", "b")})

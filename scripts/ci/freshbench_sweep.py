@@ -7,7 +7,7 @@ decompiling and scoring are `freshbench sweep run`, built at the commit
 pinned in freshbench_corpus.py; this script fetches what a shard needs and
 reads the results.
 
-    freshbench_sweep.py builds                  JSON list of every M1 build
+    freshbench_sweep.py builds                  JSON list of every M1 build, longest shard first
     freshbench_sweep.py archs [--build B]       JSON list of the architectures those builds are for
     freshbench_sweep.py arch --build B          the one architecture of build B
     freshbench_sweep.py fetch-sources --arch A [--build B [--only S]]
@@ -34,6 +34,37 @@ import freshbench_corpus as corpus
 
 def builds(entries: list[dict]) -> list[str]:
     return sorted({corpus.build_of(e) for e in entries if e["kind"] == "ground_truth"})
+
+
+# Minutes each shard's job took in the nightly sweep run 46637838134
+# (2026-12-01, every shard green). Only the order of the matrix reads them.
+# Shards took 4.8-19.6 min; in name order the slowest builds (i686-gcc-O2/O3)
+# started last and the run waited 70 min for them after the build job. A
+# matrix starts its jobs in list order, so listing the longest first (LPT)
+# lets the short ones fill in around them: simulated on these times with 12
+# runners, 42.4 -> 35.9 min (the bound is 32.3, the sum over 12); with 7,
+# 63.2 -> 56.8. The set of shards and what each one measures do not change.
+# A build missing here goes first: its time is unknown.
+SHARD_MINUTES = {
+    "aarch64-clang-O0": 6.4, "aarch64-clang-O1": 8.1, "aarch64-clang-O2": 8.4,
+    "aarch64-clang-O2-noinline": 6.5, "aarch64-clang-O3": 5.9, "aarch64-clang-Os": 9.0,
+    "aarch64-gcc-O0": 10.6, "aarch64-gcc-O1": 7.8, "aarch64-gcc-O2": 14.9,
+    "aarch64-gcc-O2-noinline": 5.3, "aarch64-gcc-O3": 19.6, "aarch64-gcc-Os": 5.1,
+    "armv7-clang-O0": 7.6, "armv7-clang-O1": 6.0, "armv7-clang-O2": 5.8,
+    "armv7-clang-O2-noinline": 4.9, "armv7-clang-O3": 6.1, "armv7-clang-Os": 5.5,
+    "armv7-gcc-O0": 7.6, "armv7-gcc-O1": 5.0, "armv7-gcc-O2": 6.3, "armv7-gcc-O2-noinline": 5.6,
+    "armv7-gcc-O3": 9.0, "armv7-gcc-Os": 11.3, "clang-O0": 8.3, "clang-O1": 7.0, "clang-O2": 6.4,
+    "clang-O2-noinline": 6.5, "clang-O3": 7.2, "clang-Os": 7.2, "gcc-O0": 6.6, "gcc-O1": 7.1,
+    "gcc-O2": 11.4, "gcc-O2-noinline": 5.8, "gcc-O3": 12.5, "gcc-Os": 5.0, "i686-clang-O0": 5.2,
+    "i686-clang-O1": 5.6, "i686-clang-O2": 6.4, "i686-clang-O2-noinline": 4.8,
+    "i686-clang-O3": 6.7, "i686-clang-Os": 5.6, "i686-gcc-O0": 9.2, "i686-gcc-O1": 10.2,
+    "i686-gcc-O2": 13.1, "i686-gcc-O2-noinline": 14.0, "i686-gcc-O3": 17.4, "i686-gcc-Os": 10.5,
+}
+
+
+def shard_order(names: list[str]) -> list[str]:
+    """Longest measured shard first; unmeasured ones before all of them; name breaks ties."""
+    return sorted(names, key=lambda b: (-SHARD_MINUTES.get(b, float("inf")), b))
 
 
 def arch_of(entries: list[dict], build: str) -> str:
@@ -215,7 +246,7 @@ def main() -> int:
     args = parser.parse_args()
 
     if args.command == "builds":
-        print(json.dumps(builds(corpus.manifest(args.data))))
+        print(json.dumps(shard_order(builds(corpus.manifest(args.data)))))
         return 0
     if args.command == "archs":
         print(json.dumps(archs(corpus.manifest(args.data), args.build)))
