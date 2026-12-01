@@ -44,107 +44,453 @@ fn compute_sizes(mask: u64) -> Option<(u32, u32)> {
     Some((bitsize, flowsize))
 }
 
-/// Recursively scans statement trees to collect all local assignments and track multi-defined variables.
-fn collect_assignments(
-    stmts: &[PreHirStmt],
-    assigns: &mut Vec<AssignInfo>,
-    multi_def: &mut HashSet<String>,
+/// Instrumentation counters for subvariable-flow index construction and rewriting.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SubvarFlowStats {
+    pub index_builds: usize,
+    pub indexed_stmt_visits: usize,
+    pub indexed_use_queries: usize,
+    pub rewrite_passes: usize,
+    pub candidates_evaluated: usize,
+    pub candidates_applied: usize,
+}
+
+/// Deterministic helper collecting distinct variable names in `expr` in a single subtree pass.
+fn collect_distinct_vars_in_expr<'a>(
+    expr: &'a PreHirExpr,
+    out: &mut Vec<&'a str>,
+    seen: &mut HashSet<&'a str>,
 ) {
-    for stmt in stmts {
-        match stmt {
-            PreHirStmt::Assign {
-                lhs: PreHirLValue::Var(name),
-                rhs,
-            } => {
-                if assigns.iter().any(|a| &a.lhs == name) {
-                    multi_def.insert(name.clone());
-                }
-                assigns.push(AssignInfo {
-                    lhs: name.clone(),
-                    rhs: rhs.clone(),
-                });
+    match expr {
+        PreHirExpr::Var(name) => {
+            if seen.insert(name.as_str()) {
+                out.push(name.as_str());
             }
-            PreHirStmt::Assign {
-                lhs: PreHirLValue::Deref { ptr, .. },
-                rhs,
-            } => {
-                collect_expr_assigns(ptr, assigns, multi_def);
-                collect_expr_assigns(rhs, assigns, multi_def);
-            }
-            PreHirStmt::Assign {
-                lhs: PreHirLValue::Index { base, index, .. },
-                rhs,
-            } => {
-                collect_expr_assigns(base, assigns, multi_def);
-                collect_expr_assigns(index, assigns, multi_def);
-                collect_expr_assigns(rhs, assigns, multi_def);
-            }
-            PreHirStmt::Assign {
-                lhs: PreHirLValue::FieldAccess { base, .. },
-                rhs,
-            } => {
-                collect_expr_assigns(base, assigns, multi_def);
-                collect_expr_assigns(rhs, assigns, multi_def);
-            }
-            PreHirStmt::Expr(expr) | PreHirStmt::Return(Some(expr)) => {
-                collect_expr_assigns(expr, assigns, multi_def);
-            }
-            PreHirStmt::VaStart { va_list, .. } => {
-                collect_expr_assigns(va_list, assigns, multi_def);
-            }
-            PreHirStmt::Block(body)
-            | PreHirStmt::While { body, .. }
-            | PreHirStmt::DoWhile { body, .. } => {
-                collect_assignments(body, assigns, multi_def);
-            }
-            PreHirStmt::For {
-                init,
-                cond,
-                update,
-                body,
-            } => {
-                if let Some(i) = init {
-                    collect_assignments(std::slice::from_ref(i.as_ref()), assigns, multi_def);
-                }
-                if let Some(c) = cond {
-                    collect_expr_assigns(c, assigns, multi_def);
-                }
-                if let Some(u) = update {
-                    collect_assignments(std::slice::from_ref(u.as_ref()), assigns, multi_def);
-                }
-                collect_assignments(body, assigns, multi_def);
-            }
-            PreHirStmt::If {
-                cond,
-                then_body,
-                else_body,
-            } => {
-                collect_expr_assigns(cond, assigns, multi_def);
-                collect_assignments(then_body, assigns, multi_def);
-                collect_assignments(else_body, assigns, multi_def);
-            }
-            PreHirStmt::Switch {
-                expr,
-                cases,
-                default,
-            } => {
-                collect_expr_assigns(expr, assigns, multi_def);
-                for case in cases {
-                    collect_assignments(&case.body, assigns, multi_def);
-                }
-                collect_assignments(default, assigns, multi_def);
-            }
-            _ => {}
         }
+        PreHirExpr::Cast { expr, .. }
+        | PreHirExpr::Unary { expr, .. }
+        | PreHirExpr::Load { ptr: expr, .. }
+        | PreHirExpr::PtrOffset { base: expr, .. }
+        | PreHirExpr::AggregateCopy { src: expr, .. }
+        | PreHirExpr::FieldAccess { base: expr, .. } => {
+            collect_distinct_vars_in_expr(expr, out, seen);
+        }
+        PreHirExpr::Binary { lhs, rhs, .. } => {
+            collect_distinct_vars_in_expr(lhs, out, seen);
+            collect_distinct_vars_in_expr(rhs, out, seen);
+        }
+        PreHirExpr::Call { args, .. } => {
+            for arg in args {
+                collect_distinct_vars_in_expr(arg, out, seen);
+            }
+        }
+        PreHirExpr::Index { base, index, .. } => {
+            collect_distinct_vars_in_expr(base, out, seen);
+            collect_distinct_vars_in_expr(index, out, seen);
+        }
+        PreHirExpr::Select {
+            cond,
+            then_expr,
+            else_expr,
+            ..
+        } => {
+            collect_distinct_vars_in_expr(cond, out, seen);
+            collect_distinct_vars_in_expr(then_expr, out, seen);
+            collect_distinct_vars_in_expr(else_expr, out, seen);
+        }
+        _ => {}
     }
 }
 
-fn collect_expr_assigns(
-    _expr: &PreHirExpr,
-    _assigns: &mut Vec<AssignInfo>,
-    _multi_def: &mut HashSet<String>,
-) {
-    // Inner expressions do not contain assignment statements in Fission's HIR.
+fn expr_var_set(expr: &PreHirExpr) -> Vec<String> {
+    let mut vars = Vec::new();
+    let mut seen = HashSet::default();
+    collect_distinct_vars_in_expr(expr, &mut vars, &mut seen);
+    vars.into_iter().map(str::to_string).collect()
+}
+
+/// Revision-local definition and contextual use-site index built in a single O(N + U) HIR pass.
+struct SubvarHirIndex {
+    assigns: Vec<AssignInfo>,
+    def_counts: HashMap<String, usize>,
+    def_map: HashMap<String, PreHirExpr>,
+    multi_defined: HashSet<String>,
+    uses_by_var: HashMap<String, Vec<UseInfo>>,
+    co_occurring_vars: HashMap<String, HashSet<String>>,
+    stmt_visits: usize,
+}
+
+impl SubvarHirIndex {
+    fn build(stmts: &[PreHirStmt]) -> Self {
+        let mut idx = Self {
+            assigns: Vec::new(),
+            def_counts: HashMap::default(),
+            def_map: HashMap::default(),
+            multi_defined: HashSet::default(),
+            uses_by_var: HashMap::default(),
+            co_occurring_vars: HashMap::default(),
+            stmt_visits: 0,
+        };
+        idx.visit_stmts(stmts, true);
+        for assign in &idx.assigns {
+            if !idx.multi_defined.contains(&assign.lhs) {
+                idx.def_map.insert(assign.lhs.clone(), assign.rhs.clone());
+            }
+        }
+        idx
+    }
+
+    fn rebuild_uses(&mut self, stmts: &[PreHirStmt]) {
+        self.uses_by_var.clear();
+        self.co_occurring_vars.clear();
+        self.stmt_visits = 0;
+        self.visit_stmts(stmts, false);
+    }
+
+    fn record_co_occurring(&mut self, vars: &[String]) {
+        if vars.len() <= 1 {
+            return;
+        }
+        for v in vars {
+            let entry = self.co_occurring_vars.entry(v.clone()).or_default();
+            for other in vars {
+                if other != v {
+                    entry.insert(other.clone());
+                }
+            }
+        }
+    }
+
+    fn push_use(&mut self, var_name: &str, context: UseContext) {
+        self.uses_by_var
+            .entry(var_name.to_string())
+            .or_default()
+            .push(UseInfo { context });
+    }
+
+    fn push_binary_operand_use(
+        &mut self,
+        var_name: &str,
+        op: PreHirBinaryOp,
+        left_var: bool,
+        right_var: bool,
+        other: &PreHirExpr,
+        dest: Option<&str>,
+    ) {
+        let _ = left_var;
+        match op {
+            PreHirBinaryOp::Eq
+            | PreHirBinaryOp::Ne
+            | PreHirBinaryOp::Lt
+            | PreHirBinaryOp::Le
+            | PreHirBinaryOp::Gt
+            | PreHirBinaryOp::Ge
+            | PreHirBinaryOp::SLt
+            | PreHirBinaryOp::SLe
+            | PreHirBinaryOp::SGt
+            | PreHirBinaryOp::SGe => {
+                self.push_use(
+                    var_name,
+                    UseContext::Compare {
+                        op,
+                        other: other.clone(),
+                    },
+                );
+            }
+            PreHirBinaryOp::And => {
+                if let (Some(d), PreHirExpr::Const(mask, _)) = (dest, other) {
+                    self.push_use(
+                        var_name,
+                        UseContext::AndMask {
+                            mask: *mask as u64,
+                            dest: d.to_string(),
+                        },
+                    );
+                } else if let Some(d) = dest {
+                    self.push_use(
+                        var_name,
+                        UseContext::Binary {
+                            op,
+                            other: other.clone(),
+                            dest: d.to_string(),
+                        },
+                    );
+                } else {
+                    self.push_use(var_name, UseContext::Incompatible);
+                }
+            }
+            PreHirBinaryOp::Add
+            | PreHirBinaryOp::Sub
+            | PreHirBinaryOp::Or
+            | PreHirBinaryOp::Xor
+            | PreHirBinaryOp::Shl
+            | PreHirBinaryOp::Shr
+            | PreHirBinaryOp::Sar => {
+                if let Some(d) = dest {
+                    if matches!(
+                        op,
+                        PreHirBinaryOp::Shl | PreHirBinaryOp::Shr | PreHirBinaryOp::Sar
+                    ) && right_var
+                    {
+                        self.push_use(
+                            var_name,
+                            UseContext::ShiftAmount {
+                                op,
+                                dest: d.to_string(),
+                            },
+                        );
+                    } else {
+                        self.push_use(
+                            var_name,
+                            UseContext::Binary {
+                                op,
+                                other: other.clone(),
+                                dest: d.to_string(),
+                            },
+                        );
+                    }
+                } else {
+                    self.push_use(var_name, UseContext::Incompatible);
+                }
+            }
+            _ => {
+                self.push_use(var_name, UseContext::Incompatible);
+            }
+        }
+    }
+
+    fn index_expr_use(
+        &mut self,
+        expr: &PreHirExpr,
+        dest: Option<&str>,
+        out_vars: &mut Vec<String>,
+    ) {
+        match expr {
+            PreHirExpr::Var(name) => {
+                out_vars.push(name.clone());
+                if let Some(d) = dest {
+                    self.push_use(
+                        name,
+                        UseContext::Binary {
+                            op: PreHirBinaryOp::And,
+                            other: PreHirExpr::Const(-1, NirType::Unknown),
+                            dest: d.to_string(),
+                        },
+                    );
+                } else {
+                    self.push_use(name, UseContext::Incompatible);
+                }
+            }
+            PreHirExpr::Binary { op, lhs, rhs, .. } => {
+                let left_name = match &**lhs {
+                    PreHirExpr::Var(name) => Some(name.as_str()),
+                    _ => None,
+                };
+                let right_name = match &**rhs {
+                    PreHirExpr::Var(name) => Some(name.as_str()),
+                    _ => None,
+                };
+
+                if let Some(lname) = left_name {
+                    let both_same = right_name == Some(lname);
+                    self.push_binary_operand_use(lname, *op, true, both_same, rhs, dest);
+                }
+                if let Some(rname) = right_name {
+                    if left_name != Some(rname) {
+                        self.push_binary_operand_use(rname, *op, false, true, lhs, dest);
+                    }
+                }
+
+                let vars = expr_var_set(expr);
+                for v in &vars {
+                    if left_name != Some(v.as_str()) && right_name != Some(v.as_str()) {
+                        self.push_use(v, UseContext::Incompatible);
+                    }
+                }
+                out_vars.extend(vars);
+            }
+            PreHirExpr::Cast { ty, expr: inner } => {
+                if let PreHirExpr::Var(name) = &**inner {
+                    out_vars.push(name.clone());
+                    if let Some(d) = dest {
+                        self.push_use(
+                            name,
+                            UseContext::Cast {
+                                target_ty: ty.clone(),
+                                dest: d.to_string(),
+                            },
+                        );
+                    } else {
+                        self.push_use(name, UseContext::Incompatible);
+                    }
+                    return;
+                }
+                let vars = expr_var_set(inner);
+                for v in &vars {
+                    self.push_use(v, UseContext::Incompatible);
+                }
+                out_vars.extend(vars);
+            }
+            PreHirExpr::Call { target, args, .. } => {
+                for (arg_idx, arg) in args.iter().enumerate() {
+                    if let PreHirExpr::Var(name) = arg {
+                        out_vars.push(name.clone());
+                        self.push_use(
+                            name,
+                            UseContext::Call {
+                                target: target.clone(),
+                                arg_idx,
+                            },
+                        );
+                        continue;
+                    }
+                    let vars = expr_var_set(arg);
+                    for v in &vars {
+                        self.push_use(v, UseContext::Incompatible);
+                    }
+                    out_vars.extend(vars);
+                }
+            }
+            _ => {
+                let vars = expr_var_set(expr);
+                for v in &vars {
+                    self.push_use(v, UseContext::Incompatible);
+                }
+                out_vars.extend(vars);
+            }
+        }
+    }
+
+    fn index_lvalue_use(&mut self, lhs: &PreHirLValue, out_vars: &mut Vec<String>) {
+        let vars = match lhs {
+            PreHirLValue::Var(_) => Vec::new(),
+            PreHirLValue::Deref { ptr, .. } => expr_var_set(ptr),
+            PreHirLValue::Index { base, index, .. } => {
+                let mut seen = HashSet::default();
+                let mut collected = Vec::new();
+                for v in expr_var_set(base).into_iter().chain(expr_var_set(index)) {
+                    if seen.insert(v.clone()) {
+                        collected.push(v);
+                    }
+                }
+                collected
+            }
+            PreHirLValue::FieldAccess { base, .. } => expr_var_set(base),
+        };
+        for v in &vars {
+            self.push_use(v, UseContext::Incompatible);
+        }
+        out_vars.extend(vars);
+    }
+
+    fn visit_stmts(&mut self, stmts: &[PreHirStmt], collect_defs: bool) {
+        for stmt in stmts {
+            self.stmt_visits += 1;
+            match stmt {
+                PreHirStmt::Assign {
+                    lhs: PreHirLValue::Var(name),
+                    rhs,
+                } => {
+                    if collect_defs {
+                        let count = self.def_counts.entry(name.clone()).or_insert(0);
+                        *count += 1;
+                        if *count > 1 {
+                            self.multi_defined.insert(name.clone());
+                        }
+                        self.assigns.push(AssignInfo {
+                            lhs: name.clone(),
+                            rhs: rhs.clone(),
+                        });
+                    }
+                    let mut vars = vec![name.clone()];
+                    self.index_expr_use(rhs, Some(name), &mut vars);
+                    self.record_co_occurring(&vars);
+                }
+                PreHirStmt::Assign { lhs, rhs } => {
+                    let mut vars = Vec::new();
+                    self.index_lvalue_use(lhs, &mut vars);
+                    self.index_expr_use(rhs, None, &mut vars);
+                    self.record_co_occurring(&vars);
+                }
+                PreHirStmt::Expr(expr) => {
+                    let mut vars = Vec::new();
+                    self.index_expr_use(expr, None, &mut vars);
+                    self.record_co_occurring(&vars);
+                }
+                PreHirStmt::Return(Some(expr)) => {
+                    if let PreHirExpr::Var(name) = expr {
+                        self.push_use(name, UseContext::Return);
+                    } else {
+                        let vars = expr_var_set(expr);
+                        for v in &vars {
+                            self.push_use(v, UseContext::Incompatible);
+                        }
+                        self.record_co_occurring(&vars);
+                    }
+                }
+                PreHirStmt::Return(None) => {}
+                PreHirStmt::Block(body) => {
+                    self.visit_stmts(body, collect_defs);
+                }
+                PreHirStmt::While { cond, body } => {
+                    let mut vars = Vec::new();
+                    self.index_expr_use(cond, None, &mut vars);
+                    self.record_co_occurring(&vars);
+                    self.visit_stmts(body, collect_defs);
+                }
+                PreHirStmt::DoWhile { body, cond } => {
+                    self.visit_stmts(body, collect_defs);
+                    let mut vars = Vec::new();
+                    self.index_expr_use(cond, None, &mut vars);
+                    self.record_co_occurring(&vars);
+                }
+                PreHirStmt::For {
+                    init,
+                    cond,
+                    update,
+                    body,
+                } => {
+                    if let Some(i) = init {
+                        self.visit_stmts(std::slice::from_ref(i.as_ref()), collect_defs);
+                    }
+                    if let Some(c) = cond {
+                        let mut vars = Vec::new();
+                        self.index_expr_use(c, None, &mut vars);
+                        self.record_co_occurring(&vars);
+                    }
+                    if let Some(u) = update {
+                        self.visit_stmts(std::slice::from_ref(u.as_ref()), collect_defs);
+                    }
+                    self.visit_stmts(body, collect_defs);
+                }
+                PreHirStmt::If {
+                    cond,
+                    then_body,
+                    else_body,
+                } => {
+                    let mut vars = Vec::new();
+                    self.index_expr_use(cond, None, &mut vars);
+                    self.record_co_occurring(&vars);
+                    self.visit_stmts(then_body, collect_defs);
+                    self.visit_stmts(else_body, collect_defs);
+                }
+                PreHirStmt::Switch {
+                    expr,
+                    cases,
+                    default,
+                } => {
+                    let mut vars = Vec::new();
+                    self.index_expr_use(expr, None, &mut vars);
+                    self.record_co_occurring(&vars);
+                    for case in cases {
+                        self.visit_stmts(&case.body, collect_defs);
+                    }
+                    self.visit_stmts(default, collect_defs);
+                }
+                _ => {}
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -181,298 +527,6 @@ enum UseContext {
     },
     Return,
     Incompatible,
-}
-
-/// Determines if an expression contains references to a variable.
-fn expr_contains_var(expr: &PreHirExpr, var_name: &str) -> bool {
-    match expr {
-        PreHirExpr::Var(name) => name == var_name,
-        PreHirExpr::Cast { expr, .. }
-        | PreHirExpr::Unary { expr, .. }
-        | PreHirExpr::Load { ptr: expr, .. }
-        | PreHirExpr::PtrOffset { base: expr, .. }
-        | PreHirExpr::AggregateCopy { src: expr, .. }
-        | PreHirExpr::FieldAccess { base: expr, .. } => expr_contains_var(expr, var_name),
-        PreHirExpr::Binary { lhs, rhs, .. } => {
-            expr_contains_var(lhs, var_name) || expr_contains_var(rhs, var_name)
-        }
-        PreHirExpr::Call { args, .. } => args.iter().any(|arg| expr_contains_var(arg, var_name)),
-        PreHirExpr::Index { base, index, .. } => {
-            expr_contains_var(base, var_name) || expr_contains_var(index, var_name)
-        }
-        PreHirExpr::Select {
-            cond,
-            then_expr,
-            else_expr,
-            ..
-        } => {
-            expr_contains_var(cond, var_name)
-                || expr_contains_var(then_expr, var_name)
-                || expr_contains_var(else_expr, var_name)
-        }
-        _ => false,
-    }
-}
-
-/// Scans statement body recursively to find all usages and their contextual patterns for a given variable.
-fn find_uses(stmts: &[PreHirStmt], var_name: &str, uses: &mut Vec<UseInfo>) {
-    for stmt in stmts {
-        match stmt {
-            PreHirStmt::Assign {
-                lhs: PreHirLValue::Var(dest),
-                rhs,
-            } => {
-                analyze_expr_use(rhs, var_name, Some(dest), uses);
-            }
-            PreHirStmt::Assign { lhs, rhs } => {
-                analyze_lvalue_use(lhs, var_name, uses);
-                analyze_expr_use(rhs, var_name, None, uses);
-            }
-            PreHirStmt::Expr(expr) => {
-                analyze_expr_use(expr, var_name, None, uses);
-            }
-            PreHirStmt::Return(Some(expr)) => {
-                if expr_contains_var(expr, var_name) {
-                    if let PreHirExpr::Var(name) = expr {
-                        if name == var_name {
-                            uses.push(UseInfo {
-                                context: UseContext::Return,
-                            });
-                            continue;
-                        }
-                    }
-                    uses.push(UseInfo {
-                        context: UseContext::Incompatible,
-                    });
-                }
-            }
-            PreHirStmt::Return(None) => {}
-            PreHirStmt::Block(body) => {
-                find_uses(body, var_name, uses);
-            }
-            PreHirStmt::While { cond, body } => {
-                analyze_expr_use(cond, var_name, None, uses);
-                find_uses(body, var_name, uses);
-            }
-            PreHirStmt::DoWhile { body, cond } => {
-                find_uses(body, var_name, uses);
-                analyze_expr_use(cond, var_name, None, uses);
-            }
-            PreHirStmt::For {
-                init,
-                cond,
-                update,
-                body,
-            } => {
-                if let Some(i) = init {
-                    find_uses(std::slice::from_ref(i.as_ref()), var_name, uses);
-                }
-                if let Some(c) = cond {
-                    analyze_expr_use(c, var_name, None, uses);
-                }
-                if let Some(u) = update {
-                    find_uses(std::slice::from_ref(u.as_ref()), var_name, uses);
-                }
-                find_uses(body, var_name, uses);
-            }
-            PreHirStmt::If {
-                cond,
-                then_body,
-                else_body,
-            } => {
-                analyze_expr_use(cond, var_name, None, uses);
-                find_uses(then_body, var_name, uses);
-                find_uses(else_body, var_name, uses);
-            }
-            PreHirStmt::Switch {
-                expr,
-                cases,
-                default,
-            } => {
-                analyze_expr_use(expr, var_name, None, uses);
-                for case in cases {
-                    find_uses(&case.body, var_name, uses);
-                }
-                find_uses(default, var_name, uses);
-            }
-            _ => {}
-        }
-    }
-}
-
-fn analyze_expr_use(
-    expr: &PreHirExpr,
-    var_name: &str,
-    dest: Option<&str>,
-    uses: &mut Vec<UseInfo>,
-) {
-    if !expr_contains_var(expr, var_name) {
-        return;
-    }
-    match expr {
-        PreHirExpr::Var(name) => {
-            if name == var_name {
-                if let Some(d) = dest {
-                    uses.push(UseInfo {
-                        context: UseContext::Binary {
-                            op: PreHirBinaryOp::And,
-                            other: PreHirExpr::Const(-1, NirType::Unknown),
-                            dest: d.to_string(),
-                        },
-                    });
-                } else {
-                    uses.push(UseInfo {
-                        context: UseContext::Incompatible,
-                    });
-                }
-            }
-        }
-        PreHirExpr::Binary { op, lhs, rhs, .. } => {
-            let left_var = match &**lhs {
-                PreHirExpr::Var(name) => name == var_name,
-                _ => false,
-            };
-            let right_var = match &**rhs {
-                PreHirExpr::Var(name) => name == var_name,
-                _ => false,
-            };
-
-            if left_var || right_var {
-                let other = if left_var { &**rhs } else { &**lhs };
-                match op {
-                    PreHirBinaryOp::Eq
-                    | PreHirBinaryOp::Ne
-                    | PreHirBinaryOp::Lt
-                    | PreHirBinaryOp::Le
-                    | PreHirBinaryOp::Gt
-                    | PreHirBinaryOp::Ge
-                    | PreHirBinaryOp::SLt
-                    | PreHirBinaryOp::SLe
-                    | PreHirBinaryOp::SGt
-                    | PreHirBinaryOp::SGe => {
-                        uses.push(UseInfo {
-                            context: UseContext::Compare {
-                                op: *op,
-                                other: other.clone(),
-                            },
-                        });
-                    }
-                    PreHirBinaryOp::And => {
-                        if let (Some(d), PreHirExpr::Const(mask, _)) = (dest, other) {
-                            uses.push(UseInfo {
-                                context: UseContext::AndMask {
-                                    mask: *mask as u64,
-                                    dest: d.to_string(),
-                                },
-                            });
-                        } else if let Some(d) = dest {
-                            uses.push(UseInfo {
-                                context: UseContext::Binary {
-                                    op: *op,
-                                    other: other.clone(),
-                                    dest: d.to_string(),
-                                },
-                            });
-                        } else {
-                            uses.push(UseInfo {
-                                context: UseContext::Incompatible,
-                            });
-                        }
-                    }
-                    PreHirBinaryOp::Add
-                    | PreHirBinaryOp::Sub
-                    | PreHirBinaryOp::Or
-                    | PreHirBinaryOp::Xor
-                    | PreHirBinaryOp::Shl
-                    | PreHirBinaryOp::Shr
-                    | PreHirBinaryOp::Sar => {
-                        if let Some(d) = dest {
-                            if (*op == PreHirBinaryOp::Shl
-                                || *op == PreHirBinaryOp::Shr
-                                || *op == PreHirBinaryOp::Sar)
-                                && right_var
-                            {
-                                uses.push(UseInfo {
-                                    context: UseContext::ShiftAmount {
-                                        op: *op,
-                                        dest: d.to_string(),
-                                    },
-                                });
-                            } else {
-                                uses.push(UseInfo {
-                                    context: UseContext::Binary {
-                                        op: *op,
-                                        other: other.clone(),
-                                        dest: d.to_string(),
-                                    },
-                                });
-                            }
-                        } else {
-                            uses.push(UseInfo {
-                                context: UseContext::Incompatible,
-                            });
-                        }
-                    }
-                    _ => {
-                        uses.push(UseInfo {
-                            context: UseContext::Incompatible,
-                        });
-                    }
-                }
-            } else {
-                uses.push(UseInfo {
-                    context: UseContext::Incompatible,
-                });
-            }
-        }
-        PreHirExpr::Cast { ty, expr } => {
-            if let PreHirExpr::Var(name) = &**expr {
-                if name == var_name {
-                    if let Some(d) = dest {
-                        uses.push(UseInfo {
-                            context: UseContext::Cast {
-                                target_ty: ty.clone(),
-                                dest: d.to_string(),
-                            },
-                        });
-                    } else {
-                        uses.push(UseInfo {
-                            context: UseContext::Incompatible,
-                        });
-                    }
-                    return;
-                }
-            }
-            uses.push(UseInfo {
-                context: UseContext::Incompatible,
-            });
-        }
-        PreHirExpr::Call { target, args, .. } => {
-            for (idx, arg) in args.iter().enumerate() {
-                if let PreHirExpr::Var(name) = arg {
-                    if name == var_name {
-                        uses.push(UseInfo {
-                            context: UseContext::Call {
-                                target: target.clone(),
-                                arg_idx: idx,
-                            },
-                        });
-                        continue;
-                    }
-                }
-                if expr_contains_var(arg, var_name) {
-                    uses.push(UseInfo {
-                        context: UseContext::Incompatible,
-                    });
-                }
-            }
-        }
-        _ => {
-            uses.push(UseInfo {
-                context: UseContext::Incompatible,
-            });
-        }
-    }
 }
 
 /// RuleSubvarShift: trace SUBPIECE/CONCAT-style `Or` reassembly back to the source varnode.
@@ -550,48 +604,28 @@ fn trace_or_subvar_piece(lhs: &PreHirExpr, rhs: &PreHirExpr, mask: u64) -> Optio
     }
 }
 
-fn analyze_lvalue_use(lhs: &PreHirLValue, var_name: &str, uses: &mut Vec<UseInfo>) {
-    match lhs {
-        PreHirLValue::Var(_) => {}
-        PreHirLValue::Deref { ptr, .. } => {
-            if expr_contains_var(ptr, var_name) {
-                uses.push(UseInfo {
-                    context: UseContext::Incompatible,
-                });
-            }
-        }
-        PreHirLValue::Index { base, index, .. } => {
-            if expr_contains_var(base, var_name) || expr_contains_var(index, var_name) {
-                uses.push(UseInfo {
-                    context: UseContext::Incompatible,
-                });
-            }
-        }
-        PreHirLValue::FieldAccess { base, .. } => {
-            if expr_contains_var(base, var_name) {
-                uses.push(UseInfo {
-                    context: UseContext::Incompatible,
-                });
-            }
-        }
-    }
-}
-
 /// Global Subvariable Flow solver executing worklist bit constraint propagation backward and forward.
-struct SubvarFlowSolver {
-    def_map: HashMap<String, PreHirExpr>,
-    type_map: HashMap<String, NirType>,
-    multi_defined: HashSet<String>,
+struct SubvarFlowSolver<'a> {
+    def_map: &'a HashMap<String, PreHirExpr>,
+    type_map: &'a HashMap<String, NirType>,
+    multi_defined: &'a HashSet<String>,
     /// Bits each variable may hold nonzero (`compute_nz_masks`).
-    nz_masks: HashMap<String, u64>,
+    nz_masks: &'a HashMap<String, u64>,
     varmap: HashMap<String, ReplaceVar>,
     pull_points: HashSet<String>,
     worklist: Vec<(String, u64)>,
     pull_count: usize,
 }
 
-impl SubvarFlowSolver {
-    fn solve(&mut self, body: &[PreHirStmt]) -> bool {
+impl<'a> SubvarFlowSolver<'a> {
+    fn solve(
+        &mut self,
+        body: &mut Vec<PreHirStmt>,
+        index: &mut SubvarHirIndex,
+        pending_varmap: &mut HashMap<String, ReplaceVar>,
+        stale_vars: &mut HashSet<String>,
+        stats: &mut SubvarFlowStats,
+    ) -> bool {
         while let Some((var_name, mask)) = self.worklist.pop() {
             if let Some(existing) = self.varmap.get(&var_name) {
                 if existing.mask != mask {
@@ -634,7 +668,15 @@ impl SubvarFlowSolver {
                 return false;
             }
 
-            if !self.trace_forward(body, &var_name, mask) {
+            if !self.trace_forward(
+                body,
+                index,
+                pending_varmap,
+                stale_vars,
+                stats,
+                &var_name,
+                mask,
+            ) {
                 return false;
             }
         }
@@ -771,9 +813,38 @@ impl SubvarFlowSolver {
         }
     }
 
-    fn trace_forward(&mut self, body: &[PreHirStmt], var_name: &str, mask: u64) -> bool {
-        let mut uses = Vec::new();
-        find_uses(body, var_name, &mut uses);
+    fn trace_forward(
+        &mut self,
+        body: &mut [PreHirStmt],
+        index: &mut SubvarHirIndex,
+        pending_varmap: &mut HashMap<String, ReplaceVar>,
+        stale_vars: &mut HashSet<String>,
+        stats: &mut SubvarFlowStats,
+        var_name: &str,
+        mask: u64,
+    ) -> bool {
+        // A variable already mapped in `pending_varmap` has every occurrence in
+        // `func.body` renamed away by `rewrite_stmts`, so it has zero remaining
+        // uses in the rewritten HIR without needing an index rebuild.
+        let empty = Vec::new();
+        let uses = if pending_varmap.contains_key(var_name) {
+            stats.indexed_use_queries += 1;
+            empty
+        } else {
+            if stale_vars.contains(var_name) {
+                if !pending_varmap.is_empty() {
+                    rewrite_stmts(body, pending_varmap);
+                    stats.rewrite_passes += 1;
+                    pending_varmap.clear();
+                }
+                index.rebuild_uses(body);
+                stats.index_builds += 1;
+                stats.indexed_stmt_visits += index.stmt_visits;
+                stale_vars.clear();
+            }
+            stats.indexed_use_queries += 1;
+            index.uses_by_var.get(var_name).cloned().unwrap_or_default()
+        };
 
         for use_info in uses {
             match use_info.context {
@@ -1080,11 +1151,14 @@ fn rewrite_stmts(stmts: &mut [PreHirStmt], varmap: &HashMap<String, ReplaceVar>)
     }
 }
 
-/// Pipeline entry point for the Global Subvariable Flow Analyzer normalization pass.
-pub fn apply_subvar_flow_pass(func: &mut PreHirFunction) -> bool {
-    let mut assigns = Vec::new();
-    let mut multi_defined = HashSet::default();
-    collect_assignments(&func.body, &mut assigns, &mut multi_defined);
+/// Pipeline entry point returning both change status and indexing/rewrite metrics.
+pub(crate) fn apply_subvar_flow_pass_with_stats(
+    func: &mut PreHirFunction,
+) -> (bool, SubvarFlowStats) {
+    let mut stats = SubvarFlowStats::default();
+    let mut index = SubvarHirIndex::build(&func.body);
+    stats.index_builds = 1;
+    stats.indexed_stmt_visits = index.stmt_visits;
 
     let mut type_map = HashMap::default();
     for binding in func.params.iter().chain(func.locals.iter()) {
@@ -1094,8 +1168,8 @@ pub fn apply_subvar_flow_pass(func: &mut PreHirFunction) -> bool {
     let nz_masks = crate::global_opt::compute_nz_masks(func);
     let mut candidate_set = HashSet::default();
 
-    for assign in &assigns {
-        if multi_defined.contains(&assign.lhs) {
+    for assign in &index.assigns {
+        if index.multi_defined.contains(&assign.lhs) {
             continue;
         }
         match &assign.rhs {
@@ -1144,35 +1218,45 @@ pub fn apply_subvar_flow_pass(func: &mut PreHirFunction) -> bool {
         }
     }
 
+    // Candidate order is main's: `FxBuildHasher` is deterministic, so iterating the same
+    // insertion sequence reproduces it exactly. Sorting here would change which candidate
+    // claims shared variables first and the order of the declared locals.
     let candidates: Vec<(String, u64)> = candidate_set.into_iter().collect();
 
     if candidates.is_empty() {
-        return false;
+        return (false, stats);
     }
 
-    let mut def_map = HashMap::default();
-    for assign in assigns {
-        if !multi_defined.contains(&assign.lhs) {
-            def_map.insert(assign.lhs, assign.rhs);
-        }
-    }
-
+    let def_map = std::mem::take(&mut index.def_map);
+    let multi_defined = std::mem::take(&mut index.multi_defined);
+    let mut local_names: HashSet<String> = func.locals.iter().map(|l| l.name.clone()).collect();
+    let mut pending_varmap: HashMap<String, ReplaceVar> = HashMap::default();
+    let mut stale_vars: HashSet<String> = HashSet::default();
     let mut changed = false;
+
     for (var_name, mask) in candidates {
+        stats.candidates_evaluated += 1;
         let mut solver = SubvarFlowSolver {
-            def_map: def_map.clone(),
-            type_map: type_map.clone(),
-            multi_defined: multi_defined.clone(),
-            nz_masks: nz_masks.clone(),
+            def_map: &def_map,
+            type_map: &type_map,
+            multi_defined: &multi_defined,
+            nz_masks: &nz_masks,
             varmap: HashMap::default(),
             pull_points: HashSet::default(),
-            worklist: vec![(var_name.clone(), mask)],
+            worklist: vec![(var_name, mask)],
             pull_count: 0,
         };
 
-        if solver.solve(&func.body) {
+        if solver.solve(
+            &mut func.body,
+            &mut index,
+            &mut pending_varmap,
+            &mut stale_vars,
+            &mut stats,
+        ) {
+            stats.candidates_applied += 1;
             for replace_var in solver.varmap.values() {
-                if !func.locals.iter().any(|l| l.name == replace_var.new_name) {
+                if local_names.insert(replace_var.new_name.clone()) {
                     // A leaf nothing in the body assigns (a formal, typically) is
                     // read through the new name, so the new name must be given its
                     // value: the low bits of the original. Without this the
@@ -1192,12 +1276,57 @@ pub fn apply_subvar_flow_pass(func: &mut PreHirFunction) -> bool {
                 }
             }
 
-            rewrite_stmts(&mut func.body, &solver.varmap);
+            // Main rewrites the body after every applied candidate, so the next candidate
+            // sees (and is rewritten against) the previous one's result. Batching is only
+            // equivalent while the solutions touch disjoint statements: `rewrite_expr` picks
+            // a Binary's type from whichever operand is narrowed, so one statement holding
+            // variables of two solutions rewrites differently in one shot than in two.
+            // `stale_vars` holds every variable pending rewrites touch plus everything that
+            // shares a statement with one, so a new key in it (or one already pending) means
+            // the pending rewrites must land first. The dest keys `trace_forward` adds to
+            // `varmap` are never use-queried, which is why this checks the merged keys here
+            // rather than relying on the query-time flush.
+            let conflicts_with_pending = solver
+                .varmap
+                .keys()
+                .any(|k| pending_varmap.contains_key(k) || stale_vars.contains(k));
+            if conflicts_with_pending && !pending_varmap.is_empty() {
+                rewrite_stmts(&mut func.body, &pending_varmap);
+                stats.rewrite_passes += 1;
+                pending_varmap.clear();
+                index.rebuild_uses(&func.body);
+                stats.index_builds += 1;
+                stats.indexed_stmt_visits += index.stmt_visits;
+                stale_vars.clear();
+            }
+
+            for (orig, rep) in solver.varmap {
+                stale_vars.insert(orig.clone());
+                stale_vars.insert(rep.new_name.clone());
+                if let Some(neighbors) = index.co_occurring_vars.get(&orig) {
+                    stale_vars.extend(neighbors.iter().cloned());
+                }
+                pending_varmap.insert(orig, rep);
+            }
             changed = true;
         }
     }
-    changed
+
+    if !pending_varmap.is_empty() {
+        rewrite_stmts(&mut func.body, &pending_varmap);
+        stats.rewrite_passes += 1;
+    }
+
+    (changed, stats)
 }
+
+/// Pipeline entry point for the Global Subvariable Flow Analyzer normalization pass.
+pub fn apply_subvar_flow_pass(func: &mut PreHirFunction) -> bool {
+    apply_subvar_flow_pass_with_stats(func).0
+}
+
+#[cfg(test)]
+mod legacy_main;
 
 #[cfg(test)]
 mod tests {
@@ -1580,19 +1709,25 @@ mod tests {
     #[test]
     fn subvar_flow_carry_ops_reject_a_mask_that_skips_bit_zero() {
         let var = |n: &str| Box::new(PreHirExpr::Var(n.to_string()));
-        let solver = |rhs: PreHirExpr| SubvarFlowSolver {
-            def_map: HashMap::from_iter([("x".to_string(), rhs)]),
-            type_map: HashMap::from_iter([
-                ("a".to_string(), u64_ty()),
-                ("b".to_string(), u64_ty()),
-                ("x".to_string(), u64_ty()),
-            ]),
-            multi_defined: HashSet::default(),
-            nz_masks: HashMap::default(),
-            varmap: HashMap::default(),
-            pull_points: HashSet::default(),
-            worklist: Vec::new(),
-            pull_count: 0,
+        let type_map = HashMap::from_iter([
+            ("a".to_string(), u64_ty()),
+            ("b".to_string(), u64_ty()),
+            ("x".to_string(), u64_ty()),
+        ]);
+        let multi_defined = HashSet::default();
+        let nz_masks = HashMap::default();
+        let check_back = |def_map: &HashMap<String, PreHirExpr>, mask: u64| {
+            SubvarFlowSolver {
+                def_map,
+                type_map: &type_map,
+                multi_defined: &multi_defined,
+                nz_masks: &nz_masks,
+                varmap: HashMap::default(),
+                pull_points: HashSet::default(),
+                worklist: Vec::new(),
+                pull_count: 0,
+            }
+            .trace_backward("x", mask)
         };
         let binary = |op| PreHirExpr::Binary {
             op,
@@ -1601,17 +1736,534 @@ mod tests {
             ty: u64_ty(),
         };
         for op in [PreHirBinaryOp::Add, PreHirBinaryOp::Sub] {
-            assert!(!solver(binary(op)).trace_backward("x", 0xff00), "{op:?}");
-            assert!(solver(binary(op)).trace_backward("x", 0xff), "{op:?}");
+            let def_map = HashMap::from_iter([("x".to_string(), binary(op))]);
+            assert!(!check_back(&def_map, 0xff00), "{op:?}");
+            assert!(check_back(&def_map, 0xff), "{op:?}");
         }
         let neg = PreHirExpr::Unary {
             op: PreHirUnaryOp::Neg,
             expr: var("a"),
             ty: u64_ty(),
         };
-        assert!(!solver(neg.clone()).trace_backward("x", 0xff00));
-        assert!(solver(neg).trace_backward("x", 0xff));
+        let neg_map = HashMap::from_iter([("x".to_string(), neg)]);
+        assert!(!check_back(&neg_map, 0xff00));
+        assert!(check_back(&neg_map, 0xff));
         // Bitwise ops have no carry: any slice is fine.
-        assert!(solver(binary(PreHirBinaryOp::Xor)).trace_backward("x", 0xff00));
+        let xor_map = HashMap::from_iter([("x".to_string(), binary(PreHirBinaryOp::Xor))]);
+        assert!(check_back(&xor_map, 0xff00));
+    }
+
+    #[test]
+    fn indexed_pass_matches_legacy_reference_on_multidef_nested_and_edge_cases() {
+        let b = |name: &str, origin| PreHirBinding {
+            name: name.to_string(),
+            ty: u64_ty(),
+            surface_type_name: None,
+            origin: Some(origin),
+            initializer: None,
+        };
+        let mut func = PreHirFunction {
+            name: "mixed_edges".to_string(),
+            params: vec![
+                b("p0", NirBindingOrigin::ParamIndex(0)),
+                b("p1", NirBindingOrigin::ParamIndex(1)),
+                b("q0", NirBindingOrigin::ParamIndex(2)),
+                b("q1", NirBindingOrigin::ParamIndex(3)),
+            ],
+            locals: vec![
+                b("m", NirBindingOrigin::Temp),
+                b("a", NirBindingOrigin::Temp),
+                b("y", NirBindingOrigin::Temp),
+                b("z", NirBindingOrigin::Temp),
+                b("c1", NirBindingOrigin::Temp),
+                b("c2", NirBindingOrigin::Temp),
+                b("r", NirBindingOrigin::Temp),
+            ],
+            body: vec![
+                // Multi-def variable `m` must be rejected cleanly
+                PreHirStmt::Assign {
+                    lhs: PreHirLValue::Var("m".into()),
+                    rhs: PreHirExpr::Var("p0".into()),
+                },
+                PreHirStmt::Assign {
+                    lhs: PreHirLValue::Var("m".into()),
+                    rhs: PreHirExpr::Var("p1".into()),
+                },
+                PreHirStmt::Assign {
+                    lhs: PreHirLValue::Var("y".into()),
+                    rhs: PreHirExpr::Binary {
+                        op: PreHirBinaryOp::And,
+                        lhs: Box::new(PreHirExpr::Var("m".into())),
+                        rhs: Box::new(PreHirExpr::Const(0xff, u64_ty())),
+                        ty: u64_ty(),
+                    },
+                },
+                // Valid narrowing chain (`a -> c1 -> c2`) alongside an `If` branch containing
+                // nested binary/call/return expressions over unrelated local `r`.
+                PreHirStmt::Assign {
+                    lhs: PreHirLValue::Var("a".into()),
+                    rhs: PreHirExpr::Binary {
+                        op: PreHirBinaryOp::Xor,
+                        lhs: Box::new(PreHirExpr::Var("q0".into())),
+                        rhs: Box::new(PreHirExpr::Var("q1".into())),
+                        ty: u64_ty(),
+                    },
+                },
+                PreHirStmt::Assign {
+                    lhs: PreHirLValue::Var("c1".into()),
+                    rhs: PreHirExpr::Binary {
+                        op: PreHirBinaryOp::And,
+                        lhs: Box::new(PreHirExpr::Var("a".into())),
+                        rhs: Box::new(PreHirExpr::Const(0xff, u64_ty())),
+                        ty: u64_ty(),
+                    },
+                },
+                PreHirStmt::Assign {
+                    lhs: PreHirLValue::Var("c2".into()),
+                    rhs: PreHirExpr::Binary {
+                        op: PreHirBinaryOp::Eq,
+                        lhs: Box::new(PreHirExpr::Var("c1".into())),
+                        rhs: Box::new(PreHirExpr::Const(5, u64_ty())),
+                        ty: NirType::Bool,
+                    },
+                },
+                PreHirStmt::If {
+                    cond: PreHirExpr::Binary {
+                        op: PreHirBinaryOp::Gt,
+                        lhs: Box::new(PreHirExpr::Var("r".into())),
+                        rhs: Box::new(PreHirExpr::Const(0, u64_ty())),
+                        ty: NirType::Bool,
+                    },
+                    then_body: vec![PreHirStmt::Expr(PreHirExpr::Call {
+                        target: "sink".into(),
+                        args: vec![PreHirExpr::Binary {
+                            op: PreHirBinaryOp::Add,
+                            lhs: Box::new(PreHirExpr::Var("r".into())),
+                            rhs: Box::new(PreHirExpr::Const(1, u64_ty())),
+                            ty: u64_ty(),
+                        }],
+                        ty: NirType::Unknown,
+                        origin: None,
+                    })]
+                    .into(),
+                    else_body: Vec::new().into(),
+                },
+                PreHirStmt::Return(Some(PreHirExpr::Var("r".into()))),
+            ],
+            ..Default::default()
+        };
+
+        let mut legacy_func = func.clone();
+        let legacy_changed = legacy_main::apply_subvar_flow_pass(&mut legacy_func);
+        let (indexed_changed, stats) = apply_subvar_flow_pass_with_stats(&mut func);
+
+        assert_eq!(indexed_changed, legacy_changed);
+        assert!(indexed_changed);
+        assert_eq!(
+            format!("{:?}", func.locals),
+            format!("{:?}", legacy_func.locals)
+        );
+        assert_eq!(
+            format!("{:?}", func.body),
+            format!("{:?}", legacy_func.body)
+        );
+        assert!(stats.indexed_use_queries > 0);
+    }
+
+    #[test]
+    fn scaling_doubling_independent_assignments_and_copy_chains() {
+        let b = |name: &str, origin| PreHirBinding {
+            name: name.to_string(),
+            ty: u64_ty(),
+            surface_type_name: None,
+            origin: Some(origin),
+            initializer: None,
+        };
+
+        // 1. Doubling-size independent assignments: (y_i = x_i & 0xff; z_i = y_i == 1)
+        for n in [64usize, 128, 256, 512, 1024] {
+            let mut params = Vec::with_capacity(n);
+            let mut locals = Vec::with_capacity(2 * n);
+            let mut body = Vec::with_capacity(2 * n);
+            for i in 0..n {
+                params.push(b(&format!("x_{i}"), NirBindingOrigin::ParamIndex(i)));
+                locals.push(b(&format!("y_{i}"), NirBindingOrigin::Temp));
+                locals.push(b(&format!("z_{i}"), NirBindingOrigin::Temp));
+                body.push(PreHirStmt::Assign {
+                    lhs: PreHirLValue::Var(format!("y_{i}")),
+                    rhs: PreHirExpr::Binary {
+                        op: PreHirBinaryOp::And,
+                        lhs: Box::new(PreHirExpr::Var(format!("x_{i}"))),
+                        rhs: Box::new(PreHirExpr::Const(0xff, u64_ty())),
+                        ty: u64_ty(),
+                    },
+                });
+                body.push(PreHirStmt::Assign {
+                    lhs: PreHirLValue::Var(format!("z_{i}")),
+                    rhs: PreHirExpr::Binary {
+                        op: PreHirBinaryOp::Eq,
+                        lhs: Box::new(PreHirExpr::Var(format!("y_{i}"))),
+                        rhs: Box::new(PreHirExpr::Const(1, u64_ty())),
+                        ty: NirType::Bool,
+                    },
+                });
+            }
+            let base = PreHirFunction {
+                name: format!("indep_{n}"),
+                params,
+                locals,
+                body,
+                ..Default::default()
+            };
+
+            let mut indexed_func = base.clone();
+            let t0 = std::time::Instant::now();
+            let (changed, stats) = apply_subvar_flow_pass_with_stats(&mut indexed_func);
+            let indexed_us = t0.elapsed().as_micros();
+            assert!(changed);
+            assert_eq!(stats.index_builds, 1);
+            assert_eq!(stats.rewrite_passes, 1);
+            assert_eq!(stats.indexed_stmt_visits, 2 * n);
+
+            let legacy_note = if n <= 256 {
+                let mut legacy_func = base;
+                let t1 = std::time::Instant::now();
+                let l_changed = legacy_main::apply_subvar_flow_pass(&mut legacy_func);
+                let legacy_us = t1.elapsed().as_micros();
+                assert_eq!(changed, l_changed);
+                assert_eq!(
+                    format!("{:?}", indexed_func.body),
+                    format!("{:?}", legacy_func.body)
+                );
+                assert_eq!(
+                    format!("{:?}", indexed_func.locals),
+                    format!("{:?}", legacy_func.locals)
+                );
+                format!("legacy_us={legacy_us}")
+            } else {
+                "legacy=skipped".to_string()
+            };
+            eprintln!(
+                "subvar_flow independent N={n}: indexed_us={indexed_us} stmt_visits={} builds={} rewrites={} | {legacy_note}",
+                stats.indexed_stmt_visits, stats.index_builds, stats.rewrite_passes
+            );
+        }
+
+        // 2. Doubling-size copy chains: v_1 = p0; v_2 = v_1; ...; y = v_L & 0xff; z = y == 1
+        for len in [32usize, 64, 128, 256, 512] {
+            let mut locals = Vec::with_capacity(len + 2);
+            let mut body = Vec::with_capacity(len + 2);
+            let mut prev = "p0".to_string();
+            for i in 1..=len {
+                let cur = format!("v_{i}");
+                locals.push(b(&cur, NirBindingOrigin::Temp));
+                body.push(PreHirStmt::Assign {
+                    lhs: PreHirLValue::Var(cur.clone()),
+                    rhs: PreHirExpr::Var(prev),
+                });
+                prev = cur;
+            }
+            locals.push(b("y", NirBindingOrigin::Temp));
+            locals.push(b("z", NirBindingOrigin::Temp));
+            body.push(PreHirStmt::Assign {
+                lhs: PreHirLValue::Var("y".into()),
+                rhs: PreHirExpr::Binary {
+                    op: PreHirBinaryOp::And,
+                    lhs: Box::new(PreHirExpr::Var(prev)),
+                    rhs: Box::new(PreHirExpr::Const(0xff, u64_ty())),
+                    ty: u64_ty(),
+                },
+            });
+            body.push(PreHirStmt::Assign {
+                lhs: PreHirLValue::Var("z".into()),
+                rhs: PreHirExpr::Binary {
+                    op: PreHirBinaryOp::Eq,
+                    lhs: Box::new(PreHirExpr::Var("y".into())),
+                    rhs: Box::new(PreHirExpr::Const(1, u64_ty())),
+                    ty: NirType::Bool,
+                },
+            });
+            let base = PreHirFunction {
+                name: format!("chain_{len}"),
+                params: vec![b("p0", NirBindingOrigin::ParamIndex(0))],
+                locals,
+                body,
+                ..Default::default()
+            };
+
+            let mut indexed_func = base.clone();
+            let t0 = std::time::Instant::now();
+            let (changed, stats) = apply_subvar_flow_pass_with_stats(&mut indexed_func);
+            let indexed_us = t0.elapsed().as_micros();
+            assert!(changed);
+            assert_eq!(stats.index_builds, 1);
+            assert_eq!(stats.rewrite_passes, 1);
+            assert_eq!(stats.indexed_stmt_visits, len + 2);
+
+            let mut legacy_func = base;
+            let t1 = std::time::Instant::now();
+            let l_changed = legacy_main::apply_subvar_flow_pass(&mut legacy_func);
+            let legacy_us = t1.elapsed().as_micros();
+            assert_eq!(changed, l_changed);
+            assert_eq!(
+                format!("{:?}", indexed_func.body),
+                format!("{:?}", legacy_func.body)
+            );
+            assert_eq!(
+                format!("{:?}", indexed_func.locals),
+                format!("{:?}", legacy_func.locals)
+            );
+            eprintln!(
+                "subvar_flow chain L={len}: indexed_us={indexed_us} stmt_visits={} legacy_us={legacy_us}",
+                stats.indexed_stmt_visits
+            );
+        }
+    }
+
+    fn tbind(name: &str, origin: NirBindingOrigin) -> PreHirBinding {
+        PreHirBinding {
+            name: name.to_string(),
+            ty: u64_ty(),
+            surface_type_name: None,
+            origin: Some(origin),
+            initializer: None,
+        }
+    }
+
+    fn masked(var: &str, mask: i64) -> PreHirExpr {
+        PreHirExpr::Binary {
+            op: PreHirBinaryOp::And,
+            lhs: Box::new(PreHirExpr::Var(var.into())),
+            rhs: Box::new(PreHirExpr::Const(mask, u64_ty())),
+            ty: u64_ty(),
+        }
+    }
+
+    fn assign(lhs: &str, rhs: PreHirExpr) -> PreHirStmt {
+        PreHirStmt::Assign {
+            lhs: PreHirLValue::Var(lhs.into()),
+            rhs,
+        }
+    }
+
+    /// The indexed pass must be a pure speed-up: same body, same declared locals in
+    /// the same order, same changed flag as the implementation it replaced.
+    fn assert_matches_main(func: &PreHirFunction) -> (bool, PreHirFunction) {
+        let mut legacy = func.clone();
+        let mut indexed = func.clone();
+        let legacy_changed = legacy_main::apply_subvar_flow_pass(&mut legacy);
+        let indexed_changed = apply_subvar_flow_pass(&mut indexed);
+        assert_eq!(
+            indexed_changed, legacy_changed,
+            "changed flag: {}",
+            func.name
+        );
+        assert_eq!(
+            format!("{:?}", indexed.locals),
+            format!("{:?}", legacy.locals),
+            "locals (incl. order): {}",
+            func.name
+        );
+        assert_eq!(
+            format!("{:?}", indexed.body),
+            format!("{:?}", legacy.body),
+            "body: {}",
+            func.name
+        );
+        (indexed_changed, indexed)
+    }
+
+    /// Two disjoint solutions (`x`->u8 and `z`->u16) meet in `y = a + b`. Main rewrites
+    /// the first solution before it solves the second; merging both into one rewrite
+    /// makes `rewrite_expr` pick the Binary's type from a different operand. Which
+    /// solution goes first is main's `FxHashSet` order, which depends on the names, so
+    /// the shape is run under many spellings: both orders occur, and each must match
+    /// main exactly (body and declared locals).
+    #[test]
+    fn disjoint_solutions_sharing_a_statement_are_rewritten_in_candidate_order() {
+        let mut seen_types = std::collections::BTreeSet::new();
+        for k in 0..96 {
+            let (x, z, a, b, y) = (
+                format!("x{k}"),
+                format!("z{k}"),
+                format!("a{k}"),
+                format!("b{k}"),
+                format!("y{k}"),
+            );
+            let func = PreHirFunction {
+                name: format!("shared_stmt_{k}"),
+                params: vec![
+                    tbind(&x, NirBindingOrigin::ParamIndex(0)),
+                    tbind(&z, NirBindingOrigin::ParamIndex(1)),
+                ],
+                locals: vec![
+                    tbind(&a, NirBindingOrigin::Temp),
+                    tbind(&b, NirBindingOrigin::Temp),
+                    tbind(&y, NirBindingOrigin::Temp),
+                ],
+                body: vec![
+                    assign(&a, masked(&x, 0xff)),
+                    assign(&b, masked(&z, 0xffff)),
+                    assign(
+                        &y,
+                        PreHirExpr::Binary {
+                            op: PreHirBinaryOp::Add,
+                            lhs: Box::new(PreHirExpr::Var(a.clone())),
+                            rhs: Box::new(PreHirExpr::Var(b.clone())),
+                            ty: u64_ty(),
+                        },
+                    ),
+                ],
+                ..Default::default()
+            };
+            let (changed, out) = assert_matches_main(&func);
+            assert!(changed, "the repro must actually narrow something");
+            if let PreHirStmt::Assign {
+                rhs: PreHirExpr::Binary { ty, .. },
+                ..
+            } = &out.body[2]
+            {
+                seen_types.insert(format!("{ty:?}"));
+            }
+        }
+        // Non-vacuity: the spellings must reach both candidate orders (u8 and u16).
+        assert!(
+            seen_types.len() >= 2,
+            "only one order reached: {seen_types:?}"
+        );
+    }
+
+    /// Declared locals come out in the order main produced them; the pass may not
+    /// reorder them (declaration order is visible in the printed function).
+    #[test]
+    fn narrowed_locals_keep_main_declaration_order() {
+        let n = 12;
+        let mut params = Vec::new();
+        let mut locals = Vec::new();
+        let mut body = Vec::new();
+        for i in 0..n {
+            params.push(tbind(&format!("x{i}"), NirBindingOrigin::ParamIndex(i)));
+            locals.push(tbind(&format!("t{i}"), NirBindingOrigin::Temp));
+            let mask = [0xff, 0xffff, 0xffff_ffff][i % 3];
+            body.push(assign(&format!("t{i}"), masked(&format!("x{i}"), mask)));
+        }
+        let func = PreHirFunction {
+            name: "decl_order".to_string(),
+            params,
+            locals,
+            body,
+            ..Default::default()
+        };
+        let (changed, _) = assert_matches_main(&func);
+        assert!(changed);
+    }
+
+    struct Lcg(u64);
+    impl Lcg {
+        fn next(&mut self, n: usize) -> usize {
+            self.0 = self
+                .0
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            ((self.0 >> 33) as usize) % n
+        }
+    }
+
+    /// Differential fuzz against main's verbatim implementation over small random
+    /// bodies drawn from the shapes the pass narrows: masks, casts, add/sub/bitwise
+    /// chains, equality compares, nesting under `if`, and the odd multi-def.
+    #[test]
+    fn indexed_pass_matches_main_on_random_bodies() {
+        const MASKS: [i64; 3] = [0xff, 0xffff, 0xffff_ffff];
+        let mut changed_cases = 0usize;
+        let cases = 3000usize;
+        for case in 0..cases {
+            let mut rng = Lcg(0x9e37_79b9_7f4a_7c15 ^ (case as u64).wrapping_mul(0x1000_0000_01b3));
+            let nparams = 2 + rng.next(2);
+            let nlocals = 3 + rng.next(6);
+            let params: Vec<_> = (0..nparams)
+                .map(|i| tbind(&format!("p{i}"), NirBindingOrigin::ParamIndex(i)))
+                .collect();
+            let locals: Vec<_> = (0..nlocals)
+                .map(|i| tbind(&format!("v{i}"), NirBindingOrigin::Temp))
+                .collect();
+            let pick = |rng: &mut Lcg| -> String {
+                let k = rng.next(nparams + nlocals);
+                if k < nparams {
+                    format!("p{k}")
+                } else {
+                    format!("v{}", k - nparams)
+                }
+            };
+            let nstmts = 2 + rng.next(8);
+            let mut body = Vec::new();
+            for _ in 0..nstmts {
+                let dest = format!("v{}", rng.next(nlocals));
+                let a = pick(&mut rng);
+                let b = pick(&mut rng);
+                let rhs = match rng.next(7) {
+                    0 | 1 => masked(&a, MASKS[rng.next(3)]),
+                    2 => PreHirExpr::Cast {
+                        ty: NirType::Int {
+                            bits: [8, 16, 32][rng.next(3)],
+                            signed: false,
+                        },
+                        expr: Box::new(PreHirExpr::Var(a)),
+                    },
+                    3 => PreHirExpr::Binary {
+                        op: [
+                            PreHirBinaryOp::Add,
+                            PreHirBinaryOp::Sub,
+                            PreHirBinaryOp::Xor,
+                            PreHirBinaryOp::Or,
+                            PreHirBinaryOp::And,
+                        ][rng.next(5)],
+                        lhs: Box::new(PreHirExpr::Var(a)),
+                        rhs: Box::new(PreHirExpr::Var(b)),
+                        ty: u64_ty(),
+                    },
+                    4 => PreHirExpr::Binary {
+                        op: [PreHirBinaryOp::Eq, PreHirBinaryOp::Ne, PreHirBinaryOp::Lt]
+                            [rng.next(3)],
+                        lhs: Box::new(PreHirExpr::Var(a)),
+                        rhs: Box::new(PreHirExpr::Const(rng.next(4) as i64, u64_ty())),
+                        ty: NirType::Bool,
+                    },
+                    5 => PreHirExpr::Binary {
+                        op: PreHirBinaryOp::Add,
+                        lhs: Box::new(masked(&a, MASKS[rng.next(3)])),
+                        rhs: Box::new(PreHirExpr::Var(b)),
+                        ty: u64_ty(),
+                    },
+                    _ => PreHirExpr::Var(a),
+                };
+                let stmt = assign(&dest, rhs);
+                if rng.next(5) == 0 {
+                    body.push(PreHirStmt::If {
+                        cond: PreHirExpr::Var(pick(&mut rng)),
+                        then_body: vec![stmt].into(),
+                        else_body: Vec::new().into(),
+                    });
+                } else {
+                    body.push(stmt);
+                }
+            }
+            body.push(PreHirStmt::Return(Some(PreHirExpr::Var(pick(&mut rng)))));
+            let func = PreHirFunction {
+                name: format!("fuzz_{case}"),
+                params,
+                locals,
+                body,
+                ..Default::default()
+            };
+            if assert_matches_main(&func).0 {
+                changed_cases += 1;
+            }
+        }
+        // A fuzz that never narrows anything proves nothing.
+        assert!(
+            changed_cases > cases / 20,
+            "only {changed_cases}/{cases} cases exercised a rewrite"
+        );
     }
 }

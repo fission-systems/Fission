@@ -6791,3 +6791,90 @@ fn canonical_x86_gpr64_name_ignores_constant_varnodes() {
         Some(("rax", 0))
     );
 }
+
+#[test]
+fn discarded_register_read_does_not_leave_its_width_on_the_parameter() {
+    // `param_1` is a pointer-size placeholder from a stack-argument slot. A
+    // dead pure flag op reads `ecx`: lowering it speculatively records a
+    // 32-bit width, but the op has no consumer and is suppressed, so the read
+    // must not retype the parameter or count as evidence.
+    let ecx = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x08, 4);
+    // A status flag nobody reads: pure, state-visible only to later readers.
+    let carry = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x200, 1);
+    let dead = op(
+        0,
+        PcodeOpcode::IntLess,
+        Some(carry),
+        vec![ecx, Varnode::constant(1, 4)],
+    );
+    let pcode = pcode_function(vec![block(vec![dead.clone()])]);
+    let mut options = crate::midend::builder::materialize::test_support::test_options();
+    options.calling_convention = CallingConvention::WindowsX64;
+    let mut builder = PreviewBuilder::new(&pcode, &options, None);
+    builder.entry_arity = 5;
+    builder.ensure_incoming_stack_param_binding(
+        4,
+        NirType::Int {
+            bits: 32,
+            signed: false,
+        },
+    );
+    let placeholder = NirType::Int {
+        bits: 64,
+        signed: false,
+    };
+    assert_eq!(builder.params[&0].ty, placeholder);
+
+    let stmt = builder
+        .maybe_materialize_output_stmt(0x1000, &pcode.blocks[0], 0, None, &dead)
+        .expect("dead temporary lowers");
+
+    assert!(
+        stmt.is_none(),
+        "the consumer-free flag is suppressed: {stmt:?}"
+    );
+    assert!(
+        !builder.register_param_width_evidence.contains_key(&0),
+        "a discarded read is not width evidence"
+    );
+    assert_eq!(
+        builder.params[&0].ty, placeholder,
+        "a discarded read must not retype the parameter"
+    );
+}
+
+#[test]
+fn unlowerable_register_read_op_does_not_leave_its_width_on_the_parameter() {
+    // `SUBPIECE` with a non-constant byte offset reads `ecx` and then fails to
+    // lower; the discarded attempt must leave the placeholder and the evidence
+    // exactly as they were.
+    let ecx = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x08, 4);
+    let out = register(UNIQUE_SPACE_ID, 0x9000, 4);
+    let failing = op(0, PcodeOpcode::SubPiece, Some(out), vec![ecx.clone(), ecx]);
+    let pcode = pcode_function(vec![block(vec![failing.clone()])]);
+    let mut options = crate::midend::builder::materialize::test_support::test_options();
+    options.calling_convention = CallingConvention::WindowsX64;
+    let mut builder = PreviewBuilder::new(&pcode, &options, None);
+    builder.entry_arity = 5;
+    builder.ensure_incoming_stack_param_binding(
+        4,
+        NirType::Int {
+            bits: 32,
+            signed: false,
+        },
+    );
+    let placeholder = NirType::Int {
+        bits: 64,
+        signed: false,
+    };
+
+    let outcome =
+        builder.maybe_materialize_output_stmt(0x1000, &pcode.blocks[0], 0, None, &failing);
+
+    assert!(
+        !matches!(outcome, Ok(Some(_))),
+        "the op must fail to lower: {outcome:?}"
+    );
+    assert!(!builder.register_param_width_evidence.contains_key(&0));
+    assert_eq!(builder.params[&0].ty, placeholder);
+}

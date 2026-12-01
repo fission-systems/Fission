@@ -12,7 +12,7 @@ use super::passes::{
     LoopHeaderTempCoalescer, SubvariableFlowOptimizer,
 };
 use super::rules::OptimizationRules;
-use crate::pcode::{PcodeFunction, PcodeOpcode};
+use crate::pcode::{IntrinsicRegistry, IntrinsicScope, PcodeFunction, PcodeOpcode};
 
 /// Configuration for Pcode optimization
 #[derive(Debug, Clone)]
@@ -53,6 +53,9 @@ pub struct PcodeOptimizer {
     copy_propagator: CopyPropagator,
     loop_header_temp_coalescer: LoopHeaderTempCoalescer,
     subvariable_flow: SubvariableFlowOptimizer,
+    /// Version-scoped userop contracts consulted by dead-code elimination. `None` keeps every
+    /// `CallOther` a conservative barrier.
+    intrinsics: Option<(IntrinsicRegistry, IntrinsicScope)>,
 }
 
 impl PcodeOptimizer {
@@ -67,7 +70,19 @@ impl PcodeOptimizer {
             copy_propagator: CopyPropagator::new(),
             loop_header_temp_coalescer: LoopHeaderTempCoalescer::new(),
             subvariable_flow: SubvariableFlowOptimizer::new(),
+            intrinsics: None,
         }
+    }
+
+    /// Let dead-code elimination consult `registry` for `CallOther` ops.
+    ///
+    /// The registry's own scope (language + `.sla` version) is the scope every op is checked
+    /// against, so ops lifted under another language or specification version stay barriers.
+    #[must_use]
+    pub fn with_intrinsics(mut self, registry: IntrinsicRegistry) -> Self {
+        let scope = registry.scope().clone();
+        self.intrinsics = Some((registry, scope));
+        self
     }
 
     /// Optimize a Pcode function (may run multiple passes)
@@ -130,8 +145,13 @@ impl PcodeOptimizer {
 
             // Pass 7: Dead code elimination
             if self.config.enable_dead_code_elimination {
-                self.dead_code_eliminator
-                    .eliminate(func, &mut self.modified);
+                self.dead_code_eliminator.eliminate_with_intrinsics(
+                    func,
+                    &mut self.modified,
+                    self.intrinsics
+                        .as_ref()
+                        .map(|(registry, scope)| (registry, scope)),
+                );
             }
 
             if !self.modified {
