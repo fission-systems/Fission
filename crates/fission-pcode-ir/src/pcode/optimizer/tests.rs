@@ -1558,14 +1558,20 @@ fn local_return(seq: u32) -> PcodeOp {
     }
 }
 
-/// Execute one block of same-instruction ops on concrete 32-bit values and
-/// return every storage location written or read, keyed by `(space, offset)`.
+/// Where [`run_local_block`] records the code address a branch left the block
+/// for, so two runs can be compared on the exit they took.
+const LEFT_BLOCK_FOR: (u64, u64) = (u64::MAX, 0);
+
+/// Execute one block on concrete 32-bit values and return every storage
+/// location written, keyed by `(space, offset)`.
 ///
-/// This is the oracle for the instruction-local-branch tests. It resolves a
-/// relative branch itself (`seq` is the op index, so the target is
-/// `index + delta`) and shares nothing with `block_cfg` or the CSE pass.
-/// Varnodes in these tests never partially overlap, so a location is a whole
-/// value. `None` means the step budget ran out, which proves nothing.
+/// This is the oracle for the instruction-local-branch tests. It resolves
+/// branch targets itself and shares nothing with `block_cfg` or the CSE pass:
+/// a relative target is `index + delta` (`seq` is the op index), a code
+/// address is the first op at that address, and one with no op in the block
+/// ends the run. Varnodes in these tests never partially overlap, so a
+/// location is a whole value. `None` means the step budget ran out, which
+/// proves nothing.
 fn run_local_block(
     ops: &[PcodeOp],
     initial: &[(Varnode, u32)],
@@ -1593,19 +1599,28 @@ fn run_local_block(
         let value = match op.opcode {
             PcodeOpcode::Return => return Some(state),
             PcodeOpcode::CBranch => {
-                if read(&state, &op.inputs[1]) != 0 {
-                    pc = usize::try_from(pc as i64 + op.inputs[0].constant_val)
-                        .expect("branch target inside the block");
-                } else {
+                let target = &op.inputs[0];
+                if read(&state, &op.inputs[1]) == 0 {
                     pc += 1;
+                } else if target.is_constant {
+                    pc = usize::try_from(pc as i64 + target.constant_val)
+                        .expect("branch target inside the block");
+                } else if let Some(idx) = ops.iter().position(|o| o.address == target.offset) {
+                    pc = idx;
+                } else {
+                    state.insert(LEFT_BLOCK_FOR, target.offset as u32);
+                    return Some(state);
                 }
                 continue;
             }
             PcodeOpcode::Copy => read(&state, &op.inputs[0]),
+            PcodeOpcode::BoolNegate => u32::from(read(&state, &op.inputs[0]) == 0),
             PcodeOpcode::IntAdd => binary(u32::wrapping_add),
             PcodeOpcode::IntSub => binary(u32::wrapping_sub),
             PcodeOpcode::IntXor => binary(|a, b| a ^ b),
+            PcodeOpcode::IntEqual => binary(|a, b| u32::from(a == b)),
             PcodeOpcode::IntNotEqual => binary(|a, b| u32::from(a != b)),
+            PcodeOpcode::IntLessEqual => binary(|a, b| u32::from(a <= b)),
             other => panic!("the test interpreter does not model {other:?}"),
         };
         let out = op.output.as_ref().expect("value op has an output");
@@ -1668,32 +1683,152 @@ fn cse_does_not_reuse_an_expression_an_instruction_local_branch_may_skip() {
 }
 
 #[test]
-fn cse_does_not_reuse_an_expression_a_code_address_skip_may_skip() {
-    // The other encoding of the same skip (x86 cmov): the target is the next
-    // instruction's address in the code space, and that instruction sits in
-    // the same block.
-    let (a, b, c) = (cse_vn(0x10, 4), cse_vn(0x20, 4), cse_vn(0x30, 4));
-    let mut skip = local_cbranch(0, 2, c);
-    skip.inputs[0] = Varnode {
-        space_id: 1,
-        offset: LOCAL_INSN + 4,
-        size: 8,
+fn cse_does_not_reuse_a_flag_test_a_conditional_instruction_may_skip() {
+    // P-code lifted from a real binary, where the old pass made this rewrite:
+    // `memmem` in glibc 2.39 for ARMv7 Thumb-2 (Ubuntu libc6-armhf-cross
+    // 2.39-0ubuntu8cross1, libc.so.6 at 0x6dbba), as the optimizer sees it
+    // after its earlier passes, less the N and V flag ops.
+    //
+    //   6dbba: cmp   r6, r2
+    //   6dbbc: it    lo
+    //   6dbbe: movlo r1, #0
+    //   6dbc0: cbz   r1, 0x6dbdc
+    //
+    // Every ARM data-processing instruction leaves `result == 0` in the
+    // scratch flag `tmpZR`, so the conditional move computes `r1 == 0` into
+    // it, and `cbz` then asks for `r1 == 0` again. When the move is skipped
+    // `tmpZR` still holds the `cmp`'s `r6 == r2`. This is the code-address
+    // encoding of the skip: the branch names the next instruction, which sits
+    // in the same block.
+    let vn = |space_id: u64, offset: u64, size: u32| Varnode {
+        space_id,
+        offset,
+        size,
         is_constant: false,
         constant_val: 0,
     };
-    let mut next_insn = local_op(
-        2,
-        PcodeOpcode::IntAdd,
-        cse_vn(0x108, 4),
-        vec![a.clone(), b.clone()],
+    let (r1, r2, r6) = (vn(4, 0x24, 4), vn(4, 0x28, 4), vn(4, 0x38, 4));
+    let (zr, cy, tmp_zr, tmp_cy) = (
+        vn(4, 0x61, 1),
+        vn(4, 0x62, 1),
+        vn(4, 0x65, 1),
+        vn(4, 0x66, 1),
     );
-    next_insn.address = LOCAL_INSN + 4;
-    let ops = run_cse(vec![
-        skip,
-        local_op(1, PcodeOpcode::IntAdd, cse_vn(0x100, 4), vec![a, b]),
-        next_insn,
-    ]);
-    assert_eq!(ops[2].opcode, PcodeOpcode::IntAdd);
+    let (diff, not_lo, skip, is_zero) = (
+        vn(2, 0x159e00, 4),
+        vn(2, 0xb00, 1),
+        vn(2, 0x2700, 1),
+        vn(2, 0x158500, 1),
+    );
+    let zero = |size: u32| Varnode::constant(0, size);
+    let at =
+        |seq: u32, address: u64, opcode: PcodeOpcode, output: Option<Varnode>, inputs| PcodeOp {
+            seq_num: seq,
+            opcode,
+            address,
+            output,
+            inputs,
+            asm_mnemonic: None,
+        };
+    let ops = vec![
+        // cmp r6, r2
+        at(
+            0,
+            0x6dbba,
+            PcodeOpcode::IntLessEqual,
+            Some(tmp_cy.clone()),
+            vec![r2.clone(), r6.clone()],
+        ),
+        at(
+            1,
+            0x6dbba,
+            PcodeOpcode::IntSub,
+            Some(diff.clone()),
+            vec![r6.clone(), r2.clone()],
+        ),
+        at(
+            2,
+            0x6dbba,
+            PcodeOpcode::IntEqual,
+            Some(tmp_zr.clone()),
+            vec![diff, zero(4)],
+        ),
+        at(
+            3,
+            0x6dbba,
+            PcodeOpcode::Copy,
+            Some(cy.clone()),
+            vec![tmp_cy],
+        ),
+        at(
+            4,
+            0x6dbba,
+            PcodeOpcode::Copy,
+            Some(zr),
+            vec![tmp_zr.clone()],
+        ),
+        // movlo r1, #0
+        at(
+            5,
+            0x6dbbe,
+            PcodeOpcode::IntEqual,
+            Some(not_lo.clone()),
+            vec![cy, zero(1)],
+        ),
+        at(
+            6,
+            0x6dbbe,
+            PcodeOpcode::BoolNegate,
+            Some(skip.clone()),
+            vec![not_lo],
+        ),
+        at(
+            7,
+            0x6dbbe,
+            PcodeOpcode::CBranch,
+            None,
+            vec![vn(3, 0x6dbc0, 4), skip],
+        ),
+        at(
+            8,
+            0x6dbbe,
+            PcodeOpcode::Copy,
+            Some(r1.clone()),
+            vec![zero(4)],
+        ),
+        at(
+            9,
+            0x6dbbe,
+            PcodeOpcode::IntEqual,
+            Some(tmp_zr),
+            vec![r1.clone(), zero(4)],
+        ),
+        // cbz r1, 0x6dbdc
+        at(
+            10,
+            0x6dbc0,
+            PcodeOpcode::IntEqual,
+            Some(is_zero.clone()),
+            vec![r1.clone(), zero(4)],
+        ),
+        at(
+            11,
+            0x6dbc0,
+            PcodeOpcode::CBranch,
+            None,
+            vec![vn(3, 0x6dbdc, 4), is_zero],
+        ),
+    ];
+    // r6 == r2 with r1 != 0 is the input the stale flag gets wrong: `cbz`
+    // must fall through, and a copy of `tmpZR` sends it to 0x6dbdc.
+    let inputs: Vec<Vec<(Varnode, u32)>> = [(5u32, 5u32, 1u32), (3, 5, 1), (9, 5, 1), (5, 5, 0)]
+        .into_iter()
+        .map(|(a, b, c)| vec![(r6.clone(), a), (r2.clone(), b), (r1.clone(), c)])
+        .collect();
+    let fall_through = run_local_block(&ops, &inputs[0]).expect("block terminates");
+    assert!(!fall_through.contains_key(&LEFT_BLOCK_FOR));
+    let optimized = assert_cse_preserves_local_block(ops, &inputs);
+    assert_eq!(optimized[10].opcode, PcodeOpcode::IntEqual);
 }
 
 #[test]
