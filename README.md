@@ -157,6 +157,8 @@ cargo nextest run --workspace
 cargo fmt --all --check
 ```
 
+Thanks to [@cingxcong](https://github.com/cingxcong) for the Android arm64 (Termux) build ([#1458](https://github.com/fission-systems/Fission/pull/1458)).
+
 Fission reads untrusted binaries; sample handling rules are in
 [`docs/MALWARE_SAMPLE_POLICY.md`](docs/MALWARE_SAMPLE_POLICY.md), and
 vulnerabilities are reported privately per [`SECURITY.md`](SECURITY.md).

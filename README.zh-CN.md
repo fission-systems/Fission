@@ -151,6 +151,8 @@ cargo nextest run --workspace
 cargo fmt --all --check
 ```
 
+感谢 [@cingxcong](https://github.com/cingxcong) 贡献 Android arm64(Termux)构建([#1458](https://github.com/fission-systems/Fission/pull/1458))。
+
 Fission 会读取不受信任的二进制文件。样本处理规则见
 [`docs/MALWARE_SAMPLE_POLICY.md`](docs/MALWARE_SAMPLE_POLICY.md),
 漏洞请按 [`SECURITY.md`](SECURITY.md) 私下报告。

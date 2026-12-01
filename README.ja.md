@@ -160,6 +160,8 @@ cargo nextest run --workspace
 cargo fmt --all --check
 ```
 
+Android arm64(Termux)ビルドを提供してくれた [@cingxcong](https://github.com/cingxcong) に感謝します([#1458](https://github.com/fission-systems/Fission/pull/1458))。
+
 Fission は信頼できないバイナリを読みます。サンプルの取り扱いルールは
 [`docs/MALWARE_SAMPLE_POLICY.md`](docs/MALWARE_SAMPLE_POLICY.md) にあり、
 脆弱性は [`SECURITY.md`](SECURITY.md) に従って非公開で報告してください。
