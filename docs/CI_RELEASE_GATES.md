@@ -320,6 +320,15 @@ missing `meta.json`.
 The scorer is `freshbench` built from the same pinned commit. `sweep run`
 records the scorer id and refuses to compare runs scored differently. Move
 `FRESHBENCH_COMMIT`, `REVISION` and `MANIFEST_SHA256` together, never alone.
+Every job that scores installs it through `.github/actions/freshbench-scorer`,
+which caches the install by pinned commit and `rustc -vV`.
+
+Each shard keeps its build's `runs/score-cache.jsonl` in the Actions cache
+(per build and scorer pin; the smoke starts cold). `freshbench` keys every
+score by all of its inputs, the scorer's source hash included, so a cached
+score is the one the row would get again, and a night scores only the
+outputs that changed. Shards start longest first (`SHARD_MINUTES` in
+`freshbench_sweep.py`, measured job times); a new build starts before them.
 
 `scripts/ci/freshbench_sweep.py report`:
 - reports each build and the total: rows, perfect count next to distance,
