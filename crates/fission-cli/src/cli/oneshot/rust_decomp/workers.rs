@@ -78,12 +78,30 @@ pub(crate) fn resolve_resource_limits(
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct WorkerLifecyclePolicy {
+    /// Bound on workers doing useful (not yet timed-out) work. This is not a
+    /// cap on live threads: workers that outlive their deadline without
+    /// exiting are counted separately, so total live threads can reach
+    /// `max_total_workers()`.
     pub max_live_workers: usize,
     pub grace_period: Duration,
     pub shutdown_grace: Duration,
 }
 
+/// Threads allowed to run past their deadline before new work is refused:
+/// as many as the healthy quota, and never fewer than two so a single-worker
+/// lane survives one stuck function.
+fn max_abandoned_for(max_live_workers: usize) -> usize {
+    max_live_workers.max(2)
+}
+
 impl WorkerLifecyclePolicy {
+    /// Design upper bound on live decompiler worker threads: healthy workers
+    /// plus abandoned (timed-out, not yet exited) ones.
+    #[cfg(test)]
+    pub(crate) fn max_total_workers(&self) -> usize {
+        self.max_live_workers + max_abandoned_for(self.max_live_workers)
+    }
+
     pub(crate) fn for_workers(worker_count: usize) -> Self {
         Self {
             max_live_workers: worker_count.max(1),
@@ -137,11 +155,8 @@ impl WorkerSlotTracker {
         })
     }
 
-    /// Threads allowed to run past their deadline before new work is refused:
-    /// as many as the healthy quota, and never fewer than two so a single-worker
-    /// lane survives one stuck function.
     fn max_abandoned_workers(&self) -> usize {
-        self.max_live_workers.max(2)
+        max_abandoned_for(self.max_live_workers)
     }
 
     pub(crate) fn try_acquire_slot(self: &Arc<Self>) -> Option<WorkerSlotPermit> {
@@ -3096,17 +3111,24 @@ mod tests {
             assert_eq!(report.results.len(), 6);
             assert_eq!(report.accounting.accepted, 6);
             assert!(report.accounting.reconciles());
+            // Design bound, not 2: a worker that detaches first frees a healthy
+            // slot, so live threads can reach `max_live + max_abandoned`.
+            let bound = policy.max_total_workers();
             assert!(
-                report.accounting.peak_active_workers <= 2,
+                report.accounting.peak_active_workers <= bound,
                 "peak_active_workers={}",
                 report.accounting.peak_active_workers
             );
             assert!(
-                peak_renders.load(Ordering::Acquire) <= 2,
+                peak_renders.load(Ordering::Acquire) <= bound,
                 "concurrent stuck renders exceeded cap: {}",
                 peak_renders.load(Ordering::Acquire)
             );
-            assert_eq!(report.accounting.still_running_workers, 2);
+            assert!(
+                (2..=bound).contains(&report.accounting.still_running_workers),
+                "still_running_workers={}",
+                report.accounting.still_running_workers
+            );
             assert!(
                 report.accounting.quota_exhausted_tasks >= 1,
                 "expected excess tasks to hit worker quota, accounting={:?}",
@@ -3127,9 +3149,9 @@ mod tests {
                     .any(|r| r.json_entry["job_status"] == "worker_unavailable"
                         && r.json_entry["fallback_reason"] == "rust_sleigh:worker_unavailable")
             );
-            // Retained Arcs are bounded by the 2 live workers + report's own provenance refs = none for binary/facts except 2 live workers + this test handle.
-            assert!(Arc::strong_count(&binary) <= 5);
-            assert!(Arc::strong_count(&facts) <= 3);
+            // Retained Arcs are bounded by the live workers (<= design bound) plus this test handle.
+            assert!(Arc::strong_count(&binary) <= 1 + 2 * bound);
+            assert!(Arc::strong_count(&facts) <= 1 + bound);
 
             // Release the test barrier and verify the abandoned threads exit and drop all retained Arcs.
             {
