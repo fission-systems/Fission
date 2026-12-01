@@ -301,6 +301,14 @@ std::thread_local! {
 /// the decompile. Only `ValidationMode::VerifyEach` (development/CI) fails a
 /// function on a violation; the default mode keeps the output and reports the
 /// count through `NirBuildStats::ir_invariant_violation_count`.
+///
+/// The counter is thread-local on purpose: one function's whole midend
+/// pipeline runs on one thread (no `rayon`/`thread` use in `fission-pcode` or
+/// the `fission-midend-*` crates), and `orchestrate` takes it at the start of
+/// the function (discarding anything left behind) and drains it into the
+/// function's `NirBuildStats` at the end. A violation is therefore neither
+/// lost nor attributed to another function. A future intra-function
+/// parallelism would have to hand the count back explicitly.
 pub fn note_boundary_violations(count: usize) {
     BOUNDARY_VIOLATION_COUNT.with(|cell| cell.set(cell.get().saturating_add(count)));
 }

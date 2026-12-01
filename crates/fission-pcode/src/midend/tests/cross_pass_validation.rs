@@ -122,3 +122,60 @@ fn structural_validation_passes_semantic_bug_and_disclaims_equivalence_proof() {
     assert!(!err1.proves_semantic_equivalence());
     assert_eq!(err1.to_string(), err2.to_string());
 }
+
+/// #1224 review: a stage-boundary finding in the default mode
+/// (`FISSION_VERIFY_IR` unset) must keep the decompile's output and be
+/// counted, never turned into a lost function. Only `each` fails the function.
+#[test]
+fn default_mode_keeps_output_and_counts_a_boundary_violation() {
+    use crate::midend::orchestrate::INJECT_HIR_BOUNDARY_FINDING;
+    use fission_midend_core::ir::ValidationMode;
+
+    assert_eq!(
+        ValidationMode::from_env(),
+        ValidationMode::StageBoundary,
+        "this test needs FISSION_VERIFY_IR unset"
+    );
+    let func = super::PcodeFunction {
+        blocks: vec![super::PcodeBasicBlock {
+            index: 0,
+            start_address: 0x6000,
+            successors: vec![],
+            ops: vec![super::PcodeOp {
+                seq_num: 0,
+                opcode: super::PcodeOpcode::Return,
+                address: 0x6000,
+                output: None,
+                inputs: vec![super::cst(0, 4), super::cst(1, 4)],
+                asm_mnemonic: Some("RET 1".to_string()),
+            }],
+        }],
+    };
+    let options = super::preview_options();
+    let clean = crate::midend::render_nir_with_context_output(
+        &func, "boundary", 0x6000, &options, None, None,
+    )
+    .expect("clean render");
+    assert_eq!(
+        clean
+            .build_stats
+            .as_ref()
+            .map(|s| s.ir_invariant_violation_count),
+        Some(0)
+    );
+
+    INJECT_HIR_BOUNDARY_FINDING.with(|flag| flag.set(true));
+    let injected = crate::midend::render_nir_with_context_output(
+        &func, "boundary", 0x6000, &options, None, None,
+    );
+    INJECT_HIR_BOUNDARY_FINDING.with(|flag| flag.set(false));
+
+    let output = injected.expect("a boundary finding must not fail the function");
+    assert!(output.code.contains("return 1;"), "{}", output.code);
+    let count = output
+        .build_stats
+        .as_ref()
+        .map(|s| s.ir_invariant_violation_count)
+        .unwrap_or(0);
+    assert!(count > 0, "the finding was not counted");
+}

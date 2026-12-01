@@ -187,6 +187,13 @@ fn boundary_violation(
     Ok(())
 }
 
+// Test seam: when set, the HIR-boundary stage sees one structural finding.
+#[cfg(test)]
+thread_local! {
+    pub(crate) static INJECT_HIR_BOUNDARY_FINDING: std::cell::Cell<bool> =
+        const { std::cell::Cell::new(false) };
+}
+
 fn reborrow_decomp_facts<'borrow, 'facts>(
     decomp_facts: &'borrow mut Option<&'facts mut (dyn DecompFacts + 'facts)>,
 ) -> Option<&'borrow mut (dyn DecompFacts + 'borrow)>
@@ -548,6 +555,12 @@ fn render_mlil_preview_with_binary_and_context_output(
     hir.has_unknown_arity_prototype = binary
         .and_then(|binary| binary.function_at_exact(address))
         .is_some_and(is_unknown_arity_thunk);
+    #[cfg(test)]
+    if INJECT_HIR_BOUNDARY_FINDING.with(|flag| flag.get()) {
+        // A stray `break` outside any loop: a real `StructuredControlExits`
+        // finding, so tests can drive the default-mode path end to end.
+        hir.body.push(fission_midend_core::ir::HirStmt::Break);
+    }
     if validation_mode != fission_midend_core::ir::ValidationMode::Off
         && let Err(report) = fission_midend_core::ir::validate_hir_function(
             &hir,
@@ -827,6 +840,26 @@ mod tests {
         assert!(is_unknown_arity_thunk(&hidden_thunk));
         assert!(!is_unknown_arity_thunk(&export_thunk));
         assert!(!is_unknown_arity_thunk(&FunctionInfo::default()));
+    }
+
+    #[test]
+    fn boundary_violation_fails_only_under_verify_each() {
+        use fission_midend_core::ir::{
+            IrInvariantSet, IrStage, StructuralValidationReport, ValidationMode,
+            take_boundary_violation_count,
+        };
+        let report = StructuralValidationReport::new(
+            IrStage::Hir,
+            "test",
+            0,
+            IrInvariantSet::HIR_STAGE,
+            vec![],
+        );
+        let _ = take_boundary_violation_count();
+        assert!(boundary_violation(ValidationMode::StageBoundary, &report).is_ok());
+        assert_eq!(take_boundary_violation_count(), 1);
+        assert!(boundary_violation(ValidationMode::VerifyEach, &report).is_err());
+        assert_eq!(take_boundary_violation_count(), 0);
     }
 
     #[test]

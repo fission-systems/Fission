@@ -2421,4 +2421,22 @@ mod slot_param_name_tests {
         assert!(!is_slot_param_name("param_"));
         assert!(!is_slot_param_name("local_10"));
     }
+
+    /// The builder, not just the helper: a stack slot local at hex offset
+    /// 0x10 (`rbp+0x10`, no parameter classification) must never be named
+    /// `param_10`, which is the tenth parameter's name. Without the
+    /// reservation both exist in one function and the body redeclares it.
+    #[test]
+    fn builder_never_names_a_slot_local_after_a_slot_indexed_param() {
+        use crate::midend::builder::*;
+        use crate::pcode::PcodeFunction;
+        let pcode = PcodeFunction { blocks: vec![] };
+        let options = NirRenderOptions::default();
+        let mut builder = PreviewBuilder::new(&pcode, &options, None);
+        let (name, _) = builder
+            .ensure_stack_slot_binding(StackBase::Rbp, 0x10, NirType::Unknown)
+            .expect("slot binding");
+        assert_ne!(name, "param_10", "slot local took a parameter's name");
+        assert!(name.starts_with("param_10_"), "unexpected name {name}");
+    }
 }
