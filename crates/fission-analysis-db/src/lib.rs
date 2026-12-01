@@ -29,9 +29,17 @@ use std::fmt;
 use std::sync::Arc;
 
 mod integrity;
+mod invalidation;
 mod quarantine;
 pub use integrity::{
     FactInventory, SnapshotIntegrityIssue, SnapshotIntegrityReport, SnapshotTable,
+};
+pub use invalidation::{
+    AbstainReason, AddressResolution, AddressSpan, DeltaFootprint, DerivedResolutionComputation,
+    DerivedResolutionOutcome, IncompleteReason, InvalidationMetrics, InvalidationPolicy,
+    IsolationLevel, NaturalFactKey, ObservedQueryOutcome, PinnedReadView, PredicateScope,
+    PublishDerivedOutcome, QueryCompleteness, QueryDependencyToken, QueryShape,
+    RevisionedAddressResolver, SnapshotRevisionStamp, TableGenerations,
 };
 pub use quarantine::{QuarantinedPublication, RejectedRow, RowRejection};
 
@@ -673,6 +681,25 @@ impl AddressIntervalIndex {
 
         false
     }
+
+    fn count_containing(&self, address: u64) -> usize {
+        let mut cursor = self
+            .intervals
+            .partition_point(|interval| interval.start <= address);
+        let mut count = 0usize;
+
+        while cursor > 0 {
+            if self.prefix_max_end[cursor - 1] <= address {
+                break;
+            }
+            cursor -= 1;
+            if address < self.intervals[cursor].end {
+                count += 1;
+            }
+        }
+
+        count
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -860,6 +887,10 @@ pub enum ProgramSnapshotDelta {
         entry: u64,
         size: u64,
     },
+    RenameFunction {
+        id: FunctionId,
+        name: String,
+    },
     AddFunction(FunctionRecord),
     RemoveFunction(FunctionId),
     UpdateMemoryBlockRange {
@@ -870,6 +901,10 @@ pub enum ProgramSnapshotDelta {
     AddMemoryBlock(MemoryBlock),
     RemoveMemoryBlock(MemoryBlockId),
     AddSymbol(SymbolRecord),
+    RenameSymbol {
+        id: SymbolId,
+        name: String,
+    },
     RemoveSymbol(SymbolId),
     AddRelocation(RelocationRecord),
     RemoveRelocation(RelocationId),
@@ -1339,6 +1374,12 @@ impl ProgramSnapshotBuilder {
                 row.entry = entry;
                 row.size = size;
             }
+            ProgramSnapshotDelta::RenameFunction { id, name } => {
+                let index = unique_row(&self.functions, SnapshotTable::Functions, id.0, |row| {
+                    row.id.0
+                })?;
+                self.functions[index].name = name;
+            }
             ProgramSnapshotDelta::AddFunction(function) => {
                 self.add_function(function)?;
             }
@@ -1373,6 +1414,11 @@ impl ProgramSnapshotBuilder {
             }
             ProgramSnapshotDelta::AddSymbol(symbol) => {
                 self.add_symbol(symbol)?;
+            }
+            ProgramSnapshotDelta::RenameSymbol { id, name } => {
+                let index =
+                    unique_row(&self.symbols, SnapshotTable::Symbols, id.0, |row| row.id.0)?;
+                self.symbols[index].name = name;
             }
             ProgramSnapshotDelta::RemoveSymbol(id) => {
                 let index =
