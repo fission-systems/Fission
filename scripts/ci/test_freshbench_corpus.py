@@ -1,10 +1,14 @@
 import gzip
 import hashlib
 import json
+import email.message
+import io
 import tempfile
+import time
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
+from urllib.error import HTTPError, URLError
 
 import freshbench_corpus as corpus
 
@@ -12,6 +16,137 @@ import freshbench_corpus as corpus
 def entry(path, kind, project="p", arch="x86_64", data=b"x"):
     return {"path": path, "kind": kind, "project": project, "arch": arch,
             "size": len(data), "sha256": hashlib.sha256(data).hexdigest()}
+
+
+def refusal(code, **headers):
+    message = email.message.Message()
+    for name, value in headers.items():
+        message[name.replace("_", "-")] = value
+    return HTTPError("https://example.test/f", code, "refused", message, io.BytesIO(b""))
+
+
+class FakeResponse(io.BytesIO):
+    def __init__(self, data=b"ok", **headers):
+        super().__init__(data)
+        self.headers = email.message.Message()
+        for name, value in headers.items():
+            self.headers[name.replace("_", "-")] = value
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+
+class FreshbenchDownloadTests(unittest.TestCase):
+    def setUp(self):
+        self.root = tempfile.TemporaryDirectory()
+        self.addCleanup(self.root.cleanup)
+        self.target = Path(self.root.name, "f")
+        self.sleeps = []
+        for patcher in (patch.object(corpus.time, "sleep", self.sleeps.append),
+                        patch.object(corpus, "_GATE", corpus._Gate())):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def opener(self, *outcomes):
+        calls = iter(outcomes)
+
+        def open_(url, timeout):
+            outcome = next(calls)
+            if isinstance(outcome, BaseException):
+                raise outcome
+            return outcome
+
+        patcher = patch.object(corpus, "_OPENER", MagicMock(open=open_))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_a_429_waits_for_what_the_server_said_and_then_succeeds(self):
+        self.opener(refusal(429, Retry_After="40"), FakeResponse(b"data"))
+        corpus._download("https://example.test/f", self.target)
+        self.assertEqual(self.target.read_bytes(), b"data")
+        self.assertEqual(len(self.sleeps), 1)
+        self.assertGreaterEqual(self.sleeps[0], 40)
+        self.assertLess(self.sleeps[0], 40 + 7)
+
+    def test_a_429_without_retry_after_waits_for_the_window_to_reset(self):
+        self.opener(refusal(429, RateLimit='"resolvers";r=0;t=120'), FakeResponse())
+        corpus._download("https://example.test/f", self.target)
+        self.assertGreaterEqual(self.sleeps[0], 120)
+        self.assertLess(self.sleeps[0], 127)
+
+    def test_a_429_with_no_hint_backs_off_exponentially_up_to_one_window(self):
+        waits = [corpus._refusal_wait(email.message.Message(), a) for a in range(ATTEMPTS_FOR_TEST)]
+        for wait, floor in zip(waits, (16, 31, 61, 121, 241)):
+            self.assertGreaterEqual(wait, floor)
+            self.assertLess(wait, floor + 5.01)
+        self.assertTrue(all(w <= corpus.MAX_WAIT + 5 for w in waits))
+
+    def test_one_refusal_pauses_every_thread_not_just_the_one_refused(self):
+        self.opener(refusal(429, Retry_After="30"), FakeResponse())
+        corpus._download("https://example.test/f", self.target)
+        self.sleeps.clear()
+        # Another download starting now (the clock is frozen by the mocked
+        # sleep) still has to wait out the same pause.
+        corpus._GATE.wait()
+        self.assertEqual(len(self.sleeps), 1)
+        self.assertGreater(self.sleeps[0], 25)
+
+    def test_the_last_requests_of_a_window_are_not_spent(self):
+        self.opener(FakeResponse(b"x"))
+        corpus._note_quota(FakeResponse(RateLimit='"resolvers";r=3;t=200').headers)
+        corpus._download("https://example.test/f", self.target)
+        self.assertGreaterEqual(self.sleeps[0], 200)
+        self.sleeps.clear()
+        corpus._GATE = corpus._Gate()
+        corpus._note_quota(FakeResponse(RateLimit='"resolvers";r=2000;t=200').headers)
+        corpus._GATE.wait()
+        self.assertEqual(self.sleeps, [])
+
+    def test_giving_up_names_the_url_and_the_rate_limit_and_leaves_no_partial_file(self):
+        self.opener(*[refusal(429, Retry_After="1") for _ in range(corpus.ATTEMPTS)])
+        with self.assertRaises(corpus.DownloadError) as caught:
+            corpus._download("https://example.test/f", self.target)
+        message = str(caught.exception)
+        self.assertIn("https://example.test/f", message)
+        self.assertIn("HTTP 429", message)
+        self.assertIn("rate limited", message)
+        self.assertFalse(self.target.exists())
+        self.assertFalse(self.target.with_name("f.part").exists())
+
+    def test_a_missing_file_is_not_retried(self):
+        self.opener(refusal(404), FakeResponse())
+        with self.assertRaises(corpus.DownloadError) as caught:
+            corpus._download("https://example.test/f", self.target)
+        self.assertIn("HTTP 404", str(caught.exception))
+        self.assertEqual(self.sleeps, [])
+
+    def test_a_server_error_or_dropped_connection_is_retried(self):
+        self.opener(refusal(503), URLError("reset"), FakeResponse(b"fine"))
+        corpus._download("https://example.test/f", self.target)
+        self.assertEqual(self.target.read_bytes(), b"fine")
+        self.assertEqual(self.sleeps, [1, 2])
+
+    def test_the_first_failure_drops_the_files_still_queued(self):
+        entries = [entry(f"stripped/gcc-O2/p/{n}", "stripped") for n in range(60)]
+        started = []
+
+        def fetch(wanted, root):
+            started.append(wanted["path"])
+            if len(started) == 1:
+                raise corpus.DownloadError("first file failed")
+            time.sleep(0.05)
+            return Path(root)
+
+        with patch.object(corpus, "fetch", fetch), patch.object(corpus.time, "sleep", time.sleep):
+            with self.assertRaises(corpus.DownloadError):
+                corpus.fetch_all(entries, Path(self.root.name), workers=2)
+        self.assertLess(len(started), 10)
+
+
+ATTEMPTS_FOR_TEST = 5
 
 
 class FreshbenchCorpusTests(unittest.TestCase):
