@@ -6,7 +6,7 @@
 //! the first assignment in each arm to use the temp so
 //! [`super::phi_recovery::copy_propagation_pass`] can eliminate copies.
 
-use super::super::analysis::expr_key::pure_expr_key;
+use super::super::analysis::expr_key::pure_expr_eq;
 use super::super::analysis::preservation::preserved_binding_origin;
 use super::super::cleanup::expr_has_side_effects;
 use crate::prelude::*;
@@ -285,9 +285,7 @@ fn try_join_pair(
     if expr_has_side_effects(ra) || expr_has_side_effects(rb) {
         return None;
     }
-    let ka = pure_expr_key(ra)?;
-    let kb = pure_expr_key(rb)?;
-    if ka != kb {
+    if !pure_expr_eq(ra, rb) {
         return None;
     }
     Some((ra.clone(), a.clone(), b.clone()))

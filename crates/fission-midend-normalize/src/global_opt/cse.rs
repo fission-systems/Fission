@@ -35,15 +35,21 @@
 /// - Ghidra `ActionMultiCse` (coreaction.cc): local CSE concept
 /// - LLVM `GVN.cpp`: global value numbering (superset of this)
 /// - Cooper & Torczon "Engineering a Compiler" §8.4
-use super::super::analysis::expr_key::{PureExprMap, invalidate_pure_map, pure_expr_key};
+use super::super::analysis::expr_key::{ExprInterner, PureExprTable};
+use crate::HashSet;
 use crate::prelude::*;
-use crate::{HashMap, HashSet};
 
 /// Apply CSE to the function body.  Returns `true` if any substitution was made.
 pub fn apply_cse_pass(func: &mut PreHirFunction) -> bool {
-    let mut map: PureExprMap = HashMap::default();
+    let mut interner = ExprInterner::default();
+    let mut map = PureExprTable::default();
     let non_value_representatives = collect_non_value_representatives(func);
-    cse_stmts(&mut func.body, &mut map, &non_value_representatives)
+    cse_stmts(
+        &mut func.body,
+        &mut interner,
+        &mut map,
+        &non_value_representatives,
+    )
 }
 
 fn collect_non_value_representatives(func: &PreHirFunction) -> HashSet<String> {
@@ -79,12 +85,13 @@ fn is_cse_representative_name(name: &str, non_value_representatives: &HashSet<St
 /// Returns `true` if any substitution was made.
 fn cse_stmts(
     stmts: &mut Vec<PreHirStmt>,
-    map: &mut PureExprMap,
+    interner: &mut ExprInterner,
+    map: &mut PureExprTable,
     non_value_representatives: &HashSet<String>,
 ) -> bool {
     let mut changed = false;
     for stmt in stmts.iter_mut() {
-        if cse_stmt(stmt, map, non_value_representatives) {
+        if cse_stmt(stmt, interner, map, non_value_representatives) {
             changed = true;
         }
     }
@@ -93,7 +100,8 @@ fn cse_stmts(
 
 fn cse_stmt(
     stmt: &mut PreHirStmt,
-    map: &mut PureExprMap,
+    interner: &mut ExprInterner,
+    map: &mut PureExprTable,
     non_value_representatives: &HashSet<String>,
 ) -> bool {
     match stmt {
@@ -101,22 +109,23 @@ fn cse_stmt(
             // Try to substitute rhs with a known equivalent variable.
             let mut changed = false;
             if let PreHirLValue::Var(target) = lhs {
-                invalidate_representative(map, target);
-                if let Some(key) = pure_expr_key(rhs) {
-                    if let Some(existing) = map.get(&key) {
+                map.invalidate_representative(interner, target);
+                if let Some(key) = interner.intern_expr(rhs) {
+                    if let Some(existing_sym) = map.get(key) {
                         // Replace rhs with Var(existing).
-                        let existing_name = existing.clone();
+                        let existing_name = interner.sym_name(existing_sym);
                         if existing_name != *target {
-                            *rhs = PreHirExpr::Var(existing_name);
+                            *rhs = PreHirExpr::Var(existing_name.to_owned());
                             changed = true;
                         }
                     } else if is_cse_representative_name(target, non_value_representatives) {
                         // Record this expression → variable mapping.
-                        map.insert(key, target.clone());
+                        let target_sym = interner.intern_sym(target);
+                        map.insert(interner, key, target_sym);
                     }
                 }
                 // Invalidate any cached expression that uses this variable.
-                invalidate_pure_map(map, target.as_str());
+                map.invalidate_operand_var(interner, target.as_str());
                 if expr_contains_call(rhs) {
                     map.clear();
                 }
@@ -140,11 +149,13 @@ fn cse_stmt(
             let mut else_map = map.clone();
             let mut changed = cse_stmts(
                 std::rc::Rc::<Vec<PreHirStmt>>::make_mut(then_body),
+                interner,
                 &mut then_map,
                 non_value_representatives,
             );
             if cse_stmts(
                 std::rc::Rc::<Vec<PreHirStmt>>::make_mut(else_body),
+                interner,
                 &mut else_map,
                 non_value_representatives,
             ) {
@@ -156,9 +167,10 @@ fn cse_stmt(
         }
         PreHirStmt::While { body, .. } | PreHirStmt::DoWhile { body, .. } => {
             // Loop body: fresh map (loop may execute 0 or many times).
-            let mut loop_map = HashMap::default();
+            let mut loop_map = PureExprTable::default();
             let changed = cse_stmts(
                 std::rc::Rc::<Vec<PreHirStmt>>::make_mut(body),
+                interner,
                 &mut loop_map,
                 non_value_representatives,
             );
@@ -174,21 +186,22 @@ fn cse_stmt(
         } => {
             let mut changed = false;
             if let Some(s) = init {
-                if cse_stmt(s, map, non_value_representatives) {
+                if cse_stmt(s, interner, map, non_value_representatives) {
                     changed = true;
                 }
             }
-            let mut loop_map = HashMap::default();
+            let mut loop_map = PureExprTable::default();
             if cse_stmts(
                 std::rc::Rc::<Vec<PreHirStmt>>::make_mut(body),
+                interner,
                 &mut loop_map,
                 non_value_representatives,
             ) {
                 changed = true;
             }
             if let Some(s) = update {
-                let mut u_map = HashMap::default();
-                if cse_stmt(s, &mut u_map, non_value_representatives) {
+                let mut u_map = PureExprTable::default();
+                if cse_stmt(s, interner, &mut u_map, non_value_representatives) {
                     changed = true;
                 }
             }
@@ -208,6 +221,7 @@ fn cse_stmt(
                 let mut arm_map = map.clone();
                 if cse_stmts(
                     std::rc::Rc::<Vec<PreHirStmt>>::make_mut(&mut case.body),
+                    interner,
                     &mut arm_map,
                     non_value_representatives,
                 ) {
@@ -217,6 +231,7 @@ fn cse_stmt(
             let mut def_map = map.clone();
             if cse_stmts(
                 std::rc::Rc::<Vec<PreHirStmt>>::make_mut(default),
+                interner,
                 &mut def_map,
                 non_value_representatives,
             ) {
@@ -227,6 +242,7 @@ fn cse_stmt(
         }
         PreHirStmt::Block(body) => cse_stmts(
             std::rc::Rc::<Vec<PreHirStmt>>::make_mut(body),
+            interner,
             map,
             non_value_representatives,
         ),
@@ -270,10 +286,6 @@ fn expr_contains_call(expr: &PreHirExpr) -> bool {
         }
         _ => false,
     }
-}
-
-fn invalidate_representative(map: &mut PureExprMap, defined_var: &str) {
-    map.retain(|_, representative| representative != defined_var);
 }
 
 #[cfg(test)]

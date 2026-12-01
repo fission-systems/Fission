@@ -12,7 +12,7 @@
 //!
 //! At most [`MAX_HOIST_PREFIX`] statements are hoisted per `if` to bound work.
 
-use super::super::analysis::expr_key::pure_expr_key;
+use super::super::analysis::expr_key::pure_expr_eq;
 use super::super::cleanup::expr_has_side_effects;
 use crate::prelude::*;
 
@@ -176,10 +176,7 @@ fn same_hoistable_pair(a: &PreHirStmt, b: &PreHirStmt) -> bool {
     if expr_has_side_effects(ra) || expr_has_side_effects(rb) {
         return false;
     }
-    match (pure_expr_key(ra), pure_expr_key(rb)) {
-        (Some(ka), Some(kb)) => ka == kb,
-        _ => false,
-    }
+    pure_expr_eq(ra, rb)
 }
 
 #[cfg(test)]

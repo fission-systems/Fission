@@ -11,7 +11,7 @@
 ///   variable whose use count is zero in the whole function body and whose
 ///   RHS has no observable side effects.
 use super::super::cleanup::{expr_has_side_effects, prune_unused_temp_bindings};
-use crate::analysis::expr_key::pure_expr_key;
+use crate::analysis::expr_key::{ExprId, ExprInterner, pure_expr_eq};
 use crate::pipeline::normalize_expr;
 use crate::prelude::*;
 use crate::{HashMap, HashSet};
@@ -2733,8 +2733,9 @@ fn stabilize_expr_with_temp(
 }
 
 fn best_repeated_pure_expr(expr: &PreHirExpr) -> Option<PreHirExpr> {
-    let mut counts: HashMap<String, (usize, usize, PreHirExpr)> = HashMap::default();
-    collect_repeated_pure_exprs(expr, &mut counts);
+    let mut interner = ExprInterner::default();
+    let mut counts: HashMap<ExprId, (usize, usize, PreHirExpr)> = HashMap::default();
+    collect_repeated_pure_exprs(expr, &mut interner, &mut counts);
     let mut candidates = counts
         .into_values()
         .filter(|(count, nodes, repr)| {
@@ -2754,9 +2755,10 @@ fn best_repeated_pure_expr(expr: &PreHirExpr) -> Option<PreHirExpr> {
 
 fn collect_repeated_pure_exprs(
     expr: &PreHirExpr,
-    counts: &mut HashMap<String, (usize, usize, PreHirExpr)>,
+    interner: &mut ExprInterner,
+    counts: &mut HashMap<ExprId, (usize, usize, PreHirExpr)>,
 ) {
-    if let Some(key) = pure_expr_key(expr) {
+    if let Some(key) = interner.intern_expr(expr) {
         let nodes = expr_node_count(expr);
         let entry = counts
             .entry(key)
@@ -2778,19 +2780,21 @@ fn collect_repeated_pure_exprs(
         | PreHirExpr::Load { ptr: expr, .. }
         | PreHirExpr::PtrOffset { base: expr, .. }
         | PreHirExpr::AggregateCopy { src: expr, .. }
-        | PreHirExpr::FieldAccess { base: expr, .. } => collect_repeated_pure_exprs(expr, counts),
+        | PreHirExpr::FieldAccess { base: expr, .. } => {
+            collect_repeated_pure_exprs(expr, interner, counts);
+        }
         PreHirExpr::Binary { lhs, rhs, .. } => {
-            collect_repeated_pure_exprs(lhs, counts);
-            collect_repeated_pure_exprs(rhs, counts);
+            collect_repeated_pure_exprs(lhs, interner, counts);
+            collect_repeated_pure_exprs(rhs, interner, counts);
         }
         PreHirExpr::Call { args, .. } => {
             for arg in args {
-                collect_repeated_pure_exprs(arg, counts);
+                collect_repeated_pure_exprs(arg, interner, counts);
             }
         }
         PreHirExpr::Index { base, index, .. } => {
-            collect_repeated_pure_exprs(base, counts);
-            collect_repeated_pure_exprs(index, counts);
+            collect_repeated_pure_exprs(base, interner, counts);
+            collect_repeated_pure_exprs(index, interner, counts);
         }
         PreHirExpr::Select {
             cond,
@@ -2798,9 +2802,9 @@ fn collect_repeated_pure_exprs(
             else_expr,
             ..
         } => {
-            collect_repeated_pure_exprs(cond, counts);
-            collect_repeated_pure_exprs(then_expr, counts);
-            collect_repeated_pure_exprs(else_expr, counts);
+            collect_repeated_pure_exprs(cond, interner, counts);
+            collect_repeated_pure_exprs(then_expr, interner, counts);
+            collect_repeated_pure_exprs(else_expr, interner, counts);
         }
     }
 }
@@ -2810,7 +2814,7 @@ fn replace_matching_pure_expr(
     needle: &PreHirExpr,
     replacement: &PreHirExpr,
 ) -> PreHirExpr {
-    if pure_expr_key(expr) == pure_expr_key(needle) {
+    if pure_expr_eq(expr, needle) {
         return replacement.clone();
     }
 

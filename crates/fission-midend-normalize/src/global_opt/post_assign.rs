@@ -14,15 +14,16 @@
 //! expression representatives inside a single straight-line statement list and
 //! rewrites control expressions to use the latest representative.
 
-use super::super::analysis::expr_key::{PureExprMap, invalidate_pure_map, pure_expr_key};
+use super::super::analysis::expr_key::{ExprInterner, PureExprTable, is_pure_keyable};
 use crate::HashSet;
 use crate::prelude::*;
 
 pub fn apply_post_assign_value_representative_pass(func: &mut PreHirFunction) -> bool {
     let mut addr_taken = HashSet::default();
     collect_addr_taken_in_stmts(&func.body, &mut addr_taken);
-    let mut reps = PureExprMap::default();
-    stabilize_stmts(&mut func.body, &mut reps, &addr_taken)
+    let mut interner = ExprInterner::default();
+    let mut reps = PureExprTable::default();
+    stabilize_stmts(&mut func.body, &mut interner, &mut reps, &addr_taken)
 }
 
 fn collect_addr_taken_in_expr(expr: &PreHirExpr, out: &mut HashSet<String>) {
@@ -293,28 +294,29 @@ fn collect_modified_in_stmts(
     }
 }
 
-fn invalidate_vars(reps: &mut PureExprMap, vars: &HashSet<String>) {
+fn invalidate_vars(reps: &mut PureExprTable, interner: &ExprInterner, vars: &HashSet<String>) {
     for var in vars {
-        invalidate_pure_map(reps, var);
-        invalidate_representative(reps, var);
+        reps.invalidate_var_and_rep(interner, var);
     }
 }
 
 fn stabilize_stmts(
     stmts: &mut [PreHirStmt],
-    reps: &mut PureExprMap,
+    interner: &mut ExprInterner,
+    reps: &mut PureExprTable,
     addr_taken: &HashSet<String>,
 ) -> bool {
     let mut changed = false;
     for stmt in stmts {
-        changed |= stabilize_stmt(stmt, reps, addr_taken);
+        changed |= stabilize_stmt(stmt, interner, reps, addr_taken);
     }
     changed
 }
 
 fn stabilize_stmt(
     stmt: &mut PreHirStmt,
-    reps: &mut PureExprMap,
+    interner: &mut ExprInterner,
+    reps: &mut PureExprTable,
     addr_taken: &HashSet<String>,
 ) -> bool {
     let mut changed = false;
@@ -322,23 +324,22 @@ fn stabilize_stmt(
         PreHirStmt::Assign { lhs, rhs } => {
             if let PreHirLValue::Var(name) = lhs {
                 if expr_has_call_pa(rhs) {
-                    invalidate_vars(reps, addr_taken);
+                    invalidate_vars(reps, interner, addr_taken);
                 }
-                invalidate_pure_map(reps, name);
-                invalidate_representative(reps, name);
+                reps.invalidate_var_and_rep(interner, name);
                 if is_representable_expr(rhs) {
-                    if let Some(key) = pure_expr_key(rhs) {
-                        reps.insert(key, name.clone());
+                    if let Some(key) = interner.intern_expr(rhs) {
+                        let rep_sym = interner.intern_sym(name);
+                        reps.insert(interner, key, rep_sym);
                     }
                 }
             } else {
-                changed |= stabilize_lvalue(lhs, reps);
-                changed |= stabilize_expr(rhs, reps);
+                changed |= stabilize_lvalue(lhs, interner, reps);
+                changed |= stabilize_expr(rhs, interner, reps);
                 if let Some(root) = lvalue_base_var_pa(lhs) {
-                    invalidate_pure_map(reps, root);
-                    invalidate_representative(reps, root);
+                    reps.invalidate_var_and_rep(interner, root);
                 }
-                invalidate_vars(reps, addr_taken);
+                invalidate_vars(reps, interner, addr_taken);
             }
         }
         PreHirStmt::If {
@@ -346,19 +347,21 @@ fn stabilize_stmt(
             then_body,
             else_body,
         } => {
-            changed |= stabilize_expr(cond, reps);
+            changed |= stabilize_expr(cond, interner, reps);
             if expr_has_call_pa(cond) {
-                invalidate_vars(reps, addr_taken);
+                invalidate_vars(reps, interner, addr_taken);
             }
             let mut then_reps = reps.clone();
             let mut else_reps = reps.clone();
             changed |= stabilize_stmts(
                 std::rc::Rc::<Vec<PreHirStmt>>::make_mut(then_body),
+                interner,
                 &mut then_reps,
                 addr_taken,
             );
             changed |= stabilize_stmts(
                 std::rc::Rc::<Vec<PreHirStmt>>::make_mut(else_body),
+                interner,
                 &mut else_reps,
                 addr_taken,
             );
@@ -370,14 +373,15 @@ fn stabilize_stmt(
                 modified.extend(addr_taken.iter().cloned());
             }
             collect_modified_in_stmts(body, addr_taken, &mut modified);
-            invalidate_vars(reps, &modified);
-            changed |= stabilize_expr(cond, reps);
+            invalidate_vars(reps, interner, &modified);
+            changed |= stabilize_expr(cond, interner, reps);
             if expr_has_call_pa(cond) {
-                invalidate_vars(reps, addr_taken);
+                invalidate_vars(reps, interner, addr_taken);
             }
             let mut body_reps = reps.clone();
             changed |= stabilize_stmts(
                 std::rc::Rc::<Vec<PreHirStmt>>::make_mut(body),
+                interner,
                 &mut body_reps,
                 addr_taken,
             );
@@ -389,14 +393,15 @@ fn stabilize_stmt(
                 modified.extend(addr_taken.iter().cloned());
             }
             collect_modified_in_stmts(body, addr_taken, &mut modified);
-            invalidate_vars(reps, &modified);
+            invalidate_vars(reps, interner, &modified);
             let mut body_reps = reps.clone();
             changed |= stabilize_stmts(
                 std::rc::Rc::<Vec<PreHirStmt>>::make_mut(body),
+                interner,
                 &mut body_reps,
                 addr_taken,
             );
-            changed |= stabilize_expr(cond, &mut body_reps);
+            changed |= stabilize_expr(cond, interner, &mut body_reps);
             reps.clear();
         }
         PreHirStmt::For {
@@ -406,7 +411,7 @@ fn stabilize_stmt(
             body,
         } => {
             if let Some(init) = init {
-                changed |= stabilize_stmt(init, reps, addr_taken);
+                changed |= stabilize_stmt(init, interner, reps, addr_taken);
             }
             let mut modified = HashSet::default();
             if let Some(cond) = cond.as_ref()
@@ -418,21 +423,22 @@ fn stabilize_stmt(
             if let Some(update) = update.as_ref() {
                 collect_modified_in_stmt(update, addr_taken, &mut modified);
             }
-            invalidate_vars(reps, &modified);
+            invalidate_vars(reps, interner, &modified);
             if let Some(cond) = cond {
-                changed |= stabilize_expr(cond, reps);
+                changed |= stabilize_expr(cond, interner, reps);
                 if expr_has_call_pa(cond) {
-                    invalidate_vars(reps, addr_taken);
+                    invalidate_vars(reps, interner, addr_taken);
                 }
             }
             let mut body_reps = reps.clone();
             changed |= stabilize_stmts(
                 std::rc::Rc::<Vec<PreHirStmt>>::make_mut(body),
+                interner,
                 &mut body_reps,
                 addr_taken,
             );
             if let Some(update) = update {
-                changed |= stabilize_stmt(update, &mut body_reps, addr_taken);
+                changed |= stabilize_stmt(update, interner, &mut body_reps, addr_taken);
             }
             reps.clear();
         }
@@ -441,14 +447,15 @@ fn stabilize_stmt(
             cases,
             default,
         } => {
-            changed |= stabilize_expr(expr, reps);
+            changed |= stabilize_expr(expr, interner, reps);
             if expr_has_call_pa(expr) {
-                invalidate_vars(reps, addr_taken);
+                invalidate_vars(reps, interner, addr_taken);
             }
             for case in cases {
                 let mut case_reps = reps.clone();
                 changed |= stabilize_stmts(
                     std::rc::Rc::<Vec<PreHirStmt>>::make_mut(&mut case.body),
+                    interner,
                     &mut case_reps,
                     addr_taken,
                 );
@@ -456,6 +463,7 @@ fn stabilize_stmt(
             let mut default_reps = reps.clone();
             changed |= stabilize_stmts(
                 std::rc::Rc::<Vec<PreHirStmt>>::make_mut(default),
+                interner,
                 &mut default_reps,
                 addr_taken,
             );
@@ -464,22 +472,22 @@ fn stabilize_stmt(
         PreHirStmt::Block(body) => {
             changed |= stabilize_stmts(
                 std::rc::Rc::<Vec<PreHirStmt>>::make_mut(body),
+                interner,
                 reps,
                 addr_taken,
             );
         }
         PreHirStmt::VaStart { va_list: expr, .. } => {
-            changed |= stabilize_expr(expr, reps);
+            changed |= stabilize_expr(expr, interner, reps);
             if let PreHirExpr::Var(name) = expr {
-                invalidate_pure_map(reps, name);
-                invalidate_representative(reps, name);
+                reps.invalidate_var_and_rep(interner, name);
             }
-            invalidate_vars(reps, addr_taken);
+            invalidate_vars(reps, interner, addr_taken);
         }
         PreHirStmt::Expr(expr) | PreHirStmt::Return(Some(expr)) => {
-            changed |= stabilize_expr(expr, reps);
+            changed |= stabilize_expr(expr, interner, reps);
             if expr_has_call_pa(expr) {
-                invalidate_vars(reps, addr_taken);
+                invalidate_vars(reps, interner, addr_taken);
             }
         }
         PreHirStmt::Label(_)
@@ -493,23 +501,29 @@ fn stabilize_stmt(
     changed
 }
 
-fn stabilize_lvalue(lhs: &mut PreHirLValue, reps: &PureExprMap) -> bool {
+fn stabilize_lvalue(lhs: &mut PreHirLValue, interner: &ExprInterner, reps: &PureExprTable) -> bool {
+    if reps.is_empty() {
+        return false;
+    }
     match lhs {
         PreHirLValue::Var(_) => false,
-        PreHirLValue::Deref { ptr, .. } => stabilize_expr(ptr, reps),
+        PreHirLValue::Deref { ptr, .. } => stabilize_expr(ptr, interner, reps),
         PreHirLValue::Index { base, index, .. } => {
-            let base_changed = stabilize_expr(base, reps);
-            let index_changed = stabilize_expr(index, reps);
+            let base_changed = stabilize_expr(base, interner, reps);
+            let index_changed = stabilize_expr(index, interner, reps);
             base_changed || index_changed
         }
-        PreHirLValue::FieldAccess { base, .. } => stabilize_expr(base, reps),
+        PreHirLValue::FieldAccess { base, .. } => stabilize_expr(base, interner, reps),
     }
 }
 
-fn stabilize_expr(expr: &mut PreHirExpr, reps: &PureExprMap) -> bool {
-    if let Some(key) = pure_expr_key(expr) {
-        if let Some(name) = reps.get(&key) {
-            *expr = PreHirExpr::Var(name.clone());
+fn stabilize_expr(expr: &mut PreHirExpr, interner: &ExprInterner, reps: &PureExprTable) -> bool {
+    if reps.is_empty() {
+        return false;
+    }
+    if let Some(key) = interner.lookup_expr(expr) {
+        if let Some(sym) = reps.get(key) {
+            *expr = PreHirExpr::Var(interner.sym_name(sym).to_owned());
             return true;
         }
     }
@@ -522,20 +536,20 @@ fn stabilize_expr(expr: &mut PreHirExpr, reps: &PureExprMap) -> bool {
         | PreHirExpr::PtrOffset { base: expr, .. }
         | PreHirExpr::AggregateCopy { src: expr, .. }
         | PreHirExpr::FieldAccess { base: expr, .. } => {
-            changed |= stabilize_expr(expr, reps);
+            changed |= stabilize_expr(expr, interner, reps);
         }
         PreHirExpr::Binary { lhs, rhs, .. } => {
-            changed |= stabilize_expr(lhs, reps);
-            changed |= stabilize_expr(rhs, reps);
+            changed |= stabilize_expr(lhs, interner, reps);
+            changed |= stabilize_expr(rhs, interner, reps);
         }
         PreHirExpr::Call { args, .. } => {
             for arg in args {
-                changed |= stabilize_expr(arg, reps);
+                changed |= stabilize_expr(arg, interner, reps);
             }
         }
         PreHirExpr::Index { base, index, .. } => {
-            changed |= stabilize_expr(base, reps);
-            changed |= stabilize_expr(index, reps);
+            changed |= stabilize_expr(base, interner, reps);
+            changed |= stabilize_expr(index, interner, reps);
         }
         PreHirExpr::Select {
             cond,
@@ -543,9 +557,9 @@ fn stabilize_expr(expr: &mut PreHirExpr, reps: &PureExprMap) -> bool {
             else_expr,
             ..
         } => {
-            changed |= stabilize_expr(cond, reps);
-            changed |= stabilize_expr(then_expr, reps);
-            changed |= stabilize_expr(else_expr, reps);
+            changed |= stabilize_expr(cond, interner, reps);
+            changed |= stabilize_expr(then_expr, interner, reps);
+            changed |= stabilize_expr(else_expr, interner, reps);
         }
         PreHirExpr::Var(_)
         | PreHirExpr::AddressOfGlobal(_)
@@ -562,11 +576,7 @@ fn is_representable_expr(expr: &PreHirExpr) -> bool {
             | PreHirExpr::AddressOfGlobal(_)
             | PreHirExpr::AddressOfLocal(_)
             | PreHirExpr::Const(_, _)
-    ) && pure_expr_key(expr).is_some()
-}
-
-fn invalidate_representative(map: &mut PureExprMap, defined_var: &str) {
-    map.retain(|_, representative| representative != defined_var);
+    ) && is_pure_keyable(expr)
 }
 
 #[cfg(test)]
