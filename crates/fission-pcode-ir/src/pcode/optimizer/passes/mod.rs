@@ -26,7 +26,7 @@ use crate::space::{
 /// runtime numbering (the builder's `pcode_uses_runtime_space_numbering`
 /// uses the same evidence); a register in space 1 settles the legacy one.
 /// With neither, nothing is known to be a temporary.
-pub(super) fn function_unique_space_id(func: &PcodeFunction) -> Option<u64> {
+pub fn function_unique_space_id(func: &PcodeFunction) -> Option<u64> {
     let mut legacy = false;
     for op in func.blocks.iter().flat_map(|block| &block.ops) {
         for vn in op.output.iter().chain(op.inputs.iter()) {

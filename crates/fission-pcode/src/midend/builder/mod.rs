@@ -23,6 +23,7 @@ mod memory;
 mod pointee_layout;
 mod scalar_ssa;
 mod ssa_emission;
+mod ssa_value_numbering;
 pub(in crate::midend) use scalar_ssa::resolve_lifted_direct_call_target;
 mod stats;
 pub(super) mod switch_table;
