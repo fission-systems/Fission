@@ -1,0 +1,75 @@
+name: Speed experiment (throwaway)
+
+# Serial vs concurrent cachegrind Ir on speed_compare's sample, with and
+# without the per-function wall-clock timeout. Not for merge.
+
+on:
+  push:
+    branches: [ci/parallel-cachegrind-experiment]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  FISSION_BENCHMARK_NO_CACHE: "1"
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          shared-key: fission-output-diff-${{ runner.os }}
+          save-if: false
+      - run: cargo build --locked --release -p fission-cli
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: cli
+          path: target/release/fission_cli
+          retention-days: 3
+
+  measure:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        jobs: [1, 4]
+        timeout: ["default", "0"]
+        rep: [1, 2]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: cli
+          path: ${{ runner.temp }}/cli
+      - run: |
+          set -euo pipefail
+          chmod +x "$RUNNER_TEMP/cli/fission_cli"
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends valgrind time
+          nproc; free -m
+      - name: Measure
+        run: |
+          set -euo pipefail
+          extra=()
+          if [ "${{ matrix.timeout }}" != "default" ]; then extra=(--timeout-ms "${{ matrix.timeout }}"); fi
+          python3 scripts/ci/speed_experiment.py --data "$RUNNER_TEMP/freshbench" \
+            --cli "$RUNNER_TEMP/cli/fission_cli" --jobs "${{ matrix.jobs }}" "${extra[@]}" --out exp
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: exp-j${{ matrix.jobs }}-t${{ matrix.timeout }}-r${{ matrix.rep }}
+          path: exp
+          retention-days: 7

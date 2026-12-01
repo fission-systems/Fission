@@ -24,6 +24,7 @@ import os
 import subprocess
 import sys
 import tempfile
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 import freshbench_corpus as corpus
@@ -55,8 +56,27 @@ def instructions(cli: Path, binary: Path, resources: Path, cache: Path | None = 
 
 
 def cost(cli: Path, binary: Path, resources: Path, runs: int = RUNS, cache: Path | None = None) -> int:
-    instructions(cli, binary, resources, cache)  # warm-up, discarded
-    return min(instructions(cli, binary, resources, cache) for _ in range(runs))
+    return costs([(cli, binary, resources, cache)], runs=runs, jobs=1)[0]
+
+
+def costs(tasks: list[tuple], runs: int = RUNS, jobs: int = 1) -> list[int]:
+    """cost() of each (cli, binary, resources, cache) task, `jobs` valgrind runs at a time.
+
+    A task's measured runs start only after its own warm-up has finished, so
+    they find the SLEIGH frontend it compiled; the cache writes by rename, so
+    two warm-ups of one CLI and architecture can run side by side.
+    """
+    pool = ThreadPoolExecutor(max_workers=jobs)
+    try:
+        warm_ups = {pool.submit(instructions, *task): i for i, task in enumerate(tasks)}
+        measured: dict[int, list] = {}
+        for warm_up in as_completed(warm_ups):
+            warm_up.result()  # discarded; raises if the run failed
+            i = warm_ups[warm_up]
+            measured[i] = [pool.submit(instructions, *tasks[i]) for _ in range(runs)]
+        return [min(run.result() for run in measured[i]) for i in range(len(tasks))]
+    finally:
+        pool.shutdown(wait=True, cancel_futures=True)
 
 
 def compare(rows: list[dict], threshold: float = THRESHOLD) -> dict:
