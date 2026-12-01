@@ -87,7 +87,9 @@ still serves later steps; it runs when the setup or `ci.yml` changes.
   label when pushed, counts instructions executed by its base and head CLIs
   after its Linux tests pass
   on six fixed FreshBench M1 binaries (valgrind cachegrind; wall time on shared
-  runners is too noisy) and flags +3% in its summary; nightly `speed.yml`
+  runners is too noisy; no per-function time limit, so the count does not
+  depend on the runner's speed, and the runs go four at a time) and flags +3%
+  in its summary; nightly `speed.yml`
   compares main with the last good night and fails at +3%. Dispatch it with
   `accept_baseline` to accept a slowdown that is worth it.
 - Decompiler changes: a PR that can move output gets an output diff on a
