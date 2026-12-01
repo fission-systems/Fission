@@ -1,0 +1,181 @@
+<div align="center">
+
+<img src="https://raw.githubusercontent.com/fission-systems/Fission/main/image/fission-logo.svg" alt="Fission" width="760" />
+
+**에이전트와 스크립트를 위해 만든 바이너리 분석·디컴파일 CLI.**
+
+[![CI](https://github.com/fission-systems/Fission/actions/workflows/ci.yml/badge.svg)](https://github.com/fission-systems/Fission/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/fission-systems/Fission?sort=semver)](https://github.com/fission-systems/Fission/releases/latest)
+[![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
+
+[English](README.md) · **한국어** · [日本語](README.ja.md) · [简体中文](README.zh-CN.md)
+
+</div>
+
+> 이 문서는 [README.md](README.md)의 번역본입니다. 내용이 다르면 영문판이 기준입니다.
+
+---
+
+Fission은 ELF, PE, Mach-O 바이너리를 C로 디컴파일합니다. 기계어는 Ghidra의
+Sleigh 프로세서 명세로 lift하고, 그 이후(IR, 타입 복원, 제어 흐름 구조화,
+C 출력)는 모두 Fission 자체의 Rust 코드가 처리합니다. 인터페이스는
+`fission_cli` 명령줄 하나뿐이며, 에이전트와 스크립트를 위한 버전 관리되는
+JSON 계약을 제공합니다. GUI는 의도적으로 두지 않습니다.
+
+## 설치
+
+**Homebrew** (macOS, Linux):
+
+```bash
+brew install fission-systems/tap/fission-cli
+```
+
+**설치 스크립트** (macOS, Linux, Android/Termux). `~/.local`에 설치하고
+다운로드한 파일의 SHA-256을 검증합니다. `FISSION_PREFIX`로 설치 경로를,
+`FISSION_VERSION`으로 릴리스 태그를 지정할 수 있습니다.
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/fission-systems/Fission/main/install.sh | sh
+```
+
+**릴리스 아카이브**는 6개 타깃용으로
+[릴리스 페이지](https://github.com/fission-systems/Fission/releases/latest)에
+있습니다: Linux x86-64·arm64, Android arm64(Termux), macOS Apple silicon·Intel,
+Windows x64. 아무 곳에나 풀고 `bin/fission_cli`를 실행하면 옆의
+`share/fission/`을 찾아 씁니다. Android에서는 찾지 못하므로
+`--resource-root <prefix>/share/fission`을 넘겨야 합니다.
+
+**Cargo**는 소스에서 빌드합니다. 프로세서 명세와 시그니처(약 100 MB)는
+crates.io에 올리기엔 커서, 같은 버전의 릴리스에서 받습니다:
+
+```bash
+TAG=$(curl -fsSL https://api.github.com/repos/fission-systems/Fission/releases/latest \
+  | sed -n 's/.*"tag_name": *"\([^"]*\)".*/\1/p')
+cargo install --locked --git https://github.com/fission-systems/Fission --tag "$TAG" fission-cli
+mkdir -p ~/.cargo/share/fission
+curl -fsSL "https://github.com/fission-systems/Fission/releases/download/$TAG/fission-resources.tar.gz" \
+  | tar -xz -C ~/.cargo/share/fission
+```
+
+`fission_cli resources status`로 리소스를 어디서 찾았는지 확인할 수 있습니다.
+
+## 빠른 시작
+
+```c
+// hello.c
+#include <stdio.h>
+#include <stdlib.h>
+
+int sum_to(int n)
+{
+    int s = 0;
+    for (int i = 0; i <= n; i++)
+        s += i;
+    return s;
+}
+
+int main(int argc, char **argv)
+{
+    printf("%d\n", sum_to(argc > 1 ? atoi(argv[1]) : 10));
+    return 0;
+}
+```
+
+x86-64 Linux용 `-O1`로 컴파일했습니다(`zig cc -target x86_64-linux-gnu -O1 -fno-inline -o hello hello.c`.
+zig 0.15.2. 어떤 컴파일러든 되며 주소는 달라집니다):
+
+```text
+$ fission_cli info hello
+║ Format:     ELF64                                          ║
+║ Arch:       x86 64-bit (default)                           ║
+║ Language:   x86:LE:64:default  /  gcc                      ║
+║ Entry:      0x10014b0                                      ║
+
+$ fission_cli list hello
+Functions (5):
+           Address      Size  Name
+────────────────────────────────────────────────────────────
+  0x0000010014b0      43  _start [export]
+  0x0000010014e0      28  sum_to [export]
+  0x000001001500      52  main [export]
+  0x000001001540     102  __libc_csu_init [export]
+  0x0000010015b0       6  __libc_csu_fini [export]
+
+$ fission_cli decomp hello --name sum_to --no-header
+int sum_to(int n)
+{
+    if (n >= 0) {
+        return (uint)((n - 1) * n >> 1) + n;
+    } else {
+        return 0;
+    }
+}
+```
+
+컴파일러가 루프를 닫힌 식으로 바꿨고, 출력은 소스가 아니라 바이너리가 실제로 하는
+일을 보여 줍니다. `decomp hello --all`은 모든 함수를, `disasm`은 명령어를 출력합니다.
+
+교차 참조, 호출 그래프, 패치, 스크립팅, 에뮬레이터 샌드박스, 디버깅, 그리고
+디컴파일 결과를 에뮬레이션한 기계어와 비교하는 `verify`까지 모든 명령은
+[`docs/CLI.md`](docs/CLI.md)에 있습니다.
+
+## 에이전트와 스크립트용
+
+`--contract v1`과 `--json`을 함께 주면 stdout에 JSON envelope 하나와 타입이
+정해진 종료 코드(0 ok, 1 failed, 2 usage, 3 input, 4 partial, 5 timeout,
+6 environment, 70 internal)를 돌려줍니다:
+
+```bash
+fission_cli --contract v1 decomp hello --name sum_to --json
+```
+
+`fission_cli schema`는 envelope의 JSON Schema를, `fission_cli schema
+--error-codes`는 안정된 오류 코드 목록을, `fission_cli skill`은 바이너리에
+내장된 사용 가이드를 출력합니다. 계약 문서는
+[`docs/CLI.md`](docs/CLI.md#machine-contract---contract-v1), 스키마는
+[`docs/schemas/`](docs/schemas/)에 있습니다.
+
+## 지원 형식
+
+ELF, PE, Mach-O, 그리고 `--language`와 `--base`로 읽는 raw 이미지(펌웨어,
+셸코드). ELF x86-64·x86-32·ARM32와 PE x64·x86은 테스트된 조합이고, AArch64도
+FreshBench 코퍼스에 포함됩니다. Sleigh가 기술하는 그 밖의 아키텍처는 best-effort로 로드·디컴파일됩니다. 측정한 지원
+매트릭스는 [`docs/roadmap/1.0-criteria.md`](docs/roadmap/1.0-criteria.md#support-matrix-measured-2026-11-13)에
+있습니다.
+
+## 동작 방식과 측정
+
+로더 → 정적 사실 → Sleigh로 p-code lift → SSA·정규화·구조화 → 하나의 C 트리.
+Fission은 Sleigh 명세를 입력 데이터로 읽을 뿐 Ghidra를 실행하지 않으며,
+Ghidra는 참고 대상이지 정답 판정 기준(oracle)이 아닙니다
+([ADR 0017](docs/adr/0017-ghidra-is-not-an-oracle.md)). 크레이트와 소유 범위는
+[`docs/PROJECT_MAP.md`](docs/PROJECT_MAP.md), 설계는
+[`docs/architecture/ARCHITECTURE.md`](docs/architecture/ARCHITECTURE.md)에 있습니다.
+
+출력 품질은 [FreshBench](docs/BENCHMARK_FRESHBENCH.md)로 측정하고, 의미적
+정확성은 실행으로 따로 검사합니다(`verify`와 에뮬레이터 차분 테스트,
+[`docs/EVALUATION.md`](docs/EVALUATION.md)). 릴리스 노트는
+[`docs/changelog/`](docs/changelog/)에 있습니다.
+
+## 기여
+
+먼저 [`CONTRIBUTING.md`](CONTRIBUTING.md)와 [`AGENTS.md`](AGENTS.md)를 읽어
+주세요. 디컴파일 출력의 변경은 합성 테스트 통과가 아니라 실제 바이너리에서의
+측정으로 판단합니다.
+
+```bash
+cargo build -p fission-cli --release
+cargo nextest run --workspace
+cargo fmt --all --check
+```
+
+Android arm64(Termux) 빌드를 기여해 준 [@cingxcong](https://github.com/cingxcong)에게 감사드립니다([#1458](https://github.com/fission-systems/Fission/pull/1458)).
+
+Fission은 신뢰할 수 없는 바이너리를 읽습니다. 샘플 취급 규칙은
+[`docs/MALWARE_SAMPLE_POLICY.md`](docs/MALWARE_SAMPLE_POLICY.md)에 있고,
+취약점은 [`SECURITY.md`](SECURITY.md)에 따라 비공개로 제보해 주세요.
+
+## 라이선스
+
+Apache-2.0. [`LICENSE`](LICENSE), [`NOTICE`](NOTICE),
+[`THIRD_PARTY.md`](THIRD_PARTY.md)를 참고하세요.

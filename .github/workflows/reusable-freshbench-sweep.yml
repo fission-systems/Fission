@@ -139,6 +139,12 @@ jobs:
   sweep:
     name: ${{ inputs.build && 'FreshBench sweep smoke' || format('FreshBench {0}', matrix.build) }}
     needs: [plan, build, sources]
+    # A shard needs only its own architecture's sources, but `needs` is per job,
+    # not per matrix entry. So a failed `sources` leg does not skip every shard:
+    # the shards run, and the ones of that architecture stop at "Take the
+    # architecture's sources" with the artifact missing, while the others
+    # carry on and still report.
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.build.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 165
     strategy:
@@ -164,7 +170,8 @@ jobs:
         run: |
           set -euo pipefail
           echo "arch=$(python3 scripts/ci/freshbench_sweep.py --data "$RUNNER_TEMP/freshbench" arch --build "$BUILD")" >> "$GITHUB_OUTPUT"
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+      - name: Take the architecture's sources
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: ${{ format('freshbench-sources-{0}', steps.arch.outputs.arch) }}
           path: ${{ format('{0}/freshbench/m1/sources/{1}', runner.temp, steps.arch.outputs.arch) }}

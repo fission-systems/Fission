@@ -1,0 +1,173 @@
+<div align="center">
+
+<img src="https://raw.githubusercontent.com/fission-systems/Fission/main/image/fission-logo.svg" alt="Fission" width="760" />
+
+**为智能体和脚本打造的二进制分析与反编译 CLI。**
+
+[![CI](https://github.com/fission-systems/Fission/actions/workflows/ci.yml/badge.svg)](https://github.com/fission-systems/Fission/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/fission-systems/Fission?sort=semver)](https://github.com/fission-systems/Fission/releases/latest)
+[![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
+
+[English](README.md) · [한국어](README.ko.md) · [日本語](README.ja.md) · **简体中文**
+
+</div>
+
+> 本文是 [README.md](README.md) 的译文。如有出入,以英文版为准。
+
+---
+
+Fission 将 ELF、PE 和 Mach-O 二进制反编译为 C:机器码通过 Ghidra 的 Sleigh
+处理器规范进行 lift,之后的一切(IR、类型恢复、控制流结构化、C 输出)都由
+Fission 自己的 Rust 代码完成。它唯一的界面是 `fission_cli` 命令行,并为智能体和
+脚本提供带版本的 JSON 契约;刻意不提供 GUI。
+
+## 安装
+
+**Homebrew**(macOS、Linux):
+
+```bash
+brew install fission-systems/tap/fission-cli
+```
+
+**安装脚本**(macOS、Linux、Android/Termux)。安装到 `~/.local`,并校验下载文件的
+SHA-256。`FISSION_PREFIX` 可更改安装前缀,`FISSION_VERSION` 可固定发布标签。
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/fission-systems/Fission/main/install.sh | sh
+```
+
+**发布归档** 提供 6 个目标平台,位于
+[发布页面](https://github.com/fission-systems/Fission/releases/latest):
+Linux x86-64 与 arm64、Android arm64(Termux)、macOS Apple silicon 与 Intel、
+Windows x64。解压到任意位置后运行 `bin/fission_cli`,它会自动找到同级的
+`share/fission/`。在 Android 上无法自动找到,请传入
+`--resource-root <prefix>/share/fission`。
+
+**Cargo** 从源码构建。处理器规范和签名(约 100 MB)对 crates.io 来说太大,
+需要从对应版本的发布中下载:
+
+```bash
+TAG=$(curl -fsSL https://api.github.com/repos/fission-systems/Fission/releases/latest \
+  | sed -n 's/.*"tag_name": *"\([^"]*\)".*/\1/p')
+cargo install --locked --git https://github.com/fission-systems/Fission --tag "$TAG" fission-cli
+mkdir -p ~/.cargo/share/fission
+curl -fsSL "https://github.com/fission-systems/Fission/releases/download/$TAG/fission-resources.tar.gz" \
+  | tar -xz -C ~/.cargo/share/fission
+```
+
+`fission_cli resources status` 会显示程序在哪里找到了资源。
+
+## 快速上手
+
+```c
+// hello.c
+#include <stdio.h>
+#include <stdlib.h>
+
+int sum_to(int n)
+{
+    int s = 0;
+    for (int i = 0; i <= n; i++)
+        s += i;
+    return s;
+}
+
+int main(int argc, char **argv)
+{
+    printf("%d\n", sum_to(argc > 1 ? atoi(argv[1]) : 10));
+    return 0;
+}
+```
+
+以 `-O1` 为 x86-64 Linux 编译(`zig cc -target x86_64-linux-gnu -O1 -fno-inline -o hello hello.c`;
+zig 0.15.2;任何编译器都可以,地址会有所不同):
+
+```text
+$ fission_cli info hello
+║ Format:     ELF64                                          ║
+║ Arch:       x86 64-bit (default)                           ║
+║ Language:   x86:LE:64:default  /  gcc                      ║
+║ Entry:      0x10014b0                                      ║
+
+$ fission_cli list hello
+Functions (5):
+           Address      Size  Name
+────────────────────────────────────────────────────────────
+  0x0000010014b0      43  _start [export]
+  0x0000010014e0      28  sum_to [export]
+  0x000001001500      52  main [export]
+  0x000001001540     102  __libc_csu_init [export]
+  0x0000010015b0       6  __libc_csu_fini [export]
+
+$ fission_cli decomp hello --name sum_to --no-header
+int sum_to(int n)
+{
+    if (n >= 0) {
+        return (uint)((n - 1) * n >> 1) + n;
+    } else {
+        return 0;
+    }
+}
+```
+
+编译器把循环替换成了闭式公式,输出反映的是二进制实际做的事,而不是源码的写法。
+`decomp hello --all` 反编译所有函数,`disasm` 显示指令。
+
+交叉引用、调用图、补丁、脚本、模拟器沙箱、调试,以及将反编译结果与模拟执行的
+机器码进行比对的 `verify` 等全部命令,见 [`docs/CLI.md`](docs/CLI.md)。
+
+## 面向智能体与脚本
+
+同时加上 `--contract v1` 和 `--json`,即可在 stdout 得到一个 JSON 信封以及有类型的
+退出码(0 ok、1 failed、2 usage、3 input、4 partial、5 timeout、
+6 environment、70 internal):
+
+```bash
+fission_cli --contract v1 decomp hello --name sum_to --json
+```
+
+`fission_cli schema` 输出信封的 JSON Schema,`fission_cli schema --error-codes`
+输出稳定的错误码列表,`fission_cli skill` 输出编译进二进制的使用指南。契约文档见
+[`docs/CLI.md`](docs/CLI.md#machine-contract---contract-v1),Schema 文件见
+[`docs/schemas/`](docs/schemas/)。
+
+## 支持的格式
+
+ELF、PE、Mach-O,以及通过 `--language` 和 `--base` 读取的原始映像(固件、
+shellcode)。ELF x86-64、x86-32、ARM32 以及 PE x64、x86 经过测试;AArch64 也在 FreshBench
+语料库中。Sleigh 描述的其他架构以尽力而为(best-effort)的方式加载和反编译。实测的支持矩阵见
+[`docs/roadmap/1.0-criteria.md`](docs/roadmap/1.0-criteria.md#support-matrix-measured-2026-11-13)。
+
+## 工作原理与评测
+
+加载器 → 静态事实 → 用 Sleigh lift 为 p-code → SSA、规范化与结构化 → 一棵 C 语法树。
+Fission 只把 Sleigh 规范当作输入数据读取,并不运行 Ghidra;Ghidra 是参考,而不是
+正确性的判定标准(oracle)([ADR 0017](docs/adr/0017-ghidra-is-not-an-oracle.md))。
+各 crate 及其职责见 [`docs/PROJECT_MAP.md`](docs/PROJECT_MAP.md),设计见
+[`docs/architecture/ARCHITECTURE.md`](docs/architecture/ARCHITECTURE.md)。
+
+输出质量用 [FreshBench](docs/BENCHMARK_FRESHBENCH.md) 评测;语义正确性另行通过执行
+检查(`verify` 与模拟器差分测试,[`docs/EVALUATION.md`](docs/EVALUATION.md))。
+发布说明见 [`docs/changelog/`](docs/changelog/)。
+
+## 参与贡献
+
+请先阅读 [`CONTRIBUTING.md`](CONTRIBUTING.md) 和 [`AGENTS.md`](AGENTS.md):
+对反编译输出的修改以真实二进制上的测量结果为准,而不是以合成测试是否通过为准。
+
+```bash
+cargo build -p fission-cli --release
+cargo nextest run --workspace
+cargo fmt --all --check
+```
+
+感谢 [@cingxcong](https://github.com/cingxcong) 贡献 Android arm64(Termux)构建([#1458](https://github.com/fission-systems/Fission/pull/1458))。
+
+Fission 会读取不受信任的二进制文件。样本处理规则见
+[`docs/MALWARE_SAMPLE_POLICY.md`](docs/MALWARE_SAMPLE_POLICY.md),
+漏洞请按 [`SECURITY.md`](SECURITY.md) 私下报告。
+
+## 许可证
+
+Apache-2.0。参见 [`LICENSE`](LICENSE)、[`NOTICE`](NOTICE) 和
+[`THIRD_PARTY.md`](THIRD_PARTY.md)。
