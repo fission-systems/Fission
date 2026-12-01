@@ -7,7 +7,11 @@ mod rules;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
+mod tests_and_mask;
+#[cfg(test)]
 mod tests_dead_bit;
+#[cfg(test)]
+mod tests_shift;
 
 pub use driver::{PcodeOptimizer, PcodeOptimizerConfig};
 pub use passes::{

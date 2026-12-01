@@ -8,6 +8,10 @@ pinned in freshbench_corpus.py; this script fetches what a shard needs and
 reads the results.
 
     freshbench_sweep.py builds                  JSON list of every M1 build
+    freshbench_sweep.py archs [--build B]       JSON list of the architectures those builds are for
+    freshbench_sweep.py arch --build B          the one architecture of build B
+    freshbench_sweep.py fetch-sources --arch A [--build B [--only S]]
+                                                the preprocessed sources every build of A shares
     freshbench_sweep.py fetch --data D --build B [--only S]
     freshbench_sweep.py smoke RUN               require every stage to have produced data
     freshbench_sweep.py report --freshbench F --input DIR [--baseline DIR] --out DIR
@@ -30,6 +34,32 @@ import freshbench_corpus as corpus
 
 def builds(entries: list[dict]) -> list[str]:
     return sorted({corpus.build_of(e) for e in entries if e["kind"] == "ground_truth"})
+
+
+def arch_of(entries: list[dict], build: str) -> str:
+    found = {e["arch"] for e in entries if e["kind"] == "ground_truth" and corpus.build_of(e) == build}
+    if len(found) != 1:
+        raise SystemExit(f"build {build!r} has {len(found)} architectures in the manifest, expected one")
+    return found.pop()
+
+
+def archs(entries: list[dict], build: str | None) -> list[str]:
+    if build:
+        return [arch_of(entries, build)]
+    return sorted({e["arch"] for e in entries if e["kind"] == "ground_truth"})
+
+
+def source_files(entries: list[dict], arch: str, build: str | None, only: str | None) -> list[dict]:
+    """The sources a shard of `arch` reads. Every build of an architecture
+    reads the same ones (88% of a shard's files), so one job per architecture
+    fetches them for all its shards instead of each shard asking the dataset
+    for them again. With `build`, only what that one shard can select."""
+    if build:
+        units = units_for(entries, build, only)
+    else:
+        units = {(corpus.build_of(e), e["project"]) for e in entries
+                 if e["kind"] == "ground_truth" and e["arch"] == arch}
+    return [e for e in corpus.scoring_files(entries, units) if e["kind"] == "source" and e["arch"] == arch]
 
 
 def units_for(entries: list[dict], build: str, only: str | None) -> set[tuple[str, str]]:
@@ -146,6 +176,18 @@ def report(args) -> int:
     return 1 if missing or lost_total else 0
 
 
+def fetch_or_annotate(files: list[dict], data: Path) -> None:
+    """`corpus.fetch_all`, and a download that cannot be completed ends the
+    step with a GitHub error annotation naming what failed, ahead of anything
+    that would later look like a missing result."""
+    try:
+        corpus.fetch_all(files, data)
+    except SystemExit as err:
+        if os.environ.get("GITHUB_ACTIONS") and err.code not in (None, 0):
+            print(f"::error title=FreshBench corpus fetch failed::{err.code}", flush=True)
+        raise
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--data", type=Path, default=Path(os.environ.get("RUNNER_TEMP", ".")) / "freshbench")
@@ -154,6 +196,14 @@ def main() -> int:
     fetch = sub.add_parser("fetch")
     fetch.add_argument("--build", required=True)
     fetch.add_argument("--only")
+    arch_list = sub.add_parser("archs")
+    arch_list.add_argument("--build")
+    arch_one = sub.add_parser("arch")
+    arch_one.add_argument("--build", required=True)
+    sources = sub.add_parser("fetch-sources")
+    sources.add_argument("--arch", required=True)
+    sources.add_argument("--build")
+    sources.add_argument("--only")
     check = sub.add_parser("smoke")
     check.add_argument("run", type=Path)
     check.add_argument("--freshbench", type=Path, required=True)
@@ -167,13 +217,26 @@ def main() -> int:
     if args.command == "builds":
         print(json.dumps(builds(corpus.manifest(args.data))))
         return 0
+    if args.command == "archs":
+        print(json.dumps(archs(corpus.manifest(args.data), args.build)))
+        return 0
+    if args.command == "arch":
+        print(arch_of(corpus.manifest(args.data), args.build))
+        return 0
+    if args.command == "fetch-sources":
+        files = source_files(corpus.manifest(args.data), args.arch, args.build, args.only)
+        if not files:
+            raise SystemExit(f"no sources for {args.arch} (build {args.build!r}, only {args.only!r})")
+        fetch_or_annotate(files, args.data)
+        print(f"{args.arch}: {len(files)} source files, {sum(f['size'] for f in files) / 1e6:.0f} MB", flush=True)
+        return 0
     if args.command == "fetch":
         entries = corpus.manifest(args.data)
         units = units_for(entries, args.build, args.only)
         if not units:
             raise SystemExit(f"no units in build {args.build} for {args.only!r}")
         files = corpus.scoring_files(entries, units)
-        corpus.fetch_all(files, args.data)
+        fetch_or_annotate(files, args.data)
         print(f"{args.build}: {len(units)} units, {len(files)} files, "
               f"{sum(f['size'] for f in files) / 1e6:.0f} MB", flush=True)
         return 0
