@@ -1279,23 +1279,13 @@ fn try_strip_outer_cast_for_target(
         // `(uint)x` into a `long`: the store extends the cast's result, not `x`.
         return None;
     }
-    let explicit_narrow_inner_cast = cast_bits == target_bits
-        && matches!(
-            inner.as_ref(),
-            PreHirExpr::Cast {
-                ty: NirType::Int { bits, .. },
-                ..
-            } if *bits < target_bits
-        );
-    let preserved = explicit_narrow_inner_cast
-        || match resolved_expr_type(inner, binding_types) {
-            NirType::Bool => true,
-            NirType::Int { bits, .. } => bits == target_bits,
-            NirType::Unknown
-            | NirType::Float { .. }
-            | NirType::Ptr(_)
-            | NirType::Aggregate { .. } => false,
-        };
+    let preserved = match resolved_expr_type(inner, binding_types) {
+        NirType::Bool => true,
+        NirType::Int { bits, .. } => bits == target_bits,
+        NirType::Unknown | NirType::Float { .. } | NirType::Ptr(_) | NirType::Aggregate { .. } => {
+            false
+        }
+    };
     preserved.then(|| (**inner).clone())
 }
 
@@ -1766,20 +1756,75 @@ mod comparison_view_tests {
             ..Default::default()
         };
         assert!(!strip_redundant_assign_casts(&mut func));
+    }
 
-        // Same-width outer `(u32)` on an explicit `(u8)x` cast strips cleanly when
-        // returned as `u32`, while wider `(u64)(i8)` on `i32` return stays intact.
-        let inner_u8 = PreHirExpr::Cast {
-            ty: u8_ty,
-            expr: Box::new(PreHirExpr::Const(300, u32_ty.clone())),
+    /// `movsx`/`movsbq` read a narrow lane as *signed*, then widen. The
+    /// signedness of the inner narrow cast is the whole meaning of the chain:
+    /// a same-width outer cast must not be stripped to expose a narrower
+    /// inner cast, because later passes read `(uchar)x` / `(ushort)x` as the
+    /// zero-extending spelling and drop the sign change.
+    #[test]
+    fn same_width_outer_cast_over_a_narrow_signed_cast_is_kept() {
+        let int = |bits: u32, signed: bool| NirType::Int { bits, signed };
+        let types = HashMap::from_iter([
+            ("w".to_string(), int(32, false)),
+            ("q".to_string(), int(64, false)),
+        ]);
+        // `(int)(char)w` assigned/returned as `int` (movsbl).
+        let sext_byte = PreHirExpr::Cast {
+            ty: int(32, true),
+            expr: Box::new(PreHirExpr::Cast {
+                ty: int(8, true),
+                expr: Box::new(PreHirExpr::Var("w".into())),
+            }),
         };
-        let outer_u32_of_u8 = PreHirExpr::Cast {
-            ty: u32_ty.clone(),
-            expr: Box::new(inner_u8.clone()),
+        assert!(try_strip_outer_cast(&sext_byte, &int(32, true), &types).is_none());
+        assert!(try_strip_return_outer_cast(&sext_byte, &int(32, true), &types).is_none());
+        // `(int)(short)w` (movswl).
+        let sext_short = PreHirExpr::Cast {
+            ty: int(32, true),
+            expr: Box::new(PreHirExpr::Cast {
+                ty: int(16, true),
+                expr: Box::new(PreHirExpr::Var("w".into())),
+            }),
         };
-        assert_eq!(
-            try_strip_return_outer_cast(&outer_u32_of_u8, &u32_ty, &type_map),
-            Some(inner_u8)
-        );
+        assert!(try_strip_outer_cast(&sext_short, &int(32, true), &types).is_none());
+        assert!(try_strip_return_outer_cast(&sext_short, &int(32, true), &types).is_none());
+        // `(long long)(char)q` (movsbq) into a 64-bit target.
+        let sext_byte_q = PreHirExpr::Cast {
+            ty: int(64, true),
+            expr: Box::new(PreHirExpr::Cast {
+                ty: int(8, true),
+                expr: Box::new(PreHirExpr::Var("q".into())),
+            }),
+        };
+        assert!(try_strip_outer_cast(&sext_byte_q, &int(64, true), &types).is_none());
+        assert!(try_strip_return_outer_cast(&sext_byte_q, &int(64, true), &types).is_none());
+    }
+
+    /// `movsbl %sil,%esi` followed by a 64-bit zero-extend: the whole chain
+    /// `(ull)(uint)(int)(char)x` must survive statement-level cast cleanup.
+    #[test]
+    fn sign_extend_then_zero_extend_chain_survives_cleanup() {
+        let int = |bits: u32, signed: bool| NirType::Int { bits, signed };
+        let chain = PreHirExpr::Cast {
+            ty: int(64, false),
+            expr: Box::new(PreHirExpr::Cast {
+                ty: int(32, false),
+                expr: Box::new(PreHirExpr::Cast {
+                    ty: int(32, true),
+                    expr: Box::new(PreHirExpr::Cast {
+                        ty: int(8, true),
+                        expr: Box::new(PreHirExpr::Var("param_2".into())),
+                    }),
+                }),
+            }),
+        };
+        let types = HashMap::from_iter([("param_2".to_string(), int(64, false))]);
+        let mut expr = chain.clone();
+        assert!(!strip_redundant_casts_in_expr(&mut expr, &types));
+        assert_eq!(expr, chain);
+        assert!(try_strip_outer_cast(&chain, &int(64, false), &types).is_none());
+        assert!(try_strip_return_outer_cast(&chain, &int(64, false), &types).is_none());
     }
 }

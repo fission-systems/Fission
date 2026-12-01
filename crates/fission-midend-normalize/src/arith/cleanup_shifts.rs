@@ -51,15 +51,6 @@ fn simplify_redundant_full_mask_and(
     if !is_full_mask_const(mask, &operand_ty) {
         return None;
     }
-    if let (Some(out_bits), Some(operand_bits)) =
-        (int_type_bits(out_ty), int_type_bits(&operand_ty))
-        && out_bits > operand_bits
-    {
-        return Some(PreHirExpr::Cast {
-            ty: out_ty.clone(),
-            expr: Box::new(operand.clone()),
-        });
-    }
     Some(operand.clone())
 }
 
@@ -572,7 +563,7 @@ mod tests {
     }
 
     #[test]
-    fn full_mask_and_preserves_signed_mask_and_widened_unsigned_result_type() {
+    fn full_mask_and_is_dropped_only_for_unsigned_operands() {
         let u8_ty = NirType::Int {
             bits: 8,
             signed: false,
@@ -599,8 +590,8 @@ mod tests {
         };
         assert!(cleanup_arithmetic_wrappers(&signed_and_mask).is_none());
 
-        // `(u32)((uchar)r9b & 0xff)` simplifies the redundant mask while preserving the
-        // widening `u32` result type around `(uchar)r9b`.
+        // `(u32)((uchar)r9b & 0xff)`: the explicit `(uchar)` cast already zero-extends
+        // when C widens it, so the mask is redundant and no extra cast is added.
         let unsigned_and_mask = PreHirExpr::Binary {
             op: PreHirBinaryOp::And,
             lhs: Box::new(PreHirExpr::Cast {
@@ -613,11 +604,8 @@ mod tests {
         assert_eq!(
             cleanup_arithmetic_wrappers(&unsigned_and_mask),
             Some(PreHirExpr::Cast {
-                ty: u32_ty,
-                expr: Box::new(PreHirExpr::Cast {
-                    ty: u8_ty,
-                    expr: Box::new(PreHirExpr::Var("r9b".to_string())),
-                }),
+                ty: u8_ty,
+                expr: Box::new(PreHirExpr::Var("r9b".to_string())),
             })
         );
     }
