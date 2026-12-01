@@ -132,6 +132,32 @@ fn collect_constraints_lvalue(lhs: &PreHirLValue, out: &mut HashMap<String, Vec<
     }
 }
 
+/// The operand under an unsigned same-width integer view.
+///
+/// The builder reads a `INT_RIGHT`/`INT_DIV` operand through `(uintN)x` so the
+/// printed shift stays logical whatever the binding's declared sign. That view
+/// is the same fact `LogicalShiftUnsigned` already derives from a bare
+/// operand, so it must not hide the variable from it: left unseen, a signed
+/// parameter keeps its `int` declaration and gains a `(uint)` cast at every use
+/// instead of being demoted to `uint`.
+fn strip_unsigned_view(expr: &PreHirExpr, bits: u32) -> &PreHirExpr {
+    let mut cur = expr;
+    while let PreHirExpr::Cast {
+        ty: NirType::Int {
+            bits: view_bits,
+            signed: false,
+        },
+        expr: inner,
+    } = cur
+    {
+        if *view_bits != bits {
+            break;
+        }
+        cur = inner.as_ref();
+    }
+    cur
+}
+
 /// Collect `Cast(T, Var(x))` → x: T constraints.
 fn collect_constraints_cast_source(
     expr: &PreHirExpr,
@@ -227,7 +253,7 @@ fn collect_constraints_expr(
                     let bits = nir_type_bits(ty)
                         .or_else(|| expr_int_bits(lhs.as_ref(), known_binding_types))
                         .unwrap_or(32);
-                    if let PreHirExpr::Var(name) = lhs.as_ref() {
+                    if let PreHirExpr::Var(name) = strip_unsigned_view(lhs, bits) {
                         out.entry(name.clone())
                             .or_default()
                             .push(UseConstraint::LogicalShiftUnsigned { bits });

@@ -126,6 +126,96 @@ fn logical_shr_demotes_signed_param_to_unsigned() {
 }
 
 #[test]
+fn logical_shr_through_the_builders_unsigned_view_still_demotes_the_param() {
+    // The builder reads an `INT_RIGHT` operand as `(uint)x`. That view must
+    // not hide `x` from the logical-shift constraint: the param is demoted to
+    // `uint` exactly as for a bare `x >> k`, instead of staying `int` and
+    // gaining a cast at every use.
+    let i32_ty = NirType::Int {
+        bits: 32,
+        signed: true,
+    };
+    let u32_ty = NirType::Int {
+        bits: 32,
+        signed: false,
+    };
+    let body = vec![PreHirStmt::Assign {
+        lhs: PreHirLValue::Var("x".to_owned()),
+        rhs: PreHirExpr::Binary {
+            op: PreHirBinaryOp::Shr,
+            lhs: Box::new(PreHirExpr::Cast {
+                ty: u32_ty.clone(),
+                expr: Box::new(PreHirExpr::Var("x".to_owned())),
+            }),
+            rhs: Box::new(PreHirExpr::Const(1, u32_ty.clone())),
+            ty: i32_ty.clone(),
+        },
+    }];
+    let mut func = PreHirFunction {
+        name: "count_bits".to_owned(),
+        int_param_offsets: Vec::new(),
+        params: vec![make_typed_binding(
+            "x",
+            i32_ty.clone(),
+            NirBindingOrigin::ParamIndex(0),
+        )],
+        locals: vec![],
+        return_type: i32_ty,
+        surface_return_type_name: None,
+        body,
+        ..Default::default()
+    };
+    func.is_64bit = false;
+
+    assert!(apply_use_driven_type_infer_pass(&mut func));
+    assert_eq!(func.params[0].ty, u32_ty);
+}
+
+#[test]
+fn logical_shr_through_a_view_of_another_width_does_not_demote() {
+    // A `(uint)` view of a 64-bit binding is a truncation, not the same
+    // value: it is no evidence about the binding's own signedness.
+    let i64_ty = NirType::Int {
+        bits: 64,
+        signed: true,
+    };
+    let u32_ty = NirType::Int {
+        bits: 32,
+        signed: false,
+    };
+    let body = vec![PreHirStmt::Assign {
+        lhs: PreHirLValue::Var("x".to_owned()),
+        rhs: PreHirExpr::Binary {
+            op: PreHirBinaryOp::Shr,
+            lhs: Box::new(PreHirExpr::Cast {
+                ty: u32_ty.clone(),
+                expr: Box::new(PreHirExpr::Var("x".to_owned())),
+            }),
+            rhs: Box::new(PreHirExpr::Const(1, u32_ty.clone())),
+            ty: u32_ty,
+        },
+    }];
+    let mut func = PreHirFunction {
+        name: "f".to_owned(),
+        int_param_offsets: Vec::new(),
+        params: vec![make_typed_binding(
+            "x",
+            i64_ty.clone(),
+            NirBindingOrigin::ParamIndex(0),
+        )],
+        locals: vec![],
+        return_type: i64_ty.clone(),
+        surface_return_type_name: None,
+        body,
+        ..Default::default()
+    };
+    func.is_64bit = true;
+
+    apply_use_driven_type_infer_pass(&mut func);
+    assert_eq!(func.params[0].ty, i64_ty);
+}
+
+#[test]
 fn logical_shr_unsigned_constraint_reaches_param_through_copy_alias() {
     let i64_ty = NirType::Int {
         bits: 64,
