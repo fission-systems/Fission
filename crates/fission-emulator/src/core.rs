@@ -303,6 +303,18 @@ pub struct Emulator {
     /// a fault can leave the instruction un-retired -- see
     /// [`Self::deliver_memory_fault`].
     pub(crate) insn_checkpoint: Vec<(u64, u32, [u8; 8], [Option<u32>; 8])>,
+    /// Next monotonic translation-revision counter assigned to newly seen code shapes.
+    next_translation_revision: u64,
+    /// Cached code revision identities keyed by `(entry_pc, mapping_epoch, code_hash)`.
+    known_code_revisions:
+        std::collections::HashMap<(u64, u64, u64), crate::observe::CodeRevisionId>,
+    /// Latest code revision translated/run at each block entry PC.
+    latest_block_revisions: std::collections::HashMap<u64, crate::observe::CodeRevisionId>,
+    /// Code revision of the currently executing translation block.
+    active_block_revision: Option<crate::observe::CodeRevisionId>,
+    /// Instruction that began execution (`on_insn_attempt`) and awaits either
+    /// retirement (`on_insn_retire`) or fault attribution (`on_insn_fault`).
+    pending_attempted_insn: Option<(crate::observe::CodeRevisionId, u64, u32)>,
     /// Execution deadline, after which run loops halt with `RunOutcome::Interrupted`.
     pub deadline: Option<std::time::Instant>,
     /// Monotonic event ID generator for behavior attempt/completion correlation.
@@ -562,6 +574,11 @@ impl Emulator {
             last_fault: None,
             exit_signal: None,
             insn_checkpoint: Vec::new(),
+            next_translation_revision: 1,
+            known_code_revisions: std::collections::HashMap::new(),
+            latest_block_revisions: std::collections::HashMap::new(),
+            active_block_revision: None,
+            pending_attempted_insn: None,
             deadline: None,
             next_behavior_event_id: 1,
             blocked_syscall_events: BTreeMap::new(),
@@ -1507,23 +1524,124 @@ impl Emulator {
         }
     }
 
-    pub(crate) fn notify_translate(&mut self, entry_pc: u64, insns: &[(u64, u32)]) {
+    pub(crate) fn resolve_code_revision(
+        &mut self,
+        entry_pc: u64,
+        insns: &[crate::jit::compiler::GuestInsn],
+    ) -> crate::observe::CodeRevisionId {
+        let mapping_epoch = self.jit_cache.epoch();
+        let code_hash = self.hash_block_bytes(insns);
+        let key = (entry_pc, mapping_epoch, code_hash);
+        let rev = if let Some(&existing) = self.known_code_revisions.get(&key) {
+            existing
+        } else {
+            let translation_revision = self.next_translation_revision;
+            self.next_translation_revision = self.next_translation_revision.saturating_add(1);
+            let created = crate::observe::CodeRevisionId {
+                entry_pc,
+                mapping_epoch,
+                translation_revision,
+                code_hash,
+            };
+            self.known_code_revisions.insert(key, created);
+            created
+        };
+        self.latest_block_revisions.insert(entry_pc, rev);
+        rev
+    }
+
+    fn hash_block_bytes(&mut self, insns: &[crate::jit::compiler::GuestInsn]) -> u64 {
+        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+        let ram = self.state.ram_space();
+        for insn in insns {
+            for b in insn.pc.to_le_bytes() {
+                h ^= u64::from(b);
+                h = h.wrapping_mul(0x0100_0000_01b3);
+            }
+            for b in insn.len.to_le_bytes() {
+                h ^= u64::from(b);
+                h = h.wrapping_mul(0x0100_0000_01b3);
+            }
+            let len = usize::from(u16::try_from(insn.len).unwrap_or(16)).min(16);
+            if let Ok(bytes) = self.state.read_space(ram, insn.pc, len) {
+                for b in bytes {
+                    h ^= u64::from(b);
+                    h = h.wrapping_mul(0x0100_0000_01b3);
+                }
+            }
+        }
+        h
+    }
+
+    pub(crate) fn notify_translate_revision(
+        &mut self,
+        revision: crate::observe::CodeRevisionId,
+        insns: &[(u64, u32)],
+    ) {
+        self.latest_block_revisions
+            .insert(revision.entry_pc, revision);
         for o in &mut self.observers {
-            o.on_translate(entry_pc, insns);
+            o.on_translate_revision(revision, insns);
         }
     }
 
     pub(crate) fn notify_block(&mut self, pc: u64) {
+        if self.pending_attempted_insn.is_some() {
+            let faulted = self.memory_fault.is_some();
+            self.settle_pending_instruction(faulted);
+        }
+        let rev = self
+            .latest_block_revisions
+            .get(&pc)
+            .copied()
+            .or_else(|| self.jit_cache.block_revision(pc))
+            .unwrap_or_else(|| {
+                crate::observe::CodeRevisionId::untracked(pc, self.jit_cache.epoch())
+            });
+        self.active_block_revision = Some(rev);
         for o in &mut self.observers {
-            o.on_block(pc);
+            o.on_block_revision(rev);
         }
     }
 
     pub(crate) fn notify_insn(&mut self, pc: u64) {
-        self.current_insn_pc = pc;
-        for o in &mut self.observers {
-            o.on_insn(pc);
+        if self.memory_fault.is_some() {
+            self.settle_pending_instruction(true);
+            return;
         }
+        self.settle_pending_instruction(false);
+        self.current_insn_pc = pc;
+        let len = self.current_insn_len;
+        let rev = self
+            .active_block_revision
+            .or_else(|| self.latest_block_revisions.get(&pc).copied())
+            .unwrap_or_else(|| {
+                crate::observe::CodeRevisionId::untracked(pc, self.jit_cache.epoch())
+            });
+        self.pending_attempted_insn = Some((rev, pc, len));
+        for o in &mut self.observers {
+            o.on_insn_attempt(rev, pc, len);
+        }
+    }
+
+    pub(crate) fn settle_pending_instruction(&mut self, faulted: bool) {
+        let Some((rev, pc, len)) = self.pending_attempted_insn.take() else {
+            return;
+        };
+        if faulted {
+            for o in &mut self.observers {
+                o.on_insn_fault(rev, pc, len);
+            }
+        } else {
+            for o in &mut self.observers {
+                o.on_insn_retire(rev, pc, len);
+            }
+        }
+    }
+
+    pub(crate) fn finish_block_observation(&mut self, faulted: bool) {
+        self.settle_pending_instruction(faulted);
+        self.active_block_revision = None;
     }
 
     /// An indirect call or jump at `site` is about to go to `target`.
@@ -2958,12 +3076,18 @@ impl Emulator {
                     self.pc,
                     block.guest_insns
                 );
+                if let Some(rev) = self.jit_cache.block_revision(self.pc) {
+                    self.latest_block_revisions.insert(self.pc, rev);
+                    self.active_block_revision = Some(rev);
+                }
                 self.metrics.tbs_cache_hits += 1;
                 let func: extern "C" fn(*mut Emulator) -> u64 =
                     unsafe { std::mem::transmute(block.host_func_ptr) };
                 // inst_count is advanced inside the TB via jit_count_insn.
                 let next_pc = func(self as *mut _);
                 self.pc = next_pc;
+                let faulted = self.memory_fault.is_some();
+                self.finish_block_observation(faulted);
                 if let Some(error) = self.memory_fault.take() {
                     return self.memory_fault_after_block(error);
                 }
@@ -3004,15 +3128,20 @@ impl Emulator {
             last.pc.wrapping_add(last.len as u64)
         };
 
-        if !self.observers.is_empty() {
+        let code_revision = if !self.observers.is_empty() {
             let shape: Vec<(u64, u32)> = insns.iter().map(|i| (i.pc, i.len)).collect();
-            self.notify_translate(start_pc, &shape);
-        }
+            let rev = self.resolve_code_revision(start_pc, &insns);
+            self.notify_translate_revision(rev, &shape);
+            Some(rev)
+        } else {
+            None
+        };
 
         // Interpret when asked to, when there is no JIT for this host, or when
         // the JIT declines this particular block. Compiling is the fast path,
         // not the only one.
         if self.force_interpreter || self.jit.is_none() {
+            self.active_block_revision = code_revision;
             return self.run_block_interpreted(&insns);
         }
 
@@ -3038,6 +3167,7 @@ impl Emulator {
                 tracing::debug!(
                     "JIT declined TB@0x{start_pc:X} ({guest_insns} insns): {e:#} -- interpreting"
                 );
+                self.active_block_revision = code_revision;
                 return self.run_block_interpreted(&insns);
             }
         };
@@ -3065,6 +3195,10 @@ impl Emulator {
         // finalized code in `self.jit`'s module, which outlives the cache entry
         // and never frees code memory, compiled with the callback signature.
         unsafe { self.jit_cache.insert(start_pc, block.clone()) };
+        if let Some(rev) = code_revision {
+            self.jit_cache.set_block_revision(start_pc, rev);
+            self.active_block_revision = Some(rev);
+        }
 
         tracing::debug!(
             "JIT: compiled TB@0x{:X} ({} insns, {} bytes)",
@@ -3076,6 +3210,8 @@ impl Emulator {
             unsafe { std::mem::transmute(block.host_func_ptr) };
         let next_pc = func(self as *mut _);
         self.pc = next_pc;
+        let faulted = self.memory_fault.is_some();
+        self.finish_block_observation(faulted);
         if let Some(error) = self.memory_fault.take() {
             return self.memory_fault_after_block(error);
         }
@@ -3097,10 +3233,23 @@ impl Emulator {
     /// contract: `Ok(false)` means the run should stop.
     fn run_block_interpreted(&mut self, insns: &[crate::jit::compiler::GuestInsn]) -> Result<bool> {
         use crate::interp::InterpExit;
+        if !self.observers.is_empty() && !insns.is_empty() {
+            let entry_pc = insns[0].pc;
+            if self
+                .active_block_revision
+                .is_none_or(|rev| rev.entry_pc != entry_pc)
+            {
+                let rev = self.resolve_code_revision(entry_pc, insns);
+                let shape: Vec<(u64, u32)> = insns.iter().map(|i| (i.pc, i.len)).collect();
+                self.notify_translate_revision(rev, &shape);
+                self.active_block_revision = Some(rev);
+            }
+        }
         self.interpreted_blocks = self.interpreted_blocks.saturating_add(1);
         let exit = match self.interpret_translation_block(insns) {
             Ok(exit) => exit,
             Err(error) => {
+                self.finish_block_observation(true);
                 // The evaluator's own access failed. Name the instruction,
                 // as the JIT's callbacks do.
                 let pc = self.current_instruction_pc();
@@ -3115,6 +3264,8 @@ impl Emulator {
                 return Err(error.context(format!("at guest PC 0x{pc:X}")));
             }
         };
+        let faulted = self.memory_fault.is_some();
+        self.finish_block_observation(faulted);
         if let Some(error) = self.memory_fault.take() {
             return self.memory_fault_after_block(error);
         }
