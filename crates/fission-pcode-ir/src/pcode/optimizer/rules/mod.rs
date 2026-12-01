@@ -7,7 +7,7 @@
 //! - Comparison operations (EQUAL, LESS, etc.)
 //! - Constant folding for all operation types
 
-use super::passes::def_use::{DEFAULT_VARNODE_SIZE, DefUseTracker, OpRef};
+use super::passes::def_use::{DefUseTracker, OpRef};
 use crate::pcode::{
     PcodeBasicBlock, PcodeFunction, PcodeOp, PcodeOpcode, Varnode, truncate_to_varnode_width,
 };
@@ -480,19 +480,32 @@ impl OptimizationRules {
         if op.inputs.len() != 2 {
             return None;
         }
+        let out = op.output.as_ref()?;
+        if op.inputs[0].size == 0
+            || op.inputs[1].size == 0
+            || out.size == 0
+            || out.size != op.inputs[0].size
+        {
+            return None;
+        }
 
         // x << 0 => x
-        if op.inputs[1].is_zero() {
+        if op.inputs[1].size <= 8 && op.inputs[1].is_zero() {
             return Some(self.make_copy(op, &op.inputs[0]));
         }
 
         // Constant folding
         if op.inputs[0].is_constant && op.inputs[1].is_constant {
+            if op.inputs[0].size > 8 || op.inputs[1].size > 8 {
+                return None;
+            }
+            let bit_width = u64::from(op.inputs[0].size.saturating_mul(8));
             let shift = unsigned_value(&op.inputs[1]);
-            let result = u32::try_from(shift)
-                .ok()
-                .map_or(0, |s| safe_shl_u64(unsigned_value(&op.inputs[0]), s))
-                as i64;
+            let result = if shift >= bit_width {
+                0
+            } else {
+                safe_shl_u64(unsigned_value(&op.inputs[0]), shift as u32)
+            } as i64;
             return Some(self.make_constant(op, result));
         }
 
@@ -503,16 +516,32 @@ impl OptimizationRules {
         if op.inputs.len() != 2 {
             return None;
         }
+        let out = op.output.as_ref()?;
+        if op.inputs[0].size == 0
+            || op.inputs[1].size == 0
+            || out.size == 0
+            || out.size != op.inputs[0].size
+        {
+            return None;
+        }
 
         // x >> 0 => x
-        if op.inputs[1].is_zero() {
+        if op.inputs[1].size <= 8 && op.inputs[1].is_zero() {
             return Some(self.make_copy(op, &op.inputs[0]));
         }
 
         // Constant folding (unsigned shift)
         if op.inputs[0].is_constant && op.inputs[1].is_constant {
-            let result = unsigned_value(&op.inputs[0])
-                .wrapping_shr(unsigned_value(&op.inputs[1]) as u32) as i64;
+            if op.inputs[0].size > 8 || op.inputs[1].size > 8 {
+                return None;
+            }
+            let bit_width = u64::from(op.inputs[0].size.saturating_mul(8));
+            let shift = unsigned_value(&op.inputs[1]);
+            let result = if shift >= bit_width {
+                0
+            } else {
+                safe_shr_u64(unsigned_value(&op.inputs[0]), shift as u32)
+            } as i64;
             return Some(self.make_constant(op, result));
         }
 
@@ -523,16 +552,33 @@ impl OptimizationRules {
         if op.inputs.len() != 2 {
             return None;
         }
+        let out = op.output.as_ref()?;
+        if op.inputs[0].size == 0
+            || op.inputs[1].size == 0
+            || out.size == 0
+            || out.size != op.inputs[0].size
+        {
+            return None;
+        }
 
         // x >> 0 => x
-        if op.inputs[1].is_zero() {
+        if op.inputs[1].size <= 8 && op.inputs[1].is_zero() {
             return Some(self.make_copy(op, &op.inputs[0]));
         }
 
         // Constant folding (signed shift)
         if op.inputs[0].is_constant && op.inputs[1].is_constant {
-            let result =
-                signed_value(&op.inputs[0]).wrapping_shr(unsigned_value(&op.inputs[1]) as u32);
+            if op.inputs[0].size > 8 || op.inputs[1].size > 8 {
+                return None;
+            }
+            let lhs = signed_value(&op.inputs[0]);
+            let bit_width = u64::from(op.inputs[0].size.saturating_mul(8));
+            let shift = unsigned_value(&op.inputs[1]);
+            let result = if shift >= bit_width {
+                if lhs < 0 { -1 } else { 0 }
+            } else {
+                lhs >> (shift as u32)
+            };
             return Some(self.make_constant(op, result));
         }
 
@@ -817,37 +863,38 @@ impl OptimizationRules {
     /// RuleShiftBitops: Optimize shifts where all non-zero bits are shifted out
     /// Example: (V & 0xf000) << 4 => #0 (all bits shifted out of range)
     fn try_shift_bitops(&self, op: &PcodeOp, tracker: &DefUseTracker) -> Option<PcodeOp> {
-        // This rule applies to shift operations
-        let (is_left, shift_amt) = match op.opcode {
-            PcodeOpcode::IntLeft => {
-                if op.inputs.len() < 2 || !op.inputs[1].is_constant {
-                    return None;
-                }
-                (true, op.inputs[1].constant_val as u32)
-            }
-            PcodeOpcode::IntRight | PcodeOpcode::IntSRight => {
-                if op.inputs.len() < 2 || !op.inputs[1].is_constant {
-                    return None;
-                }
-                (false, op.inputs[1].constant_val as u32)
-            }
+        if op.inputs.len() != 2 || !op.inputs[1].is_constant {
+            return None;
+        }
+        let out = op.output.as_ref()?;
+        if op.inputs[0].size == 0
+            || op.inputs[1].size == 0
+            || out.size == 0
+            || op.inputs[0].size > 8
+            || op.inputs[1].size > 8
+            || out.size > 8
+            || out.size != op.inputs[0].size
+        {
+            return None;
+        }
+
+        let is_left = match op.opcode {
+            PcodeOpcode::IntLeft => true,
+            PcodeOpcode::IntRight | PcodeOpcode::IntSRight => false,
             _ => return None,
         };
+        let shift_amt = u32::try_from(unsigned_value(&op.inputs[1])).unwrap_or(u32::MAX);
 
         // Check if all non-zero bits would be shifted out
-        let input_nz = tracker.get_nz_mask(&op.inputs[0]);
-        let out_size = op
-            .output
-            .as_ref()
-            .map(|v| v.size)
-            .unwrap_or(DEFAULT_VARNODE_SIZE);
-        let out_mask = match out_size {
-            1 => 0xFF,
-            2 => 0xFFFF,
-            4 => 0xFFFF_FFFF,
-            8 => u64::MAX,
-            _ => u64::MAX,
-        };
+        let in_mask = truncate_to_varnode_width(u64::MAX, op.inputs[0].size);
+        let input_nz = tracker.get_nz_mask(&op.inputs[0]) & in_mask;
+        if op.opcode == PcodeOpcode::IntSRight {
+            let sign_bit = in_mask ^ (in_mask >> 1);
+            if (input_nz & sign_bit) != 0 {
+                return None;
+            }
+        }
+        let out_mask = truncate_to_varnode_width(u64::MAX, out.size);
 
         // Simulate the shift
         let shifted_nz = if is_left {
