@@ -1006,13 +1006,12 @@ impl<'a> PreviewBuilder<'a> {
         }
         let bits = vn.size.saturating_mul(8);
         // Only a bare binding has a declared sign that can disagree with the
-        // op; constants carry their own type. A computed operand (`rbx + 3`)
-        // is left as lowered. Measured on `x64_static_printf_malloc.elf`:
-        // wrapping computed operands in the view (as a cast, or by retyping
-        // the sum unsigned) turned `sub_1002ef0`'s size parameter from
-        // `long long` into `uint *`, through the type-flow solver, which this
-        // change does not touch. So a signed computed operand of a logical
-        // shift or unsigned divide keeps its signed type here, as on main.
+        // op; constants carry their own type. A computed operand is left as
+        // lowered: giving a computed `base + k` feeding a shift or unsigned
+        // divide an unsigned view (as a cast, or by retyping the sum) made the
+        // type-flow solver retype the scalar parameter that `base` came from
+        // as a pointer. A signed computed operand of a logical shift or an
+        // unsigned divide therefore keeps its signed type here (issue #1492).
         if bits == 0 || !matches!(expr, PreHirExpr::Var(_)) {
             return expr;
         }

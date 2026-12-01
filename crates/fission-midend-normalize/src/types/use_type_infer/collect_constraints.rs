@@ -253,10 +253,14 @@ fn collect_constraints_expr(
                     let bits = nir_type_bits(ty)
                         .or_else(|| expr_int_bits(lhs.as_ref(), known_binding_types))
                         .unwrap_or(32);
-                    if let PreHirExpr::Var(name) = strip_unsigned_view(lhs, bits) {
+                    if let PreHirExpr::Var(name) = lhs.as_ref() {
                         out.entry(name.clone())
                             .or_default()
                             .push(UseConstraint::LogicalShiftUnsigned { bits });
+                    } else if let PreHirExpr::Var(name) = strip_unsigned_view(lhs, bits) {
+                        out.entry(name.clone())
+                            .or_default()
+                            .push(UseConstraint::LogicalShiftViewUnsigned { bits });
                     }
                 }
                 PreHirBinaryOp::Add
