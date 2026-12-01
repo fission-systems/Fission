@@ -164,6 +164,17 @@ impl CancellationToken {
         Ok(())
     }
 
+    /// Cheap variant of [`Self::check`] for hot loops: reports an explicit
+    /// cancel or an already-latched timeout on this token or an ancestor, but
+    /// never reads the clock, so a deadline that has passed but not yet been
+    /// latched is not seen here.
+    fn is_latched(&self) -> bool {
+        if self.0.status.load(Ordering::Acquire) != STATE_ACTIVE {
+            return true;
+        }
+        self.0.parent.as_ref().is_some_and(Self::is_latched)
+    }
+
     /// Convenience helper returning `true` when [`Self::check`] fails.
     pub fn is_cancelled(&self) -> bool {
         self.check().is_err()
@@ -241,6 +252,40 @@ pub fn is_current_cancelled() -> bool {
     check_current_cancellation().is_err()
 }
 
+/// How many [`is_current_cancelled_hot`] calls share one clock read.
+const HOT_CHECK_CLOCK_INTERVAL: u32 = 128;
+
+thread_local! {
+    static HOT_CHECK_TICK: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// [`is_current_cancelled`] for inner loops that run millions of times per
+/// function. An explicit cancel (or a timeout another check already latched)
+/// is seen on every call; the wall-clock deadline is only read every
+/// [`HOT_CHECK_CLOCK_INTERVAL`] calls, because a clock read per call dominated
+/// the cost of the loops it guarded. With no deadline and no cancel the result
+/// is `false` on every call, so output is unaffected.
+pub fn is_current_cancelled_hot() -> bool {
+    ACTIVE_TOKEN
+        .try_with(|slot| {
+            let slot = slot.borrow();
+            let Some(token) = slot.as_ref() else {
+                return false;
+            };
+            let tick = HOT_CHECK_TICK.with(|tick| {
+                let next = tick.get().wrapping_add(1);
+                tick.set(next);
+                next
+            });
+            if tick % HOT_CHECK_CLOCK_INTERVAL == 0 {
+                token.is_cancelled()
+            } else {
+                token.is_latched()
+            }
+        })
+        .unwrap_or(false)
+}
+
 /// Remaining deadline from the current thread-local token, if any.
 pub fn current_remaining_timeout() -> Option<Duration> {
     current_cancellation_token().and_then(|token| token.remaining())
@@ -250,6 +295,29 @@ pub fn current_remaining_timeout() -> Option<Duration> {
 mod tests {
     use super::*;
     use std::panic::{AssertUnwindSafe, catch_unwind};
+
+    #[test]
+    fn hot_check_sees_explicit_cancel_at_once_and_a_deadline_within_one_interval() {
+        assert!(!is_current_cancelled_hot());
+        let token = CancellationToken::with_timeout(Duration::ZERO);
+        with_cancellation_scope(token, || {
+            // The deadline has passed; the clock is read at the latest by the
+            // interval-th call.
+            let seen = (0..HOT_CHECK_CLOCK_INTERVAL).any(|_| is_current_cancelled_hot());
+            assert!(seen, "an expired deadline must be seen within one interval");
+        });
+        let parent = CancellationToken::new();
+        let child = parent.child(None);
+        with_cancellation_scope(child, || {
+            assert!(!is_current_cancelled_hot());
+            parent.cancel();
+            assert!(
+                is_current_cancelled_hot(),
+                "an explicit cancel is seen on the very next call"
+            );
+        });
+        assert!(!is_current_cancelled_hot());
+    }
 
     #[test]
     fn explicit_cancel_trips_token_and_child() {

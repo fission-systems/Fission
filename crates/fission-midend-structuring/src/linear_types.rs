@@ -121,7 +121,7 @@ impl IfLoweringBudget {
         if self.tripped || !self.enabled {
             return self.tripped;
         }
-        if fission_core::cancellation::is_current_cancelled() {
+        if fission_core::cancellation::is_current_cancelled_hot() {
             self.tripped = true;
             return true;
         }
