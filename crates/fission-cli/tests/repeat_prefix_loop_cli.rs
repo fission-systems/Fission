@@ -40,6 +40,16 @@ fn count(code: &str, needle: &str) -> usize {
     code.matches(needle).count()
 }
 
+/// The direction flag is a one-byte value that `rep` steps by `8 - 16 * df`.
+/// Widening it to the 64-bit pointer type is spelled either `df` or
+/// `(unsigned long long)df`: the cast is the explicit zero-extension of a
+/// `uchar` and, unlike the bare operand, keeps `16 * df` a 64-bit product
+/// (a bare narrow operand makes C compute it in `int`). The step's presence
+/// in the loop is what these tests check, not that spelling.
+fn without_df_widening(code: &str) -> String {
+    code.replace("(unsigned long long)df", "df")
+}
+
 #[test]
 fn code_after_a_repeat_prefix_loop_survives() {
     let functions = decompile_all("x64_dyn_split_debug_test.elf");
@@ -85,10 +95,10 @@ fn a_repeat_prefix_loop_advances_its_pointers() {
     let functions = decompile_all("x64_dyn_split_debug_test.elf");
     // `rep stosq` writes through rdi and steps it by 8 (or -8 with DF set);
     // the step must be in the loop, or every iteration stores to one slot.
-    let init = &functions["__init_libc"];
+    let init = &without_df_widening(&functions["__init_libc"]);
     assert_eq!(count(init, " + 8 - 16 * df"), 1, "{init}");
     // `rep movsq` steps both rsi and rdi.
-    let memcpy = &functions["memcpy"];
+    let memcpy = &without_df_widening(&functions["memcpy"]);
     assert_eq!(
         count(memcpy, " + 8 - 16 * df") + count(memcpy, "-(16 * df)) + 8"),
         2,
