@@ -6878,3 +6878,220 @@ fn unlowerable_register_read_op_does_not_leave_its_width_on_the_parameter() {
     assert!(!builder.register_param_width_evidence.contains_key(&0));
     assert_eq!(builder.params[&0].ty, placeholder);
 }
+
+fn guarded_low_lane_loop_pcode(
+    cc_64_reg_offset: u64,
+    seed: i64,
+    use_xor_in_loop: bool,
+) -> (PcodeFunction, Varnode, Varnode) {
+    let wide_reg = register(RUST_SLEIGH_REGISTER_SPACE_ID, cc_64_reg_offset, 8);
+    let low_reg = register(RUST_SLEIGH_REGISTER_SPACE_ID, cc_64_reg_offset, 4);
+    let query_wide = register(REGISTER_SPACE_ID, cc_64_reg_offset, 8);
+    let cond = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x30, 1);
+
+    let mut entry = block_at(
+        0x1000,
+        0,
+        vec![
+            op(
+                0,
+                PcodeOpcode::Copy,
+                Some(wide_reg.clone()),
+                vec![constant(seed)],
+            ),
+            op(
+                1,
+                PcodeOpcode::CBranch,
+                None,
+                vec![constant(0x1020), cond.clone()],
+            ),
+        ],
+    );
+    entry.successors = vec![1, 2];
+
+    let mut loop_body_ops = Vec::new();
+    if use_xor_in_loop {
+        loop_body_ops.push(op(
+            2,
+            PcodeOpcode::IntXor,
+            Some(low_reg.clone()),
+            vec![low_reg.clone(), Varnode::constant(1, 4)],
+        ));
+    } else {
+        loop_body_ops.push(op(
+            2,
+            PcodeOpcode::IntAdd,
+            Some(low_reg.clone()),
+            vec![low_reg.clone(), Varnode::constant(1, 4)],
+        ));
+    }
+    loop_body_ops.push(op(
+        3,
+        PcodeOpcode::IntZExt,
+        Some(wide_reg.clone()),
+        vec![low_reg.clone()],
+    ));
+    loop_body_ops.push(op(
+        4,
+        PcodeOpcode::CBranch,
+        None,
+        vec![constant(0x1010), cond],
+    ));
+    let mut body = block_at(0x1010, 1, loop_body_ops);
+    body.successors = vec![1, 2];
+
+    let rsp = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x20, 8);
+    let exit = block_at(0x1020, 2, vec![op(5, PcodeOpcode::Return, None, vec![rsp])]);
+    (pcode_function(vec![entry, body, exit]), query_wide, low_reg)
+}
+
+#[test]
+fn guarded_loop_exit_recovers_common_low_lane_carrier_across_register_spaces() {
+    let (pcode, query_rax, eax) = guarded_low_lane_loop_pcode(0x0, 0x811c_9dc5, true);
+    let mut options = crate::midend::builder::materialize::test_support::test_options();
+    options.calling_convention = CallingConvention::SystemVAmd64;
+    let mut builder = PreviewBuilder::new(&pcode, &options, None);
+    builder.prepare_ssa_emission();
+
+    // Verify cross-space phi lookup detects the merge between entry seed and loop update.
+    assert!(
+        !builder.definition_is_sole_reaching(
+            &query_rax,
+            LoweringSite {
+                block_idx: 0,
+                op_idx: 0,
+            },
+            LoweringSite {
+                block_idx: 2,
+                op_idx: 0,
+            },
+        ),
+        "cross-space query on REGISTER_SPACE_ID must observe RUST_SLEIGH IDF phis"
+    );
+
+    let expected_name = builder
+        .sla_hw_name(eax.offset, eax.size)
+        .expect("eax hardware name");
+    builder.current_lowering_site = Some(LoweringSite {
+        block_idx: 2,
+        op_idx: 0,
+    });
+    let recovered = builder.loop_exit_materialized_register_binding(&query_rax);
+    assert!(
+        matches!(
+            recovered,
+            Some(PreHirExpr::Cast { ref expr, .. })
+                if matches!(expr.as_ref(), PreHirExpr::Var(name) if name == &expected_name)
+        ),
+        "expected widened low-lane carrier `{expected_name}`, got {recovered:?}"
+    );
+}
+
+#[test]
+fn guarded_loop_exit_rejects_low_lane_carrier_when_seed_upper_bits_are_nonzero() {
+    let (pcode, query_rax, _) = guarded_low_lane_loop_pcode(0x0, 0x1_0000_0001u64 as i64, true);
+    let mut options = crate::midend::builder::materialize::test_support::test_options();
+    options.calling_convention = CallingConvention::SystemVAmd64;
+    let mut builder = PreviewBuilder::new(&pcode, &options, None);
+    builder.prepare_ssa_emission();
+    builder.current_lowering_site = Some(LoweringSite {
+        block_idx: 2,
+        op_idx: 0,
+    });
+
+    let recovered = builder.loop_exit_materialized_register_binding(&query_rax);
+    assert!(
+        recovered.is_none(),
+        "nonzero upper 32 bits in 64-bit seed must reject 32-bit low-lane carrier substitution, got {recovered:?}"
+    );
+}
+
+#[test]
+fn guarded_loop_exit_returns_none_when_bypass_uses_disjoint_carrier() {
+    let rax = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x0, 8);
+    let query_rax = register(REGISTER_SPACE_ID, 0x0, 8);
+    let cond = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x30, 1);
+
+    let seed_op = op(0, PcodeOpcode::Copy, Some(rax.clone()), vec![constant(7)]);
+    let loop_op = op(
+        2,
+        PcodeOpcode::IntAdd,
+        Some(rax.clone()),
+        vec![rax.clone(), constant(1)],
+    );
+    let mut entry = block_at(
+        0x1000,
+        0,
+        vec![
+            seed_op.clone(),
+            op(
+                1,
+                PcodeOpcode::CBranch,
+                None,
+                vec![constant(0x1020), cond.clone()],
+            ),
+        ],
+    );
+    entry.successors = vec![1, 2];
+    let mut body = block_at(
+        0x1010,
+        1,
+        vec![
+            loop_op.clone(),
+            op(3, PcodeOpcode::CBranch, None, vec![constant(0x1010), cond]),
+        ],
+    );
+    body.successors = vec![1, 2];
+    let exit = block_at(0x1020, 2, vec![op(4, PcodeOpcode::Return, None, vec![rax])]);
+
+    let pcode = pcode_function(vec![entry, body, exit]);
+    let options = crate::midend::builder::materialize::test_support::test_options();
+    let mut builder = PreviewBuilder::new(&pcode, &options, None);
+    builder.materialized_vns.insert(
+        MaterializedVarnodeKey::new(seed_op.output.as_ref().unwrap(), &seed_op),
+        "entry_only".to_string(),
+    );
+    builder.materialized_vns.insert(
+        MaterializedVarnodeKey::new(loop_op.output.as_ref().unwrap(), &loop_op),
+        "loop_only".to_string(),
+    );
+    builder.ensure_live_register_binding("entry_only", 8);
+    builder.ensure_live_register_binding("loop_only", 8);
+    builder.current_lowering_site = Some(LoweringSite {
+        block_idx: 2,
+        op_idx: 0,
+    });
+
+    assert!(
+        builder
+            .loop_exit_materialized_register_binding(&query_rax)
+            .is_none(),
+        "disjoint per-path carriers must not invent a shared return variable"
+    );
+}
+
+#[test]
+fn aarch64_guarded_loop_exit_recovers_common_low_lane_carrier() {
+    let (pcode, query_x0, w0) = guarded_low_lane_loop_pcode(0x0, 0x1234, false);
+    let mut options = crate::midend::builder::materialize::test_support::test_options();
+    options.calling_convention = CallingConvention::AArch64;
+    let mut builder = PreviewBuilder::new(&pcode, &options, None);
+    builder.prepare_ssa_emission();
+
+    let expected_name = builder
+        .sla_hw_name(w0.offset, w0.size)
+        .expect("w0 hardware name");
+    builder.current_lowering_site = Some(LoweringSite {
+        block_idx: 2,
+        op_idx: 0,
+    });
+    let recovered = builder.loop_exit_materialized_register_binding(&query_x0);
+    assert!(
+        matches!(
+            recovered,
+            Some(PreHirExpr::Cast { ref expr, .. })
+                if matches!(expr.as_ref(), PreHirExpr::Var(name) if name == &expected_name)
+        ),
+        "expected AArch64 low-lane carrier `{expected_name}`, got {recovered:?}"
+    );
+}

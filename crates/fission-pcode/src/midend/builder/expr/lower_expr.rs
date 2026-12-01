@@ -866,6 +866,16 @@ impl<'a> PreviewBuilder<'a> {
         if let Some(name) = self.live_call_result_binding_for_return_register(vn) {
             return Ok(PreHirExpr::Var(name));
         }
+        // This rebuilds a merge at a loop's exit from the shape of the
+        // blocks leading into it -- an entry seed on one edge, a carried
+        // update or a copy into an alias on the other. A read that exactly
+        // one write reaches has no merge to rebuild, and taking one edge's
+        // copy for its value is wrong on the other edge.
+        if def_site.is_none()
+            && let Some(expr) = self.loop_exit_materialized_register_binding(vn)
+        {
+            return Ok(expr);
+        }
         // The definition reaching this use was settled as explicit before any
         // lowering began, so it ships as its own statement and this use is a
         // reference to it. Returning here is the point of the whole exercise:
@@ -900,16 +910,6 @@ impl<'a> PreviewBuilder<'a> {
         if !has_prior_local_def && let Some(name) = self.loop_body_carried_register_read_name(vn) {
             let name = self.ensure_live_register_binding(&name, vn.size);
             return Ok(PreHirExpr::Var(name));
-        }
-        // This rebuilds a merge at a loop's exit from the shape of the
-        // blocks leading into it -- an entry seed on one edge, a carried
-        // update or a copy into an alias on the other. A read that exactly
-        // one write reaches has no merge to rebuild, and taking one edge's
-        // copy for its value is wrong on the other edge.
-        if def_site.is_none()
-            && let Some(expr) = self.loop_exit_materialized_register_binding(vn)
-        {
-            return Ok(expr);
         }
         if let Some(expr) = self.try_lower_zero_extended_partial_register(vn, visiting)? {
             return Ok(expr);
