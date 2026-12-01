@@ -24,54 +24,78 @@ const MS_COFF_LOADER_NAME: &str = "MS Common Object File Format (COFF)";
 const ELF_LOADER_NAME: &str = "Executable and Linking Format (ELF)";
 const MACHO_LOADER_NAME: &str = "Mac OS X Mach-O";
 
+/// A Ghidra language identifier.
 #[derive(Debug, Clone, PartialEq, Eq, Archive, Deserialize, Serialize)]
 pub struct GhidraLanguageId(pub String);
 
+/// A compiler specification identifier.
 #[derive(Debug, Clone, PartialEq, Eq, Archive, Deserialize, Serialize)]
 pub struct CompilerSpecId(pub String);
 
+/// A language and compiler specification pair.
 #[derive(Debug, Clone, PartialEq, Eq, Archive, Deserialize, Serialize)]
 pub struct LanguageCompilerSpecPair {
+    /// The Ghidra language identifier.
     pub language_id: GhidraLanguageId,
+    /// The compiler specification identifier.
     pub compiler_spec_id: CompilerSpecId,
 }
 
+/// A load specification for a binary.
 #[derive(Debug, Clone, PartialEq, Eq, Archive, Deserialize, Serialize)]
 pub struct BinaryLoadSpec {
+    /// The binary format name.
     pub format: String,
+    /// The image base address.
     pub image_base: u64,
+    /// The selected language and compiler specification pair.
     pub pair: LanguageCompilerSpecPair,
+    /// Whether this load specification is preferred.
     pub preferred: bool,
+    /// The source of this load specification.
     pub source: String,
 }
 
+/// A descriptor for a target architecture.
 #[derive(Debug, Clone, PartialEq, Eq, Archive, Deserialize, Serialize)]
 pub struct ArchitectureDescriptor {
+    /// The processor name.
     pub processor: String,
+    /// The endianness.
     pub endian: String,
+    /// The bitness.
     pub bitness: u8,
+    /// Architecture variant name.
     pub variant: String,
+    /// Optional ABI name.
     pub abi: Option<String>,
+    /// Machine identifier as reported by the binary format.
     pub raw_machine: String,
 }
 
+/// Error returned when architecture selection cannot resolve a load spec.
 #[derive(Debug, Clone, Error, PartialEq, Eq)]
 pub enum ArchitectureSelectionError {
+    /// No supported machine was found for the format and machine.
     #[error("unsupported machine for {format}: {machine}")]
     UnsupportedMachine { format: String, machine: String },
+    /// More than one load spec matched the format and machine.
     #[error("ambiguous load spec for {format}: {machine}")]
     AmbiguousLoadSpec { format: String, machine: String },
+    /// No language was found for the format and machine.
     #[error("missing language for {format}: {machine}")]
     MissingLanguage { format: String, machine: String },
 }
 
 impl GhidraLanguageId {
+    /// Returns the language identifier as a string slice.
     pub fn as_str(&self) -> &str {
         &self.0
     }
 }
 
 impl CompilerSpecId {
+    /// Returns the compiler spec identifier as a string slice.
     pub fn as_str(&self) -> &str {
         &self.0
     }

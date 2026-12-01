@@ -27,6 +27,11 @@ use super::memory::{MemoryError, MemoryRegion};
 #[cfg_attr(not(any(target_os = "linux", target_os = "macos")), allow(dead_code))]
 pub(crate) mod trap;
 
+// Pure procfs start-time parsing and lifetime-token format for the Linux
+// backends; compiled everywhere so its tests run on every host.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub(crate) mod proc_identity;
+
 // The byte layouts the Windows backend reads; compiled everywhere so their
 // tests run on every host.
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
@@ -38,9 +43,9 @@ pub mod windows;
 #[cfg(target_os = "windows")]
 pub use windows::{WindowsDebugger as PlatformDebugger, WindowsMemory, enumerate_processes};
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 pub mod linux;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 pub use linux::{LinuxDebugger as PlatformDebugger, LinuxMemory, enumerate_processes};
 
 #[cfg(target_os = "macos")]
@@ -50,17 +55,19 @@ pub use macos::{MacOSDebugger as PlatformDebugger, MacOSMemory, enumerate_proces
 
 /// Platform-agnostic trait for process memory operations
 ///
-/// This trait defines the interface that all platform-specific memory
-/// implementations must provide. It enables writing platform-independent
-/// code that works with process memory.
+/// This trait defines the low-level byte-transfer primitive that all platform-specific
+/// memory backends must provide. Callers use [`crate::debug::memory::MemoryManager`] to
+/// enforce exact reads ([`read`](crate::debug::memory::MemoryManager::read)), explicit
+/// partial prefix reads ([`read_partial`](crate::debug::memory::MemoryManager::read_partial)),
+/// or gap-aware sparse acquisitions ([`read_sparse`](crate::debug::memory::MemoryManager::read_sparse)).
 ///
 /// # Example
 ///
 /// ```ignore
-/// use crate::debug::platform::PlatformMemory;
+/// use crate::debug::memory::MemoryManager;
 ///
-/// fn dump_memory<M: PlatformMemory>(mem: &M, address: u64) {
-///     if let Ok(data) = mem.read(address, 16) {
+/// fn dump_memory(mem: &MemoryManager, address: u64) {
+///     if let Ok(data) = mem.read_exact(address, 16) {
 ///         println!("{:?}", data);
 ///     }
 /// }
@@ -82,7 +89,9 @@ pub trait PlatformMemory: Send {
     /// * `buffer` - The buffer to read into
     ///
     /// # Returns
-    /// The number of bytes successfully read
+    /// The number of contiguous leading bytes transferred into `buffer[..count]`.
+    /// Implementations MUST return a count `<= buffer.len()` and MUST NOT expect
+    /// callers to treat unread tail bytes in `buffer[count..]` as observed data.
     fn read_into(&self, address: u64, buffer: &mut [u8]) -> Result<usize, MemoryError>;
 
     /// Write memory to the target process
@@ -113,7 +122,7 @@ pub trait PlatformMemory: Send {
 #[cfg(target_os = "windows")]
 pub type PlatformMemoryImpl = WindowsMemory;
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 pub type PlatformMemoryImpl = LinuxMemory;
 
 #[cfg(target_os = "macos")]
