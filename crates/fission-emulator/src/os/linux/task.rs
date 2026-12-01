@@ -132,11 +132,100 @@ struct GuestTask {
     status: TaskStatus,
 }
 
+/// Explicit guest-owned process identity tuple. Host PIDs, PPIDs, PGIDs, and
+/// SIDs are never inspected or forwarded into this struct.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GuestProcessIdentity {
+    pub pid: i32,
+    pub ppid: i32,
+    pub pgid: i32,
+    pub sid: i32,
+}
+
+impl Default for GuestProcessIdentity {
+    fn default() -> Self {
+        Self {
+            pid: 1000,
+            ppid: 1,
+            pgid: 1000,
+            sid: 1000,
+        }
+    }
+}
+
+impl GuestProcessIdentity {
+    /// Normalize any non-positive caller-supplied values to valid positive
+    /// synthetic guest IDs.
+    pub fn sanitized(self) -> Self {
+        let pid = self.pid.max(1);
+        Self {
+            pid,
+            ppid: self.ppid.max(1),
+            pgid: self.pgid.max(1),
+            sid: self.sid.max(1),
+        }
+    }
+}
+
+/// Coherent single-process lifecycle state transitions tracked by
+/// [`LinuxTaskScheduler`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum GuestProcessLifecycle {
+    #[default]
+    Running,
+    Exited {
+        status: u32,
+    },
+    Signaled {
+        signo: i32,
+    },
+    Deadlocked,
+}
+
+/// Explicit capability declaration for the Linux guest process & task subset.
+/// Unmodeled features fail with `-ENOSYS` or `-ESRCH` instead of fabricating
+/// self-matches or host access.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LinuxProcessCapabilities {
+    pub single_process_threads: bool,
+    pub task_directed_signals: bool,
+    pub process_directed_self_signals: bool,
+    pub process_group_signals: bool,
+    pub broadcast_signals: bool,
+    pub fork_and_vfork: bool,
+    pub execve: bool,
+    pub clone3: bool,
+    pub host_pid_or_signal_access: bool,
+}
+
+impl LinuxProcessCapabilities {
+    pub const SUPPORTED: Self = Self {
+        single_process_threads: true,
+        task_directed_signals: true,
+        process_directed_self_signals: true,
+        process_group_signals: false,
+        broadcast_signals: false,
+        fork_and_vfork: false,
+        execve: false,
+        clone3: false,
+        host_pid_or_signal_access: false,
+    };
+}
+
+impl Default for LinuxProcessCapabilities {
+    fn default() -> Self {
+        Self::SUPPORTED
+    }
+}
+
 /// Per-process cooperative thread state. `LinuxEnv` protects this with a
 /// mutex because its HLE interface is shared; guest execution itself remains
 /// single-host-thread and deterministic.
 #[derive(Default)]
 pub struct LinuxTaskScheduler {
+    process_identity: GuestProcessIdentity,
+    lifecycle: GuestProcessLifecycle,
+    process_pending_signals: u64,
     current_tid: Option<u64>,
     root_tid: Option<u64>,
     next_tid: u64,
@@ -146,6 +235,29 @@ pub struct LinuxTaskScheduler {
 }
 
 impl LinuxTaskScheduler {
+    /// Construct a scheduler anchored to an explicit guest process identity.
+    pub fn with_process_identity(identity: GuestProcessIdentity) -> Self {
+        Self {
+            process_identity: identity.sanitized(),
+            ..Self::default()
+        }
+    }
+
+    pub fn process_identity(&self) -> GuestProcessIdentity {
+        self.process_identity.sanitized()
+    }
+
+    pub fn lifecycle(&self) -> GuestProcessLifecycle {
+        self.lifecycle
+    }
+
+    pub fn capabilities(&self) -> LinuxProcessCapabilities {
+        LinuxProcessCapabilities::SUPPORTED
+    }
+
+    pub fn process_pending_signals(&self) -> u64 {
+        self.process_pending_signals
+    }
     /// Handle the Linux `clone` thread subset. Process-creation flags, unknown
     /// flags, `clone3`, and architectures without a declared clone ABI return
     /// `ENOSYS` before creating a partially configured task.
@@ -369,6 +481,145 @@ impl LinuxTaskScheduler {
         }
     }
 
+    /// Return the guest process ID (thread-group ID).
+    pub fn getpid(&mut self, emu: &mut Emulator) -> Result<HleResult> {
+        self.ensure_current(emu);
+        let pid = self.process_identity.sanitized().pid as u64;
+        emu.set_syscall_return(pid)?;
+        Ok(HleResult::Continue)
+    }
+
+    /// Return the guest parent process ID.
+    pub fn getppid(&mut self, emu: &mut Emulator) -> Result<HleResult> {
+        self.ensure_current(emu);
+        let ppid = self.process_identity.sanitized().ppid as u64;
+        emu.set_syscall_return(ppid)?;
+        Ok(HleResult::Continue)
+    }
+
+    /// Return the guest process group ID.
+    pub fn getpgrp(&mut self, emu: &mut Emulator) -> Result<HleResult> {
+        self.ensure_current(emu);
+        let pgid = self.process_identity.sanitized().pgid as u64;
+        emu.set_syscall_return(pgid)?;
+        Ok(HleResult::Continue)
+    }
+
+    /// Return the process group ID for `pid` (only self is modeled).
+    pub fn getpgid(&mut self, emu: &mut Emulator) -> Result<HleResult> {
+        self.ensure_current(emu);
+        let identity = self.process_identity.sanitized();
+        let pid = emu.syscall_arg(0) as i32;
+        if pid < 0 {
+            return set_errno(emu, EINVAL);
+        }
+        if pid == 0 || pid == identity.pid {
+            emu.set_syscall_return(identity.pgid as u64)?;
+            Ok(HleResult::Continue)
+        } else {
+            set_errno(emu, ESRCH)
+        }
+    }
+
+    /// Return the session ID for `pid` (only self is modeled).
+    pub fn getsid(&mut self, emu: &mut Emulator) -> Result<HleResult> {
+        self.ensure_current(emu);
+        let identity = self.process_identity.sanitized();
+        let pid = emu.syscall_arg(0) as i32;
+        if pid < 0 {
+            return set_errno(emu, EINVAL);
+        }
+        if pid == 0 || pid == identity.pid {
+            emu.set_syscall_return(identity.sid as u64)?;
+            Ok(HleResult::Continue)
+        } else {
+            set_errno(emu, ESRCH)
+        }
+    }
+
+    /// Deliver a process-directed signal via `kill(pid, sig)` using explicit
+    /// guest process identity. Unmodeled process-group (`pid == 0`,
+    /// `pid < -1` targeting our group) and broadcast (`pid == -1`) targets fail
+    /// explicitly with `-ENOSYS` instead of falling back to self, and
+    /// nonexistent PIDs return `-ESRCH`.
+    pub fn kill(&mut self, emu: &mut Emulator) -> Result<HleResult> {
+        self.ensure_current(emu);
+        let identity = self.process_identity.sanitized();
+        let pid = emu.syscall_arg(0) as i32;
+        let signo = emu.syscall_arg(1) as i32;
+
+        if !(0..=64).contains(&signo) {
+            return set_errno(emu, EINVAL);
+        }
+
+        if pid == -1 || pid == 0 {
+            return set_errno(emu, ENOSYS);
+        }
+        if pid < -1 {
+            if pid.checked_neg() == Some(identity.pgid) {
+                return set_errno(emu, ENOSYS);
+            }
+            return set_errno(emu, ESRCH);
+        }
+        if pid != identity.pid {
+            return set_errno(emu, ESRCH);
+        }
+
+        emu.set_syscall_return(0)?;
+        if signo == 0 {
+            return Ok(HleResult::Continue);
+        }
+
+        let bit = 1u64 << (signo as u32 - 1);
+        let uncatchable = signo == 9 || signo == 19;
+        if uncatchable || emu.signals.blocked & bit == 0 {
+            emu.raise_signal(signo);
+            return Ok(HleResult::Continue);
+        }
+
+        let current_tid = self.current_tid.unwrap_or(0);
+        let candidate_tid = self.tasks.iter().find_map(|(&tid, task)| {
+            (tid != current_tid
+                && !matches!(task.status, TaskStatus::Exited(_))
+                && task.context.signals.blocked & bit == 0)
+                .then_some(tid)
+        });
+
+        if let Some(target_tid) = candidate_tid {
+            self.queue_task_signal(target_tid, signo, emu);
+        } else {
+            self.process_pending_signals |= bit;
+        }
+        Ok(HleResult::Continue)
+    }
+
+    /// Terminate the entire guest thread group coherently with masked 8-bit exit status.
+    pub fn exit_group(&mut self, emu: &mut Emulator) -> Result<HleResult> {
+        self.ensure_current(emu);
+        let code = (emu.syscall_arg(0) as u32) & 0xff;
+        for task in self.tasks.values_mut() {
+            if !matches!(task.status, TaskStatus::Exited(_)) {
+                task.status = TaskStatus::Exited(code);
+            }
+        }
+        self.runnable.clear();
+        self.futex_waiters.clear();
+        self.current_tid = None;
+        self.lifecycle = GuestProcessLifecycle::Exited { status: code };
+        tracing::info!("exit_group({}) terminated guest process", code);
+        Ok(HleResult::Halt(code))
+    }
+
+    /// Move any pending process-directed signals now unblocked on the active task
+    /// into its pending mask (delivered once per signal bit).
+    pub fn deliver_unblocked_process_signals(&mut self, emu: &mut Emulator) {
+        let deliverable = self.process_pending_signals & !emu.signals.blocked;
+        if deliverable != 0 {
+            self.process_pending_signals &= !deliverable;
+            emu.signals.pending |= deliverable;
+        }
+    }
+
     /// Return the identity of the currently running guest task.
     pub fn gettid(&mut self, emu: &mut Emulator) -> Result<HleResult> {
         self.ensure_current(emu);
@@ -388,7 +639,7 @@ impl LinuxTaskScheduler {
     }
 
     /// Terminate one Linux guest task. The process ends only after every task
-    /// exits; `exit_group` remains a process-wide halt in `LinuxEnv`.
+    /// exits; `exit_group` terminates all tasks in the group immediately.
     pub fn exit_thread(&mut self, emu: &mut Emulator) -> Result<HleResult> {
         self.ensure_current(emu);
         let tid = self.current_tid.expect("ensure_current set the root task");
@@ -405,50 +656,82 @@ impl LinuxTaskScheduler {
         self.schedule_or_deadlock(emu)
     }
 
-    /// Deliver a signal to one modeled guest task. A signal interrupts an
-    /// unmasked futex wait and is delivered when that task is scheduled again.
+    /// Deliver a signal to one modeled guest task via `tkill(tid, sig)`.
     pub fn tkill(&mut self, emu: &mut Emulator) -> Result<HleResult> {
         self.ensure_current(emu);
-        let target_tid = emu.syscall_arg(0);
+        let raw_tid = emu.syscall_arg(0) as i32;
         let signo = emu.syscall_arg(1) as i32;
-        let Some(target) = self.tasks.get_mut(&target_tid) else {
-            return set_errno(emu, ESRCH);
-        };
-        if matches!(target.status, TaskStatus::Exited(_)) {
-            return set_errno(emu, ESRCH);
-        }
-        if !(0..=64).contains(&signo) {
+        if raw_tid <= 0 || !(0..=64).contains(&signo) {
             return set_errno(emu, EINVAL);
+        }
+        let target_tid = raw_tid as u64;
+        if !self.is_live_task(target_tid) {
+            return set_errno(emu, ESRCH);
         }
         emu.set_syscall_return(0)?;
         if signo == 0 {
             return Ok(HleResult::Continue);
         }
-
-        if target_tid == self.current_tid.unwrap_or(0) {
-            emu.raise_signal(signo);
-            return Ok(HleResult::Continue);
-        }
-
-        let bit = 1u64 << (signo as u32 - 1);
-        target.context.signals.pending |= bit;
-        let should_interrupt = matches!(target.status, TaskStatus::FutexWait { .. })
-            && target.context.signals.blocked & bit == 0;
-        if should_interrupt {
-            self.make_runnable(target_tid, (-EINTR) as u64, emu);
-        }
+        self.queue_task_signal(target_tid, signo, emu);
         Ok(HleResult::Continue)
     }
 
+    /// Deliver a signal to `tid` strictly within thread group `tgid` (`tgkill`).
+    pub fn tgkill(&mut self, emu: &mut Emulator) -> Result<HleResult> {
+        self.ensure_current(emu);
+        let tgid = emu.syscall_arg(0) as i32;
+        let raw_tid = emu.syscall_arg(1) as i32;
+        let signo = emu.syscall_arg(2) as i32;
+        if tgid <= 0 || raw_tid <= 0 || !(0..=64).contains(&signo) {
+            return set_errno(emu, EINVAL);
+        }
+        if tgid != self.process_identity.sanitized().pid {
+            return set_errno(emu, ESRCH);
+        }
+        let target_tid = raw_tid as u64;
+        if !self.is_live_task(target_tid) {
+            return set_errno(emu, ESRCH);
+        }
+        emu.set_syscall_return(0)?;
+        if signo == 0 {
+            return Ok(HleResult::Continue);
+        }
+        self.queue_task_signal(target_tid, signo, emu);
+        Ok(HleResult::Continue)
+    }
+
+    fn is_live_task(&self, tid: u64) -> bool {
+        self.tasks
+            .get(&tid)
+            .is_some_and(|task| !matches!(task.status, TaskStatus::Exited(_)))
+    }
+
+    fn queue_task_signal(&mut self, target_tid: u64, signo: i32, emu: &mut Emulator) {
+        if target_tid == self.current_tid.unwrap_or(0) {
+            emu.raise_signal(signo);
+            return;
+        }
+        let Some(target) = self.tasks.get_mut(&target_tid) else {
+            return;
+        };
+        let bit = 1u64 << (signo as u32 - 1);
+        target.context.signals.pending |= bit;
+        let uncatchable = signo == 9 || signo == 19;
+        let should_interrupt = matches!(target.status, TaskStatus::FutexWait { .. })
+            && (uncatchable || target.context.signals.blocked & bit == 0);
+        if should_interrupt {
+            self.make_runnable(target_tid, (-EINTR) as u64, emu);
+        }
+    }
+
     fn ensure_current(&mut self, emu: &mut Emulator) {
-        let tid = self
-            .current_tid
-            .unwrap_or_else(|| emu.current_tid.max(1000));
+        let leader_tid = u64::from(self.process_identity.sanitized().pid as u32);
+        let tid = self.current_tid.unwrap_or(leader_tid);
         self.current_tid = Some(tid);
         if self.root_tid.is_none() {
-            self.root_tid = Some(tid);
+            self.root_tid = Some(leader_tid);
         }
-        self.next_tid = self.next_tid.max(tid.saturating_add(1));
+        self.next_tid = self.next_tid.max(leader_tid.saturating_add(1));
         self.tasks.entry(tid).or_insert_with(|| GuestTask {
             context: ThreadContext::capture(emu, emu.pc),
             status: TaskStatus::Running,
@@ -460,8 +743,9 @@ impl LinuxTaskScheduler {
     }
 
     fn allocate_tid(&mut self) -> u64 {
-        if self.next_tid < 1001 {
-            self.next_tid = 1001;
+        let min_child = u64::from(self.process_identity.sanitized().pid as u32).saturating_add(1);
+        if self.next_tid < min_child {
+            self.next_tid = min_child;
         }
         let tid = self.next_tid;
         self.next_tid = self.next_tid.saturating_add(1);
@@ -506,6 +790,7 @@ impl LinuxTaskScheduler {
         let context = task.context.clone();
         self.current_tid = Some(tid);
         context.restore(tid, emu)?;
+        self.deliver_unblocked_process_signals(emu);
         emu.pc_override = Some(context.registers.pc);
         Ok(HleResult::Schedule)
     }
@@ -549,9 +834,11 @@ impl LinuxTaskScheduler {
                         })
                 })
                 .unwrap_or(0);
+            self.lifecycle = GuestProcessLifecycle::Exited { status: code };
             return Ok(HleResult::Halt(code));
         }
 
+        self.lifecycle = GuestProcessLifecycle::Deadlocked;
         emu.metrics.exit_reason = Some("guest_deadlock".into());
         Ok(HleResult::Deadlock)
     }

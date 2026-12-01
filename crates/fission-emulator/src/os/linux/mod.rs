@@ -12,6 +12,7 @@ pub mod task;
 pub use dynlink::{DynlinkInfo, DynlinkMode};
 pub use image_info::{ImageInfo, ProcessArgs};
 pub use signal::{DeliverResult, SigAction, SignalState};
+pub use task::{GuestProcessIdentity, GuestProcessLifecycle, LinuxProcessCapabilities};
 
 use crate::core::Emulator;
 use crate::os::env::{HleResult, OsEnvironment};
@@ -42,6 +43,10 @@ pub struct LinuxEnv {
 
 impl LinuxEnv {
     pub fn new() -> Self {
+        Self::with_process_identity(GuestProcessIdentity::default())
+    }
+
+    pub fn with_process_identity(identity: GuestProcessIdentity) -> Self {
         let mut simos = SimOS::new();
 
         // Register Libc Procedures
@@ -125,8 +130,31 @@ impl LinuxEnv {
         Self {
             simos,
             plt_lazy: std::sync::Mutex::new(None),
-            task_scheduler: std::sync::Mutex::new(task::LinuxTaskScheduler::default()),
+            task_scheduler: std::sync::Mutex::new(task::LinuxTaskScheduler::with_process_identity(
+                identity,
+            )),
         }
+    }
+
+    pub fn process_identity(&self) -> GuestProcessIdentity {
+        self.task_scheduler
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .process_identity()
+    }
+
+    pub fn process_lifecycle(&self) -> GuestProcessLifecycle {
+        self.task_scheduler
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .lifecycle()
+    }
+
+    pub fn process_capabilities(&self) -> LinuxProcessCapabilities {
+        self.task_scheduler
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .capabilities()
     }
 
     /// Install a lazy PLT table (called after shared-lib load when lazy bind is on).
@@ -139,7 +167,10 @@ impl LinuxEnv {
         emu: &mut Emulator,
         syscall: u64,
     ) -> Option<Result<HleResult>> {
-        if !matches!(syscall, 24 | 56 | 60 | 186 | 200 | 202 | 218) {
+        if !matches!(
+            syscall,
+            14 | 24 | 39 | 56 | 60 | 62 | 110 | 111 | 121 | 124 | 186 | 200 | 202 | 218 | 231 | 234
+        ) {
             return None;
         }
         let mut scheduler = self
@@ -147,13 +178,29 @@ impl LinuxEnv {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         Some(match syscall {
+            14 => {
+                use crate::os::procedure::SimProcedure;
+                let res = syscall::SysRtSigprocmask.run(emu);
+                if res.is_ok() {
+                    scheduler.deliver_unblocked_process_signals(emu);
+                }
+                res
+            }
             24 => scheduler.sched_yield(emu),
+            39 => scheduler.getpid(emu),
             56 => scheduler.clone_thread(emu),
             60 => scheduler.exit_thread(emu),
+            62 => scheduler.kill(emu),
+            110 => scheduler.getppid(emu),
+            111 => scheduler.getpgrp(emu),
+            121 => scheduler.getpgid(emu),
+            124 => scheduler.getsid(emu),
             186 => scheduler.gettid(emu),
             200 => scheduler.tkill(emu),
             202 => scheduler.futex(emu),
             218 => scheduler.set_tid_address(emu),
+            231 => scheduler.exit_group(emu),
+            234 => scheduler.tgkill(emu),
             _ => unreachable!("task syscall was filtered above"),
         })
     }
