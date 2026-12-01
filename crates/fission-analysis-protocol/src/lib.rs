@@ -6,26 +6,39 @@
 
 use serde::{Deserialize, Serialize};
 
+/// A function entry returned by `list`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FnEntry {
+    /// Address of the function.
     pub addr: u64,
+    /// Name of the function.
     pub name: String,
+    /// Whether the function is an import.
     pub is_import: bool,
+    /// Whether the function is an export.
     pub is_export: bool,
+    /// Whether the function is a thunk.
     pub is_thunk: bool,
+    /// Size of the function.
     pub size: u64,
+    /// Calling convention of the function, if known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub calling_convention: Option<String>,
+    /// Return type of the function, if known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub return_type: Option<String>,
+    /// Parameter types of the function.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub parameter_types: Vec<String>,
+    /// Source of the function's symbol, if known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub symbol_source: Option<String>,
 }
 
+/// Response containing discovered functions.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FunctionsResponse {
+    /// Discovered functions.
     pub functions: Vec<FnEntry>,
     /// Always `false` from the CLI, which finishes discovery before printing.
     /// Kept so `list --json` keeps the key it has always carried.
@@ -33,8 +46,10 @@ pub struct FunctionsResponse {
     pub analyzing: bool,
 }
 
+/// An edge in the call graph.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CallGraphEdge {
+    /// Address of the caller.
     pub caller_addr: u64,
     pub callee_addr: u64,
     #[serde(default)]
