@@ -7,6 +7,9 @@
 //! Note: Requires ptrace attachment or same-user ownership for access.
 
 use super::super::PlatformMemory;
+use super::super::proc_identity::{
+    ProcessIdentityStatus, linux_lifetime_token, read_proc_start_time,
+};
 use crate::debug::memory::{MemoryError, MemoryProtection, MemoryRegion};
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
@@ -59,12 +62,50 @@ fn parse_process_mappings(content: &str, path: &str) -> (Vec<LinuxProcessMapping
 pub struct LinuxMemory {
     /// Target process ID
     target_pid: Option<u32>,
+    /// Start time from `/proc/{pid}/stat` captured on `open_process` to detect PID reuse.
+    expected_start_time: Option<u64>,
 }
 
 impl LinuxMemory {
     /// Create a new Linux memory manager
     pub fn new() -> Self {
-        Self { target_pid: None }
+        Self {
+            target_pid: None,
+            expected_start_time: None,
+        }
+    }
+
+    /// Return a stable process lifetime token derived from PID and procfs start time.
+    ///
+    /// `None` when no process is open or its start time could not be read
+    /// (see [`Self::identity_status`]).
+    pub fn process_lifetime_token(&self) -> Option<String> {
+        let pid = self.target_pid?;
+        let start_time = self.expected_start_time?;
+        Some(linux_lifetime_token(pid, start_time))
+    }
+
+    /// Whether reads are checked against PID reuse. `Unverified` means no
+    /// start time was readable at `open_process`: reads then proceed
+    /// *unchecked* and no lifetime token exists.
+    pub(crate) fn identity_status(&self) -> ProcessIdentityStatus {
+        ProcessIdentityStatus::from_start_time(self.expected_start_time)
+    }
+
+    fn verify_process_identity(&self, pid: u32, address: u64) -> Result<(), MemoryError> {
+        // `Unverified` cannot be checked and is reported through
+        // `identity_status()` / the absent lifetime token; it is not an error
+        // here so a process whose procfs stat is unreadable stays usable.
+        let ProcessIdentityStatus::Verified {
+            start_time: expected,
+        } = self.identity_status()
+        else {
+            return Ok(());
+        };
+        match read_proc_start_time(pid) {
+            Some(actual) if actual == expected => Ok(()),
+            _ => Err(MemoryError::ProcessExited { address }),
+        }
     }
 
     /// Get the target PID if set
@@ -167,11 +208,11 @@ impl Default for LinuxMemory {
 
 impl PlatformMemory for LinuxMemory {
     fn open_process(&mut self, pid: u32) -> Result<(), MemoryError> {
-        // On Linux, we just store the PID and access /proc/{pid}/mem on demand
-        // Could add validation that the process exists here
+        // On Linux, we record PID and procfs `starttime` to guard against PID reuse.
         let maps_path = Self::proc_maps_path(pid);
         if std::path::Path::new(&maps_path).exists() {
             self.target_pid = Some(pid);
+            self.expected_start_time = read_proc_start_time(pid);
             Ok(())
         } else {
             Err(MemoryError::ReadFailed {
@@ -183,11 +224,20 @@ impl PlatformMemory for LinuxMemory {
 
     fn read_into(&self, address: u64, buffer: &mut [u8]) -> Result<usize, MemoryError> {
         let pid = self.get_pid()?;
+        self.verify_process_identity(pid, address)?;
+        if buffer.is_empty() {
+            return Ok(0);
+        }
         let mem_path = Self::proc_mem_path(pid);
 
-        let mut file = File::open(&mem_path).map_err(|e| MemoryError::ReadFailed {
-            address,
-            reason: format!("Failed to open {}: {}", mem_path, e),
+        let mut file = File::open(&mem_path).map_err(|e| match e.kind() {
+            std::io::ErrorKind::PermissionDenied => MemoryError::AccessDenied { address },
+            std::io::ErrorKind::NotFound => MemoryError::ProcessExited { address },
+            _ if matches!(e.raw_os_error(), Some(3)) => MemoryError::ProcessExited { address },
+            _ => MemoryError::ReadFailed {
+                address,
+                reason: format!("Failed to open {}: {}", mem_path, e),
+            },
         })?;
 
         file.seek(SeekFrom::Start(address))
@@ -196,16 +246,25 @@ impl PlatformMemory for LinuxMemory {
                 reason: format!("Seek failed: {}", e),
             })?;
 
-        let bytes_read = file.read(buffer).map_err(|e| MemoryError::ReadFailed {
-            address,
-            reason: format!("Read failed: {}", e),
+        let bytes_read = file.read(buffer).map_err(|e| match e.raw_os_error() {
+            Some(13) => MemoryError::AccessDenied { address }, // EACCES
+            Some(3) => MemoryError::ProcessExited { address }, // ESRCH
+            Some(5 | 14) => MemoryError::Unmapped {
+                address,
+                size: buffer.len(),
+            }, // EIO / EFAULT
+            _ => MemoryError::ReadFailed {
+                address,
+                reason: format!("Read failed: {}", e),
+            },
         })?;
 
-        Ok(bytes_read)
+        crate::debug::memory::checked_transfer_len(address, buffer.len(), bytes_read)
     }
 
     fn write(&self, address: u64, data: &[u8]) -> Result<usize, MemoryError> {
         let pid = self.get_pid()?;
+        self.verify_process_identity(pid, address)?;
         let mem_path = Self::proc_mem_path(pid);
 
         let mut file = OpenOptions::new()
@@ -232,6 +291,7 @@ impl PlatformMemory for LinuxMemory {
 
     fn query_regions(&self) -> Result<Vec<MemoryRegion>, MemoryError> {
         let pid = self.get_pid()?;
+        self.verify_process_identity(pid, 0)?;
         let maps_path = Self::proc_maps_path(pid);
 
         let (mappings, _) = read_process_mappings(pid).map_err(|e| MemoryError::ReadFailed {
@@ -264,7 +324,9 @@ impl PlatformMemory for LinuxMemory {
 
 #[cfg(test)]
 mod tests {
-    use super::{LinuxMemory, decode_proc_maps_path, parse_process_mappings};
+    use super::{
+        LinuxMemory, ProcessIdentityStatus, decode_proc_maps_path, parse_process_mappings,
+    };
 
     #[test]
     fn proc_maps_parser_preserves_file_coordinates_and_decodes_path() {
@@ -315,5 +377,18 @@ mod tests {
     #[test]
     fn proc_maps_path_decoder_leaves_non_escape_backslashes_alone() {
         assert_eq!(decode_proc_maps_path("/tmp/a\\name"), "/tmp/a\\name");
+    }
+
+    #[test]
+    fn a_memory_manager_with_no_start_time_reports_unverified_and_no_token() {
+        let mut memory = LinuxMemory::new();
+        memory.target_pid = Some(1234);
+        assert_eq!(memory.identity_status(), ProcessIdentityStatus::Unverified);
+        assert_eq!(memory.process_lifetime_token(), None);
+        memory.expected_start_time = Some(55);
+        assert_eq!(
+            memory.process_lifetime_token().as_deref(),
+            Some("linux-proc-start:1234:55")
+        );
     }
 }

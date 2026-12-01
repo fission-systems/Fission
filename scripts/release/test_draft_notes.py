@@ -72,9 +72,9 @@ class RenderTests(unittest.TestCase):
         self.assertIn(draft_notes.TODO_MARKER, section(empty, "Known limitations"))
 
     def test_the_quality_block_is_left_for_the_maintainer(self):
-        quality = section(self.notes, "Quality (full DecBench sweep)")
+        quality = section(self.notes, "Quality (full FreshBench sweep)")
         self.assertIn(draft_notes.TODO_MARKER, quality)
-        self.assertIn("ADR 0018", quality)
+        self.assertIn("ADR 0019", quality)
 
 
 class EvidenceTests(unittest.TestCase):
@@ -206,8 +206,8 @@ class RerunTests(unittest.TestCase):
             {"author": "m", "body": "", "labels": [], "number": 111, "title": "fix: one more"}
         )
         again = draft_notes.render(newer, "v1.2.0", filled)
-        self.assertIn("| GED exact | 31,982 | 32,560 |", section(again, "Quality (full DecBench sweep)"))
-        self.assertNotIn(draft_notes.TODO_MARKER, section(again, "Quality (full DecBench sweep)"))
+        self.assertIn("| GED exact | 31,982 | 32,560 |", section(again, "Quality (full FreshBench sweep)"))
+        self.assertNotIn(draft_notes.TODO_MARKER, section(again, "Quality (full FreshBench sweep)"))
         self.assertIn("- fix: one more (#111)", section(again, "Correctness Fixes"))
 
     def test_candidate_record_names_the_pinned_sha(self):
@@ -241,6 +241,15 @@ class ReleaseYmlTests(unittest.TestCase):
         self.assertEqual(categories, expected)
         excluded = re.search(r"exclude:\n    labels:\n((?:      - .+\n)+)", text).group(1)
         self.assertEqual(set(re.findall(r"- (.+)", excluded)), set(draft_notes.SKIP_LABELS))
+
+    def test_install_table_lists_every_platform_archive_the_release_builds(self):
+        # v0.5.0 shipped the Android archive (#1458) while the drafted table
+        # still listed five targets; cd.yml's digest list is what is attached.
+        text = (HERE.parents[1] / ".github" / "workflows" / "cd.yml").read_text(encoding="utf-8")
+        block = re.search(r"targets=\(\n(.*?)\n\s*\)", text, re.DOTALL).group(1)
+        built = {name for name in block.split() if re.fullmatch(r"fission-.+\.(tar\.gz|zip)", name)}
+        built.discard("fission-resources.tar.gz")
+        self.assertEqual(built, {archive for _, archive in draft_notes.ARCHIVES})
 
 
 if __name__ == "__main__":

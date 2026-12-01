@@ -131,7 +131,7 @@ impl<'a> PreviewBuilder<'a> {
             .param_slot_for_varnode(output)
             .is_some_and(|index| index < self.named_entry_param_arity())
             && !self.loop_carried_output_has_prior_definition(output)
-            && let Some(name) = self.register_param(output)
+            && let Some(name) = self.register_param_for_write(output)
         {
             return Some(name);
         }
@@ -468,7 +468,7 @@ impl<'a> PreviewBuilder<'a> {
         if self.abi_state().param_slot_for_varnode(output).is_some()
             && !self.loop_carried_output_has_prior_definition(output)
         {
-            return self.register_param(output);
+            return self.register_param_for_write(output);
         }
         let stack_seed = self.loop_carried_stack_param_seed_name(block_idx, output);
         let hw_name = self.loop_carried_hardware_register_name(output);

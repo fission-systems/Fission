@@ -46,6 +46,48 @@ fn supported_bit_width(width_bits: u32) -> bool {
     (1..=64).contains(&width_bits)
 }
 
+/// The top-level bit-vector widths of a constructor's operands, when both are
+/// `1..=64`-bit bit-vectors by [`SymExpr::get_sort`]; `None` disables folding.
+///
+/// This reads only the operands' top-level sorts (as `get_bit_width` always
+/// did), not a validation of each subtree: constructors run on every node an
+/// emulator builds, and validating both subtrees made building a chain of `n`
+/// nodes cost `O(n^2)` validator walks. It is enough because the only rules
+/// that keep a sort-guarded fold are those that keep the operand: a constant
+/// fold reads two constants, and `x + 0 => x` keeps `x` -- an ill-formed `x`
+/// is still ill-formed afterwards and is rejected where it is used. The rules
+/// that *drop* an operand (`a - a`, `a ^ a`, `0 & b`, `a == a`, `a != a`)
+/// validate it with [`pair_is_pure_supported_bv`] first.
+fn pair_bv_widths(a: &SymExpr, b: &SymExpr) -> Option<(u32, u32)> {
+    match (a.get_sort(), b.get_sort()) {
+        (Sort::BitVector(wa), Sort::BitVector(wb))
+            if supported_bit_width(wa) && supported_bit_width(wb) =>
+        {
+            Some((wa, wb))
+        }
+        _ => None,
+    }
+}
+
+fn pair_is_pure_supported_bv(a: &SymExpr, b: &SymExpr) -> Option<u32> {
+    let mut env = crate::validate::VarSortEnv::new();
+    let wa = crate::validate::is_pure_supported_bv(a, &mut env).ok()?;
+    let wb = crate::validate::is_pure_supported_bv(b, &mut env).ok()?;
+    Some(wa.max(wb))
+}
+
+/// A sort's bit width as [`SymExpr::get_bit_width`] reports it: the element
+/// width of an array, `0` for an array of arrays.
+fn sort_bit_width(sort: &Sort) -> u32 {
+    match sort {
+        Sort::BitVector(bits) | Sort::Float(bits) => *bits,
+        Sort::Array { range, .. } => match range.as_ref() {
+            Sort::BitVector(bits) | Sort::Float(bits) => *bits,
+            Sort::Array { .. } => 0,
+        },
+    }
+}
+
 fn signed_value(value: u64, width_bits: u32) -> i128 {
     match width_bits {
         0 => 0,
@@ -159,6 +201,219 @@ pub enum SymExpr {
     },
 }
 
+/// Supported IEEE 754 binary floating-point formats for concrete folding.
+///
+/// Unsupported widths (such as 16, 80, or 128 bits) are rejected rather than
+/// widened or inferred as 64-bit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum FloatFormat {
+    Binary32,
+    Binary64,
+}
+
+impl FloatFormat {
+    pub const fn from_width_bits(width: u32) -> Option<Self> {
+        match width {
+            32 => Some(Self::Binary32),
+            64 => Some(Self::Binary64),
+            _ => None,
+        }
+    }
+
+    pub const fn width_bits(self) -> u32 {
+        match self {
+            Self::Binary32 => 32,
+            Self::Binary64 => 64,
+        }
+    }
+
+    pub const fn canonical_qnan_bits(self) -> u64 {
+        match self {
+            Self::Binary32 => 0x7fc0_0000,
+            Self::Binary64 => 0x7ff8_0000_0000_0000,
+        }
+    }
+}
+
+/// Rounding mode assumed when folding concrete IEEE 754 operations.
+///
+/// Fission currently models only round-to-nearest ties-to-even (native IEEE 754
+/// default in Rust `f32`/`f64` arithmetic on IEEE-compliant targets without
+/// host-level directed rounding overrides); operations that cannot guarantee
+/// this profile must disable folding via [`FpFoldProfile::NO_ARITHMETIC_FOLD`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum FloatRoundingMode {
+    RoundNearestTiesToEven,
+}
+
+/// Policy for NaN inputs and NaN-producing operations during constant folding.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum NanFoldPolicy {
+    /// Leave any expression whose operand or result is NaN unfolded (`FAdd`,
+    /// `FDiv`, etc.) so downstream proof consumers preserve bit-pattern
+    /// uncertainty instead of proving a spurious equality against one chosen
+    /// NaN bit payload.
+    PreserveUncertainty,
+    /// Fold NaN results to the format's canonical quiet NaN pattern
+    /// (`0x7fc0_0000` for Binary32, `0x7ff8_0000_0000_0000` for Binary64).
+    /// Only valid when the caller explicitly accepts non-unique NaN payloads.
+    CanonicalQuiet,
+}
+
+/// Explicit semantics profile gating concrete floating-point folding.
+///
+/// Exception/sticky status flags (invalid, divide-by-zero, overflow,
+/// underflow, inexact) are not produced by AST nodes under any profile.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct FpFoldProfile {
+    pub rounding: FloatRoundingMode,
+    pub fold_arithmetic: bool,
+    pub fold_predicates: bool,
+    pub nan_policy: NanFoldPolicy,
+}
+
+impl FpFoldProfile {
+    /// Default conservative profile: native target-width IEEE 754 RNE for
+    /// finite/zero/subnormal/infinity results, while keeping NaN inputs and
+    /// NaN-producing operations symbolic to preserve payload uncertainty.
+    pub const STRICT_IEEE754_RNE: Self = Self {
+        rounding: FloatRoundingMode::RoundNearestTiesToEven,
+        fold_arithmetic: true,
+        fold_predicates: true,
+        nan_policy: NanFoldPolicy::PreserveUncertainty,
+    };
+
+    /// Disable arithmetic folding completely while retaining numeric
+    /// comparison folding under IEEE 754 value semantics.
+    pub const NO_ARITHMETIC_FOLD: Self = Self {
+        rounding: FloatRoundingMode::RoundNearestTiesToEven,
+        fold_arithmetic: false,
+        fold_predicates: true,
+        nan_policy: NanFoldPolicy::PreserveUncertainty,
+    };
+}
+
+impl Default for FpFoldProfile {
+    fn default() -> Self {
+        Self::STRICT_IEEE754_RNE
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+enum ConcreteFloat {
+    F32(f32),
+    F64(f64),
+}
+
+impl ConcreteFloat {
+    fn from_expr(e: &SymExpr) -> Option<Self> {
+        match e {
+            SymExpr::Const { val, size } => match FloatFormat::from_width_bits(*size)? {
+                FloatFormat::Binary32 => {
+                    Some(Self::F32(f32::from_bits((*val & 0xffff_ffff) as u32)))
+                }
+                FloatFormat::Binary64 => Some(Self::F64(f64::from_bits(*val))),
+            },
+            _ => None,
+        }
+    }
+
+    fn is_nan(self) -> bool {
+        match self {
+            Self::F32(x) => x.is_nan(),
+            Self::F64(x) => x.is_nan(),
+        }
+    }
+
+    fn format(self) -> FloatFormat {
+        match self {
+            Self::F32(_) => FloatFormat::Binary32,
+            Self::F64(_) => FloatFormat::Binary64,
+        }
+    }
+
+    fn to_expr(self, nan_policy: NanFoldPolicy) -> Option<SymExpr> {
+        if self.is_nan() {
+            return match nan_policy {
+                NanFoldPolicy::PreserveUncertainty => None,
+                NanFoldPolicy::CanonicalQuiet => Some(SymExpr::Const {
+                    val: self.format().canonical_qnan_bits(),
+                    size: self.format().width_bits(),
+                }),
+            };
+        }
+        let (val, size) = match self {
+            Self::F32(x) => (u64::from(x.to_bits()), 32),
+            Self::F64(x) => (x.to_bits(), 64),
+        };
+        Some(SymExpr::Const { val, size })
+    }
+}
+
+/// Format of a float or matching bit-pattern operand, when supported (`Binary32`
+/// or `Binary64`); returns `None` rather than inferring `Binary64` on unknown widths.
+pub fn checked_float_format(e: &SymExpr) -> Option<FloatFormat> {
+    match e.get_sort() {
+        Sort::Float(sz) | Sort::BitVector(sz) => FloatFormat::from_width_bits(sz),
+        Sort::Array { .. } => None,
+    }
+}
+
+fn fold_float_binop(
+    a: &SymExpr,
+    b: &SymExpr,
+    profile: FpFoldProfile,
+    f32_op: fn(f32, f32) -> f32,
+    f64_op: fn(f64, f64) -> f64,
+) -> Option<SymExpr> {
+    if !profile.fold_arithmetic {
+        return None;
+    }
+    let _ = profile.rounding;
+    let res = match (ConcreteFloat::from_expr(a)?, ConcreteFloat::from_expr(b)?) {
+        (ConcreteFloat::F32(x), ConcreteFloat::F32(y)) => {
+            if profile.nan_policy == NanFoldPolicy::PreserveUncertainty
+                && (x.is_nan() || y.is_nan())
+            {
+                return None;
+            }
+            ConcreteFloat::F32(f32_op(x, y))
+        }
+        (ConcreteFloat::F64(x), ConcreteFloat::F64(y)) => {
+            if profile.nan_policy == NanFoldPolicy::PreserveUncertainty
+                && (x.is_nan() || y.is_nan())
+            {
+                return None;
+            }
+            ConcreteFloat::F64(f64_op(x, y))
+        }
+        _ => return None,
+    };
+    res.to_expr(profile.nan_policy)
+}
+
+fn fold_float_pred(
+    a: &SymExpr,
+    b: &SymExpr,
+    profile: FpFoldProfile,
+    f32_pred: fn(f32, f32) -> bool,
+    f64_pred: fn(f64, f64) -> bool,
+) -> Option<SymExpr> {
+    if !profile.fold_predicates {
+        return None;
+    }
+    let _ = profile.rounding;
+    let flag = match (ConcreteFloat::from_expr(a)?, ConcreteFloat::from_expr(b)?) {
+        (ConcreteFloat::F32(x), ConcreteFloat::F32(y)) => f32_pred(x, y),
+        (ConcreteFloat::F64(x), ConcreteFloat::F64(y)) => f64_pred(x, y),
+        _ => return None,
+    };
+    Some(SymExpr::Const {
+        val: u64::from(flag),
+        size: 1,
+    })
+}
+
 impl SymExpr {
     /// Create a bitvector variable. `width_bits` is measured in bits.
     pub fn new_var(name: &str, width_bits: u32) -> Self {
@@ -192,10 +447,10 @@ impl SymExpr {
     }
 
     pub fn new_add(a: SymExpr, b: SymExpr) -> Self {
-        if !supported_bit_width(a.get_bit_width()) || !supported_bit_width(b.get_bit_width()) {
+        let Some((wa, wb)) = pair_bv_widths(&a, &b) else {
             return Self::Add(Box::new(a), Box::new(b));
-        }
-        let width_bits = a.get_bit_width().max(b.get_bit_width());
+        };
+        let width_bits = wa.max(wb);
         match (&a, &b) {
             (Self::Const { val: v1, size: s1 }, Self::Const { val: v2, size: s2 }) => {
                 // The payload as lowering reads it: `size` bits and no more.
@@ -205,19 +460,19 @@ impl SymExpr {
                     size: width_bits,
                 }
             }
-            (Self::Const { val: 0, size }, _) if *size <= b.get_bit_width() => b,
-            (_, Self::Const { val: 0, size }) if *size <= a.get_bit_width() => a,
+            (Self::Const { val: 0, size }, _) if *size <= wb => b,
+            (_, Self::Const { val: 0, size }) if *size <= wa => a,
             _ => Self::Add(Box::new(a), Box::new(b)),
         }
     }
 
     pub fn new_sub(a: SymExpr, b: SymExpr) -> Self {
-        if !supported_bit_width(a.get_bit_width()) || !supported_bit_width(b.get_bit_width()) {
+        let Some((wa, _wb)) = pair_bv_widths(&a, &b) else {
             return Self::Sub(Box::new(a), Box::new(b));
-        }
-        let width_bits = a.get_bit_width().max(b.get_bit_width());
+        };
         match (&a, &b) {
             (Self::Const { val: v1, size: s1 }, Self::Const { val: v2, size: s2 }) => {
+                let width_bits = (*s1).max(*s2);
                 // The payload as lowering reads it: `size` bits and no more.
                 let (v1, v2) = (v1 & bitvector_mask(*s1), v2 & bitvector_mask(*s2));
                 Self::Const {
@@ -225,20 +480,26 @@ impl SymExpr {
                     size: width_bits,
                 }
             }
-            (_, Self::Const { val: 0, size }) if *size <= a.get_bit_width() => a,
-            (a_expr, b_expr) if a_expr == b_expr => Self::Const {
-                val: 0,
-                size: width_bits,
-            },
+            (_, Self::Const { val: 0, size }) if *size <= wa => a,
+            (a_expr, b_expr) if a_expr == b_expr => {
+                if let Some(width_bits) = pair_is_pure_supported_bv(a_expr, b_expr) {
+                    Self::Const {
+                        val: 0,
+                        size: width_bits,
+                    }
+                } else {
+                    Self::Sub(Box::new(a), Box::new(b))
+                }
+            }
             _ => Self::Sub(Box::new(a), Box::new(b)),
         }
     }
 
     pub fn new_and(a: SymExpr, b: SymExpr) -> Self {
-        if !supported_bit_width(a.get_bit_width()) || !supported_bit_width(b.get_bit_width()) {
+        let Some((wa, wb)) = pair_bv_widths(&a, &b) else {
             return Self::And(Box::new(a), Box::new(b));
-        }
-        let width_bits = a.get_bit_width().max(b.get_bit_width());
+        };
+        let width_bits = wa.max(wb);
         match (&a, &b) {
             (Self::Const { val: v1, size: s1 }, Self::Const { val: v2, size: s2 }) => {
                 // The payload as lowering reads it: `size` bits and no more.
@@ -248,24 +509,26 @@ impl SymExpr {
                     size: width_bits,
                 }
             }
-            (Self::Const { val: 0, .. }, _) => Self::Const {
-                val: 0,
-                size: width_bits,
-            },
-            (_, Self::Const { val: 0, .. }) => Self::Const {
-                val: 0,
-                size: width_bits,
-            },
-            (a, b) if a == b => a.clone(),
+            (Self::Const { val: 0, .. }, _) | (_, Self::Const { val: 0, .. }) => {
+                if let Some(pure_width) = pair_is_pure_supported_bv(&a, &b) {
+                    Self::Const {
+                        val: 0,
+                        size: pure_width,
+                    }
+                } else {
+                    Self::And(Box::new(a), Box::new(b))
+                }
+            }
+            (a_expr, b_expr) if a_expr == b_expr => a.clone(),
             _ => Self::And(Box::new(a), Box::new(b)),
         }
     }
 
     pub fn new_xor(a: SymExpr, b: SymExpr) -> Self {
-        if !supported_bit_width(a.get_bit_width()) || !supported_bit_width(b.get_bit_width()) {
+        let Some((wa, wb)) = pair_bv_widths(&a, &b) else {
             return Self::Xor(Box::new(a), Box::new(b));
-        }
-        let width_bits = a.get_bit_width().max(b.get_bit_width());
+        };
+        let width_bits = wa.max(wb);
         match (&a, &b) {
             (Self::Const { val: v1, size: s1 }, Self::Const { val: v2, size: s2 }) => {
                 // The payload as lowering reads it: `size` bits and no more.
@@ -275,18 +538,35 @@ impl SymExpr {
                     size: width_bits,
                 }
             }
-            (Self::Const { val: 0, size }, _) if *size <= b.get_bit_width() => b,
-            (_, Self::Const { val: 0, size }) if *size <= a.get_bit_width() => a,
-            (a, b) if a == b => Self::Const {
-                val: 0,
-                size: width_bits,
-            },
+            (Self::Const { val: 0, size }, _) if *size <= wb => b,
+            (_, Self::Const { val: 0, size }) if *size <= wa => a,
+            (a_expr, b_expr) if a_expr == b_expr => {
+                if let Some(pure_width) = pair_is_pure_supported_bv(a_expr, b_expr) {
+                    Self::Const {
+                        val: 0,
+                        size: pure_width,
+                    }
+                } else {
+                    Self::Xor(Box::new(a), Box::new(b))
+                }
+            }
             _ => Self::Xor(Box::new(a), Box::new(b)),
         }
     }
 
     pub fn new_not(a: SymExpr) -> Self {
-        let width_bits = a.get_bit_width();
+        // Keeps `a`, so the top-level sort is all a fold needs (see
+        // `pair_bv_widths`).
+        let Sort::BitVector(width_bits) = a.get_sort() else {
+            let w = a.get_bit_width();
+            return Self::Xor(
+                Box::new(a),
+                Box::new(Self::Const {
+                    val: bitvector_mask(w),
+                    size: w,
+                }),
+            );
+        };
         if !supported_bit_width(width_bits) {
             return Self::Xor(
                 Box::new(a),
@@ -302,15 +582,20 @@ impl SymExpr {
                 size: *size,
             },
             _ => {
-                let size = a.get_bit_width();
-                let mask = bitvector_mask(size);
-                Self::new_xor(a, Self::Const { val: mask, size })
+                let mask = bitvector_mask(width_bits);
+                Self::new_xor(
+                    a,
+                    Self::Const {
+                        val: mask,
+                        size: width_bits,
+                    },
+                )
             }
         }
     }
 
     pub fn new_eq(a: SymExpr, b: SymExpr) -> Self {
-        if !supported_bit_width(a.get_bit_width()) || !supported_bit_width(b.get_bit_width()) {
+        if pair_bv_widths(&a, &b).is_none() {
             return Self::Eq(Box::new(a), Box::new(b));
         }
         match (&a, &b) {
@@ -322,13 +607,19 @@ impl SymExpr {
                     size: 1,
                 }
             }
-            (a_expr, b_expr) if a_expr == b_expr => Self::Const { val: 1, size: 1 },
+            (a_expr, b_expr) if a_expr == b_expr => {
+                if pair_is_pure_supported_bv(a_expr, b_expr).is_some() {
+                    Self::Const { val: 1, size: 1 }
+                } else {
+                    Self::Eq(Box::new(a), Box::new(b))
+                }
+            }
             _ => Self::Eq(Box::new(a), Box::new(b)),
         }
     }
 
     pub fn new_neq(a: SymExpr, b: SymExpr) -> Self {
-        if !supported_bit_width(a.get_bit_width()) || !supported_bit_width(b.get_bit_width()) {
+        if pair_bv_widths(&a, &b).is_none() {
             return Self::Neq(Box::new(a), Box::new(b));
         }
         match (&a, &b) {
@@ -340,13 +631,19 @@ impl SymExpr {
                     size: 1,
                 }
             }
-            (a_expr, b_expr) if a_expr == b_expr => Self::Const { val: 0, size: 1 },
+            (a_expr, b_expr) if a_expr == b_expr => {
+                if pair_is_pure_supported_bv(a_expr, b_expr).is_some() {
+                    Self::Const { val: 0, size: 1 }
+                } else {
+                    Self::Neq(Box::new(a), Box::new(b))
+                }
+            }
             _ => Self::Neq(Box::new(a), Box::new(b)),
         }
     }
 
     pub fn new_ult(a: SymExpr, b: SymExpr) -> Self {
-        if !supported_bit_width(a.get_bit_width()) || !supported_bit_width(b.get_bit_width()) {
+        if pair_bv_widths(&a, &b).is_none() {
             return Self::Ult(Box::new(a), Box::new(b));
         }
         match (&a, &b) {
@@ -364,7 +661,10 @@ impl SymExpr {
 
     /// Signed less-than: interpret both sides as two's-complement signed integers.
     pub fn new_slt(a: SymExpr, b: SymExpr) -> Self {
-        if !supported_bit_width(a.get_bit_width()) || !supported_bit_width(b.get_bit_width()) {
+        let Some((wa, wb)) = pair_bv_widths(&a, &b) else {
+            return Self::Slt(Box::new(a), Box::new(b));
+        };
+        if wa != wb {
             return Self::Slt(Box::new(a), Box::new(b));
         }
         match (&a, &b) {
@@ -383,7 +683,10 @@ impl SymExpr {
     }
 
     pub fn new_sle(a: SymExpr, b: SymExpr) -> Self {
-        if !supported_bit_width(a.get_bit_width()) || !supported_bit_width(b.get_bit_width()) {
+        let Some((wa, wb)) = pair_bv_widths(&a, &b) else {
+            return Self::Sle(Box::new(a), Box::new(b));
+        };
+        if wa != wb {
             return Self::Sle(Box::new(a), Box::new(b));
         }
         match (&a, &b) {
@@ -407,7 +710,8 @@ impl SymExpr {
     }
 
     /// Construct a float-sorted variable. IEEE circuits currently require a
-    /// 32- or 64-bit payload; other widths are preserved and lower as Unknown.
+    /// 32- or 64-bit payload; other widths are preserved cleanly in `get_sort()`
+    /// and rejected by [`checked_float_format`] / folding constructors.
     pub fn new_float_var(name: &str, width_bits: u32) -> Self {
         let id = VAR_COUNTER.fetch_add(1, Ordering::SeqCst);
         Self::Var {
@@ -417,77 +721,44 @@ impl SymExpr {
         }
     }
 
-    fn float_size_of(e: &SymExpr) -> u32 {
-        match e.get_sort() {
-            Sort::Float(sz) | Sort::BitVector(sz) => {
-                if sz == 32 || sz == 64 {
-                    sz
-                } else {
-                    64
-                }
-            }
-            _ => 64,
-        }
-    }
-
-    fn as_f64_bits(e: &SymExpr) -> Option<(f64, u32)> {
-        match e {
-            Self::Const {
-                val,
-                size: width_bits @ (32 | 64),
-            } => {
-                let f = if *width_bits == 32 {
-                    f32::from_bits(*val as u32) as f64
-                } else {
-                    f64::from_bits(*val)
-                };
-                Some((f, *width_bits))
-            }
-            _ => None,
-        }
-    }
-
-    fn fconst(val: f64, size: u32) -> Self {
-        let bits = if size == 32 {
-            (val as f32).to_bits() as u64
-        } else {
-            val.to_bits()
-        };
-        Self::Const { val: bits, size }
+    pub fn new_fadd_with_profile(a: SymExpr, b: SymExpr, profile: FpFoldProfile) -> Self {
+        fold_float_binop(&a, &b, profile, |x, y| x + y, |x, y| x + y)
+            .unwrap_or_else(|| Self::FAdd(Box::new(a), Box::new(b)))
     }
 
     pub fn new_fadd(a: SymExpr, b: SymExpr) -> Self {
-        match (Self::as_f64_bits(&a), Self::as_f64_bits(&b)) {
-            (Some((x, sz)), Some((y, other_sz))) if sz == other_sz => Self::fconst(x + y, sz),
-            _ => Self::FAdd(Box::new(a), Box::new(b)),
-        }
+        Self::new_fadd_with_profile(a, b, FpFoldProfile::STRICT_IEEE754_RNE)
+    }
+
+    pub fn new_fsub_with_profile(a: SymExpr, b: SymExpr, profile: FpFoldProfile) -> Self {
+        fold_float_binop(&a, &b, profile, |x, y| x - y, |x, y| x - y)
+            .unwrap_or_else(|| Self::FSub(Box::new(a), Box::new(b)))
     }
 
     pub fn new_fsub(a: SymExpr, b: SymExpr) -> Self {
-        match (Self::as_f64_bits(&a), Self::as_f64_bits(&b)) {
-            (Some((x, sz)), Some((y, other_sz))) if sz == other_sz => Self::fconst(x - y, sz),
-            _ => Self::FSub(Box::new(a), Box::new(b)),
-        }
+        Self::new_fsub_with_profile(a, b, FpFoldProfile::STRICT_IEEE754_RNE)
+    }
+
+    pub fn new_fmul_with_profile(a: SymExpr, b: SymExpr, profile: FpFoldProfile) -> Self {
+        fold_float_binop(&a, &b, profile, |x, y| x * y, |x, y| x * y)
+            .unwrap_or_else(|| Self::FMul(Box::new(a), Box::new(b)))
     }
 
     pub fn new_fmul(a: SymExpr, b: SymExpr) -> Self {
-        match (Self::as_f64_bits(&a), Self::as_f64_bits(&b)) {
-            (Some((x, sz)), Some((y, other_sz))) if sz == other_sz => Self::fconst(x * y, sz),
-            _ => Self::FMul(Box::new(a), Box::new(b)),
-        }
+        Self::new_fmul_with_profile(a, b, FpFoldProfile::STRICT_IEEE754_RNE)
+    }
+
+    pub fn new_fdiv_with_profile(a: SymExpr, b: SymExpr, profile: FpFoldProfile) -> Self {
+        fold_float_binop(&a, &b, profile, |x, y| x / y, |x, y| x / y)
+            .unwrap_or_else(|| Self::FDiv(Box::new(a), Box::new(b)))
     }
 
     pub fn new_fdiv(a: SymExpr, b: SymExpr) -> Self {
-        match (Self::as_f64_bits(&a), Self::as_f64_bits(&b)) {
-            (Some((x, sz)), Some((y, other_sz))) if sz == other_sz => Self::fconst(x / y, sz),
-            _ => Self::FDiv(Box::new(a), Box::new(b)),
-        }
+        Self::new_fdiv_with_profile(a, b, FpFoldProfile::STRICT_IEEE754_RNE)
     }
 
     /// Negation flips the sign bit and touches nothing else -- on the bit
-    /// pattern, as lowering does. Going through `f64` to negate a 32-bit
-    /// constant quieted a signalling NaN on the way, so the folded constant
-    /// and the circuit disagreed about the payload.
+    /// pattern, as lowering does, preserving sNaN/qNaN payloads intact.
     pub fn new_fneg(a: SymExpr) -> Self {
         match a {
             Self::Const {
@@ -515,60 +786,111 @@ impl SymExpr {
         }
     }
 
-    pub fn new_fsqrt(a: SymExpr) -> Self {
-        match Self::as_f64_bits(&a) {
-            Some((x, sz)) => Self::fconst(x.sqrt(), sz),
-            None => Self::FSqrt(Box::new(a)),
+    pub fn new_fsqrt_with_profile(a: SymExpr, profile: FpFoldProfile) -> Self {
+        if profile.fold_arithmetic {
+            let _ = profile.rounding;
+            if let Some(cf) = ConcreteFloat::from_expr(&a) {
+                let folded = match cf {
+                    ConcreteFloat::F32(x)
+                        if !(profile.nan_policy == NanFoldPolicy::PreserveUncertainty
+                            && x.is_nan()) =>
+                    {
+                        ConcreteFloat::F32(x.sqrt()).to_expr(profile.nan_policy)
+                    }
+                    ConcreteFloat::F64(x)
+                        if !(profile.nan_policy == NanFoldPolicy::PreserveUncertainty
+                            && x.is_nan()) =>
+                    {
+                        ConcreteFloat::F64(x.sqrt()).to_expr(profile.nan_policy)
+                    }
+                    _ => None,
+                };
+                if let Some(expr) = folded {
+                    return expr;
+                }
+            }
         }
+        Self::FSqrt(Box::new(a))
+    }
+
+    pub fn new_fsqrt(a: SymExpr) -> Self {
+        Self::new_fsqrt_with_profile(a, FpFoldProfile::STRICT_IEEE754_RNE)
+    }
+
+    /// IEEE 754 numeric equality (`+0.0 == -0.0`, `NaN != NaN`), distinct from
+    /// raw bitvector equality (`Self::new_eq`).
+    pub fn new_feq_with_profile(a: SymExpr, b: SymExpr, profile: FpFoldProfile) -> Self {
+        fold_float_pred(&a, &b, profile, |x, y| x == y, |x, y| x == y)
+            .unwrap_or_else(|| Self::FEq(Box::new(a), Box::new(b)))
     }
 
     pub fn new_feq(a: SymExpr, b: SymExpr) -> Self {
-        match (Self::as_f64_bits(&a), Self::as_f64_bits(&b)) {
-            (Some((x, x_width)), Some((y, y_width))) if x_width == y_width => Self::Const {
-                val: u64::from(x == y),
-                size: 1,
-            },
-            _ => Self::FEq(Box::new(a), Box::new(b)),
-        }
+        Self::new_feq_with_profile(a, b, FpFoldProfile::STRICT_IEEE754_RNE)
+    }
+
+    /// IEEE 754 numeric inequality (`NaN != NaN` is true).
+    pub fn new_fneq_with_profile(a: SymExpr, b: SymExpr, profile: FpFoldProfile) -> Self {
+        fold_float_pred(&a, &b, profile, |x, y| x != y, |x, y| x != y)
+            .unwrap_or_else(|| Self::FNeq(Box::new(a), Box::new(b)))
     }
 
     pub fn new_fneq(a: SymExpr, b: SymExpr) -> Self {
-        match (Self::as_f64_bits(&a), Self::as_f64_bits(&b)) {
-            (Some((x, x_width)), Some((y, y_width))) if x_width == y_width => Self::Const {
-                val: u64::from(x != y),
-                size: 1,
-            },
-            _ => Self::FNeq(Box::new(a), Box::new(b)),
-        }
+        Self::new_fneq_with_profile(a, b, FpFoldProfile::STRICT_IEEE754_RNE)
+    }
+
+    pub fn new_flt_with_profile(a: SymExpr, b: SymExpr, profile: FpFoldProfile) -> Self {
+        fold_float_pred(&a, &b, profile, |x, y| x < y, |x, y| x < y)
+            .unwrap_or_else(|| Self::FLt(Box::new(a), Box::new(b)))
     }
 
     pub fn new_flt(a: SymExpr, b: SymExpr) -> Self {
-        match (Self::as_f64_bits(&a), Self::as_f64_bits(&b)) {
-            (Some((x, x_width)), Some((y, y_width))) if x_width == y_width => Self::Const {
-                val: u64::from(x < y),
-                size: 1,
-            },
-            _ => Self::FLt(Box::new(a), Box::new(b)),
-        }
+        Self::new_flt_with_profile(a, b, FpFoldProfile::STRICT_IEEE754_RNE)
+    }
+
+    pub fn new_fle_with_profile(a: SymExpr, b: SymExpr, profile: FpFoldProfile) -> Self {
+        fold_float_pred(&a, &b, profile, |x, y| x <= y, |x, y| x <= y)
+            .unwrap_or_else(|| Self::FLe(Box::new(a), Box::new(b)))
     }
 
     pub fn new_fle(a: SymExpr, b: SymExpr) -> Self {
-        match (Self::as_f64_bits(&a), Self::as_f64_bits(&b)) {
-            (Some((x, x_width)), Some((y, y_width))) if x_width == y_width => Self::Const {
-                val: u64::from(x <= y),
-                size: 1,
-            },
-            _ => Self::FLe(Box::new(a), Box::new(b)),
+        Self::new_fle_with_profile(a, b, FpFoldProfile::STRICT_IEEE754_RNE)
+    }
+
+    pub fn new_fisnan_with_profile(a: SymExpr, profile: FpFoldProfile) -> Self {
+        if profile.fold_predicates {
+            if let Some(cf) = ConcreteFloat::from_expr(&a) {
+                return Self::Const {
+                    val: u64::from(cf.is_nan()),
+                    size: 1,
+                };
+            }
         }
+        Self::FIsNan(Box::new(a))
     }
 
     pub fn new_fisnan(a: SymExpr) -> Self {
-        match Self::as_f64_bits(&a) {
-            Some((x, _)) => Self::Const {
-                val: u64::from(x.is_nan()),
-                size: 1,
+        Self::new_fisnan_with_profile(a, FpFoldProfile::STRICT_IEEE754_RNE)
+    }
+
+    /// Elaborate and validate `self` standalone, returning its checked sort.
+    pub fn checked_sort(&self) -> Result<Sort, crate::validate::ValidationError> {
+        crate::validate::validate_expr(self)
+    }
+
+    /// Elaborate and validate `self` standalone, returning its scalar bit width
+    /// (or array element width for well-formed arrays).
+    pub fn checked_bit_width(&self) -> Result<u32, crate::validate::ValidationError> {
+        match self.checked_sort()? {
+            Sort::BitVector(bits) | Sort::Float(bits) => Ok(bits),
+            Sort::Array { range, .. } => match range.as_ref() {
+                Sort::BitVector(bits) | Sort::Float(bits) => Ok(*bits),
+                other @ Sort::Array { .. } => {
+                    Err(crate::validate::ValidationError::NonScalarOperand {
+                        op: "bit_width",
+                        sort: other.clone(),
+                    })
+                }
             },
-            None => Self::FIsNan(Box::new(a)),
         }
     }
 
@@ -603,40 +925,51 @@ impl SymExpr {
             | Self::FDiv(a, _)
             | Self::FNeg(a)
             | Self::FAbs(a)
-            | Self::FSqrt(a) => Sort::Float(Self::float_size_of(a)),
+            | Self::FSqrt(a) => match a.get_sort() {
+                Sort::Float(w) | Sort::BitVector(w) => Sort::Float(w),
+                Sort::Array { .. } => Sort::Float(0),
+            },
             Self::FEq(_, _)
             | Self::FNeq(_, _)
             | Self::FLt(_, _)
             | Self::FLe(_, _)
             | Self::FIsNan(_) => Sort::BitVector(1),
             Self::Ite { t, f, .. } => {
+                // Each branch's sort is computed once: asking for the widths
+                // again on a mismatch walked both branches twice per level,
+                // exponential in the depth of a mixed-width `Ite` chain.
                 let t_sort = t.get_sort();
                 let f_sort = f.get_sort();
-                if t_sort == f_sort {
-                    t_sort
-                } else {
-                    Sort::BitVector(t.get_bit_width().max(f.get_bit_width()))
+                match (&t_sort, &f_sort) {
+                    _ if t_sort == f_sort => t_sort,
+                    // A float branch and a same-width bit-pattern branch: the
+                    // validator types this `Float`, and so must this, or a
+                    // fold guarded on `BitVector` could accept it.
+                    (Sort::Float(wt), Sort::BitVector(wf))
+                    | (Sort::BitVector(wf), Sort::Float(wt))
+                        if wt == wf =>
+                    {
+                        Sort::Float(*wt)
+                    }
+                    _ => Sort::BitVector(sort_bit_width(&t_sort).max(sort_bit_width(&f_sort))),
                 }
             }
             Self::Extract { size, .. } => Sort::BitVector(*size),
-            Self::Concat(a, b) => Sort::BitVector(a.get_bit_width() + b.get_bit_width()),
-            Self::ArraySelect { array, .. } => {
-                if let Sort::Array { range, .. } = array.get_sort() {
-                    *range
-                } else {
-                    panic!("ArraySelect on non-array")
-                }
+            Self::Concat(a, b) => {
+                Sort::BitVector(a.get_bit_width().saturating_add(b.get_bit_width()))
             }
+            Self::ArraySelect { array, .. } => match array.get_sort() {
+                Sort::Array { range, .. } => *range,
+                _ => Sort::BitVector(0),
+            },
             Self::ArrayStore { array, .. } => array.get_sort(),
         }
     }
 
-    /// Return this expression's bit width. For arrays, this is the element width.
+    /// Return this expression's bit width. For arrays, this is the element width
+    /// (or `0` for malformed/nested non-scalar terms).
     pub fn get_bit_width(&self) -> u32 {
-        match self.get_sort() {
-            Sort::BitVector(bits) | Sort::Float(bits) => bits,
-            Sort::Array { range, .. } => range.expect_bv(),
-        }
+        sort_bit_width(&self.get_sort())
     }
 
     /// Legacy name retained for source compatibility; the returned unit is bits.

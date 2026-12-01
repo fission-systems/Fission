@@ -1,6 +1,6 @@
 [package]
 name = "fission-dynamic"
-version = "0.4.0"
+version = "0.5.0"
 edition = "2024"
 authors = ["Fission Dev Team"]
 description = "Fission dynamic analysis, runtime, plugin, and unpacker engine"
@@ -33,6 +33,7 @@ interactive_runtime = [
 
 [dependencies]
 fission-emulator = { path = "../fission-emulator" }
+fission-evidence = { path = "../fission-evidence" }
 fission-core = { path = "../fission-core" }
 fission-ttd = { path = "../fission-ttd" }
 fission-plugin = { path = "../fission-plugin", optional = true, default-features = false, features = ["interactive_runtime"] }
@@ -66,5 +67,5 @@ windows = { version = "0.54", features = [
 [target.'cfg(target_os = "macos")'.dependencies]
 libc = { version = "0.2", optional = true }
 
-[target.'cfg(target_os = "linux")'.dependencies]
+[target.'cfg(any(target_os = "linux", target_os = "android"))'.dependencies]
 nix = { version = "0.28", features = ["ptrace", "process"], optional = true }

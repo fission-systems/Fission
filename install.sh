@@ -10,6 +10,7 @@
 #                     -> $FISSION_PREFIX/share/fission/  (Sleigh specs, signatures)
 #   FISSION_ARCHIVE   install from a local archive instead of downloading
 #                     (its .sha256 next to it is checked when present)
+#   FISSION_REPO      release repository to download from (default upstream)
 #
 # The binary finds share/fission on its own (exe_parent/../share/fission), so
 # nothing needs to be configured after install. macOS and Linux only; on
@@ -17,7 +18,7 @@
 
 set -eu
 
-REPO="fission-systems/Fission"
+REPO="${FISSION_REPO:-fission-systems/Fission}"
 PREFIX="${FISSION_PREFIX:-$HOME/.local}"
 VERSION="${FISSION_VERSION:-latest}"
 
@@ -34,7 +35,13 @@ detect_target() {
   esac
   case "$os" in
     Darwin) echo "$arch-apple-darwin" ;;
-    Linux) echo "$arch-unknown-linux-gnu" ;;
+    Linux)
+      if command -v getprop >/dev/null 2>&1; then
+        echo "$arch-linux-android"
+      else
+        echo "$arch-unknown-linux-gnu"
+      fi
+      ;;
     *) die "unsupported OS: $os (on Windows use the .zip from the releases page)" ;;
   esac
 }

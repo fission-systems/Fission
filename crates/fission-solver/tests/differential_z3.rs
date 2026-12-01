@@ -298,7 +298,7 @@ fn conflict_budget() -> Option<u64> {
 fn configure(solver: &mut Solver) {
     solver.set_conflict_budget(conflict_budget());
     if env_u64("FISSION_DIFF_RESTARTS", 1) == 0 {
-        solver.sat.set_restart_unit(None);
+        solver.set_restart_unit(None);
     }
 }
 
@@ -307,9 +307,25 @@ const REFINED_OUT: &str = "oracle refinement rounds";
 
 fn why_unknown(solver: &Solver) -> Vec<String> {
     match solver.last_unknown() {
+        Some(UnknownReason::InvalidExpression(errs)) => {
+            errs.iter().map(ToString::to_string).collect()
+        }
         Some(UnknownReason::Unsupported(what)) => what.clone(),
         Some(UnknownReason::ConflictBudget) => vec![GAVE_UP.to_string()],
         Some(UnknownReason::OracleRefinement) => vec![REFINED_OUT.to_string()],
+        Some(UnknownReason::OracleIdentityMismatch(msg)) => vec![msg.clone()],
+        Some(UnknownReason::OracleMissingByte { space_id, address }) => {
+            vec![format!(
+                "oracle missing byte at space_{space_id}[0x{address:x}]"
+            )]
+        }
+        Some(UnknownReason::OracleBoundaryOverflow {
+            space_id,
+            address,
+            bit_width,
+        }) => vec![format!(
+            "oracle read overflow at space_{space_id}[0x{address:x}] ({bit_width} bits)"
+        )],
         None => vec!["no reason recorded".to_string()],
     }
 }
@@ -1091,8 +1107,9 @@ fn check_formula_timed(
     }
     for select in selects_of(ours) {
         let value = solver
-            .bv_theory
-            .evaluate_expr_in_model(&solver.sat, &select);
+            .eval_in_model(&select)
+            .expect("a published model evaluates a well-formed select")
+            .raw_value();
         pinned.push(pin(&select, value));
     }
     let pinned_script = smtlib::script(&pinned).expect("a pinned model prints");
@@ -1447,8 +1464,9 @@ fn incremental_case(
                         }
                         for select in selects_of(&all) {
                             let value = solver
-                                .bv_theory
-                                .evaluate_expr_in_model(&solver.sat, &select);
+                                .eval_in_model(&select)
+                                .expect("a published model evaluates a well-formed select")
+                                .raw_value();
                             pinned.push(pin(&select, value));
                         }
                         if ask(&pinned) == Verdict::Unsat {

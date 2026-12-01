@@ -27,6 +27,32 @@ inputs, initial bytes, instruction budget, and each observation. Pass
 `--replay replay-witness.json` to the same script to check that case. Use the
 same compiler and fixture bytes. `--witness <path>` chooses a new output path.
 
+### What a replay requires of the witness
+
+A witness is replayed at whatever commit you have checked out, typically a
+different one from the CI run that produced it: that is how a fix is
+confirmed. So the identity fields split in two:
+
+- **Hard requirements**: `fixture_sha256`, `source_sha256`, `compiler_flags`
+  and `abi`. They define the program under test; a witness for a different
+  fixture says nothing about this one, and `--replay` aborts on any
+  difference.
+- **Provenance**: `fission_revision` and `sleigh_manifest_sha256`. They record
+  which build produced the witness. A difference does not abort the replay; it
+  is recorded as `provenance_mismatches` in the `Replay result: {...}` line on
+  agreement and in the JSON printed on a divergence.
+  Read it as "this outcome was obtained with a different Fission/SLEIGH than
+  the witness". Pass `--strict-revision` to abort on it instead.
+
+Beyond being a well-formed version-1 case (`function`, `input`, `initial_bytes`),
+nothing else is checked. In particular the observations stored in the witness
+are not: replay recomputes them, and CI uploads a witness for every verdict that
+is not agreement, including inconclusive ones (a runner crash, a truncated
+trace, a witness from before the lane validation existed). Those are the cases
+worth replaying after a fix. The stored observations' verdict is reported as
+`recorded_verdict`, with the provenance, in the final `Replay result: {...}`
+line on agreement and in the JSON printed on a divergence.
+
 ## Export one function
 
 ```bash
@@ -39,3 +65,7 @@ casts, basic arithmetic and bitwise expressions, and constant left shifts. It ma
 values to their recovered widths and preserves the recovered signedness.
 `replay_fixture.py` compares the resulting 32 bits with the fixture ABI.
 Unsupported HIR forms produce an error.
+
+For the oracle dependency matrix, common-mode blind spots, and offline fault-injection
+calibration suite (`python3 scripts/test/replay_fixture.py --calibrate`), see
+[VERIFY_ORACLE_CALIBRATION.md](VERIFY_ORACLE_CALIBRATION.md).
