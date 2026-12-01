@@ -7,9 +7,11 @@
 #![allow(clippy::ptr_arg)]
 
 pub mod architecture;
+pub mod cancellation;
 pub mod common;
 pub mod constants;
 pub mod core;
+pub use crate::cancellation::{CancellationReason, CancellationScopeGuard, CancellationToken};
 pub use crate::core::config;
 pub use crate::core::config_store;
 // Re-export core::constants as core_constants to avoid name collision
@@ -41,7 +43,7 @@ pub mod resource_roots {
     pub use crate::core::resource_roots::*;
 }
 
-/// Resolved resource paths ([`ResourceProvider`]).
+/// Resolved resource paths ([`crate::core::resources::ResourceProvider`]).
 pub mod resources {
     pub use crate::core::resources::*;
 }

@@ -101,6 +101,9 @@ impl<'a> PreviewBuilder<'a> {
     }
 
     pub(crate) fn sese_region_proof_budget_exceeded(&self) -> bool {
+        if fission_core::cancellation::is_current_cancelled_hot() {
+            return true;
+        }
         let calls = self.sese_region_proof_calls.get() + 1;
         self.sese_region_proof_calls.set(calls);
         let limit = self.options.resource_limits.sese_region_proof_calls;
@@ -492,7 +495,7 @@ mod tests {
     }
 
     /// Pins the block-count-only ExtremeBudget threshold. Raised from 192 to
-    /// 600 after measuring on the DecBench sample-set corpus: reducible
+    /// 600 after measuring on the benchmark sample-set corpus: reducible
     /// (scc_irreducible_count == 0) functions with 122-207 blocks were being
     /// force-linearized on size alone, well short of any real structuring
     /// cost problem (full SESE structuring completed in 2-3.6s each). ~3x

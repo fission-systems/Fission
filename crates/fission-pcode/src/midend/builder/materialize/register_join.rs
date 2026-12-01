@@ -77,7 +77,7 @@ impl<'a> PreviewBuilder<'a> {
         {
             return None;
         }
-        self.register_param(output)
+        self.register_param_for_write(output)
     }
 
     pub(super) fn primary_return_name_from_live_out_proof(

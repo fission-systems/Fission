@@ -38,6 +38,10 @@ pub(super) fn reject_non_offset_handle_plus(plus: Option<u64>, role: &str) -> Re
     Ok(())
 }
 
+/// Ghidra `UniqueLayout.RUNTIME_BITRANGE_EA`: the unique slot, relative to the
+/// language's `uniqbase`, that holds a bit-range operand's effective address.
+const RUNTIME_BITRANGE_EA: u64 = 0x100;
+
 fn const_varnode(value: u64, size: u32) -> Varnode {
     Varnode::constant(u64_to_i64_bits(value), size)
 }
@@ -142,8 +146,33 @@ pub(super) fn emit_pcode_for_state_with_bytes(
     decoded: &RuntimeConstructState,
     flow: FlowEmitOptions,
 ) -> Result<(Vec<PcodeOp>, RuntimeExecutionDetails)> {
+    emit_pcode_for_state_with_bytes_tracked(
+        compiled,
+        address,
+        memory_window,
+        memory_base,
+        decoded,
+        flow,
+        None,
+    )
+}
+
+/// [`emit_pcode_for_state_with_bytes`], setting `window_read` when emission
+/// decodes another instruction out of `memory_window` (a delay slot or a
+/// CROSSBUILD target). Those reads are outside the instruction context's own
+/// read tracking.
+pub(super) fn emit_pcode_for_state_with_bytes_tracked(
+    compiled: &CompiledFrontend,
+    address: u64,
+    memory_window: &[u8],
+    memory_base: u64,
+    decoded: &RuntimeConstructState,
+    flow: FlowEmitOptions,
+    window_read: Option<&std::cell::Cell<bool>>,
+) -> Result<(Vec<PcodeOp>, RuntimeExecutionDetails)> {
     let mut emitter =
         CompiledTableEmitter::new(compiled, address, memory_window, memory_base, flow);
+    emitter.window_read = window_read;
     // If the template uses InstNext2 (delay-slot architectures), pre-decode the
     // delay-slot instruction to get its actual length.
     if (uses_inst_next2(&decoded.constructor_template.ops)
@@ -307,6 +336,8 @@ pub(super) struct CompiledTableEmitter<'c> {
     in_delay_slot: bool,
     uniq_mask: u64,
     crossbuild_depth: u32,
+    /// Set whenever emission reads `memory_window` itself.
+    window_read: Option<&'c std::cell::Cell<bool>>,
 }
 
 #[derive(Debug, Clone)]
@@ -315,6 +346,9 @@ pub(super) struct DynamicMemoryTarget {
     ptr: Varnode,
     temp: Varnode,
     size: u32,
+    /// Byte offset of a bit-range operand (`[handle:offset+plus]`) into the
+    /// memory the handle addresses; the STORE goes to `ptr + plus`.
+    plus: u64,
 }
 
 impl<'c> CompiledTableEmitter<'c> {
@@ -344,6 +378,13 @@ impl<'c> CompiledTableEmitter<'c> {
             in_delay_slot: false,
             uniq_mask: compiled.sla_uniqmask,
             crossbuild_depth: 0,
+            window_read: None,
+        }
+    }
+
+    fn note_window_read(&self) {
+        if let Some(flag) = self.window_read {
+            flag.set(true);
         }
     }
 
@@ -351,6 +392,7 @@ impl<'c> CompiledTableEmitter<'c> {
     /// when instruction bytes are available, so `resolve_const_value(InstNext2)` can
     /// return `inst_next + delay_slot_length` without needing `CompiledFrontend` again.
     fn precompute_delay_slot_length(&mut self, inst_length: usize) -> Result<()> {
+        self.note_window_read();
         let inst_next_address = self
             .address
             .checked_add(
@@ -628,8 +670,9 @@ impl<'c> CompiledTableEmitter<'c> {
                             target.size
                         );
                     }
+                    let ptr = self.dynamic_pointer(target.ptr, target.plus)?;
                     self.emitter
-                        .emit_store(target.space, target.ptr, store_value, mnemonic)
+                        .emit_store(target.space, ptr, store_value, mnemonic)
                 } else if value.size > out_size && out_size > 0 {
                     // Size mismatch: source is wider than destination.
                     // Emit SUBPIECE to truncate (matches Ghidra's behavior).
@@ -896,6 +939,7 @@ impl<'c> CompiledTableEmitter<'c> {
                 let section = ptrsub_named_section_index(op)?;
                 let ctx_reg = self.flow.instruction_context_register;
                 let ctx_mask = self.flow.instruction_context_known_mask;
+                self.note_window_read();
                 let cross_state = try_bind_runtime_state_at(
                     self.compiled,
                     self.memory_window,
@@ -938,6 +982,7 @@ impl<'c> CompiledTableEmitter<'c> {
                     );
                 }
                 let delay_total = indirect_placeholder_delay_bytes(op)?;
+                self.note_window_read();
                 self.in_delay_slot = true;
                 let ctx_reg = self.flow.instruction_context_register;
                 let ctx_mask = self.flow.instruction_context_known_mask;
@@ -1148,8 +1193,8 @@ impl<'c> CompiledTableEmitter<'c> {
         mnemonic: &str,
     ) -> Result<()> {
         if let Some(target) = self.dynamic_memory_target(template, state)? {
-            self.emitter
-                .emit_store(target.space, target.ptr, value, mnemonic)
+            let ptr = self.dynamic_pointer(target.ptr, target.plus)?;
+            self.emitter.emit_store(target.space, ptr, value, mnemonic)
         } else {
             let _ = (value, mnemonic);
             self.template_write_target(template, state).map(|_| ())
@@ -1197,7 +1242,10 @@ impl<'c> CompiledTableEmitter<'c> {
         else {
             return Ok(None);
         };
-        if !matches_handle_selector(offset, handle_index, CompiledHandleSelector::Offset) {
+        let Some((offset_handle, plus)) = offset_handle_selector(offset) else {
+            return Ok(None);
+        };
+        if offset_handle != handle_index {
             return Ok(None);
         }
         let handle = state
@@ -1244,18 +1292,57 @@ impl<'c> CompiledTableEmitter<'c> {
             is_constant: false,
             constant_val: 0,
         };
+        let temp_offset = match plus {
+            Some(plus) => resolve_offset_plus(handle, plus)?,
+            None => handle.fixed.temp_offset,
+        };
         Ok(Some(DynamicMemoryTarget {
             space: space_id_const_varnode(space, "dynamic memory target")?,
             ptr,
             temp: Varnode {
                 space_id: temp_space.index,
-                offset: handle.fixed.temp_offset,
+                offset: temp_offset,
                 size: target_size,
                 is_constant: false,
                 constant_val: 0,
             },
             size: target_size,
+            plus: plus.map_or(0, |plus| plus & 0xFFFF),
         }))
+    }
+
+    /// The address a dynamic operand's LOAD or STORE uses: the handle's
+    /// pointer, plus the byte offset of a bit range (`m128[64,64]`).
+    ///
+    /// Ghidra `PcodeEmit.generatePointerAdd`: a nonzero `[handle:offset+plus]`
+    /// adds the offset into the runtime bit-range temporary
+    /// (`UniqueLayout.RUNTIME_BITRANGE_EA`, `uniqbase + 0x100`) before the
+    /// access. Without it the access would read or write the operand's
+    /// low bytes.
+    fn dynamic_pointer(&mut self, ptr: Varnode, plus: u64) -> Result<Varnode> {
+        if plus == 0 {
+            return Ok(ptr);
+        }
+        let ea = Varnode {
+            space_id: self.unique_space_index,
+            offset: self
+                .compiled
+                .sla_uniqbase
+                .checked_add(RUNTIME_BITRANGE_EA)
+                .ok_or_else(|| anyhow!("bit-range effective address offset overflowed"))?,
+            size: ptr.size,
+            is_constant: false,
+            constant_val: 0,
+        };
+        let size = ptr.size;
+        self.emitter.emit_int_binop(
+            PcodeOpcode::IntAdd,
+            ea.clone(),
+            ptr,
+            const_varnode(plus, size),
+            "INT_ADD",
+        )?;
+        Ok(ea)
     }
 
     /// Ghidra `VarnodeTpl.isDynamic(walker)` path for **input** varnodes.
@@ -1275,9 +1362,9 @@ impl<'c> CompiledTableEmitter<'c> {
             return Ok(None);
         };
 
-        // isDynamic condition 1: offset.getType() == ConstTpl.HANDLE (selector = Offset)
-        let Some(handle_index) = handle_selector_index(offset, CompiledHandleSelector::Offset)
-        else {
+        // isDynamic condition 1: offset.getType() == ConstTpl.HANDLE, either
+        // `[handle:offset]` or a bit range of it, `[handle:offset+plus]`.
+        let Some((handle_index, plus)) = offset_handle_selector(offset) else {
             return Ok(None);
         };
 
@@ -1321,14 +1408,21 @@ impl<'c> CompiledTableEmitter<'c> {
             is_constant: false,
             constant_val: 0,
         };
+        // generateLocation: a bit range lands at `temp_offset + plus` (ConstTpl
+        // V_OFFSET_PLUS fix), loaded from `ptr + plus` (generatePointerAdd).
+        let (temp_offset, plus) = match plus {
+            Some(plus) => (resolve_offset_plus(handle, plus)?, plus & 0xFFFF),
+            None => (handle.fixed.temp_offset, 0),
+        };
         let temp = Varnode {
             space_id: temp_space.index,
-            offset: handle.fixed.temp_offset,
+            offset: temp_offset,
             size: data_size,
             is_constant: false,
             constant_val: 0,
         };
 
+        let ptr = self.dynamic_pointer(ptr, plus)?;
         self.emitter
             .emit_load(temp.clone(), space_id, ptr, "LOAD")?;
 

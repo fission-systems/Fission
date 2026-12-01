@@ -10,16 +10,40 @@ pub fn strip_redundant_assign_casts(func: &mut PreHirFunction) -> bool {
     if type_map.is_empty() {
         return false;
     }
-    strip_redundant_casts_in_stmts(&mut func.body, &type_map)
+    strip_redundant_casts_in_stmts(&mut func.body, &type_map, &func.return_type)
+}
+
+fn nir_int_bits(ty: &NirType) -> Option<u32> {
+    match ty {
+        NirType::Bool => Some(1),
+        NirType::Int { bits, .. } => Some(*bits),
+        _ => None,
+    }
+}
+
+fn expr_int_bits(expr: &PreHirExpr, type_map: &HashMap<String, NirType>) -> Option<u32> {
+    match expr {
+        PreHirExpr::Var(name) => type_map.get(name).and_then(nir_int_bits),
+        _ => nir_int_bits(&expr_type(expr)),
+    }
+}
+
+fn lvalue_int_bits(lhs: &PreHirLValue, type_map: &HashMap<String, NirType>) -> Option<u32> {
+    match lhs {
+        PreHirLValue::Var(name) => type_map.get(name).and_then(nir_int_bits),
+        PreHirLValue::Deref { ty, .. } | PreHirLValue::FieldAccess { ty, .. } => nir_int_bits(ty),
+        PreHirLValue::Index { elem_ty, .. } => nir_int_bits(elem_ty),
+    }
 }
 
 fn strip_redundant_casts_in_stmts(
     stmts: &mut [PreHirStmt],
     type_map: &HashMap<String, NirType>,
+    return_type: &NirType,
 ) -> bool {
     let mut changed = false;
     for stmt in stmts.iter_mut() {
-        changed |= strip_redundant_casts_in_stmt(stmt, type_map);
+        changed |= strip_redundant_casts_in_stmt(stmt, type_map, return_type);
     }
     changed
 }
@@ -27,14 +51,28 @@ fn strip_redundant_casts_in_stmts(
 fn strip_redundant_casts_in_stmt(
     stmt: &mut PreHirStmt,
     type_map: &HashMap<String, NirType>,
+    return_type: &NirType,
 ) -> bool {
     let mut changed = false;
     match stmt {
-        PreHirStmt::Assign { rhs, .. } => {
-            changed |= strip_redundant_casts_in_expr(rhs, type_map);
+        PreHirStmt::Assign { lhs, rhs } => {
+            let preserves_widening_cast = matches!(
+                (lvalue_int_bits(lhs, type_map), expr_int_bits(rhs, type_map)),
+                (Some(dst_bits), Some(src_bits)) if dst_bits > src_bits
+            );
+            changed |=
+                strip_redundant_casts_in_expr_with_context(rhs, type_map, preserves_widening_cast);
         }
-        PreHirStmt::Expr(expr) | PreHirStmt::Return(Some(expr)) => {
+        PreHirStmt::Expr(expr) => {
             changed |= strip_redundant_casts_in_expr(expr, type_map);
+        }
+        PreHirStmt::Return(Some(expr)) => {
+            let preserves_widening_cast = matches!(
+                (nir_int_bits(return_type), expr_int_bits(expr, type_map)),
+                (Some(ret_bits), Some(src_bits)) if ret_bits > src_bits
+            );
+            changed |=
+                strip_redundant_casts_in_expr_with_context(expr, type_map, preserves_widening_cast);
         }
         PreHirStmt::Block(body)
         | PreHirStmt::While { body, .. }
@@ -42,6 +80,7 @@ fn strip_redundant_casts_in_stmt(
             changed |= strip_redundant_casts_in_stmts(
                 std::rc::Rc::<Vec<PreHirStmt>>::make_mut(body),
                 type_map,
+                return_type,
             );
         }
         PreHirStmt::For {
@@ -51,17 +90,18 @@ fn strip_redundant_casts_in_stmt(
             cond,
         } => {
             if let Some(i) = init {
-                changed |= strip_redundant_casts_in_stmt(i, type_map);
+                changed |= strip_redundant_casts_in_stmt(i, type_map, return_type);
             }
             if let Some(c) = cond {
                 changed |= strip_redundant_casts_in_expr(c, type_map);
             }
             if let Some(u) = update {
-                changed |= strip_redundant_casts_in_stmt(u, type_map);
+                changed |= strip_redundant_casts_in_stmt(u, type_map, return_type);
             }
             changed |= strip_redundant_casts_in_stmts(
                 std::rc::Rc::<Vec<PreHirStmt>>::make_mut(body),
                 type_map,
+                return_type,
             );
         }
         PreHirStmt::If {
@@ -73,10 +113,12 @@ fn strip_redundant_casts_in_stmt(
             changed |= strip_redundant_casts_in_stmts(
                 std::rc::Rc::<Vec<PreHirStmt>>::make_mut(then_body),
                 type_map,
+                return_type,
             );
             changed |= strip_redundant_casts_in_stmts(
                 std::rc::Rc::<Vec<PreHirStmt>>::make_mut(else_body),
                 type_map,
+                return_type,
             );
         }
         PreHirStmt::Switch {
@@ -89,11 +131,13 @@ fn strip_redundant_casts_in_stmt(
                 changed |= strip_redundant_casts_in_stmts(
                     std::rc::Rc::<Vec<PreHirStmt>>::make_mut(&mut case.body),
                     type_map,
+                    return_type,
                 );
             }
             changed |= strip_redundant_casts_in_stmts(
                 std::rc::Rc::<Vec<PreHirStmt>>::make_mut(default),
                 type_map,
+                return_type,
             );
         }
         _ => {}
@@ -111,12 +155,16 @@ fn strip_redundant_casts_in_expr(
 fn strip_redundant_casts_in_expr_with_context(
     expr: &mut PreHirExpr,
     type_map: &HashMap<String, NirType>,
-    is_integer_compare_operand: bool,
+    preserve_integer_view: bool,
 ) -> bool {
     let mut changed = false;
     match expr {
-        PreHirExpr::Cast { expr: inner, .. } => {
-            changed |= strip_redundant_casts_in_expr_with_context(inner, type_map, false);
+        PreHirExpr::Cast { ty, expr: inner } => {
+            let preserve_inner = matches!(
+                (nir_int_bits(ty), expr_int_bits(inner, type_map)),
+                (Some(outer_bits), Some(inner_bits)) if outer_bits > inner_bits
+            );
+            changed |= strip_redundant_casts_in_expr_with_context(inner, type_map, preserve_inner);
         }
         PreHirExpr::Unary { expr: inner, .. }
         | PreHirExpr::Load { ptr: inner, .. }
@@ -125,7 +173,7 @@ fn strip_redundant_casts_in_expr_with_context(
         | PreHirExpr::FieldAccess { base: inner, .. } => {
             changed |= strip_redundant_casts_in_expr_with_context(inner, type_map, false);
         }
-        PreHirExpr::Binary { op, lhs, rhs, .. } => {
+        PreHirExpr::Binary { op, lhs, rhs, ty } => {
             let preserve_operands = matches!(
                 op,
                 PreHirBinaryOp::Eq
@@ -143,8 +191,19 @@ fn strip_redundant_casts_in_expr_with_context(
                     | PreHirBinaryOp::Shr
                     | PreHirBinaryOp::Sar
             );
-            changed |= strip_redundant_casts_in_expr_with_context(lhs, type_map, preserve_operands);
-            changed |= strip_redundant_casts_in_expr_with_context(rhs, type_map, preserve_operands);
+            let bin_bits = nir_int_bits(ty);
+            let preserve_lhs = preserve_operands
+                || matches!(
+                    (bin_bits, expr_int_bits(lhs, type_map)),
+                    (Some(out_b), Some(lhs_b)) if out_b > lhs_b
+                );
+            let preserve_rhs = preserve_operands
+                || matches!(
+                    (bin_bits, expr_int_bits(rhs, type_map)),
+                    (Some(out_b), Some(rhs_b)) if out_b > rhs_b
+                );
+            changed |= strip_redundant_casts_in_expr_with_context(lhs, type_map, preserve_lhs);
+            changed |= strip_redundant_casts_in_expr_with_context(rhs, type_map, preserve_rhs);
         }
         PreHirExpr::Call { args, .. } => {
             for arg in args {
@@ -173,12 +232,12 @@ fn strip_redundant_casts_in_expr_with_context(
     if let PreHirExpr::Cast { ty, expr: inner } = expr {
         if let PreHirExpr::Var(name) = inner.as_ref() {
             if let Some(var_ty) = type_map.get(name) {
-                // Comparison and division/shift views survive intermediate
-                // binding types. Later signedness or width refinement must
-                // not change unsigned storage extraction into signed division.
-                let is_integer_compare_boundary =
-                    is_integer_compare_operand && matches!(ty, NirType::Int { .. });
-                if var_ty == ty && !is_integer_compare_boundary {
+                // Comparison, division/shift, and widening-boundary views
+                // must survive intermediate binding types so later signed
+                // promotion (e.g. `u8 -> i8`) never silently changes
+                // zero-extension into negative sign extension.
+                let is_preserved_view = preserve_integer_view && matches!(ty, NirType::Int { .. });
+                if var_ty == ty && !is_preserved_view {
                     *expr = (**inner).clone();
                     changed = true;
                 }
@@ -640,17 +699,40 @@ pub fn canonicalize_extension_binding_casts(func: &mut PreHirFunction) -> bool {
         .map(|binding| (binding.name.clone(), binding.ty.clone()))
         .collect();
     rewrite_exprs_in_stmts(&mut func.body, &mut |expr| {
-        canonicalize_extension_cast(expr, &binding_types)
+        canonicalize_extension_cast(expr, &binding_types, false)
+    })
+}
+
+/// [`canonicalize_extension_binding_casts`] for after normalize, limited to
+/// a widening cast applied directly to a variable.
+///
+/// The orchestrator's post-normalize copy propagation and call-site typing
+/// change which binding sits under a cast and what type it has, so a
+/// variable operand can end up with the other signedness (`return
+/// (ulong)local_18` with `local_18: int`). They do not create cast pairs, and
+/// a pair that exists by then (`(int)(uchar)c`) is the explicit C spelling of
+/// a zero extension that later passes chose: its outer destination no longer
+/// says which extension the lowering meant, so it is left alone.
+pub fn canonicalize_extension_binding_casts_over_variables(func: &mut PreHirFunction) -> bool {
+    let binding_types: HashMap<String, NirType> = func
+        .params
+        .iter()
+        .chain(func.locals.iter())
+        .map(|binding| (binding.name.clone(), binding.ty.clone()))
+        .collect();
+    rewrite_exprs_in_stmts(&mut func.body, &mut |expr| {
+        canonicalize_extension_cast(expr, &binding_types, true)
     })
 }
 
 fn canonicalize_extension_cast(
     expr: &mut PreHirExpr,
     binding_types: &HashMap<String, NirType>,
+    variables_only: bool,
 ) -> bool {
     let mut changed = false;
     for_each_child_expr_mut(expr, &mut |child| {
-        changed |= canonicalize_extension_cast(child, binding_types);
+        changed |= canonicalize_extension_cast(child, binding_types, variables_only);
     });
     let PreHirExpr::Cast {
         ty: NirType::Int {
@@ -662,7 +744,9 @@ fn canonicalize_extension_cast(
     else {
         return changed;
     };
-    if matches!(inner.as_ref(), PreHirExpr::Const(..)) {
+    if matches!(inner.as_ref(), PreHirExpr::Const(..))
+        || (variables_only && !matches!(inner.as_ref(), PreHirExpr::Var(_)))
+    {
         return changed;
     }
     let NirType::Int {
@@ -1145,61 +1229,38 @@ fn try_strip_outer_cast(
     binding_ty: &NirType,
     binding_types: &HashMap<String, NirType>,
 ) -> Option<PreHirExpr> {
-    let PreHirExpr::Cast {
-        ty: cast_ty,
-        expr: inner,
-    } = expr
-    else {
-        return None;
-    };
-    let inner_ty = resolved_expr_type(inner, binding_types);
-    if let (Some(inner_bits), Some(cast_bits)) =
-        (scalar_bit_width(&inner_ty), scalar_bit_width(cast_ty))
-    {
-        if inner_bits > cast_bits {
-            return None;
-        }
-    }
-    if let (Some(inner_bits), Some(binding_bits)) =
-        (scalar_bit_width(&inner_ty), scalar_bit_width(binding_ty))
-    {
-        if inner_bits > binding_bits {
-            return None;
-        }
-    }
-    if cast_ty == binding_ty {
-        let compatible = match (&inner_ty, binding_ty) {
-            (NirType::Unknown, _) => true,
-            (a, b) if a == b => true,
-            (NirType::Bool, NirType::Int { .. }) => true,
-            (
-                NirType::Int {
-                    bits: inner_bits, ..
-                },
-                NirType::Int {
-                    bits: outer_bits, ..
-                },
-            ) => inner_bits <= outer_bits,
-            _ => false,
-        };
-        if compatible {
-            return Some((**inner).clone());
-        }
-    } else if is_scalar_non_unknown(cast_ty) && is_scalar_non_unknown(binding_ty) {
-        if let (Some(cast_bits), Some(binding_bits)) =
-            (scalar_bit_width(cast_ty), scalar_bit_width(binding_ty))
-        {
-            if cast_bits >= binding_bits {
-                return Some((**inner).clone());
-            }
-        }
-    }
-    None
+    try_strip_outer_cast_for_target(expr, binding_ty, binding_types)
 }
 
 fn try_strip_return_outer_cast(
     expr: &PreHirExpr,
     return_type: &NirType,
+    binding_types: &HashMap<String, NirType>,
+) -> Option<PreHirExpr> {
+    try_strip_outer_cast_for_target(expr, return_type, binding_types)
+}
+
+/// Strip `(cast_ty)inner` from a value stored into (or returned as)
+/// `target_ty`, where the store performs C's implicit conversion instead.
+///
+/// The two agree only when the conversion cannot depend on anything the
+/// tree does not establish:
+///
+/// - `inner` must have a known integer or boolean type. A float operand is a
+///   conversion, and an operand of unknown type (`binding_types` holds scalar
+///   bindings only, so a float, pointer or untyped binding reads as unknown)
+///   has a width and kind nothing here can vouch for.
+/// - No bit the cast extends may survive into `target_ty`. A widening cast is
+///   the only place this IR records sign- versus zero-extension (the builder
+///   lowers `INT_SEXT`/`INT_ZEXT` to a cast to the signed/unsigned wider
+///   type), and the operand's binding type is not final here: the type fixed
+///   point runs again after this pass, and C extends by that type. So the
+///   operand must already be `target_ty`'s width, which leaves the cast either
+///   a same-width reinterpretation or an extension the store truncates away.
+///   A boolean (0 or 1) extends to the same value either way.
+fn try_strip_outer_cast_for_target(
+    expr: &PreHirExpr,
+    target_ty: &NirType,
     binding_types: &HashMap<String, NirType>,
 ) -> Option<PreHirExpr> {
     let PreHirExpr::Cast {
@@ -1209,49 +1270,23 @@ fn try_strip_return_outer_cast(
     else {
         return None;
     };
-    let inner_ty = resolved_expr_type(inner, binding_types);
-    if let (Some(inner_bits), Some(cast_bits)) =
-        (scalar_bit_width(&inner_ty), scalar_bit_width(cast_ty))
-    {
-        if inner_bits > cast_bits {
-            return None;
-        }
+    if !is_scalar_non_unknown(cast_ty) || !is_scalar_non_unknown(target_ty) {
+        return None;
     }
-    if let (Some(inner_bits), Some(return_bits)) =
-        (scalar_bit_width(&inner_ty), scalar_bit_width(return_type))
-    {
-        if inner_bits > return_bits {
-            return None;
-        }
+    let cast_bits = scalar_bit_width(cast_ty)?;
+    let target_bits = scalar_bit_width(target_ty)?;
+    if cast_bits < target_bits {
+        // `(uint)x` into a `long`: the store extends the cast's result, not `x`.
+        return None;
     }
-    if cast_ty == return_type && is_scalar_non_unknown(cast_ty) {
-        let compatible = match (&inner_ty, return_type) {
-            (NirType::Unknown, _) => true,
-            (a, b) if a == b => true,
-            (NirType::Bool, NirType::Int { .. }) => true,
-            (
-                NirType::Int {
-                    bits: inner_bits, ..
-                },
-                NirType::Int {
-                    bits: outer_bits, ..
-                },
-            ) => inner_bits <= outer_bits,
-            _ => false,
-        };
-        if compatible {
-            return Some((**inner).clone());
+    let preserved = match resolved_expr_type(inner, binding_types) {
+        NirType::Bool => true,
+        NirType::Int { bits, .. } => bits == target_bits,
+        NirType::Unknown | NirType::Float { .. } | NirType::Ptr(_) | NirType::Aggregate { .. } => {
+            false
         }
-    } else if is_scalar_non_unknown(cast_ty) && is_scalar_non_unknown(return_type) {
-        if let (Some(cast_bits), Some(return_bits)) =
-            (scalar_bit_width(cast_ty), scalar_bit_width(return_type))
-        {
-            if cast_bits >= return_bits {
-                return Some((**inner).clone());
-            }
-        }
-    }
-    None
+    };
+    preserved.then(|| (**inner).clone())
 }
 
 /// ActionSetCasts / RulePushPtr / RuleStructOffset0-style cleanups at expression level.
@@ -1525,6 +1560,8 @@ mod comparison_view_tests {
             },
             expr: Box::new(PreHirExpr::Var("carrier".into())),
         };
+        // A widening cast is where the IR records zero- versus sign-extension,
+        // and `carrier`'s type may still change after cast elision: keep it.
         assert!(
             try_strip_outer_cast(
                 &widening,
@@ -1534,7 +1571,7 @@ mod comparison_view_tests {
                 },
                 &types
             )
-            .is_some()
+            .is_none()
         );
     }
 
@@ -1616,5 +1653,178 @@ mod comparison_view_tests {
             try_strip_return_outer_cast(&safe_cast, &u32_ty, &types32),
             Some(PreHirExpr::Var("val32".into()))
         );
+    }
+
+    #[test]
+    fn preserves_float_to_int_and_signedness_changing_widening_outer_casts() {
+        let int = |bits: u32, signed: bool| NirType::Int { bits, signed };
+        let f32_ty = NirType::Float { bits: 32 };
+        let i8_ty = int(8, true);
+        let i32_ty = int(32, true);
+        let u32_ty = int(32, false);
+        let u64_ty = int(64, false);
+        let types = HashMap::from_iter([
+            ("fval".to_string(), f32_ty),
+            ("s8".to_string(), i8_ty),
+            ("x32".to_string(), i32_ty.clone()),
+        ]);
+
+        // Float -> Int conversion must not be stripped even across different integer target widths.
+        let float_to_int = PreHirExpr::Cast {
+            ty: i32_ty.clone(),
+            expr: Box::new(PreHirExpr::Var("fval".into())),
+        };
+        assert!(try_strip_outer_cast(&float_to_int, &u32_ty, &types).is_none());
+        assert!(try_strip_return_outer_cast(&float_to_int, &u32_ty, &types).is_none());
+
+        // Signedness-changing widening (u64)(i8) assigned to i32 must not be stripped.
+        let sign_widen = PreHirExpr::Cast {
+            ty: u64_ty,
+            expr: Box::new(PreHirExpr::Var("s8".into())),
+        };
+        assert!(try_strip_outer_cast(&sign_widen, &i32_ty, &types).is_none());
+        assert!(try_strip_return_outer_cast(&sign_widen, &i32_ty, &types).is_none());
+    }
+
+    #[test]
+    fn redundant_cast_cleanup_preserves_unsigned_widening_cast_before_signed_promotion() {
+        let u8_ty = NirType::Int {
+            bits: 8,
+            signed: false,
+        };
+        let u32_ty = NirType::Int {
+            bits: 32,
+            signed: false,
+        };
+        let type_map = HashMap::from_iter([
+            ("r9b".to_string(), u8_ty.clone()),
+            ("b0_32".to_string(), u32_ty.clone()),
+            ("b1_32".to_string(), u32_ty.clone()),
+        ]);
+
+        // Widening Cast(u32, Cast(u8, r9b))
+        let mut widened_cast = PreHirExpr::Cast {
+            ty: u32_ty.clone(),
+            expr: Box::new(PreHirExpr::Cast {
+                ty: u8_ty.clone(),
+                expr: Box::new(PreHirExpr::Var("r9b".to_string())),
+            }),
+        };
+        let orig_widened = widened_cast.clone();
+        assert!(!strip_redundant_casts_in_expr(&mut widened_cast, &type_map));
+        assert_eq!(widened_cast, orig_widened);
+
+        // Widening Binary Add(b0_32, Cast(u8, r9b), u32)
+        let mut widened_bin = PreHirExpr::Binary {
+            op: PreHirBinaryOp::Add,
+            lhs: Box::new(PreHirExpr::Var("b0_32".to_string())),
+            rhs: Box::new(PreHirExpr::Cast {
+                ty: u8_ty.clone(),
+                expr: Box::new(PreHirExpr::Var("r9b".to_string())),
+            }),
+            ty: u32_ty.clone(),
+        };
+        let orig_bin = widened_bin.clone();
+        assert!(!strip_redundant_casts_in_expr(&mut widened_bin, &type_map));
+        assert_eq!(widened_bin, orig_bin);
+
+        // Widening Assign(b1_32: u32, Cast(u8, r9b))
+        let mut func = PreHirFunction {
+            locals: vec![
+                PreHirBinding {
+                    name: "r9b".to_string(),
+                    ty: u8_ty.clone(),
+                    surface_type_name: None,
+                    origin: None,
+                    initializer: None,
+                },
+                PreHirBinding {
+                    name: "b1_32".to_string(),
+                    ty: u32_ty.clone(),
+                    surface_type_name: None,
+                    origin: None,
+                    initializer: None,
+                },
+            ],
+            body: vec![PreHirStmt::Assign {
+                lhs: PreHirLValue::Var("b1_32".to_string()),
+                rhs: PreHirExpr::Cast {
+                    ty: u8_ty.clone(),
+                    expr: Box::new(PreHirExpr::Var("r9b".to_string())),
+                },
+            }],
+            ..Default::default()
+        };
+        assert!(!strip_redundant_assign_casts(&mut func));
+    }
+
+    /// `movsx`/`movsbq` read a narrow lane as *signed*, then widen. The
+    /// signedness of the inner narrow cast is the whole meaning of the chain:
+    /// a same-width outer cast must not be stripped to expose a narrower
+    /// inner cast, because later passes read `(uchar)x` / `(ushort)x` as the
+    /// zero-extending spelling and drop the sign change.
+    #[test]
+    fn same_width_outer_cast_over_a_narrow_signed_cast_is_kept() {
+        let int = |bits: u32, signed: bool| NirType::Int { bits, signed };
+        let types = HashMap::from_iter([
+            ("w".to_string(), int(32, false)),
+            ("q".to_string(), int(64, false)),
+        ]);
+        // `(int)(char)w` assigned/returned as `int` (movsbl).
+        let sext_byte = PreHirExpr::Cast {
+            ty: int(32, true),
+            expr: Box::new(PreHirExpr::Cast {
+                ty: int(8, true),
+                expr: Box::new(PreHirExpr::Var("w".into())),
+            }),
+        };
+        assert!(try_strip_outer_cast(&sext_byte, &int(32, true), &types).is_none());
+        assert!(try_strip_return_outer_cast(&sext_byte, &int(32, true), &types).is_none());
+        // `(int)(short)w` (movswl).
+        let sext_short = PreHirExpr::Cast {
+            ty: int(32, true),
+            expr: Box::new(PreHirExpr::Cast {
+                ty: int(16, true),
+                expr: Box::new(PreHirExpr::Var("w".into())),
+            }),
+        };
+        assert!(try_strip_outer_cast(&sext_short, &int(32, true), &types).is_none());
+        assert!(try_strip_return_outer_cast(&sext_short, &int(32, true), &types).is_none());
+        // `(long long)(char)q` (movsbq) into a 64-bit target.
+        let sext_byte_q = PreHirExpr::Cast {
+            ty: int(64, true),
+            expr: Box::new(PreHirExpr::Cast {
+                ty: int(8, true),
+                expr: Box::new(PreHirExpr::Var("q".into())),
+            }),
+        };
+        assert!(try_strip_outer_cast(&sext_byte_q, &int(64, true), &types).is_none());
+        assert!(try_strip_return_outer_cast(&sext_byte_q, &int(64, true), &types).is_none());
+    }
+
+    /// `movsbl %sil,%esi` followed by a 64-bit zero-extend: the whole chain
+    /// `(ull)(uint)(int)(char)x` must survive statement-level cast cleanup.
+    #[test]
+    fn sign_extend_then_zero_extend_chain_survives_cleanup() {
+        let int = |bits: u32, signed: bool| NirType::Int { bits, signed };
+        let chain = PreHirExpr::Cast {
+            ty: int(64, false),
+            expr: Box::new(PreHirExpr::Cast {
+                ty: int(32, false),
+                expr: Box::new(PreHirExpr::Cast {
+                    ty: int(32, true),
+                    expr: Box::new(PreHirExpr::Cast {
+                        ty: int(8, true),
+                        expr: Box::new(PreHirExpr::Var("param_2".into())),
+                    }),
+                }),
+            }),
+        };
+        let types = HashMap::from_iter([("param_2".to_string(), int(64, false))]);
+        let mut expr = chain.clone();
+        assert!(!strip_redundant_casts_in_expr(&mut expr, &types));
+        assert_eq!(expr, chain);
+        assert!(try_strip_outer_cast(&chain, &int(64, false), &types).is_none());
+        assert!(try_strip_return_outer_cast(&chain, &int(64, false), &types).is_none());
     }
 }

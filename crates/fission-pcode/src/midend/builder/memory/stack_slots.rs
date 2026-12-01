@@ -121,28 +121,122 @@ impl<'a> PreviewBuilder<'a> {
         result
     }
 
+    /// Mark the register-parameter width state so a speculative lowering can
+    /// be undone with [`Self::rollback_register_param_widths`].
+    pub(in crate::midend::builder) fn register_param_width_checkpoint(&self) -> usize {
+        self.register_param_width_undo.len()
+    }
+
+    /// Undo every register-parameter width change recorded since `mark`:
+    /// both the width evidence and the binding type it produced. Restoring
+    /// only the evidence would leave a speculative read's retyping in
+    /// `binding.ty` while the evidence says it never happened.
+    pub(in crate::midend::builder) fn rollback_register_param_widths(&mut self, mark: usize) {
+        while self.register_param_width_undo.len() > mark {
+            let Some(undo) = self.register_param_width_undo.pop() else {
+                break;
+            };
+            match undo.evidence_before {
+                Some(evidence) => {
+                    self.register_param_width_evidence
+                        .insert(undo.param_index, evidence);
+                }
+                None => {
+                    self.register_param_width_evidence.remove(&undo.param_index);
+                }
+            }
+            if let Some(ty) = undo.ty_before
+                && let Some(binding) = self.params.get_mut(&undo.param_index)
+            {
+                binding.ty = ty;
+            }
+        }
+    }
+
+    /// Whether the upper 32 bits of the register read `vn`, being lowered at
+    /// the current site, are consumed. See `param_width_evidence`.
+    ///
+    /// The answer is a pure function of the read's site and varnode, and the
+    /// same read is lowered many times (speculative lowering, inlining), so it
+    /// is computed once.
+    fn register_read_upper_half_is_consumed(&self, vn: &Varnode) -> bool {
+        let Some(site) = self.current_lowering_site else {
+            return false;
+        };
+        let key = (site.block_idx, site.op_idx, vn.space_id, vn.offset, vn.size);
+        if let Some(&known) = self.register_param_consumed_cache.borrow().get(&key) {
+            return known;
+        }
+        let index = self.register_param_use_index.get_or_init(|| {
+            std::rc::Rc::new(param_width_evidence::SsaUseIndex::build(&self.scalar_ssa))
+        });
+        let consumed = param_width_evidence::upper_half_of_read_is_consumed(
+            self.pcode,
+            &self.scalar_ssa,
+            index,
+            &self.register_param_walk_budget,
+            site,
+            vn,
+        );
+        self.register_param_consumed_cache
+            .borrow_mut()
+            .insert(key, consumed);
+        consumed
+    }
+
+    /// Fold one entry-register read into the parameter's width.
+    ///
+    /// A read is *evidence* of its own width when it is at most 32 bits, or
+    /// when it is wider and its upper 32 bits are consumed. A wider read that
+    /// is not proved to use them is no evidence at all: `lea eax, [rdi + 1]`
+    /// reads all of `rdi` for an `int` parameter, and counting it retyped
+    /// `int` parameters as `long long`. The parameter is as wide as the
+    /// widest evidence, so a later `dil` read never narrows a parameter an
+    /// `edi` read already sized. With no evidence yet the binding keeps the
+    /// type it was created with (the first read's own width); the first
+    /// evidence replaces it -- narrowing it too, as an `edi` read after an
+    /// unproven `rdi` read always did, and replacing the unconfirmed
+    /// `pointer_size` placeholder from `ensure_incoming_stack_param_binding`.
     fn refine_register_param_type_from_varnode(&mut self, param_index: usize, vn: &Varnode) {
+        let read_bits = vn.size.saturating_mul(8);
+        if read_bits == 0 {
+            return;
+        }
+        let before = self
+            .register_param_width_evidence
+            .get(&param_index)
+            .copied();
+        // A read no wider than what is already proved cannot add evidence;
+        // skip the SSA walk for it.
+        if before.is_some_and(|known| read_bits <= known) {
+            return;
+        }
+        if read_bits > 32 && !self.register_read_upper_half_is_consumed(vn) {
+            return;
+        }
+        let target_bits = read_bits;
+        self.register_param_width_undo.push(RegisterParamWidthUndo {
+            param_index,
+            evidence_before: before,
+            ty_before: self
+                .params
+                .get(&param_index)
+                .map(|binding| binding.ty.clone()),
+        });
+        self.register_param_width_evidence
+            .insert(param_index, target_bits);
         let Some(binding) = self.params.get_mut(&param_index) else {
             return;
         };
         if binding.surface_type_name.is_some() {
             return;
         }
-        let new_bits = vn.size.saturating_mul(8);
-        let NirType::Int {
-            bits: current_bits,
-            signed,
-        } = binding.ty
-        else {
-            return;
-        };
-        if new_bits == 0 || new_bits >= current_bits {
-            return;
+        if let NirType::Int { signed, .. } = binding.ty {
+            binding.ty = NirType::Int {
+                bits: target_bits,
+                signed,
+            };
         }
-        binding.ty = NirType::Int {
-            bits: new_bits,
-            signed,
-        };
     }
 
     pub(in crate::midend::builder) fn classify_stack_slot_origin(
@@ -159,7 +253,24 @@ impl<'a> PreviewBuilder<'a> {
         abi.classify_stack_slot_origin(base, offset)
     }
 
+    /// The parameter name for a *read* of an ABI register. The read is also
+    /// width evidence for the parameter.
     pub(in crate::midend::builder) fn register_param(&mut self, vn: &Varnode) -> Option<String> {
+        self.register_param_with_evidence(vn, true)
+    }
+
+    /// The parameter name for a *write target* in the parameter's register
+    /// family. A write is not a read of the entry value, so it is no width
+    /// evidence: `mov eax, ...` into the alias of an `edi`-sized parameter
+    /// says nothing about how wide the incoming value is.
+    pub(in crate::midend::builder) fn register_param_for_write(
+        &mut self,
+        vn: &Varnode,
+    ) -> Option<String> {
+        self.register_param_with_evidence(vn, false)
+    }
+
+    fn register_param_with_evidence(&mut self, vn: &Varnode, is_read: bool) -> Option<String> {
         if !self.options.is_64bit
             && !matches!(
                 self.options.calling_convention,
@@ -197,7 +308,9 @@ impl<'a> PreviewBuilder<'a> {
                     initializer: None,
                 });
             self.used_param_local_names.insert(alias_name.clone());
-            self.refine_register_param_type_from_varnode(param_index, vn);
+            if is_read {
+                self.refine_register_param_type_from_varnode(param_index, vn);
+            }
             return Some(alias_name);
         }
         let Some(index) = abi.param_slot_for_varnode(vn) else {
@@ -206,7 +319,7 @@ impl<'a> PreviewBuilder<'a> {
         if index >= entry_arity {
             return None;
         }
-        Some(self.ensure_register_param_binding(vn, index))
+        Some(self.ensure_register_param_binding_with(vn, index, is_read))
     }
 
     /// Register an ABI parameter slot as a binding after an owner has proved
@@ -219,6 +332,15 @@ impl<'a> PreviewBuilder<'a> {
         &mut self,
         vn: &Varnode,
         param_index: usize,
+    ) -> String {
+        self.ensure_register_param_binding_with(vn, param_index, true)
+    }
+
+    fn ensure_register_param_binding_with(
+        &mut self,
+        vn: &Varnode,
+        param_index: usize,
+        is_read: bool,
     ) -> String {
         let abi = self.abi_state();
         debug_assert_eq!(abi.param_slot_for_varnode(vn), Some(param_index));
@@ -233,7 +355,9 @@ impl<'a> PreviewBuilder<'a> {
                 initializer: None,
             });
         self.used_param_local_names.insert(name.clone());
-        self.refine_register_param_type_from_varnode(param_index, vn);
+        if is_read {
+            self.refine_register_param_type_from_varnode(param_index, vn);
+        }
         name
     }
 
@@ -2024,7 +2148,9 @@ impl<'a> PreviewBuilder<'a> {
     }
 
     fn binding_name_in_use(&self, name: &str) -> bool {
-        self.used_param_local_names.contains(name) || self.temps.contains_key(name)
+        self.used_param_local_names.contains(name)
+            || self.temps.contains_key(name)
+            || is_slot_param_name(name)
     }
 
     pub(in crate::midend::builder) fn rsp_local_display_offset(&self, offset: i64) -> i64 {
@@ -2257,5 +2383,60 @@ fn stack_slot_byte_size(ty: &NirType) -> Option<u32> {
         NirType::Ptr(_) => Some(8),
         NirType::Aggregate { size, .. } => Some(*size),
         NirType::Unknown => None,
+    }
+}
+
+/// Highest slot index whose `param_<n>` name a stack slot local must not take.
+/// Parameters are named lazily, so the arity is not known when a stack slot is
+/// named; a function with more than this many parameters is rare enough that a
+/// remaining overlap is reported by the HIR boundary check instead of
+/// renaming every hex-offset local (`param_18`, `param_20`, ...) that merely
+/// reads like a large slot number.
+const MAX_RESERVED_SLOT_PARAM_INDEX: u32 = 16;
+
+/// `param_<decimal>` is the name of an incoming parameter by slot index
+/// (`param_10` is the tenth). A stack slot local named from its hex offset
+/// (`rbp+0x10` -> `param_10`) can be created before the parameter that later
+/// takes the same name. They are different variables, so a stack slot local
+/// must not take a slot-indexed name a parameter can plausibly have.
+fn is_slot_param_name(name: &str) -> bool {
+    name.strip_prefix("param_")
+        .filter(|rest| !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit()))
+        .and_then(|rest| rest.parse::<u32>().ok())
+        .is_some_and(|n| (1..=MAX_RESERVED_SLOT_PARAM_INDEX).contains(&n))
+}
+
+#[cfg(test)]
+mod slot_param_name_tests {
+    use super::is_slot_param_name;
+
+    #[test]
+    fn only_decimal_param_names_are_slot_indexed() {
+        assert!(is_slot_param_name("param_10"));
+        assert!(is_slot_param_name("param_1"));
+        assert!(!is_slot_param_name("param_18"));
+        assert!(!is_slot_param_name("param_0"));
+        assert!(!is_slot_param_name("param_1c"));
+        assert!(!is_slot_param_name("param_10_3"));
+        assert!(!is_slot_param_name("param_"));
+        assert!(!is_slot_param_name("local_10"));
+    }
+
+    /// The builder, not just the helper: a stack slot local at hex offset
+    /// 0x10 (`rbp+0x10`, no parameter classification) must never be named
+    /// `param_10`, which is the tenth parameter's name. Without the
+    /// reservation both exist in one function and the body redeclares it.
+    #[test]
+    fn builder_never_names_a_slot_local_after_a_slot_indexed_param() {
+        use crate::midend::builder::*;
+        use crate::pcode::PcodeFunction;
+        let pcode = PcodeFunction { blocks: vec![] };
+        let options = NirRenderOptions::default();
+        let mut builder = PreviewBuilder::new(&pcode, &options, None);
+        let (name, _) = builder
+            .ensure_stack_slot_binding(StackBase::Rbp, 0x10, NirType::Unknown)
+            .expect("slot binding");
+        assert_ne!(name, "param_10", "slot local took a parameter's name");
+        assert!(name.starts_with("param_10_"), "unexpected name {name}");
     }
 }

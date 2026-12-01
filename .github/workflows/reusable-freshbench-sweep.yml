@@ -1,0 +1,334 @@
+name: Reusable FreshBench sweep
+
+# The nightly full sweep (freshbench-sweep.yml) and Fast Gate's one-binary smoke
+# (ci.yml, when the sweep itself changes) both run these jobs. One shard per
+# FreshBench M1 build; decompiling and scoring are `freshbench sweep run`, built
+# at the commit pinned in scripts/ci/freshbench_corpus.py
+# (docs/BENCHMARK_FRESHBENCH.md).
+#
+# The corpus comes from Hugging Face, which meters `resolve` requests per
+# client address (3000 per 300 s, anonymous). A shard reads ~3,200 files and 88%
+# of them are the architecture's preprocessed sources, the same for all twelve
+# builds of that architecture. Fetching them once per architecture (`sources`)
+# and handing them to the shards as an artifact takes the nightly from ~153,000
+# requests to ~30,000; what each shard still downloads waits out a 429 as the
+# server says (scripts/ci/freshbench_corpus.py).
+
+on:
+  workflow_call:
+    inputs:
+      build:
+        description: "One M1 build to sweep instead of every build (e.g. gcc-O2)"
+        required: false
+        type: string
+        default: ""
+      only:
+        description: "With build: a substring of <build>/<project>/<binary> to narrow it"
+        required: false
+        type: string
+        default: ""
+    outputs:
+      lost:
+        description: "Rows that had output on the last passing main sweep and lost it"
+        value: ${{ jobs.report.outputs.lost }}
+      lost_build:
+        description: "The first build with such rows"
+        value: ${{ jobs.report.outputs.lost_build }}
+      baseline_commit:
+        description: "The commit that baseline sweep measured"
+        value: ${{ jobs.report.outputs.baseline_commit }}
+
+permissions:
+  contents: read
+  actions: read
+
+env:
+  RAYON_NUM_THREADS: "2"
+
+jobs:
+  plan:
+    name: Plan shards
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      builds: ${{ steps.matrix.outputs.builds }}
+      archs: ${{ steps.matrix.outputs.archs }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Plan shards
+        id: matrix
+        env:
+          BUILD: ${{ inputs.build }}
+        run: |
+          set -euo pipefail
+          sweep=(python3 scripts/ci/freshbench_sweep.py --data "$RUNNER_TEMP/freshbench")
+          if [[ -n "$BUILD" ]]; then
+            echo "builds=$(python3 -c 'import json, os; print(json.dumps([os.environ["BUILD"]]))')" >> "$GITHUB_OUTPUT"
+            echo "archs=$("${sweep[@]}" archs --build "$BUILD")" >> "$GITHUB_OUTPUT"
+          else
+            echo "builds=$("${sweep[@]}" builds)" >> "$GITHUB_OUTPUT"
+            echo "archs=$("${sweep[@]}" archs)" >> "$GITHUB_OUTPUT"
+          fi
+
+  # One job per architecture asks the dataset for the sources every build of
+  # that architecture reads, and shares them as an artifact.
+  sources:
+    name: ${{ format('FreshBench sources {0}', matrix.arch) }}
+    needs: plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: ${{ fromJSON(needs.plan.outputs.archs) }}
+    env:
+      ARCH: ${{ matrix.arch }}
+      BUILD: ${{ inputs.build }}
+      ONLY: ${{ inputs.only }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Fetch the architecture's sources
+        run: |
+          set -euo pipefail
+          narrow=()
+          if [[ -n "$BUILD" ]]; then narrow=(--build "$BUILD"); fi
+          if [[ -n "$ONLY" ]]; then narrow+=(--only "$ONLY"); fi
+          python3 scripts/ci/freshbench_sweep.py --data "$RUNNER_TEMP/freshbench" fetch-sources --arch "$ARCH" "${narrow[@]}"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: ${{ format('freshbench-sources-{0}', matrix.arch) }}
+          path: ${{ format('{0}/freshbench/m1/sources/{1}', runner.temp, matrix.arch) }}
+          if-no-files-found: error
+          retention-days: 1
+
+  build:
+    name: Build static decompiler and scorer
+    needs: plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-utils
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - name: Build Fission
+        run: cargo build --locked --release -p fission-cli
+      - uses: ./.github/actions/freshbench-scorer
+        with:
+          root: ${{ runner.temp }}/freshbench-tool
+      - name: Collect the toolchain
+        run: |
+          set -euo pipefail
+          mkdir -p toolchain
+          cp target/release/fission_cli "$RUNNER_TEMP/freshbench-tool/bin/freshbench" toolchain/
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: freshbench-toolchain
+          path: toolchain
+          if-no-files-found: error
+          retention-days: 2
+
+  sweep:
+    name: ${{ inputs.build && 'FreshBench sweep smoke' || format('FreshBench {0}', matrix.build) }}
+    needs: [plan, build, sources]
+    # A shard needs only its own architecture's sources, but `needs` is per job,
+    # not per matrix entry. So a failed `sources` leg does not skip every shard:
+    # the shards run, and the ones of that architecture stop at "Take the
+    # architecture's sources" with the artifact missing, while the others
+    # carry on and still report.
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.build.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 165
+    strategy:
+      fail-fast: false
+      max-parallel: 12
+      matrix:
+        build: ${{ fromJSON(needs.plan.outputs.builds) }}
+    env:
+      BUILD: ${{ matrix.build }}
+      ONLY: ${{ inputs.only }}
+      SMOKE: ${{ inputs.build }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-utils
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: freshbench-toolchain
+          path: toolchain
+      - name: Find the build's architecture
+        id: arch
+        run: |
+          set -euo pipefail
+          echo "arch=$(python3 scripts/ci/freshbench_sweep.py --data "$RUNNER_TEMP/freshbench" arch --build "$BUILD")" >> "$GITHUB_OUTPUT"
+      - name: Take the architecture's sources
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: ${{ format('freshbench-sources-{0}', steps.arch.outputs.arch) }}
+          path: ${{ format('{0}/freshbench/m1/sources/{1}', runner.temp, steps.arch.outputs.arch) }}
+      - name: Fetch the build's corpus files
+        run: |
+          set -euo pipefail
+          chmod +x toolchain/fission_cli toolchain/freshbench
+          only=()
+          if [[ -n "$ONLY" ]]; then only=(--only "$ONLY"); fi
+          python3 scripts/ci/freshbench_sweep.py --data "$RUNNER_TEMP/freshbench" fetch --build "$BUILD" "${only[@]}"
+      # `sweep run` keeps its scores in runs/score-cache.jsonl, keyed by
+      # everything a score is computed from: the scorer (a hash of its scoring
+      # sources), the GED budget, the function, both source graphs, the DWARF
+      # signature, the data model, and the output text and its evidence
+      # (ScoreCache in freshbench's dataset.rs). A hit is the score the row
+      # would get again, so each shard starts from the file its build left in
+      # the last sweep of this branch and scores only the outputs that changed:
+      # 12 of 3,252 sample rows in the 85 main commits of 2026-11-29/30.
+      # The file travels as an artifact, not in the Actions cache: the
+      # repository's cache is over its 10 GB limit with Rust caches, and a
+      # score cache saved by one run was evicted before the next one an hour
+      # later. The smoke starts cold so it still runs every scoring stage.
+      # The file only grows: each night appends the scores of the outputs that
+      # changed (about 0.4% of rows) and keeps the rest, so it grows by that
+      # much a night until a new scorer pin starts a new file. 285,875 scores
+      # were 15 MB zipped over all 48 builds.
+      - name: Restore the score cache from this branch's last sweep
+        id: score-cache
+        if: env.SMOKE == ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          REF_NAME: ${{ github.ref_name }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          commit="$(python3 -c 'import sys; sys.path.insert(0, "scripts/ci"); import freshbench_corpus as c; print(c.FRESHBENCH_COMMIT)')"
+          # A new scorer pin starts a new file; old entries could never hit.
+          name="freshbench-score-cache-$BUILD-${commit:0:12}"
+          echo "name=$name" >> "$GITHUB_OUTPUT"
+          mkdir -p runs
+          # Only a scheduled or dispatched run of the nightly workflow, on this
+          # branch and this repository's own code, may supply the file: a
+          # pull request (a fork's `main` included) can upload an artifact by
+          # this name, and its scores would be kept for every key they claim.
+          gh api -X GET "repos/$REPOSITORY/actions/workflows/freshbench-sweep.yml/runs" \
+            -f branch="$REF_NAME" -f status=completed -f per_page=20 > "$RUNNER_TEMP/sweep-runs.json"
+          sources="$(python3 scripts/ci/freshbench_sweep.py score-cache-runs \
+                       --branch "$REF_NAME" --exclude "$RUN_ID" < "$RUNNER_TEMP/sweep-runs.json")"
+          for run in $sources; do
+            # A run whose shard for this build failed, or whose file expired, has none.
+            if gh run download "$run" --repo "$REPOSITORY" --name "$name" --dir runs 2>/dev/null; then
+              echo "Restored $name from run $run."
+              exit 0
+            fi
+          done
+          rm -f runs/score-cache.jsonl
+          echo "No $name on $REF_NAME yet: every row is scored."
+      - name: Static decompile and score
+        run: |
+          set -euo pipefail
+          only=()
+          if [[ -n "$ONLY" ]]; then only=(--only "$ONLY"); fi
+          cached=0
+          if [[ -f runs/score-cache.jsonl ]]; then cached="$(wc -l < runs/score-cache.jsonl)"; fi
+          # Measurements run with error reporting off; `sweep run` refuses otherwise.
+          env -u SENTRY_DSN -u FISSION_SENTRY -u FRESHBENCH_SENTRY \
+            toolchain/freshbench sweep run "$RUNNER_TEMP/freshbench/m1" --cli toolchain/fission_cli --repo . \
+              --label "$BUILD" --builds "$BUILD" "${only[@]}" --runs runs
+          toolchain/freshbench sweep report "runs/$BUILD" >> "$GITHUB_STEP_SUMMARY"
+          # The cache only appends, so its growth is the number of scores computed.
+          echo "Score cache: $cached scores restored, $(( $(wc -l < runs/score-cache.jsonl) - cached )) computed in this run." \
+            | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: env.SMOKE == ''
+        with:
+          name: ${{ steps.score-cache.outputs.name }}
+          path: runs/score-cache.jsonl
+          if-no-files-found: error
+          retention-days: 35
+      - name: Require every stage to produce data
+        if: env.SMOKE != ''
+        run: python3 scripts/ci/freshbench_sweep.py smoke "runs/$BUILD" --freshbench toolchain/freshbench
+      # Only a shard that got as far as a run has anything to upload; one that
+      # failed before that has already said why, and an upload error about
+      # missing files would bury it.
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: ${{ always() && hashFiles('runs/*/meta.json') != '' }}
+        with:
+          name: ${{ inputs.build && 'freshbench-smoke' || format('freshbench-shard-{0}', matrix.build) }}
+          # What `sweep report` and `sweep diff` read; the per-binary
+          # checkpoints (the decompiled text) stay on the runner.
+          path: |
+            runs/*/meta.json
+            runs/*/rows.jsonl
+            runs/*/timing.jsonl
+          if-no-files-found: error
+          retention-days: 3
+
+  report:
+    name: FreshBench full coverage and regression report
+    needs: [plan, build, sweep]
+    # A failed shard still gets a report: it names the missing shard instead of
+    # leaving the run with no summary at all.
+    if: ${{ always() && !inputs.build && needs.build.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    outputs:
+      lost: ${{ steps.report.outputs.lost }}
+      lost_build: ${{ steps.report.outputs.lost_build }}
+      baseline_commit: ${{ steps.report.outputs.baseline_commit }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: freshbench-toolchain
+          path: toolchain
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: freshbench-shard-*
+          path: incoming
+          merge-multiple: true
+      - name: Find previous passing main sweep
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          run_ids="$(gh api "repos/$REPOSITORY/actions/workflows/freshbench-sweep.yml/runs?branch=main&status=success&per_page=10" \
+            --jq '.workflow_runs[] | select(.event == "schedule" or .event == "workflow_dispatch") | .id')"
+          for run_id in $run_ids; do
+            available="$(gh api "repos/$REPOSITORY/actions/runs/$run_id/artifacts?name=freshbench-runs" \
+              --jq '[.artifacts[] | select(.name == "freshbench-runs" and .expired == false)] | length')"
+            if [[ "$available" -gt 0 ]]; then
+              gh run download "$run_id" --repo "$REPOSITORY" --name freshbench-runs --dir baseline
+              break
+            fi
+          done
+      - name: Report every shard and compare with the baseline
+        id: report
+        run: |
+          chmod +x toolchain/freshbench
+          python3 scripts/ci/freshbench_sweep.py --data "$RUNNER_TEMP/freshbench" report \
+            --freshbench toolchain/freshbench --input incoming --baseline baseline --out report
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: freshbench-full
+          path: report
+          if-no-files-found: error
+          retention-days: 35
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: freshbench-runs
+          path: incoming
+          if-no-files-found: ignore
+          retention-days: 35
