@@ -4,13 +4,38 @@ use super::budget::hir_shape;
 use super::concept::{GhidraActionConcept, record_ghidra_action_stage};
 use crate::ir::{DecompFacts, NirBuildStats, PreHirFunction};
 use fission_midend_core::ir::{PassContract, StructuralValidationReport};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::time::Instant;
 use tracing::{debug, debug_span};
 
 thread_local! {
     static LAST_PIPELINE_VALIDATION_ERROR: RefCell<Option<StructuralValidationReport>> =
         const { RefCell::new(None) };
+}
+
+thread_local! {
+    static OBSERVE_ONLY: Cell<bool> = const { Cell::new(false) };
+}
+
+/// While set, `VerifyEach` checks record the first violation and let the
+/// pipeline keep running, so verifying never changes what the passes produce.
+/// `Pipeline::run` (the infallible entrypoint) sets it; `run_validated`
+/// callers that want to halt at the first violation leave it clear.
+pub(super) fn set_observe_only(on: bool) -> bool {
+    OBSERVE_ONLY.with(|cell| cell.replace(on))
+}
+
+/// Halt (`Err`) on a violation, or record it and continue when observing.
+pub(super) fn halt_or_observe(
+    result: Result<(), StructuralValidationReport>,
+) -> Result<(), StructuralValidationReport> {
+    match result {
+        Err(report) if OBSERVE_ONLY.with(Cell::get) => {
+            record_last_pipeline_validation_error(report);
+            Ok(())
+        }
+        other => other,
+    }
 }
 
 /// Clear any recorded thread-local PreHIR pipeline structural validation failure

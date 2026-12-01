@@ -2386,14 +2386,24 @@ fn stack_slot_byte_size(ty: &NirType) -> Option<u32> {
     }
 }
 
+/// Highest slot index whose `param_<n>` name a stack slot local must not take.
+/// Parameters are named lazily, so the arity is not known when a stack slot is
+/// named; a function with more than this many parameters is rare enough that a
+/// remaining overlap is reported by the HIR boundary check instead of
+/// renaming every hex-offset local (`param_18`, `param_20`, ...) that merely
+/// reads like a large slot number.
+const MAX_RESERVED_SLOT_PARAM_INDEX: u32 = 16;
+
 /// `param_<decimal>` is the name of an incoming parameter by slot index
-/// (`param_10` is the tenth). Parameters are named lazily, so a stack slot
-/// local named from its hex offset (`rbp+0x10` -> `param_10`) can be created
-/// before the parameter that later takes the same name. The two are different
-/// variables, so a stack slot local must never take a slot-indexed name.
+/// (`param_10` is the tenth). A stack slot local named from its hex offset
+/// (`rbp+0x10` -> `param_10`) can be created before the parameter that later
+/// takes the same name. They are different variables, so a stack slot local
+/// must not take a slot-indexed name a parameter can plausibly have.
 fn is_slot_param_name(name: &str) -> bool {
     name.strip_prefix("param_")
-        .is_some_and(|rest| !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit()))
+        .filter(|rest| !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit()))
+        .and_then(|rest| rest.parse::<u32>().ok())
+        .is_some_and(|n| (1..=MAX_RESERVED_SLOT_PARAM_INDEX).contains(&n))
 }
 
 #[cfg(test)]
@@ -2404,6 +2414,8 @@ mod slot_param_name_tests {
     fn only_decimal_param_names_are_slot_indexed() {
         assert!(is_slot_param_name("param_10"));
         assert!(is_slot_param_name("param_1"));
+        assert!(!is_slot_param_name("param_18"));
+        assert!(!is_slot_param_name("param_0"));
         assert!(!is_slot_param_name("param_1c"));
         assert!(!is_slot_param_name("param_10_3"));
         assert!(!is_slot_param_name("param_"));

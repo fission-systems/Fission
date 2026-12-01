@@ -2,7 +2,7 @@
 
 use super::concept::GhidraActionConcept;
 use super::group::ActionGroup;
-use super::pass::{PassCtx, record_last_pipeline_validation_error};
+use super::pass::{PassCtx, record_last_pipeline_validation_error, set_observe_only};
 use crate::ir::validate_prehir_function;
 use fission_midend_core::ir::{IrInvariantSet, StructuralValidationReport, ValidationMode};
 use std::time::Instant;
@@ -27,7 +27,12 @@ impl Pipeline {
 
     pub fn run(&self, ctx: &mut PassCtx<'_, '_>) {
         if ValidationMode::from_env() == ValidationMode::VerifyEach {
-            if let Err(report) = self.run_validated(ctx, ValidationMode::VerifyEach) {
+            // Observe, never halt: a violation is recorded for the caller, but
+            // every pass still runs, so the output matches an unverified run.
+            let previous = set_observe_only(true);
+            let result = self.run_validated(ctx, ValidationMode::VerifyEach);
+            set_observe_only(previous);
+            if let Err(report) = result {
                 record_last_pipeline_validation_error(report);
             }
             return;
@@ -198,5 +203,60 @@ mod tests {
                 .any(|s| matches!(s, PreHirStmt::Goto(lbl) if lbl == "never_runs")),
             "execution should stop immediately after pass_2_corrupts"
         );
+    }
+
+    #[test]
+    fn observing_a_violation_keeps_running_so_output_matches_an_unverified_run() {
+        use crate::action_pipeline::pass::take_last_pipeline_validation_error;
+
+        fn corrupting_step(func: &mut PreHirFunction) -> bool {
+            func.body.push(PreHirStmt::Break);
+            true
+        }
+        fn third_step(func: &mut PreHirFunction) -> bool {
+            func.body.push(PreHirStmt::Goto("runs".to_string()));
+            true
+        }
+        let build = || {
+            Pipeline::new("observe").group(
+                group("g", GhidraActionConcept::Normalize)
+                    .with_repeat(Repeat::Once)
+                    .pass(fn_pass_with_contract(
+                        "corrupts",
+                        GhidraActionConcept::Normalize,
+                        PassContract::default_prehir(),
+                        corrupting_step,
+                    ))
+                    .pass(fn_pass("third", GhidraActionConcept::Normalize, third_step)),
+            )
+        };
+        let run = |observe: bool| {
+            let mut func = PreHirFunction {
+                name: "sample".to_string(),
+                return_type: i32_ty(),
+                ..Default::default()
+            };
+            let mut ctx = PassCtx {
+                func: &mut func,
+                perf: false,
+                diag: false,
+                stats: None,
+                decomp_facts: None,
+            };
+            let previous = set_observe_only(observe);
+            let result = build().run_validated(&mut ctx, ValidationMode::VerifyEach);
+            set_observe_only(previous);
+            (func.body.len(), result.is_err())
+        };
+
+        let _ = take_last_pipeline_validation_error();
+        let (observed_len, observed_err) = run(true);
+        let recorded = take_last_pipeline_validation_error();
+        let (halted_len, halted_err) = run(false);
+
+        assert!(!observed_err && recorded.is_some());
+        assert_eq!(observed_len, 2, "every pass ran");
+        assert!(halted_err);
+        assert_eq!(halted_len, 1, "halting stops after the violating pass");
     }
 }

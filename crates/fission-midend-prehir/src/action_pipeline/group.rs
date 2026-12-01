@@ -2,7 +2,7 @@
 
 use super::budget::hir_shape;
 use super::concept::GhidraActionConcept;
-use super::pass::{Pass, PassCtx, PassOutcome, run_pass_logged};
+use super::pass::{Pass, PassCtx, PassOutcome, halt_or_observe, run_pass_logged};
 use crate::ir::{PreHirFunction, validate_prehir_function};
 use fission_midend_core::ir::{StructuralValidationReport, ValidationMode};
 use std::time::Instant;
@@ -155,7 +155,12 @@ impl ActionGroup {
             let contract = pass.contract();
             if mode == ValidationMode::VerifyEach && !contract.required.is_empty() {
                 let pre_label = format!("pre:{}", pass.name());
-                validate_prehir_function(ctx.func, contract.required, &pre_label, *revision)?;
+                halt_or_observe(validate_prehir_function(
+                    ctx.func,
+                    contract.required,
+                    &pre_label,
+                    *revision,
+                ))?;
             }
 
             let pass_changed = run_pass_logged(ctx, pass.as_ref()).changed();
@@ -163,7 +168,12 @@ impl ActionGroup {
             *revision += 1;
 
             if mode == ValidationMode::VerifyEach && !contract.guaranteed.is_empty() {
-                validate_prehir_function(ctx.func, contract.guaranteed, pass.name(), *revision)?;
+                halt_or_observe(validate_prehir_function(
+                    ctx.func,
+                    contract.guaranteed,
+                    pass.name(),
+                    *revision,
+                ))?;
             }
         }
         Ok(changed)
