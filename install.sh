@@ -63,6 +63,14 @@ LOCK_DIR=""
 LOCK_HELD=0
 LEGACY_BACKUP_TMP=""
 
+# State for an activation in flight. While ACTIVATING=1 the prefix may point at
+# a generation that has not passed its post-activation check; any exit (failed
+# check, die, SIGINT, SIGTERM) must put the prefix back (revert_activation).
+ACTIVATING=0
+ACT_GEN_DIR=""
+ACT_PREV_REL=""
+ACT_HAD_PREV=0
+
 say() { printf 'fission-install: %s\n' "$*"; }
 warn() { printf 'fission-install: warning: %s\n' "$*" >&2; }
 die() { printf 'fission-install: error: %s\n' "$*" >&2; exit 1; }
@@ -90,6 +98,10 @@ EOF
 }
 
 cleanup() {
+  if [ "$ACTIVATING" -eq 1 ]; then
+    warn "interrupted during activation; restoring the previous installation"
+    revert_activation || true
+  fi
   if [ -n "$STAGE_DIR" ] && [ -d "$STAGE_DIR" ]; then
     rm -rf "$STAGE_DIR" 2>/dev/null || true
   fi
@@ -213,7 +225,7 @@ sha256_of() {
     sha256sum "$1" | awk '{print $1}'
   elif command -v shasum >/dev/null 2>&1; then
     shasum -a 256 "$1" | awk '{print $1}'
-  elif command -v python3 >/dev/null 2>&1; then
+  elif have_python3; then
     python3 -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$1"
   else
     die "need sha256sum, shasum, or python3 to verify checksums"
@@ -236,6 +248,20 @@ verify_checksum() {
   say "checksum ok"
 }
 
+# `command -v python3` is not enough: on a Mac without the Xcode command line
+# tools /usr/bin/python3 is a stub that exists but fails when run. Probe it once.
+HAVE_PYTHON3=""
+have_python3() {
+  if [ -z "$HAVE_PYTHON3" ]; then
+    if command -v python3 >/dev/null 2>&1 && python3 -c 'import sys' >/dev/null 2>&1; then
+      HAVE_PYTHON3=1
+    else
+      HAVE_PYTHON3=0
+    fi
+  fi
+  [ "$HAVE_PYTHON3" -eq 1 ]
+}
+
 atomic_symlink_replace() {
   target=$1
   link_path=$2
@@ -245,7 +271,7 @@ atomic_symlink_replace() {
   rm -f "$tmp_link"
   ln -s "$target" "$tmp_link"
 
-  if command -v python3 >/dev/null 2>&1; then
+  if have_python3; then
     python3 -c 'import os, sys; os.replace(sys.argv[1], sys.argv[2])' "$tmp_link" "$link_path"
   elif command -v perl >/dev/null 2>&1; then
     perl -e 'rename($ARGV[0], $ARGV[1]) or die "$!\n"' "$tmp_link" "$link_path"
@@ -359,7 +385,7 @@ share_dir_has_unmanaged_entries() {
 
 validate_archive_safety() {
   archive=$1
-  if command -v python3 >/dev/null 2>&1; then
+  if have_python3; then
     python3 - "$archive" <<'PY' || die "unsafe or unreadable archive: $archive"
 import posixpath
 import sys
@@ -432,7 +458,7 @@ validate_manifest_and_pair() {
   manifest="$gen_dir/share/fission/fission-resources.json"
   [ -f "$manifest" ] || return 0
 
-  if command -v python3 >/dev/null 2>&1; then
+  if have_python3; then
     python3 - "$manifest" "$bin_ver" "$expected_target" "$gen_dir/share/fission" <<'PY' || die "staged resource manifest validation failed"
 import hashlib
 import json
@@ -486,6 +512,8 @@ if isinstance(resources, dict):
                 )
                 sys.exit(1)
 PY
+  else
+    warn "python3 is not usable; skipping resource manifest validation"
   fi
 }
 
@@ -506,7 +534,7 @@ health_check_binary() {
   status_out=$(env -u FISSION_ROOT -u FISSION_RESOURCE_ROOT "$bin_path" resources status --json 2>/dev/null) || return 1
   [ -n "$status_out" ] || return 1
 
-  if command -v python3 >/dev/null 2>&1; then
+  if have_python3; then
     printf '%s' "$status_out" | python3 -c '
 import json
 import sys
@@ -599,6 +627,10 @@ snapshot_legacy_install_if_needed() {
   say "captured legacy installation as rollback generation $legacy_id"
 }
 
+# $PREFIX/share/fission is always a real directory that holds one symlink per
+# managed item (sleigh-specs, signatures, ghidra-data, fission-resources.json)
+# into lib/fission/current. Anything else a user keeps there lives in the
+# prefix, not in a release directory, so pruning old generations cannot delete it.
 sync_prefix_entrypoints() {
   mkdir -p "$PREFIX/bin" "$PREFIX/share"
   atomic_symlink_replace "../lib/fission/current/bin/fission_cli" "$PREFIX/bin/fission_cli"
@@ -606,48 +638,97 @@ sync_prefix_entrypoints() {
   store=$(store_dir)
   active_gen_rel=$(readlink "$store/current" 2>/dev/null || true)
   active_share="$store/$active_gen_rel/share/fission"
+  share="$PREFIX/share/fission"
+
+  if [ -L "$share" ]; then
+    # A symlink to a whole release (an earlier layout of this installer): files
+    # kept inside it would vanish with the release. Make it a real directory and
+    # carry the unmanaged entries over.
+    LEGACY_BACKUP_TMP="$PREFIX/share/.fission-share.$$"
+    rm -rf "$LEGACY_BACKUP_TMP"
+    mkdir -p "$LEGACY_BACKUP_TMP"
+    # The symlink now follows the new generation, so the user's files may sit in
+    # any release's share dir. Collect them from all (an existing name wins).
+    for old_share in "$store"/releases/*/share/fission; do
+      [ -d "$old_share" ] || continue
+      for entry in "$old_share"/* "$old_share"/.[!.]* "$old_share"/..?*; do
+        [ -e "$entry" ] || [ -L "$entry" ] || continue
+        name=$(basename "$entry")
+        is_managed_share_item "$name" && continue
+        [ -e "$LEGACY_BACKUP_TMP/$name" ] && continue
+        cp -R "$entry" "$LEGACY_BACKUP_TMP/$name" || die "failed to preserve $entry while migrating $share"
+      done
+    done
+    rm -f "$share"
+    mv "$LEGACY_BACKUP_TMP" "$share"
+    LEGACY_BACKUP_TMP=""
+  fi
+  mkdir -p "$share"
+
+  # Staging area for a legacy flat install's managed items (they are replaced by
+  # links; the legacy snapshot already holds a copy for rollback).
+  LEGACY_BACKUP_TMP="$store/.legacy-share.$$"
+  for item in $MANAGED_SHARE_ITEMS; do
+    dst="$share/$item"
+    if [ -e "$active_share/$item" ]; then
+      if [ -e "$dst" ] && [ ! -L "$dst" ]; then
+        mkdir -p "$LEGACY_BACKUP_TMP"
+        mv "$dst" "$LEGACY_BACKUP_TMP/$item"
+      fi
+      atomic_symlink_replace "../../lib/fission/current/share/fission/$item" "$dst"
+    elif [ -L "$dst" ]; then
+      rm -f "$dst"
+    fi
+  done
+  rm -rf "$LEGACY_BACKUP_TMP"
+  LEGACY_BACKUP_TMP=""
+}
+
+# Remove the links this installer made in the prefix (never real files).
+remove_managed_entrypoints() {
+  if [ -L "$PREFIX/bin/fission_cli" ]; then
+    bin_link=$(readlink "$PREFIX/bin/fission_cli" 2>/dev/null || true)
+    case "$bin_link" in
+      *lib/fission/*) rm -f "$PREFIX/bin/fission_cli" ;;
+    esac
+  fi
 
   if [ -L "$PREFIX/share/fission" ]; then
-    atomic_symlink_replace "../lib/fission/current/share/fission" "$PREFIX/share/fission"
-    return 0
-  fi
-
-  if [ -d "$PREFIX/share/fission" ]; then
-    if share_dir_has_unmanaged_entries; then
-      # Keep $PREFIX/share/fission as a real directory to preserve custom user files.
-      LEGACY_BACKUP_TMP="$store/.legacy-share.$$"
-      mkdir -p "$LEGACY_BACKUP_TMP"
-      for item in $REQUIRED_RESOURCE_DIRS; do
-        dst="$PREFIX/share/fission/$item"
-        if [ -e "$dst" ] && [ ! -L "$dst" ]; then
-          mv "$dst" "$LEGACY_BACKUP_TMP/$item"
-        fi
-        atomic_symlink_replace "../../lib/fission/current/share/fission/$item" "$dst"
-      done
-      man_dst="$PREFIX/share/fission/fission-resources.json"
-      if [ -e "$man_dst" ] && [ ! -L "$man_dst" ]; then
-        mv "$man_dst" "$LEGACY_BACKUP_TMP/fission-resources.json"
+    share_link=$(readlink "$PREFIX/share/fission" 2>/dev/null || true)
+    case "$share_link" in
+      *lib/fission/*) rm -f "$PREFIX/share/fission" ;;
+    esac
+  elif [ -d "$PREFIX/share/fission" ]; then
+    for item in $MANAGED_SHARE_ITEMS; do
+      entry="$PREFIX/share/fission/$item"
+      if [ -L "$entry" ]; then
+        item_link=$(readlink "$entry" 2>/dev/null || true)
+        case "$item_link" in
+          *lib/fission/*) rm -f "$entry" ;;
+        esac
       fi
-      if [ -f "$active_share/fission-resources.json" ]; then
-        atomic_symlink_replace "../../lib/fission/current/share/fission/fission-resources.json" "$man_dst"
-      elif [ -L "$man_dst" ]; then
-        rm -f "$man_dst"
-      fi
-      rm -rf "$LEGACY_BACKUP_TMP"
-      LEGACY_BACKUP_TMP=""
-      return 0
-    fi
-
-    # Pure legacy resource dir with no user files: replace atomically with symlink.
-    LEGACY_BACKUP_TMP="$store/.legacy-share.$$"
-    mv "$PREFIX/share/fission" "$LEGACY_BACKUP_TMP"
-    atomic_symlink_replace "../lib/fission/current/share/fission" "$PREFIX/share/fission"
-    rm -rf "$LEGACY_BACKUP_TMP"
-    LEGACY_BACKUP_TMP=""
-    return 0
+    done
+    rmdir "$PREFIX/share/fission" 2>/dev/null || true
   fi
+}
 
-  atomic_symlink_replace "../lib/fission/current/share/fission" "$PREFIX/share/fission"
+# Undo an activation that did not complete: back to the previous generation
+# when there was one, otherwise to no installation at all. `previous` is only
+# rewritten after a successful activation, so it still names the real
+# predecessor and a later --rollback has somewhere to go.
+revert_activation() {
+  ACTIVATING=0
+  store=$(store_dir)
+  if [ "$ACT_HAD_PREV" -eq 1 ] && [ -n "$ACT_PREV_REL" ] && [ -d "$store/$ACT_PREV_REL" ]; then
+    atomic_symlink_replace "$ACT_PREV_REL" "$store/current"
+    sync_prefix_entrypoints
+  else
+    remove_managed_entrypoints
+    rm -f "$store/current"
+  fi
+  if [ -n "$ACT_GEN_DIR" ] && [ -d "$ACT_GEN_DIR" ]; then
+    rm -rf "$ACT_GEN_DIR"
+  fi
 }
 
 prune_releases_locked() {
@@ -684,7 +765,7 @@ prune_releases_locked() {
       kept=$((kept + 1))
       continue
     fi
-    rm -rf "$rel_dir/$name"
+    rm -rf "${rel_dir:?}/${name:?}"
   done
 }
 
@@ -793,12 +874,12 @@ do_install() {
 
   snapshot_legacy_install_if_needed
 
+  # Where to go back to if activation fails. `previous` is NOT touched yet.
   prev_rel=""
   had_prev=0
   if [ -L "$store/current" ]; then
     prev_rel=$(readlink "$store/current" 2>/dev/null || true)
     if [ -n "$prev_rel" ] && [ "$prev_rel" != "releases/$gen_label" ]; then
-      atomic_symlink_replace "$prev_rel" "$store/previous"
       had_prev=1
     fi
   elif [ -L "$store/previous" ]; then
@@ -806,18 +887,28 @@ do_install() {
     [ -n "$prev_rel" ] && had_prev=1
   fi
 
+  ACT_GEN_DIR="$gen_dir"
+  ACT_PREV_REL="$prev_rel"
+  ACT_HAD_PREV="$had_prev"
+  ACTIVATING=1
   atomic_symlink_replace "releases/$gen_label" "$store/current"
   sync_prefix_entrypoints
 
   if ! health_check_binary "$PREFIX/bin/fission_cli" "$staged_semver"; then
     warn "post-activation health check failed; attempting rollback"
-    if [ "$had_prev" -eq 1 ] && [ -n "$prev_rel" ] && [ -d "$store/$prev_rel" ]; then
-      atomic_symlink_replace "$prev_rel" "$store/current"
-      sync_prefix_entrypoints
-      rm -rf "$gen_dir"
+    revert_activation
+    if [ "$had_prev" -eq 1 ]; then
       die "post-activation health check failed; rolled back to $prev_rel"
     fi
-    die "post-activation health check failed"
+    die "post-activation health check failed; removed the failed installation"
+  fi
+  ACTIVATING=0
+
+  # Activation succeeded: only now does the old current become `previous`.
+  if [ "$had_prev" -eq 1 ] && [ -L "$store/current" ] && [ -n "$prev_rel" ] \
+    && [ "$prev_rel" != "releases/$gen_label" ] && [ -d "$store/$prev_rel" ]; then
+    # In the legacy case `previous` already names the snapshot.
+    atomic_symlink_replace "$prev_rel" "$store/previous"
   fi
 
   prune_releases_locked
@@ -884,30 +975,7 @@ do_uninstall() {
     acquire_lock
   fi
 
-  if [ -L "$PREFIX/bin/fission_cli" ]; then
-    bin_link=$(readlink "$PREFIX/bin/fission_cli" 2>/dev/null || true)
-    case "$bin_link" in
-      *lib/fission/*) rm -f "$PREFIX/bin/fission_cli" ;;
-    esac
-  fi
-
-  if [ -L "$PREFIX/share/fission" ]; then
-    share_link=$(readlink "$PREFIX/share/fission" 2>/dev/null || true)
-    case "$share_link" in
-      *lib/fission/*) rm -f "$PREFIX/share/fission" ;;
-    esac
-  elif [ -d "$PREFIX/share/fission" ]; then
-    for item in $MANAGED_SHARE_ITEMS; do
-      entry="$PREFIX/share/fission/$item"
-      if [ -L "$entry" ]; then
-        item_link=$(readlink "$entry" 2>/dev/null || true)
-        case "$item_link" in
-          *lib/fission/*) rm -f "$entry" ;;
-        esac
-      fi
-    done
-    rmdir "$PREFIX/share/fission" 2>/dev/null || true
-  fi
+  remove_managed_entrypoints
 
   if [ -d "$store" ]; then
     LOCK_HELD=0
@@ -923,7 +991,12 @@ do_uninstall() {
 
 main() {
   parse_args "$@"
-  trap cleanup EXIT INT TERM
+  # EXIT runs cleanup (and reverts an activation in flight). A signal must also
+  # end the script: with a bare `trap cleanup INT TERM` the handler returns and
+  # the install carries on.
+  trap cleanup EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
   case "$ACTION" in
     install) do_install ;;
     rollback) do_rollback ;;
