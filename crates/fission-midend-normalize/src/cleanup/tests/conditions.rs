@@ -552,6 +552,132 @@ fn condexe_folding_keeps_a_test_of_memory_the_loop_around_it_writes() {
 }
 
 #[test]
+fn condexe_sibling_merge_rejects_labels_inside_either_branch() {
+    use crate::cleanup::apply_condexe_folding_pass;
+
+    let mut label_in_first = vec![
+        if_then(
+            PreHirExpr::Var("a".to_string()),
+            vec![PreHirStmt::Label("L".to_string()), assign_var("x", 1)],
+        ),
+        if_then(PreHirExpr::Var("a".to_string()), vec![assign_var("y", 2)]),
+    ];
+    assert!(!apply_condexe_folding_pass(&mut label_in_first));
+    assert_eq!(label_in_first.len(), 2);
+
+    let mut label_in_second = vec![
+        if_then(PreHirExpr::Var("a".to_string()), vec![assign_var("x", 1)]),
+        if_then(
+            PreHirExpr::Var("a".to_string()),
+            vec![PreHirStmt::Label("L2".to_string()), assign_var("y", 2)],
+        ),
+    ];
+    assert!(!apply_condexe_folding_pass(&mut label_in_second));
+    assert_eq!(label_in_second.len(), 2);
+}
+
+#[test]
+fn condexe_sibling_merge_respects_field_access_and_base_overwrite() {
+    use crate::cleanup::apply_condexe_folding_pass;
+
+    let field_cond = || PreHirExpr::FieldAccess {
+        base: Box::new(PreHirExpr::Var("s".to_string())),
+        field_name: "f".to_string(),
+        offset: 0,
+        ty: int(32),
+    };
+
+    // Overwriting base struct `s = other` must block merging sequential `if (s.f)`.
+    let mut overwrite_base = vec![
+        if_then(
+            field_cond(),
+            vec![PreHirStmt::Assign {
+                lhs: PreHirLValue::Var("s".to_string()),
+                rhs: PreHirExpr::Var("other".to_string()),
+            }],
+        ),
+        if_then(field_cond(), vec![assign_var("y", 2)]),
+    ];
+    assert!(!apply_condexe_folding_pass(&mut overwrite_base));
+    assert_eq!(overwrite_base.len(), 2);
+
+    // Mutating `s.f = 0` must also block merging sequential `if (s.f)`.
+    let mut overwrite_field = vec![
+        if_then(
+            field_cond(),
+            vec![PreHirStmt::Assign {
+                lhs: PreHirLValue::FieldAccess {
+                    base: Box::new(PreHirExpr::Var("s".to_string())),
+                    field_name: "f".to_string(),
+                    offset: 0,
+                    ty: int(32),
+                },
+                rhs: PreHirExpr::Const(0, int(32)),
+            }],
+        ),
+        if_then(field_cond(), vec![assign_var("y", 2)]),
+    ];
+    assert!(!apply_condexe_folding_pass(&mut overwrite_field));
+    assert_eq!(overwrite_field.len(), 2);
+
+    // Positive control: unrelated plain local write still merges `if (s.f)`.
+    let mut unrelated = vec![
+        if_then(field_cond(), vec![assign_var("x", 1)]),
+        if_then(field_cond(), vec![assign_var("y", 2)]),
+    ];
+    assert!(apply_condexe_folding_pass(&mut unrelated));
+    assert_eq!(unrelated.len(), 1);
+}
+
+#[test]
+fn condexe_folding_invalidates_address_taken_locals_for_headers_and_side_effecting_conds() {
+    use crate::cleanup::apply_condexe_folding_pass;
+
+    // 1. Address-taken local `a` written through `*p = 0`: inner `if (a)` must stay.
+    let mut body_addr_taken = vec![
+        PreHirStmt::Assign {
+            lhs: PreHirLValue::Var("p".to_string()),
+            rhs: PreHirExpr::AddressOfLocal("a".to_string()),
+        },
+        if_else(
+            PreHirExpr::Var("a".to_string()),
+            vec![PreHirStmt::Expr(call_to("stop")), PreHirStmt::Return(None)],
+            vec![
+                store_through("p", 0),
+                if_then(PreHirExpr::Var("a".to_string()), vec![assign_var("y", 2)]),
+            ],
+        ),
+    ];
+    assert!(!apply_condexe_folding_pass(&mut body_addr_taken));
+
+    // 2. `For` init mutating `a` must invalidate outer `if (a)`.
+    let mut body_for_init = vec![if_then(
+        PreHirExpr::Var("a".to_string()),
+        vec![PreHirStmt::For {
+            init: Some(Box::new(assign_var("a", 0))),
+            cond: Some(PreHirExpr::Var("c".to_string())),
+            update: None,
+            body: vec![if_then(
+                PreHirExpr::Var("a".to_string()),
+                vec![assign_var("y", 2)],
+            )]
+            .into(),
+        }],
+    )];
+    assert!(!apply_condexe_folding_pass(&mut body_for_init));
+
+    // 3. Side-effecting inner `if (call())` condition must invalidate outer memory `*p`.
+    let mut body_side_eff_if = vec![if_then(
+        load_through("p"),
+        vec![if_then(
+            call_to("mutate_memory"),
+            vec![if_then(load_through("p"), vec![assign_var("y", 2)])],
+        )],
+    )];
+    assert!(!apply_condexe_folding_pass(&mut body_side_eff_if));
+}
+
+#[test]
 fn iblock_phi_elimination_blocks_clobber_memory_write_and_multi_use() {
     use crate::cleanup::apply_iblock_phi_elimination;
 
