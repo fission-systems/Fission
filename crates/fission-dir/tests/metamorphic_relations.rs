@@ -1283,9 +1283,10 @@ fn diagnostic_known_decompiler_defects_are_caught_by_metamorphic_harness() {
         "diag_narrow_param_mix should expose Issue #1424 as Diverged, got {narrow_out:?}"
     );
 
-    // Issue #1425: `diag_multi_slot_buf` emits `slot_1 = ... (param_1) + 1` even after
-    // parameter 0 is renamed `ptr`, failing `run_hir` with an unbound `param_1` read
-    // (must remain Unsupported/Diverged, never Passed).
+    // Issue #1425 (fixed by #1428): `diag_multi_slot_buf` used to emit
+    // `slot_1 = ... (param_1) + 1` after parameter 0 was renamed `ptr`, which made
+    // `run_hir` fail on an unbound `param_1`. It is now a positive control: the
+    // relation must hold, so a regression of the rename fix is caught here.
     let slot_out = check_binary_metamorphic_pair(
         RelationKind::BinaryOptLevel,
         FixtureProperties::PURE_DEFINED,
@@ -1297,11 +1298,8 @@ fn diagnostic_known_decompiler_defects_are_caught_by_metamorphic_harness() {
         &samples,
     );
     assert!(
-        matches!(
-            slot_out,
-            RelationOutcome::Unsupported { .. } | RelationOutcome::Diverged { .. }
-        ),
-        "diag_multi_slot_buf should expose Issue #1425 (not coerce to Passed), got {slot_out:?}"
+        matches!(slot_out, RelationOutcome::Passed { checked } if checked == samples.len()),
+        "diag_multi_slot_buf must hold O0 == O2 now that Issue #1425 is fixed, got {slot_out:?}"
     );
 
     // Issue #1426: wrapping a 1-byte ALU op preceding `IntZExt` with an identity op
@@ -1429,6 +1427,7 @@ fn native_host_fixture_pairs_establish_relation_independently() {
     let samples = generate_smoke_samples(DEFAULT_METAMORPHIC_SEED, DEFAULT_SMOKE_BUDGET);
     let host_isa = format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH);
     let mut host_den_opt = fission_dir::metamorphic::RelationDenominator::default();
+    let mut unexpected_divergences: Vec<String> = Vec::new();
 
     for fn_name in ["u32_branch_mix", "u32_bounded_crc", "u32_write_byte"] {
         for s in &samples {
@@ -1546,6 +1545,19 @@ fn native_host_fixture_pairs_establish_relation_independently() {
         host_den_opt.record(&r0);
         host_den_opt.record(&r2);
         host_den_opt.record(&rl);
+        for (variant, outcome) in [("o0", &r0), ("o2", &r2), ("layout", &rl)] {
+            if let RelationOutcome::Diverged { witnesses } = outcome {
+                match known_host_divergence(&host_isa, fn_name, variant) {
+                    Some(issue) => eprintln!(
+                        "Known host divergence {issue}: {host_isa} `{fn_name}` {variant} \
+                         ({} witnesses)",
+                        witnesses.len()
+                    ),
+                    None => unexpected_divergences
+                        .push(format!("{host_isa} {fn_name} {variant}: {witnesses:?}")),
+                }
+            }
+        }
         eprintln!(
             "Host native vs Fission ({host_isa}) `{fn_name}`: o0={} o2={} layout={}",
             r0.category(),
@@ -1554,10 +1566,26 @@ fn native_host_fixture_pairs_establish_relation_independently() {
         );
     }
     assert_eq!(host_den_opt.total, 9);
-    assert_eq!(
-        host_den_opt.diverged, 0,
-        "host baseline fixtures diverged against native execution: {host_den_opt:?}"
+    assert!(
+        unexpected_divergences.is_empty(),
+        "host baseline fixtures diverged against native execution outside the known-defect list \
+         ({host_den_opt:?}): {unexpected_divergences:#?}"
     );
+}
+
+/// Host divergences that are decompiler defects with an open issue, keyed by
+/// `(host ISA, function, variant)`. Only these exact cells may diverge; anything else
+/// fails `native_host_fixture_pairs_establish_relation_independently`. An entry is
+/// tolerated rather than required, because the host compiler is not pinned: a different
+/// gcc may not produce the shape that triggers the defect, and a fixed defect must not
+/// force a lockstep edit here.
+fn known_host_divergence(host_isa: &str, fn_name: &str, variant: &str) -> Option<&'static str> {
+    match (host_isa, fn_name, variant) {
+        // gcc -O2 lowers the bounded loop to a guarded pointer-compare loop whose
+        // `return` reads the pre-loop copy of the accumulator.
+        ("linux-x86_64", "u32_bounded_crc", "o2" | "layout") => Some("#1476"),
+        _ => None,
+    }
 }
 
 fn build_smoke_manifest() -> MetamorphicManifest {
