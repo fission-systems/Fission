@@ -918,6 +918,38 @@ impl SsaAvailability {
             .is_some_and(|out| self.model.is_held(out, value))
     }
 
+    /// The SSA values whose storage provably holds them immediately before
+    /// the operation at `site` executes, in ascending id order. Empty for a
+    /// site the entry cannot reach.
+    pub(in crate::midend) fn holders_before(
+        &self,
+        pcode: &PcodeFunction,
+        ssa: &NirScalarSsa,
+        site: SsaOpSite,
+    ) -> Vec<SsaValueId> {
+        let block = site.block as usize;
+        let (Some(mut held), Some(pcode_block)) =
+            (self.block_entry(block), pcode.blocks.get(block))
+        else {
+            return Vec::new();
+        };
+        self.model.enter_block(&mut held, block, pcode, ssa);
+        for (op_index, op) in pcode_block.ops.iter().enumerate().take(site.op as usize) {
+            let at = SsaOpSite {
+                block: site.block,
+                op: op_index as u32,
+            };
+            self.model.step(&mut held, at, op, ssa);
+        }
+        let mut holders: Vec<SsaValueId> = held
+            .into_iter()
+            .filter(|&holder| holder < self.model.value_count)
+            .map(SsaValueId)
+            .collect();
+        holders.sort_unstable();
+        holders
+    }
+
     /// Does `block` contain an instruction-local branch?
     pub(in crate::midend) fn is_opaque(&self, block: usize) -> bool {
         self.model.opaque.get(block).copied().unwrap_or(true)

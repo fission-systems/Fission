@@ -25,6 +25,7 @@ mod scalar_ssa;
 mod ssa_emission;
 #[cfg(test)]
 mod ssa_test_support;
+mod ssa_value_facts;
 mod ssa_value_numbering;
 pub(in crate::midend) use scalar_ssa::resolve_lifted_direct_call_target;
 mod stats;
