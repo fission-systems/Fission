@@ -48,7 +48,10 @@ pub use string_xrefs::{
     StringWithXrefs, StringXrefAnalysis, StringXrefStats, analyze_string_xrefs,
 };
 pub use strings::{ExtractedString, StringType, build_string_lookup, extract_strings};
-pub use value_set::{AbstractValue, ValueSetAnalyzer, ValueState};
+pub use value_set::{
+    AbstractValue, ValueSetAnalyzer, ValueState, VsaAnalysisStatus, VsaIncompleteReason,
+    VsaWorkBudget, VsaWorkStats,
+};
 pub use xref_coverage::{
     XrefAnalysisLayer, XrefAnalysisReport, XrefAnalysisState, XrefCoverageUnit, XrefLayerCoverage,
     XrefOmissionReason, XrefUnsupportedReason,
