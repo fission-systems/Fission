@@ -2,10 +2,13 @@ import gzip
 import hashlib
 import json
 import email.message
+import email.utils
 import io
 import tempfile
+import threading
 import time
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 from urllib.error import HTTPError, URLError
@@ -77,6 +80,13 @@ class FreshbenchDownloadTests(unittest.TestCase):
         self.assertGreaterEqual(self.sleeps[0], 120)
         self.assertLess(self.sleeps[0], 127)
 
+    def test_retry_after_may_be_an_http_date(self):
+        when = email.utils.formatdate(time.time() + 90, usegmt=True)
+        wait = corpus._refusal_wait(refusal(429, Retry_After=when).headers, 0)
+        self.assertGreater(wait, 85)
+        self.assertLess(wait, 100)
+        self.assertLess(corpus._refusal_wait(refusal(429, Retry_After="garbage").headers, 0), 21)
+
     def test_a_429_with_no_hint_backs_off_exponentially_up_to_one_window(self):
         waits = [corpus._refusal_wait(email.message.Message(), a) for a in range(ATTEMPTS_FOR_TEST)]
         for wait, floor in zip(waits, (16, 31, 61, 121, 241)):
@@ -131,19 +141,34 @@ class FreshbenchDownloadTests(unittest.TestCase):
 
     def test_the_first_failure_drops_the_files_still_queued(self):
         entries = [entry(f"stripped/gcc-O2/p/{n}", "stripped") for n in range(60)]
+        release = threading.Event()
+        lock = threading.Lock()
         started = []
 
+        class Pool(ThreadPoolExecutor):
+            def shutdown(self, wait=True, *, cancel_futures=False):
+                super().shutdown(wait=False, cancel_futures=cancel_futures)
+                # Only now may the downloads that were already running finish.
+                release.set()
+                super().shutdown(wait=wait)
+
         def fetch(wanted, root):
-            started.append(wanted["path"])
-            if len(started) == 1:
+            with lock:
+                started.append(wanted["path"])
+                first = len(started) == 1
+            if first:
                 raise corpus.DownloadError("first file failed")
-            time.sleep(0.05)
+            # Held until the queue has been cancelled, so no worker can get
+            # past the two running now, whatever the scheduler does.
+            self.assertTrue(release.wait(30))
             return Path(root)
 
-        with patch.object(corpus, "fetch", fetch), patch.object(corpus.time, "sleep", time.sleep):
+        with patch.object(corpus, "fetch", fetch), patch.object(corpus, "ThreadPoolExecutor", Pool):
             with self.assertRaises(corpus.DownloadError):
                 corpus.fetch_all(entries, Path(self.root.name), workers=2)
-        self.assertLess(len(started), 10)
+        # The failed call, the one running beside it, and at most one the
+        # failed worker took before the queue was cancelled.
+        self.assertLessEqual(len(started), 3)
 
 
 ATTEMPTS_FOR_TEST = 5
