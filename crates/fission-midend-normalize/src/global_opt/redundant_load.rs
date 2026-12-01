@@ -1,46 +1,57 @@
-//! Redundant load elimination (RLE) for stack-slot loads.
+//! Redundant load elimination (RLE) for non-escaping stack locations.
 //!
 //! Within each sequentially executed region, if two `Load` operations read the
-//! same [`AliasKey::Stack`] location with no intervening store to that key,
+//! same provenance-verified, non-escaped [`MemoryAddressSpace::StackFrame`]
+//! location with no intervening aliasing store or variable redefinition,
 //! the second load is replaced with the variable that holds the first load’s
 //! result.
 //!
-//! This complements [`super::dead_store`] (which removes dead **stores**) and
-//! [`super::cse`] (which does not consider `Load` as part of the pure
-//! expression key).  Unknown / heap pointers are never cached.
-//!
+//! Aliasing and disjointness queries go through the canonical
+//! [`AliasAnalysisContext`] contract instead of variable-spelling heuristics.
 //! At `if` / `while` / `switch` boundaries the cache is conservatively reset
-//! (or forked empty) so we do not assume memory state merges across joins.
-use super::mem_ssa::{
-    AliasKey, alias_key_for_pointer_expr, field_access_ptr_expr, index_access_ptr_expr,
-    nir_byte_size,
-};
-use crate::HashMap;
+//! so we do not assume memory state merges across joins.
+use crate::analysis::defuse::collect_expr_vars;
+use crate::memory::{AliasAnalysisContext, AliasResult, MemoryAccessDescriptor};
 use crate::prelude::*;
 
-type LoadCache = HashMap<AliasKey, String>;
-
-/// Apply RLE to the function.  Returns `true` if any `Load` was replaced.
-pub fn apply_redundant_load_elimination(func: &mut PreHirFunction) -> bool {
-    let mut cache = LoadCache::default();
-    rle_stmts(&mut func.body, &mut cache)
+#[derive(Debug, Clone)]
+struct CachedLoad {
+    desc: MemoryAccessDescriptor,
+    ty: NirType,
+    var: String,
+    referenced_vars: crate::HashSet<String>,
 }
 
-fn rle_stmts(stmts: &mut Vec<PreHirStmt>, cache: &mut LoadCache) -> bool {
+/// Apply RLE to the function. Returns `true` if any `Load` was replaced.
+pub fn apply_redundant_load_elimination(func: &mut PreHirFunction) -> bool {
+    let alias_ctx = AliasAnalysisContext::for_function(func);
+    let mut cache = Vec::new();
+    rle_stmts(&mut func.body, &alias_ctx, &mut cache)
+}
+
+fn rle_stmts(
+    stmts: &mut Vec<PreHirStmt>,
+    alias_ctx: &AliasAnalysisContext,
+    cache: &mut Vec<CachedLoad>,
+) -> bool {
     let mut changed = false;
     for stmt in stmts.iter_mut() {
-        if rle_stmt(stmt, cache) {
+        if rle_stmt(stmt, alias_ctx, cache) {
             changed = true;
         }
     }
     changed
 }
 
-fn rle_stmt(stmt: &mut PreHirStmt, cache: &mut LoadCache) -> bool {
+fn rle_stmt(
+    stmt: &mut PreHirStmt,
+    alias_ctx: &AliasAnalysisContext,
+    cache: &mut Vec<CachedLoad>,
+) -> bool {
     let mut changed = false;
     match stmt {
         PreHirStmt::Assign { lhs, rhs } => {
-            rewrite_loads_in_expr(rhs, cache, &mut changed);
+            rewrite_loads_in_expr(rhs, alias_ctx, cache, &mut changed);
             if expr_has_call(rhs) {
                 cache.clear();
             }
@@ -49,22 +60,18 @@ fn rle_stmt(stmt: &mut PreHirStmt, cache: &mut LoadCache) -> bool {
                     if expr_has_call(ptr) {
                         cache.clear();
                     } else {
-                        let key = alias_key_for_pointer_expr(ptr, nir_byte_size(ty));
-                        invalidate_load_cache(cache, &key);
+                        let store_desc = alias_ctx.describe_deref(ptr, ty);
+                        invalidate_load_cache(cache, alias_ctx, &store_desc);
                     }
                 }
                 PreHirLValue::FieldAccess {
-                    base,
-                    field_name,
-                    offset,
-                    ty,
+                    base, offset, ty, ..
                 } => {
                     if expr_has_call(base) {
                         cache.clear();
                     } else {
-                        let ptr = field_access_ptr_expr(base, field_name, *offset, ty);
-                        let key = alias_key_for_pointer_expr(&ptr, nir_byte_size(ty));
-                        invalidate_load_cache(cache, &key);
+                        let store_desc = alias_ctx.describe_field_access(base, *offset, ty);
+                        invalidate_load_cache(cache, alias_ctx, &store_desc);
                     }
                 }
                 PreHirLValue::Index {
@@ -75,33 +82,45 @@ fn rle_stmt(stmt: &mut PreHirStmt, cache: &mut LoadCache) -> bool {
                     if expr_has_call(base) || expr_has_call(index) {
                         cache.clear();
                     } else {
-                        let ptr = index_access_ptr_expr(base, index, elem_ty);
-                        let key = alias_key_for_pointer_expr(&ptr, nir_byte_size(elem_ty));
-                        invalidate_load_cache(cache, &key);
+                        let store_desc = alias_ctx.describe_index_access(base, index, elem_ty);
+                        invalidate_load_cache(cache, alias_ctx, &store_desc);
                     }
                 }
                 PreHirLValue::Var(name) => {
-                    cache.retain(|k, v| {
-                        v != name && !matches!(k, AliasKey::Partition(p) if p.base_object == *name)
+                    cache.retain(|entry| {
+                        entry.var != *name && !entry.referenced_vars.contains(name.as_str())
                     });
                     if let PreHirExpr::Load { ptr, ty } = &*rhs {
-                        let key = alias_key_for_pointer_expr(ptr.as_ref(), nir_byte_size(ty));
-                        // `p = *(p + 8)` reads through the old `p`; the key
-                        // names the new one, so it is not cached.
-                        if matches!(&key, AliasKey::Partition(partition)
-                            if partition.is_promotable_stack_like() && partition.base_object != *name)
-                        {
-                            cache.insert(key, name.clone());
+                        let desc = alias_ctx.describe_load(ptr.as_ref(), ty);
+                        let mut referenced_vars = crate::HashSet::default();
+                        collect_expr_vars(ptr.as_ref(), &mut referenced_vars);
+                        // `p = *(p + 8)` reads through the old `p`; assigning
+                        // to `p` invalidates the pointer expression before use.
+                        if desc.is_rle_cacheable() && !referenced_vars.contains(name.as_str()) {
+                            cache.retain(|entry| {
+                                !(entry.ty == *ty
+                                    && alias_ctx.alias(&desc, &entry.desc)
+                                        == AliasResult::MustAlias)
+                            });
+                            cache.push(CachedLoad {
+                                desc,
+                                ty: ty.clone(),
+                                var: name.clone(),
+                                referenced_vars,
+                            });
                         }
                     }
                 }
             }
         }
         PreHirStmt::VaStart { va_list, .. } => {
-            rewrite_loads_in_expr(va_list, cache, &mut changed);
+            rewrite_loads_in_expr(va_list, alias_ctx, cache, &mut changed);
+            if expr_has_call(va_list) {
+                cache.clear();
+            }
         }
         PreHirStmt::Expr(e) | PreHirStmt::Return(Some(e)) => {
-            rewrite_loads_in_expr(e, cache, &mut changed);
+            rewrite_loads_in_expr(e, alias_ctx, cache, &mut changed);
             if expr_has_call(e) {
                 cache.clear();
             }
@@ -114,13 +133,24 @@ fn rle_stmt(stmt: &mut PreHirStmt, cache: &mut LoadCache) -> bool {
             then_body,
             else_body,
         } => {
-            rewrite_loads_in_expr(cond, cache, &mut changed);
-            let mut tc = LoadCache::default();
-            let mut ec = LoadCache::default();
-            if rle_stmts(std::rc::Rc::<Vec<PreHirStmt>>::make_mut(then_body), &mut tc) {
+            rewrite_loads_in_expr(cond, alias_ctx, cache, &mut changed);
+            if expr_has_call(cond) {
+                cache.clear();
+            }
+            let mut tc = Vec::new();
+            let mut ec = Vec::new();
+            if rle_stmts(
+                std::rc::Rc::<Vec<PreHirStmt>>::make_mut(then_body),
+                alias_ctx,
+                &mut tc,
+            ) {
                 changed = true;
             }
-            if rle_stmts(std::rc::Rc::<Vec<PreHirStmt>>::make_mut(else_body), &mut ec) {
+            if rle_stmts(
+                std::rc::Rc::<Vec<PreHirStmt>>::make_mut(else_body),
+                alias_ctx,
+                &mut ec,
+            ) {
                 changed = true;
             }
             cache.clear();
@@ -129,16 +159,24 @@ fn rle_stmt(stmt: &mut PreHirStmt, cache: &mut LoadCache) -> bool {
             // The condition is evaluated again after every iteration of the
             // body, so a value cached before the loop is not the value it
             // reads the second time round. It is left as it is.
-            let mut inner = LoadCache::default();
-            if rle_stmts(std::rc::Rc::<Vec<PreHirStmt>>::make_mut(body), &mut inner) {
+            let mut inner = Vec::new();
+            if rle_stmts(
+                std::rc::Rc::<Vec<PreHirStmt>>::make_mut(body),
+                alias_ctx,
+                &mut inner,
+            ) {
                 changed = true;
             }
             cache.clear();
         }
-        PreHirStmt::DoWhile { body, cond } => {
+        PreHirStmt::DoWhile { body, .. } => {
             cache.clear();
-            let mut inner = LoadCache::default();
-            if rle_stmts(std::rc::Rc::<Vec<PreHirStmt>>::make_mut(body), &mut inner) {
+            let mut inner = Vec::new();
+            if rle_stmts(
+                std::rc::Rc::<Vec<PreHirStmt>>::make_mut(body),
+                alias_ctx,
+                &mut inner,
+            ) {
                 changed = true;
             }
             cache.clear();
@@ -150,7 +188,7 @@ fn rle_stmt(stmt: &mut PreHirStmt, cache: &mut LoadCache) -> bool {
             body,
         } => {
             if let Some(s) = init {
-                if rle_stmt(s, cache) {
+                if rle_stmt(s, alias_ctx, cache) {
                     changed = true;
                 }
             }
@@ -158,12 +196,16 @@ fn rle_stmt(stmt: &mut PreHirStmt, cache: &mut LoadCache) -> bool {
             // not rewritten from what was cached before the loop. The update
             // runs after the body, so it sees the body's own end state -- an
             // `if` in the body clears that, which also covers a `continue`.
-            let mut inner = LoadCache::default();
-            if rle_stmts(std::rc::Rc::<Vec<PreHirStmt>>::make_mut(body), &mut inner) {
+            let mut inner = Vec::new();
+            if rle_stmts(
+                std::rc::Rc::<Vec<PreHirStmt>>::make_mut(body),
+                alias_ctx,
+                &mut inner,
+            ) {
                 changed = true;
             }
             if let Some(s) = update {
-                if rle_stmt(s, &mut inner) {
+                if rle_stmt(s, alias_ctx, &mut inner) {
                     changed = true;
                 }
             }
@@ -174,24 +216,33 @@ fn rle_stmt(stmt: &mut PreHirStmt, cache: &mut LoadCache) -> bool {
             cases,
             default,
         } => {
-            rewrite_loads_in_expr(expr, cache, &mut changed);
+            rewrite_loads_in_expr(expr, alias_ctx, cache, &mut changed);
             for case in cases.iter_mut() {
-                let mut c = LoadCache::default();
+                let mut c = Vec::new();
                 if rle_stmts(
                     std::rc::Rc::<Vec<PreHirStmt>>::make_mut(&mut case.body),
+                    alias_ctx,
                     &mut c,
                 ) {
                     changed = true;
                 }
             }
-            let mut d = LoadCache::default();
-            if rle_stmts(std::rc::Rc::<Vec<PreHirStmt>>::make_mut(default), &mut d) {
+            let mut d = Vec::new();
+            if rle_stmts(
+                std::rc::Rc::<Vec<PreHirStmt>>::make_mut(default),
+                alias_ctx,
+                &mut d,
+            ) {
                 changed = true;
             }
             cache.clear();
         }
         PreHirStmt::Block(body) => {
-            if rle_stmts(std::rc::Rc::<Vec<PreHirStmt>>::make_mut(body), cache) {
+            if rle_stmts(
+                std::rc::Rc::<Vec<PreHirStmt>>::make_mut(body),
+                alias_ctx,
+                cache,
+            ) {
                 changed = true;
             }
         }
@@ -202,12 +253,12 @@ fn rle_stmt(stmt: &mut PreHirStmt, cache: &mut LoadCache) -> bool {
     changed
 }
 
-fn invalidate_load_cache(cache: &mut LoadCache, key: &AliasKey) {
-    if matches!(key, AliasKey::Partition(partition) if partition.is_promotable_stack_like()) {
-        cache.retain(|k, _| k.is_no_alias(key));
-    } else {
-        cache.clear();
-    }
+fn invalidate_load_cache(
+    cache: &mut Vec<CachedLoad>,
+    alias_ctx: &AliasAnalysisContext,
+    store_desc: &MemoryAccessDescriptor,
+) {
+    cache.retain(|entry| alias_ctx.alias(store_desc, &entry.desc) == AliasResult::NoAlias);
 }
 
 fn expr_has_call(expr: &PreHirExpr) -> bool {
@@ -234,42 +285,49 @@ fn expr_has_call(expr: &PreHirExpr) -> bool {
     }
 }
 
-fn rewrite_loads_in_expr(expr: &mut PreHirExpr, cache: &LoadCache, changed: &mut bool) {
+fn rewrite_loads_in_expr(
+    expr: &mut PreHirExpr,
+    alias_ctx: &AliasAnalysisContext,
+    cache: &[CachedLoad],
+    changed: &mut bool,
+) {
     match expr {
         PreHirExpr::Load { ptr, ty } => {
-            let size = nir_byte_size(&ty);
-            let key = alias_key_for_pointer_expr(ptr, size);
-            if matches!(&key, AliasKey::Partition(partition) if partition.is_promotable_stack_like())
+            let desc = alias_ctx.describe_load(ptr, ty);
+            if desc.is_rle_cacheable()
+                && let Some(hit) = cache.iter().rev().find(|entry| {
+                    entry.ty == *ty && alias_ctx.alias(&desc, &entry.desc) == AliasResult::MustAlias
+                })
             {
-                if let Some(v) = cache.get(&key) {
-                    *expr = PreHirExpr::Var(v.clone());
-                    *changed = true;
-                    return;
-                }
+                *expr = PreHirExpr::Var(hit.var.clone());
+                *changed = true;
+                return;
             }
-            rewrite_loads_in_expr(ptr.as_mut(), cache, changed);
+            rewrite_loads_in_expr(ptr.as_mut(), alias_ctx, cache, changed);
         }
         PreHirExpr::Cast { expr: inner, .. }
         | PreHirExpr::Unary { expr: inner, .. }
         | PreHirExpr::FieldAccess { base: inner, .. } => {
-            rewrite_loads_in_expr(inner.as_mut(), cache, changed)
+            rewrite_loads_in_expr(inner.as_mut(), alias_ctx, cache, changed)
         }
         PreHirExpr::Binary { lhs, rhs, .. } => {
-            rewrite_loads_in_expr(lhs.as_mut(), cache, changed);
-            rewrite_loads_in_expr(rhs.as_mut(), cache, changed);
+            rewrite_loads_in_expr(lhs.as_mut(), alias_ctx, cache, changed);
+            rewrite_loads_in_expr(rhs.as_mut(), alias_ctx, cache, changed);
         }
         PreHirExpr::Call { args, .. } => {
             for a in args.iter_mut() {
-                rewrite_loads_in_expr(a, cache, changed);
+                rewrite_loads_in_expr(a, alias_ctx, cache, changed);
             }
         }
-        PreHirExpr::PtrOffset { base, .. } => rewrite_loads_in_expr(base.as_mut(), cache, changed),
+        PreHirExpr::PtrOffset { base, .. } => {
+            rewrite_loads_in_expr(base.as_mut(), alias_ctx, cache, changed)
+        }
         PreHirExpr::Index { base, index, .. } => {
-            rewrite_loads_in_expr(base.as_mut(), cache, changed);
-            rewrite_loads_in_expr(index.as_mut(), cache, changed);
+            rewrite_loads_in_expr(base.as_mut(), alias_ctx, cache, changed);
+            rewrite_loads_in_expr(index.as_mut(), alias_ctx, cache, changed);
         }
         PreHirExpr::AggregateCopy { src, .. } => {
-            rewrite_loads_in_expr(src.as_mut(), cache, changed)
+            rewrite_loads_in_expr(src.as_mut(), alias_ctx, cache, changed)
         }
         PreHirExpr::Select {
             cond,
@@ -277,9 +335,9 @@ fn rewrite_loads_in_expr(expr: &mut PreHirExpr, cache: &LoadCache, changed: &mut
             else_expr,
             ..
         } => {
-            rewrite_loads_in_expr(cond.as_mut(), cache, changed);
-            rewrite_loads_in_expr(then_expr.as_mut(), cache, changed);
-            rewrite_loads_in_expr(else_expr.as_mut(), cache, changed);
+            rewrite_loads_in_expr(cond.as_mut(), alias_ctx, cache, changed);
+            rewrite_loads_in_expr(then_expr.as_mut(), alias_ctx, cache, changed);
+            rewrite_loads_in_expr(else_expr.as_mut(), alias_ctx, cache, changed);
         }
         PreHirExpr::Var(_)
         | PreHirExpr::AddressOfGlobal(_)
