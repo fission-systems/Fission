@@ -108,6 +108,7 @@ fn merge_core_stats(target: &mut NirBuildStats, other: &NirBuildStats) {
             render_duration_ms,
             rendered_code_len,
             invalid_pcode_shape_count,
+            ir_invariant_violation_count,
             validated_pcode_op_count,
             raw_pcode_compat_import_count,
         ]

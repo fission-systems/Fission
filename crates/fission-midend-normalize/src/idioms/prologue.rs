@@ -1020,7 +1020,12 @@ fn remove_orphaned_slot_epilogue_restores(func: &mut PreHirFunction) -> bool {
     remove_orphaned_slot_restores_from_stmts(&mut func.body, &orphaned_slots, &mut changed, cc);
 
     if changed {
-        func.locals.retain(|b| !orphaned_slots.contains(&b.name));
+        // `count_var_definitions` sees only by-name writes. A slot whose
+        // address is taken (`&local_68` passed to a callee) is still defined
+        // through that address, so its declaration has to stay.
+        let address_taken = crate::analysis::defuse::collect_address_taken_locals(&func.body);
+        func.locals
+            .retain(|b| !orphaned_slots.contains(&b.name) || address_taken.contains(&b.name));
     }
 
     changed
@@ -1410,6 +1415,38 @@ mod tests {
             bits: 32,
             signed: false,
         }
+    }
+
+    /// `rbx = local_68` restores a slot nothing writes by name, but the slot's
+    /// address is also handed out (`p = &local_68`), so it is written through
+    /// that address. Dropping the restore is fine; dropping the declaration
+    /// leaves `&local_68` naming a variable that no longer exists.
+    #[test]
+    fn orphaned_slot_restore_keeps_the_declaration_of_an_address_taken_slot() {
+        let mut func = PreHirFunction {
+            name: "f".to_owned(),
+            calling_convention: CallingConvention::SystemVAmd64,
+            locals: vec![reg_binding("local_68"), reg_binding("p")],
+            body: vec![
+                spill_assign("p", PreHirExpr::AddressOfLocal("local_68".to_owned())),
+                spill_assign("rbx", PreHirExpr::Var("local_68".to_owned())),
+            ],
+            ..Default::default()
+        };
+        assert!(remove_orphaned_slot_epilogue_restores(&mut func));
+        assert_eq!(func.body.len(), 1, "the restore is dropped");
+        assert!(func.locals.iter().any(|b| b.name == "local_68"));
+
+        // Not address-taken: the declaration goes with the restore.
+        let mut plain = PreHirFunction {
+            name: "g".to_owned(),
+            calling_convention: CallingConvention::SystemVAmd64,
+            locals: vec![reg_binding("local_68")],
+            body: vec![spill_assign("rbx", PreHirExpr::Var("local_68".to_owned()))],
+            ..Default::default()
+        };
+        assert!(remove_orphaned_slot_epilogue_restores(&mut plain));
+        assert!(plain.locals.is_empty());
     }
 
     fn scaffold_store(ptr: &str, rhs: &str) -> PreHirStmt {

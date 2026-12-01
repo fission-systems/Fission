@@ -2148,7 +2148,9 @@ impl<'a> PreviewBuilder<'a> {
     }
 
     fn binding_name_in_use(&self, name: &str) -> bool {
-        self.used_param_local_names.contains(name) || self.temps.contains_key(name)
+        self.used_param_local_names.contains(name)
+            || self.temps.contains_key(name)
+            || is_slot_param_name(name)
     }
 
     pub(in crate::midend::builder) fn rsp_local_display_offset(&self, offset: i64) -> i64 {
@@ -2381,5 +2383,30 @@ fn stack_slot_byte_size(ty: &NirType) -> Option<u32> {
         NirType::Ptr(_) => Some(8),
         NirType::Aggregate { size, .. } => Some(*size),
         NirType::Unknown => None,
+    }
+}
+
+/// `param_<decimal>` is the name of an incoming parameter by slot index
+/// (`param_10` is the tenth). Parameters are named lazily, so a stack slot
+/// local named from its hex offset (`rbp+0x10` -> `param_10`) can be created
+/// before the parameter that later takes the same name. The two are different
+/// variables, so a stack slot local must never take a slot-indexed name.
+fn is_slot_param_name(name: &str) -> bool {
+    name.strip_prefix("param_")
+        .is_some_and(|rest| !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit()))
+}
+
+#[cfg(test)]
+mod slot_param_name_tests {
+    use super::is_slot_param_name;
+
+    #[test]
+    fn only_decimal_param_names_are_slot_indexed() {
+        assert!(is_slot_param_name("param_10"));
+        assert!(is_slot_param_name("param_1"));
+        assert!(!is_slot_param_name("param_1c"));
+        assert!(!is_slot_param_name("param_10_3"));
+        assert!(!is_slot_param_name("param_"));
+        assert!(!is_slot_param_name("local_10"));
     }
 }

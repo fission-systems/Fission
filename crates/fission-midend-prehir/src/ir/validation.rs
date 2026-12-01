@@ -66,11 +66,21 @@ pub fn validate_prehir_function(
                     &format!("fn={} locals={}", func.name, func.locals.len()),
                 ));
             } else {
-                // A local that repeats a parameter name is NOT a PreHIR
-                // invariant: the builder legitimately declares the entry
-                // register under both roles and normalize owns the cleanup.
-                // The disjointness check lives at the HIR boundary, where the
-                // function is final (`validate_hir_function`).
+                if invariants.contains(IrInvariant::ParamLocalDisjointness)
+                    && seen_params.contains(local.name.as_str())
+                {
+                    violations.push(StructuralViolation::new(
+                        IrStage::PreHir,
+                        pass,
+                        revision,
+                        IrInvariant::ParamLocalDisjointness,
+                        ValidationSite::Binding {
+                            name: local.name.clone(),
+                        },
+                        format!("local binding '{}' shadows parameter", local.name),
+                        &format!("fn={} shadow {}", func.name, local.name),
+                    ));
+                }
                 if !seen_locals.insert(local.name.as_str()) {
                     violations.push(StructuralViolation::new(
                         IrStage::PreHir,
@@ -1239,6 +1249,66 @@ mod tests {
         assert_eq!(
             err.violations[0].invariant,
             IrInvariant::LabelGotoResolution
+        );
+    }
+
+    fn shadowing_prehir_func() -> PreHirFunction {
+        let binding = |name: &str| PreHirBinding {
+            name: name.to_string(),
+            ty: i32_ty(),
+            surface_type_name: None,
+            origin: None,
+            initializer: None,
+        };
+        PreHirFunction {
+            name: "shadow_fn".to_string(),
+            params: vec![binding("param_10")],
+            locals: vec![binding("param_10")],
+            return_type: i32_ty(),
+            body: vec![PreHirStmt::Return(Some(PreHirExpr::Var(
+                "param_10".to_string(),
+            )))],
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn param_local_overlap_is_allowed_at_build_hir_and_rejected_after_normalize() {
+        let func = shadowing_prehir_func();
+        // The builder may still emit the overlap; only the stage after
+        // normalize requires params and locals to be disjoint.
+        assert!(
+            validate_prehir_function(
+                &func,
+                IrInvariantSet::PREHIR_BUILD_STAGE,
+                "stage:build_hir",
+                0
+            )
+            .is_ok()
+        );
+        let err =
+            validate_prehir_function(&func, IrInvariantSet::PREHIR_STAGE, "stage:normalize", 1)
+                .unwrap_err();
+        assert_eq!(err.violations.len(), 1);
+        assert_eq!(
+            err.violations[0].invariant,
+            IrInvariant::ParamLocalDisjointness
+        );
+        assert!(err.violations[0].message.contains("shadows parameter"));
+    }
+
+    #[test]
+    fn pass_contracts_do_not_require_disjointness_mid_pipeline() {
+        let contract = fission_midend_core::ir::PassContract::default_prehir();
+        assert!(
+            !contract
+                .required
+                .contains(IrInvariant::ParamLocalDisjointness)
+        );
+        assert!(
+            !contract
+                .guaranteed
+                .contains(IrInvariant::ParamLocalDisjointness)
         );
     }
 }

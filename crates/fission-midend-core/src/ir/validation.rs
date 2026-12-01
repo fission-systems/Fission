@@ -81,10 +81,13 @@ pub enum IrInvariant {
     LabelGotoResolution,
     StructuredControlExits,
     EffectRepresentation,
+    /// No local binding reuses a parameter's name. The builder legitimately
+    /// emits the overlap, so it is checked only after normalize.
+    ParamLocalDisjointness,
 }
 
 impl IrInvariant {
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 10] = [
         Self::CfgEdgeSymmetry,
         Self::SsaShapeAndDominance,
         Self::PhiEdgeCoverage,
@@ -94,6 +97,7 @@ impl IrInvariant {
         Self::LabelGotoResolution,
         Self::StructuredControlExits,
         Self::EffectRepresentation,
+        Self::ParamLocalDisjointness,
     ];
 
     const fn bit(self) -> u32 {
@@ -107,6 +111,7 @@ impl IrInvariant {
             Self::LabelGotoResolution => 1 << 6,
             Self::StructuredControlExits => 1 << 7,
             Self::EffectRepresentation => 1 << 8,
+            Self::ParamLocalDisjointness => 1 << 9,
         }
     }
 }
@@ -123,6 +128,7 @@ impl fmt::Display for IrInvariant {
             Self::LabelGotoResolution => "label_goto_resolution",
             Self::StructuredControlExits => "structured_control_exits",
             Self::EffectRepresentation => "effect_representation",
+            Self::ParamLocalDisjointness => "param_local_disjointness",
         };
         f.write_str(name)
     }
@@ -152,19 +158,20 @@ impl IrInvariantSet {
             | IrInvariant::EffectRepresentation.bit(),
     );
 
-    pub const PREHIR_STAGE: Self = Self(
+    /// PreHIR as the builder leaves it: a local may still repeat a parameter's
+    /// name (normalize owns that cleanup), so disjointness is not required yet.
+    pub const PREHIR_BUILD_STAGE: Self = Self(
         IrInvariant::BindingScope.bit()
             | IrInvariant::LabelGotoResolution.bit()
             | IrInvariant::StructuredControlExits.bit()
             | IrInvariant::EffectRepresentation.bit(),
     );
 
-    pub const HIR_STAGE: Self = Self(
-        IrInvariant::BindingScope.bit()
-            | IrInvariant::LabelGotoResolution.bit()
-            | IrInvariant::StructuredControlExits.bit()
-            | IrInvariant::EffectRepresentation.bit(),
-    );
+    /// PreHIR after normalize: the builder-stage set plus disjointness.
+    pub const PREHIR_STAGE: Self =
+        Self(Self::PREHIR_BUILD_STAGE.0 | IrInvariant::ParamLocalDisjointness.bit());
+
+    pub const HIR_STAGE: Self = Self::PREHIR_STAGE;
 
     #[must_use]
     pub const fn single(inv: IrInvariant) -> Self {
@@ -229,8 +236,8 @@ impl PassContract {
     #[must_use]
     pub const fn default_prehir() -> Self {
         Self::new(
-            IrInvariantSet::PREHIR_STAGE,
-            IrInvariantSet::PREHIR_STAGE,
+            IrInvariantSet::PREHIR_BUILD_STAGE,
+            IrInvariantSet::PREHIR_BUILD_STAGE,
             true,
         )
     }
@@ -284,6 +291,23 @@ impl ValidationMode {
             _ => Self::StageBoundary,
         }
     }
+}
+
+std::thread_local! {
+    static BOUNDARY_VIOLATION_COUNT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Record structural violations found at a stage boundary that did not stop
+/// the decompile. Only `ValidationMode::VerifyEach` (development/CI) fails a
+/// function on a violation; the default mode keeps the output and reports the
+/// count through `NirBuildStats::ir_invariant_violation_count`.
+pub fn note_boundary_violations(count: usize) {
+    BOUNDARY_VIOLATION_COUNT.with(|cell| cell.set(cell.get().saturating_add(count)));
+}
+
+/// Take (and reset) the violations recorded on this thread since the last take.
+pub fn take_boundary_violation_count() -> usize {
+    BOUNDARY_VIOLATION_COUNT.with(|cell| cell.replace(0))
 }
 
 /// Canonical site locator reusing existing midend IR identifiers.
@@ -873,12 +897,14 @@ pub fn validate_hir_function(
                     &format!("fn={} locals={}", func.name, func.locals.len()),
                 ));
             } else {
-                if seen_params.contains(local.name.as_str()) {
+                if invariants.contains(IrInvariant::ParamLocalDisjointness)
+                    && seen_params.contains(local.name.as_str())
+                {
                     violations.push(StructuralViolation::new(
                         IrStage::Hir,
                         pass,
                         revision,
-                        IrInvariant::BindingScope,
+                        IrInvariant::ParamLocalDisjointness,
                         ValidationSite::Binding {
                             name: local.name.clone(),
                         },
@@ -1936,6 +1962,35 @@ mod tests {
             body,
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn hir_boundary_rejects_a_local_that_shadows_a_parameter() {
+        let mut func = base_hir_func(vec![HirStmt::Return(Some(HirExpr::Var("p0".to_string())))]);
+        assert!(validate_hir_function(&func, IrInvariantSet::HIR_STAGE, "ok", 1).is_ok());
+
+        let shadow = func.params[0].clone();
+        func.locals.push(shadow);
+        let err = validate_hir_function(&func, IrInvariantSet::HIR_STAGE, "stage:hir_boundary", 2)
+            .unwrap_err();
+        assert_eq!(err.violations.len(), 1);
+        assert_eq!(
+            err.violations[0].invariant,
+            IrInvariant::ParamLocalDisjointness
+        );
+        // Without the invariant requested (the builder-stage set) it passes.
+        assert!(
+            validate_hir_function(&func, IrInvariantSet::PREHIR_BUILD_STAGE, "build", 0).is_ok()
+        );
+    }
+
+    #[test]
+    fn boundary_violation_counter_takes_and_resets() {
+        let _ = take_boundary_violation_count();
+        note_boundary_violations(2);
+        note_boundary_violations(3);
+        assert_eq!(take_boundary_violation_count(), 5);
+        assert_eq!(take_boundary_violation_count(), 0);
     }
 
     #[test]

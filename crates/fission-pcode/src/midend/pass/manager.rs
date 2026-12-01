@@ -227,13 +227,19 @@ impl PassManager {
         let mut revision = 0u64;
 
         if self.validation_mode != ValidationMode::Off {
-            validate_nir_func(
+            if let Err(report) = validate_nir_func(
                 ir,
                 IrInvariantSet::STRUCTURING_CFG,
                 "stage:structuring:entry",
                 revision,
-            )
-            .map_err(PassRunError::InvariantViolation)?;
+            ) {
+                if self.validation_mode == ValidationMode::VerifyEach {
+                    return Err(PassRunError::InvariantViolation(report));
+                }
+                // Default mode reports and carries on: a finding must not
+                // cost the function its output.
+                fission_midend_core::ir::note_boundary_violations(report.violations.len().max(1));
+            }
         }
 
         loop {
@@ -311,8 +317,14 @@ impl PassManager {
             } else {
                 IrInvariantSet::STRUCTURING_CFG
             };
-            validate_nir_func(ir, exit_invariants, "stage:structuring:exit", revision)
-                .map_err(PassRunError::InvariantViolation)?;
+            if let Err(report) =
+                validate_nir_func(ir, exit_invariants, "stage:structuring:exit", revision)
+            {
+                if self.validation_mode == ValidationMode::VerifyEach {
+                    return Err(PassRunError::InvariantViolation(report));
+                }
+                fission_midend_core::ir::note_boundary_violations(report.violations.len().max(1));
+            }
         }
 
         Ok(overall_changed)
