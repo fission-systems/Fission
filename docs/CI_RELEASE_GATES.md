@@ -306,6 +306,17 @@ downloads one build: stripped and unstripped binaries, targets and the project's
 preprocessed sources. Binaries stay non-executable and are only decompiled;
 the grader reads the unstripped copies separately.
 
+Hugging Face meters anonymous `resolve` requests per client address (3000 per
+300 s, announced in the `RateLimit` response header), and a shard reads about
+3,200 files, 88% of them the architecture's preprocessed sources, identical for
+every build of that architecture. One `sources` job per architecture fetches
+them once and hands them to its shards as an artifact (about 30,000 requests a
+night instead of 153,000). What a shard still downloads waits out a 429 for the
+`Retry-After` or window reset the server gives, every thread together, for at
+most eight attempts per file. A file that cannot be fetched ends the step with an
+error annotation naming the URL and the status; the shard does not go on to a
+missing `meta.json`.
+
 The scorer is `freshbench` built from the same pinned commit. `sweep run`
 records the scorer id and refuses to compare runs scored differently. Move
 `FRESHBENCH_COMMIT`, `REVISION` and `MANIFEST_SHA256` together, never alone.
