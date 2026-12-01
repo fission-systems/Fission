@@ -172,6 +172,28 @@ pub fn render_mlil_preview_with_context(
     )
 }
 
+/// A stage-boundary structural violation fails the function only under
+/// `FISSION_VERIFY_IR=each` (development/CI). In every other mode the output
+/// is kept and the violation is counted in `NirBuildStats`, so a validator
+/// finding never costs a decompile its output.
+fn boundary_violation(
+    mode: fission_midend_core::ir::ValidationMode,
+    report: &fission_midend_core::ir::StructuralValidationReport,
+) -> Result<(), MlilPreviewError> {
+    if mode == fission_midend_core::ir::ValidationMode::VerifyEach {
+        return Err(MlilPreviewError::IrInvariantViolation);
+    }
+    fission_midend_core::ir::note_boundary_violations(report.violations.len().max(1));
+    Ok(())
+}
+
+// Test seam: when set, the HIR-boundary stage sees one structural finding.
+#[cfg(test)]
+thread_local! {
+    pub(crate) static INJECT_HIR_BOUNDARY_FINDING: std::cell::Cell<bool> =
+        const { std::cell::Cell::new(false) };
+}
+
 fn reborrow_decomp_facts<'borrow, 'facts>(
     decomp_facts: &'borrow mut Option<&'facts mut (dyn DecompFacts + 'facts)>,
 ) -> Option<&'borrow mut (dyn DecompFacts + 'borrow)>
@@ -262,6 +284,10 @@ fn render_mlil_preview_with_binary_and_context_output(
         return Err(MlilPreviewError::UnsupportedArchitectureDetailed);
     }
 
+    let validation_mode = fission_midend_core::ir::ValidationMode::from_env();
+    fission_midend_prehir::action_pipeline::clear_last_pipeline_validation_error();
+    let _ = fission_midend_core::ir::take_boundary_violation_count();
+
     if let Err(err) = pcode.validate() {
         if debug.diag || debug.preview_debug {
             eprintln!("[mlil-preview] invalid pcode shape fn=0x{address:x} err={err}");
@@ -303,6 +329,21 @@ fn render_mlil_preview_with_binary_and_context_output(
             builder.debug_cfa_stack_offset_bias(),
             pointer_size,
         );
+    }
+    if validation_mode != fission_midend_core::ir::ValidationMode::Off
+        && let Err(report) = fission_midend_prehir::ir::validate_prehir_function(
+            &hir,
+            fission_midend_core::ir::IrInvariantSet::PREHIR_BUILD_STAGE,
+            "stage:build_hir",
+            0,
+        )
+    {
+        if debug.diag || debug.preview_debug {
+            eprintln!(
+                "[mlil-preview] invariant violation after build_hir fn=0x{address:x}: {report}"
+            );
+        }
+        boundary_violation(validation_mode, &report)?;
     }
     // Returned raw observation, captured for the typed output for the same
     // reason the legacy compatibility snapshot exists below
@@ -360,11 +401,35 @@ fn render_mlil_preview_with_binary_and_context_output(
     // function for minimal diff, but its type is PreHIR until the explicit
     // conversion below.
     let mut decomp_facts = decomp_facts;
+    fission_midend_prehir::action_pipeline::clear_last_pipeline_validation_error();
     normalize_hir_function_with_context_and_facts(
         &mut hir,
         &normalize_context,
         reborrow_decomp_facts(&mut decomp_facts),
     );
+    if let Some(report) =
+        fission_midend_prehir::action_pipeline::take_last_pipeline_validation_error()
+    {
+        if debug.diag || debug.preview_debug {
+            eprintln!("[mlil-preview] pipeline verify-each violation fn=0x{address:x}: {report}");
+        }
+        return Err(MlilPreviewError::IrInvariantViolation);
+    }
+    if validation_mode != fission_midend_core::ir::ValidationMode::Off
+        && let Err(report) = fission_midend_prehir::ir::validate_prehir_function(
+            &hir,
+            fission_midend_core::ir::IrInvariantSet::PREHIR_STAGE,
+            "stage:normalize",
+            1,
+        )
+    {
+        if debug.diag || debug.preview_debug {
+            eprintln!(
+                "[mlil-preview] invariant violation after normalize fn=0x{address:x}: {report}"
+            );
+        }
+        boundary_violation(validation_mode, &report)?;
+    }
     // Returned observation (the typed output owns this snapshot)
     // below): the real `PreHirFunction` structuring is about to consume,
     // captured before any structuring rewrite touches it. Zero effect on
@@ -490,6 +555,27 @@ fn render_mlil_preview_with_binary_and_context_output(
     hir.has_unknown_arity_prototype = binary
         .and_then(|binary| binary.function_at_exact(address))
         .is_some_and(is_unknown_arity_thunk);
+    #[cfg(test)]
+    if INJECT_HIR_BOUNDARY_FINDING.with(|flag| flag.get()) {
+        // A stray `break` outside any loop: a real `StructuredControlExits`
+        // finding, so tests can drive the default-mode path end to end.
+        hir.body.push(fission_midend_core::ir::HirStmt::Break);
+    }
+    if validation_mode != fission_midend_core::ir::ValidationMode::Off
+        && let Err(report) = fission_midend_core::ir::validate_hir_function(
+            &hir,
+            fission_midend_core::ir::IrInvariantSet::HIR_STAGE,
+            "stage:hir_boundary",
+            2,
+        )
+    {
+        if debug.diag || debug.preview_debug {
+            eprintln!(
+                "[mlil-preview] invariant violation at HIR boundary fn=0x{address:x}: {report}"
+            );
+        }
+        boundary_violation(validation_mode, &report)?;
+    }
     // Returned structured observation, captured for the typed output for the
     // same reason the legacy compatibility snapshot exists below
     // above: the fully-finalized `HirFunction` (structured body, plus the
@@ -501,6 +587,8 @@ fn render_mlil_preview_with_binary_and_context_output(
     record_ghidra_action_stage(&mut build_stats, GhidraActionConcept::Normalize);
     record_ghidra_action_stage(&mut build_stats, GhidraActionConcept::PrototypeTypes);
     build_stats.merge_assign(&wave_guard.take());
+    build_stats.ir_invariant_violation_count +=
+        fission_midend_core::ir::take_boundary_violation_count();
     // `discover_guarded_tail_candidates_for_stats` is a structuring-side stats
     // pass (re-runs guarded-tail promotion discovery for telemetry, doesn't
     // mutate `hir`) defined for `PreHirStmt` input -- convert back via
@@ -752,6 +840,26 @@ mod tests {
         assert!(is_unknown_arity_thunk(&hidden_thunk));
         assert!(!is_unknown_arity_thunk(&export_thunk));
         assert!(!is_unknown_arity_thunk(&FunctionInfo::default()));
+    }
+
+    #[test]
+    fn boundary_violation_fails_only_under_verify_each() {
+        use fission_midend_core::ir::{
+            IrInvariantSet, IrStage, StructuralValidationReport, ValidationMode,
+            take_boundary_violation_count,
+        };
+        let report = StructuralValidationReport::new(
+            IrStage::Hir,
+            "test",
+            0,
+            IrInvariantSet::HIR_STAGE,
+            vec![],
+        );
+        let _ = take_boundary_violation_count();
+        assert!(boundary_violation(ValidationMode::StageBoundary, &report).is_ok());
+        assert_eq!(take_boundary_violation_count(), 1);
+        assert!(boundary_violation(ValidationMode::VerifyEach, &report).is_err());
+        assert_eq!(take_boundary_violation_count(), 0);
     }
 
     #[test]
