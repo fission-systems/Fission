@@ -690,6 +690,240 @@ fn is_commutative_integer(opcode: PcodeOpcode) -> bool {
     )
 }
 
+/// Which SSA value each storage holds at each program point.
+///
+/// The scalar SSA does not define a register at a call that clobbers it, so
+/// a use of an SSA value does not by itself say the storage still contains
+/// that value. This is the missing half: a forward must-analysis with one
+/// holder per storage (see the module docs, "Effect guards"). It is shared by
+/// every analysis that reads values through the scalar SSA.
+#[derive(Debug, Clone, Default)]
+pub(in crate::midend) struct SsaAvailability {
+    model: Model,
+    /// Holder per storage at block entry, before the block's phis.
+    held_in: Vec<Option<Vec<u32>>>,
+    /// Holder per storage where control leaves the block.
+    held_out: Vec<Option<Vec<u32>>>,
+    rpo: Vec<usize>,
+    /// Block evaluations the fixed point took.
+    pub block_visits: usize,
+}
+
+impl SsaAvailability {
+    /// Run the availability analysis for `ssa`, the scalar SSA of `pcode`,
+    /// over the CFG the SSA was built on.
+    pub(in crate::midend) fn compute(
+        pcode: &PcodeFunction,
+        ssa: &NirScalarSsa,
+        successors: &[Vec<usize>],
+        predecessors: &[Vec<usize>],
+        max_block_visits: usize,
+    ) -> Result<Self, NumberingOutcome> {
+        let n = pcode.blocks.len();
+        if successors.len() != n || predecessors.len() != n {
+            return Err(NumberingOutcome::Unsupported(
+                "CFG does not match the function",
+            ));
+        }
+        if pcode.validate().is_err() {
+            return Err(NumberingOutcome::Unsupported("structurally invalid p-code"));
+        }
+        if ssa.validate_shape().is_err() {
+            return Err(NumberingOutcome::Unsupported("malformed scalar SSA"));
+        }
+        let Some(unique_space) = function_unique_space_id(pcode) else {
+            return Err(NumberingOutcome::Unsupported(
+                "no address-space numbering evidence",
+            ));
+        };
+        let scalar_spaces: &[u64] = if unique_space == RUST_SLEIGH_UNIQUE_SPACE_ID {
+            &[
+                RUST_SLEIGH_UNIQUE_SPACE_ID,
+                RUST_SLEIGH_REGISTER_SPACE_ID,
+                RUST_SLEIGH_ALT_REGISTER_SPACE_ID,
+            ]
+        } else {
+            &[unique_space, REGISTER_SPACE_ID]
+        };
+
+        let mut model = Model::default();
+        for value in &ssa.values {
+            let next = model.storage_index.len() as u32;
+            let index = *model.storage_index.entry(value.storage).or_insert(next);
+            if index == next {
+                model
+                    .storage_trackable
+                    .push(scalar_spaces.contains(&value.storage.space_id));
+            }
+            model.value_storage.push(index);
+        }
+        model.opaque = pcode
+            .blocks
+            .iter()
+            .map(|block| {
+                block.ops.iter().enumerate().any(|(op_index, op)| {
+                    matches!(op.opcode, PcodeOpcode::Branch | PcodeOpcode::CBranch)
+                        && is_instruction_local_branch(block, op_index, op)
+                })
+            })
+            .collect();
+
+        model.value_count = ssa.values.len() as u32;
+        model.opaque_with_barrier = pcode
+            .blocks
+            .iter()
+            .zip(&model.opaque)
+            .map(|(block, &opaque)| opaque && block.ops.iter().any(Model::is_barrier))
+            .collect();
+
+        let rpo = reverse_postorder(successors);
+        let storage_count = model.storage_index.len();
+        // Holder ids: SSA values, then one post-barrier version per storage, then
+        // one block-entry version per (block, storage).
+        let entry_version_base = u64::from(model.value_count) + storage_count as u64;
+        let holder_ids = entry_version_base + n as u64 * storage_count as u64;
+        if holder_ids >= u64::from(NO_HOLDER) {
+            return Err(NumberingOutcome::Unsupported(
+                "too many storage versions to index",
+            ));
+        }
+        let entry_version_base = entry_version_base as u32;
+        let mut block_visits = 0usize;
+
+        // ---- availability: forward must-analysis, one holder per storage --------
+        let mut held_in: Vec<Option<Vec<u32>>> = vec![None; n];
+        let mut held_out: Vec<Option<Vec<u32>>> = vec![None; n];
+        let mut entry = vec![NO_HOLDER; storage_count];
+        for (&storage, &value) in &ssa.inputs {
+            let index = model.storage_index[&storage] as usize;
+            if model.storage_trackable[index] {
+                entry[index] = value.0;
+            }
+        }
+        loop {
+            let mut changed = false;
+            for &block in &rpo {
+                block_visits += 1;
+                if block_visits > max_block_visits {
+                    return Err(NumberingOutcome::BudgetExhausted);
+                }
+                let mut held = if block == 0 {
+                    Some(entry.clone())
+                } else {
+                    None
+                };
+                for &pred in &predecessors[block] {
+                    let Some(pred_out) = held_out.get(pred).and_then(Option::as_ref) else {
+                        continue; // not yet visited: top
+                    };
+                    match &mut held {
+                        None => held = Some(pred_out.clone()),
+                        Some(current) => {
+                            for (slot, &other) in current.iter_mut().zip(pred_out) {
+                                if *slot != other {
+                                    *slot = NO_HOLDER;
+                                }
+                            }
+                        }
+                    }
+                }
+                let Some(mut held) = held else { continue };
+                // Where the paths into this block disagree, or none of them knows,
+                // the storage still holds *something*, and that something is the
+                // same for every read until the next write or barrier. Name it: a
+                // block-entry version, the phi the SSA did not need to place.
+                let base = entry_version_base + (block * storage_count) as u32;
+                for (index, slot) in held.iter_mut().enumerate() {
+                    if *slot == NO_HOLDER && model.storage_trackable[index] {
+                        *slot = base + index as u32;
+                    }
+                }
+                if held_in[block].as_ref() != Some(&held) {
+                    held_in[block] = Some(held.clone());
+                    changed = true;
+                }
+                let mut state = held;
+                model.enter_block(&mut state, block, pcode, ssa);
+                for (op_index, op) in pcode.blocks[block].ops.iter().enumerate() {
+                    let site = SsaOpSite {
+                        block: block as u32,
+                        op: op_index as u32,
+                    };
+                    model.step(&mut state, site, op, ssa);
+                }
+                if held_out[block].as_ref() != Some(&state) {
+                    held_out[block] = Some(state);
+                    changed = true;
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+
+        Ok(Self {
+            model,
+            held_in,
+            held_out,
+            rpo,
+            block_visits,
+        })
+    }
+
+    /// Blocks reachable from the entry, in reverse postorder.
+    pub(in crate::midend) fn reverse_postorder(&self) -> &[usize] {
+        &self.rpo
+    }
+
+    /// The holder state on entry to `block`, before its phis; `None` when the
+    /// entry cannot reach the block. Advance it with [`Self::enter_block`]
+    /// and [`Self::step`].
+    pub(in crate::midend) fn block_entry(&self, block: usize) -> Option<Vec<u32>> {
+        self.held_in.get(block)?.clone()
+    }
+
+    /// Apply the effects of entering `block` (its phis, and an opaque
+    /// block's up-front kills) to a holder state.
+    pub(in crate::midend) fn enter_block(
+        &self,
+        held: &mut [u32],
+        block: usize,
+        pcode: &PcodeFunction,
+        ssa: &NirScalarSsa,
+    ) {
+        self.model.enter_block(held, block, pcode, ssa);
+    }
+
+    /// Apply the effects of the operation at `site` to a holder state.
+    pub(in crate::midend) fn step(
+        &self,
+        held: &mut [u32],
+        site: SsaOpSite,
+        op: &PcodeOp,
+        ssa: &NirScalarSsa,
+    ) {
+        self.model.step(held, site, op, ssa);
+    }
+
+    /// Does the storage of `value` hold exactly `value` under `held`?
+    pub(in crate::midend) fn is_held(&self, held: &[u32], value: SsaValueId) -> bool {
+        self.model.is_held(held, value)
+    }
+
+    /// Is `value` still held where control leaves `block`?
+    pub(in crate::midend) fn held_at_exit(&self, block: usize, value: SsaValueId) -> bool {
+        self.held_out
+            .get(block)
+            .and_then(Option::as_ref)
+            .is_some_and(|out| self.model.is_held(out, value))
+    }
+
+    /// Does `block` contain an instruction-local branch?
+    pub(in crate::midend) fn is_opaque(&self, block: usize) -> bool {
+        self.model.opaque.get(block).copied().unwrap_or(true)
+    }
+}
+
 /// Number the values of `ssa`, the scalar SSA of `pcode`.
 ///
 /// `successors` and `idom` must be the CFG and immediate dominators the SSA
@@ -703,153 +937,32 @@ pub(in crate::midend) fn number_ssa_values(
     config: &ValueNumberingConfig,
 ) -> SsaValueNumbering {
     let n = pcode.blocks.len();
-    if successors.len() != n || predecessors.len() != n || idom.len() != n {
+    if idom.len() != n {
         return SsaValueNumbering::without_facts(NumberingOutcome::Unsupported(
             "CFG does not match the function",
         ));
     }
-    if pcode.validate().is_err() {
-        return SsaValueNumbering::without_facts(NumberingOutcome::Unsupported(
-            "structurally invalid p-code",
-        ));
-    }
-    if ssa.validate_shape().is_err() {
-        return SsaValueNumbering::without_facts(NumberingOutcome::Unsupported(
-            "malformed scalar SSA",
-        ));
-    }
-    let Some(unique_space) = function_unique_space_id(pcode) else {
-        return SsaValueNumbering::without_facts(NumberingOutcome::Unsupported(
-            "no address-space numbering evidence",
-        ));
+    let SsaAvailability {
+        model,
+        held_in,
+        held_out,
+        rpo,
+        block_visits,
+    } = match SsaAvailability::compute(
+        pcode,
+        ssa,
+        successors,
+        predecessors,
+        config.max_block_visits,
+    ) {
+        Ok(availability) => availability,
+        Err(outcome) => return SsaValueNumbering::without_facts(outcome),
     };
-    let scalar_spaces: &[u64] = if unique_space == RUST_SLEIGH_UNIQUE_SPACE_ID {
-        &[
-            RUST_SLEIGH_UNIQUE_SPACE_ID,
-            RUST_SLEIGH_REGISTER_SPACE_ID,
-            RUST_SLEIGH_ALT_REGISTER_SPACE_ID,
-        ]
-    } else {
-        &[unique_space, REGISTER_SPACE_ID]
-    };
-
-    let mut model = Model::default();
-    for value in &ssa.values {
-        let next = model.storage_index.len() as u32;
-        let index = *model.storage_index.entry(value.storage).or_insert(next);
-        if index == next {
-            model
-                .storage_trackable
-                .push(scalar_spaces.contains(&value.storage.space_id));
-        }
-        model.value_storage.push(index);
-    }
-    model.opaque = pcode
-        .blocks
-        .iter()
-        .map(|block| {
-            block.ops.iter().enumerate().any(|(op_index, op)| {
-                matches!(op.opcode, PcodeOpcode::Branch | PcodeOpcode::CBranch)
-                    && is_instruction_local_branch(block, op_index, op)
-            })
-        })
-        .collect();
-
-    model.value_count = ssa.values.len() as u32;
-    model.opaque_with_barrier = pcode
-        .blocks
-        .iter()
-        .zip(&model.opaque)
-        .map(|(block, &opaque)| opaque && block.ops.iter().any(Model::is_barrier))
-        .collect();
-
     let dom = DomIntervals::build(idom);
-    let rpo = reverse_postorder(successors);
-    let storage_count = model.storage_index.len();
-    // Holder ids: SSA values, then one post-barrier version per storage, then
-    // one block-entry version per (block, storage).
-    let entry_version_base = u64::from(model.value_count) + storage_count as u64;
-    let holder_ids = entry_version_base + n as u64 * storage_count as u64;
-    if holder_ids >= u64::from(NO_HOLDER) {
-        return SsaValueNumbering::without_facts(NumberingOutcome::Unsupported(
-            "too many storage versions to index",
-        ));
-    }
-    let entry_version_base = entry_version_base as u32;
-    let mut stats = ValueNumberingStats::default();
-
-    // ---- availability: forward must-analysis, one holder per storage --------
-    let mut held_in: Vec<Option<Vec<u32>>> = vec![None; n];
-    let mut held_out: Vec<Option<Vec<u32>>> = vec![None; n];
-    let mut entry = vec![NO_HOLDER; storage_count];
-    for (&storage, &value) in &ssa.inputs {
-        let index = model.storage_index[&storage] as usize;
-        if model.storage_trackable[index] {
-            entry[index] = value.0;
-        }
-    }
-    loop {
-        let mut changed = false;
-        for &block in &rpo {
-            stats.block_visits += 1;
-            if stats.block_visits > config.max_block_visits {
-                let mut facts = SsaValueNumbering::without_facts(NumberingOutcome::BudgetExhausted);
-                facts.stats = stats;
-                return facts;
-            }
-            let mut held = if block == 0 {
-                Some(entry.clone())
-            } else {
-                None
-            };
-            for &pred in &predecessors[block] {
-                let Some(pred_out) = held_out.get(pred).and_then(Option::as_ref) else {
-                    continue; // not yet visited: top
-                };
-                match &mut held {
-                    None => held = Some(pred_out.clone()),
-                    Some(current) => {
-                        for (slot, &other) in current.iter_mut().zip(pred_out) {
-                            if *slot != other {
-                                *slot = NO_HOLDER;
-                            }
-                        }
-                    }
-                }
-            }
-            let Some(mut held) = held else { continue };
-            // Where the paths into this block disagree, or none of them knows,
-            // the storage still holds *something*, and that something is the
-            // same for every read until the next write or barrier. Name it: a
-            // block-entry version, the phi the SSA did not need to place.
-            let base = entry_version_base + (block * storage_count) as u32;
-            for (index, slot) in held.iter_mut().enumerate() {
-                if *slot == NO_HOLDER && model.storage_trackable[index] {
-                    *slot = base + index as u32;
-                }
-            }
-            if held_in[block].as_ref() != Some(&held) {
-                held_in[block] = Some(held.clone());
-                changed = true;
-            }
-            let mut state = held;
-            model.enter_block(&mut state, block, pcode, ssa);
-            for (op_index, op) in pcode.blocks[block].ops.iter().enumerate() {
-                let site = SsaOpSite {
-                    block: block as u32,
-                    op: op_index as u32,
-                };
-                model.step(&mut state, site, op, ssa);
-            }
-            if held_out[block].as_ref() != Some(&state) {
-                held_out[block] = Some(state);
-                changed = true;
-            }
-        }
-        if !changed {
-            break;
-        }
-    }
+    let mut stats = ValueNumberingStats {
+        block_visits,
+        ..ValueNumberingStats::default()
+    };
 
     // ---- numbering: one reverse-postorder pass ------------------------------
     let mut table = ClassTable::default();
