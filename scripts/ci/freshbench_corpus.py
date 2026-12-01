@@ -27,6 +27,7 @@ import re
 import shutil
 import threading
 import time
+from email.utils import parsedate_to_datetime
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from urllib.error import HTTPError
@@ -94,12 +95,16 @@ def _refusal_wait(headers, attempt: int) -> float:
     window plus slack."""
     retry_after = (headers.get("Retry-After") or "").strip()
     _, reset = _ratelimit(headers)
+    said = None
     if retry_after.isdigit():
         said = int(retry_after)
-    elif reset is not None:
-        said = reset
-    else:
-        said = 15 * 2 ** attempt
+    elif retry_after:
+        try:  # the HTTP-date form
+            said = max(0, int(parsedate_to_datetime(retry_after).timestamp() - time.time()))
+        except (TypeError, ValueError):
+            said = None
+    if said is None:
+        said = reset if reset is not None else 15 * 2 ** attempt
     return min(MAX_WAIT, said + 1) + random.uniform(0, 5)
 
 

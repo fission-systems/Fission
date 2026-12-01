@@ -1575,14 +1575,84 @@ pub fn rewrite_goto_label_in_stmts(stmts: &mut [PreHirStmt], from: &str, to: &st
     }
 }
 
+/// How much a guarded-tail rewrite may copy before it stops.
+///
+/// Most rewrites copy nothing: one pass over the input. The exception is a rung
+/// whose skipped span can leave for the join, where the continuation has to
+/// exist once for the paths that fall into the label and once for the paths
+/// that do not. Rungs of that kind nest: each one copies the rungs after it,
+/// so a ladder of them copies 2^n times. Past this budget the rewrite is
+/// abandoned and reports unresolved join references, so the promotion is
+/// rejected (the jumps stay) rather than printed 2^n times.
+///
+/// Counted in statements copied, which depends on the input alone: the same
+/// function stops at the same point on any machine.
+struct RewriteBudget {
+    copied: usize,
+    limit: usize,
+    exhausted: bool,
+}
+
+impl RewriteBudget {
+    /// Copies allowed per input statement, on top of the floor.
+    const COPY_FACTOR: usize = 4;
+    const COPY_FLOOR: usize = 128;
+
+    fn for_input(stmts: &[PreHirStmt]) -> Self {
+        Self {
+            copied: 0,
+            limit: crate::stmt_dag::expanded_stmt_count(stmts)
+                .saturating_mul(Self::COPY_FACTOR)
+                .saturating_add(Self::COPY_FLOOR),
+            exhausted: false,
+        }
+    }
+
+    /// Records `count` copied statements; false once the budget is spent.
+    fn charge(&mut self, count: usize) -> bool {
+        self.copied = self.copied.saturating_add(count);
+        if self.copied > self.limit {
+            self.exhausted = true;
+        }
+        !self.exhausted
+    }
+}
+
 pub fn rewrite_guarded_tail_sequence(
     stmts: &[PreHirStmt],
     join_label: &str,
     assumptions: &[ConditionAssumption],
 ) -> GuardedTailRewriteResult {
+    let mut budget = RewriteBudget::for_input(stmts);
+    let rewritten = rewrite_sequence_budgeted(stmts, join_label, assumptions, &mut budget);
+    if budget.exhausted {
+        // The input still jumps to the join, and says so.
+        let unresolved_join_refs = stmts
+            .iter()
+            .map(|stmt| stmt_contains_goto_label(stmt, join_label))
+            .sum::<usize>()
+            .max(1);
+        return GuardedTailRewriteResult {
+            stmts: stmts.to_vec(),
+            exits_to_join: false,
+            unresolved_join_refs,
+        };
+    }
+    rewritten
+}
+
+fn rewrite_sequence_budgeted(
+    stmts: &[PreHirStmt],
+    join_label: &str,
+    assumptions: &[ConditionAssumption],
+    budget: &mut RewriteBudget,
+) -> GuardedTailRewriteResult {
     let mut out = Vec::with_capacity(stmts.len());
     let mut idx = 0usize;
     while idx < stmts.len() {
+        if budget.exhausted {
+            break;
+        }
         match &stmts[idx] {
             PreHirStmt::Goto(target) if target == join_label => {
                 return GuardedTailRewriteResult {
@@ -1628,10 +1698,11 @@ pub fn rewrite_guarded_tail_sequence(
                         .iter()
                         .any(|stmt| stmt_contains_goto_label(stmt, join_label) > 0);
                     if !skipped_reaches_join {
-                        let skipped_rewritten = rewrite_guarded_tail_sequence(
+                        let skipped_rewritten = rewrite_sequence_budgeted(
                             skipped,
                             join_label,
                             &skipped_assumptions,
+                            budget,
                         );
                         let guard = if branch_when_true {
                             negate_expr(cond.clone())
@@ -1665,20 +1736,25 @@ pub fn rewrite_guarded_tail_sequence(
                     // rewrite of SKIPPED and REST as one sequence places
                     // correctly: appending REST after a rewritten SKIPPED ran
                     // it on the paths that had already left.
+                    // REST is rewritten for each of the two outcomes below.
+                    if !budget.charge(crate::stmt_dag::expanded_stmt_count(rest)) {
+                        break;
+                    }
                     let mut target_assumptions = assumptions.to_vec();
                     target_assumptions.push(ConditionAssumption {
                         expr: cond.clone(),
                         value: branch_when_true,
                     });
                     let target_rewritten =
-                        rewrite_guarded_tail_sequence(rest, join_label, &target_assumptions);
+                        rewrite_sequence_budgeted(rest, join_label, &target_assumptions, budget);
                     let mut fallthrough_seq = skipped.to_vec();
                     fallthrough_seq.push(PreHirStmt::Label(branch_label));
                     fallthrough_seq.extend_from_slice(rest);
-                    let fallthrough_rewritten = rewrite_guarded_tail_sequence(
+                    let fallthrough_rewritten = rewrite_sequence_budgeted(
                         &fallthrough_seq,
                         join_label,
                         &skipped_assumptions,
+                        budget,
                     );
                     let (then_result, then_exits, else_result, else_exits) = if branch_when_true {
                         (
@@ -1717,7 +1793,7 @@ pub fn rewrite_guarded_tail_sequence(
                     });
                     let chosen = if value { then_body } else { else_body };
                     let rewritten =
-                        rewrite_guarded_tail_sequence(chosen, join_label, &next_assumptions);
+                        rewrite_sequence_budgeted(chosen, join_label, &next_assumptions, budget);
                     out.extend(rewritten.stmts);
                     if rewritten.exits_to_join {
                         return GuardedTailRewriteResult {
@@ -1736,18 +1812,22 @@ pub fn rewrite_guarded_tail_sequence(
                     value: true,
                 });
                 let then_rewritten =
-                    rewrite_guarded_tail_sequence(then_body, join_label, &then_assumptions);
+                    rewrite_sequence_budgeted(then_body, join_label, &then_assumptions, budget);
                 let mut else_assumptions = assumptions.to_vec();
                 else_assumptions.push(ConditionAssumption {
                     expr: cond.clone(),
                     value: false,
                 });
                 let else_rewritten =
-                    rewrite_guarded_tail_sequence(else_body, join_label, &else_assumptions);
+                    rewrite_sequence_budgeted(else_body, join_label, &else_assumptions, budget);
 
                 if then_rewritten.exits_to_join || else_rewritten.exits_to_join {
-                    let rest =
-                        rewrite_guarded_tail_sequence(&stmts[idx + 1..], join_label, assumptions);
+                    let rest = rewrite_sequence_budgeted(
+                        &stmts[idx + 1..],
+                        join_label,
+                        assumptions,
+                        budget,
+                    );
                     if then_rewritten.exits_to_join && else_rewritten.exits_to_join {
                         out.push(PreHirStmt::If {
                             cond: cond.clone(),
@@ -1799,7 +1879,7 @@ pub fn rewrite_guarded_tail_sequence(
                 out.push(PreHirStmt::Goto(target.clone()));
             }
             PreHirStmt::Block(inner) => {
-                let rewritten = rewrite_guarded_tail_sequence(inner, join_label, assumptions);
+                let rewritten = rewrite_sequence_budgeted(inner, join_label, assumptions, budget);
                 out.push(PreHirStmt::Block(std::rc::Rc::new(rewritten.stmts)));
                 if rewritten.exits_to_join {
                     return GuardedTailRewriteResult {
@@ -3981,6 +4061,51 @@ mod rewrite_sequence_tests {
         stmts.push(call("tail"));
         stmts.push(goto(JOIN));
         (stmts, conds)
+    }
+
+    /// `if (cK) goto LK; if (dK) goto join; aK(); LK:` repeated: every rung's
+    /// skipped span can leave for the join.
+    fn exiting_skip_ladder(rungs: usize) -> (Vec<PreHirStmt>, Vec<String>) {
+        let mut stmts = Vec::new();
+        let mut conds = Vec::new();
+        for k in 0..rungs {
+            conds.push(format!("c{k}"));
+            conds.push(format!("d{k}"));
+            stmts.push(if_goto(&format!("c{k}"), &format!("L{k}")));
+            stmts.push(if_goto(&format!("d{k}"), JOIN));
+            stmts.push(call(&format!("a{k}")));
+            stmts.push(label(&format!("L{k}")));
+        }
+        stmts.push(call("tail"));
+        stmts.push(goto(JOIN));
+        (stmts, conds)
+    }
+
+    #[test]
+    fn a_short_exiting_ladder_still_keeps_every_path() {
+        let (stmts, conds) = exiting_skip_ladder(3);
+        let conds: Vec<&str> = conds.iter().map(String::as_str).collect();
+        let rewritten = assert_same_program(&stmts, &conds);
+        assert_eq!(rewritten.unresolved_join_refs, 0);
+    }
+
+    #[test]
+    fn a_long_exiting_ladder_is_abandoned_not_copied_2_to_the_n_times() {
+        // Each rung's skipped span can leave for the join, so the rungs after
+        // it are rewritten once per outcome: 5,116 statements from 42 at ten
+        // rungs, doubling every rung after. forty rungs would not fit in memory.
+        let (stmts, _) = exiting_skip_ladder(16);
+        let rewritten = rewrite_guarded_tail_sequence(&stmts, JOIN, &[]);
+        let before = crate::stmt_dag::expanded_stmt_count(&stmts);
+        let after = crate::stmt_dag::expanded_stmt_count(&rewritten.stmts);
+        assert!(
+            after <= before,
+            "{before} input statements printed as {after}"
+        );
+        // Abandoned means the jumps are still there and the caller can tell.
+        assert!(rewritten.unresolved_join_refs > 0);
+        assert!(!rewritten.exits_to_join);
+        assert_eq!(rewritten.stmts, stmts);
     }
 
     #[test]

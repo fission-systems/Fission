@@ -5,7 +5,7 @@
 //! - Computing non-zero masks (NZMask) for values
 //! - Enabling advanced optimizations like CSE
 
-use crate::pcode::{PcodeFunction, PcodeOp, PcodeOpcode, Varnode};
+use crate::pcode::{PcodeFunction, PcodeOp, PcodeOpcode, Varnode, truncate_to_varnode_width};
 use std::collections::HashMap;
 
 /// Default varnode size (4 bytes = 32-bit) used when size cannot be determined
@@ -220,7 +220,7 @@ impl DefUseTracker {
         }
         self.get_info(vn)
             .map(|info| info.nz_mask)
-            .unwrap_or(u64::MAX)
+            .unwrap_or_else(|| self.size_mask(vn.size))
     }
 
     /// Get consume mask for a varnode
@@ -244,13 +244,7 @@ impl DefUseTracker {
 
     /// Get mask for a given size
     fn size_mask(&self, size: u32) -> u64 {
-        match size {
-            1 => 0xFF,
-            2 => 0xFFFF,
-            4 => 0xFFFF_FFFF,
-            8 => u64::MAX,
-            _ => u64::MAX,
-        }
+        truncate_to_varnode_width(u64::MAX, size)
     }
 
     /// Compute non-zero masks for all varnodes
@@ -288,13 +282,9 @@ impl DefUseTracker {
 
     fn compute_nz_masks(&mut self, func: &PcodeFunction) {
         for id in &self.nz_untracked {
+            let mask = truncate_to_varnode_width(u64::MAX, id.size);
             if let Some(info) = self.def_use.get_mut(id) {
-                info.nz_mask = match id.size {
-                    1 => 0xFF,
-                    2 => 0xFFFF,
-                    4 => 0xFFFF_FFFF,
-                    _ => u64::MAX,
-                };
+                info.nz_mask = mask;
             }
         }
 
@@ -464,13 +454,7 @@ impl DefUseTracker {
         //   dead-bit elimination do not drop partially-read writes.
         for (id, info) in &mut self.def_use {
             info.consume_mask = if self.overlapping_storage.contains(id) {
-                match id.size {
-                    1 => 0xFF,
-                    2 => 0xFFFF,
-                    4 => 0xFFFF_FFFF,
-                    8 => u64::MAX,
-                    _ => u64::MAX,
-                }
+                truncate_to_varnode_width(u64::MAX, id.size)
             } else {
                 0
             };
