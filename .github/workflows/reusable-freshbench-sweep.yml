@@ -121,12 +121,12 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - name: Build Fission
         run: cargo build --locked --release -p fission-cli
-      - name: Build the pinned scorer
+      - uses: ./.github/actions/freshbench-scorer
+        with:
+          root: ${{ runner.temp }}/freshbench-tool
+      - name: Collect the toolchain
         run: |
           set -euo pipefail
-          commit="$(python3 -c 'import sys; sys.path.insert(0, "scripts/ci"); import freshbench_corpus as c; print(c.FRESHBENCH_COMMIT)')"
-          cargo install --locked --git https://github.com/fission-systems/freshbench --rev "$commit" \
-            --root "$RUNNER_TEMP/freshbench-tool" freshbench
           mkdir -p toolchain
           cp target/release/fission_cli "$RUNNER_TEMP/freshbench-tool/bin/freshbench" toolchain/
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -175,16 +175,50 @@ jobs:
           only=()
           if [[ -n "$ONLY" ]]; then only=(--only "$ONLY"); fi
           python3 scripts/ci/freshbench_sweep.py --data "$RUNNER_TEMP/freshbench" fetch --build "$BUILD" "${only[@]}"
+      # `sweep run` keeps its scores in runs/score-cache.jsonl, keyed by
+      # everything a score is computed from: the scorer (a hash of its scoring
+      # sources), the GED budget, the function, both source graphs, the DWARF
+      # signature, the data model, and the output text and its evidence
+      # (ScoreCache in freshbench's dataset.rs). A hit is the score the row
+      # would get again, so the nightly keeps the file per build and scores
+      # only the outputs that changed: 12 of 3,252 sample rows in the 85 main
+      # commits of 2026-11-29/30. Scoring was 30-40% of a shard's sweep time.
+      # The smoke keeps a cold cache so it still runs every scoring stage.
+      - name: Name the score cache
+        id: score-cache
+        if: env.SMOKE == ''
+        run: |
+          set -euo pipefail
+          commit="$(python3 -c 'import sys; sys.path.insert(0, "scripts/ci"); import freshbench_corpus as c; print(c.FRESHBENCH_COMMIT)')"
+          echo "prefix=freshbench-score-v1-$BUILD-$commit-" >> "$GITHUB_OUTPUT"
+      - name: Restore the score cache
+        if: env.SMOKE == ''
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: runs/score-cache.jsonl
+          key: ${{ steps.score-cache.outputs.prefix }}${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: ${{ steps.score-cache.outputs.prefix }}
       - name: Static decompile and score
         run: |
           set -euo pipefail
           only=()
           if [[ -n "$ONLY" ]]; then only=(--only "$ONLY"); fi
+          cached=0
+          if [[ -f runs/score-cache.jsonl ]]; then cached="$(wc -l < runs/score-cache.jsonl)"; fi
           # Measurements run with error reporting off; `sweep run` refuses otherwise.
           env -u SENTRY_DSN -u FISSION_SENTRY -u FRESHBENCH_SENTRY \
             toolchain/freshbench sweep run "$RUNNER_TEMP/freshbench/m1" --cli toolchain/fission_cli --repo . \
               --label "$BUILD" --builds "$BUILD" "${only[@]}" --runs runs
           toolchain/freshbench sweep report "runs/$BUILD" >> "$GITHUB_STEP_SUMMARY"
+          # The cache only appends, so its growth is the number of scores computed.
+          echo "Score cache: $cached scores restored, $(( $(wc -l < runs/score-cache.jsonl) - cached )) computed in this run." \
+            | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Save the score cache
+        if: env.SMOKE == ''
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: runs/score-cache.jsonl
+          key: ${{ steps.score-cache.outputs.prefix }}${{ github.run_id }}-${{ github.run_attempt }}
       - name: Require every stage to produce data
         if: env.SMOKE != ''
         run: python3 scripts/ci/freshbench_sweep.py smoke "runs/$BUILD" --freshbench toolchain/freshbench

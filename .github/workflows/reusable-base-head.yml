@@ -66,13 +66,10 @@ jobs:
           # One target directory: the base build reuses every unchanged crate.
           (cd "$RUNNER_TEMP/base" && CARGO_TARGET_DIR="$GITHUB_WORKSPACE/target" cargo build --locked --release -p fission-cli)
           cp target/release/fission_cli "$RUNNER_TEMP/base_cli"
-      - name: Build the pinned scorer
+      - uses: ./.github/actions/freshbench-scorer
         if: inputs.output_diff
-        run: |
-          set -euo pipefail
-          commit="$(python3 -c 'import sys; sys.path.insert(0, "scripts/ci"); import freshbench_corpus as c; print(c.FRESHBENCH_COMMIT)')"
-          cargo install --locked --git https://github.com/fission-systems/freshbench --rev "$commit" \
-            --root "$RUNNER_TEMP/freshbench-tool" freshbench
+        with:
+          root: ${{ runner.temp }}/freshbench-tool
       - name: Install valgrind
         run: |
           set -euo pipefail
