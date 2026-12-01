@@ -22,6 +22,12 @@ mod patching;
 #[path = "types/storage_token.rs"]
 mod storage_token;
 pub use storage_token::LoadedBinaryStorageToken;
+#[path = "types/section_index.rs"]
+mod section_index;
+pub use section_index::{
+    ExecutionLookupStats, ExecutionSectionCursor, ExecutionSectionIndex,
+    SMALL_SECTION_SCAN_THRESHOLD,
+};
 #[path = "types/query.rs"]
 mod query;
 #[path = "types/string_utils.rs"]
@@ -485,6 +491,8 @@ pub struct LoadedBinaryInner {
 #[derive(Debug, Clone)]
 pub struct LoadedBinary {
     inner: Arc<LoadedBinaryInner>,
+    /// Lazy COW-token-bound execution section interval index.
+    pub(crate) section_index_cache: section_index::SectionIndexCache,
     /// DWARF debug information for functions (params, locals, return types).
     /// Keyed by function address for O(1) lookup during post-processing.
     /// Not serialized — rebuilt on each load from debug sections. `Arc`-
@@ -542,6 +550,7 @@ impl LoadedBinary {
     pub fn from_inner(inner: LoadedBinaryInner) -> Self {
         Self {
             inner: Arc::new(inner),
+            section_index_cache: section_index::SectionIndexCache::default(),
             dwarf_functions: Arc::new(std::collections::HashMap::new()),
             dwarf_function_types: Arc::new(std::collections::HashMap::new()),
             dwarf_pointer_types: Arc::new(std::collections::HashMap::new()),

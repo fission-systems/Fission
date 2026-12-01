@@ -62,22 +62,59 @@ impl LoadedBinary {
         self.view_section_bytes(section, address, size)
     }
 
-    /// Return the executable section containing `address`.
-    pub fn executable_section_containing(&self, address: u64) -> Option<&SectionInfo> {
+    /// Return the executable section containing `address` via plain linear scan.
+    pub fn executable_section_containing_reference(&self, address: u64) -> Option<&SectionInfo> {
         self.sections
             .iter()
             .filter(|section| section.is_executable && section_contains(section, address))
             .min_by_key(|section| section.file_offset)
     }
 
+    /// Return the executable section containing `address`.
+    /// Uses an immutable COW-token-bound interval index once `sections.len()`
+    /// exceeds [`super::SMALL_SECTION_SCAN_THRESHOLD`].
+    pub fn executable_section_containing(&self, address: u64) -> Option<&SectionInfo> {
+        if self.sections.len() <= super::SMALL_SECTION_SCAN_THRESHOLD {
+            return self.executable_section_containing_reference(address);
+        }
+        let index = self.section_index_cache.get_or_build(self);
+        index
+            .executable_section_idx(address)
+            .and_then(|idx| self.sections.get(idx))
+    }
+
+    /// Return any section containing `address` via plain linear scan, preferring
+    /// executable sections for overlapping relocatable-section address ranges.
+    pub fn section_containing_for_execution_reference(&self, address: u64) -> Option<&SectionInfo> {
+        self.executable_section_containing_reference(address)
+            .or_else(|| {
+                self.sections
+                    .iter()
+                    .find(|section| section_contains(section, address))
+            })
+    }
+
     /// Return any section containing `address`, preferring executable sections
     /// for overlapping relocatable-section address ranges.
     pub fn section_containing_for_execution(&self, address: u64) -> Option<&SectionInfo> {
-        self.executable_section_containing(address).or_else(|| {
-            self.sections
-                .iter()
-                .find(|section| section_contains(section, address))
-        })
+        if self.sections.len() <= super::SMALL_SECTION_SCAN_THRESHOLD {
+            return self.section_containing_for_execution_reference(address);
+        }
+        let index = self.section_index_cache.get_or_build(self);
+        index
+            .execution_section_idx(address)
+            .and_then(|idx| self.sections.get(idx))
+    }
+
+    /// Create a sequential execution-lookup cursor over this binary.
+    pub fn execution_cursor(&self) -> super::ExecutionSectionCursor<'_> {
+        super::ExecutionSectionCursor::new(self)
+    }
+
+    /// Build a standalone [`super::ExecutionSectionIndex`] bound to the current
+    /// COW allocation without duplicating image bytes.
+    pub fn build_execution_section_index(&self) -> super::ExecutionSectionIndex {
+        super::ExecutionSectionIndex::build(self)
     }
 
     /// Get a slice from a known section without re-running address lookup.
@@ -123,6 +160,14 @@ impl LoadedBinary {
     /// Return how many bytes can be read from the execution section at `address`.
     pub fn available_execution_bytes(&self, address: u64) -> Option<usize> {
         let section = self.section_containing_for_execution(address)?;
+        self.available_bytes_in_section(section, address)
+    }
+
+    pub(crate) fn available_bytes_in_section(
+        &self,
+        section: &SectionInfo,
+        address: u64,
+    ) -> Option<usize> {
         if !section_contains(section, address) {
             return None;
         }
@@ -441,14 +486,7 @@ fn parse_language_endian(language_id: &str) -> Option<Endian> {
 }
 
 fn section_contains(section: &SectionInfo, address: u64) -> bool {
-    let section_size = if section.virtual_size > 0 {
-        section.virtual_size
-    } else {
-        section.file_size
-    };
-    section_size > 0
-        && address >= section.virtual_address
-        && address < section.virtual_address.saturating_add(section_size)
+    super::section_index::section_contains(section, address)
 }
 
 #[cfg(test)]
