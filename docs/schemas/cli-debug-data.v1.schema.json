@@ -1,0 +1,67 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://fission.sh/schemas/cli-debug-data.v1.schema.json",
+  "title": "fission_cli debug data (v1)",
+  "description": "Typed `data` payload emitted by `fission_cli debug --json` and `fission_cli --contract v1 debug`.",
+  "oneOf": [
+    {
+      "type": "object",
+      "description": "Backend capability report emitted by `debug --emulator capabilities` (and native backend capability queries).",
+      "required": ["schema_version", "backend", "host", "availability", "operations"],
+      "properties": {
+        "schema_version": { "type": "integer", "minimum": 0 },
+        "backend": { "type": "string" },
+        "host": {
+          "type": "object",
+          "required": ["architecture", "os"],
+          "properties": {
+            "architecture": { "type": "string" },
+            "os": { "type": "string" }
+          },
+          "additionalProperties": true
+        },
+        "availability": {
+          "type": "object",
+          "required": ["status"],
+          "properties": {
+            "status": { "type": "string" }
+          },
+          "additionalProperties": true
+        },
+        "operations": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["operation", "support"],
+            "properties": {
+              "operation": { "type": "string" },
+              "support": {
+                "type": "object",
+                "required": ["status"],
+                "properties": {
+                  "status": { "type": "string" },
+                  "reason": { "type": "string" },
+                  "requirements": {
+                    "type": "array",
+                    "items": { "type": "string" }
+                  }
+                },
+                "additionalProperties": true
+              }
+            },
+            "additionalProperties": true
+          }
+        }
+      },
+      "additionalProperties": true
+    },
+    {
+      "type": "object",
+      "description": "Session or execution response emitted by `debug` action subcommands.",
+      "not": {
+        "required": ["schema_version", "backend", "host", "availability", "operations"]
+      },
+      "additionalProperties": true
+    }
+  ]
+}

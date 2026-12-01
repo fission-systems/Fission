@@ -343,14 +343,20 @@ pub struct LanguagesArgs {
 /// `fission_cli schema`: describe the `--contract v1` envelope and error codes.
 #[derive(Args, Clone, Debug, Default, PartialEq, Eq)]
 pub struct SchemaArgs {
-    /// Command to describe (see `--list`); omit for the envelope schema
+    /// Command to describe (see `--list`); omit for the envelope schema or whole-CLI capabilities
     pub command: Option<String>,
     /// List the commands that have a contract schema
-    #[arg(long, conflicts_with_all = ["command", "error_codes"])]
+    #[arg(long, conflicts_with_all = ["command", "error_codes", "capabilities"])]
     pub list: bool,
     /// Print the registry of stable error codes and their exit-code kinds
-    #[arg(long = "error-codes", conflicts_with = "command")]
+    #[arg(long = "error-codes", conflicts_with_all = ["command", "capabilities"])]
     pub error_codes: bool,
+    /// Print the machine-readable effective capability catalog for this build
+    #[arg(long, conflicts_with_all = ["list", "error_codes"])]
+    pub capabilities: bool,
+    /// Restrict `--capabilities` output to a single topic (`command_surface`, `ignored_flags`, `resource_status`, `feature_gates`, `build_identity`, `schemas`)
+    #[arg(long, requires = "capabilities", value_name = "TOPIC")]
+    pub topic: Option<String>,
     /// Output in JSON format (accepted for consistency; `schema` always emits JSON)
     #[arg(short, long)]
     pub json: bool,
@@ -1532,7 +1538,6 @@ pub(crate) const CANONICAL_SUBCOMMANDS: &[&str] = &[
     "verify",
     "debug",
     "db",
-    "ai",
     "schema",
     "skill",
     "languages",
@@ -1543,6 +1548,10 @@ pub(crate) const CANONICAL_SUBCOMMANDS: &[&str] = &[
     "whatis",
     "api",
 ];
+
+pub(crate) fn canonical_clap_command() -> clap::Command {
+    <CliArgs as clap::CommandFactory>::command()
+}
 
 fn should_use_canonical_parser(argv: &[OsString]) -> bool {
     if argv.len() <= 1 {
