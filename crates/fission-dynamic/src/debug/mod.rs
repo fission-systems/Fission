@@ -23,6 +23,7 @@
 
 // Core modules
 pub mod capabilities;
+pub mod forensics;
 pub mod memory;
 pub mod platform;
 pub mod timeline;
@@ -70,11 +71,21 @@ pub use types::{
 // Platform debugger / process list (canonical owner: `platform`)
 // ============================================================================
 
-#[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
+#[cfg(any(
+    target_os = "windows",
+    target_os = "linux",
+    target_os = "macos",
+    target_os = "android"
+))]
 pub use platform::{PlatformDebugger, enumerate_processes};
 
 /// Fallback for unsupported platforms - returns empty process list
-#[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
+#[cfg(not(any(
+    target_os = "windows",
+    target_os = "linux",
+    target_os = "macos",
+    target_os = "android"
+)))]
 pub fn enumerate_processes() -> Vec<ProcessInfo> {
     Vec::new()
 }
@@ -99,7 +110,12 @@ use timeline::Timeline;
 /// session.debugger.poll_event(100)?;
 /// session.detach()?;
 /// ```
-#[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
+#[cfg(any(
+    target_os = "windows",
+    target_os = "linux",
+    target_os = "macos",
+    target_os = "android"
+))]
 pub struct DebugSession {
     /// The platform-native or emulator debugger instance.
     pub debugger: Box<dyn ExecutionBackend>,
@@ -108,7 +124,12 @@ pub struct DebugSession {
 }
 
 /// Builder for [`DebugSession`].
-#[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
+#[cfg(any(
+    target_os = "windows",
+    target_os = "linux",
+    target_os = "macos",
+    target_os = "android"
+))]
 pub struct DebugSessionBuilder {
     with_timeline: bool,
     use_emulator: bool,
@@ -118,7 +139,12 @@ pub struct DebugSessionBuilder {
     rr: Option<crate::debug::rr::RRDebugger>,
 }
 
-#[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
+#[cfg(any(
+    target_os = "windows",
+    target_os = "linux",
+    target_os = "macos",
+    target_os = "android"
+))]
 impl DebugSessionBuilder {
     /// Enable automatic TTD timeline recording.
     pub fn with_timeline(mut self) -> Self {
@@ -191,7 +217,12 @@ impl DebugSessionBuilder {
     }
 }
 
-#[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
+#[cfg(any(
+    target_os = "windows",
+    target_os = "linux",
+    target_os = "macos",
+    target_os = "android"
+))]
 fn make_timeline(enabled: bool) -> Option<Arc<Mutex<Timeline>>> {
     if !enabled {
         return None;
@@ -203,7 +234,12 @@ fn make_timeline(enabled: bool) -> Option<Arc<Mutex<Timeline>>> {
     Some(timeline)
 }
 
-#[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
+#[cfg(any(
+    target_os = "windows",
+    target_os = "linux",
+    target_os = "macos",
+    target_os = "android"
+))]
 impl DebugSession {
     /// Create a new session builder.
     pub fn new() -> DebugSessionBuilder {

@@ -25,7 +25,10 @@ pub use metrics::{
     BudgetReport, EmulatorMetrics, ExploredStateReport, MachineStateReport, MemoryReadReport,
     SandboxMetricsReport, SolvedInputReport, SymbolicExploreReport,
 };
-pub use observe::{BehaviorEvent, BehaviorLog, Coverage, ObserveMask, Observer, ShadowMode};
+pub use observe::{
+    BehaviorArgPolicy, BehaviorEvent, BehaviorLog, CallOutcome, CallStatus, Coverage, EffectScope,
+    HleAttempt, ObserveMask, Observer, ShadowMode, SyscallAttempt,
+};
 pub use os::{BareMetalEnv, HleResult, LinuxEnv, OsEnvironment, WindowsEnv};
 pub use pcode::eval::Evaluator;
 pub use pcode::state::MachineState;
@@ -46,7 +49,7 @@ mod tests {
             assert_eq!(bit_width_from_byte_size(bytes), expected_bits);
             let mut solver = Solver::new();
             let id = solver.register_var("boundary".to_string(), bit_width_from_byte_size(bytes));
-            assert_eq!(solver.nodes[&id].get_bit_width(), expected_bits);
+            assert_eq!(solver.nodes()[&id].get_bit_width(), expected_bits);
         }
     }
 }

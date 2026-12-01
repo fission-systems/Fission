@@ -545,7 +545,7 @@ impl PathConfig {
 
     /// Parent directory for Go API snapshot JSON files (`typeinfo/golang/`).
     ///
-    /// Pass the result into [`fission_signatures::golang_typeinfo::GoTypeinfoDatabase::load_for_binary`]
+    /// Pass the result into `fission_signatures::golang_typeinfo::GoTypeinfoDatabase::load_for_binary`
     /// as `typeinfo_dir` (it will append `golang/` itself).
     pub fn get_golang_typeinfo_dir(&self) -> Option<PathBuf> {
         if let Some(ref base) = self.signatures_base {
@@ -1333,7 +1333,7 @@ mod tests {
         );
     }
 
-    /// Regression test for a real sample-set finding: 58/224 DecBench
+    /// Regression test for a real sample-set finding: 58/224 benchmark
     /// sample-set binaries are 32-bit ARM (not x86), and
     /// `get_preferred_fid_paths` only ever read `.first()` off
     /// `GCC_FID_FILES_X64`/`LIBC_FID_FILES_X64` -- both of which *contain*

@@ -7,49 +7,47 @@ use crate::rust_sleigh::render_finish::{
 use crate::rust_sleigh::{
     RustSleighDecompileConfig, RustSleighDecompileResult, RustSleighPipelineEvidence,
 };
+use fission_core::cancellation::{
+    CancellationReason, CancellationToken, check_current_cancellation, current_cancellation_token,
+    enter_cancellation_scope, is_current_cancelled,
+};
 use fission_loader::loader::LoadedBinary;
 use fission_static::analysis::decomp::facts::FactStore;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
-pub fn decompile_with_rust_sleigh(
-    binary: &LoadedBinary,
-    address: u64,
-    name: &str,
-    config: &RustSleighDecompileConfig,
-    max_function_size: Option<u32>,
-    max_instructions: Option<u32>,
-) -> Result<RustSleighDecompileResult, String> {
-    let facts = FactStore::from_binary_without_signature_matches(binary);
-    decompile_with_rust_sleigh_with_facts(
-        binary,
-        &facts,
-        address,
-        name,
-        config,
-        max_function_size,
-        max_instructions,
-    )
+pub(crate) fn format_cancellation_error(
+    reason: CancellationReason,
+    stage: &str,
+    timeout_ms: Option<u64>,
+) -> String {
+    match reason {
+        CancellationReason::TimedOut => match timeout_ms.filter(|ms| *ms > 0) {
+            Some(ms) => {
+                format!("nir_timeout: Fission NIR pipeline timed out after {ms}ms ({stage})")
+            }
+            None => format!("nir_timeout: Fission NIR pipeline timed out ({stage})"),
+        },
+        CancellationReason::Cancelled => {
+            format!("nir_cancelled: Fission NIR pipeline cancelled ({stage})")
+        }
+    }
 }
 
-pub fn decompile_with_rust_sleigh_with_facts(
+fn check_pipeline_cancellation(stage: &str, timeout_ms: Option<u64>) -> Result<(), String> {
+    check_current_cancellation()
+        .map_err(|reason| format_cancellation_error(reason, stage, timeout_ms))
+}
+
+/// How many bytes and instructions to decode for the function at
+/// `entry_address`.
+fn decode_bounds(
     binary: &LoadedBinary,
-    facts: &FactStore,
-    address: u64,
-    name: &str,
+    entry_address: u64,
+    function_size: usize,
     config: &RustSleighDecompileConfig,
     max_function_size: Option<u32>,
     max_instructions: Option<u32>,
-) -> Result<RustSleighDecompileResult, String> {
-    let start = Instant::now();
-    let entry_address = binary
-        .function_at(address)
-        .map(|f| f.address)
-        .unwrap_or(address);
-    let function_size = binary
-        .function_at(entry_address)
-        .map(|f| usize::try_from(f.size).unwrap_or(0))
-        .unwrap_or(0);
-
+) -> (usize, usize) {
     // Absent a caller-supplied limit the limit is the *cap*, not the default
     // size. `default_decode_bytes` answers "how much to read when the
     // function's size is unknown" (that is `fallback_default_bytes`, below);
@@ -91,12 +89,112 @@ pub fn decompile_with_rust_sleigh_with_facts(
         .max(1)
         .min(config.instruction_budget_cap.max(1));
 
+    (max_bytes, instruction_limit)
+}
+
+/// A function as the decompiler lifts it, before any normalization.
+#[derive(Debug, Clone)]
+pub struct LiftedFunction {
+    pub entry_address: u64,
+    pub pcode: crate::PcodeFunction,
+    /// Decoder context at the entry; `None` is the language's default.
+    pub context_override: Option<fission_sleigh::runtime::PackedContextOverride>,
+}
+
+/// Lift the function containing `address` exactly as a default decompile would,
+/// and stop there. For read-only views that must agree with the decompiler
+/// about which instructions the function has.
+pub fn lift_function_pcode(binary: &LoadedBinary, address: u64) -> Result<LiftedFunction, String> {
+    let config = RustSleighDecompileConfig::cli_defaults();
+    let function = binary.function_at(address);
+    let entry_address = function.map(|f| f.address).unwrap_or(address);
+    let function_size = binary
+        .function_at(entry_address)
+        .map(|f| usize::try_from(f.size).unwrap_or(0))
+        .unwrap_or(0);
+    let (max_bytes, instruction_limit) =
+        decode_bounds(binary, entry_address, function_size, &config, None, None);
+    let pcode = crate::rust_sleigh::decode_rust_sleigh_pcode(
+        binary,
+        "lifted_function",
+        entry_address,
+        max_bytes,
+        instruction_limit,
+        config.continue_past_indirect_branch,
+        config.retry_on_decode_error,
+    )?;
+    Ok(LiftedFunction {
+        entry_address,
+        pcode,
+        context_override: crate::rust_sleigh::decode::entry_context_override(binary, entry_address),
+    })
+}
+
+pub fn decompile_with_rust_sleigh(
+    binary: &LoadedBinary,
+    address: u64,
+    name: &str,
+    config: &RustSleighDecompileConfig,
+    max_function_size: Option<u32>,
+    max_instructions: Option<u32>,
+) -> Result<RustSleighDecompileResult, String> {
+    let facts = FactStore::from_binary_without_signature_matches(binary);
+    decompile_with_rust_sleigh_with_facts(
+        binary,
+        &facts,
+        address,
+        name,
+        config,
+        max_function_size,
+        max_instructions,
+    )
+}
+
+pub fn decompile_with_rust_sleigh_with_facts(
+    binary: &LoadedBinary,
+    facts: &FactStore,
+    address: u64,
+    name: &str,
+    config: &RustSleighDecompileConfig,
+    max_function_size: Option<u32>,
+    max_instructions: Option<u32>,
+) -> Result<RustSleighDecompileResult, String> {
+    let start = Instant::now();
+    let stage_timeout = config.nir_timeout_ms.filter(|&ms| ms > 0);
+    let timeout_duration = stage_timeout.map(Duration::from_millis);
+    let request_token = match current_cancellation_token() {
+        Some(parent) => parent.child(timeout_duration),
+        None => CancellationToken::with_deadline(timeout_duration.map(|d| start + d)),
+    };
+    let _cancel_guard = enter_cancellation_scope(request_token);
+    check_pipeline_cancellation("before_setup", stage_timeout)?;
+
+    let entry_address = binary
+        .function_at(address)
+        .map(|f| f.address)
+        .unwrap_or(address);
+    let function_size = binary
+        .function_at(entry_address)
+        .map(|f| usize::try_from(f.size).unwrap_or(0))
+        .unwrap_or(0);
+
+    let (max_bytes, instruction_limit) = decode_bounds(
+        binary,
+        entry_address,
+        function_size,
+        config,
+        max_function_size,
+        max_instructions,
+    );
+
     let mut evidence = RustSleighPipelineEvidence::new(entry_address, max_bytes, instruction_limit);
     evidence.wrapper_probe_attempted = config.enable_wrapper_contraction_probe;
 
+    check_pipeline_cancellation("before_wrapper_probe", stage_timeout)?;
     if let Some(mut summary_result) =
         probe_wrapper_contraction(binary, entry_address, name, function_size, config, start)?
     {
+        check_pipeline_cancellation("after_wrapper_probe", stage_timeout)?;
         evidence.wrapper_probe_matched = true;
         evidence
             .pipeline_stage_status
@@ -110,6 +208,7 @@ pub fn decompile_with_rust_sleigh_with_facts(
     // same as FID matching uses) -- see `FactStore::get_cached_decoded_
     // function`'s doc comment for why a `strict_function` request must not
     // reuse this cache.
+    check_pipeline_cancellation("before_decode", stage_timeout)?;
     let cached_decoded = config
         .continue_past_indirect_branch
         .then(|| facts.get_cached_decoded_function(entry_address))
@@ -134,6 +233,7 @@ pub fn decompile_with_rust_sleigh_with_facts(
             return Err(fail.message);
         }
     };
+    check_pipeline_cancellation("after_decode", stage_timeout)?;
 
     evidence.decode_attempt_count = diag.attempts;
     evidence.decode_stop_reason = diag.stop_reason.clone();
@@ -154,11 +254,18 @@ pub fn decompile_with_rust_sleigh_with_facts(
         userops.clone(),
         &mut evidence,
     ) {
-        Ok(result) => Ok(result),
+        Ok(result) => {
+            check_pipeline_cancellation("after_nir_render", stage_timeout)?;
+            Ok(result)
+        }
         Err(err)
             if config.continue_past_indirect_branch
+                && !is_current_cancelled()
+                && !err.contains("nir_timeout")
+                && !err.contains("nir_cancelled")
                 && should_retry_with_strict_indirect_stop(&err) =>
         {
+            check_pipeline_cancellation("before_strict_retry", stage_timeout)?;
             evidence.strict_indirect_retry_attempted = true;
             evidence
                 .pipeline_stage_status

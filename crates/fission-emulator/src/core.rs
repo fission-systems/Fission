@@ -12,6 +12,50 @@ use std::sync::Arc;
 pub static IS_INTERRUPTED: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
+/// Aggregate cap on symbolic stdin byte variables registered across an emulator run.
+pub const MAX_SYMBOLIC_STDIN_BYTES: usize = 64 * 1024;
+
+/// Aggregate cap on bytes marked as taint sources across an emulator run.
+pub const MAX_TAINT_MARKED_BYTES: u64 = 4 << 20;
+
+/// How many consecutive `EINTR`s a single host stdin read absorbs before the
+/// guest is told `EINTR`.
+pub(crate) const HOST_STDIN_EINTR_RETRIES: usize = 16;
+
+/// Why a read from host standard input transferred nothing, and the Linux
+/// `errno` a guest `read(2)` reports for it.
+///
+/// The guest's descriptor is valid and the failure is in what backs it, so
+/// the policy is:
+///
+/// | host outcome | guest sees |
+/// |---|---|
+/// | `Ok(0)` | `0` (end-of-file) |
+/// | `Interrupted`, retried [`HOST_STDIN_EINTR_RETRIES`] times, or once the run was interrupted | `-EINTR` (4) |
+/// | `WouldBlock` (non-blocking host stdin) | `-EAGAIN` (11) |
+/// | anything else, or a reader claiming more bytes than its buffer | `-EIO` (5) |
+///
+/// Host `errno` values are never passed through: they are host-numbered
+/// (macOS `EAGAIN` is 35, Linux's is 11), and a host `EBADF` would tell the
+/// guest its own fd 0 is closed when it is not.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum HostStdinError {
+    Interrupted,
+    WouldBlock,
+    Io,
+}
+
+impl HostStdinError {
+    /// The positive Linux `errno` for this failure.
+    pub(crate) fn linux_errno(self) -> i64 {
+        match self {
+            HostStdinError::Interrupted => 4, // EINTR
+            HostStdinError::WouldBlock => 11, // EAGAIN
+            HostStdinError::Io => 5,          // EIO
+        }
+    }
+}
+
 /// Arch-agnostic emulator.
 ///
 /// `pc` is the architecture-independent program counter.
@@ -30,7 +74,12 @@ pub struct Emulator {
     /// Architecture metadata: PC/SP register names, pointer size, CC, …
     pub arch: ArchInfo,
     /// OS execution environment: import patching, HLE dispatch, …
-    pub os: Box<dyn OsEnvironment>,
+    ///
+    /// Shared, not boxed: every dispatch clones the handle and calls through
+    /// the clone, because the handler receives `&mut Emulator` and may
+    /// replace this field. A `Box` there would free the layer whose method is
+    /// still running.
+    pub os: Arc<dyn OsEnvironment>,
 
     pub snapshots: Vec<EmulatorSnapshot>,
     pub snapshot_triggers: Vec<u64>,
@@ -55,6 +104,10 @@ pub struct Emulator {
     /// Taint sources, interned label sets, and what reached a sink. Only
     /// meaningful under [`crate::observe::ShadowMode::Taint`].
     pub taint: crate::taint::TaintState,
+    /// Aggregate count of symbolic stdin bytes registered across this run.
+    pub(crate) symbolic_stdin_bytes: usize,
+    /// Aggregate count of bytes marked through [`Self::taint_range`] across this run.
+    pub(crate) taint_marked_bytes: u64,
     /// Force every block through the interpreter, never the JIT.
     ///
     /// Exists so the two engines can be run against each other on the same
@@ -86,6 +139,11 @@ pub struct Emulator {
     /// a background job's stdin. A harness has no human at the other end;
     /// only an interactive front end should turn this on.
     pub host_stdin: bool,
+    /// Where host standard input is read from when [`Self::host_stdin`] is on.
+    /// `None` is the process's own stdin; tests inject readers that fail on
+    /// purpose, because a real terminal cannot be made to return `EINTR` or
+    /// `EIO` on demand.
+    pub(crate) host_stdin_reader: Option<Box<dyn std::io::Read + Send>>,
 
     /// TTD (Time-Travel Debugging) recorder.
     pub ttd: TTDRecorder,
@@ -247,6 +305,11 @@ pub struct Emulator {
     pub(crate) insn_checkpoint: Vec<(u64, u32, [u8; 8], [Option<u32>; 8])>,
     /// Execution deadline, after which run loops halt with `RunOutcome::Interrupted`.
     pub deadline: Option<std::time::Instant>,
+    /// Monotonic event ID generator for behavior attempt/completion correlation.
+    pub(crate) next_behavior_event_id: u64,
+    /// Blocked syscall attempt IDs keyed by guest task ID so resumption can
+    /// correlate completion status back to the original attempt.
+    pub(crate) blocked_syscall_events: BTreeMap<u64, u64>,
 }
 
 /// Max guest instructions per translation block.
@@ -430,7 +493,7 @@ impl Emulator {
             register_map,
             snapshot_registers,
             arch,
-            os,
+            os: Arc::from(os),
             snapshots: Vec::new(),
             snapshot_triggers: Vec::new(),
             trace: ExecutionTrace::disabled(),
@@ -440,6 +503,8 @@ impl Emulator {
             pcode_ops: 0,
             shadow_mode: crate::observe::ShadowMode::Off,
             taint: crate::taint::TaintState::new(),
+            symbolic_stdin_bytes: 0,
+            taint_marked_bytes: 0,
             force_interpreter: std::env::var_os("FISSION_EMU_INTERP").is_some(),
             interpreted_blocks: 0,
             observers: Vec::new(),
@@ -447,6 +512,7 @@ impl Emulator {
             pcode_budget_pc: None,
             stdin_buffer: None,
             host_stdin: false,
+            host_stdin_reader: None,
             host_stdout: true,
             ttd: TTDRecorder::new(),
             ttd_snapshot_interval: 0,
@@ -497,6 +563,8 @@ impl Emulator {
             exit_signal: None,
             insn_checkpoint: Vec::new(),
             deadline: None,
+            next_behavior_event_id: 1,
+            blocked_syscall_events: BTreeMap::new(),
         };
 
         // Default SP if no OS image applies one (bare metal): the top of the
@@ -860,6 +928,11 @@ impl Emulator {
         taken
     }
 
+    /// The registered observers, in registration order, without removing them.
+    pub fn observers(&self) -> &[Box<dyn crate::observe::Observer>] {
+        &self.observers
+    }
+
     pub fn observe_mask(&self) -> crate::observe::ObserveMask {
         self.observe
     }
@@ -884,21 +957,66 @@ impl Emulator {
     ///
     /// Turns the shadow layer on if it is off: marking a source and then not
     /// propagating it would report nothing and look like a clean run, which is
-    /// the worst answer available.
+    /// the worst answer available. Honors [`MAX_TAINT_MARKED_BYTES`] and checked
+    /// guest-width address bounds.
     pub fn taint_range(&mut self, addr: u64, len: u64, label: impl Into<String>) {
         if !matches!(self.shadow_mode, crate::observe::ShadowMode::Taint) {
             self.set_shadow_mode(crate::observe::ShadowMode::Taint);
+        }
+        let budget = MAX_TAINT_MARKED_BYTES.saturating_sub(self.taint_marked_bytes);
+        let span = crate::pcode::page_map::guest_addr_span(addr, self.state.page_map.is_64bit);
+        let to_mark = len.min(budget).min(span);
+        if to_mark == 0 {
+            return;
         }
         let set = self.taint.add_source(crate::taint::TaintSource {
             label: label.into(),
             pc: self.pc,
             addr,
-            len,
+            len: to_mark,
         });
         let ram = self.state.ram_space();
-        for i in 0..len {
-            self.state.set_shadow_memory(ram, addr.wrapping_add(i), set);
+        let mut marked = 0u64;
+        for i in 0..to_mark {
+            let Some(at) = addr.checked_add(i) else {
+                break;
+            };
+            self.state.set_shadow_memory(ram, at, set);
+            marked += 1;
         }
+        self.taint_marked_bytes = self.taint_marked_bytes.saturating_add(marked);
+    }
+
+    /// Mark transferred stdin bytes in symbolic shadow memory (when not in
+    /// pure taint mode, which owns shadow slots via [`Self::taint_range`]),
+    /// honoring [`MAX_SYMBOLIC_STDIN_BYTES`] and guest address bounds.
+    pub(crate) fn mark_symbolic_stdin_range(&mut self, addr: u64, len: usize) {
+        if matches!(self.shadow_mode, crate::observe::ShadowMode::Taint) || len == 0 {
+            return;
+        }
+        let budget = MAX_SYMBOLIC_STDIN_BYTES.saturating_sub(self.symbolic_stdin_bytes);
+        let span = usize::try_from(crate::pcode::page_map::guest_addr_span(
+            addr,
+            self.state.page_map.is_64bit,
+        ))
+        .unwrap_or(usize::MAX);
+        let to_mark = len.min(budget).min(span);
+        if to_mark == 0 {
+            return;
+        }
+        let ram = self.state.ram_space();
+        let mut marked = 0usize;
+        for i in 0..to_mark {
+            let Some(at) = addr.checked_add(i as u64) else {
+                break;
+            };
+            let node = self
+                .solver
+                .register_var(format!("stdin_{at}"), crate::bit_width_from_byte_size(1));
+            self.state.set_shadow_memory(ram, at, node);
+            marked += 1;
+        }
+        self.symbolic_stdin_bytes = self.symbolic_stdin_bytes.saturating_add(marked);
     }
 
     /// The taint set on a register's first byte, if any.
@@ -1408,6 +1526,49 @@ impl Emulator {
         }
     }
 
+    /// An indirect call or jump at `site` is about to go to `target`.
+    pub(crate) fn notify_indirect(
+        &mut self,
+        site: u64,
+        site_len: u32,
+        target: u64,
+        kind: crate::observe::IndirectKind,
+    ) {
+        if self.observers.is_empty() {
+            return;
+        }
+        let ram = self.state.ram_space();
+        let site_bytes = self
+            .state
+            .read_space(ram, site, site_len as usize)
+            .unwrap_or_default();
+        // The target's instruction length is unknown here, and the window may
+        // run into an unmapped page: keep the readable prefix.
+        let readable = self
+            .state
+            .page_map
+            .readable_extent(target, crate::observe::INDIRECT_TARGET_WINDOW);
+        let target_bytes = if readable == 0 {
+            Vec::new()
+        } else {
+            self.state
+                .read_space(ram, target, readable)
+                .unwrap_or_default()
+        };
+        let transfer = crate::observe::IndirectTransfer {
+            kind,
+            thread: self.current_tid,
+            site,
+            site_bytes,
+            target,
+            target_bytes,
+            decode_context: self.decode_context,
+        };
+        for o in &mut self.observers {
+            o.on_indirect_transfer(&transfer);
+        }
+    }
+
     /// A guest read or write of RAM.
     ///
     /// Only RAM: a register access is not what an observer asking about
@@ -1436,23 +1597,159 @@ impl Emulator {
         }
     }
 
-    pub(crate) fn notify_syscall_detailed(
-        &mut self,
-        pc: u64,
-        number: u64,
-        name: Option<&'static str>,
-        args: &[u64; 6],
-        detail: Vec<crate::observe::SyscallArg>,
-    ) {
-        for o in &mut self.observers {
-            o.on_syscall_detailed(pc, number, name, args, detail.clone());
+    pub(crate) fn next_behavior_event_id(&mut self) -> u64 {
+        let id = self.next_behavior_event_id.max(1);
+        self.next_behavior_event_id = id.wrapping_add(1).max(1);
+        id
+    }
+
+    pub(crate) fn track_blocked_syscall(&mut self, task_id: u64, event_id: u64) {
+        if event_id != 0 {
+            self.blocked_syscall_events.insert(task_id, event_id);
         }
     }
 
-    pub(crate) fn notify_hle(&mut self, pc: u64, name: &str) {
-        for o in &mut self.observers {
-            o.on_hle(pc, name);
+    pub(crate) fn flush_resumed_blocked_syscall(&mut self) {
+        let task_id = self.current_tid;
+        let Some(event_id) = self.blocked_syscall_events.remove(&task_id) else {
+            return;
+        };
+        if self.observers.is_empty() {
+            return;
         }
+        let abi = crate::os::linux::syscall_conv::SyscallAbi::for_arch(&self.arch);
+        let ret = self.read_register_u64(abi.result).ok();
+        let errno = ret.and_then(|value| {
+            crate::os::linux::decode_linux_syscall_errno(value, self.arch.pointer_size)
+        });
+        let outcome = match errno {
+            Some(err) => crate::observe::CallOutcome::error(
+                ret,
+                Some(err),
+                Some("interrupted or failed after blocking".into()),
+            ),
+            None => crate::observe::CallOutcome::resumed_guest(ret),
+        };
+        self.notify_syscall_complete(event_id, task_id, &outcome);
+    }
+
+    pub(crate) fn notify_syscall_attempt(&mut self, attempt: &crate::observe::SyscallAttempt) {
+        for o in &mut self.observers {
+            o.on_syscall_attempt(attempt);
+        }
+    }
+
+    pub(crate) fn notify_syscall_complete(
+        &mut self,
+        event_id: u64,
+        task_id: u64,
+        outcome: &crate::observe::CallOutcome,
+    ) {
+        for o in &mut self.observers {
+            o.on_syscall_complete(event_id, task_id, outcome);
+        }
+    }
+
+    pub(crate) fn notify_hle_attempt(&mut self, attempt: &crate::observe::HleAttempt) {
+        for o in &mut self.observers {
+            o.on_hle_attempt(attempt);
+        }
+    }
+
+    pub(crate) fn notify_hle_complete(
+        &mut self,
+        event_id: u64,
+        task_id: u64,
+        outcome: &crate::observe::CallOutcome,
+    ) {
+        for o in &mut self.observers {
+            o.on_hle_complete(event_id, task_id, outcome);
+        }
+    }
+
+    /// Best-effort side-effect-free snapshot of up to 6 ABI entry arguments
+    /// for HLE dispatch observation (reads registers and readonly RAM slots).
+    pub(crate) fn read_hle_entry_args(&mut self) -> [u64; 6] {
+        let mut out = [0u64; 6];
+        let regs: Vec<&'static str> = self.arch.cc.arg_regs().to_vec();
+        let ptr_size = usize::from(self.arch.pointer_size).min(8);
+        let sp = self.read_register_u64(self.arch.sp_reg).unwrap_or(0);
+        let ram = self.state.ram_space();
+        for (idx, slot) in out.iter_mut().enumerate() {
+            if let Some(&reg) = regs.get(idx) {
+                *slot = self.read_register_u64(reg).unwrap_or(0);
+            } else if sp != 0 {
+                let offset = self.arch.cc.stack_arg_offset(idx - regs.len());
+                if let Ok(bytes) =
+                    self.state
+                        .read_space_readonly(ram, sp.wrapping_add(offset), ptr_size)
+                {
+                    *slot = crate::arch::calling_convention::le_bytes_to_u64(&bytes);
+                }
+            }
+        }
+        out
+    }
+
+    pub(crate) fn read_return_val_best_effort(&mut self) -> Option<u64> {
+        let reg = self.arch.cc.return_reg();
+        self.read_register_u64(reg).ok()
+    }
+
+    /// Dispatch one HLE stub while capturing entry attempt metadata and
+    /// correlating its completion outcome (`Succeeded` vs `HleMiss` vs `Error`
+    /// vs `Halted`/`Blocked`/`Deadlocked`).
+    pub(crate) fn dispatch_hle_observed(
+        &mut self,
+        magic_pc: u64,
+        func_name: &str,
+    ) -> Result<HleResult> {
+        let observe_hle = !self.observers.is_empty() && func_name != "syscall";
+        let task_id = self.current_tid;
+        let event_id = if observe_hle {
+            let id = self.next_behavior_event_id();
+            let args = self.read_hle_entry_args();
+            let attempt = crate::observe::HleAttempt {
+                event_id: id,
+                task_id,
+                pc: magic_pc,
+                name: func_name.to_string(),
+                args,
+            };
+            self.notify_hle_attempt(&attempt);
+            id
+        } else {
+            0
+        };
+
+        let hle_misses_before = self.metrics.hle_miss_count(func_name);
+        let os_ref = Arc::clone(&self.os);
+        let result = os_ref.dispatch_hle(self, func_name);
+
+        if observe_hle && event_id != 0 {
+            let hle_missed = self.metrics.hle_miss_count(func_name) > hle_misses_before;
+            let ret = self.read_return_val_best_effort();
+            let outcome = match &result {
+                Err(err) => crate::observe::CallOutcome::error(
+                    ret,
+                    None,
+                    Some(format!("HLE dispatch failed: {err}")),
+                ),
+                Ok(_) if hle_missed => crate::observe::CallOutcome::hle_miss(
+                    ret,
+                    format!("unimplemented HLE stub `{func_name}` returned synthetic fallback"),
+                ),
+                Ok(HleResult::Continue | HleResult::JumpTo(_)) => {
+                    crate::observe::CallOutcome::succeeded_guest(ret)
+                }
+                Ok(HleResult::Halt(code)) => crate::observe::CallOutcome::halted(*code),
+                Ok(HleResult::Schedule) => crate::observe::CallOutcome::blocked(None),
+                Ok(HleResult::Deadlock) => crate::observe::CallOutcome::deadlocked(None),
+            };
+            self.notify_hle_complete(event_id, task_id, &outcome);
+        }
+
+        result
     }
 
     pub fn with_max_inst(mut self, max: Option<u64>) -> Self {
@@ -1473,6 +1770,66 @@ impl Emulator {
     pub fn with_host_stdin(mut self, enabled: bool) -> Self {
         self.host_stdin = enabled;
         self
+    }
+
+    /// Replace the host standard input that console reads fall through to
+    /// (only consulted while [`Self::host_stdin`] is on).
+    pub fn set_host_stdin_reader(&mut self, reader: Box<dyn std::io::Read + Send>) {
+        self.host_stdin_reader = Some(reader);
+    }
+
+    /// One raw `read` from host standard input (injected reader or the
+    /// process's own stdin), with no retry or error translation.
+    fn host_stdin_read_raw(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        use std::io::Read;
+        match self.host_stdin_reader.as_mut() {
+            Some(reader) => reader.read(buf),
+            None => std::io::stdin().read(buf),
+        }
+    }
+
+    /// Read once from host standard input into `buf`, under the guest errno
+    /// policy in [`HostStdinError`].
+    ///
+    /// `Ok(0)` is end-of-file and nothing else: a failure is never reported as
+    /// one. On `Err` no host byte was handed back, so the caller has nothing
+    /// to commit and must leave guest memory, shadow memory and the stdin
+    /// mock as they were.
+    pub(crate) fn read_host_stdin(&mut self, buf: &mut [u8]) -> Result<usize, HostStdinError> {
+        let mut interrupted = 0usize;
+        loop {
+            match self.host_stdin_read_raw(buf) {
+                Ok(n) if n <= buf.len() => return Ok(n),
+                Ok(n) => {
+                    // `Read` promises `n <= buf.len()`; a reader that breaks it
+                    // has not told us which bytes are real.
+                    tracing::warn!(
+                        claimed = n,
+                        capacity = buf.len(),
+                        "host stdin reader claimed more bytes than its buffer; reporting EIO"
+                    );
+                    return Err(HostStdinError::Io);
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {
+                    interrupted += 1;
+                    // A host signal is not a guest signal: retry, but a bounded
+                    // number of times, and not at all once the run itself has
+                    // been asked to stop.
+                    if interrupted >= HOST_STDIN_EINTR_RETRIES
+                        || IS_INTERRUPTED.load(std::sync::atomic::Ordering::Relaxed)
+                    {
+                        return Err(HostStdinError::Interrupted);
+                    }
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                    return Err(HostStdinError::WouldBlock);
+                }
+                Err(error) => {
+                    tracing::warn!(%error, "host stdin read failed; reporting EIO");
+                    return Err(HostStdinError::Io);
+                }
+            }
+        }
     }
 
     pub fn with_stdin_mock(mut self, mock: Option<String>) -> Self {
@@ -1691,13 +2048,16 @@ impl Emulator {
         if !self.host_stdin || limit == 0 {
             return Vec::new();
         }
-        use std::io::Read;
         let mut data = vec![0u8; limit.min(0x10_0000)];
-        match std::io::stdin().read(&mut data) {
+        match self.read_host_stdin(&mut data) {
             Ok(n) => {
                 data.truncate(n);
                 data
             }
+            // The Windows console/CRT callers of this have no error channel
+            // yet, so a failure still reaches them as no data; it is logged
+            // by `read_host_stdin`. The Linux `read` path does not come
+            // through here and reports the errno.
             Err(_) => Vec::new(),
         }
     }
@@ -2701,7 +3061,10 @@ impl Emulator {
             pages,
             abs_exit_targets: Vec::new(),
         });
-        self.jit_cache.insert(start_pc, block.clone());
+        // SAFETY: `func_ptr` was just returned by `compile_translation_block`:
+        // finalized code in `self.jit`'s module, which outlives the cache entry
+        // and never frees code memory, compiled with the callback signature.
+        unsafe { self.jit_cache.insert(start_pc, block.clone()) };
 
         tracing::debug!(
             "JIT: compiled TB@0x{:X} ({} insns, {} bytes)",
@@ -2883,6 +3246,10 @@ impl Emulator {
                 }
             }
 
+            if !self.blocked_syscall_events.is_empty() {
+                self.flush_resumed_blocked_syscall();
+            }
+
             // ── HLE Trap Check (before fetch/compile — magic is not code) ────
             if self.pc >= self.magic_range.0 && self.pc < self.magic_range.1 {
                 let magic = self.pc;
@@ -2895,15 +3262,7 @@ impl Emulator {
                     pc: magic,
                     func_name: func_name.clone(),
                 });
-                if !self.observers.is_empty() {
-                    self.notify_hle(magic, &func_name);
-                }
-
-                let result = {
-                    let os_ptr = &*self.os as *const dyn OsEnvironment;
-                    let os_ref = unsafe { &*os_ptr };
-                    os_ref.dispatch_hle(self, &func_name)?
-                };
+                let result = self.dispatch_hle_observed(magic, &func_name)?;
 
                 match result {
                     HleResult::Deadlock => {

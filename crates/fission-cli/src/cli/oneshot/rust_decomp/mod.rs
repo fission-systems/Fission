@@ -24,7 +24,22 @@ use std::fs;
 use std::io::{self, Write};
 use std::sync::Arc;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RenderOutcomeKind {
+    /// The render ran to an analysis outcome (success, assembly fallback or
+    /// a reported analysis error).
+    Analysis,
+    /// The render ran and the analysis panicked or exceeded its time budget.
+    AnalysisAborted,
+    /// The batch runner failed around the render.
+    Infrastructure(record::InfrastructureFailureKind),
+}
+
 pub(crate) struct FunctionRenderResult {
+    /// Which batch task this result was rendered for, stamped where the
+    /// task's function was handed to the renderer. `None` outside a batch.
+    pub provenance: Option<workers::TaskProvenance>,
+    pub outcome_kind: RenderOutcomeKind,
     pub address: u64,
     pub decomp_sec: f64,
     pub postprocess_sec: f64,
@@ -261,6 +276,18 @@ fn record_into_function_render_result(
     benchmark: bool,
 ) -> FunctionRenderResult {
     let address = record.func.address;
+    let outcome_kind = match &record.outcome {
+        CliRustOutcome::Success { .. }
+        | CliRustOutcome::AssemblyFallback { .. }
+        | CliRustOutcome::HardError { .. } => RenderOutcomeKind::Analysis,
+        CliRustOutcome::WorkerInternalError { kind, .. } => match kind {
+            record::AbortedRenderKind::AnalysisPanicked
+            | record::AbortedRenderKind::AnalysisTimedOut => RenderOutcomeKind::AnalysisAborted,
+            record::AbortedRenderKind::Infrastructure(kind) => {
+                RenderOutcomeKind::Infrastructure(*kind)
+            }
+        },
+    };
     let decomp_sec = match &record.outcome {
         CliRustOutcome::Success { decomp_sec, .. } => *decomp_sec,
         CliRustOutcome::AssemblyFallback { decomp_sec, .. } => *decomp_sec,
@@ -270,6 +297,8 @@ fn record_into_function_render_result(
     let json_entry = record_to_json(&record, benchmark);
     let plain_output = record_plain_output(&record);
     FunctionRenderResult {
+        provenance: None,
+        outcome_kind,
         address,
         decomp_sec,
         postprocess_sec: 0.0,
@@ -279,18 +308,33 @@ fn record_into_function_render_result(
     }
 }
 
-pub(crate) fn make_internal_error_result(
+/// A result for a render that produced no analysis output of its own.
+pub(crate) fn make_aborted_render_result(
     binary: &LoadedBinary,
     func: &FunctionInfo,
+    kind: record::AbortedRenderKind,
     message: String,
     config: RenderConfig,
 ) -> FunctionRenderResult {
-    let fallback =
-        fallback::make_assembly_fallback(binary, binary.inner().data.as_slice(), func, &message);
+    let fallback = match kind {
+        record::AbortedRenderKind::AnalysisPanicked
+        | record::AbortedRenderKind::AnalysisTimedOut
+        | record::AbortedRenderKind::Infrastructure(
+            record::InfrastructureFailureKind::WorkerInternalError,
+        ) => {
+            fallback::make_assembly_fallback(binary, binary.inner().data.as_slice(), func, &message)
+        }
+        record::AbortedRenderKind::Infrastructure(
+            record::InfrastructureFailureKind::WorkerUnavailable
+            | record::InfrastructureFailureKind::NotStarted
+            | record::InfrastructureFailureKind::Cancelled,
+        ) => None,
+    };
     let asm_fallback = fallback.is_some();
     let record = CliRustDecompileRecord {
         func: func.clone(),
         outcome: CliRustOutcome::WorkerInternalError {
+            kind,
             message,
             assembly_fallback_code: fallback,
         },
@@ -306,6 +350,37 @@ pub(crate) fn make_internal_error_result(
         asm_fallback,
     );
     record_into_function_render_result(record, debug_bundle, config.benchmark)
+}
+
+pub(crate) fn make_infrastructure_error_result(
+    binary: &LoadedBinary,
+    func: &FunctionInfo,
+    kind: record::InfrastructureFailureKind,
+    message: String,
+    config: RenderConfig,
+) -> FunctionRenderResult {
+    make_aborted_render_result(
+        binary,
+        func,
+        record::AbortedRenderKind::Infrastructure(kind),
+        message,
+        config,
+    )
+}
+
+pub(crate) fn make_internal_error_result(
+    binary: &LoadedBinary,
+    func: &FunctionInfo,
+    message: String,
+    config: RenderConfig,
+) -> FunctionRenderResult {
+    make_infrastructure_error_result(
+        binary,
+        func,
+        record::InfrastructureFailureKind::WorkerInternalError,
+        message,
+        config,
+    )
 }
 
 pub(crate) fn render_one_function_inner(
@@ -341,6 +416,36 @@ pub(crate) fn render_one_function_inner(
         config.prehir,
     ) {
         Ok(rendered) => {
+            if let Err(reason) = fission_core::cancellation::check_current_cancellation() {
+                return match reason {
+                    fission_core::cancellation::CancellationReason::TimedOut => {
+                        let message = match config.timeout_ms.filter(|ms| *ms > 0) {
+                            Some(ms) => {
+                                format!(
+                                    "preview_timeout: Rust-Sleigh render timed out after {ms}ms"
+                                )
+                            }
+                            None => "preview_timeout: Rust-Sleigh render timed out".to_string(),
+                        };
+                        make_aborted_render_result(
+                            binary,
+                            func,
+                            record::AbortedRenderKind::AnalysisTimedOut,
+                            message,
+                            config,
+                        )
+                    }
+                    fission_core::cancellation::CancellationReason::Cancelled => {
+                        make_infrastructure_error_result(
+                            binary,
+                            func,
+                            record::InfrastructureFailureKind::Cancelled,
+                            "decompilation cancelled before publishing result".to_string(),
+                            config,
+                        )
+                    }
+                };
+            }
             let decomp_sec = start.elapsed().as_secs_f64();
             let code = apply_output_filters(&rendered.code, config);
             let line_mappings =
@@ -382,8 +487,52 @@ pub(crate) fn render_one_function_inner(
             record_into_function_render_result(record, debug_bundle, config.benchmark)
         }
         Err(err) => {
-            let decomp_sec = start.elapsed().as_secs_f64();
             let error_text = err.to_string();
+            match fission_core::cancellation::check_current_cancellation() {
+                Err(fission_core::cancellation::CancellationReason::Cancelled) => {
+                    return make_infrastructure_error_result(
+                        binary,
+                        func,
+                        record::InfrastructureFailureKind::Cancelled,
+                        error_text,
+                        config,
+                    );
+                }
+                Err(fission_core::cancellation::CancellationReason::TimedOut) => {
+                    return make_aborted_render_result(
+                        binary,
+                        func,
+                        record::AbortedRenderKind::AnalysisTimedOut,
+                        error_text,
+                        config,
+                    );
+                }
+                Ok(()) => {
+                    if error_text.contains("nir_timeout:")
+                        || error_text.contains("preview_timeout:")
+                    {
+                        return make_aborted_render_result(
+                            binary,
+                            func,
+                            record::AbortedRenderKind::AnalysisTimedOut,
+                            error_text,
+                            config,
+                        );
+                    }
+                    if error_text.contains("nir_cancelled:")
+                        || error_text.contains("preview_cancelled:")
+                    {
+                        return make_infrastructure_error_result(
+                            binary,
+                            func,
+                            record::InfrastructureFailureKind::Cancelled,
+                            error_text,
+                            config,
+                        );
+                    }
+                }
+            }
+            let decomp_sec = start.elapsed().as_secs_f64();
 
             if let Some(fallback_code) = fallback::make_assembly_fallback(
                 binary,
@@ -510,7 +659,7 @@ fn run_with_functions(
         cli.decomp_all || functions.len() > 1,
         cli.project && functions.len() > 1,
     ));
-    let mut results = if use_worker_fanout {
+    let batch_report = if use_worker_fanout {
         if cli.verbose {
             eprintln!(
                 "[*] Rust-only decomp-all worker fan-out/fan-in: workers={}, functions={}, stack_mb={}",
@@ -528,22 +677,39 @@ fn run_with_functions(
             stack_size_bytes,
         )
     } else {
-        let binary_arc = Arc::new(binary.clone());
-        functions
-            .iter()
-            .map(|func| {
-                workers::render_one_function_on_large_stack(
-                    Arc::clone(&binary_arc),
-                    Arc::clone(&facts),
-                    func,
-                    config,
-                    stack_size_bytes,
-                )
-            })
-            .collect::<Vec<_>>()
+        workers::run_sequential_batch(
+            Arc::new(binary.clone()),
+            Arc::clone(&facts),
+            functions,
+            config,
+            stack_size_bytes,
+        )
     };
-
-    results.sort_by_key(|entry| entry.address);
+    debug_assert!(batch_report.accounting.reconciles());
+    debug_assert_eq!(batch_report.results.len(), batch_report.accounting.accepted);
+    if batch_report.accounting.has_infrastructure_anomalies() {
+        let acct = &batch_report.accounting;
+        tracing::warn!(
+            accepted = acct.accepted,
+            analysis_completed = acct.analysis_completed,
+            infrastructure_failed = acct.infrastructure_failed,
+            not_started = acct.not_started,
+            cancelled = acct.cancelled,
+            synthesized_rows = acct.synthesized_rows,
+            join_errors = acct.join_errors,
+            spawn_errors = acct.spawn_errors,
+            send_errors = acct.send_errors,
+            duplicate_completions = acct.duplicate_completions,
+            stale_completions = acct.stale_completions,
+            unexpected_completions = acct.unexpected_completions,
+            identity_mismatches = acct.identity_mismatches,
+            rejected_transitions = acct.rejected_transitions,
+            consumer_errors = acct.consumer_errors,
+            "batch worker ledger reconciled infrastructure anomalies"
+        );
+    }
+    let batch_accounting = batch_report.accounting;
+    let results = batch_report.results;
 
     let mut all_output = String::new();
     let mut json_results = Vec::with_capacity(results.len());
@@ -553,9 +719,12 @@ fn run_with_functions(
 
     let mut project_renders: Vec<String> = Vec::new();
     let mut project_diagnostics = Vec::new();
-    for entry in &results {
+    let result_count = results.len();
+    // Consume the rows: each is moved into the output it belongs to rather
+    // than cloned, so a whole-binary run does not hold every row twice.
+    for entry in results {
         if effective_json {
-            let mut je = entry.json_entry.clone();
+            let mut je = entry.json_entry;
             if cli.debug_decomp {
                 if let Some(ref b) = entry.debug_bundle {
                     je["debug_decomp"] = b.clone();
@@ -574,15 +743,15 @@ fn run_with_functions(
                 all_output.push_str("// ============================================\n\n");
             }
             if cli.project {
-                project_renders.push(entry.plain_output.clone());
+                project_renders.push(entry.plain_output);
             } else {
                 all_output.push_str(&entry.plain_output);
                 all_output.push_str("\n\n");
             }
         }
         if let Some(rows) = debug_bundle_rows.as_mut() {
-            if let Some(ref b) = entry.debug_bundle {
-                rows.push(b.clone());
+            if let Some(b) = entry.debug_bundle {
+                rows.push(b);
             }
         }
     }
@@ -599,13 +768,14 @@ fn run_with_functions(
         let envelope = benchmark_envelope_json(
             cli,
             json_results,
-            results.len(),
+            result_count,
             worker_count,
             use_worker_fanout,
             available_parallelism,
             worker_env_requested,
             stack_size_bytes,
             &selection_accounting,
+            &batch_accounting,
             total_decomp_secs,
             total_postprocess_secs,
             wall_clock_sec,

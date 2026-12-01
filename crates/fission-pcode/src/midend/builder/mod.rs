@@ -9,6 +9,7 @@ use super::*;
 use indexmap::IndexMap;
 mod state;
 pub(super) use state::PreviewBuilder;
+use state::RegisterParamWidthUndo;
 
 mod calls;
 mod control;
@@ -693,10 +694,19 @@ impl<'a> PreviewBuilder<'a> {
         if self.pcode.blocks.is_empty() {
             return Err(MlilPreviewError::UnsupportedPattern("empty pcode"));
         }
+        if fission_core::cancellation::is_current_cancelled() {
+            return Err(MlilPreviewError::UnsupportedPattern("cancelled"));
+        }
 
         self.run_incremental_heritage()?;
+        if fission_core::cancellation::is_current_cancelled() {
+            return Err(MlilPreviewError::UnsupportedPattern("cancelled"));
+        }
         self.prime_call_result_bindings();
         self.prepare_ssa_emission();
+        if fission_core::cancellation::is_current_cancelled() {
+            return Err(MlilPreviewError::UnsupportedPattern("cancelled"));
+        }
 
         let mut body = Vec::new();
         if self.pcode.blocks.len() == 1 {
@@ -1413,7 +1423,7 @@ impl<'a> PreviewBuilder<'a> {
             .param_slot_for_varnode(output)
             .filter(|&index| index < self.named_entry_param_arity())
             .filter(|_| !separates_entry_value)
-            .and_then(|_| self.register_param(output));
+            .and_then(|_| self.register_param_for_write(output));
         let hw_name: Option<String> = if param_name.is_none()
             && !output.is_constant
             && is_register_space_id(output.space_id)
