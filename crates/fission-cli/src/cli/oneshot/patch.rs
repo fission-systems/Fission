@@ -5,9 +5,12 @@
 //! offer: showing the change before it is written, refusing a target the file
 //! does not actually back, and never touching the input.
 
+use crate::cli::output::escape_for_terminal;
 use fission_loader::loader::{LoadedBinary, SectionInfo};
+use std::fs::OpenOptions;
 use std::io::{self, Write};
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 /// What to change, and whether to write it anywhere.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -119,7 +122,7 @@ fn patch_binary(binary: &mut LoadedBinary, request: &PatchRequest, json: bool) -
             "--output is the input binary; write the patched copy somewhere else",
         ));
     }
-    if output.exists() && !request.force {
+    if output.symlink_metadata().is_ok() && !request.force {
         return Err(io::Error::new(
             io::ErrorKind::AlreadyExists,
             format!("{} exists; pass --force to overwrite", output.display()),
@@ -139,7 +142,7 @@ fn patch_binary(binary: &mut LoadedBinary, request: &PatchRequest, json: bool) -
 
     let mut staged = data_slice.to_vec();
     staged[offset..offset + patch.len()].copy_from_slice(&patch);
-    write_atomically(output, staged.as_slice())?;
+    write_atomically(output, staged.as_slice(), request.force)?;
     binary.patch_bytes(offset as u64, &patch);
 
     report(
@@ -172,7 +175,7 @@ fn file_offset_for(sections: &[SectionInfo], address: u64, length: usize) -> io:
             io::ErrorKind::InvalidInput,
             format!(
                 "0x{address:x} is in {}, which occupies no space in the file -- there are no bytes there to change",
-                section.name
+                escape_for_terminal(&section.name)
             ),
         ));
     }
@@ -184,46 +187,133 @@ fn file_offset_for(sections: &[SectionInfo], address: u64, length: usize) -> io:
             io::ErrorKind::InvalidInput,
             format!(
                 "{} bytes at 0x{address:x} run past the end of {} in the file",
-                length, section.name
+                length,
+                escape_for_terminal(&section.name)
             ),
         ));
     }
     Ok((section.file_offset + delta) as usize)
 }
 
-/// Write `data` to `path` by way of a neighbouring temporary file.
+static PATCH_TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+/// Write `data` to `path` by way of an exclusively created neighbouring temporary file.
 ///
 /// Writing to the path directly follows a hard link back to its inode, so an
 /// `--output` that is a hard link to the input rewrites the input in place --
 /// the one file this command must never touch. `canonicalize` cannot see it:
-/// the two paths are genuinely different and both real. Renaming a fresh file
-/// over the link breaks the link instead of following it, and as a bonus the
-/// result is atomic: a patched binary is never half-written.
-fn write_atomically(path: &Path, data: &[u8]) -> io::Result<()> {
-    let directory = path.parent().filter(|p| !p.as_os_str().is_empty());
-    let mut temporary = match directory {
-        Some(directory) => directory.join(""),
-        None => Path::new(".").to_path_buf(),
-    };
+/// the two paths are genuinely different and both real. Staging into a private,
+/// exclusively opened temp file (`create_new(true)` + `0o600` on Unix), syncing
+/// bytes to disk, and publishing via `hard_link` (when `!force`, for TOCTOU-free
+/// no-clobber) or `rename` (when `force`) guarantees atomic replacement and
+/// breaks pre-existing symlinks/hard links without mutating their targets.
+fn write_atomically(path: &Path, data: &[u8], force: bool) -> io::Result<()> {
+    let parent_dir = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
     let name = path.file_name().unwrap_or_default().to_string_lossy();
-    temporary.push(format!(".{name}.fission-patch.{}", std::process::id()));
+    let pid = std::process::id();
+
+    let mut staged = None;
+    for _ in 0..64 {
+        let seq = PATCH_TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let candidate = parent_dir.join(format!(".{name}.fission-patch.{pid}.{seq}"));
+        let mut opts = OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        match opts.open(&candidate) {
+            Ok(file) => {
+                staged = Some((candidate, file));
+                break;
+            }
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(e) => {
+                return Err(io::Error::new(
+                    e.kind(),
+                    format!("failed to write {}: {e}", path.display()),
+                ));
+            }
+        }
+    }
+
+    let (temporary, mut file) = staged.ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            format!(
+                "failed to create temporary file for {}: too many collisions",
+                path.display()
+            ),
+        )
+    })?;
 
     let cleanup = |error: io::Error| {
         let _ = std::fs::remove_file(&temporary);
         error
     };
-    std::fs::write(&temporary, data).map_err(|e| {
-        cleanup(io::Error::other(format!(
-            "failed to write {}: {e}",
-            path.display()
-        )))
-    })?;
-    std::fs::rename(&temporary, path).map_err(|e| {
-        cleanup(io::Error::other(format!(
-            "failed to write {}: {e}",
-            path.display()
-        )))
-    })
+
+    if let Err(e) = file.write_all(data).and_then(|()| file.sync_all()) {
+        drop(file);
+        return Err(cleanup(io::Error::new(
+            e.kind(),
+            format!("failed to write {}: {e}", path.display()),
+        )));
+    }
+    drop(file);
+
+    if !force {
+        match std::fs::hard_link(&temporary, path) {
+            Ok(()) => {
+                let _ = std::fs::remove_file(&temporary);
+            }
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                return Err(cleanup(io::Error::new(
+                    io::ErrorKind::AlreadyExists,
+                    format!("{} exists; pass --force to overwrite", path.display()),
+                )));
+            }
+            Err(e) if e.kind() == io::ErrorKind::Unsupported => {
+                if path.symlink_metadata().is_ok() {
+                    return Err(cleanup(io::Error::new(
+                        io::ErrorKind::AlreadyExists,
+                        format!("{} exists; pass --force to overwrite", path.display()),
+                    )));
+                }
+                std::fs::rename(&temporary, path).map_err(|rename_err| {
+                    cleanup(io::Error::new(
+                        rename_err.kind(),
+                        format!("failed to write {}: {rename_err}", path.display()),
+                    ))
+                })?;
+            }
+            Err(e) => {
+                return Err(cleanup(io::Error::new(
+                    e.kind(),
+                    format!("failed to write {}: {e}", path.display()),
+                )));
+            }
+        }
+    } else {
+        std::fs::rename(&temporary, path).map_err(|e| {
+            cleanup(io::Error::new(
+                e.kind(),
+                format!("failed to write {}: {e}", path.display()),
+            ))
+        })?;
+    }
+
+    #[cfg(unix)]
+    {
+        if let Ok(dir) = std::fs::File::open(parent_dir) {
+            let _ = dir.sync_all();
+        }
+    }
+
+    Ok(())
 }
 
 /// Whether a section is loaded into memory at all.
@@ -312,7 +402,10 @@ fn report(
     writeln!(stdout, "  before  {}", hex(before))?;
     writeln!(stdout, "  after   {}", hex(after))?;
     match written {
-        Some(path) => writeln!(stdout, "written to {}", path.display())?,
+        Some(path) => {
+            let display_path = path.display().to_string();
+            writeln!(stdout, "written to {}", escape_for_terminal(&display_path))?
+        }
         None => writeln!(
             stdout,
             "nothing written -- pass --output <FILE> to write the patched copy"
@@ -321,8 +414,18 @@ fn report(
     Ok(())
 }
 
-/// Whether two paths name the same file, falling back to a textual compare.
+/// Whether two paths name the same file, checking filesystem inode identity
+/// (detecting hard links and symlinks), canonical paths, and textual equality.
 fn same_file(left: &Path, right: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if let (Ok(l), Ok(r)) = (std::fs::metadata(left), std::fs::metadata(right))
+            && (l.dev(), l.ino()) == (r.dev(), r.ino())
+        {
+            return true;
+        }
+    }
     match (left.canonicalize(), right.canonicalize()) {
         (Ok(left), Ok(right)) => left == right,
         // An output that does not exist yet cannot be canonicalised, and is
@@ -471,8 +574,9 @@ fn nop_fill(language: &str, count: usize) -> io::Result<Vec<u8>> {
 
 #[cfg(test)]
 mod tests {
-    use super::{file_offset_for, nop_fill, parse_patch_bytes, same_file};
+    use super::{file_offset_for, nop_fill, parse_patch_bytes, same_file, write_atomically};
     use fission_loader::loader::SectionInfo;
+    use std::io;
     use std::path::Path;
 
     /// `.text` holds 119 bytes of content in a 512-byte file slot; `.bss` is
@@ -672,5 +776,97 @@ mod tests {
     fn a_path_is_only_the_same_file_as_itself() {
         assert!(same_file(Path::new("/tmp"), Path::new("/tmp")));
         assert!(!same_file(Path::new("/tmp"), Path::new("/usr")));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn same_file_detects_hard_links_and_symlinks() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let original = dir.path().join("input.bin");
+        std::fs::write(&original, b"original").expect("write original");
+
+        let hardlink = dir.path().join("hardlink.bin");
+        std::fs::hard_link(&original, &hardlink).expect("hard link");
+        assert!(same_file(&original, &hardlink));
+
+        let symlink = dir.path().join("symlink.bin");
+        std::os::unix::fs::symlink(&original, &symlink).expect("symlink");
+        assert!(same_file(&original, &symlink));
+    }
+
+    #[test]
+    fn write_atomically_enforces_no_clobber_for_existing_file_and_dangling_symlink() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let existing = dir.path().join("existing.bin");
+        std::fs::write(&existing, b"keep-me").expect("write existing");
+
+        let err = write_atomically(&existing, b"overwrite", false)
+            .expect_err("must refuse existing file without force");
+        assert_eq!(err.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(std::fs::read(&existing).expect("read existing"), b"keep-me");
+
+        #[cfg(unix)]
+        {
+            let dangling = dir.path().join("dangling.bin");
+            let missing_target = dir.path().join("never_created.bin");
+            std::os::unix::fs::symlink(&missing_target, &dangling).expect("dangling symlink");
+
+            let err = write_atomically(&dangling, b"overwrite", false)
+                .expect_err("must refuse dangling symlink without force");
+            assert_eq!(err.kind(), io::ErrorKind::AlreadyExists);
+            assert!(!missing_target.exists());
+        }
+
+        let leftovers: Vec<_> = std::fs::read_dir(dir.path())
+            .expect("read dir")
+            .filter_map(|entry| entry.ok())
+            .filter(|entry| {
+                entry
+                    .file_name()
+                    .to_string_lossy()
+                    .contains(".fission-patch.")
+            })
+            .collect();
+        assert!(leftovers.is_empty(), "leftover temp files: {leftovers:?}");
+    }
+
+    #[test]
+    fn write_atomically_force_replaces_without_following_hard_link_and_sets_private_mode() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let fresh = dir.path().join("fresh.bin");
+        write_atomically(&fresh, b"secret-bytes", false).expect("initial atomic write");
+        assert_eq!(std::fs::read(&fresh).expect("read fresh"), b"secret-bytes");
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&fresh)
+                .expect("metadata")
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(mode, 0o600);
+
+            let sibling = dir.path().join("sibling.bin");
+            std::fs::hard_link(&fresh, &sibling).expect("hard link sibling");
+            write_atomically(&fresh, b"replaced", true).expect("force replace");
+            assert_eq!(std::fs::read(&fresh).expect("read replaced"), b"replaced");
+            assert_eq!(
+                std::fs::read(&sibling).expect("read sibling"),
+                b"secret-bytes"
+            );
+        }
+
+        let leftovers: Vec<_> = std::fs::read_dir(dir.path())
+            .expect("read dir")
+            .filter_map(|entry| entry.ok())
+            .filter(|entry| {
+                entry
+                    .file_name()
+                    .to_string_lossy()
+                    .contains(".fission-patch.")
+            })
+            .collect();
+        assert!(leftovers.is_empty(), "leftover temp files: {leftovers:?}");
     }
 }

@@ -9,6 +9,7 @@
 //! The address and the section come from the loader and cost nothing. The
 //! referring function costs a disassembly pass, so it is behind `--xrefs`.
 
+use crate::cli::output::escape_for_terminal;
 use fission_loader::loader::{LoadedBinary, SectionInfo};
 use std::io::{self, Write};
 
@@ -155,8 +156,8 @@ pub(super) fn print_strings(
             // is all there is and the column says so rather than inventing one.
             None => format!("@{:<9x}", found.file_offset),
         };
-        let section = found.section.as_deref().unwrap_or("-");
-        let referrers = if found.referrers.is_empty() {
+        let section = escape_for_terminal(found.section.as_deref().unwrap_or("-"));
+        let raw_referrers = if found.referrers.is_empty() {
             String::new()
         } else {
             let shown = found
@@ -172,7 +173,9 @@ pub(super) fn print_strings(
                 shown
             }
         };
-        let text = truncate_for_display(&found.text, 60);
+        let referrers = escape_for_terminal(&raw_referrers);
+        let escaped_text = escape_for_terminal(&found.text);
+        let text = truncate_for_display(&escaped_text, 60);
         if with_xrefs {
             writeln!(
                 stdout,
@@ -298,7 +301,11 @@ fn print_context(
             .address
             .map(|address| format!("0x{address:x}"))
             .unwrap_or_else(|| "unmapped".into());
-        writeln!(out, "{address}  {:?}", found.text)?;
+        writeln!(
+            out,
+            "{address}  {:?}",
+            escape_for_terminal(&found.text).as_ref()
+        )?;
         let Some(context) = context else {
             writeln!(out, "  {}", note(found))?;
             continue;
@@ -323,7 +330,8 @@ fn print_context(
             writeln!(
                 out,
                 "  function 0x{:x}  {}",
-                function.function.address, function.function.name
+                function.function.address,
+                escape_for_terminal(&function.function.name)
             )?;
             for (relation, edges) in [("callers", function.callers), ("callees", function.callees)]
             {
@@ -337,7 +345,13 @@ fn print_context(
                         .function_at_exact(edge.addr)
                         .map(|function| function.name.as_str())
                         .unwrap_or("-");
-                    writeln!(out, "      0x{:x}  {name}  x{}", edge.addr, edge.count)?;
+                    writeln!(
+                        out,
+                        "      0x{:x}  {}  x{}",
+                        edge.addr,
+                        escape_for_terminal(name),
+                        edge.count
+                    )?;
                 }
             }
         }
