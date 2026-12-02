@@ -288,6 +288,22 @@ pub fn spec(number: u64) -> Option<&'static SyscallSpec> {
             name: "getegid",
             args: NONE,
         },
+        110 => &SyscallSpec {
+            name: "getppid",
+            args: NONE,
+        },
+        111 => &SyscallSpec {
+            name: "getpgrp",
+            args: NONE,
+        },
+        121 => &SyscallSpec {
+            name: "getpgid",
+            args: &[Int],
+        },
+        124 => &SyscallSpec {
+            name: "getsid",
+            args: &[Int],
+        },
         158 => &SyscallSpec {
             name: "arch_prctl",
             args: &[Flags(ArchPrctl), Hex],
@@ -323,6 +339,10 @@ pub fn spec(number: u64) -> Option<&'static SyscallSpec> {
         231 => &SyscallSpec {
             name: "exit_group",
             args: &[Int],
+        },
+        234 => &SyscallSpec {
+            name: "tgkill",
+            args: &[Int, Int, Flags(Signal)],
         },
         257 => &SyscallSpec {
             name: "openat",
