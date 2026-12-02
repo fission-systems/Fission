@@ -11,12 +11,19 @@ pub(super) fn collect_compare_constraints(
     signed: bool,
     out: &mut HashMap<String, Vec<UseConstraint>>,
 ) {
-    let lhs_bits = expr_int_bits(lhs, known_binding_types)
-        .or_else(|| expr_int_bits(rhs, known_binding_types))
-        .or_else(|| nir_type_bits(result_ty));
-    let rhs_bits = expr_int_bits(rhs, known_binding_types)
-        .or_else(|| expr_int_bits(lhs, known_binding_types))
-        .or_else(|| nir_type_bits(result_ty));
+    let lhs_own = expr_int_bits(lhs, known_binding_types);
+    let rhs_own = expr_int_bits(rhs, known_binding_types);
+    let lhs_bits = lhs_own.or(rhs_own).or_else(|| nir_type_bits(result_ty));
+    let rhs_bits = rhs_own.or(lhs_own).or_else(|| nir_type_bits(result_ty));
+    // The comparison's signedness is a fact about operands of the comparison's
+    // width. An operand narrower than the other one is extended to that width
+    // first, and its own signedness is what picks zero- or sign-extension --
+    // retyping it from the compare changes the value compared. Arithmetic
+    // already holds this (`collect_arithmetic_operand_constraint`).
+    let narrower =
+        |own: Option<u32>, other: Option<u32>| matches!((own, other), (Some(a), Some(b)) if a < b);
+    let lhs_bits = lhs_bits.filter(|_| !narrower(lhs_own, rhs_own));
+    let rhs_bits = rhs_bits.filter(|_| !narrower(rhs_own, lhs_own));
 
     if let (PreHirExpr::Var(name), Some(bits)) = (lhs, lhs_bits) {
         out.entry(name.clone())
