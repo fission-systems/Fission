@@ -40,13 +40,6 @@ aarch64 FMSUB * #1072 not fused @nightly
 aarch64 FNMSUB q0 #1072 not fused: the product overflows where the CPU adds -inf @nightly
 aarch64 FMLA * #1072 not fused @nightly
 aarch64 FMLS * #1072 not fused @nightly
-# Spec: FPProcessNaNs3 gives a signalling NaN in any operand priority; the
-# product-then-sum lift can propagate another one.
-aarch64 FMADD ~nan #1397 signalling NaN priority not modelled
-aarch64 FNMADD ~nan #1397 signalling NaN priority not modelled
-aarch64 FNMSUB ~nan #1397 signalling NaN priority not modelled
-aarch64 FMLAL* ~nan #1397 signalling NaN priority not modelled
-aarch64 FMLSL* ~nan #1397 signalling NaN priority not modelled
 # MTE: the lift keeps the allocation tag (the spec's ShowMemTag=0 form: a plain add,
 # and an empty LDG); the CPU recomputes it, or writes 0 where the process has not
 # enabled tag access. That depends on SCTLR_EL1.ATA0, GCR_EL1 and tag memory, which a

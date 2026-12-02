@@ -3,8 +3,8 @@
   "files": [
     {
       "path": "utils/sleigh-specs/README.md",
-      "sha256": "cb5a607d88f02493c474dcbf729265a47ee4a0cd02333fed85b6aa6fcc231dbc",
-      "size": 16301,
+      "sha256": "5a46fbec0fb276576959e04e16354c0a1c2c3edff797dcbd43b2d4a2807033fa",
+      "size": 17358,
       "source_path": "local migration note"
     },
     {
@@ -93,20 +93,20 @@
     },
     {
       "path": "utils/sleigh-specs/compiled/AARCH64/AARCH64.sla",
-      "sha256": "5af08cbc14326a8306d193e29373c8f2051b29be450b9c7d2b677f3ec61d2c55",
-      "size": 614432,
+      "sha256": "a383ec760f56cd358b06441742a2ca6483e9d4b636dd766ffa1d5d197cec4a63",
+      "size": 632879,
       "source_path": "vendor/ghidra/ghidra_12.2_PUBLIC/Ghidra/Processors (Ghidra 12.2 compiled .sla snapshot)"
     },
     {
       "path": "utils/sleigh-specs/compiled/AARCH64/AARCH64BE.sla",
-      "sha256": "ecd4ec7f99e4e8b981d9e0c5a67904005f59b2b7946cc2942aa49ba805bc98e6",
-      "size": 621353,
+      "sha256": "70b917caa6292ea13c46d4f4ae8ab374d28e9448648aa06d36784d68b2364989",
+      "size": 641091,
       "source_path": "vendor/ghidra/ghidra_12.2_PUBLIC/Ghidra/Processors (Ghidra 12.2 compiled .sla snapshot)"
     },
     {
       "path": "utils/sleigh-specs/compiled/AARCH64/AARCH64_AppleSilicon.sla",
-      "sha256": "b9f0ece7446f76e50aecb119c16d352e03b266d404c139a37ec50480babf5b58",
-      "size": 616476,
+      "sha256": "feeb15b3215d35c2aa1b41d14ccac1818ba0ac7a8f920fe947af643571f712f1",
+      "size": 635280,
       "source_path": "vendor/ghidra/ghidra_12.2_PUBLIC/Ghidra/Processors (Ghidra 12.2 compiled .sla snapshot)"
     },
     {
@@ -1227,8 +1227,8 @@
     },
     {
       "path": "utils/sleigh-specs/languages/AARCH64/AARCH64neon.sinc",
-      "sha256": "d806ae276aa6b99910324b738b204617ce77b610705a92131d44ae5e250239f9",
-      "size": 1684685,
+      "sha256": "dcf3232839aac2a5cca2f036919427669566de0c50f9528247127b84f3fb9b57",
+      "size": 1731762,
       "source_path": "vendor/ghidra/ghidra_12.2_PUBLIC/Ghidra/Processors/AARCH64/data/languages/AARCH64neon.sinc"
     },
     {
