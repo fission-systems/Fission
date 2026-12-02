@@ -28,18 +28,7 @@ pub struct LruCache<K, V> {
     cap: NonZeroUsize,
 }
 
-impl<K: Hash + Eq + Clone, V> LruCache<K, V> {
-    /// An empty cache holding at most `cap` entries.
-    pub fn new(cap: NonZeroUsize) -> Self {
-        Self {
-            map: HashMap::new(),
-            nodes: Vec::new(),
-            head: NIL,
-            tail: NIL,
-            cap,
-        }
-    }
-
+impl<K, V> LruCache<K, V> {
     pub fn cap(&self) -> NonZeroUsize {
         self.cap
     }
@@ -57,6 +46,19 @@ impl<K: Hash + Eq + Clone, V> LruCache<K, V> {
         self.nodes.clear();
         self.head = NIL;
         self.tail = NIL;
+    }
+}
+
+impl<K: Hash + Eq + Clone, V> LruCache<K, V> {
+    /// An empty cache holding at most `cap` entries.
+    pub fn new(cap: NonZeroUsize) -> Self {
+        Self {
+            map: HashMap::new(),
+            nodes: Vec::new(),
+            head: NIL,
+            tail: NIL,
+            cap,
+        }
     }
 
     pub fn contains<Q>(&self, key: &Q) -> bool
