@@ -1097,7 +1097,9 @@ fn run_sandbox(args: crate::cli::args::SandboxArgs) -> Result<()> {
     if let Some(snapshot_path) = args.restore_snapshot {
         tracing::info!("Restoring snapshot from {}", snapshot_path.display());
         let snapshot = fission_emulator::EmulatorSnapshot::load_from_disk(&snapshot_path)?;
-        snapshot.restore_into(&mut emu);
+        snapshot
+            .try_restore_into(&mut emu)
+            .map_err(|e| anyhow::anyhow!("failed to restore snapshot: {e}"))?;
     }
     if args.dump_trace.is_some() {
         emu.trace.enabled = true;
