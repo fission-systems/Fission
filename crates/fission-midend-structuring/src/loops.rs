@@ -16,9 +16,7 @@ use crate::linear_types::{
 use crate::switch::try_lower_switch;
 use fission_midend_core::ir::{MlilPreviewError, NirType};
 use fission_midend_prehir::util::negate_expr;
-use fission_midend_prehir::{
-    PreHirBinaryOp, PreHirExpr, PreHirLValue, PreHirStmt, PreHirSwitchCase,
-};
+use fission_midend_prehir::{PreHirExpr, PreHirLValue, PreHirStmt, PreHirSwitchCase};
 
 // ---------------------------------------------------------------------------
 // Loop-context-aware break/continue rewriting
@@ -658,32 +656,6 @@ fn expr_contains_call(expr: &PreHirExpr) -> bool {
     }
 }
 
-fn expr_has_short_circuit_or_call(expr: &PreHirExpr) -> bool {
-    match expr {
-        PreHirExpr::Call { .. } | PreHirExpr::Select { .. } => true,
-        PreHirExpr::Binary {
-            op: PreHirBinaryOp::LogicalAnd | PreHirBinaryOp::LogicalOr,
-            ..
-        } => true,
-        PreHirExpr::Var(_)
-        | PreHirExpr::AddressOfGlobal(_)
-        | PreHirExpr::AddressOfLocal(_)
-        | PreHirExpr::Const(..) => false,
-        PreHirExpr::Cast { expr, .. }
-        | PreHirExpr::Unary { expr, .. }
-        | PreHirExpr::Load { ptr: expr, .. }
-        | PreHirExpr::PtrOffset { base: expr, .. }
-        | PreHirExpr::FieldAccess { base: expr, .. }
-        | PreHirExpr::AggregateCopy { src: expr, .. } => expr_has_short_circuit_or_call(expr),
-        PreHirExpr::Binary { lhs, rhs, .. } => {
-            expr_has_short_circuit_or_call(lhs) || expr_has_short_circuit_or_call(rhs)
-        }
-        PreHirExpr::Index { base, index, .. } => {
-            expr_has_short_circuit_or_call(base) || expr_has_short_circuit_or_call(index)
-        }
-    }
-}
-
 fn lvalue_reads_var(lv: &PreHirLValue, name: &str) -> bool {
     match lv {
         PreHirLValue::Var(_) => false,
@@ -780,9 +752,9 @@ fn any_var_read_before_write_from(
     Ok(false)
 }
 
-/// Fold `cond_prefix` (already proven all-trivial/side-effect-free by the
-/// caller) directly into `cond`, processing statements innermost-use-first
-/// (reverse program order) so chained temps (`a = f(x); b = g(a); if (b)`)
+/// Fold call-free assignments in `cond_prefix` into a call-free `cond`,
+/// processing statements innermost-use-first
+/// (reverse program order) so chained temps (`a = x + 1; b = a & mask; if (b)`)
 /// resolve correctly. Bails (returns `None`, leaving the existing
 /// conservative shape untouched) unless every prefix variable is either (a)
 /// used exactly once in the condition built so far, and gets substituted
@@ -798,7 +770,9 @@ fn try_fold_cond_prefix(
     cond: &PreHirExpr,
     body: &[PreHirStmt],
 ) -> Option<PreHirExpr> {
-    if cond_prefix.is_empty() {
+    // Combining a call and another expression can change their evaluation
+    // order, including when the sibling expression reads through an alias.
+    if cond_prefix.is_empty() || expr_contains_call(cond) {
         return None;
     }
     let diag = structuring_diag_enabled();
@@ -826,22 +800,19 @@ fn try_fold_cond_prefix(
             }
             return None;
         }
+        if expr_contains_call(rhs) {
+            return None;
+        }
         match count_var_refs(&folded, name) {
-            0 => {
-                // Dropping a call removes an observable side effect.
-                if expr_contains_call(rhs) {
-                    return None;
-                }
-            }
+            0 => {}
             1 => {
-                // Do not reorder a call past sibling prefix statements or push it
-                // into a short-circuited / conditional evaluation arm.
-                if expr_contains_call(rhs)
-                    && (cond_prefix.len() > 1 || expr_has_short_circuit_or_call(&folded))
-                {
+                let substituted = substitute_var(&folded, name, rhs);
+                // AddressOfLocal uses the binding's storage. Value substitution
+                // leaves it intact, so the assignment still has to execute.
+                if count_var_refs(&substituted, name) != 0 {
                     return None;
                 }
-                folded = substitute_var(&folded, name, rhs);
+                folded = substituted;
             }
             n => {
                 if diag {
@@ -3824,6 +3795,47 @@ pub(crate) mod tests {
             ty: NirType::Bool,
         };
         assert!(try_fold_cond_prefix(&single, &short_cond, &body).is_none());
+    }
+
+    #[test]
+    fn try_fold_cond_prefix_preserves_call_load_order_and_local_identity() {
+        let load = |ptr| PreHirExpr::Load {
+            ptr: Box::new(ptr),
+            ty: NirType::Int {
+                bits: 32,
+                signed: false,
+            },
+        };
+        let compare_with_value = |lhs| PreHirExpr::Binary {
+            op: PreHirBinaryOp::Eq,
+            lhs: Box::new(lhs),
+            rhs: Box::new(var("value")),
+            ty: NirType::Bool,
+        };
+        assert!(
+            try_fold_cond_prefix(
+                &[assign("value", call_expr("write_through_pointer"))],
+                &compare_with_value(load(var("pointer"))),
+                &[],
+            )
+            .is_none()
+        );
+        assert!(
+            try_fold_cond_prefix(
+                &[assign("value", load(var("pointer")))],
+                &compare_with_value(call_expr("write_through_pointer")),
+                &[],
+            )
+            .is_none()
+        );
+        assert!(
+            try_fold_cond_prefix(
+                &[assign("local", u32_const(1))],
+                &load(PreHirExpr::AddressOfLocal("local".into())),
+                &[],
+            )
+            .is_none()
+        );
     }
 
     #[test]
