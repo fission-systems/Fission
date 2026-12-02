@@ -76,6 +76,20 @@ curl -fsSL "https://github.com/fission-systems/Fission/releases/download/$TAG/fi
   | tar -xz -C ~/.cargo/share/fission
 ```
 
+**cargo binstall** downloads the release archive instead of compiling; the
+resources come from the same `fission-resources.tar.gz` step as above:
+
+```bash
+cargo binstall fission-cli --git https://github.com/fission-systems/Fission --bin fission_cli
+```
+
+**Nix** (flakes) builds from source and installs the resources with it:
+
+```bash
+nix run github:fission-systems/Fission -- --version
+nix profile install github:fission-systems/Fission
+```
+
 `fission_cli resources status` shows where the binary found its resources.
 
 ## Quick start

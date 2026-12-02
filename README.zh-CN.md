@@ -76,6 +76,20 @@ curl -fsSL "https://github.com/fission-systems/Fission/releases/download/$TAG/fi
   | tar -xz -C ~/.cargo/share/fission
 ```
 
+**cargo binstall** 直接下载发布归档而不编译;资源仍按上面的
+`fission-resources.tar.gz` 步骤获取:
+
+```bash
+cargo binstall fission-cli --git https://github.com/fission-systems/Fission --bin fission_cli
+```
+
+**Nix**(flakes)从源码构建,并一同安装资源:
+
+```bash
+nix run github:fission-systems/Fission -- --version
+nix profile install github:fission-systems/Fission
+```
+
 `fission_cli resources status` 会显示程序在哪里找到了资源。
 
 ## 快速上手
