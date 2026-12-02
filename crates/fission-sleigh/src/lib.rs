@@ -10,5 +10,6 @@
 #![allow(unused_assignments)]
 
 pub mod compiler;
+pub mod fsl_m0;
 pub mod packed_context;
 pub mod runtime;

@@ -1,0 +1,116 @@
+// A narrow x86-64 subset: two-register ALU forms on the RAX/RCX family at
+// every width, with the six status flags. Register and flag offsets are the
+// ones x86-64.sla uses, so the projection and the existing lift name the
+// same storage. Decoding is not modelled (ModRM needs bit fields, which M0
+// does not have): the tests bind operands directly.
+isa x86_64_alu endian little;
+
+register RAX: bits<64> @ 0x0;
+register RCX: bits<64> @ 0x8;
+// A 32-bit write zero-extends into the 64-bit register; 8- and 16-bit
+// writes leave the rest alone.
+alias EAX = RAX[31:0] zero_extend;
+alias AX = RAX[15:0];
+alias AL = RAX[7:0];
+alias ECX = RCX[31:0] zero_extend;
+alias CX = RCX[15:0];
+alias CL = RCX[7:0];
+register CF: bits<1> @ 0x200;
+register PF: bits<1> @ 0x202;
+register AF: bits<1> @ 0x204;
+register ZF: bits<1> @ 0x206;
+register SF: bits<1> @ 0x207;
+register OF: bits<1> @ 0x20b;
+
+op ADD<W: 8|16|32|64>(dst: inout bits<W>, src: in bits<W>) {
+  let a = dst;
+  let b = src;
+  let r = a + b;
+  CF := carry(a, b);
+  OF := scarry(a, b);
+  AF := ((a ^ b ^ r) & 0x10) != 0;
+  dst := r;
+  ZF := r == 0;
+  SF := r[W-1:W-1];
+  PF := ~(r[0:0] ^ r[1:1] ^ r[2:2] ^ r[3:3] ^ r[4:4] ^ r[5:5] ^ r[6:6] ^ r[7:7]);
+}
+
+op SUB<W: 8|16|32|64>(dst: inout bits<W>, src: in bits<W>) {
+  let a = dst;
+  let b = src;
+  let r = a - b;
+  CF := a <u b;
+  OF := sborrow(a, b);
+  AF := ((a ^ b ^ r) & 0x10) != 0;
+  dst := r;
+  ZF := r == 0;
+  SF := r[W-1:W-1];
+  PF := ~(r[0:0] ^ r[1:1] ^ r[2:2] ^ r[3:3] ^ r[4:4] ^ r[5:5] ^ r[6:6] ^ r[7:7]);
+}
+
+op CMP<W: 8|16|32|64>(dst: in bits<W>, src: in bits<W>) {
+  let r = dst - src;
+  CF := dst <u src;
+  OF := sborrow(dst, src);
+  AF := ((dst ^ src ^ r) & 0x10) != 0;
+  ZF := r == 0;
+  SF := r[W-1:W-1];
+  PF := ~(r[0:0] ^ r[1:1] ^ r[2:2] ^ r[3:3] ^ r[4:4] ^ r[5:5] ^ r[6:6] ^ r[7:7]);
+}
+
+op AND<W: 8|16|32|64>(dst: inout bits<W>, src: in bits<W>) {
+  let r = dst & src;
+  dst := r;
+  CF := 0;
+  OF := 0;
+  AF := undefined;
+  ZF := r == 0;
+  SF := r[W-1:W-1];
+  PF := ~(r[0:0] ^ r[1:1] ^ r[2:2] ^ r[3:3] ^ r[4:4] ^ r[5:5] ^ r[6:6] ^ r[7:7]);
+}
+
+op OR<W: 8|16|32|64>(dst: inout bits<W>, src: in bits<W>) {
+  let r = dst | src;
+  dst := r;
+  CF := 0;
+  OF := 0;
+  AF := undefined;
+  ZF := r == 0;
+  SF := r[W-1:W-1];
+  PF := ~(r[0:0] ^ r[1:1] ^ r[2:2] ^ r[3:3] ^ r[4:4] ^ r[5:5] ^ r[6:6] ^ r[7:7]);
+}
+
+op XOR<W: 8|16|32|64>(dst: inout bits<W>, src: in bits<W>) {
+  let r = dst ^ src;
+  dst := r;
+  CF := 0;
+  OF := 0;
+  AF := undefined;
+  ZF := r == 0;
+  SF := r[W-1:W-1];
+  PF := ~(r[0:0] ^ r[1:1] ^ r[2:2] ^ r[3:3] ^ r[4:4] ^ r[5:5] ^ r[6:6] ^ r[7:7]);
+}
+
+op NEG<W: 8|16|32|64>(dst: inout bits<W>) {
+  let a = dst;
+  let r = -a;
+  CF := a != 0;
+  OF := sborrow(0, a);
+  AF := ((a ^ r) & 0x10) != 0;
+  dst := r;
+  ZF := r == 0;
+  SF := r[W-1:W-1];
+  PF := ~(r[0:0] ^ r[1:1] ^ r[2:2] ^ r[3:3] ^ r[4:4] ^ r[5:5] ^ r[6:6] ^ r[7:7]);
+}
+
+// INC leaves CF alone: the spec simply does not write it.
+op INC<W: 8|16|32|64>(dst: inout bits<W>) {
+  let a = dst;
+  let r = a + 1;
+  OF := scarry(a, 1);
+  AF := ((a ^ 1 ^ r) & 0x10) != 0;
+  dst := r;
+  ZF := r == 0;
+  SF := r[W-1:W-1];
+  PF := ~(r[0:0] ^ r[1:1] ^ r[2:2] ^ r[3:3] ^ r[4:4] ^ r[5:5] ^ r[6:6] ^ r[7:7]);
+}

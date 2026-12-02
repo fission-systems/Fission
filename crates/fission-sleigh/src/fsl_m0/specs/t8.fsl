@@ -1,0 +1,97 @@
+// T8: a toy 8-bit accumulator machine, written for this experiment and not
+// modelled on any real ISA. A and X share one 16-bit register so that
+// overlapping updates are part of what is tested.
+isa t8 endian little;
+
+register R: bits<16> @ 0x0;
+alias A = R[7:0];
+alias X = R[15:8];
+register Z: bits<1> @ 0x10;
+register C: bits<1> @ 0x11;
+register N: bits<1> @ 0x12;
+
+op LDI<W: 8>(dst: out bits<W>, value: in bits<W>) {
+  dst := value;
+  Z := value == 0;
+  N := value[W-1:W-1];
+}
+
+op ADD<W: 8|16>(dst: inout bits<W>, src: in bits<W>) {
+  let a = dst;
+  let b = src;
+  let r = a + b;
+  C := carry(a, b);
+  dst := r;
+  Z := r == 0;
+  N := r[W-1:W-1];
+}
+
+op SUB<W: 8>(dst: inout bits<W>, src: in bits<W>) {
+  let a = dst;
+  let b = src;
+  C := a <u b;
+  dst := a - b;
+  Z := a == b;
+  N := (a - b)[W-1:W-1];
+}
+
+op AND<W: 8>(dst: inout bits<W>, src: in bits<W>) {
+  dst := dst & src;
+  Z := dst == 0;
+  N := dst[W-1:W-1];
+}
+
+op XOR<W: 8>(dst: inout bits<W>, src: in bits<W>) {
+  dst := dst ^ src;
+  Z := dst == 0;
+  N := dst[W-1:W-1];
+}
+
+// Reads `dst` after writing it: the flags see the shifted value.
+op SHL<W: 8>(dst: inout bits<W>) {
+  C := dst[W-1:W-1];
+  dst := dst << 1;
+  Z := dst == 0;
+  N := dst[W-1:W-1];
+}
+
+// 8 x 8 -> 16: the product replaces both halves of R.
+op MUL() {
+  let p = zext<16>(A) * zext<16>(X);
+  R := p;
+  Z := p == 0;
+}
+
+op SWAP() {
+  R := R[7:0] ++ R[15:8];
+}
+
+// Add, trapping on signed overflow before anything is written.
+op ADDV<W: 8>(dst: inout bits<W>, src: in bits<W>) {
+  fault "overflow" if scarry(dst, src);
+  let r = dst + src;
+  dst := r;
+  Z := r == 0;
+  N := r[W-1:W-1];
+}
+
+op BRK() {
+  fault "break" if 1:1 == 1:1;
+}
+
+encoding 0x01 v:8 => LDI<8>(A, v);
+encoding 0x02 v:8 => LDI<8>(X, v);
+encoding 0x10 => ADD<8>(A, X);
+encoding 0x11 v:8 => ADD<8>(A, v);
+encoding 0x12 => ADD<8>(X, A);
+encoding 0x13 => ADD<16>(R, R);
+encoding 0x14 v:16 => ADD<16>(R, v);
+encoding 0x20 => SUB<8>(A, X);
+encoding 0x30 => AND<8>(A, X);
+encoding 0x31 => XOR<8>(A, X);
+encoding 0x32 => XOR<8>(A, A);
+encoding 0x40 => SHL<8>(A);
+encoding 0x50 => MUL();
+encoding 0x60 => SWAP();
+encoding 0x70 => ADDV<8>(A, X);
+encoding 0xff => BRK();
