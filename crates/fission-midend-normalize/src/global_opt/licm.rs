@@ -466,7 +466,7 @@ fn is_pure_and_invariant(
     }
 }
 
-fn collect_address_taken_in_func(func: &PreHirFunction, out: &mut HashSet<String>) {
+pub(crate) fn collect_address_taken_in_func(func: &PreHirFunction, out: &mut HashSet<String>) {
     for binding in func.params.iter().chain(func.locals.iter()) {
         if let Some(init) = &binding.initializer {
             collect_address_taken_in_expr(init, out);
@@ -475,7 +475,7 @@ fn collect_address_taken_in_func(func: &PreHirFunction, out: &mut HashSet<String
     collect_address_taken_in_stmts(&func.body, out);
 }
 
-fn collect_address_taken_in_stmts(stmts: &[PreHirStmt], out: &mut HashSet<String>) {
+pub(crate) fn collect_address_taken_in_stmts(stmts: &[PreHirStmt], out: &mut HashSet<String>) {
     for stmt in stmts {
         collect_address_taken_in_stmt(stmt, out);
     }
@@ -936,5 +936,38 @@ mod tests {
             ..Default::default()
         };
         assert!(!apply_licm_pass(&mut call_in_cond));
+    }
+
+    #[test]
+    fn aggregate_base_writes_block_hoisting_a_read_of_the_base() {
+        // `s` is not address-taken, so only the lvalue-base def (not the
+        // memory-write gate) says the store changes what `t = s` reads.
+        let field_store = PreHirStmt::Assign {
+            lhs: PreHirLValue::FieldAccess {
+                base: Box::new(PreHirExpr::Var("s".to_owned())),
+                field_name: "f".to_owned(),
+                offset: 0,
+                ty: u32_ty(),
+            },
+            rhs: PreHirExpr::Const(1, u32_ty()),
+        };
+        let index_store = PreHirStmt::Assign {
+            lhs: PreHirLValue::Index {
+                base: Box::new(PreHirExpr::Var("s".to_owned())),
+                index: Box::new(PreHirExpr::Const(0, u32_ty())),
+                elem_ty: u32_ty(),
+            },
+            rhs: PreHirExpr::Const(1, u32_ty()),
+        };
+        for store in [field_store, index_store] {
+            let mut func = PreHirFunction {
+                body: vec![do_while(vec![
+                    assign("t", PreHirExpr::Var("s".to_owned())),
+                    store,
+                ])],
+                ..Default::default()
+            };
+            assert!(!apply_licm_pass(&mut func), "{:#?}", func.body);
+        }
     }
 }

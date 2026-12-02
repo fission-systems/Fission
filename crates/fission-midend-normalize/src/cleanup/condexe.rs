@@ -6,22 +6,27 @@ use crate::prelude::*;
 /// Simplifies a series of conditionally executed statements (Ghidra's ActionConditionalExe equivalent).
 /// Merges sequential sibling Ifs with identical conditions, and uses path-sensitive propagation
 /// to fold nested redundant If statement hierarchies.
-pub fn apply_condexe_folding_pass(stmts: &mut Vec<PreHirStmt>) -> bool {
+///
+/// `address_taken` must be the set for the whole function, not for `stmts`: the
+/// cleanup driver runs this on every nested list before the top one, and a
+/// `p = &a` outside a loop is what makes `*p = 0` inside it write `a`.
+pub fn apply_condexe_folding_pass(
+    stmts: &mut Vec<PreHirStmt>,
+    address_taken: &HashSet<String>,
+) -> bool {
     let mut changed = false;
-    let mut address_taken = HashSet::default();
-    collect_address_taken_locals_in_stmts(stmts, &mut address_taken);
 
     // Run fixed-point iteration of sequential and path-sensitive folding passes
     for _ in 0..10 {
         let mut pass_changed = false;
 
         // 1. Sibling sequential If folding
-        pass_changed |= fold_sequential_siblings(stmts, &address_taken);
+        pass_changed |= fold_sequential_siblings(stmts, address_taken);
 
         // 2. Path-sensitive nested If folding
         let mut true_conds = Vec::new();
         let mut false_conds = Vec::new();
-        pass_changed |= fold_conditions(stmts, &mut true_conds, &mut false_conds, &address_taken);
+        pass_changed |= fold_conditions(stmts, &mut true_conds, &mut false_conds, address_taken);
 
         if !pass_changed {
             break;
@@ -438,126 +443,6 @@ fn expr_depends_on_memory(expr: &PreHirExpr, address_taken: &HashSet<String>) ->
     let mut vars = HashSet::default();
     get_variables_in_expr(expr, &mut vars);
     vars.iter().any(|name| address_taken.contains(name))
-}
-
-fn collect_address_taken_locals_in_stmts(stmts: &[PreHirStmt], out: &mut HashSet<String>) {
-    for stmt in stmts {
-        collect_address_taken_locals_in_stmt(stmt, out);
-    }
-}
-
-fn collect_address_taken_locals_in_stmt(stmt: &PreHirStmt, out: &mut HashSet<String>) {
-    match stmt {
-        PreHirStmt::Assign { lhs, rhs } => {
-            collect_address_taken_locals_in_lvalue(lhs, out);
-            collect_address_taken_locals_in_expr(rhs, out);
-        }
-        PreHirStmt::Expr(expr) | PreHirStmt::Return(Some(expr)) => {
-            collect_address_taken_locals_in_expr(expr, out);
-        }
-        PreHirStmt::VaStart { va_list, .. } => {
-            collect_address_taken_locals_in_expr(va_list, out);
-        }
-        PreHirStmt::Block(body) => collect_address_taken_locals_in_stmts(body, out),
-        PreHirStmt::If {
-            cond,
-            then_body,
-            else_body,
-        } => {
-            collect_address_taken_locals_in_expr(cond, out);
-            collect_address_taken_locals_in_stmts(then_body, out);
-            collect_address_taken_locals_in_stmts(else_body, out);
-        }
-        PreHirStmt::While { cond, body } | PreHirStmt::DoWhile { cond, body } => {
-            collect_address_taken_locals_in_expr(cond, out);
-            collect_address_taken_locals_in_stmts(body, out);
-        }
-        PreHirStmt::For {
-            init,
-            cond,
-            update,
-            body,
-        } => {
-            if let Some(i) = init {
-                collect_address_taken_locals_in_stmt(i, out);
-            }
-            if let Some(c) = cond {
-                collect_address_taken_locals_in_expr(c, out);
-            }
-            if let Some(u) = update {
-                collect_address_taken_locals_in_stmt(u, out);
-            }
-            collect_address_taken_locals_in_stmts(body, out);
-        }
-        PreHirStmt::Switch {
-            expr,
-            cases,
-            default,
-        } => {
-            collect_address_taken_locals_in_expr(expr, out);
-            for case in cases {
-                collect_address_taken_locals_in_stmts(&case.body, out);
-            }
-            collect_address_taken_locals_in_stmts(default, out);
-        }
-        PreHirStmt::Label(_)
-        | PreHirStmt::Goto(_)
-        | PreHirStmt::Return(None)
-        | PreHirStmt::Break
-        | PreHirStmt::Continue => {}
-    }
-}
-
-fn collect_address_taken_locals_in_lvalue(lhs: &PreHirLValue, out: &mut HashSet<String>) {
-    match lhs {
-        PreHirLValue::Var(_) => {}
-        PreHirLValue::Deref { ptr, .. } => collect_address_taken_locals_in_expr(ptr, out),
-        PreHirLValue::Index { base, index, .. } => {
-            collect_address_taken_locals_in_expr(base, out);
-            collect_address_taken_locals_in_expr(index, out);
-        }
-        PreHirLValue::FieldAccess { base, .. } => collect_address_taken_locals_in_expr(base, out),
-    }
-}
-
-fn collect_address_taken_locals_in_expr(expr: &PreHirExpr, out: &mut HashSet<String>) {
-    match expr {
-        PreHirExpr::AddressOfLocal(name) => {
-            out.insert(name.clone());
-        }
-        PreHirExpr::Cast { expr: inner, .. }
-        | PreHirExpr::Unary { expr: inner, .. }
-        | PreHirExpr::Load { ptr: inner, .. }
-        | PreHirExpr::PtrOffset { base: inner, .. }
-        | PreHirExpr::FieldAccess { base: inner, .. }
-        | PreHirExpr::AggregateCopy { src: inner, .. } => {
-            collect_address_taken_locals_in_expr(inner, out);
-        }
-        PreHirExpr::Binary { lhs, rhs, .. } => {
-            collect_address_taken_locals_in_expr(lhs, out);
-            collect_address_taken_locals_in_expr(rhs, out);
-        }
-        PreHirExpr::Index { base, index, .. } => {
-            collect_address_taken_locals_in_expr(base, out);
-            collect_address_taken_locals_in_expr(index, out);
-        }
-        PreHirExpr::Select {
-            cond,
-            then_expr,
-            else_expr,
-            ..
-        } => {
-            collect_address_taken_locals_in_expr(cond, out);
-            collect_address_taken_locals_in_expr(then_expr, out);
-            collect_address_taken_locals_in_expr(else_expr, out);
-        }
-        PreHirExpr::Call { args, .. } => {
-            for arg in args {
-                collect_address_taken_locals_in_expr(arg, out);
-            }
-        }
-        PreHirExpr::Var(_) | PreHirExpr::AddressOfGlobal(_) | PreHirExpr::Const(_, _) => {}
-    }
 }
 
 /// Whether `stmt` is a label or holds one at any depth.
