@@ -1,0 +1,28 @@
+{
+  "cmd": [
+    "verify",
+    "{{BIN}}",
+    "--addr",
+    "0x1001520",
+    "--tier",
+    "ground-truth",
+    "--json"
+  ],
+  "contract": false,
+  "expect": [
+    {
+      "exit_in": [
+        0,
+        1
+      ]
+    },
+    {
+      "stdout": "not_contains",
+      "value": "missing from the tree"
+    }
+  ],
+  "repeat": 2,
+  "schema": "fission-repipe/probe/v1",
+  "target": "serial_check",
+  "timeout_s": 120
+}
