@@ -78,6 +78,20 @@ curl -fsSL "https://github.com/fission-systems/Fission/releases/download/$TAG/fi
   | tar -xz -C ~/.cargo/share/fission
 ```
 
+**cargo binstall** はコンパイルせずにリリースアーカイブをダウンロードします。
+リソースは上と同じ `fission-resources.tar.gz` の手順で取得します:
+
+```bash
+cargo binstall fission-cli --git https://github.com/fission-systems/Fission --bin fission_cli
+```
+
+**Nix**(flakes)はソースからビルドし、リソースも一緒にインストールします:
+
+```bash
+nix run github:fission-systems/Fission -- --version
+nix profile install github:fission-systems/Fission
+```
+
 `fission_cli resources status` で、リソースをどこで見つけたかを確認できます。
 
 ## クイックスタート

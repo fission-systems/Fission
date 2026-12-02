@@ -33,9 +33,41 @@ change, and only `release-tag.yml` attaches the results to a release.
 | Install script | archives | `cd.yml` (`install.sh` smoke) | `install.sh` | `release-tag.yml` |
 | Homebrew | `fission-cli.rb` | `cd.yml` resources-and-formula (`ruby -c`) | `fission-systems/homebrew-tap` | tap pulls hourly |
 | Cargo | `fission-resources.tar.gz` | `cd.yml` resource bundle smoke | `cargo install --git` | `release-tag.yml` |
+| cargo binstall | archives + `fission-resources.tar.gz` | `distribution-smoke.yml` binstall (against the published release) | `cargo binstall --git` | `release-tag.yml` |
+| Nix | none (source build) | `distribution-smoke.yml` nix (`nix build` + smoke) | `nix run github:fission-systems/Fission` | the flake on `main` |
 | Debian / Ubuntu | `fission-cli_{amd64,arm64}.deb` | `cd.yml` linux-packages: installed in Debian 12 | Releases page | `release-tag.yml` |
 | Fedora / openSUSE | `fission-cli.{x86_64,aarch64}.rpm` | `cd.yml` linux-packages: installed in Fedora 43 | Releases page | `release-tag.yml` |
 | Arch Linux (AUR) | `fission-cli-bin.PKGBUILD`, `.SRCINFO` | `cd.yml` aur: `makepkg` + `pacman -U` in Arch | AUR `fission-cli-bin` | maintainer pushes |
+
+### cargo binstall
+
+`[package.metadata.binstall]` in `crates/fission-cli/Cargo.toml` points at
+the release archives. The crate is not on crates.io (its workspace
+dependencies are path dependencies), so users name the repository with
+`--git`, which clones the default branch (about 150 MB, the same clone
+`cargo install --git` makes) and downloads the archive of the version that
+branch names, instead of compiling. The archives ship only `fission_cli`, so
+`--bin fission_cli` is required; the NIR worker binary is optional at run
+time. Resources are not a binstall concept: unpack `fission-resources.tar.gz`
+into `~/.cargo/share/fission` as for `cargo install`.
+
+`distribution-smoke.yml` installs with this checkout's metadata against the
+release whose tag equals the manifest's version (and with `--git` outside
+pull requests), adds the resources and runs the install smoke. Between a
+Release PR's merge and its tag that release does not exist yet, and the job
+says so instead of failing.
+
+### Nix
+
+`flake.nix` builds `nix/package.nix` from source with
+`rustPlatform.buildRustPackage` (dependencies from `Cargo.lock`) and installs
+`utils/` resources into `$out/share/fission` with their manifest, so there is
+no hash to bump per release. `nix/package.nix` is nixpkgs-style
+(`callPackage`); upstreaming it to nixpkgs would need its source pinned to a
+release tag with `fetchFromGitHub`. `distribution-smoke.yml` runs
+`nix flake check --no-build`, `nix build` and the install smoke on
+x86_64-linux when Nix files change, on release and weekly, because a
+`Cargo.lock` change alone can break the vendored build.
 
 ### Debian, Ubuntu, Fedora, openSUSE
 
