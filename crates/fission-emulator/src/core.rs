@@ -296,7 +296,10 @@ pub struct Emulator {
     known_code_revisions:
         std::collections::HashMap<(u64, u64, u64), crate::observe::CodeRevisionId>,
     /// Latest code revision translated/run at each block entry PC.
-    latest_block_revisions: std::collections::HashMap<u64, crate::observe::CodeRevisionId>,
+    /// Read and written once per block run (on every cache hit), so keyed
+    /// with the cheap guest-address hash: SipHash here was 12% of an
+    /// emulation-bound verify run.
+    latest_block_revisions: crate::block_cache::PcHashMap<u64, crate::observe::CodeRevisionId>,
     /// Code revision of the currently executing translation block.
     active_block_revision: Option<crate::observe::CodeRevisionId>,
     /// Instruction that began execution (`on_insn_attempt`) and awaits either
@@ -556,7 +559,7 @@ impl Emulator {
             insn_checkpoint: Vec::new(),
             next_translation_revision: 1,
             known_code_revisions: std::collections::HashMap::new(),
-            latest_block_revisions: std::collections::HashMap::new(),
+            latest_block_revisions: Default::default(),
             active_block_revision: None,
             pending_attempted_insn: None,
             deadline: None,

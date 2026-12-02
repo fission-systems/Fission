@@ -128,6 +128,23 @@ emulation, and they show what the JIT was worth on real guest code: 1.88x
 fewer instructions and 1.5x less CPU. Those two fixtures are about 15% of the
 gate's CPU.
 
+**After review.** The per-hit update of `latest_block_revisions` hashed with
+SipHash, which cost 12% of an emulation-bound run (a review measured #1607 at
+3% more instructions than `main`'s interpreter path). With that map on the
+cache's `PcHasher`, `metamorphic_host_gcc13_x64_o2.elf` measures (2 reps,
+spread under 0.1%):
+
+| | Instructions | User CPU |
+|---|---:|---:|
+| JIT (`main` 06604f067) | 189.5 G | 8.49 s |
+| Interpreter, `main` | 356.7 G | 12.53 s |
+| Interpreter, this PR before the fix | 368.0 G | 13.08 s |
+| Interpreter, this PR | 309.4 G | 10.43 s |
+
+That is 1.63x the JIT's instructions and 1.23x its CPU on the most
+emulation-bound fixture, down from 1.88x and 1.49x in the table above, with
+identical records (16/16).
+
 ### Short CLI runs (5 repetitions each, medians)
 
 | Workload | JIT user s | Interp user s | Instr ratio | Output |

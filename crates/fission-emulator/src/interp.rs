@@ -1238,4 +1238,51 @@ mod tests {
             }
         }
     }
+
+    /// #1598: a widening keeps its input's expression on every output byte.
+    /// The upper bytes of a ZEXT/SEXT are a function of the input (zeros or
+    /// copies of its sign bit), so a branch on them is still symbolic; the
+    /// JIT left them with no expression at all.
+    #[test]
+    fn a_widening_carries_the_input_expression_into_its_upper_bytes() {
+        let mut emu = test_emulator();
+        emu.set_shadow_mode(crate::observe::ShadowMode::Symbolic);
+        let reg = emu.state.register_space();
+        let (src, out) = (0x900u64, 0x910u64);
+        let vn = |offset: u64, size: u32| Varnode {
+            space_id: reg,
+            offset,
+            size,
+            is_constant: false,
+            constant_val: 0,
+        };
+        for opcode in [PcodeOpcode::IntZExt, PcodeOpcode::IntSExt] {
+            let x = emu.solver.register_var(format!("x_{opcode:?}"), 32);
+            emu.state
+                .write_space(reg, src, &[0x80, 0, 0, 0x80])
+                .unwrap();
+            for i in 0..4 {
+                emu.state.set_shadow_memory(reg, src + i, x);
+            }
+            let op = PcodeOp {
+                seq_num: 0,
+                opcode,
+                address: 0,
+                output: Some(vn(out, 8)),
+                inputs: vec![vn(src, 4)],
+                asm_mnemonic: None,
+            };
+            step_symbolic(&mut emu, &op);
+            for i in 0..8 {
+                assert_eq!(
+                    emu.state.get_shadow_memory(reg, out + i),
+                    Some(x),
+                    "{opcode:?}: output byte {i} lost the input's expression"
+                );
+            }
+            for i in 0..8 {
+                emu.state.clear_shadow_memory(reg, out + i);
+            }
+        }
+    }
 }

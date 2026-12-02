@@ -68,10 +68,13 @@ Notable couplings:
   adding `miette` makes it 49.
 - `tracing-subscriber` + `tracing-appender` + `tracing-error` remove 17
   together; one at a time they remove fewer.
-- Cranelift alone holds `gimli`, `hashbrown`, `memmap2`, `smallvec`,
-  `rustc-hash`, `log` and `regalloc2` in the graph. Replacing those crates in
-  Fission's own code drops a direct edge but no package while Cranelift
-  stays.
+- Cranelift held `gimli`, `hashbrown`, `memmap2`, `smallvec`, `rustc-hash`,
+  `log` and `regalloc2` in the graph. It was removed on 2026-12-02 (see
+  "Removed" below); since then `rustc-hash`, `memmap2` and `gimli` are held
+  only by Fission's own crates (plus `addr2line` for `gimli`), so replacing
+  them removes the package. `smallvec` is still pulled by `rhai` and
+  `tracing-subscriber`, `hashbrown` by `indexmap` and `rkyv`, `log` by
+  `tracing-log`.
 
 ## Rules every replacement follows
 

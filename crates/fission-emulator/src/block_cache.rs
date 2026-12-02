@@ -35,7 +35,10 @@ impl std::hash::Hasher for PcHasher {
     }
 }
 
-type HashMap<K, V> = std::collections::HashMap<K, V, std::hash::BuildHasherDefault<PcHasher>>;
+/// A map keyed by guest addresses, hashed with [`PcHasher`].
+pub(crate) type PcHashMap<K, V> =
+    std::collections::HashMap<K, V, std::hash::BuildHasherDefault<PcHasher>>;
+type HashMap<K, V> = PcHashMap<K, V>;
 
 /// Guest PC → decoded block, with page → blocks for invalidation.
 #[derive(Default)]

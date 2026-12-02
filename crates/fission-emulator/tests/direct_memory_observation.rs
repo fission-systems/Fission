@@ -106,3 +106,19 @@ fn a_constant_address_write_and_read_are_both_reported() {
         "the read back of the global was not reported: {log:x?}"
     );
 }
+
+/// A branch or call names its target with a RAM varnode, but jumping there is
+/// not a read of it: reporting it would fire a read watchpoint on every jump
+/// target. The program ends in `jmp $`, a BRANCH to `CODE + 0xd`.
+#[test]
+fn a_branch_target_is_not_reported_as_a_read() {
+    let log = run();
+    let code_reads: Vec<_> = log
+        .iter()
+        .filter(|(addr, _, write, _)| !write && (CODE..CODE + 0x1000).contains(addr))
+        .collect();
+    assert!(
+        code_reads.is_empty(),
+        "jump targets were reported as reads: {code_reads:x?}"
+    );
+}
