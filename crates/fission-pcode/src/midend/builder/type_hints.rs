@@ -399,8 +399,235 @@ pub(super) fn apply_preview_type_hints(
     }
 
     decay_array_addresses_at_typed_calls(func, context, pointer_size);
+    restate_declared_integer_signedness(func);
 
     stats
+}
+
+/// Make the body read correctly in C under the integer types the overlay
+/// declared.
+///
+/// The body was normalized against each binding's recovered `ty`, and an
+/// unsigned `Lt`/`Le`/`Gt`/`Ge` over a binding recovered as `uint` needs no
+/// cast. The overlay then declares the binding with its debug-info type,
+/// and the printer spells the declaration from that name. When the name is a
+/// builtin integer of the same width but the other signedness (`int kind`
+/// over a recovered `uint`), C reads every signedness-dependent operation on
+/// the binding with the declared sign: `cmp edi, 3; ja` printed as
+/// `if (kind <= 3)` lets a negative `kind` through a guard the machine
+/// rejects.
+///
+/// The declared type is the binding's type in the source, so `ty` takes it.
+/// Each read of the binding whose meaning depends on its sign then gets a
+/// same-width view of the type the body was built against, so the printed C
+/// still says what the machine does. The read is signedness-dependent when
+/// it reaches, through sign-transparent arithmetic, an ordered comparison, a
+/// right shift, a division or remainder, a widening cast or an array index.
+fn restate_declared_integer_signedness(func: &mut HirFunction) {
+    let mut views: HashMap<String, NirType> = HashMap::default();
+    for binding in func.params.iter_mut().chain(func.locals.iter_mut()) {
+        let Some(
+            declared @ NirType::Int {
+                bits: declared_bits,
+                signed: declared_signed,
+            },
+        ) = binding
+            .surface_type_name
+            .as_deref()
+            .and_then(surface_scalar_type)
+        else {
+            continue;
+        };
+        let NirType::Int { bits, signed } = binding.ty else {
+            continue;
+        };
+        if bits != declared_bits || signed == declared_signed {
+            continue;
+        }
+        views.insert(binding.name.clone(), binding.ty.clone());
+        binding.ty = declared;
+    }
+    if views.is_empty() {
+        return;
+    }
+    restate_signedness_in_stmts(&mut func.body, &views);
+    for binding in func.locals.iter_mut() {
+        if let Some(initializer) = binding.initializer.as_mut() {
+            restate_signedness_in_expr(initializer, &views, false);
+        }
+    }
+}
+
+fn restate_signedness_in_stmts(body: &mut [HirStmt], views: &HashMap<String, NirType>) {
+    for stmt in body {
+        restate_signedness_in_stmt(stmt, views);
+    }
+}
+
+fn restate_signedness_in_stmt(stmt: &mut HirStmt, views: &HashMap<String, NirType>) {
+    match stmt {
+        HirStmt::Assign { lhs, rhs } => {
+            restate_signedness_in_lvalue(lhs, views);
+            restate_signedness_in_expr(rhs, views, false);
+        }
+        HirStmt::Expr(expr)
+        | HirStmt::Return(Some(expr))
+        | HirStmt::VaStart { va_list: expr, .. } => restate_signedness_in_expr(expr, views, false),
+        HirStmt::Block(body) => restate_signedness_in_stmts(body, views),
+        HirStmt::While { cond, body } | HirStmt::DoWhile { body, cond } => {
+            restate_signedness_in_expr(cond, views, false);
+            restate_signedness_in_stmts(body, views);
+        }
+        HirStmt::For {
+            init,
+            cond,
+            update,
+            body,
+        } => {
+            if let Some(init) = init {
+                restate_signedness_in_stmt(init, views);
+            }
+            if let Some(cond) = cond {
+                restate_signedness_in_expr(cond, views, false);
+            }
+            if let Some(update) = update {
+                restate_signedness_in_stmt(update, views);
+            }
+            restate_signedness_in_stmts(body, views);
+        }
+        HirStmt::Switch {
+            expr,
+            cases,
+            default,
+        } => {
+            restate_signedness_in_expr(expr, views, false);
+            for case in cases {
+                restate_signedness_in_stmts(&mut case.body, views);
+            }
+            restate_signedness_in_stmts(default, views);
+        }
+        HirStmt::If {
+            cond,
+            then_body,
+            else_body,
+        } => {
+            restate_signedness_in_expr(cond, views, false);
+            restate_signedness_in_stmts(then_body, views);
+            restate_signedness_in_stmts(else_body, views);
+        }
+        HirStmt::Label(_)
+        | HirStmt::Goto(_)
+        | HirStmt::Return(None)
+        | HirStmt::Break
+        | HirStmt::Continue => {}
+    }
+}
+
+fn restate_signedness_in_lvalue(lvalue: &mut HirLValue, views: &HashMap<String, NirType>) {
+    match lvalue {
+        HirLValue::Var(_) => {}
+        HirLValue::Deref { ptr, .. } | HirLValue::FieldAccess { base: ptr, .. } => {
+            restate_signedness_in_expr(ptr, views, false)
+        }
+        HirLValue::Index { base, index, .. } => {
+            restate_signedness_in_expr(base, views, false);
+            restate_signedness_in_expr(index, views, true);
+        }
+    }
+}
+
+/// `sensitive`: the value of `expr` reaches an operation whose result depends
+/// on the sign of its operand, through operations whose result does not.
+fn restate_signedness_in_expr(
+    expr: &mut HirExpr,
+    views: &HashMap<String, NirType>,
+    sensitive: bool,
+) {
+    match expr {
+        HirExpr::Var(name) => {
+            if sensitive && let Some(view) = views.get(name.as_str()) {
+                let read = std::mem::replace(expr, HirExpr::Const(0, NirType::Unknown));
+                *expr = HirExpr::Cast {
+                    ty: view.clone(),
+                    expr: Box::new(read),
+                };
+            }
+        }
+        HirExpr::Binary { op, lhs, rhs, .. } => {
+            let (lhs_sensitive, rhs_sensitive) = match op {
+                HirBinaryOp::Lt
+                | HirBinaryOp::Le
+                | HirBinaryOp::Gt
+                | HirBinaryOp::Ge
+                | HirBinaryOp::SLt
+                | HirBinaryOp::SLe
+                | HirBinaryOp::SGt
+                | HirBinaryOp::SGe
+                | HirBinaryOp::Div
+                | HirBinaryOp::Mod => (true, true),
+                // The count's sign does not change a shift by an in-range count.
+                HirBinaryOp::Shr | HirBinaryOp::Sar => (true, false),
+                HirBinaryOp::Shl => (sensitive, false),
+                HirBinaryOp::Add
+                | HirBinaryOp::Sub
+                | HirBinaryOp::Mul
+                | HirBinaryOp::And
+                | HirBinaryOp::Or
+                | HirBinaryOp::Xor => (sensitive, sensitive),
+                HirBinaryOp::Eq
+                | HirBinaryOp::Ne
+                | HirBinaryOp::LogicalAnd
+                | HirBinaryOp::LogicalOr => (false, false),
+            };
+            restate_signedness_in_expr(lhs, views, lhs_sensitive);
+            restate_signedness_in_expr(rhs, views, rhs_sensitive);
+        }
+        HirExpr::Unary {
+            op, expr: inner, ..
+        } => {
+            let inner_sensitive = sensitive && matches!(op, HirUnaryOp::Neg | HirUnaryOp::BitNot);
+            restate_signedness_in_expr(inner, views, inner_sensitive);
+        }
+        HirExpr::Cast { ty, expr: inner } => {
+            // C extends by the source type, so a widening cast reads the sign.
+            // A bare `Var` carries no type of its own; its view has the width.
+            let source = match inner.as_ref() {
+                HirExpr::Var(name) => views.get(name.as_str()).cloned(),
+                other => Some(hir_expr_type(other)),
+            };
+            let widening = matches!(
+                (ty, source),
+                (NirType::Int { bits: to, .. }, Some(NirType::Int { bits: from, .. })) if *to > from
+            );
+            restate_signedness_in_expr(inner, views, widening);
+        }
+        HirExpr::Index { base, index, .. } => {
+            restate_signedness_in_expr(base, views, false);
+            restate_signedness_in_expr(index, views, true);
+        }
+        HirExpr::Select {
+            cond,
+            then_expr,
+            else_expr,
+            ..
+        } => {
+            restate_signedness_in_expr(cond, views, false);
+            restate_signedness_in_expr(then_expr, views, sensitive);
+            restate_signedness_in_expr(else_expr, views, sensitive);
+        }
+        HirExpr::Call { args, .. } => {
+            for arg in args {
+                restate_signedness_in_expr(arg, views, false);
+            }
+        }
+        HirExpr::Load { ptr: inner, .. }
+        | HirExpr::PtrOffset { base: inner, .. }
+        | HirExpr::FieldAccess { base: inner, .. }
+        | HirExpr::AggregateCopy { src: inner, .. } => {
+            restate_signedness_in_expr(inner, views, false)
+        }
+        HirExpr::AddressOfGlobal(_) | HirExpr::AddressOfLocal(_) | HirExpr::Const(_, _) => {}
+    }
 }
 
 /// Restore pointer semantics that are carried by a named debug typedef.

@@ -56,7 +56,9 @@ impl Eq for RegisterState {}
 /// over for the sake of sixteen vector registers.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RegisterValue {
+    /// A register value that fits in a `u64`.
     Word(u64),
+    /// A register value carried as little-endian bytes.
     Wide(Box<[u8]>),
 }
 
@@ -77,6 +79,7 @@ impl RegisterValue {
         }
     }
 
+    /// Return the value's width in bytes.
     pub fn byte_len(&self) -> usize {
         match self {
             Self::Word(_) => 8,
@@ -129,6 +132,7 @@ impl RegisterState {
         self.set_value(name, RegisterValue::Wide(bytes.into()));
     }
 
+    /// Record `name`'s value, replacing any existing value for that name.
     pub fn set_value(&mut self, name: &str, value: RegisterValue) {
         match self
             .entries
@@ -156,6 +160,7 @@ impl RegisterState {
         self.value(name).map(RegisterValue::to_bytes)
     }
 
+    /// Return `name`'s stored value, or `None` if it is not present.
     pub fn value(&self, name: &str) -> Option<&RegisterValue> {
         self.entries
             .iter()
@@ -180,10 +185,12 @@ impl RegisterState {
         self.entries.iter().map(|(name, value)| (&**name, value))
     }
 
+    /// Return the number of stored registers.
     pub fn len(&self) -> usize {
         self.entries.len()
     }
 
+    /// Return whether no registers are stored.
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }
