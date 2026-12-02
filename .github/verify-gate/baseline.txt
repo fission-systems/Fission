@@ -23,10 +23,8 @@ crates/fission-dir/testdata/metamorphic_aarch64_o0.elf 0x21025c ground_truth #15
 crates/fission-dir/testdata/metamorphic_aarch64_o0.elf 0x2103e4 ground_truth #1549 A HIR reads an undeclared local
 crates/fission-dir/testdata/metamorphic_host_gcc13_x64_layout.elf 0x10c0 ground_truth #1549 B PreHIR and HIR both differ from the machine
 crates/fission-dir/testdata/metamorphic_host_gcc13_x64_layout.elf 0x1370 ground_truth #1549 B PreHIR and HIR both differ from the machine
-crates/fission-dir/testdata/metamorphic_host_gcc13_x64_layout.elf 0x13e0 ground_truth #1549 B PreHIR and HIR both differ from the machine
 crates/fission-dir/testdata/metamorphic_host_gcc13_x64_layout.elf 0x1470 ground_truth #1549 B PreHIR and HIR both differ from the machine (a store)
 crates/fission-dir/testdata/metamorphic_host_gcc13_x64_o2.elf 0x10c0 ground_truth #1549 B PreHIR and HIR both differ from the machine
-crates/fission-dir/testdata/metamorphic_host_gcc13_x64_o2.elf 0x13b0 ground_truth #1549 B PreHIR and HIR both differ from the machine
 crates/fission-dir/testdata/metamorphic_host_gcc13_x64_o2.elf 0x1440 ground_truth #1549 B PreHIR and HIR both differ from the machine (a store)
 crates/fission-dir/testdata/metamorphic_x64_layout.elf 0x201320 concrete #1549 C PreHIR/HIR differ in sign
 crates/fission-dir/testdata/metamorphic_x64_o0.elf 0x2012a0 concrete #1549 C PreHIR/HIR differ in sign
