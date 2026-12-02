@@ -31,6 +31,9 @@ mod flatten;
 mod go;
 #[cfg(test)]
 mod go_tests;
+mod rust;
+#[cfg(test)]
+mod rust_tests;
 #[cfg(test)]
 mod tests;
 mod types;
@@ -62,7 +65,10 @@ impl std::error::Error for UnsupportedOutputLanguage {}
 
 /// Whether this build can print `language`.
 pub fn output_language_available(language: OutputLanguage) -> bool {
-    matches!(language, OutputLanguage::C | OutputLanguage::Go)
+    matches!(
+        language,
+        OutputLanguage::C | OutputLanguage::Go | OutputLanguage::Rust
+    )
 }
 
 /// Print the final surface tree in `options.output_language`.
@@ -79,6 +85,6 @@ pub(crate) fn render_final_surface(
     match options.output_language {
         OutputLanguage::C => Ok(c::render(hir_tree, options, type_context, definitions)),
         OutputLanguage::Go => Ok((go::render(hir_tree, options), Vec::new())),
-        other => Err(UnsupportedOutputLanguage(other)),
+        OutputLanguage::Rust => Ok((rust::render(hir_tree, options), Vec::new())),
     }
 }
