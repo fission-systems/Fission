@@ -822,13 +822,11 @@ impl<'a> PreviewBuilder<'a> {
         !self.side_effect_consumes_primary_return_register_before(block, term_idx)
     }
 
-    fn return_join_source_register(&self, return_idx: usize) -> Option<Varnode> {
-        let pcode_idx = self.pcode_block_idx(return_idx);
-        let block = self.pcode.blocks.get(pcode_idx)?;
-        let term_idx = self.block_terminator_index(block)?;
-        if block.ops[term_idx].opcode != PcodeOpcode::Return {
-            return None;
-        }
+    fn return_join_source_register(
+        &self,
+        block: &crate::pcode::PcodeBasicBlock,
+        term_idx: usize,
+    ) -> Option<Varnode> {
         let (mut cursor_idx, mut cursor_vn) =
             self.last_primary_return_def_after_barrier(block, term_idx)?;
         loop {
@@ -998,8 +996,31 @@ impl<'a> PreviewBuilder<'a> {
         pred_idx: usize,
         return_idx: usize,
     ) -> Result<Option<PreHirExpr>, MlilPreviewError> {
+        let return_pcode_idx = self.pcode_block_idx(return_idx);
+        let Some(return_block) = self.pcode.blocks.get(return_pcode_idx) else {
+            return Ok(None);
+        };
+        let Some(return_term_idx) = self.block_terminator_index(return_block) else {
+            return Ok(None);
+        };
+        // The caller may replace the entire incoming edge with a return.
+        // Recovering its value does not account for effects in the destination.
+        if return_block.ops[return_term_idx].opcode != PcodeOpcode::Return
+            || self
+                .last_call_barrier(return_block, return_term_idx)
+                .is_some()
+            || return_block.ops[..return_term_idx].iter().any(|op| {
+                op.opcode == PcodeOpcode::Store
+                    || op
+                        .output
+                        .as_ref()
+                        .is_some_and(|output| self.output_is_mapped_global_memory(output))
+            })
+        {
+            return Ok(None);
+        }
         if self.options.is_64bit
-            && let Some(source_vn) = self.return_join_source_register(return_idx)
+            && let Some(source_vn) = self.return_join_source_register(return_block, return_term_idx)
         {
             let pred_pcode_idx = self.pcode_block_idx(pred_idx);
             let Some(pred_block) = self.pcode.blocks.get(pred_pcode_idx).cloned() else {
@@ -1053,17 +1074,6 @@ impl<'a> PreviewBuilder<'a> {
         let pred_term_idx = self
             .block_terminator_index(&pred_block)
             .unwrap_or(pred_block.ops.len());
-        let return_pcode_idx = self.pcode_block_idx(return_idx);
-        if let Some(return_block) = self.pcode.blocks.get(return_pcode_idx)
-            && let Some(return_term_idx) = self.block_terminator_index(return_block)
-            && self
-                .side_effect_consumes_primary_return_register_before(return_block, return_term_idx)
-            && self
-                .last_primary_return_def_after_barrier(return_block, return_term_idx)
-                .is_none()
-        {
-            return Ok(None);
-        }
         if let Some(expr) =
             self.lower_primary_return_expr_from_block(pred_pcode_idx, &pred_block, pred_term_idx)?
         {
