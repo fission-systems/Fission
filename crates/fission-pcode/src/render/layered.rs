@@ -1763,6 +1763,10 @@ struct CTypeLayout {
 struct TargetCLayout {
     pointer_size: u32,
     scalar_64_align: u32,
+    /// x87 80-bit `long double` as the target's C compiler lays it out, when
+    /// the target has one: 16 bytes aligned to 16 on x86-64 SysV, 12 bytes
+    /// aligned to 4 on i386.
+    long_double: Option<CTypeLayout>,
 }
 
 impl TargetCLayout {
@@ -1774,6 +1778,14 @@ impl TargetCLayout {
         Self {
             pointer_size: ptr,
             scalar_64_align: 8,
+            long_double: Some(if ptr == 4 {
+                CTypeLayout { size: 12, align: 4 }
+            } else {
+                CTypeLayout {
+                    size: 16,
+                    align: 16,
+                }
+            }),
         }
     }
 
@@ -1885,8 +1897,17 @@ fn c_member_type_and_layout(
                 },
                 false,
             )),
-            // 80-bit `long double` varies across ABIs (12 bytes on i386, 16 on SysV x64,
-            // 8 on some LP64 targets), so preserve the recovered storage extent as bytes.
+            // An x87 80-bit value is the target's `long double`, so reading the
+            // member as a scalar (`return s->value;`) compiles. Its size and
+            // alignment vary by ABI; when the recovered extent cannot hold the
+            // ABI's `long double`, keep the storage extent as bytes instead.
+            80 if abi
+                .long_double
+                .is_some_and(|ld| inferred_unknown_width >= ld.size) =>
+            {
+                abi.long_double
+                    .map(|ld| ("long double".to_string(), ld, false))
+            }
             bits if bits > 0 && bits % 8 == 0 => Some((
                 "unsigned char".to_string(),
                 CTypeLayout {
@@ -1936,10 +1957,12 @@ fn c_member_type_and_layout(
                 },
                 false,
             )),
+            // Widths the prelude has no integer for keep the `undefinedN`
+            // spelling: a byte array would not convert to a scalar.
             n if n > 0 => Some((
-                "unsigned char".to_string(),
+                format!("undefined{n}"),
                 CTypeLayout { size: n, align: 1 },
-                true,
+                false,
             )),
             _ => None,
         },
@@ -1970,7 +1993,7 @@ fn sanitize_member_name(raw: &str, offset: u32, used: &mut HashSet<String>) -> S
     } else {
         format!("field_{offset:x}")
     };
-    let candidate = if base.starts_with("_pad_") || base == "_storage" || used.contains(&base) {
+    let candidate = if used.contains(&base) {
         format!("{base}_{offset:x}")
     } else {
         base
@@ -1983,6 +2006,39 @@ fn sanitize_member_name(raw: &str, offset: u32, used: &mut HashSet<String>) -> S
     }
     used.insert(unique.clone());
     unique
+}
+
+/// Names for the padding a view of an aggregate adds. Every view of an
+/// overlap union is an anonymous struct, whose members share one scope, so the
+/// views get different prefixes; a name a recovered field already holds is
+/// never reused, and the recovered field keeps its own name.
+struct PadNamer {
+    taken: HashSet<String>,
+    prefix: String,
+}
+
+impl PadNamer {
+    fn new(taken: &HashSet<String>, prefix: impl Into<String>) -> Self {
+        Self {
+            taken: taken.clone(),
+            prefix: prefix.into(),
+        }
+    }
+
+    fn pad(&mut self, cursor: u32) -> String {
+        unique_synthetic_name(&format!("{}{cursor}", self.prefix), &mut self.taken)
+    }
+}
+
+fn unique_synthetic_name(base: &str, taken: &mut HashSet<String>) -> String {
+    let mut name = base.to_string();
+    let mut suffix = 2u32;
+    while taken.contains(&name) {
+        name = format!("{base}_{suffix}");
+        suffix = suffix.saturating_add(1);
+    }
+    taken.insert(name.clone());
+    name
 }
 
 fn format_member_decl(member: &ResolvedField, indent: &str) -> String {
@@ -2001,6 +2057,7 @@ fn try_natural_struct_layout(
     total_size: u32,
     pad_to_total_size: bool,
     indent: &str,
+    pads: &mut PadNamer,
 ) -> Option<(String, CTypeLayout)> {
     let mut body = String::new();
     let mut cursor = 0u32;
@@ -2011,7 +2068,8 @@ fn try_natural_struct_layout(
         }
         if member.offset > cursor {
             let gap = member.offset - cursor;
-            body.push_str(&format!("{indent}unsigned char _pad_{cursor}[{gap}];\n"));
+            let pad = pads.pad(cursor);
+            body.push_str(&format!("{indent}unsigned char {pad}[{gap}];\n"));
             cursor = member.offset;
         }
         let placed = align_up(cursor, member.layout.align)?;
@@ -2023,8 +2081,9 @@ fn try_natural_struct_layout(
         cursor = member.offset.checked_add(member.layout.size)?;
     }
     if pad_to_total_size && cursor < total_size {
+        let pad = pads.pad(cursor);
         body.push_str(&format!(
-            "{indent}unsigned char _pad_{cursor}[{}];\n",
+            "{indent}unsigned char {pad}[{}];\n",
             total_size - cursor
         ));
         cursor = total_size;
@@ -2050,13 +2109,15 @@ fn render_packed_struct_body(
     members: &[&ResolvedField],
     pad_to_total_size: Option<u32>,
     indent: &str,
+    pads: &mut PadNamer,
 ) -> String {
     let mut body = String::new();
     let mut cursor = 0u32;
     for member in members {
         if member.offset > cursor {
+            let pad = pads.pad(cursor);
             body.push_str(&format!(
-                "{indent}unsigned char _pad_{cursor}[{}];\n",
+                "{indent}unsigned char {pad}[{}];\n",
                 member.offset - cursor
             ));
             cursor = member.offset;
@@ -2067,8 +2128,9 @@ fn render_packed_struct_body(
     if let Some(total_size) = pad_to_total_size
         && cursor < total_size
     {
+        let pad = pads.pad(cursor);
         body.push_str(&format!(
-            "{indent}unsigned char _pad_{cursor}[{}];\n",
+            "{indent}unsigned char {pad}[{}];\n",
             total_size - cursor
         ));
     }
@@ -2167,7 +2229,10 @@ fn render_aggregate_typedef_with_layout(
         .any(|pair| pair[0].offset + pair[0].layout.size > pair[1].offset);
 
     if !has_overlap {
-        if let Some((members, layout)) = try_natural_struct_layout(&refs, size, true, "    ") {
+        let mut pads = PadNamer::new(&used_names, "_pad_");
+        if let Some((members, layout)) =
+            try_natural_struct_layout(&refs, size, true, "    ", &mut pads)
+        {
             return (
                 format!(
                     "typedef struct fission_agg{size} {{\n{omitted_comment}{members}}} fission_agg{size};\n"
@@ -2175,7 +2240,8 @@ fn render_aggregate_typedef_with_layout(
                 layout,
             );
         }
-        let members = render_packed_struct_body(&refs, Some(size), "    ");
+        let mut pads = PadNamer::new(&used_names, "_pad_");
+        let members = render_packed_struct_body(&refs, Some(size), "    ", &mut pads);
         return (
             format!(
                 "typedef struct __attribute__((packed)) fission_agg{size} {{\n{omitted_comment}{members}}} fission_agg{size};\n"
@@ -2202,22 +2268,35 @@ fn render_aggregate_typedef_with_layout(
 
     let mut union_members = String::new();
     let mut union_align = 1u32;
-    for (_, layer_fields) in layers {
-        if let Some((body, layer_layout)) =
-            try_natural_struct_layout(&layer_fields, size, false, "            ")
-        {
+    for (layer_index, (_, layer_fields)) in layers.into_iter().enumerate() {
+        let prefix = format!("_pad_{layer_index}_");
+        if let Some((body, layer_layout)) = try_natural_struct_layout(
+            &layer_fields,
+            size,
+            false,
+            "            ",
+            &mut PadNamer::new(&used_names, prefix.clone()),
+        ) {
             union_align = union_align.max(layer_layout.align);
             union_members.push_str("        struct {\n");
             union_members.push_str(&body);
             union_members.push_str("        };\n");
         } else {
-            let body = render_packed_struct_body(&layer_fields, None, "            ");
+            let body = render_packed_struct_body(
+                &layer_fields,
+                None,
+                "            ",
+                &mut PadNamer::new(&used_names, prefix),
+            );
             union_members.push_str("        struct __attribute__((packed)) {\n");
             union_members.push_str(&body);
             union_members.push_str("        };\n");
         }
     }
-    union_members.push_str(&format!("        unsigned char _storage[{size}];\n"));
+    // The storage view only pins sizeof; a recovered `_storage` member keeps
+    // its name (and its use sites), so the view takes another one.
+    let storage = unique_synthetic_name("_storage", &mut used_names);
+    union_members.push_str(&format!("        unsigned char {storage}[{size}];\n"));
 
     (
         format!(
@@ -3908,6 +3987,171 @@ mod global_decl_tests {
         );
         assert!(c_64.contains("union {"), "{c_64}");
         assert_eq!(layout_64, CTypeLayout { size: 8, align: 8 });
+    }
+
+    /// Compile `source` as C11 with the compiler the oracle test above uses.
+    /// `None` when no C compiler is installed.
+    fn c11_diagnostics(tag: &str, source: &str) -> Option<Result<(), String>> {
+        std::process::Command::new("cc")
+            .arg("--version")
+            .output()
+            .ok()
+            .filter(|out| out.status.success())?;
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let path = std::env::temp_dir().join(format!(
+            "fission_agg_{tag}_{}_{stamp}.c",
+            std::process::id()
+        ));
+        std::fs::write(&path, source).expect("write C probe");
+        let out = std::process::Command::new("cc")
+            .args(["-std=c11", "-fsyntax-only", "-Wall", "-Wextra", "-Werror"])
+            .arg(&path)
+            .output()
+            .expect("invoke cc");
+        let _ = std::fs::remove_file(&path);
+        Some(if out.status.success() {
+            Ok(())
+        } else {
+            Err(String::from_utf8_lossy(&out.stderr).into_owned())
+        })
+    }
+
+    const C_PRELUDE: &str = "typedef unsigned char uchar;\ntypedef unsigned short ushort;\ntypedef unsigned int uint;\n";
+
+    fn render_for_test(size: u32, fields: Vec<(u32, &str, NirType)>, abi: TargetCLayout) -> String {
+        let map: BTreeMap<u32, (String, NirType)> = fields
+            .into_iter()
+            .map(|(offset, name, ty)| (offset, (name.to_string(), ty)))
+            .collect();
+        render_aggregate_typedef_with_layout(size, &map, abi, &HashMap::new()).0
+    }
+
+    fn uint_ty(bits: u32) -> NirType {
+        NirType::Int {
+            bits,
+            signed: false,
+        }
+    }
+
+    #[test]
+    fn overlap_union_views_do_not_redeclare_pad_members() {
+        let abi = TargetCLayout::for_pointer_size(8);
+        let cases = [
+            // A uint at 2 and a uint at 4: both views start with a gap.
+            render_for_test(8, vec![(2, "a", uint_ty(32)), (4, "b", uint_ty(32))], abi),
+            // u64@0 + u32@4 + u16@6: the second and third views start with a gap.
+            render_for_test(
+                8,
+                vec![
+                    (0, "a", uint_ty(64)),
+                    (4, "b", uint_ty(32)),
+                    (6, "c", uint_ty(16)),
+                ],
+                abi,
+            ),
+        ];
+        for typedef in &cases {
+            let mut names: Vec<&str> = typedef
+                .lines()
+                .map(str::trim)
+                .filter(|line| !line.starts_with('}'))
+                .filter_map(|line| line.strip_suffix(';'))
+                .filter_map(|decl| decl.rsplit(' ').next())
+                .map(|name| name.split('[').next().unwrap_or(name))
+                .collect();
+            let total = names.len();
+            names.sort_unstable();
+            names.dedup();
+            assert_eq!(names.len(), total, "duplicate member in:\n{typedef}");
+            assert!(typedef.contains("_pad_1_0"), "{typedef}");
+            if let Some(result) = c11_diagnostics(
+                "pads",
+                &format!("{C_PRELUDE}{typedef}\nint main(void) {{ return 0; }}\n"),
+            ) {
+                assert!(result.is_ok(), "{}\n{typedef}", result.unwrap_err());
+            }
+        }
+    }
+
+    #[test]
+    fn x87_extended_field_is_a_long_double_when_the_abi_has_one() {
+        let ext = NirType::Float { bits: 80 };
+        let typedef = render_for_test(
+            16,
+            vec![(0, "value", ext.clone())],
+            TargetCLayout::for_pointer_size(8),
+        );
+        assert!(typedef.contains("long double value;"), "{typedef}");
+        assert!(!typedef.contains("unsigned char value["), "{typedef}");
+        if let Some(result) = c11_diagnostics(
+            "ldouble",
+            &format!("{typedef}\nlong double get(fission_agg16 *s) {{ return s->value; }}\n"),
+        ) {
+            assert!(result.is_ok(), "{}\n{typedef}", result.unwrap_err());
+        }
+        // i386: `long double` is 12 bytes.
+        let typedef32 = render_for_test(
+            12,
+            vec![(0, "value", ext.clone())],
+            TargetCLayout::for_pointer_size(4),
+        );
+        assert!(typedef32.contains("long double value;"), "{typedef32}");
+        // A recovered extent too small for the ABI's `long double` stays bytes.
+        let tight = render_for_test(
+            10,
+            vec![(0, "value", ext)],
+            TargetCLayout::for_pointer_size(8),
+        );
+        assert!(tight.contains("unsigned char value[10];"), "{tight}");
+    }
+
+    #[test]
+    fn unknown_fields_of_any_width_keep_the_undefined_spelling() {
+        let abi = TargetCLayout::for_pointer_size(8);
+        for width in [3u32, 5, 6, 7, 12] {
+            let typedef = render_for_test(width, vec![(0, "u", NirType::Unknown)], abi);
+            assert!(
+                typedef.contains(&format!("undefined{width} u;")),
+                "{typedef}"
+            );
+            assert!(!typedef.contains("unsigned char u["), "{typedef}");
+        }
+    }
+
+    #[test]
+    fn storage_named_member_is_only_renamed_on_a_real_collision() {
+        let abi = TargetCLayout::for_pointer_size(8);
+        // No overlap, so no `_storage` view exists and the member keeps its name.
+        let plain = render_for_test(4, vec![(0, "_storage", uint_ty(32))], abi);
+        assert!(plain.contains("uint _storage;"), "{plain}");
+        assert!(!plain.contains("_storage_"), "{plain}");
+        if let Some(result) = c11_diagnostics(
+            "storage",
+            &format!("{C_PRELUDE}{plain}\nuint get(fission_agg4 *s) {{ return s->_storage; }}\n"),
+        ) {
+            assert!(result.is_ok(), "{}\n{plain}", result.unwrap_err());
+        }
+        // With an overlap the recovered member still keeps its spelling; the
+        // size-pinning view is the one that moves.
+        let overlap = render_for_test(
+            8,
+            vec![(0, "_storage", uint_ty(32)), (2, "b", uint_ty(32))],
+            abi,
+        );
+        assert!(overlap.contains("uint _storage;"), "{overlap}");
+        assert!(
+            overlap.contains("unsigned char _storage_2[8];"),
+            "{overlap}"
+        );
+        if let Some(result) = c11_diagnostics(
+            "storage2",
+            &format!("{C_PRELUDE}{overlap}\nuint get(fission_agg8 *s) {{ return s->_storage; }}\n"),
+        ) {
+            assert!(result.is_ok(), "{}\n{overlap}", result.unwrap_err());
+        }
     }
 
     #[test]
