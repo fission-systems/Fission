@@ -20,6 +20,7 @@ use fission_emulator::{
 use fission_loader::loader::LoadedBinary;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 /// A sentinel return address never mapped by the ELF/PE loaders. If control
@@ -305,124 +306,92 @@ pub struct StubbedRun {
     pub memory_audit: MemoryAccessAudit,
 }
 
-/// Which bytes of the frame below the entry stack pointer this run has
-/// written, and the first one it read before writing.
-#[derive(Default)]
-struct FrameState {
-    written: BTreeSet<u64>,
+/// Per-call observation state installed into [`HarnessObserver`] without
+/// changing [`ObserveMask`] or invalidating `Emulator::jit_cache`.
+struct ActiveRunObservers {
+    below_entry: std::ops::Range<u64>,
+    frame_written: BTreeSet<u64>,
     first_undefined_read: Option<u64>,
-}
-
-/// Watches the frame below the entry stack pointer for reads of bytes
-/// nothing in the run wrote: the stack garbage C leaves undefined.
-struct FrameReads {
-    region: std::ops::Range<u64>,
-    state: Arc<Mutex<FrameState>>,
-}
-
-impl fission_emulator::observe::Observer for FrameReads {
-    fn interest(&self) -> fission_emulator::observe::ObserveMask {
-        fission_emulator::observe::ObserveMask {
-            mem: true,
-            ..fission_emulator::observe::ObserveMask::NONE
-        }
-    }
-
-    fn on_mem(&mut self, addr: u64, size: u32, write: bool, _value: u64) {
-        let mut state = self.state.lock().expect("frame state");
-        for at in (0..u64::from(size)).map(|i| addr.wrapping_add(i)) {
-            if !self.region.contains(&at) {
-                continue;
-            }
-            if write {
-                state.written.insert(at);
-            } else if !state.written.contains(&at) && state.first_undefined_read.is_none() {
-                state.first_undefined_read = Some(at);
-            }
-        }
-    }
-
-    fn as_any(&self) -> &dyn std::any::Any {
-        self
-    }
-}
-
-/// Records the address range of every RAM write.
-struct WriteLog(Arc<Mutex<Vec<(u64, u32)>>>);
-
-impl fission_emulator::observe::Observer for WriteLog {
-    fn interest(&self) -> fission_emulator::observe::ObserveMask {
-        fission_emulator::observe::ObserveMask {
-            mem: true,
-            ..fission_emulator::observe::ObserveMask::NONE
-        }
-    }
-
-    fn on_mem(&mut self, addr: u64, size: u32, write: bool, _value: u64) {
-        if write {
-            self.0.lock().expect("write log").push((addr, size));
-        }
-    }
-
-    fn as_any(&self) -> &dyn std::any::Any {
-        self
-    }
-}
-
-/// Records the first byte read per 4 KiB page (`page_base -> first_addr`)
-/// so post-run auditing can check mapped permissions without storing a per-access
-/// trace.
-struct ReadPageLog(Arc<Mutex<BTreeMap<u64, u64>>>);
-
-impl fission_emulator::observe::Observer for ReadPageLog {
-    fn interest(&self) -> fission_emulator::observe::ObserveMask {
-        fission_emulator::observe::ObserveMask {
-            mem: true,
-            ..fission_emulator::observe::ObserveMask::NONE
-        }
-    }
-
-    fn on_mem(&mut self, addr: u64, size: u32, write: bool, _value: u64) {
-        if write || size == 0 {
-            return;
-        }
-        let first_page = addr & !0xfff;
-        let last_page = addr.saturating_add(u64::from(size) - 1) & !0xfff;
-        let mut map = self.0.lock().expect("read page log");
-        let mut page = first_page;
-        loop {
-            let sample = if page == first_page { addr } else { page };
-            map.entry(page).or_insert(sample);
-            if page >= last_page {
-                break;
-            }
-            page = page.saturating_add(4096);
-        }
-    }
-
-    fn as_any(&self) -> &dyn std::any::Any {
-        self
-    }
-}
-
-/// Records the first translation block that starts outside the function's
-/// decoded instructions.
-struct CoverageLog {
+    writes: Vec<(u64, u32)>,
+    read_pages: BTreeMap<u64, u64>,
     instructions: Arc<BTreeSet<u64>>,
-    stray: Arc<Mutex<Option<u64>>>,
+    stray: Option<u64>,
 }
 
-impl fission_emulator::observe::Observer for CoverageLog {
+/// Persistent single observer installed once on [`EmulatorHarness::build`].
+///
+/// Keeping one observer registered keeps `ObserveMask` constant across runs so
+/// `Emulator::jit_cache` stays hot instead of flushing twice per call.
+struct HarnessObserver {
+    active: Arc<AtomicBool>,
+    state: Arc<Mutex<Option<ActiveRunObservers>>>,
+}
+
+impl fission_emulator::observe::Observer for HarnessObserver {
     fn interest(&self) -> fission_emulator::observe::ObserveMask {
         fission_emulator::observe::ObserveMask {
+            mem: true,
             block: true,
             ..fission_emulator::observe::ObserveMask::NONE
         }
     }
 
+    fn on_mem(&mut self, addr: u64, size: u32, write: bool, _value: u64) {
+        if !self.active.load(Ordering::Relaxed) {
+            return;
+        }
+        let mut guard = self.state.lock().expect("harness observer");
+        let Some(run) = guard.as_mut() else {
+            return;
+        };
+
+        if write {
+            run.writes.push((addr, size));
+        } else if size > 0 {
+            let first_page = addr & !0xfff;
+            let last_page = addr.saturating_add(u64::from(size) - 1) & !0xfff;
+            let mut page = first_page;
+            loop {
+                let sample = if page == first_page { addr } else { page };
+                run.read_pages.entry(page).or_insert(sample);
+                if page >= last_page {
+                    break;
+                }
+                page = page.saturating_add(4096);
+            }
+        }
+
+        if size > 0 && !run.below_entry.is_empty() {
+            let overlaps = match addr.checked_add(u64::from(size)) {
+                Some(end) => addr < run.below_entry.end && end > run.below_entry.start,
+                None => true,
+            };
+            if overlaps {
+                for at in (0..u64::from(size)).map(|i| addr.wrapping_add(i)) {
+                    if !run.below_entry.contains(&at) {
+                        continue;
+                    }
+                    if write {
+                        run.frame_written.insert(at);
+                    } else if !run.frame_written.contains(&at) && run.first_undefined_read.is_none()
+                    {
+                        run.first_undefined_read = Some(at);
+                    }
+                }
+            }
+        }
+    }
+
     fn on_block(&mut self, pc: u64) {
-        if pc != SENTINEL_RET && !self.instructions.contains(&pc) {
-            self.stray.lock().expect("coverage log").get_or_insert(pc);
+        if !self.active.load(Ordering::Relaxed) {
+            return;
+        }
+        let mut guard = self.state.lock().expect("harness observer");
+        let Some(run) = guard.as_mut() else {
+            return;
+        };
+        if pc != SENTINEL_RET && !run.instructions.is_empty() && !run.instructions.contains(&pc) {
+            run.stray.get_or_insert(pc);
         }
     }
 
@@ -466,6 +435,50 @@ fn no_writes(_: usize, _: &[u64]) -> Vec<(u64, u8)> {
     Vec::new()
 }
 
+/// Read written guest bytes in contiguous same-page spans instead of one
+/// 1-byte `read_space` lookup per byte.
+fn read_written_spans(
+    state: &mut MachineState,
+    ram: u64,
+    all_written_addrs: &BTreeSet<u64>,
+    observable_written: &BTreeSet<u64>,
+) -> (BTreeMap<u64, u8>, BTreeMap<u64, u8>) {
+    let mut all_writes = BTreeMap::new();
+    let mut writes = BTreeMap::new();
+    let mut flush = |run_start: u64, run_len: usize| {
+        if let Ok(bytes) = state.read_space(ram, run_start, run_len) {
+            for (i, b) in bytes.into_iter().enumerate() {
+                let at = run_start.wrapping_add(i as u64);
+                all_writes.insert(at, b);
+                if observable_written.contains(&at) {
+                    writes.insert(at, b);
+                }
+            }
+        }
+    };
+
+    let mut run_start = 0u64;
+    let mut run_len = 0usize;
+    for &at in all_written_addrs {
+        if run_len > 0
+            && at == run_start.saturating_add(run_len as u64)
+            && (at >> 12) == (run_start >> 12)
+        {
+            run_len += 1;
+        } else {
+            if run_len > 0 {
+                flush(run_start, run_len);
+            }
+            run_start = at;
+            run_len = 1;
+        }
+    }
+    if run_len > 0 {
+        flush(run_start, run_len);
+    }
+    (all_writes, writes)
+}
+
 /// How far below the entry stack pointer a function's own frame may reach.
 /// Writes there are its locals, which the decompiled body keeps in variables.
 const FRAME_BELOW: u64 = 1 << 20;
@@ -482,6 +495,8 @@ pub struct EmulatorHarness {
     scratch: Option<(u64, usize)>,
     lazy_memory_active: bool,
     last_call_args: Vec<u64>,
+    observer_active: Arc<AtomicBool>,
+    observer_state: Arc<Mutex<Option<ActiveRunObservers>>>,
 }
 
 fn collect_memory_access_audit(
@@ -771,6 +786,13 @@ impl EmulatorHarness {
             emu.apply_windows_image(info)?;
         }
 
+        let observer_active = Arc::new(AtomicBool::new(false));
+        let observer_state = Arc::new(Mutex::new(None));
+        emu.add_observer(Box::new(HarnessObserver {
+            active: Arc::clone(&observer_active),
+            state: Arc::clone(&observer_state),
+        }));
+
         let baseline_state = emu.state.clone();
         let baseline_pc = emu.pc;
         Ok(Self {
@@ -780,6 +802,8 @@ impl EmulatorHarness {
             scratch: None,
             lazy_memory_active: false,
             last_call_args: Vec::new(),
+            observer_active,
+            observer_state,
         })
     }
 
@@ -939,6 +963,7 @@ impl EmulatorHarness {
     /// for a boundary-value sweep without one sample's side effects leaking
     /// into the next.
     pub fn call(&mut self, address: u64, args: &[u64]) -> Result<CallOutcome> {
+        self.emu.clear_all_breakpoints();
         self.prepare_call(address, args)?;
         let outcome = self.emu.run_until_pc(SENTINEL_RET)?;
         self.finish_outcome(outcome)
@@ -1165,25 +1190,38 @@ impl EmulatorHarness {
             .filter_map(|&name| self.emu.read_register_u64(name).ok().map(|val| (name, val)))
             .collect();
 
-        let log = Arc::new(Mutex::new(Vec::new()));
-        self.emu.add_observer(Box::new(WriteLog(Arc::clone(&log))));
-        let read_pages = Arc::new(Mutex::new(BTreeMap::new()));
-        self.emu
-            .add_observer(Box::new(ReadPageLog(Arc::clone(&read_pages))));
         let below_entry = frame_spec.private_below.clone();
-        let frame_state = Arc::new(Mutex::new(FrameState::default()));
-        self.emu.add_observer(Box::new(FrameReads {
-            region: below_entry.clone(),
-            state: Arc::clone(&frame_state),
-        }));
-        let stray = Arc::new(Mutex::new(None));
-        self.emu.add_observer(Box::new(CoverageLog {
-            instructions: Arc::new(flow.instructions.clone()),
-            stray: Arc::clone(&stray),
-        }));
-        for site in flow.calls.keys().chain(&flow.tail_jumps) {
-            self.emu.set_breakpoint(*site);
+        let instructions_arc = Arc::new(flow.instructions.clone());
+        {
+            let mut guard = self.observer_state.lock().expect("harness observer");
+            *guard = Some(ActiveRunObservers {
+                below_entry: below_entry.clone(),
+                frame_written: BTreeSet::new(),
+                first_undefined_read: None,
+                writes: Vec::new(),
+                read_pages: BTreeMap::new(),
+                instructions: Arc::clone(&instructions_arc),
+                stray: None,
+            });
         }
+        self.observer_active.store(true, Ordering::Release);
+        self.emu.set_allowed_code_pcs(
+            (!instructions_arc.is_empty()).then(|| Arc::clone(&instructions_arc)),
+        );
+
+        let desired_breakpoints: BTreeSet<u64> =
+            flow.calls.keys().chain(&flow.tail_jumps).copied().collect();
+        let breakpoints_match = self
+            .emu
+            .breakpoints()
+            .eq(desired_breakpoints.iter().copied());
+        if !breakpoints_match {
+            self.emu.clear_all_breakpoints();
+            for site in desired_breakpoints {
+                self.emu.set_breakpoint(site);
+            }
+        }
+
         let mut calls = Vec::new();
         let end = loop {
             // The emulator does not stop at a breakpoint on the PC it starts
@@ -1191,6 +1229,12 @@ impl EmulatorHarness {
             // site at the entry, or one right after the previous stub's
             // fall-through, is handled before resuming rather than run.
             let pc = self.emu.pc;
+            if pc == SENTINEL_RET {
+                break StubbedEnd::Returned(self.emu.read_register_u64(return_reg)?);
+            }
+            if !instructions_arc.is_empty() && !instructions_arc.contains(&pc) {
+                break StubbedEnd::LeftDecodedCode(pc);
+            }
             let is_call = flow.calls.contains_key(&pc);
             if is_call || flow.tail_jumps.contains(&pc) {
                 if calls.len() >= MAX_STUBBED_CALLS {
@@ -1211,16 +1255,18 @@ impl EmulatorHarness {
                 // Written straight into the state, these are not stores the
                 // function made.
                 let ram = self.emu.state.ram_space();
+                let mut wrote_frame_addrs = Vec::new();
                 for (addr, byte) in writes {
                     if self.emu.state.write_space(ram, addr, &[byte]).is_ok()
                         && below_entry.contains(&addr)
                     {
-                        // The callee wrote it: defined from here on.
-                        frame_state
-                            .lock()
-                            .expect("frame state")
-                            .written
-                            .insert(addr);
+                        wrote_frame_addrs.push(addr);
+                    }
+                }
+                if !wrote_frame_addrs.is_empty() {
+                    let mut guard = self.observer_state.lock().expect("harness observer");
+                    if let Some(run) = guard.as_mut() {
+                        run.frame_written.extend(wrote_frame_addrs);
                     }
                 }
                 if let Some(clobber) = stub.clobber {
@@ -1244,8 +1290,28 @@ impl EmulatorHarness {
                     return Err(err);
                 }
             };
-            if let Some(pc) = *stray.lock().expect("coverage log") {
+            // Stray-PC defence has three layers: the emulator's allowlist
+            // (`set_allowed_code_pcs`: run-loop check, covered by
+            // `allowed_code_pcs_halts_before_executing_stray_pc`, and
+            // `notify_block`, covered by
+            // `allowed_code_pcs_stops_a_chained_run_at_the_first_stray_block`),
+            // then the two checks below. The allowlist is armed by this very
+            // function from the same `instructions` set, so the two checks
+            // below can only fire if the emulator-side layers are bypassed;
+            // no test can reach them independently. They are kept as
+            // defensive redundancy, not as the primary mechanism.
+            let stray = {
+                let guard = self.observer_state.lock().expect("harness observer");
+                guard.as_ref().and_then(|run| run.stray)
+            };
+            if let Some(pc) = stray {
                 break StubbedEnd::LeftDecodedCode(pc);
+            }
+            if !instructions_arc.is_empty()
+                && self.emu.pc != SENTINEL_RET
+                && !instructions_arc.contains(&self.emu.pc)
+            {
+                break StubbedEnd::LeftDecodedCode(self.emu.pc);
             }
             match outcome {
                 RunOutcome::HitBreakpoint(_) => continue,
@@ -1255,7 +1321,7 @@ impl EmulatorHarness {
                 other => break StubbedEnd::Other(self.finish_outcome(other)?),
             }
         };
-        self.release_run();
+        let obs = self.release_run();
 
         let (sp_delta, clobbered_callee_saved) = if matches!(end, StubbedEnd::Returned(_)) {
             let expected_sp = frame_spec.cfa;
@@ -1278,28 +1344,39 @@ impl EmulatorHarness {
         };
 
         let ram = self.emu.state.ram_space();
-        let write_log_entries = log.lock().expect("write log").clone();
+        let obs = obs.expect("active observer state installed");
+        let collect_written_values =
+            matches!(end, StubbedEnd::Returned(_) | StubbedEnd::NoReturnCall(_));
+
         let mut all_written_addrs = BTreeSet::new();
         let mut written = BTreeSet::new();
         let mut boundary_overlaps = Vec::new();
         let mut caller_stack_addrs = BTreeSet::new();
         let mut excluded_addrs = BTreeSet::new();
         let mut write_pages: BTreeMap<u64, u64> = BTreeMap::new();
+        let mut last_logged_page: Option<u64> = None;
 
-        for &(addr, size) in &write_log_entries {
+        for &(addr, size) in &obs.writes {
             if size == 0 {
                 continue;
             }
             let first_page = addr & !0xfff;
             let last_page = addr.saturating_add(u64::from(size) - 1) & !0xfff;
-            let mut page = first_page;
-            loop {
-                let sample = if page == first_page { addr } else { page };
-                write_pages.entry(page).or_insert(sample);
-                if page >= last_page {
-                    break;
+            if first_page != last_page || Some(first_page) != last_logged_page {
+                let mut page = first_page;
+                loop {
+                    let sample = if page == first_page { addr } else { page };
+                    write_pages.entry(page).or_insert(sample);
+                    if page >= last_page {
+                        break;
+                    }
+                    page = page.saturating_add(4096);
                 }
-                page = page.saturating_add(4096);
+                last_logged_page = Some(last_page);
+            }
+
+            if !collect_written_values {
+                continue;
             }
 
             let mut any_excluded = false;
@@ -1332,22 +1409,13 @@ impl EmulatorHarness {
             }
         }
 
-        let mut all_writes = BTreeMap::new();
-        let mut writes = BTreeMap::new();
-        for at in all_written_addrs {
-            if let Ok(bytes) = self.emu.state.read_space(ram, at, 1) {
-                let b = bytes[0];
-                all_writes.insert(at, b);
-                if written.contains(&at) {
-                    writes.insert(at, b);
-                }
-            }
-        }
+        let (all_writes, writes) = if collect_written_values {
+            read_written_spans(&mut self.emu.state, ram, &all_written_addrs, &written)
+        } else {
+            (BTreeMap::new(), BTreeMap::new())
+        };
 
-        let undefined_frame_read = frame_state
-            .lock()
-            .expect("frame state")
-            .first_undefined_read;
+        let undefined_frame_read = obs.first_undefined_read;
 
         let returned = match end {
             StubbedEnd::Returned(ret) => Some(ret),
@@ -1382,11 +1450,10 @@ impl EmulatorHarness {
             justification,
         };
 
-        let read_pages_guard = read_pages.lock().expect("read page log");
         let memory_audit = collect_memory_access_audit(
             self.lazy_memory_active,
             &self.baseline_state,
-            &read_pages_guard,
+            &obs.read_pages,
             &write_pages,
         );
 
@@ -1403,10 +1470,11 @@ impl EmulatorHarness {
         })
     }
 
-    /// Undo what [`Self::call_stubbed`] armed for one run.
-    fn release_run(&mut self) {
-        self.emu.clear_all_breakpoints();
-        drop(self.emu.take_observers());
+    /// Undo what [`Self::run_prepared`] armed for one run without flushing the JIT cache.
+    fn release_run(&mut self) -> Option<ActiveRunObservers> {
+        self.observer_active.store(false, Ordering::Release);
+        self.emu.set_allowed_code_pcs(None);
+        self.observer_state.lock().expect("harness observer").take()
     }
 
     fn finish_outcome(&mut self, outcome: RunOutcome) -> Result<CallOutcome> {
@@ -1432,6 +1500,12 @@ impl EmulatorHarness {
     fn restore_baseline(&mut self) {
         self.emu.state = self.baseline_state.clone();
         self.emu.pc = self.baseline_pc;
+        // The cache is kept across calls so repeated runs stay hot, but a run
+        // that wrote to an executable page invalidated blocks and may have
+        // compiled new ones from the patched bytes. Restoring the image
+        // reverts the bytes, not those blocks, so drop the blocks on every
+        // page the run wrote to (and only those: the rest stay hot).
+        self.emu.jit_cache.drop_blocks_on_written_pages();
         // The instruction budget is per call. The count lives on the
         // emulator, not in the restored state, so without this every call
         // spent what the earlier ones left and a batch ran out partway.
@@ -1516,6 +1590,7 @@ mod tests {
         EmulatorHarness, EscapedFramePointer, FrameExclusionJustification, FrameExclusionSpec,
         MAX_AUDIT_SAMPLES, ObservedCall, call_frame_sp, collect_escaped_frame_pointers,
         encode_word, justify_frame_exclusion, link_reg_call_frame_sp, read_pointer,
+        read_written_spans,
     };
     use fission_emulator::arch::Endianness;
     use std::collections::BTreeMap;
@@ -1525,6 +1600,31 @@ mod tests {
     /// + n * ptr` (SysV/cdecl have `shadow == 0`, Win64 has 32).
     fn arg_slot(new_sp: u64, ptr: u64, shadow: u64, n: u64) -> u64 {
         new_sp + ptr + shadow + n * ptr
+    }
+
+    /// A run of written bytes that crosses into a page the guest cannot read
+    /// must still report the bytes on the readable side: the span is split at
+    /// the page boundary so one unreadable page does not drop its neighbour.
+    #[test]
+    fn written_span_crossing_into_an_unreadable_page_keeps_the_readable_part() {
+        use fission_emulator::pcode::page_map::prot;
+        use fission_emulator::pcode::state::MachineState;
+        use std::collections::BTreeSet;
+
+        let mut state = MachineState::new();
+        let ram = state.ram_space();
+        state.page_map.map_region(0x10000, 0x1000, prot::RW, true);
+        state
+            .write_space(ram, 0x10ff8, &[0xaa; 8])
+            .expect("write the mapped page");
+        state.enforce_page_faults = true;
+
+        let written: BTreeSet<u64> = (0x10ff8..0x11008).collect();
+        let (all, observable) = read_written_spans(&mut state, ram, &written, &written);
+        let readable: Vec<u64> = (0x10ff8..0x11000).collect();
+        assert_eq!(all.keys().copied().collect::<Vec<_>>(), readable);
+        assert_eq!(observable.len(), readable.len());
+        assert!(all.values().all(|b| *b == 0xaa));
     }
 
     #[test]
@@ -1736,5 +1836,73 @@ mod tests {
         );
         assert_eq!(read_pointer(&bytes, 0x101, 8, Endianness::Little), None);
         assert_eq!(read_pointer(&bytes, 0x100, 2, Endianness::Little), None);
+    }
+
+    #[test]
+    fn repeated_call_stubbed_reuses_hot_jit_cache() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../fission-emulator/testdata/win_x64_write.exe"
+        );
+        let binary = fission_loader::loader::LoadedBinary::from_file(std::path::Path::new(path))
+            .expect("load win_x64_write");
+        let entry = binary.entry_point;
+        let flow = crate::call_sites(&binary, entry).expect("decode entry call_sites");
+        let mut harness = EmulatorHarness::build(std::path::Path::new(path), Some(20_000))
+            .expect("build harness");
+
+        let _ = harness
+            .call_stubbed(entry, &[], &flow, &|_| 0)
+            .expect("first call_stubbed");
+        let hits_before = harness.emu.metrics.tbs_cache_hits;
+
+        let _ = harness
+            .call_stubbed(entry, &[], &flow, &|_| 0)
+            .expect("second call_stubbed");
+        assert!(
+            harness.emu.metrics.tbs_cache_hits > hits_before,
+            "expected JIT cache hits to increase across unchanged-flow calls (before={hits_before}, after={})",
+            harness.emu.metrics.tbs_cache_hits
+        );
+    }
+
+    #[test]
+    fn nonreturning_exit_in_musl_fixture_halts_before_stray_runaway() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../fission-causal/testdata/x64_xor_gate_o2.elf"
+        );
+        let binary = fission_loader::loader::LoadedBinary::from_file(std::path::Path::new(path))
+            .expect("load x64_xor_gate_o2");
+        let exit_addr = binary
+            .functions
+            .iter()
+            .find(|f| f.name == "exit")
+            .expect("exit function in fixture")
+            .address;
+        let flow = crate::call_sites(&binary, exit_addr).expect("decode exit call_sites");
+        let mut harness = EmulatorHarness::build(std::path::Path::new(path), Some(200_000))
+            .expect("build harness");
+        let state = crate::initial_state::InitialState::new(crate::initial_state::DEFAULT_SEED, 1);
+        harness
+            .begin_run(exit_addr, &[0], &state)
+            .expect("begin_run on exit");
+
+        let run = harness
+            .run_prepared(&flow, &super::CallStub::returning(&|_| 0))
+            .expect("run_prepared on exit");
+        assert!(
+            matches!(
+                run.end,
+                super::StubbedEnd::LeftDecodedCode(_) | super::StubbedEnd::NoReturnCall(_)
+            ),
+            "expected exit to halt on no-return or leaving decoded code, got {:?}",
+            run.end
+        );
+        assert!(
+            harness.emu.inst_count < 1000,
+            "expected exit to stop immediately without stray execution, executed {} instructions",
+            harness.emu.inst_count
+        );
     }
 }
