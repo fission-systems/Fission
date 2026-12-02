@@ -28,9 +28,33 @@
 //! assert_eq!(cache.blocks.read().unwrap().len(), 0);
 //! ```
 
-use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, RwLock};
+
+/// Guest addresses hashed with one multiply instead of SipHash: the keys are
+/// guest PCs and page bases the guest cannot choose to collide on any more
+/// than it can choose its own code layout, and the run loop hashes one or two
+/// of them per block.
+#[derive(Default, Clone, Copy)]
+pub struct PcHasher(u64);
+
+impl std::hash::Hasher for PcHasher {
+    fn finish(&self) -> u64 {
+        // A product's low bits depend only on the key's low bits, and a page
+        // base's are all zero: bring the well-mixed high bits down.
+        self.0.rotate_left(26)
+    }
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.0 = (self.0.rotate_left(5) ^ u64::from(b)).wrapping_mul(0x517c_c1b7_2722_0a95);
+        }
+    }
+    fn write_u64(&mut self, n: u64) {
+        self.0 = (self.0.rotate_left(5) ^ n).wrapping_mul(0x517c_c1b7_2722_0a95);
+    }
+}
+
+type HashMap<K, V> = std::collections::HashMap<K, V, std::hash::BuildHasherDefault<PcHasher>>;
 
 /// One compiled host translation block (may cover multiple guest instructions).
 pub struct JitBlock {
@@ -69,16 +93,21 @@ pub struct JitCache {
     block_revisions: RwLock<HashMap<u64, crate::observe::CodeRevisionId>>,
     /// Monotonic mapping/invalidation epoch incremented on page invalidation or flush.
     epoch: AtomicU64,
+    /// Decoded (lifted) blocks for the interpreter, keyed by entry PC, with
+    /// the pages they cover. Shares `page_to_blocks`, so every invalidation
+    /// that drops a compiled block drops a decoded one too.
+    decoded: RwLock<HashMap<u64, (Arc<crate::interp::PreparedBlock>, Vec<u64>)>>,
 }
 
 impl JitCache {
     pub fn new() -> Self {
         Self {
-            blocks: RwLock::new(HashMap::new()),
-            page_to_blocks: RwLock::new(HashMap::new()),
-            chain_table: RwLock::new(HashMap::new()),
-            block_revisions: RwLock::new(HashMap::new()),
+            blocks: RwLock::new(HashMap::default()),
+            page_to_blocks: RwLock::new(HashMap::default()),
+            chain_table: RwLock::new(HashMap::default()),
+            block_revisions: RwLock::new(HashMap::default()),
             epoch: AtomicU64::new(1),
+            decoded: RwLock::new(HashMap::default()),
         }
     }
 
@@ -108,6 +137,51 @@ impl JitCache {
             .unwrap_or_else(|e| e.into_inner())
             .get(&pc)
             .cloned()
+    }
+
+    /// The decoded block entered at `pc`, if one is cached.
+    pub fn lookup_decoded(&self, pc: u64) -> Option<Arc<crate::interp::PreparedBlock>> {
+        self.decoded
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&pc)
+            .map(|(insns, _)| insns.clone())
+    }
+
+    /// Cache a decoded block under its entry PC.
+    pub fn insert_decoded(&self, pc: u64, insns: Arc<crate::interp::PreparedBlock>) {
+        let mut pages: Vec<u64> = Vec::new();
+        for insn in insns.insns.iter() {
+            let first = insn.pc & !0xFFF;
+            let last = insn.pc.wrapping_add(u64::from(insn.len.max(1)) - 1) & !0xFFF;
+            for p in [first, last] {
+                if !pages.contains(&p) {
+                    pages.push(p);
+                }
+            }
+        }
+        let mut ptb = self
+            .page_to_blocks
+            .write()
+            .unwrap_or_else(|e| e.into_inner());
+        for p in &pages {
+            let list = ptb.entry(*p).or_default();
+            if !list.contains(&pc) {
+                list.push(pc);
+            }
+        }
+        self.decoded
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(pc, (insns, pages));
+    }
+
+    /// Whether any cached block (compiled or decoded) covers `page`.
+    pub fn has_page(&self, page: u64) -> bool {
+        self.page_to_blocks
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains_key(&page)
     }
 
     /// Get or create the hard-chain slot for a guest PC.
@@ -185,11 +259,21 @@ impl JitCache {
             .write()
             .unwrap_or_else(|e| e.into_inner());
         let table = self.chain_table.read().unwrap_or_else(|e| e.into_inner());
+        let mut decoded = self.decoded.write().unwrap_or_else(|e| e.into_inner());
 
         if let Some(pcs) = ptb.remove(&page_addr) {
             let mut removed_hosts = Vec::new();
             for pc in pcs {
                 revs.remove(&pc);
+                if let Some((_, pages)) = decoded.remove(&pc) {
+                    for p in &pages {
+                        if *p != page_addr {
+                            if let Some(list) = ptb.get_mut(p) {
+                                list.retain(|x| *x != pc);
+                            }
+                        }
+                    }
+                }
                 if let Some(block) = blks.remove(&pc) {
                     removed_hosts.push(block.host_func_ptr as usize);
                     // Clear published chain slot for this entry.
@@ -280,6 +364,10 @@ impl JitCache {
         }
         let dropped = blks.len();
         blks.clear();
+        self.decoded
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
         ptb.clear();
         revs.clear();
         if dropped > 0 {
@@ -305,6 +393,16 @@ impl Default for JitCache {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn page_bases_spread_over_the_low_bits() {
+        use std::hash::{BuildHasher, BuildHasherDefault};
+        let build = BuildHasherDefault::<PcHasher>::default();
+        let low: std::collections::HashSet<u64> = (0..256u64)
+            .map(|i| build.hash_one(0x1000_0000 + i * 0x1000) & 0xFF)
+            .collect();
+        assert!(low.len() > 128, "only {} distinct low bytes", low.len());
+    }
 
     #[test]
     fn rejects_null_host_func_ptr_and_clears_chain_slots_on_invalidation() {

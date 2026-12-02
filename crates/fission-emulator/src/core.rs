@@ -89,6 +89,10 @@ pub struct Emulator {
 
     /// USEROP id → name table extracted from the Sleigh compiled frontend.
     pub userop_map: BTreeMap<u32, String>,
+    /// The frontend userop table already merged into `userop_map`, by
+    /// address: every decode returns the same shared table, and walking it
+    /// per instruction cost more than the decode.
+    registered_userops: usize,
 
     /// Count of executed instructions.
     pub inst_count: u64,
@@ -510,6 +514,7 @@ impl Emulator {
             snapshot_triggers: Vec::new(),
             trace: ExecutionTrace::disabled(),
             userop_map,
+            registered_userops: 0,
             inst_count: 0,
             max_inst: None,
             pcode_ops: 0,
@@ -2949,13 +2954,17 @@ impl Emulator {
                 .decode_and_lift_with_context_override(&bytes_vec, cur, self.decode_context)
                 .map_err(|e| anyhow::anyhow!("Decode/lift failed at 0x{:X}: {:#}", cur, e))?;
 
-            for (id, name) in details.userops.iter() {
-                if !self.userop_map.contains_key(id) {
-                    self.userop_map.insert(*id, name.clone());
-                    if crate::arch::vector::is_known_vector_userop(name)
-                        && let Some(jit) = self.jit.as_mut()
-                    {
-                        jit.add_vector_userop_id(*id);
+            let table = std::sync::Arc::as_ptr(&details.userops) as usize;
+            if table != self.registered_userops {
+                self.registered_userops = table;
+                for (id, name) in details.userops.iter() {
+                    if !self.userop_map.contains_key(id) {
+                        self.userop_map.insert(*id, name.clone());
+                        if crate::arch::vector::is_known_vector_userop(name)
+                            && let Some(jit) = self.jit.as_mut()
+                        {
+                            jit.add_vector_userop_id(*id);
+                        }
                     }
                 }
             }
@@ -3095,6 +3104,13 @@ impl Emulator {
             }
         }
 
+        let interpreting = self.force_interpreter || self.jit.is_none();
+        if interpreting && let Some(block) = self.jit_cache.lookup_decoded(self.pc) {
+            self.metrics.tbs_cache_hits += 1;
+            self.active_block_revision = self.jit_cache.block_revision(self.pc);
+            return self.run_prepared_interpreted(&block);
+        }
+
         let insns = self.collect_translation_block().map_err(|e| {
             self.metrics.decode_errors += 1;
             self.trace.push(TraceEntry::DecodeError {
@@ -3140,9 +3156,18 @@ impl Emulator {
         // Interpret when asked to, when there is no JIT for this host, or when
         // the JIT declines this particular block. Compiling is the fast path,
         // not the only one.
-        if self.force_interpreter || self.jit.is_none() {
+        if interpreting {
             self.active_block_revision = code_revision;
-            return self.run_block_interpreted(&insns);
+            let block = std::sync::Arc::new(crate::interp::PreparedBlock::new(
+                insns,
+                self.state.register_space(),
+                self.state.unique_space(),
+            )?);
+            self.jit_cache.insert_decoded(start_pc, block.clone());
+            if let Some(rev) = code_revision {
+                self.jit_cache.set_block_revision(start_pc, rev);
+            }
+            return self.run_prepared_interpreted(&block);
         }
 
         let observe = self.observe;
@@ -3232,7 +3257,17 @@ impl Emulator {
     /// Interpret one block and settle `pc`, matching `run_instruction`'s
     /// contract: `Ok(false)` means the run should stop.
     fn run_block_interpreted(&mut self, insns: &[crate::jit::compiler::GuestInsn]) -> Result<bool> {
+        let block = crate::interp::PreparedBlock::new(
+            insns.to_vec(),
+            self.state.register_space(),
+            self.state.unique_space(),
+        )?;
+        self.run_prepared_interpreted(&block)
+    }
+
+    fn run_prepared_interpreted(&mut self, block: &crate::interp::PreparedBlock) -> Result<bool> {
         use crate::interp::InterpExit;
+        let insns = &block.insns[..];
         if !self.observers.is_empty() && !insns.is_empty() {
             let entry_pc = insns[0].pc;
             if self
@@ -3246,7 +3281,7 @@ impl Emulator {
             }
         }
         self.interpreted_blocks = self.interpreted_blocks.saturating_add(1);
-        let exit = match self.interpret_translation_block(insns) {
+        let exit = match self.interpret_prepared_block(block) {
             Ok(exit) => exit,
             Err(error) => {
                 self.finish_block_observation(true);

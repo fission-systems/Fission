@@ -41,6 +41,79 @@ pub enum InterpExit {
     Halt,
 }
 
+/// A translation block flattened for the interpreter: built once when the
+/// block is decoded and reused every time it runs.
+pub struct PreparedBlock {
+    pub insns: Vec<GuestInsn>,
+    entry_pc: u64,
+    fallthrough: u64,
+    flat: Vec<PcodeOp>,
+    /// Op index → the guest PCs of every instruction starting there.
+    ///
+    /// A list per index, not one PC: an instruction can lift to no p-code
+    /// (x86 `nop dword ptr [rax]`), and then it shares its start index with
+    /// the next one. Taking just the first, or just the last, loses a real
+    /// instruction from the count and from anything watching.
+    starts_at: Vec<Vec<(u64, u32)>>,
+    instruction_fallthroughs: std::collections::HashMap<u64, u64>,
+    /// The registers each instruction that can fault writes, by its PC.
+    checkpoints: std::collections::HashMap<u64, Vec<(u64, u32)>>,
+}
+
+impl PreparedBlock {
+    pub fn new(insns: Vec<GuestInsn>, register: u64, unique: u64) -> Result<Self> {
+        if insns.is_empty() {
+            bail!("interpreter: empty translation block");
+        }
+        let entry_pc = insns[0].pc;
+        let instruction_fallthroughs = insns
+            .iter()
+            .map(|insn| (insn.pc, insn.pc.wrapping_add(u64::from(insn.len))))
+            .collect();
+        let fallthrough = {
+            let last = &insns[insns.len() - 1];
+            last.pc.wrapping_add(u64::from(last.len))
+        };
+        let mut checkpoints = std::collections::HashMap::new();
+        for insn in &insns {
+            if crate::jit::compiler::insn_may_fault(&insn.ops, register, unique) {
+                checkpoints.insert(
+                    insn.pc,
+                    crate::jit::compiler::insn_register_writes(&insn.ops, register),
+                );
+            }
+        }
+        // Same flattening the JIT does, so relative branch targets mean the
+        // same thing in both engines.
+        let mut flat: Vec<PcodeOp> = Vec::new();
+        let mut starts_at: Vec<Vec<(u64, u32)>> = Vec::new();
+        for insn in &insns {
+            let base = flat.len();
+            while starts_at.len() <= base {
+                starts_at.push(Vec::new());
+            }
+            starts_at[base].push((insn.pc, insn.len));
+            for (local_i, op) in insn.ops.iter().enumerate() {
+                let mut op = op.clone();
+                remap_relative_branches(&mut op, base, local_i, insn.ops.len());
+                flat.push(op);
+            }
+        }
+        while starts_at.len() <= flat.len() {
+            starts_at.push(Vec::new());
+        }
+        Ok(Self {
+            insns,
+            entry_pc,
+            fallthrough,
+            flat,
+            starts_at,
+            instruction_fallthroughs,
+            checkpoints,
+        })
+    }
+}
+
 impl Emulator {
     /// Run one translation block by interpreting its p-code.
     ///
@@ -57,59 +130,23 @@ impl Emulator {
     }
 
     pub fn interpret_translation_block(&mut self, insns: &[GuestInsn]) -> Result<InterpExit> {
-        if insns.is_empty() {
-            bail!("interpreter: empty translation block");
-        }
-        let entry_pc = insns[0].pc;
-        let instruction_fallthroughs = insns
-            .iter()
-            .map(|insn| (insn.pc, insn.pc.wrapping_add(u64::from(insn.len))))
-            .collect::<std::collections::HashMap<_, _>>();
-        let fallthrough = {
-            let last = &insns[insns.len() - 1];
-            last.pc.wrapping_add(u64::from(last.len))
-        };
+        let block = PreparedBlock::new(
+            insns.to_vec(),
+            self.state.register_space(),
+            self.state.unique_space(),
+        )?;
+        self.interpret_prepared_block(&block)
+    }
 
-        // Same flattening the JIT does, so relative branch targets mean the
-        // same thing in both engines.
-        let mut flat: Vec<PcodeOp> = Vec::new();
-        // Op index → the guest PCs of every instruction starting there.
-        //
-        // A list per index, not one PC: an instruction can lift to no p-code
-        // (x86 `nop dword ptr [rax]`), and then it shares its start index with
-        // the next one. Taking just the first, or just the last, loses a real
-        // instruction from the count and from anything watching.
-        let mut starts_at: Vec<Vec<(u64, u32)>> = Vec::new();
-        // The registers each instruction that can fault writes, by its PC:
-        // the same instructions, and the same registers, the JIT notes.
-        let mut checkpoints: std::collections::HashMap<u64, Vec<(u64, u32)>> =
-            std::collections::HashMap::new();
-        if self.state.enforce_page_faults {
-            let (register, unique) = (self.state.register_space(), self.state.unique_space());
-            for insn in insns {
-                if crate::jit::compiler::insn_may_fault(&insn.ops, register, unique) {
-                    checkpoints.insert(
-                        insn.pc,
-                        crate::jit::compiler::insn_register_writes(&insn.ops, register),
-                    );
-                }
-            }
-        }
-        for insn in insns {
-            let base = flat.len();
-            while starts_at.len() <= base {
-                starts_at.push(Vec::new());
-            }
-            starts_at[base].push((insn.pc, insn.len));
-            for (local_i, op) in insn.ops.iter().enumerate() {
-                let mut op = op.clone();
-                remap_relative_branches(&mut op, base, local_i, insn.ops.len());
-                flat.push(op);
-            }
-        }
-        while starts_at.len() <= flat.len() {
-            starts_at.push(Vec::new());
-        }
+    /// Run a block whose p-code was already flattened, as the decoded-block
+    /// cache hands it back.
+    pub fn interpret_prepared_block(&mut self, block: &PreparedBlock) -> Result<InterpExit> {
+        let entry_pc = block.entry_pc;
+        let fallthrough = block.fallthrough;
+        let flat = &block.flat;
+        let starts_at = &block.starts_at;
+        let instruction_fallthroughs = &block.instruction_fallthroughs;
+        let enforce_page_faults = self.state.enforce_page_faults;
 
         if self.observe.block {
             self.notify_block(entry_pc);
@@ -125,7 +162,7 @@ impl Emulator {
             .unwrap_or(u64::MAX);
 
         while idx < flat.len() {
-            for (pc, len) in starts_at[idx].clone() {
+            for &(pc, len) in &starts_at[idx] {
                 self.pc = pc;
                 // Before counting it: a budget of N runs N instructions. This
                 // checked after, and returned without running the one it had
@@ -143,7 +180,7 @@ impl Emulator {
                 if self.observe.insn {
                     self.notify_insn(pc);
                 }
-                if let Some(writes) = checkpoints.get(&pc) {
+                if enforce_page_faults && let Some(writes) = block.checkpoints.get(&pc) {
                     self.checkpoint_instruction(writes);
                 }
             }
@@ -207,6 +244,22 @@ impl Emulator {
                 matches!(self.shadow_mode, crate::observe::ShadowMode::Symbolic)
                     .then(|| self.snapshot_symbolic_op(op));
 
+            // A write into an executable page drops the cached blocks there,
+            // as the JIT's write callback does. Not only STORE: a lifter
+            // folds a RIP-relative address into a constant, and the write is
+            // then a COPY whose output varnode is in RAM.
+            let smc_write = if op.opcode == PcodeOpcode::Store && op.inputs.len() >= 3 {
+                self.state
+                    .spaces_layout
+                    .is_ram(op.inputs[0].constant_val as u64)
+                    .then(|| (self.varnode_value(&op.inputs[1]), op.inputs[2].size))
+            } else {
+                op.output
+                    .as_ref()
+                    .filter(|out| self.state.spaces_layout.is_ram(out.space_id))
+                    .map(|out| (out.offset, out.size))
+            };
+
             let (step, unimplemented) = {
                 let mut evaluator = Evaluator::concrete(&mut self.state, &mut self.solver)
                     .with_nan_policy(self.arch.nan_policy);
@@ -215,6 +268,14 @@ impl Emulator {
             };
             if let Some(opcode) = unimplemented {
                 self.metrics.note_unimplemented(opcode);
+            }
+            if let Some((addr, size)) = smc_write {
+                for page in self.state.page_map.exec_pages_in_range(addr, size as usize) {
+                    let page = page & !0xFFF;
+                    if self.jit_cache.has_page(page) {
+                        self.jit_cache.invalidate_page(page);
+                    }
+                }
             }
 
             if let Some((addr, size, write, stored)) = pending_mem {
@@ -402,7 +463,7 @@ impl Emulator {
 
         // Trailing instructions that lifted to nothing: reached only by
         // falling out of the block, same as in the compiled path.
-        for (pc, len) in starts_at[flat.len()].clone() {
+        for &(pc, len) in &starts_at[flat.len()] {
             self.pc = pc;
             self.note_guest_instruction(pc, len);
             self.inst_count = self.inst_count.saturating_add(1);
