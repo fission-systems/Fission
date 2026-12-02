@@ -27,6 +27,7 @@ pub(crate) type HashSet<K> = std::collections::HashSet<K, rustc_hash::FxBuildHas
 pub mod admission;
 pub mod bdd;
 pub mod boolean;
+pub mod candidate_frontier;
 pub mod cfg_analysis;
 pub mod cleanup;
 pub mod collapse_driver;
