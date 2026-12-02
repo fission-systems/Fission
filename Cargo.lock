@@ -1102,7 +1102,6 @@ dependencies = [
  "fission-util",
  "flate2",
  "memmap2 0.9.11",
- "quick-xml",
  "serde",
  "serde_json",
  "thiserror",
@@ -2036,15 +2035,6 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.3",
-]
-
-[[package]]
-name = "quick-xml"
-version = "0.41.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e660451e55124f798a69a5af3f49ccfbefbd41910eefd25caf2393e1f3473ec1"
-dependencies = [
- "memchr",
 ]
 
 [[package]]
