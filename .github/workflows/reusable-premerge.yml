@@ -6,6 +6,14 @@ on:
       suite:
         required: true
         type: string
+      cli_artifact:
+        description: >-
+          Name of the Linux x86-64 `fission_cli` artifact this run already
+          built (ci.yml `release-cli`). The Linux fixtures job and the verify
+          gate download it instead of compiling the CLI again. Empty: build.
+        required: false
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -31,6 +39,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           shared-key: native-debugger-${{ runner.os }}
+          save-if: ${{ !startsWith(github.ref, 'refs/heads/gh-readonly-queue/') }}
       - uses: taiki-e/install-action@11535f61e49cc8fdbdbb5aacee608b494b699f42 # nextest
         with:
           tool: nextest
@@ -73,18 +82,14 @@ jobs:
         with:
           toolchain: stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          save-if: ${{ !startsWith(github.ref, 'refs/heads/gh-readonly-queue/') }}
       - uses: taiki-e/install-action@11535f61e49cc8fdbdbb5aacee608b494b699f42 # nextest
         with:
           tool: nextest
+      # Cached and hash-checked; exports FISSION_Z3 (.github/actions/setup-z3).
       - name: Install Z3 4.13.4
-        run: |
-          set -euo pipefail
-          archive=z3-4.13.4-x64-glibc-2.35
-          curl --fail --location --retry 3 "https://github.com/Z3Prover/z3/releases/download/z3-4.13.4/${archive}.zip" -o "$RUNNER_TEMP/z3.zip"
-          unzip -q "$RUNNER_TEMP/z3.zip" -d "$RUNNER_TEMP"
-          binary="$RUNNER_TEMP/$archive/bin/z3"
-          "$binary" -version | grep -F 'Z3 version 4.13.4'
-          echo "FISSION_Z3=$binary" >> "$GITHUB_ENV"
+        uses: ./.github/actions/setup-z3
       - name: Compare bit-vectors and arrays
         run: |
           cargo nextest run --locked --no-tests=fail --release -p fission-solver --test differential_z3 --run-ignored only \
@@ -115,6 +120,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           shared-key: native-diff-${{ matrix.os }}
+          save-if: ${{ !startsWith(github.ref, 'refs/heads/gh-readonly-queue/') }}
       - uses: taiki-e/install-action@11535f61e49cc8fdbdbb5aacee608b494b699f42 # nextest
         with:
           tool: nextest
@@ -148,35 +154,115 @@ jobs:
         os: ${{ fromJSON(inputs.suite == 'loader' && '["ubuntu-latest","macos-latest"]' || '["ubuntu-latest"]') }}
     env:
       FISSION_BENCHMARK_NO_CACHE: "1"
-      # Release speed with the checks a debug build has: integer overflow and
+      # Optimized code with the checks a debug build has: integer overflow and
       # debug assertions panic instead of wrapping silently. A plain release
       # build hid real overflows (a debug sweep found four panic sites; the
-      # ELF fuzz target found another).
-      CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS: "true"
-      CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS: "true"
+      # ELF fuzz target found another). quick-release is release without fat
+      # LTO, which changes speed, not behaviour; it is what ci.yml
+      # `release-cli` builds once for every Linux consumer.
+      CARGO_PROFILE_QUICK_RELEASE_OVERFLOW_CHECKS: "true"
+      CARGO_PROFILE_QUICK_RELEASE_DEBUG_ASSERTIONS: "true"
+      # Set by the download step when the run's shared CLI is used.
+      SHARED_CLI: ${{ matrix.os == 'ubuntu-latest' && inputs.cli_artifact != '' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
       - uses: ./.github/actions/setup-utils
+      - name: Download the CLI this run built
+        if: env.SHARED_CLI == 'true'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: ${{ inputs.cli_artifact }}
+          path: ${{ runner.temp }}/cli
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        if: env.SHARED_CLI != 'true'
         with:
           toolchain: stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        if: env.SHARED_CLI != 'true'
         with:
           shared-key: premerge-fixtures-${{ runner.os }}
-      - name: Build release CLI
-        run: cargo build --locked --release -p fission-cli
+          save-if: ${{ !startsWith(github.ref, 'refs/heads/gh-readonly-queue/') }}
+      - name: Build the CLI
+        if: env.SHARED_CLI != 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo build --locked --profile quick-release -p fission-cli
+          echo "CLI=$PWD/target/quick-release/fission_cli" >> "$GITHUB_ENV"
+      - name: Use the downloaded CLI
+        if: env.SHARED_CLI == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          chmod +x "$RUNNER_TEMP/cli/fission_cli"
+          "$RUNNER_TEMP/cli/fission_cli" --version
+          echo "CLI=$RUNNER_TEMP/cli/fission_cli" >> "$GITHUB_ENV"
       - name: Check ELF and PE fixtures
         if: runner.os == 'Linux'
         run: |
-          python3 scripts/ci/decompiler_smoke.py target/release/fission_cli crates/fission-sleigh/testdata/a64_csel_select.so --symbol sel_two
-          python3 scripts/ci/decompiler_smoke.py target/release/fission_cli crates/fission-loader/testdata/x64_pdb_struct_test.exe --symbol start
+          python3 scripts/ci/decompiler_smoke.py "$CLI" crates/fission-sleigh/testdata/a64_csel_select.so --symbol sel_two
+          python3 scripts/ci/decompiler_smoke.py "$CLI" crates/fission-loader/testdata/x64_pdb_struct_test.exe --symbol start
       - name: Check x86-64 ELF fixture
         if: inputs.suite == 'decompiler'
-        run: python3 scripts/ci/decompiler_smoke.py target/release/fission_cli crates/fission-sleigh/testdata/x64_stale_arg_register.elf
+        run: python3 scripts/ci/decompiler_smoke.py "$CLI" crates/fission-sleigh/testdata/x64_stale_arg_register.elf
       - name: Check Mach-O fixture
         if: runner.os == 'macOS'
         run: |
           clang -O0 -g .github/fixtures/test_functions.c -o "$RUNNER_TEMP/macho-smoke"
-          python3 scripts/ci/decompiler_smoke.py target/release/fission_cli "$RUNNER_TEMP/macho-smoke" --symbol main
+          python3 scripts/ci/decompiler_smoke.py "$CLI" "$RUNNER_TEMP/macho-smoke" --symbol main
+
+  # `fission_cli verify` over checked-in fixtures (.github/verify-gate/): the
+  # decompiled code against the machine code it came from, in Fission's own
+  # emulator (sandboxed; nothing runs on the host) and solver. Fails on a
+  # divergence missing from baseline.txt and on a baseline entry that no
+  # longer reproduces (scripts/ci/verify_gate.py). z3 is not involved: it
+  # checks the solver itself, in the `solver` suite.
+  verify:
+    if: inputs.suite == 'verify'
+    name: Semantic verification (fission_cli verify)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-utils
+      - name: Refuse to run without the run's CLI
+        if: inputs.cli_artifact == ''
+        run: |
+          echo "::error::the verify suite needs cli_artifact (ci.yml release-cli)"
+          exit 1
+      - name: Download the CLI this run built
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: ${{ inputs.cli_artifact }}
+          path: ${{ runner.temp }}/cli
+      - name: Verify the fixtures
+        shell: bash
+        run: |
+          set -euo pipefail
+          chmod +x "$RUNNER_TEMP/cli/fission_cli"
+          python3 scripts/ci/verify_gate.py run --cli "$RUNNER_TEMP/cli/fission_cli" --out verify-results
+      - name: Compare with the baseline
+        if: ${{ !cancelled() }}
+        run: python3 scripts/ci/verify_gate.py check --out verify-results
+      - name: Keep the results
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: verify-gate-results
+          path: verify-results
+          if-no-files-found: ignore
+          retention-days: 14
+      # The defect-evidence- prefix is what the Sentry defect reporter reads
+      # (`*.verify.jsonl` + `.meta.json`, sentry_defects.py).
+      - name: Keep the results for the defect reporter
+        if: ${{ failure() && github.event_name != 'pull_request' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: defect-evidence-verify-gate
+          path: verify-results
+          if-no-files-found: ignore
+          retention-days: 14

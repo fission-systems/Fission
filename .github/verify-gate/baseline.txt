@@ -1,0 +1,16 @@
+# Known divergences `fission_cli verify` reports on the gate's fixtures
+# (.github/verify-gate/manifest.txt). Only `diverged` is listed: suspect,
+# unsupported, inconclusive, harness and decompile errors are counted in the
+# report but are not defects.
+#
+# One line per function and tier: <binary> <address> <tier> #<issue> <reason>
+#   binary   as listed in manifest.txt
+#   address  lower-case 0x hex, as `verify --all` prints it
+#   tier     concrete | ground_truth | symbolic
+#
+# The gate fails on a divergence not listed here and on an entry that no
+# longer reproduces: a fix removes its line in the same change. Regenerate the
+# lines (keeping existing notes) from a run's results with
+#   python3 scripts/ci/verify_gate.py baseline --out <verify-gate-results dir>
+# Results come from the Linux x86-64 runner; reproduce one with
+#   fission_cli verify <binary> --addr <address> --tier <tier with -> --json
