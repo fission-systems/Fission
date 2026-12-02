@@ -219,6 +219,7 @@ pub fn normalize_legacy(cli: LegacyCliArgs) -> ParsedOneShotArgs {
         compiler_id: cli.compiler_id,
         profile: cli.profile,
         layer: None,
+        output_language: fission_decompiler::OutputLanguage::C,
         prehir: false,
         engine: cli.engine,
         output: cli.output,
