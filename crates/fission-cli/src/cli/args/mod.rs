@@ -433,6 +433,16 @@ struct CliArgs {
     #[arg(long = "arch", global = true, value_name = "ARCH")]
     arch: Option<String>,
 
+    /// Which member of an `ar` archive (`.a`, `.rlib`, `.lib`) to analyse
+    ///
+    /// An archive holds object files, and every command sees one of them.
+    /// `info` on the archive itself lists the members; without this, any
+    /// other command refuses the archive. A name that several members share
+    /// takes `NAME@N` for the N-th of them. In a universal archive the
+    /// member is taken from the `--arch` slice (or the preferred one).
+    #[arg(long = "member", global = true, value_name = "NAME")]
+    member: Option<String>,
+
     /// Load the file as a raw image (firmware, shellcode, a memory dump)
     /// mapped at this address, instead of parsing a container format.
     ///
@@ -1579,6 +1589,7 @@ where
         fission_core::resource_roots::set_cli_signature_paths(cli.signature_path.clone());
         let language_override = cli.language.clone();
         let arch = cli.arch.clone();
+        let member = cli.member.clone();
         let raw_base = cli.raw_base;
         let raw_entry = cli.raw_entry;
         let analysis_db = cli.analysis_db.clone();
@@ -1588,6 +1599,7 @@ where
             ParsedInvocation::OneShot(mut parsed) => {
                 parsed.args.language_override = language_override.clone();
                 parsed.args.arch = arch.clone();
+                parsed.args.member = member.clone();
                 parsed.args.raw_base = raw_base;
                 parsed.args.raw_entry = raw_entry;
                 parsed.args.analysis_db = analysis_db.clone();
@@ -1613,6 +1625,7 @@ where
             &invocation,
             language_override.as_deref(),
             arch.as_deref(),
+            member.as_deref(),
             analysis_db.as_deref(),
             no_analysis_db,
         )
@@ -1625,7 +1638,7 @@ where
     } else {
         let invocation =
             ParsedInvocation::OneShot(normalize_legacy(LegacyCliArgs::parse_from(argv)));
-        for warning in ignored_option_warnings(&invocation, None, None, None, false) {
+        for warning in ignored_option_warnings(&invocation, None, None, None, None, false) {
             eprintln!("{warning}");
         }
         invocation
@@ -1643,6 +1656,7 @@ fn ignored_option_warnings(
     invocation: &ParsedInvocation,
     language: Option<&str>,
     arch: Option<&str>,
+    member: Option<&str>,
     analysis_db: Option<&std::path::Path>,
     no_analysis_db: bool,
 ) -> Vec<String> {
@@ -1708,6 +1722,9 @@ fn ignored_option_warnings(
             }
             if arch.is_some() {
                 ignored("--arch", command);
+            }
+            if member.is_some() {
+                ignored("--member", command);
             }
             if no_analysis_db {
                 ignored("--no-db", command);
