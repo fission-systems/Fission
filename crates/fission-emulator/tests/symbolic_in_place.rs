@@ -59,7 +59,6 @@ fn build(code: &[u8]) -> (Emulator, u64) {
     let mut emu = Emulator::new(state, binary, sleigh, arch, Box::new(LinuxEnv::new()))
         .expect("emulator")
         .with_max_inst(Some(4096));
-    emu.force_interpreter = true;
     emu.apply_linux_image(info).expect("image");
     emu.seed_stdin(b"A");
     emu.set_shadow_mode(ShadowMode::Symbolic);

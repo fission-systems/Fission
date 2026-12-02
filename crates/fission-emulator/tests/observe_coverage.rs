@@ -212,39 +212,32 @@ fn memory_observation_reports_the_accesses_a_run_makes() {
         }
     }
 
-    for interpret in [false, true] {
-        let mut emu = build(4096);
-        emu.force_interpreter = interpret;
-        emu.add_observer(Box::new(MemLog::default()));
-        let _ = emu.run();
+    let mut emu = build(4096);
+    emu.add_observer(Box::new(MemLog::default()));
+    let _ = emu.run();
 
-        let observers = emu.take_observers();
-        let log = observers
-            .iter()
-            .find_map(|o| o.as_any().downcast_ref::<MemLog>())
-            .expect("memory log");
-        let engine = if interpret { "interpreter" } else { "jit" };
+    let observers = emu.take_observers();
+    let log = observers
+        .iter()
+        .find_map(|o| o.as_any().downcast_ref::<MemLog>())
+        .expect("memory log");
 
-        assert!(
-            !log.events.is_empty(),
-            "{engine}: a run that pushes a stack frame reported no memory access"
-        );
-        assert!(
-            log.events.iter().any(|(_, _, write, _)| *write),
-            "{engine}: reads only -- a call pushes a return address"
-        );
-        assert!(
-            log.events.iter().any(|(_, _, write, _)| !*write),
-            "{engine}: writes only -- a return pops one back"
-        );
-        // Every access has to name a plausible guest address and a width a
-        // varnode can have. A zero-size access is a report of nothing.
-        for (addr, size, _, _) in &log.events {
-            assert!(*addr != 0, "{engine}: an access at address zero");
-            assert!(
-                *size > 0 && *size <= 16,
-                "{engine}: implausible access width {size}"
-            );
-        }
+    assert!(
+        !log.events.is_empty(),
+        "a run that pushes a stack frame reported no memory access"
+    );
+    assert!(
+        log.events.iter().any(|(_, _, write, _)| *write),
+        "reads only -- a call pushes a return address"
+    );
+    assert!(
+        log.events.iter().any(|(_, _, write, _)| !*write),
+        "writes only -- a return pops one back"
+    );
+    // Every access has to name a plausible guest address and a width a
+    // varnode can have. A zero-size access is a report of nothing.
+    for (addr, size, _, _) in &log.events {
+        assert!(*addr != 0, "an access at address zero");
+        assert!(*size > 0 && *size <= 16, "implausible access width {size}");
     }
 }

@@ -153,6 +153,14 @@ impl AddressSpace {
     /// is an atomic refcount check, and the byte loop ran it once per byte of
     /// every store.
     pub fn write(&mut self, addr: u64, data: &[u8]) -> Result<()> {
+        self.write_inner(addr, data, true)
+    }
+
+    pub fn write_concrete_only(&mut self, addr: u64, data: &[u8]) -> Result<()> {
+        self.write_inner(addr, data, false)
+    }
+
+    fn write_inner(&mut self, addr: u64, data: &[u8], clear_shadow: bool) -> Result<()> {
         let ps = self.page_size as usize;
         let page_mask = self.page_size - 1;
         let mut done = 0usize;
@@ -167,9 +175,11 @@ impl AddressSpace {
                 }
                 MemoryPage::Symbolic { concrete, shadow } => {
                     Arc::make_mut(concrete)[offset..offset + take].copy_from_slice(chunk);
-                    // Concrete bytes replace whatever the shadow said about
-                    // them, byte for byte.
-                    Arc::make_mut(shadow)[offset..offset + take].fill(None);
+                    if clear_shadow {
+                        // Concrete bytes replace whatever the shadow said about
+                        // them, byte for byte.
+                        Arc::make_mut(shadow)[offset..offset + take].fill(None);
+                    }
                 }
                 // A concrete write to an array-theory page is not modelled;
                 // it was ignored before this and still is.
@@ -304,17 +314,15 @@ pub struct MachineState {
     #[serde(skip)]
     pub reg_cache_misses: u64,
 
-    /// Contiguous host-side register file for zero-callout JIT loads/stores.
-    /// Mirrors the low `HOST_REG_FILE_SIZE` bytes of register space.
+    /// Register space, as one flat array: the low `HOST_REG_FILE_SIZE` bytes
+    /// of it are stored here and nowhere else.
     ///
-    /// Serialised with the rest: the JIT writes registers here and nowhere
-    /// else, so a snapshot saved without it lost every register a compiled
-    /// block had set -- and loaded back as an empty slice, which the first
+    /// Serialised with the rest: a snapshot saved without it lost every
+    /// register -- and loaded back as an empty slice, which the first
     /// register access then indexed past.
     pub host_reg_file: Box<[u8]>,
 }
 
-/// Bytes of register space mirrored for zero-callout JIT access.
 /// How much of register space is mirrored in the flat host array.
 ///
 /// Large enough for every architecture this emulator runs, which is what makes
@@ -371,12 +379,6 @@ impl MachineState {
         self.host_reg_file.fill(0);
     }
 
-    /// Stable host pointer for JIT register-file loads (valid for emulator lifetime).
-    #[inline]
-    pub fn host_reg_file_ptr(&mut self) -> *mut u8 {
-        self.host_reg_file.as_mut_ptr()
-    }
-
     #[inline]
     pub fn host_reg_in_range(&self, offset: u64, size: usize) -> bool {
         usize::try_from(offset)
@@ -385,10 +387,9 @@ impl MachineState {
             .is_some_and(|end| end <= self.host_reg_file.len())
     }
 
-    /// Give the register mirror the size the JIT compiles against. Compiled
-    /// code addresses it as a flat `HOST_REG_FILE_SIZE` array, so one of any
-    /// other length -- a state from somewhere that did not carry it -- is
-    /// replaced, keeping what it held.
+    /// Give the register file its full `HOST_REG_FILE_SIZE`: one of any other
+    /// length -- a state from somewhere that did not carry it -- is replaced,
+    /// keeping what it held.
     pub fn normalize_host_reg_file(&mut self) {
         if self.host_reg_file.len() != HOST_REG_FILE_SIZE {
             let mut mirror = vec![0u8; HOST_REG_FILE_SIZE];
@@ -434,8 +435,8 @@ impl MachineState {
 
     /// Read into a caller's buffer, without allocating.
     ///
-    /// The JIT's memory callback wants at most eight bytes and used to get a
-    /// freshly allocated `Vec` for every one, which put `malloc`/`free` at the
+    /// A register read wants at most eight bytes and used to get a freshly
+    /// allocated `Vec` for every one, which put `malloc`/`free` at the
     /// top of the profile in a loop that reads a single register slot.
     ///
     /// The register slot cache went at the same time. `host_reg_file` *is*
@@ -682,6 +683,8 @@ impl MachineState {
         }
     }
 
+    /// Write concrete bytes into `space_id`. A concrete write clears the
+    /// shadow of the bytes it overwrites.
     pub fn write_space(&mut self, space_id: u64, addr: u64, data: &[u8]) -> Result<()> {
         if space_id == 0 {
             bail!("Attempted to write to const space");

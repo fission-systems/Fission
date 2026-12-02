@@ -32,7 +32,7 @@ use fission_pcode_ir::ir::{PcodeOp, PcodeOpcode};
 use serde::Serialize;
 
 use crate::cfg::{CodeIndex, Flow, Insn};
-use crate::machine::{Engine, Program};
+use crate::machine::Program;
 use crate::trace::{Access, Trace};
 
 /// An abstract location.
@@ -273,7 +273,7 @@ pub fn slice(program: &Program, trace: &Trace) -> Result<StaticSliceResult> {
             functions.insert(start);
         }
     }
-    let probe = program.fresh(Engine::Interpreter)?;
+    let probe = program.fresh()?;
     let abi = SyscallAbi::for_arch(&probe.emu.arch);
     let syscall_regs: Vec<(u64, u32)> = std::iter::once(abi.number)
         .chain(abi.args.iter().copied())

@@ -1060,7 +1060,7 @@ mod tests {
     #[test]
     fn resume_from_same_file_preserves_existing_rows_and_appends_remaining() {
         let binary = two_function_binary();
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = fission_util::tempdir::tempdir().expect("tempdir");
         let rows_path = dir.path().join("rows.jsonl");
         let summary_path = dir.path().join("summary.json");
 
@@ -1108,7 +1108,7 @@ mod tests {
     #[test]
     fn resume_from_separate_file_copies_prior_rows_and_emits_remaining() {
         let binary = two_function_binary();
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = fission_util::tempdir::tempdir().expect("tempdir");
         let partial_path = dir.path().join("partial.jsonl");
         let partial_summary = dir.path().join("partial-summary.json");
         let full_path = dir.path().join("full.jsonl");
@@ -1150,7 +1150,7 @@ mod tests {
     #[test]
     fn missing_resume_file_fails_without_truncating_output() {
         let binary = two_function_binary();
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = fission_util::tempdir::tempdir().expect("tempdir");
         let output_path = dir.path().join("existing.jsonl");
         let summary_path = dir.path().join("summary.json");
         fs::write(&output_path, "keep-me\n").expect("seed output");

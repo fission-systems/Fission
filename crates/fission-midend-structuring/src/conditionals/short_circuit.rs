@@ -8,7 +8,32 @@ use crate::host::StructuringHost;
 use crate::linear_types::{LinearExit, LoweredTerminator, structuring_diag_enabled};
 use fission_midend_core::ir::MlilPreviewError;
 use fission_midend_prehir::util::{fold_logical_chain, negate_expr, simplify_logical_expr};
-use fission_midend_prehir::{PreHirBinaryOp, PreHirStmt};
+use fission_midend_prehir::{PreHirBinaryOp, PreHirExpr, PreHirStmt};
+
+/// Fold `prefix` into `cond` only when every assigned variable is read solely
+/// inside `cond` and never read along any successor path out of `block_idx`.
+fn fold_checked_condition_prefix(
+    host: &mut impl StructuringHost,
+    block_idx: usize,
+    prefix: &[PreHirStmt],
+    cond: PreHirExpr,
+) -> Result<Option<PreHirExpr>, MlilPreviewError> {
+    if prefix.is_empty() {
+        return Ok(Some(cond));
+    }
+    let Some(folded) = fold_prefix_into_cond(prefix, &cond) else {
+        host.bump_condition_fold_rejected_side_effect();
+        return Ok(None);
+    };
+    let prefix_unread = host.lower_observed(|observed| {
+        crate::switch::assignments_go_unread(observed, block_idx, prefix)
+    })?;
+    if !prefix_unread {
+        host.bump_condition_fold_rejected_side_effect();
+        return Ok(None);
+    }
+    Ok(Some(folded))
+}
 
 /// Dispatch short-circuit or / and-else / and patterns at `idx`.
 pub fn try_lower_short_circuit_if(
@@ -70,14 +95,9 @@ pub fn try_lower_short_circuit_and(
         else {
             return Ok(None);
         };
-        let cond = if chain_prefix.is_empty() {
-            cond
-        } else {
-            let Some(folded) = fold_prefix_into_cond(&chain_prefix, &cond) else {
-                host.bump_condition_fold_rejected_side_effect();
-                return Ok(None);
-            };
-            folded
+        let Some(cond) = fold_checked_condition_prefix(host, current_idx, &chain_prefix, cond)?
+        else {
+            return Ok(None);
         };
         if false_target != Some(host.block_target_key(next_idx)) {
             return Ok(None);
@@ -179,14 +199,9 @@ pub fn try_lower_short_circuit_and_else(
         else {
             return Ok(None);
         };
-        let cond = if chain_prefix.is_empty() {
-            cond
-        } else {
-            let Some(folded) = fold_prefix_into_cond(&chain_prefix, &cond) else {
-                host.bump_condition_fold_rejected_side_effect();
-                return Ok(None);
-            };
-            folded
+        let Some(cond) = fold_checked_condition_prefix(host, current_idx, &chain_prefix, cond)?
+        else {
+            return Ok(None);
         };
         if false_target != Some(host.block_target_key(next_idx)) {
             return Ok(None);
@@ -393,14 +408,8 @@ pub fn try_lower_short_circuit_or(
         else {
             return Ok(None);
         };
-        let cond = if next_prefix.is_empty() {
-            cond
-        } else {
-            let Some(folded) = fold_prefix_into_cond(&next_prefix, &cond) else {
-                host.bump_condition_fold_rejected_side_effect();
-                return Ok(None);
-            };
-            folded
+        let Some(cond) = fold_checked_condition_prefix(host, next_idx, &next_prefix, cond)? else {
+            return Ok(None);
         };
         conds.push(cond);
         let Some(chain_next_idx) = host.fallthrough_index(next_idx) else {
@@ -410,5 +419,817 @@ pub fn try_lower_short_circuit_or(
             return Ok(None);
         }
         next_idx = chain_next_idx;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        try_lower_short_circuit_and, try_lower_short_circuit_and_else, try_lower_short_circuit_or,
+    };
+    use crate::HashSet;
+    use crate::cfg_analysis::{CfgFactCache, DomTree};
+    use crate::host::StructuringHost;
+    use crate::linear_types::{LinearExit, LoweredTerminator};
+    use crate::loop_analysis::LoopBody;
+    use fission_midend_core::ir::{MlilPreviewError, MlilPreviewOptions, NirType, ResourceUsage};
+    use fission_midend_prehir::{PreHirBinaryOp, PreHirExpr, PreHirLValue, PreHirStmt};
+
+    struct MockShortCircuitHost {
+        successors: Vec<Vec<usize>>,
+        predecessors: Vec<Vec<usize>>,
+        cfg_facts: CfgFactCache,
+        dom_tree: DomTree,
+        fas_virtual_edges: Vec<(usize, usize)>,
+        irreducible_edges: HashSet<(usize, usize)>,
+        virtual_block_map: Vec<usize>,
+        loop_bodies: Vec<LoopBody>,
+        follow_blocks: Vec<Option<usize>>,
+        active_switch_targets: HashSet<usize>,
+        options: MlilPreviewOptions,
+        work_counter: std::rc::Rc<std::cell::Cell<u64>>,
+        resource_usage: std::rc::Rc<ResourceUsage>,
+        block_addrs: Vec<u64>,
+        stmts: Vec<Vec<PreHirStmt>>,
+        terminators: Vec<LoweredTerminator>,
+        shared_exits: std::collections::BTreeMap<(usize, usize), LinearExit>,
+        rejected_side_effect_bumps: usize,
+    }
+
+    impl MockShortCircuitHost {
+        fn new(
+            block_addrs: Vec<u64>,
+            successors: Vec<Vec<usize>>,
+            stmts: Vec<Vec<PreHirStmt>>,
+            terminators: Vec<LoweredTerminator>,
+            shared_exits: std::collections::BTreeMap<(usize, usize), LinearExit>,
+        ) -> Self {
+            let mut predecessors = vec![Vec::new(); successors.len()];
+            for (u, succs) in successors.iter().enumerate() {
+                for &v in succs {
+                    predecessors[v].push(u);
+                }
+            }
+            let cfg_facts = CfgFactCache::analyze(&successors, &predecessors);
+            let dom_tree = cfg_facts.dominators().clone();
+            let n = successors.len();
+            Self {
+                successors,
+                predecessors,
+                cfg_facts,
+                dom_tree,
+                fas_virtual_edges: Vec::new(),
+                irreducible_edges: HashSet::default(),
+                virtual_block_map: (0..n).collect(),
+                loop_bodies: Vec::new(),
+                follow_blocks: vec![None; n],
+                active_switch_targets: HashSet::default(),
+                options: MlilPreviewOptions::default(),
+                work_counter: std::rc::Rc::new(std::cell::Cell::new(0)),
+                resource_usage: std::rc::Rc::new(ResourceUsage::default()),
+                block_addrs,
+                stmts,
+                terminators,
+                shared_exits,
+                rejected_side_effect_bumps: 0,
+            }
+        }
+    }
+
+    impl StructuringHost for MockShortCircuitHost {
+        fn successors(&self) -> &[Vec<usize>] {
+            &self.successors
+        }
+        fn predecessors(&self) -> &[Vec<usize>] {
+            &self.predecessors
+        }
+        fn successors_mut(&mut self) -> &mut Vec<Vec<usize>> {
+            &mut self.successors
+        }
+        fn predecessors_mut(&mut self) -> &mut Vec<Vec<usize>> {
+            &mut self.predecessors
+        }
+        fn block_count(&self) -> usize {
+            self.successors.len()
+        }
+        fn cfg_facts(&self) -> &CfgFactCache {
+            &self.cfg_facts
+        }
+        fn cfg_facts_mut(&mut self) -> &mut CfgFactCache {
+            &mut self.cfg_facts
+        }
+        fn refresh_cfg_fact_cache(&mut self) {
+            self.cfg_facts = CfgFactCache::analyze(&self.successors, &self.predecessors);
+        }
+        fn dom_tree(&self) -> &DomTree {
+            &self.dom_tree
+        }
+        fn set_dom_tree(&mut self, tree: DomTree) {
+            self.dom_tree = tree;
+        }
+        fn fas_virtual_edges(&self) -> &[(usize, usize)] {
+            &self.fas_virtual_edges
+        }
+        fn fas_virtual_edges_mut(&mut self) -> &mut Vec<(usize, usize)> {
+            &mut self.fas_virtual_edges
+        }
+        fn irreducible_edges(&self) -> &HashSet<(usize, usize)> {
+            &self.irreducible_edges
+        }
+        fn irreducible_edges_mut(&mut self) -> &mut HashSet<(usize, usize)> {
+            &mut self.irreducible_edges
+        }
+        fn virtual_block_map(&self) -> &[usize] {
+            &self.virtual_block_map
+        }
+        fn loop_bodies(&self) -> &[LoopBody] {
+            &self.loop_bodies
+        }
+        fn set_loop_bodies(&mut self, bodies: Vec<LoopBody>) {
+            self.loop_bodies = bodies;
+        }
+        fn follow_blocks(&self) -> &[Option<usize>] {
+            &self.follow_blocks
+        }
+        fn set_follow_blocks(&mut self, blocks: Vec<Option<usize>>) {
+            self.follow_blocks = blocks;
+        }
+        fn active_switch_targets(&self) -> &HashSet<usize> {
+            &self.active_switch_targets
+        }
+        fn active_switch_targets_mut(&mut self) -> &mut HashSet<usize> {
+            &mut self.active_switch_targets
+        }
+        fn options(&self) -> &MlilPreviewOptions {
+            &self.options
+        }
+        fn function_entry_address(&self) -> u64 {
+            self.block_addrs[0]
+        }
+        fn current_function_name(&self) -> Option<&str> {
+            Some("sc_test")
+        }
+        fn structuring_start(&self) -> Option<std::time::Instant> {
+            None
+        }
+        fn set_structuring_start(&mut self, _t: Option<std::time::Instant>) {}
+        fn reset_sese_region_proof_budget(&mut self) {}
+        fn structuring_total_work_counter(&self) -> std::rc::Rc<std::cell::Cell<u64>> {
+            self.work_counter.clone()
+        }
+        fn resource_usage(&self) -> std::rc::Rc<ResourceUsage> {
+            self.resource_usage.clone()
+        }
+        fn reset_structuring_total_work_counter(&mut self) {}
+        fn block_target_key(&self, idx: usize) -> u64 {
+            self.block_addrs[idx]
+        }
+        fn block_start_address(&self, idx: usize) -> u64 {
+            self.block_addrs[idx]
+        }
+        fn find_block_index_by_address(&self, address: u64) -> Option<usize> {
+            self.block_addrs.iter().position(|&a| a == address)
+        }
+        fn next_block_address(&self, idx: usize) -> Option<u64> {
+            self.block_addrs.get(idx + 1).copied()
+        }
+        fn fallthrough_index(&self, idx: usize) -> Option<usize> {
+            (idx + 1 < self.block_addrs.len()).then_some(idx + 1)
+        }
+        fn pcode_block_idx(&self, idx: usize) -> usize {
+            idx
+        }
+        fn lower_block_stmts(
+            &mut self,
+            block_idx: usize,
+        ) -> Result<Vec<PreHirStmt>, MlilPreviewError> {
+            Ok(self.stmts[block_idx].clone())
+        }
+        fn lower_block_terminator(
+            &mut self,
+            block_idx: usize,
+        ) -> Result<LoweredTerminator, MlilPreviewError> {
+            Ok(self.terminators[block_idx].clone())
+        }
+        fn lower_isolated<T, F>(&mut self, lower: F) -> Result<Option<T>, MlilPreviewError>
+        where
+            Self: Sized,
+            F: FnOnce(&mut Self) -> Result<Option<T>, MlilPreviewError>,
+        {
+            lower(self)
+        }
+        fn lower_observed<T, F>(&mut self, lower: F) -> Result<T, MlilPreviewError>
+        where
+            Self: Sized,
+            F: FnOnce(&mut Self) -> Result<T, MlilPreviewError>,
+        {
+            lower(self)
+        }
+        fn lower_virtual_exit_if_else_isolated(
+            &mut self,
+            _idx: usize,
+            _plan: crate::conditionals::VirtualExitIfElsePlan,
+            _first: crate::host::StructuredChildMap,
+            _second: crate::host::StructuredChildMap,
+        ) -> Result<Option<(PreHirStmt, usize)>, MlilPreviewError> {
+            Ok(None)
+        }
+        fn lower_rotated_while_isolated(
+            &mut self,
+            _head_idx: usize,
+            _entry_pred_idx: usize,
+        ) -> Result<Option<(PreHirStmt, usize)>, MlilPreviewError> {
+            Ok(None)
+        }
+        fn lower_return_join_expr_for_predecessor(
+            &mut self,
+            _pred_idx: usize,
+            _join_idx: usize,
+        ) -> Result<Option<PreHirExpr>, MlilPreviewError> {
+            Ok(None)
+        }
+        fn lower_linear_body(
+            &mut self,
+            start_idx: usize,
+            exit: LinearExit,
+        ) -> Result<Option<(std::rc::Rc<Vec<PreHirStmt>>, usize)>, MlilPreviewError> {
+            self.lower_linear_body_with_budget(start_idx, exit, None)
+        }
+        fn lower_linear_body_with_budget(
+            &mut self,
+            start_idx: usize,
+            exit: LinearExit,
+            _budget: Option<&mut crate::linear_types::IfLoweringBudget>,
+        ) -> Result<Option<(std::rc::Rc<Vec<PreHirStmt>>, usize)>, MlilPreviewError> {
+            if let LinearExit::Join(join_idx) = exit {
+                Ok(Some((
+                    std::rc::Rc::new(self.stmts[start_idx].clone()),
+                    join_idx,
+                )))
+            } else {
+                Ok(None)
+            }
+        }
+        fn linear_exit(&mut self, idx: usize) -> Result<Option<LinearExit>, MlilPreviewError> {
+            self.linear_exit_with_budget(idx, None)
+        }
+        fn linear_exit_with_budget(
+            &mut self,
+            idx: usize,
+            _budget: Option<&mut crate::linear_types::IfLoweringBudget>,
+        ) -> Result<Option<LinearExit>, MlilPreviewError> {
+            match &self.terminators[idx] {
+                LoweredTerminator::Goto(target) | LoweredTerminator::Fallthrough(Some(target)) => {
+                    Ok(self
+                        .find_block_index_by_address(*target)
+                        .map(LinearExit::Join))
+                }
+                _ => Ok(None),
+            }
+        }
+        fn shared_linear_exit(
+            &mut self,
+            lhs_idx: usize,
+            rhs_idx: usize,
+        ) -> Result<Option<LinearExit>, MlilPreviewError> {
+            Ok(self.shared_exits.get(&(lhs_idx, rhs_idx)).copied())
+        }
+        fn has_linear_body_cache(&self, _start_idx: usize, _exit: LinearExit) -> bool {
+            false
+        }
+        fn linear_body_cache_get(
+            &self,
+            _key: &crate::linear_types::LinearBodyCacheKey,
+        ) -> Option<crate::linear_types::LinearBodyCachedOutcome> {
+            None
+        }
+        fn linear_body_cache_insert(
+            &mut self,
+            _key: crate::linear_types::LinearBodyCacheKey,
+            _value: crate::linear_types::LinearBodyCachedOutcome,
+        ) {
+        }
+        fn linear_body_active_insert(
+            &mut self,
+            _key: crate::linear_types::LinearBodyCacheKey,
+        ) -> bool {
+            true
+        }
+        fn linear_body_active_remove(&mut self, _key: &crate::linear_types::LinearBodyCacheKey) {}
+        fn conditional_tail_active_insert(
+            &mut self,
+            _key: crate::linear_types::ConditionalTailKey,
+        ) -> bool {
+            true
+        }
+        fn conditional_tail_active_remove(
+            &mut self,
+            _key: &crate::linear_types::ConditionalTailKey,
+        ) {
+        }
+        fn linear_exit_cache_get(&self, _idx: usize) -> Option<Option<LinearExit>> {
+            None
+        }
+        fn linear_exit_cache_insert(&mut self, _idx: usize, _exit: Option<LinearExit>) {}
+        fn can_inline_linear_successor(
+            &self,
+            _from_idx: usize,
+            _next_idx: usize,
+            _visited: &HashSet<usize>,
+        ) -> bool {
+            false
+        }
+        fn can_inline_linear_successor_for_region(
+            &self,
+            _from_idx: usize,
+            _next_idx: usize,
+            _visited: &HashSet<usize>,
+            _exit: LinearExit,
+        ) -> bool {
+            false
+        }
+        fn is_trivial_forwarding_block(&self, _idx: usize, _next_idx: usize) -> bool {
+            false
+        }
+        fn is_trivial_linear_tail(&self, _idx: usize) -> bool {
+            false
+        }
+        fn forwarding_block_defines_return_tail_live_in(
+            &self,
+            _idx: usize,
+            _join_idx: usize,
+        ) -> bool {
+            false
+        }
+        fn record_conditional_tail_mismatch_subtype(
+            &mut self,
+            _subtype: crate::linear_types::ConditionalTailMismatchSubtype,
+        ) {
+        }
+        fn record_conditional_tail_mismatch_sample(
+            &self,
+            _origin_idx: usize,
+            _true_idx: Option<usize>,
+            _false_idx: Option<usize>,
+            _exit: LinearExit,
+            _subtype: crate::linear_types::ConditionalTailMismatchSubtype,
+            _stage: &str,
+        ) {
+        }
+        fn bump_rule_block_if_no_exit(&mut self) {}
+        fn shared_exit_for_indices(
+            &mut self,
+            _indices: &[usize],
+        ) -> Result<Option<LinearExit>, MlilPreviewError> {
+            Ok(None)
+        }
+        fn collect_jump_targets(&mut self) -> Result<HashSet<u64>, MlilPreviewError> {
+            Ok(HashSet::default())
+        }
+        fn lsda_landing_pad_labels(&self) -> HashSet<String> {
+            HashSet::default()
+        }
+        fn accept_structured_region(
+            &mut self,
+            _start_idx: usize,
+            _skip_to: usize,
+            _targeted: &HashSet<u64>,
+        ) -> bool {
+            true
+        }
+        fn record_extra_absorbed_member(&mut self, _block_idx: usize) {}
+        fn take_extra_absorbed_members(&mut self) -> Vec<usize> {
+            Vec::new()
+        }
+        fn sese_region_proof_budget_exceeded(&self) -> bool {
+            false
+        }
+        fn region_has_external_entry(&self, _region: &HashSet<usize>, _header_idx: usize) -> bool {
+            false
+        }
+        fn block_writes_nothing(&self, _block_idx: usize) -> bool {
+            false
+        }
+        fn block_only_computes(&self, _block_idx: usize) -> bool {
+            true
+        }
+        fn head_has_only_discardable_pure_ops(&self, _block_idx: usize) -> bool {
+            true
+        }
+        fn cached_terminator_branch_targets(&self, _block_idx: usize) -> Option<Vec<u64>> {
+            None
+        }
+        fn lower_linear_body_for_region_recovery_detailed(
+            &mut self,
+            _start_idx: usize,
+            _exit: LinearExit,
+            _budget: Option<&mut crate::linear_types::IfLoweringBudget>,
+        ) -> Result<crate::linear_types::LinearBodyLoweringOutcome, MlilPreviewError> {
+            unimplemented!()
+        }
+        fn record_region_body_lowering_reject_reason(
+            &mut self,
+            _reason: crate::linear_types::LinearBodyRejectReason,
+        ) {
+        }
+        fn bump_region_linearize_rejected_irreducible_cfg(&mut self) {}
+        fn bump_region_linearize_rejected_non_structuring_failure(&mut self) {}
+        fn bump_region_linearize_rejected_no_exit(&mut self) {}
+        fn bump_region_linearize_rejected_body_lowering_failed(&mut self) {}
+        fn bump_region_linearize_rejected_non_advancing(&mut self) {}
+        fn bump_region_linearize_structuring(&mut self) {}
+        fn bump_region_proof_candidate(&mut self) {}
+        fn bump_region_proof_completed(&mut self) {}
+        fn record_region_candidate(&mut self, _proof: &crate::regions::RegionProof) {}
+        fn record_selected_region(&mut self, _node: &crate::graph::StructureNode) {}
+        fn bump_guarded_tail_candidate(&mut self) {}
+        fn bump_promotion_candidate(&mut self) {}
+        fn bump_promotion_rejected_by_shape(&mut self) {}
+        fn bump_promotion_rejected_by_gate(&mut self) {}
+        fn bump_region_emit_ready_failed(&mut self) {}
+        fn bump_fas_virtual_goto(&mut self) {}
+        fn bump_select_bad_edge(&mut self) {}
+        fn bump_condition_fold_and(&mut self, _fold_count: usize) {}
+        fn bump_condition_fold_or(&mut self, _fold_count: usize) {}
+        fn bump_condition_fold_rejected_side_effect(&mut self) {
+            self.rejected_side_effect_bumps += 1;
+        }
+        fn track_loop_control_rewrite_stats(&mut self, _: usize, _: usize, _: usize) {}
+        fn bump_loop_control_explicit_reducer(&mut self) {}
+        fn bump_loop_while_subgraph_lowered(&mut self) {}
+        fn enter_loop_lowering(&mut self, _head: usize) -> bool {
+            true
+        }
+        fn leave_loop_lowering(&mut self, _head: usize) {}
+        fn bump_loop_multi_tail_dowhile_lowered(&mut self) {}
+        fn bump_loop_for_lowered(&mut self) {}
+        fn bump_loop_multi_exit_break(&mut self) {}
+        fn bump_switch_fallthrough_detected(&mut self, _count: usize) {}
+        fn bump_switch_emit_ready_failed(&mut self) {}
+        fn bump_proof_payload_direct_emit(&mut self) {}
+        fn bump_sese_child_localized_linear(&mut self) {}
+        fn invalidate_terminator_cache(&mut self, _block_idx: usize) {}
+        fn emit_ready_trace_enabled(&self) -> bool {
+            false
+        }
+        fn emit_ready_trace(&self, _message: &str) {}
+        fn guarded_tail_trace_enabled(&self) -> bool {
+            false
+        }
+        fn log_try_lower_if_reject(&self, _idx: usize, _reason: &str) {}
+        fn try_build_guarded_tail_trial(
+            &mut self,
+            _: &[PreHirStmt],
+            _: usize,
+            _: &crate::HashMap<String, usize>,
+        ) -> Option<
+            Result<
+                crate::guarded_tail::types::GuardedTailTrial,
+                crate::guarded_tail::types::GuardedTailWitnessRejection,
+            >,
+        > {
+            None
+        }
+        fn verify_guarded_tail_trial(
+            &mut self,
+            _: &[PreHirStmt],
+            _: usize,
+            _: &crate::guarded_tail::types::GuardedTailTrial,
+        ) -> crate::guarded_tail::types::GuardedTailVerification {
+            unimplemented!()
+        }
+        fn build_guarded_tail_execution_plan(
+            &mut self,
+            _: &[PreHirStmt],
+            _: usize,
+            _: &crate::guarded_tail::types::GuardedTailTrial,
+            _: &crate::guarded_tail::types::GuardedTailVerification,
+        ) -> Result<
+            crate::guarded_tail::types::GuardedTailExecutionPlan,
+            crate::guarded_tail::types::GuardedTailExecutionRejection,
+        > {
+            unimplemented!()
+        }
+        fn execute_guarded_tail_plan(
+            &mut self,
+            _: &mut Vec<PreHirStmt>,
+            _: usize,
+            _: crate::guarded_tail::types::GuardedTailTrial,
+            _: crate::guarded_tail::types::GuardedTailExecutionPlan,
+            _: PreHirExpr,
+        ) {
+        }
+        fn discover_guarded_tail_candidates_in_body(&mut self, _body: &[PreHirStmt]) {}
+        fn mark_promotion_shape_rejection(
+            &mut self,
+            _reason: crate::guarded_tail::types::PromotionShapeRejection,
+        ) {
+        }
+        fn mark_promotion_gate_rejection(
+            &mut self,
+            _reason: crate::guarded_tail::types::PromotionGateRejection,
+        ) {
+        }
+        fn mark_guarded_tail_execution_rejection(
+            &mut self,
+            _reason: crate::guarded_tail::types::GuardedTailExecutionRejection,
+        ) {
+        }
+        fn mark_guarded_tail_canonicalization_failure(
+            &mut self,
+            _failure: crate::guarded_tail::types::GuardedTailCanonicalizationFailure,
+        ) {
+        }
+        fn mark_alias_nonlocal_external_before(&mut self) {}
+        fn mark_alias_nonlocal_from_external_sites(&mut self, _: usize, _: usize, _: usize) {}
+        fn resolve_terminal_join_target(
+            &mut self,
+            _: &[PreHirStmt],
+            _: usize,
+            _: &str,
+            _: &crate::HashMap<String, usize>,
+        ) -> Option<(String, usize)> {
+            None
+        }
+        fn mark_noncanonical_layout_rejection(&mut self) {}
+        fn record_guarded_tail_blockgraph_proof(
+            &mut self,
+            _: usize,
+            _: &crate::guarded_tail::types::RegionShapeWitness,
+            _: crate::regions::BlockGraphLegalityReason,
+        ) {
+        }
+        fn guarded_tail_function_address(&self) -> u64 {
+            self.block_addrs[0]
+        }
+        fn guarded_tail_trace_emit_snapshot(&self, _: &str, _: &[PreHirStmt], _: usize) {}
+        fn bump_structuring_counter(
+            &mut self,
+            _: crate::guarded_tail::bodies::StructuringCounter,
+            _: usize,
+        ) {
+        }
+        fn alloc_temp_binding(
+            &mut self,
+            _ty: NirType,
+            _origin: Option<fission_midend_core::ir::NirBindingOrigin>,
+        ) -> String {
+            "tmp".to_string()
+        }
+        fn find_earliest_owned_join_label_with_diag(
+            &mut self,
+            _: &[PreHirStmt],
+            _: usize,
+            _: usize,
+            _: &crate::HashMap<String, usize>,
+            _: bool,
+        ) -> Option<(String, usize)> {
+            None
+        }
+        fn suffix_call_uses_preview_unsafe_callee(&self, _stmt: &PreHirStmt) -> Option<String> {
+            None
+        }
+        fn trace_suffix_unknown_call_provenance(&self, _stmt_idx: usize, _stmt: &PreHirStmt) {}
+        fn call_effect_summary_for_target(
+            &self,
+            _target: &str,
+        ) -> Option<fission_midend_core::ir::NirCallEffectSummary> {
+            None
+        }
+        fn suffix_call_provenance_facts(
+            &self,
+            _: &str,
+            _: Option<u64>,
+        ) -> crate::guarded_tail::suffix_window::SuffixCallProvenanceFacts {
+            crate::guarded_tail::suffix_window::SuffixCallProvenanceFacts::default()
+        }
+        fn note_unsupported_terminator_emit(&mut self, _block_addr: u64) {}
+        fn switch_recovery_cfg_admitted(&self, _idx: usize) -> bool {
+            false
+        }
+        fn has_same_start_address_peer(&self, _idx: usize) -> bool {
+            false
+        }
+        fn emit_unsupported_control_surface(
+            &mut self,
+            _evidence: fission_midend_core::ir::UnsupportedControlEvidence,
+            _target_expr: Option<PreHirExpr>,
+        ) -> PreHirStmt {
+            PreHirStmt::Return(None)
+        }
+    }
+
+    fn var(name: &str) -> PreHirExpr {
+        PreHirExpr::Var(name.to_string())
+    }
+
+    fn nz(expr: PreHirExpr) -> PreHirExpr {
+        PreHirExpr::Binary {
+            op: PreHirBinaryOp::Ne,
+            lhs: Box::new(expr),
+            rhs: Box::new(PreHirExpr::Const(
+                0,
+                NirType::Int {
+                    bits: 64,
+                    signed: false,
+                },
+            )),
+            ty: NirType::Bool,
+        }
+    }
+
+    fn eqz(expr: PreHirExpr) -> PreHirExpr {
+        PreHirExpr::Binary {
+            op: PreHirBinaryOp::Eq,
+            lhs: Box::new(expr),
+            rhs: Box::new(PreHirExpr::Const(
+                0,
+                NirType::Int {
+                    bits: 64,
+                    signed: false,
+                },
+            )),
+            ty: NirType::Bool,
+        }
+    }
+
+    fn assign_var(name: &str, rhs: PreHirExpr) -> PreHirStmt {
+        PreHirStmt::Assign {
+            lhs: PreHirLValue::Var(name.to_string()),
+            rhs,
+        }
+    }
+
+    #[test]
+    fn short_circuit_and_rejects_fold_when_prefix_var_is_live_in_then_or_join() {
+        let prefix = vec![assign_var(
+            "eax",
+            PreHirExpr::Load {
+                ptr: Box::new(var("p")),
+                ty: NirType::Int {
+                    bits: 32,
+                    signed: false,
+                },
+            },
+        )];
+        let terminators = vec![
+            LoweredTerminator::Cond {
+                cond: eqz(var("p")),
+                true_target: 0x1030,
+                false_target: Some(0x1010),
+            },
+            LoweredTerminator::Cond {
+                cond: eqz(var("eax")),
+                true_target: 0x1030,
+                false_target: Some(0x1020),
+            },
+            LoweredTerminator::Fallthrough(Some(0x1030)),
+            LoweredTerminator::Return(Some(var("eax"))),
+        ];
+        // Live in then_body (block 2)
+        let mut live_in_then = MockShortCircuitHost::new(
+            vec![0x1000, 0x1010, 0x1020, 0x1030],
+            vec![vec![1, 3], vec![2, 3], vec![3], vec![]],
+            vec![
+                Vec::new(),
+                prefix.clone(),
+                vec![PreHirStmt::Return(Some(var("eax")))],
+                vec![PreHirStmt::Return(None)],
+            ],
+            terminators.clone(),
+            std::collections::BTreeMap::new(),
+        );
+        assert!(
+            try_lower_short_circuit_and(&mut live_in_then, 0)
+                .unwrap()
+                .is_none(),
+            "must reject folding eax = *p when then_body reads eax"
+        );
+        assert!(live_in_then.rejected_side_effect_bumps > 0);
+
+        // Live in post-join block (block 3)
+        let mut live_in_join = MockShortCircuitHost::new(
+            vec![0x1000, 0x1010, 0x1020, 0x1030],
+            vec![vec![1, 3], vec![2, 3], vec![3], vec![]],
+            vec![Vec::new(), prefix.clone(), Vec::new(), Vec::new()],
+            terminators.clone(),
+            std::collections::BTreeMap::new(),
+        );
+        assert!(
+            try_lower_short_circuit_and(&mut live_in_join, 0)
+                .unwrap()
+                .is_none(),
+            "must reject folding eax = *p when join block reads eax"
+        );
+
+        // Dead in all successors (then_body and join both ignore eax) -> folds cleanly
+        let mut dead_after = MockShortCircuitHost::new(
+            vec![0x1000, 0x1010, 0x1020, 0x1030],
+            vec![vec![1, 3], vec![2, 3], vec![3], vec![]],
+            vec![
+                Vec::new(),
+                prefix,
+                vec![assign_var("out", PreHirExpr::Const(1, NirType::Bool))],
+                vec![PreHirStmt::Return(None)],
+            ],
+            vec![
+                terminators[0].clone(),
+                terminators[1].clone(),
+                terminators[2].clone(),
+                LoweredTerminator::Return(None),
+            ],
+            std::collections::BTreeMap::new(),
+        );
+        assert!(
+            try_lower_short_circuit_and(&mut dead_after, 0)
+                .unwrap()
+                .is_some(),
+            "short_circuit_and should fold when prefix var is dead in all successors"
+        );
+    }
+
+    #[test]
+    fn short_circuit_and_else_and_or_reject_fold_when_prefix_var_is_live_after() {
+        let prefix = vec![assign_var(
+            "t",
+            PreHirExpr::Load {
+                ptr: Box::new(var("p")),
+                ty: NirType::Int {
+                    bits: 32,
+                    signed: false,
+                },
+            },
+        )];
+        // and_else: block 0 -> 1 / else(3), block 1 -> then(2) / else(3), block 3 reads `t`
+        let shared = std::collections::BTreeMap::from([((2, 3), LinearExit::Join(4))]);
+        let mut and_else_live = MockShortCircuitHost::new(
+            vec![0x1000, 0x1010, 0x1020, 0x1030, 0x1040],
+            vec![vec![1, 3], vec![2, 3], vec![4], vec![4], vec![]],
+            vec![
+                Vec::new(),
+                prefix.clone(),
+                vec![assign_var("ok", PreHirExpr::Const(1, NirType::Bool))],
+                vec![assign_var("fallback", var("t"))],
+                Vec::new(),
+            ],
+            vec![
+                LoweredTerminator::Cond {
+                    cond: eqz(var("p")),
+                    true_target: 0x1030,
+                    false_target: Some(0x1010),
+                },
+                LoweredTerminator::Cond {
+                    cond: eqz(var("t")),
+                    true_target: 0x1030,
+                    false_target: Some(0x1020),
+                },
+                LoweredTerminator::Fallthrough(Some(0x1040)),
+                LoweredTerminator::Goto(0x1040),
+                LoweredTerminator::Return(None),
+            ],
+            shared,
+        );
+        assert!(
+            try_lower_short_circuit_and_else(&mut and_else_live, 0)
+                .unwrap()
+                .is_none(),
+            "must reject and-else fold when else_body reads t"
+        );
+
+        // or: block 0 -> body(3) / 1, block 1 -> body(3) / false_entry(2), body(3) reads `t`
+        let shared_or = std::collections::BTreeMap::from([((2, 3), LinearExit::Join(4))]);
+        let mut or_live = MockShortCircuitHost::new(
+            vec![0x1000, 0x1010, 0x1020, 0x1030, 0x1040],
+            vec![vec![3, 1], vec![3, 2], vec![4], vec![4], vec![]],
+            vec![
+                Vec::new(),
+                prefix,
+                Vec::new(),
+                vec![assign_var("out", var("t"))],
+                Vec::new(),
+            ],
+            vec![
+                LoweredTerminator::Cond {
+                    cond: nz(var("a")),
+                    true_target: 0x1030,
+                    false_target: Some(0x1010),
+                },
+                LoweredTerminator::Cond {
+                    cond: nz(var("t")),
+                    true_target: 0x1030,
+                    false_target: Some(0x1020),
+                },
+                LoweredTerminator::Fallthrough(Some(0x1040)),
+                LoweredTerminator::Goto(0x1040),
+                LoweredTerminator::Return(None),
+            ],
+            shared_or,
+        );
+        assert!(
+            try_lower_short_circuit_or(&mut or_live, 0)
+                .unwrap()
+                .is_none(),
+            "must reject or fold when body reads t"
+        );
     }
 }

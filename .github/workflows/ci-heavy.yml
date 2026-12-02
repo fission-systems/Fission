@@ -156,8 +156,8 @@ jobs:
   # neither crate had unsafe Miri could reach -- pcode's one block was a
   # raw-pointer reborrow the borrow checker did not need (now removed, and
   # the crate is `forbid(unsafe_code)`), loader's is the mmap itself. The code
-  # that is actually unsafe here is the emulator's JIT and the dynamic crate's
-  # OS FFI, which Miri cannot run. `reusable-miri.yml` stays, fixed, for a
+  # that is actually unsafe here is the dynamic crate's OS FFI, which Miri
+  # cannot run. `reusable-miri.yml` stays, fixed, for a
   # crate that grows unsafe it can check.
 
   coverage:

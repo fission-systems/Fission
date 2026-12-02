@@ -1,6 +1,6 @@
-/* Differential fixture for tests/interp_differential.rs: the JIT and the
- * interpreter must take the same instruction path through libc start-up and
- * this program, and agree on its result (27).
+/* Golden fixture for tests/interpreter_golden.rs: the interpreter's
+ * instruction path through libc start-up and this program is pinned, and its
+ * result is 27.
  *
  * Built static, so start-up runs the C library's own string routines: on
  * AArch64 musl's memset clears large blocks with DC ZVA, which is what the

@@ -57,6 +57,7 @@ pub use midend::{
 pub use pcode::optimizer::{PcodeOptimizer, PcodeOptimizerConfig};
 pub use render::{
     INFERRED_PROTOTYPE_MARKER, OutputLanguage, PrintedGlobal, RecoveredLineMapping,
-    RecoveredVariable, UnsupportedOutputLanguage, output_language_available, print_inferred_extern,
-    print_unknown_arity_extern, recovered_variables,
+    RecoveredVariable, UnsupportedOutputLanguage, aggregate_type_name, is_aggregate_type_name,
+    output_language_available, print_inferred_extern, print_unknown_arity_extern,
+    recovered_variables,
 };

@@ -1,7 +1,8 @@
 # Emulator reference conformance matrix
 
 This matrix records small, deterministic semantic cases for the Fission
-interpreter and JIT. Expected results are fixed in Fission-owned tests, so the
+p-code interpreter (the emulator's only engine since the JIT was removed;
+see `docs/validation/2026-12-02-emulator-jit-vs-interpreter.md`). Expected results are fixed in Fission-owned tests, so the
 normal test lane does not build or execute vendor tools.
 
 ## References
@@ -30,12 +31,11 @@ only apply where the corresponding Fission fixture lifts to the same behavior.
 | P-code partial `STORE` | bytes `[11,22,33,44]`, store 16-bit `0xbeef` | `[ef,be,33,44]` | `partial_width_store_preserves_adjacent_memory_bytes_in_both_engines` |
 | x86-64 instruction stream | safe guest reads `A` or `B` into stack memory and compares it | `A` gives exit/RDI `0`; `B` gives exit/RDI `1`; read byte remains in guest memory | `x86_64_fixture_matches_its_expected_branch_and_memory_results` |
 
-Each P-code row is run through both the test-time P-code evaluator and JIT and
-checked against the listed expected value. The x86-64 fixture runs through the
-normal SLEIGH lift with each existing execution mode and checks its source-
-specified result. These tests complement `interp_differential.rs`, which
-checks that the engines agree but does not by itself establish which result is
-correct.
+Each P-code row is run through the P-code evaluator and checked against the
+listed expected value. The x86-64 fixture runs through the normal SLEIGH lift
+and checks its source-specified result. These tests complement `interpreter_golden.rs`, which
+pins whole-program paths and results, and the native differential, which checks
+single instructions against the host CPU.
 
 Division by zero is intentionally absent from this initial matrix: Fission's
 current emulator policy returns zero, while the cited Ghidra operation

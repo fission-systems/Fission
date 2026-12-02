@@ -1379,6 +1379,37 @@ mod loader_symbol_option_tests {
             defaults.structuring_engine
         );
     }
+
+    #[test]
+    fn unterminated_section_end_bytes_do_not_become_quoted_global_hints() {
+        use fission_loader::loader::SectionInfo;
+
+        let binary = LoadedBinaryBuilder::new(
+            "strings.bin".into(),
+            DataBuffer::Heap(b"OKAY\0TAIL".to_vec()),
+        )
+        .format("ELF64")
+        .is_64bit(true)
+        .add_section(SectionInfo {
+            name: ".rodata".into(),
+            virtual_address: 0x2000,
+            virtual_size: 9,
+            file_offset: 0,
+            file_size: 9,
+            is_executable: false,
+            is_readable: true,
+            is_writable: false,
+        })
+        .build()
+        .expect("fixture should build");
+
+        let options = NirRenderOptions::from_loaded_binary(&binary);
+        assert_eq!(
+            options.global_names.get(&0x2000).map(String::as_str),
+            Some("\"OKAY\"")
+        );
+        assert!(!options.global_names.contains_key(&0x2005));
+    }
 }
 
 #[cfg(test)]

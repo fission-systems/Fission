@@ -3,8 +3,8 @@ use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-fn sample() -> (tempfile::TempDir, PathBuf) {
-    let dir = tempfile::tempdir().unwrap();
+fn sample() -> (fission_util::tempdir::TempDir, PathBuf) {
+    let dir = fission_util::tempdir::tempdir().unwrap();
     let binary = dir.path().join("sample.elf");
     std::fs::copy(
         concat!(

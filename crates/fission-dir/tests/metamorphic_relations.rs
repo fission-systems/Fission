@@ -1646,13 +1646,11 @@ fn check_host_fixture_hir(
     (outcome, symptom)
 }
 
-/// Pin Issue #1476 on checked-in gcc 13.3 x86-64 `-O2` ELFs (see the build commands in
-/// `metamorphic_fixture.c`), the way #1424/#1426 are pinned above. The host test cannot
-/// carry this: its compiler is whatever the runner has and its divergence is tolerated.
-/// This test turns red when the defect is fixed, which is the cue to delete the
-/// `known_host_divergence` entry and flip these two assertions to `Passed`.
+/// Verify Issue #1476 is fixed on checked-in gcc 13.3 x86-64 `-O2` ELFs
+/// (`metamorphic_host_gcc13_x64_{o2,layout}.elf`): both variants must pass
+/// all smoke samples against `reference_bounded_crc` with no `known_host_divergence`.
 #[test]
-fn gcc13_x64_bounded_crc_pins_issue_1476() {
+fn gcc13_x64_bounded_crc_passes_issue_1476() {
     let samples = generate_smoke_samples(DEFAULT_METAMORPHIC_SEED, DEFAULT_SMOKE_BUDGET);
     for file in [
         "metamorphic_host_gcc13_x64_o2.elf",
@@ -1666,23 +1664,14 @@ fn gcc13_x64_bounded_crc_pins_issue_1476() {
             &samples,
             &reference_bounded_crc,
         );
-        match outcome {
-            RelationOutcome::Diverged { ref witnesses } => {
-                assert!(!witnesses.is_empty(), "{file}: Diverged without witnesses");
-                assert_eq!(
-                    symptom.len(),
-                    witnesses.len(),
-                    "{file}: every divergence must be Issue #1476's symptom (HIR returns \
-                     the pre-loop constant {CRC_INIT:#x}); anything else is a different defect: \
-                     {witnesses:?}"
-                );
-            }
-            other => panic!(
-                "{file}: Issue #1476 appears fixed or the check became Unsupported \
-                 (got {other:?}); remove its `known_host_divergence` entry and assert Passed \
-                 here"
-            ),
-        }
+        assert_eq!(
+            outcome,
+            RelationOutcome::Passed {
+                checked: samples.len(),
+            },
+            "{file}: Issue #1476 regression (symptom={symptom:?})"
+        );
+        assert!(symptom.is_empty());
     }
 }
 
@@ -1694,9 +1683,6 @@ fn gcc13_x64_bounded_crc_pins_issue_1476() {
 /// force a lockstep edit here.
 fn known_host_divergence(host_isa: &str, fn_name: &str, variant: &str) -> Option<&'static str> {
     match (host_isa, fn_name, variant) {
-        // gcc -O2 lowers the bounded loop to a guarded pointer-compare loop whose
-        // `return` reads the pre-loop copy of the accumulator.
-        ("linux-x86_64", "u32_bounded_crc", "o2" | "layout") => Some("#1476"),
         _ => None,
     }
 }

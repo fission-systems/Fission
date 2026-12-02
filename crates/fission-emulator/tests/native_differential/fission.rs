@@ -4,9 +4,9 @@ use std::path::PathBuf;
 
 use fission_emulator::MachineState;
 use fission_emulator::arch::ArchInfo;
+use fission_emulator::block::GuestInsn;
 use fission_emulator::core::Emulator;
 use fission_emulator::interp::InterpExit;
-use fission_emulator::jit::compiler::GuestInsn;
 use fission_emulator::os::BareMetalEnv;
 use fission_emulator::pcode::page_map::prot;
 use fission_loader::loader::LoadedBinary;
@@ -74,7 +74,6 @@ impl FissionMachine {
             Box::new(BareMetalEnv::new()),
         )
         .expect("emulator");
-        emu.force_interpreter = true;
         emu.state
             .page_map
             .map_region(buf_addr, BUF_LEN as u64, prot::RW, true);

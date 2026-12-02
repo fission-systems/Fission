@@ -2,7 +2,6 @@
 
 use fission_emulator::MachineState;
 use fission_emulator::core::{Emulator, SymBranch};
-use fission_emulator::jit::callbacks::jit_sym_cbranch_gate;
 
 /// Direct gate callout: taint on condition space/offset → sym_events + stop.
 #[test]
@@ -68,7 +67,7 @@ fn a_register_write_reads_back_and_invalidating_clears_it() {
     // A narrower read of the same slot sees the low bytes of it, which is what
     // a sub-register access is.
     assert_eq!(state.read_space(reg, off, 2).unwrap(), vec![0x88, 0x77]);
-    // And `read_into` -- the path the JIT actually takes -- agrees.
+    // And the bulk `read_into` path agrees.
     let mut buf = [0u8; 8];
     state.read_into(reg, off, &mut buf).unwrap();
     assert_eq!(u64::from_le_bytes(buf), 0x1122_3344_5566_7788);
@@ -123,10 +122,4 @@ fn ttd_seek_recompute_on_hello_fixture() {
             target
         );
     }
-}
-
-// Silence unused import warning when gate is only type-referenced.
-#[allow(dead_code)]
-fn _gate_symbol() {
-    let _ = jit_sym_cbranch_gate as *const ();
 }

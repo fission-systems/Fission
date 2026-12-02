@@ -1005,14 +1005,10 @@ impl<'a> PreviewBuilder<'a> {
             return expr;
         }
         let bits = vn.size.saturating_mul(8);
-        // Only a bare binding has a declared sign that can disagree with the
-        // op; constants carry their own type. A computed operand is left as
-        // lowered: giving a computed `base + k` feeding a shift or unsigned
-        // divide an unsigned view (as a cast, or by retyping the sum) made the
-        // type-flow solver retype the scalar parameter that `base` came from
-        // as a pointer. A signed computed operand of a logical shift or an
-        // unsigned divide therefore keeps its signed type here (issue #1492).
-        if bits == 0 || !matches!(expr, PreHirExpr::Var(_)) {
+        // Constants carry their own type; both bare bindings and signed
+        // computed operands of unsigned shift/div/rem ops need an unsigned view
+        // so C shifts and divisions preserve their unsigned semantics.
+        if bits == 0 || matches!(expr, PreHirExpr::Const(_, _)) {
             return expr;
         }
         let source_type = self.lookup_expr_source_type(&expr);
