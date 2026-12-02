@@ -1078,7 +1078,6 @@ name = "fission-dynamic"
 version = "0.5.0"
 dependencies = [
  "anyhow",
- "crossbeam-channel",
  "fission-core",
  "fission-emulator",
  "fission-evidence",
@@ -1166,7 +1165,6 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror",
- "tracing",
 ]
 
 [[package]]
@@ -1178,9 +1176,7 @@ dependencies = [
  "fission-midend-prehir",
  "fission-signatures",
  "indexmap",
- "once_cell",
  "rustc-hash",
- "serde_json",
  "tracing",
 ]
 
@@ -1202,9 +1198,7 @@ dependencies = [
  "fission-core",
  "fission-midend-core",
  "fission-midend-prehir",
- "indexmap",
  "rustc-hash",
- "tracing",
 ]
 
 [[package]]
@@ -1305,14 +1299,13 @@ version = "0.5.0"
 dependencies = [
  "fission-core",
  "flate2",
- "log",
  "memmap2 0.9.11",
- "once_cell",
  "quick-xml",
  "serde",
  "serde_json",
  "sha2",
  "thiserror",
+ "tracing",
  "zstd",
 ]
 
@@ -1360,7 +1353,6 @@ dependencies = [
  "fission-signatures",
  "fission-sleigh",
  "lru",
- "once_cell",
  "rayon",
  "regex",
  "rustc-hash",

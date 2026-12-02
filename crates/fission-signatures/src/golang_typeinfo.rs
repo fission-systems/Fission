@@ -294,7 +294,7 @@ impl GoTypeinfoDatabase {
         let reader = std::io::BufReader::new(file);
         let raw: HashMap<String, JsonPlatformEntry> = serde_json::from_reader(reader)
             .map_err(|e| {
-                log::warn!("[GoTypeinfo] Failed to parse {:?}: {}", json_path, e);
+                tracing::warn!("[GoTypeinfo] Failed to parse {:?}: {}", json_path, e);
             })
             .ok()?;
 
@@ -519,12 +519,12 @@ fn resolve_json_path(version: &str, typeinfo_dir: &Path) -> Option<std::path::Pa
 // Global per-version cache (avoids re-parsing 80 MB+ JSON per function call)
 // ---------------------------------------------------------------------------
 
-use once_cell::sync::Lazy;
+use std::sync::LazyLock;
 use std::sync::Mutex;
 
 type DbCacheMap = HashMap<(String, String, String), Option<std::sync::Arc<GoTypeinfoDatabase>>>;
 
-static DB_CACHE: Lazy<Mutex<DbCacheMap>> = Lazy::new(|| Mutex::new(HashMap::new()));
+static DB_CACHE: LazyLock<Mutex<DbCacheMap>> = LazyLock::new(|| Mutex::new(HashMap::new()));
 
 impl GoTypeinfoDatabase {
     /// Cached variant of [`load_for_binary`]: the JSON is parsed at most once per
