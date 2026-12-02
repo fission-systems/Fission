@@ -7133,10 +7133,10 @@ fn full_width_unsigned_ops_get_an_unsigned_view_of_a_signed_binding() {
 }
 
 #[test]
-fn signedness_view_leaves_a_computed_operand_alone() {
-    // `(rcx + 3) >> k`: a computed operand has no declared sign to disagree
-    // with the op, and wrapping it was measured to retype a malloc size
-    // parameter as a pointer.
+fn signedness_view_wraps_signed_computed_operand() {
+    // `(rcx + 3) >> k`: a signed computed operand feeding a logical shift or
+    // unsigned divide gets an explicit unsigned view, while an already-unsigned
+    // computed operand needs no duplicate cast.
     let pcode = pcode_function(vec![block_at(0x1000, 0, vec![])]);
     let options = test_options();
     let builder = PreviewBuilder::new(&pcode, &options, None);
@@ -7144,14 +7144,36 @@ fn signedness_view_leaves_a_computed_operand_alone() {
         bits: 64,
         signed: true,
     };
-    let sum = PreHirExpr::Binary {
+    let unsigned_64 = NirType::Int {
+        bits: 64,
+        signed: false,
+    };
+    let signed_sum = PreHirExpr::Binary {
         op: PreHirBinaryOp::Add,
         lhs: Box::new(PreHirExpr::Var("rcx".to_string())),
         rhs: Box::new(PreHirExpr::Const(3, signed_64.clone())),
         ty: signed_64,
     };
     assert_eq!(
-        builder.coerce_signedness_sensitive_operand(sum.clone(), &register(0x08, 8), false),
-        sum
+        builder.coerce_signedness_sensitive_operand(signed_sum.clone(), &register(0x08, 8), false),
+        PreHirExpr::Cast {
+            ty: unsigned_64.clone(),
+            expr: Box::new(signed_sum),
+        }
+    );
+
+    let unsigned_sum = PreHirExpr::Binary {
+        op: PreHirBinaryOp::Add,
+        lhs: Box::new(PreHirExpr::Var("rcx".to_string())),
+        rhs: Box::new(PreHirExpr::Const(3, unsigned_64.clone())),
+        ty: unsigned_64,
+    };
+    assert_eq!(
+        builder.coerce_signedness_sensitive_operand(
+            unsigned_sum.clone(),
+            &register(0x08, 8),
+            false
+        ),
+        unsigned_sum
     );
 }

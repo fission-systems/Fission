@@ -21,7 +21,6 @@ pub use crate::core::logging;
 pub use crate::core::models;
 pub use crate::core::path_config;
 pub use crate::core::prelude;
-pub use crate::core::settings;
 
 pub use crate::core::config::{LogConfig, LogLevel, WorkLimitOverrides};
 pub use crate::core::{CONFIG, CallingConvention, FissionError, PATHS, Result};

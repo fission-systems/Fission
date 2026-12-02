@@ -14,12 +14,14 @@ use anyhow::{Context, Result, bail};
 use serde_json::json;
 
 use crate::cli::args::{DbArgs, DbCommand};
+use crate::cli::output::escape_for_terminal;
 use fission_loader::loader::LoadedBinary;
 use fission_project::{Project, ProjectLock};
 
 pub fn run(args: DbArgs) -> Result<()> {
-    let mut binary = LoadedBinary::from_file(&args.binary)
-        .with_context(|| format!("failed to read binary at {}", args.binary.display()))?;
+    // The same image every other command analyses (unpacked when packed),
+    // so the project is keyed by the hash `list`/`decomp` see.
+    let mut binary = crate::cli::unpack::load_analysed(&args.binary)?;
     // The same discovery every other command runs. Without it `db` sees only
     // the functions the container's symbol table names, and refuses to name
     // one that `list` had just printed -- which is how this was found.
@@ -116,8 +118,12 @@ pub fn run(args: DbArgs) -> Result<()> {
                     "previous": previous,
                 }),
                 || match previous.as_deref() {
-                    Some(old) => format!("0x{addr:012x}  {old} -> {name}"),
-                    None => format!("0x{addr:012x}  {name}"),
+                    Some(old) => format!(
+                        "0x{addr:012x}  {} -> {}",
+                        escape_for_terminal(old),
+                        escape_for_terminal(&name)
+                    ),
+                    None => format!("0x{addr:012x}  {}", escape_for_terminal(&name)),
                 },
             );
         }
@@ -133,7 +139,7 @@ pub fn run(args: DbArgs) -> Result<()> {
                     "address": format!("0x{addr:x}"),
                     "previous": previous,
                 }),
-                || format!("0x{addr:012x}  forgot {previous}"),
+                || format!("0x{addr:012x}  forgot {}", escape_for_terminal(&previous)),
             );
         }
 
@@ -153,7 +159,7 @@ pub fn run(args: DbArgs) -> Result<()> {
                         .as_ref()
                         .map(fission_project::signature_syntax::render),
                 }),
-                || format!("0x{addr:012x}  {rendered}"),
+                || format!("0x{addr:012x}  {}", escape_for_terminal(&rendered)),
             );
         }
 
@@ -177,7 +183,7 @@ pub fn run(args: DbArgs) -> Result<()> {
                     "address": format!("0x{addr:x}"),
                     "text": text,
                 }),
-                || format!("0x{addr:012x}  {text}"),
+                || format!("0x{addr:012x}  {}", escape_for_terminal(&text)),
             );
         }
 
@@ -230,6 +236,9 @@ pub fn run(args: DbArgs) -> Result<()> {
         } => {
             if size == 0 {
                 bail!("a watchpoint needs at least one byte (--size)");
+            }
+            if !read && no_write {
+                bail!("a watchpoint must trigger on something: use --read, or drop --no-write");
             }
             let watch = fission_project::Watch {
                 address: addr,
@@ -304,7 +313,7 @@ fn require_function(binary: &LoadedBinary, address: u64) -> Result<()> {
         {
             bail!(
                 "0x{address:x} is inside {} but not its entry; name 0x{:x} instead",
-                f.name,
+                escape_for_terminal(&f.name),
                 f.address
             )
         }
@@ -319,22 +328,27 @@ fn show(project: &Project, path: &std::path::Path, json_out: bool) -> Result<()>
         println!("{}", serde_json::to_string_pretty(project)?);
         return Ok(());
     }
-    println!("{}", path.display());
+    let display_path = path.display().to_string();
+    println!("{}", escape_for_terminal(&display_path));
     if project.is_empty() {
         println!("  (nothing recorded yet)");
         return Ok(());
     }
     for (address, name) in &project.names {
-        println!("  name  0x{address:012x}  {name}");
+        println!("  name  0x{address:012x}  {}", escape_for_terminal(name));
     }
     for (address, signature) in &project.signatures {
+        let rendered = fission_project::signature_syntax::render(signature);
         println!(
             "  sig   0x{address:012x}  {}",
-            fission_project::signature_syntax::render(signature)
+            escape_for_terminal(&rendered)
         );
     }
     for (address, comment) in &project.comments {
-        println!("  note  0x{address:012x}  {}", comment.text);
+        println!(
+            "  note  0x{address:012x}  {}",
+            escape_for_terminal(&comment.text)
+        );
     }
     for address in &project.breakpoints {
         println!("  bp    0x{address:012x}");

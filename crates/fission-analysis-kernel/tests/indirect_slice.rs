@@ -236,7 +236,7 @@ fn replay_and_reimport_are_deterministic() {
         let parsed = RuntimeTrace::from_json(&first.to_json().unwrap()).unwrap();
         assert_eq!(parsed, first);
 
-        let directory = tempfile::tempdir().unwrap();
+        let directory = fission_util::tempdir::tempdir().unwrap();
         let file = directory.path().join("evidence.json");
         let mut ledger = store::load_or_empty(&file).unwrap();
         assert_eq!(import(fixture, &parsed, &mut ledger), (2, 0));
@@ -276,7 +276,7 @@ fn a_trace_of_another_image_is_refused_whole() {
     let mut bytes = std::fs::read(path(FIXTURES[0].0)).unwrap();
     let last = bytes.len() - 1;
     bytes[last] ^= 1;
-    let directory = tempfile::tempdir().unwrap();
+    let directory = fission_util::tempdir::tempdir().unwrap();
     let patched_path = directory.path().join("patched.elf");
     std::fs::write(&patched_path, bytes).unwrap();
     let patched = LoadedBinary::from_file(&patched_path).unwrap();

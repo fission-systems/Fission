@@ -560,7 +560,7 @@ mod tests {
         run_similar(&same_binary_cli, &binary).expect("same-binary Thumb query succeeds");
 
         // Cross-binary index mode with odd Thumb address `--function 0x1001`.
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = fission_util::tempdir::tempdir().expect("tempdir");
         let index_path = dir.path().join("thumb-index.json");
         let update_cli = OneShotArgs {
             similar_cmd: true,

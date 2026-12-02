@@ -513,6 +513,12 @@ pub struct LoadedBinary {
     pub pdb_functions: Arc<std::collections::HashMap<u64, PdbFunctionInfo>>,
     /// Structured compiler/packer/language hints with evidence (not an rkyv snapshot field).
     pub identity_report: Option<super::identity::BinaryIdentityReport>,
+    /// Packed-binary detection fact for these bytes (see `loader::packers`).
+    /// Not serialized; recomputed on each load.
+    pub packing: Option<super::packers::PackingReport>,
+    /// Set when these bytes are not the input file but an image Fission
+    /// derived from it by static unpacking. Not serialized.
+    pub unpacked_from: Option<super::packers::UnpackProvenance>,
     /// Go compiler version string detected from the `.go.buildinfo` section (e.g. `"go1.22.3"`).
     /// Not serialized — populated by `GoAnalyzer::detect_go_version` during post-load.
     pub go_version: Option<String>,
@@ -551,6 +557,8 @@ impl LoadedBinary {
             dwarf_pointer_types: Arc::new(std::collections::HashMap::new()),
             pdb_functions: Arc::new(std::collections::HashMap::new()),
             identity_report: None,
+            packing: None,
+            unpacked_from: None,
             go_version: None,
             function_candidates: Vec::new(),
             dwarf_lines: Vec::new(),

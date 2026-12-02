@@ -28,4 +28,4 @@ thiserror = "2.0"
 # The tests capture real runs, so they always build the emulator backend.
 fission-analysis-kernel = { path = ".", features = ["emulator"] }
 fission-emulator = { path = "../fission-emulator" }
-tempfile = "3"
+fission-util = { path = "../fission-util" }

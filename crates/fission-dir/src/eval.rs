@@ -375,9 +375,12 @@ macro_rules! define_interp {
 
             /// Statements one grounding call may execute.
             ///
-            /// Well above anything the corpus's own functions need -- the
-            /// bodies that ground here run in the low thousands -- and low
-            /// enough that a non-terminating one is noticed in milliseconds.
+            /// Most bodies that ground here run in the low thousands, but one
+            /// that scans a lazily materialized buffer for a terminator
+            /// (`count_char` in the aarch64 csel fixture) runs far longer on
+            /// some sampled inputs. A budget of 200k cost that fixture a run
+            /// where PreHIR was skipped, so the bound keeps 2M: still
+            /// exhausted in well under a second by a non-terminating body.
             const STEP_FUEL: u64 = 2_000_000;
 
             impl Env<'_> {
@@ -1839,6 +1842,42 @@ mod world_tests {
                 .expect("an empty-bodied infinite loop must not spin forever");
             assert!(refused, "an infinite loop has no result to report");
         }
+    }
+
+    /// A terminating loop that spends several hundred thousand statements
+    /// must finish: lowering the fuel below what real scans of lazily
+    /// materialized buffers need turns agreeing runs into skipped ones.
+    #[test]
+    fn a_long_terminating_loop_is_not_refused_for_fuel() {
+        use fission_midend_core::ir::HirBinaryOp;
+        let i = || HirExpr::Var("i".to_string());
+        let body = vec![
+            HirStmt::Assign {
+                lhs: HirLValue::Var("i".to_string()),
+                rhs: HirExpr::Const(0, u32_ty()),
+            },
+            HirStmt::While {
+                cond: HirExpr::Binary {
+                    op: HirBinaryOp::Lt,
+                    lhs: Box::new(i()),
+                    rhs: Box::new(HirExpr::Const(300_000, u32_ty())),
+                    ty: NirType::Bool,
+                },
+                body: vec![HirStmt::Assign {
+                    lhs: HirLValue::Var("i".to_string()),
+                    rhs: HirExpr::Binary {
+                        op: HirBinaryOp::Add,
+                        lhs: Box::new(i()),
+                        rhs: Box::new(HirExpr::Const(1, u32_ty())),
+                        ty: u32_ty(),
+                    },
+                }],
+            },
+            HirStmt::Return(Some(i())),
+        ];
+        let run = run_hir(&body, &[], &[local("i")], &[], &World::default())
+            .expect("a 300k-iteration loop terminates within the step fuel");
+        assert_eq!(run.ret, Some(300_000));
     }
 
     /// `x = f(7); return x + g(x);`: both calls are recorded with their

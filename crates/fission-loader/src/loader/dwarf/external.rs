@@ -286,7 +286,7 @@ mod tests {
     #[test]
     fn debug_subdirectory_convention_resolves() {
         let testdata = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata");
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = fission_util::tempdir::tempdir().expect("tempdir");
 
         let exe_name = "x64_dyn_split_debug_test.elf";
         std::fs::copy(testdata.join(exe_name), dir.path().join(exe_name)).expect("copy exe");
@@ -310,7 +310,7 @@ mod tests {
     #[test]
     fn crc_mismatched_companion_is_rejected() {
         let testdata = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata");
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = fission_util::tempdir::tempdir().expect("tempdir");
 
         let exe_name = "x64_dyn_split_debug_test.elf";
         std::fs::copy(testdata.join(exe_name), dir.path().join(exe_name)).expect("copy exe");

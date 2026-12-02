@@ -1197,7 +1197,7 @@ mod tests {
     fn debugger_state_directory_is_private() {
         use std::os::unix::fs::MetadataExt;
 
-        let temp = tempfile::tempdir().unwrap();
+        let temp = fission_util::tempdir::tempdir().unwrap();
         let path = temp.path().join("session");
         let owner = temp.path().metadata().unwrap().uid();
         ensure_private_state_dir(&path, owner).unwrap();

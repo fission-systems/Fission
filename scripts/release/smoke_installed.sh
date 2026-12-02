@@ -51,17 +51,24 @@ fi
 
 status=$(run resources status --json)
 # The path as the binary reports it, with JSON-escaped Windows separators
-# (`\\`) turned into `/`, compared with the expected directory as given and
-# with its symlinks/junctions resolved (Scoop's `current`, winget's links).
-got=$(echo "$status" | sed -n 's/.*"signatures_base": *"\([^"]*\)".*/\1/p' | sed 's#\\\\#/#g')
+# (`\\`) turned into `/` and the `\\?\` prefix Windows' canonicalize adds
+# dropped, compared with the expected directory as given and with its
+# symlinks resolved. SMOKE_SHARE_ALT names one more acceptable directory for
+# a channel that reaches the same files two ways (Scoop's `current` junction
+# and the versioned directory it points at).
+got=$(echo "$status" | sed -n 's/.*"signatures_base": *"\([^"]*\)".*/\1/p' | sed 's#\\\\#/#g; s#^//?/##')
 native() {
   if command -v cygpath >/dev/null 2>&1; then cygpath -m "$1"; else echo "$1"; fi
 }
 want=$(native "$share/signatures")
 canon=$(native "$(cd "$share/signatures" && pwd -P)")
+alt=$want
+if [ -n "${SMOKE_SHARE_ALT:-}" ]; then
+  alt=$(native "$SMOKE_SHARE_ALT/signatures")
+fi
 lower() { echo "$1" | tr '[:upper:]' '[:lower:]'; }
 case "$(lower "$got")" in
-  "$(lower "$want")" | "$(lower "$canon")") ;;
+  "$(lower "$want")" | "$(lower "$canon")" | "$(lower "$alt")") ;;
   *)
     echo "$status" >&2
     fail "signatures resolved to '$got', not $want"

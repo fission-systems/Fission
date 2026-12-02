@@ -621,8 +621,8 @@ fn frame_over_budget_is_refused_before_install_and_leaves_the_compiler_clean() {
     let reg_space = emu.state.register_space();
     let unique_space = emu.state.unique_space();
     let mut compiler = JitCompiler::new().expect("JITCompiler");
-    // Taint mode makes emission push the op into `wide_ops`, so a refusal
-    // after emission has something to leave behind.
+    // The shadow-aware Copy pushes into `wide_ops` without a stack slot; the
+    // following wide Load supplies the oversized frame.
     compiler.shadow = fission_emulator::ShadowMode::Taint;
     compiler.tighten_stack_limits(JitStackLimits {
         tb_slot_bytes: MAX_JIT_TB_STACK_SLOT_BYTES,
@@ -635,7 +635,24 @@ fn frame_over_budget_is_refused_before_install_and_leaves_the_compiler_clean() {
             &[GuestInsn {
                 pc: 0x3000,
                 len: 4,
-                ops: vec![wide_copy(0, 0x10_0000, 0x20_0000, 1024)],
+                ops: vec![
+                    PcodeOp {
+                        seq_num: 0,
+                        opcode: PcodeOpcode::Copy,
+                        address: 0x3000,
+                        output: Some(reg_vn(reg_space, 0x10_0000, 1024)),
+                        inputs: vec![reg_vn(reg_space, 0x20_0000, 1024)],
+                        asm_mnemonic: None,
+                    },
+                    PcodeOp {
+                        seq_num: 1,
+                        opcode: PcodeOpcode::Load,
+                        address: 0x3000,
+                        output: Some(reg_vn(reg_space, 0x30, 1024)),
+                        inputs: vec![const_vn(5, 8), const_vn(0x1000, 8)],
+                        asm_mnemonic: None,
+                    },
+                ],
             }],
             reg_space,
             unique_space,
