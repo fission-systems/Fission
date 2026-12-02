@@ -37,7 +37,6 @@ aho-corasick = "1.1.4"
 [dev-dependencies]
 fission-pcode-ir = { path = "../fission-pcode-ir" }
 fission-loader = { path = "../fission-loader" }
-criterion = { version = "0.5", features = ["html_reports"] }
 
 [[bench]]
 name = "benchmark"
