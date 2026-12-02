@@ -667,6 +667,44 @@ carries each tier's result as fields: `checked` (inputs that agreed),
 Single-function JSON keeps each tier's original string and puts the fields
 under `tiers`; batch lines add them to the tier objects.
 
+How strong an answer is matters as much as the answer. Each tier's fields say
+what it rests on:
+
+- `ground_truth.denominators` accounts for every run: `planned_runs`,
+  `attempted_runs`, `checked_runs`, `agreed_runs`, `diverged_runs`,
+  `suspect_runs`, `asymmetric_fault_runs`, `unknown_runs` (with
+  `abi_violation_runs` and `unjustified_frame_runs` among them), runs skipped
+  because the interpreter or the emulator failed, and `consistency_error`
+  (`null` when every run sits in exactly one bucket). `agreed_runs` splits into
+  `native_admissible_runs` (a state the machine code could really be called
+  with) and `synthetic_model_runs`; `native_admissible_divergences` and
+  `synthetic_divergences` count the divergences the same way. `assumptions`
+  and `unresolved_effects` list `{kind, description}` pairs.
+- `symbolic.assurance` holds `band` (`proven`, `conditionally_proven`,
+  `path_validated`, `trace_validated`, `unverified`), `verdict`,
+  `evidence_strength`, `assumptions`, `unresolved_effects` and `obligations`:
+  for each side, whether the return paths cover every input
+  (`path_coverage`), never overlap (`path_exclusivity`) and model every exit
+  (`complete_exit_modeling`), each with a `status` of `discharged`,
+  `discharged_by_construction`, `failed`, `unknown` or `skipped_budget`.
+  `equivalent` with band `conditionally_proven` holds only under the listed
+  assumptions.
+
+Symbolic options:
+
+```sh
+fission_cli verify ./a.out --addr 0x1139 --tier symbolic --return-mode exact-scalar --json
+fission_cli verify ./a.out --addr 0x1139 --tier symbolic --check-paths --check-reachability --json
+```
+
+`--return-mode` chooses how return values are compared: `language-value`
+(default; integer values, a width or signedness difference recorded as an
+assumption), `exact-scalar` (same width and signedness required) or
+`bit-pattern` (same width, raw bits). By default the lowering's own path
+partition is trusted (`discharged_by_construction`); `--check-paths` has the
+solver re-check coverage and exclusivity, and `--check-reachability` asks
+whether each return path can be reached. Both cost solver time per path.
+
 ## Call Command
 
 `call` runs one function of the binary in the emulator with the arguments you

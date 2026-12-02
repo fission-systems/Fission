@@ -535,7 +535,20 @@ enum CliCommand {
     Debug(DebugArgs),
     /// Sandbox (emulator) execution
     Sandbox(SandboxArgs),
-    /// Solver- and emulator-backed DIR/HIR correctness verification
+    /// Check the decompiled code against the machine code (emulator) and the solver
+    #[command(
+        long_about = "Check that a function's decompiled code computes what its machine code computes.
+
+Three tiers, each stronger and slower than the one before:
+  concrete      evaluate PreHIR and HIR on fixed boundary inputs and compare (no emulator, no solver; blind to a bug both share)
+  ground-truth  call the real machine code in the emulator with seeded inputs and compare its return value with both trees
+  symbolic      ask the solver to prove PreHIR and HIR equal for every input, or return a counterexample (loop-free functions only)
+
+Every non-equivalent result carries its inputs, so a divergence can be replayed with the same --seed. Under --json, `tiers.<tier>` holds the result as fields: counterexamples, sample counts, run denominators (`ground_truth.denominators`) and the symbolic assurance band (`symbolic.assurance.band`: proven, conditionally_proven, path_validated, trace_validated, unverified) with the assumptions it rests on. Batch lines (--all, --addresses-file) carry the same fields under each tier name.
+
+Nothing runs natively: the ground-truth tier executes in the emulator only.",
+        after_help = "Examples:\n  fission_cli verify ./a.out --addr 0x1139 --json\n  fission_cli verify ./a.out --addr 0x1139 --tier symbolic --return-mode bit-pattern --check-paths --json\n  fission_cli verify ./a.out --addr 0x1139 --tier ground-truth --runs 64 --seed 7 --json\n  fission_cli verify ./a.out --all --tier ground-truth > verify.jsonl\n  fission_cli verify ./a.out --addresses-file addrs.txt > verify.jsonl"
+    )]
     Verify(VerifyArgs),
     /// Describe the machine-readable CLI contract (envelope, error codes)
     #[command(
@@ -575,6 +588,18 @@ pub enum VerifyTierArg {
     Symbolic,
     /// All three tiers.
     All,
+}
+
+/// How the symbolic tier compares the two return values.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+pub enum VerifyReturnModeArg {
+    /// Compare mathematical integer values; a width or signedness
+    /// difference is allowed but recorded as an assumption.
+    LanguageValue,
+    /// Require the same width and signedness on both sides.
+    ExactScalar,
+    /// Require the same width and compare raw bits.
+    BitPattern,
 }
 
 /// The analysis database: what someone decided about a binary.
@@ -736,6 +761,20 @@ pub struct VerifyArgs {
     /// and memory.
     #[arg(long, default_value_t = fission_dir::DEFAULT_SEED)]
     pub seed: u64,
+
+    /// How the symbolic tier compares return values
+    #[arg(long, value_enum, default_value = "language-value")]
+    pub return_mode: VerifyReturnModeArg,
+
+    /// Symbolic tier: re-check with the solver that the lowered paths cover
+    /// every input exactly once, instead of trusting the lowering. Slower;
+    /// the result is in `tiers.symbolic.assurance.obligations`.
+    #[arg(long)]
+    pub check_paths: bool,
+
+    /// Symbolic tier: ask the solver whether each return path is reachable
+    #[arg(long)]
+    pub check_reachability: bool,
 
     /// Emit the result as JSON instead of human-readable text
     #[arg(long)]
