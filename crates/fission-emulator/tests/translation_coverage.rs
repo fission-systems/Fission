@@ -12,9 +12,8 @@
 //! The benchmark corpus contains malware compiled from source. The rule for it
 //! is static analysis only: never run, never `chmod +x`, never load into an
 //! emulator "just to see". This benchmark obeys that by construction -- it
-//! reads bytes, decodes them, lifts them to p-code and hands the p-code to the
-//! JIT. Compiling is not executing: the machine code the compiler returns is
-//! never called, and there is no `Emulator` here to call it with.
+//! reads bytes, decodes them and lifts them to p-code, and there is no
+//! `Emulator` here to run any of it with.
 //!
 //! That restriction is what makes this corpus usable at all. Execution
 //! coverage has to stay on `corpus/dev`, which we compiled ourselves and which
@@ -23,15 +22,13 @@
 //!
 //! # What it measures
 //!
-//! Three gaps, each of which makes the emulator quietly wrong rather than
-//! loudly broken:
+//! Two gaps, each of which makes the emulator quietly wrong rather than
+//! loudly broken (an opcode the evaluator does not implement is counted at run
+//! time instead, in `EmulatorMetrics::unimplemented_opcodes`):
 //!
 //! 1. **Decode failures** -- SLEIGH could not turn the bytes into an
 //!    instruction.
-//! 2. **Opcodes lowered to nothing** -- the JIT met a p-code op it does not
-//!    implement and emitted no code for it. The block still compiles and still
-//!    runs; it just computes the wrong thing.
-//! 3. **Userops** -- every `CALLOTHER` the corpus reaches, by name. These are
+//! 2. **Userops** -- every `CALLOTHER` the corpus reaches, by name. These are
 //!    the OS and instruction-extension surface, and an unhandled one is
 //!    answered with a zero.
 //!
@@ -44,8 +41,7 @@
 use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 
-use fission_emulator::jit::compiler::{GuestInsn, JitCompiler};
-use fission_emulator::pcode::spaces::SpaceLayout;
+use fission_emulator::block::GuestInsn;
 use fission_loader::loader::LoadedBinary;
 use fission_pcode_ir::ir::{PcodeOp, PcodeOpcode};
 use fission_sleigh::runtime::{PackedContextOverride, RuntimeSleighFrontend};
@@ -108,8 +104,6 @@ struct Stats {
     /// 80-bit extended precision; 16 is SSE, or a 128-bit integer result.
     wide_by_width: BTreeMap<u32, u64>,
     decode_errors: BTreeMap<String, u64>,
-    compile_errors: BTreeMap<String, u64>,
-    unimplemented: BTreeMap<String, u64>,
     userops: BTreeMap<String, u64>,
     /// Decode failures per binary, so a language-wide rate can be traced to
     /// the images that produce it. A rate is not a bug report; a filename is.
@@ -131,12 +125,6 @@ impl Stats {
         self.instructions += other.instructions;
         for (k, v) in other.decode_errors {
             *self.decode_errors.entry(k).or_default() += v;
-        }
-        for (k, v) in other.compile_errors {
-            *self.compile_errors.entry(k).or_default() += v;
-        }
-        for (k, v) in other.unimplemented {
-            *self.unimplemented.entry(k).or_default() += v;
         }
         for (k, v) in other.userops {
             *self.userops.entry(k).or_default() += v;
@@ -194,16 +182,6 @@ fn translate(path: &Path, stats: &mut Stats) {
     let Some(sleigh) = frontends.into_iter().next() else {
         return;
     };
-    let layout = sleigh
-        .compiled_frontend()
-        .map(SpaceLayout::from_compiled)
-        .unwrap_or_default();
-    let Ok(mut jit) = JitCompiler::new() else {
-        return;
-    };
-    // The call-out table a run would own. Nothing executes here, so it is only
-    // somewhere for the compiler to record what it would have called.
-    let mut wide_ops: Vec<PcodeOp> = Vec::new();
     // The same primitive the decompiler uses, not a second copy of the rule:
     // a stripped Cortex-M image is all Thumb and all even-addressed, and
     // decoding it as ARM produces plausible nonsense rather than an error.
@@ -352,24 +330,8 @@ fn translate(path: &Path, stats: &mut Stats) {
             continue;
         }
         stats.blocks += 1;
-        // Compiling is not executing. The pointer is dropped on the next line.
-        if let Err(e) = jit.compile_translation_block(
-            &insns,
-            layout.register,
-            layout.unique,
-            false,
-            &mut wide_ops,
-        ) {
-            *stats
-                .compile_errors
-                .entry(shape(&format!("{e:#}")))
-                .or_default() += 1;
-        }
     }
 
-    for (op, n) in std::mem::take(&mut jit.unimplemented_ops) {
-        *stats.unimplemented.entry(op).or_default() += n;
-    }
     stats.instructions += instructions;
     let failures: u64 = stats.decode_errors.values().sum();
     if failures > 0 {
@@ -431,14 +393,12 @@ fn how_much_of_the_benchmark_corpus_translates() {
     for (language, stats) in &by_language {
         eprintln!(
             "{language:<28} {:>4} binaries  {:>9} insns  {:>7} blocks  \
-             decode-fail {:>4}  compile-fail {:>3}  dropped-ops {:>4}  \
+             decode-fail {:>4}  \
              >8B-varnode {:>7} ({:.2}%)",
             stats.binaries,
             stats.instructions,
             stats.blocks,
             stats.decode_errors.values().sum::<u64>(),
-            stats.compile_errors.values().sum::<u64>(),
-            stats.unimplemented.values().sum::<u64>(),
             stats.wide_insns,
             stats.wide_insns as f64 / stats.instructions.max(1) as f64 * 100.0,
         );
@@ -467,7 +427,6 @@ fn how_much_of_the_benchmark_corpus_translates() {
             eprintln!("  {count:>8}  {name}");
         }
     };
-    report("opcodes lowered to nothing", &total.unimplemented, 20);
     report(
         "p-code ops on varnodes wider than 8 bytes",
         &total.wide_ops,
@@ -481,7 +440,6 @@ fn how_much_of_the_benchmark_corpus_translates() {
         );
     }
     report("decode failures", &total.decode_errors, 15);
-    report("compile failures", &total.compile_errors, 15);
     // Split the userops the corpus reaches by whether anything answers them.
     // A name answered as processor semantics is settled; the rest are the OS
     // and instruction-extension surface still to be written, and that list is

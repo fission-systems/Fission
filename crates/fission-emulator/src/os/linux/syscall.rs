@@ -759,7 +759,7 @@ pub(crate) fn execute_mmap(
         Err(MmapPlacementError::NoMemory) => return Err(MmapError::NoMemory),
     };
 
-    emu.jit_cache.invalidate_range(base, aligned_len);
+    emu.block_cache.invalidate_range(base, aligned_len);
     emu.state.zero_range(base, aligned_len);
     if let Some(data) = staged_bytes
         && !data.is_empty()
@@ -853,7 +853,7 @@ impl SimProcedure for SysMprotect {
                 .page_map
                 .mprotect_checked(addr, len.max(1), prot_bits & 0x07 | prot::VALID);
         if ok {
-            emu.jit_cache.invalidate_range(addr, len.max(1));
+            emu.block_cache.invalidate_range(addr, len.max(1));
             tracing::info!(
                 "sys_mprotect(0x{:X}, {}, 0x{:X}) -> 0",
                 addr,
@@ -881,7 +881,7 @@ impl SimProcedure for SysMunmap {
         let addr = emu.syscall_arg(0);
         let len = emu.syscall_arg(1);
         emu.state.page_map.unmap_region(addr, len);
-        emu.jit_cache.invalidate_range(addr, len.max(1));
+        emu.block_cache.invalidate_range(addr, len.max(1));
         tracing::info!("sys_munmap(0x{:X}, {})", addr, len);
         emu.set_syscall_return(0)?;
         Ok(HleResult::Continue)

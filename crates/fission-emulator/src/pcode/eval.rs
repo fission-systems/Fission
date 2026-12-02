@@ -57,9 +57,8 @@ pub struct Evaluator<'a> {
     /// shadow id as a solver node.
     ///
     /// True for a caller that drives the evaluator on its own. False under
-    /// the emulator's engines, which propagate the shadow after every op
-    /// through the mode's own layer -- taint sets or symbolic nodes, the same
-    /// code the JIT calls -- so the two engines cannot disagree. Left on
+    /// the emulator's interpreter, which propagates the shadow after every op
+    /// through the mode's own layer -- taint sets or symbolic nodes. Left on
     /// there, a taint set id was read as a solver node: a store through a
     /// tainted pointer panicked looking it up.
     pub track_shadow: bool,
@@ -250,25 +249,6 @@ impl<'a> Evaluator<'a> {
                 | Op::LzCount
                 | Op::PopCount
         )
-    }
-
-    /// Which wide (>8-byte) integer ops the evaluator implements.
-    ///
-    /// One predicate, read by two callers: `try_step_wide` here, and the JIT
-    /// compiler to hand the op back to the evaluator instead of emitting an
-    /// 8-byte lowering that drops the upper bytes.
-    pub(crate) fn wide_handled(op: &PcodeOp) -> bool {
-        if op.output.is_none() {
-            return false;
-        }
-        let max_size = Self::max_varnode_size(op);
-        if max_size > 16 {
-            Self::wide_bytes_opcode(op.opcode)
-        } else if max_size > 8 {
-            Self::u128_opcode(op.opcode)
-        } else {
-            false
-        }
     }
 
     /// Wide integer dispatch (>8 bytes): routes 9..=16-byte ops through `u128`
@@ -488,9 +468,8 @@ impl<'a> Evaluator<'a> {
                 self.write_varnode_u128(&out, value)?;
             }
 
-            // Unreachable while this and `wide_handled` agree. If they ever
-            // stop agreeing, the JIT will have handed the op here expecting it
-            // to be done -- so say so rather than dropping it silently.
+            // An opcode with no wide implementation: say so rather than
+            // dropping it silently.
             other => {
                 self.unimplemented = Some(other);
                 return Ok(false);
@@ -1169,9 +1148,8 @@ impl<'a> Evaluator<'a> {
                 self.write_varnode_u64(out, res)?;
             }
             // EXTRACT: `size` bits of input[0] starting at bit `input[1]`.
-            // Mirrors `jit::compiler`'s arm so the two engines agree on the
-            // width the result is masked to (the output varnode's, not the
-            // input's).
+            // The result is masked to the output varnode's width, not the
+            // input's.
             PcodeOpcode::Extract => {
                 let val = self.read_varnode_u64(&op.inputs[0])?;
                 let pos = if op.inputs.len() > 1 {
@@ -1255,34 +1233,34 @@ impl<'a> Evaluator<'a> {
 
             // ── Float arithmetic ──────────────────────────────────────────────
             PcodeOpcode::FloatAdd => {
-                self.eval_float_binop(op, crate::jit::float_ops::FloatBinOp::Add, |a, b| a + b)?;
+                self.eval_float_binop(op, crate::float_ops::FloatBinOp::Add, |a, b| a + b)?;
             }
             PcodeOpcode::FloatSub => {
-                self.eval_float_binop(op, crate::jit::float_ops::FloatBinOp::Sub, |a, b| a - b)?;
+                self.eval_float_binop(op, crate::float_ops::FloatBinOp::Sub, |a, b| a - b)?;
             }
             PcodeOpcode::FloatMult => {
-                self.eval_float_binop(op, crate::jit::float_ops::FloatBinOp::Mul, |a, b| a * b)?;
+                self.eval_float_binop(op, crate::float_ops::FloatBinOp::Mul, |a, b| a * b)?;
             }
             PcodeOpcode::FloatDiv => {
-                self.eval_float_binop(op, crate::jit::float_ops::FloatBinOp::Div, |a, b| a / b)?;
+                self.eval_float_binop(op, crate::float_ops::FloatBinOp::Div, |a, b| a / b)?;
             }
             PcodeOpcode::FloatNeg => {
-                self.eval_float_unop(op, crate::jit::float_ops::FloatUnOp::Neg, |a| -a)?;
+                self.eval_float_unop(op, crate::float_ops::FloatUnOp::Neg, |a| -a)?;
             }
             PcodeOpcode::FloatAbs => {
-                self.eval_float_unop(op, crate::jit::float_ops::FloatUnOp::Abs, |a| a.abs())?;
+                self.eval_float_unop(op, crate::float_ops::FloatUnOp::Abs, |a| a.abs())?;
             }
             PcodeOpcode::FloatSqrt => {
-                self.eval_float_unop(op, crate::jit::float_ops::FloatUnOp::Sqrt, |a| a.sqrt())?;
+                self.eval_float_unop(op, crate::float_ops::FloatUnOp::Sqrt, |a| a.sqrt())?;
             }
             PcodeOpcode::FloatCeil => {
-                self.eval_float_unop(op, crate::jit::float_ops::FloatUnOp::Ceil, |a| a.ceil())?;
+                self.eval_float_unop(op, crate::float_ops::FloatUnOp::Ceil, |a| a.ceil())?;
             }
             PcodeOpcode::FloatFloor => {
-                self.eval_float_unop(op, crate::jit::float_ops::FloatUnOp::Floor, |a| a.floor())?;
+                self.eval_float_unop(op, crate::float_ops::FloatUnOp::Floor, |a| a.floor())?;
             }
             PcodeOpcode::FloatRound => {
-                self.eval_float_unop(op, crate::jit::float_ops::FloatUnOp::Round, |a| a.round())?;
+                self.eval_float_unop(op, crate::float_ops::FloatUnOp::Round, |a| a.round())?;
             }
 
             // ── Float comparison ──────────────────────────────────────────────
@@ -1423,8 +1401,11 @@ impl<'a> Evaluator<'a> {
                 }
             }
             PcodeOpcode::CPoolRef => {
-                // Constant pool reference — return 0 (stub; real JVM analysis unsupported).
+                // Constant pool reference — return 0 (stub; real JVM analysis
+                // unsupported). A stub is not semantics: count it, so a run
+                // that went through one says so.
                 tracing::warn!("CPOOLREF not supported; returning 0");
+                self.unimplemented = Some(op.opcode);
                 if let Some(out) = &op.output {
                     let out = out.clone();
                     self.write_varnode_u64(&out, 0)?;
@@ -1433,6 +1414,7 @@ impl<'a> Evaluator<'a> {
             PcodeOpcode::New => {
                 // Heap allocation op (JVM/CLR) — return a fixed dummy address.
                 tracing::warn!("NEW not supported; returning dummy heap 0x60000000");
+                self.unimplemented = Some(op.opcode);
                 if let Some(out) = &op.output {
                     let out = out.clone();
                     self.write_varnode_u64(&out, 0x60000000)?;
@@ -1484,24 +1466,23 @@ impl<'a> Evaluator<'a> {
     fn eval_float_binop(
         &mut self,
         op: &PcodeOp,
-        fop: crate::jit::float_ops::FloatBinOp,
+        fop: crate::float_ops::FloatBinOp,
         fallback: impl FnOnce(f64, f64) -> f64,
     ) -> Result<()> {
         let out = op
             .output
             .as_ref()
             .expect("Float binary op must have output");
-        // Half, single and double precision go through the helper the JIT
-        // calls, so the two engines apply the same NaN policy. Two bytes
-        // falling back to host `f64` arithmetic left fp16 NaN propagation to
-        // the host CPU's rule while the JIT applied the guest's.
+        // Half, single and double precision go through the float helper, so
+        // the guest's NaN policy applies. Two bytes falling back to host
+        // `f64` arithmetic left fp16 NaN propagation to the host CPU's rule.
         if matches!(out.size, 2 | 4 | 8)
             && op.inputs[0].size == out.size
             && op.inputs[1].size == out.size
         {
             let a_bits = self.read_varnode_u64(&op.inputs[0])?;
             let b_bits = self.read_varnode_u64(&op.inputs[1])?;
-            let res = crate::jit::float_ops::float_binop_with_policy(
+            let res = crate::float_ops::float_binop_with_policy(
                 fop as u32,
                 out.size,
                 self.nan_policy,
@@ -1518,13 +1499,13 @@ impl<'a> Evaluator<'a> {
     fn eval_float_unop(
         &mut self,
         op: &PcodeOp,
-        fop: crate::jit::float_ops::FloatUnOp,
+        fop: crate::float_ops::FloatUnOp,
         fallback: impl FnOnce(f64) -> f64,
     ) -> Result<()> {
         let out = op.output.as_ref().expect("Float unary op must have output");
         if matches!(out.size, 2 | 4 | 8) && op.inputs[0].size == out.size {
             let a_bits = self.read_varnode_u64(&op.inputs[0])?;
-            let res = crate::jit::float_ops::float_unop(fop as u32, out.size, out.size, a_bits);
+            let res = crate::float_ops::float_unop(fop as u32, out.size, out.size, a_bits);
             return self.write_varnode_u64(out, res);
         }
         let a = self.read_varnode_f64(&op.inputs[0])?;

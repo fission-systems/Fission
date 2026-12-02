@@ -307,7 +307,7 @@ pub struct StubbedRun {
 }
 
 /// Per-call observation state installed into [`HarnessObserver`] without
-/// changing [`ObserveMask`] or invalidating `Emulator::jit_cache`.
+/// changing [`ObserveMask`] or invalidating `Emulator::block_cache`.
 struct ActiveRunObservers {
     below_entry: std::ops::Range<u64>,
     frame_written: BTreeSet<u64>,
@@ -321,7 +321,7 @@ struct ActiveRunObservers {
 /// Persistent single observer installed once on [`EmulatorHarness::build`].
 ///
 /// Keeping one observer registered keeps `ObserveMask` constant across runs so
-/// `Emulator::jit_cache` stays hot instead of flushing twice per call.
+/// `Emulator::block_cache` stays hot instead of flushing twice per call.
 struct HarnessObserver {
     active: Arc<AtomicBool>,
     state: Arc<Mutex<Option<ActiveRunObservers>>>,
@@ -1470,7 +1470,7 @@ impl EmulatorHarness {
         })
     }
 
-    /// Undo what [`Self::run_prepared`] armed for one run without flushing the JIT cache.
+    /// Undo what [`Self::run_prepared`] armed for one run without flushing the block cache.
     fn release_run(&mut self) -> Option<ActiveRunObservers> {
         self.observer_active.store(false, Ordering::Release);
         self.emu.set_allowed_code_pcs(None);
@@ -1505,7 +1505,7 @@ impl EmulatorHarness {
         // compiled new ones from the patched bytes. Restoring the image
         // reverts the bytes, not those blocks, so drop the blocks on every
         // page the run wrote to (and only those: the rest stay hot).
-        self.emu.jit_cache.drop_blocks_on_written_pages();
+        self.emu.block_cache.drop_blocks_on_written_pages();
         // The instruction budget is per call. The count lives on the
         // emulator, not in the restored state, so without this every call
         // spent what the earlier ones left and a batch ran out partway.
@@ -1839,7 +1839,7 @@ mod tests {
     }
 
     #[test]
-    fn repeated_call_stubbed_reuses_hot_jit_cache() {
+    fn repeated_call_stubbed_reuses_hot_block_cache() {
         let path = concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/../fission-emulator/testdata/win_x64_write.exe"
@@ -1861,7 +1861,7 @@ mod tests {
             .expect("second call_stubbed");
         assert!(
             harness.emu.metrics.tbs_cache_hits > hits_before,
-            "expected JIT cache hits to increase across unchanged-flow calls (before={hits_before}, after={})",
+            "expected block cache hits to increase across unchanged-flow calls (before={hits_before}, after={})",
             harness.emu.metrics.tbs_cache_hits
         );
     }

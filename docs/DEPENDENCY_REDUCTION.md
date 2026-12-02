@@ -68,10 +68,13 @@ Notable couplings:
   adding `miette` makes it 49.
 - `tracing-subscriber` + `tracing-appender` + `tracing-error` remove 17
   together; one at a time they remove fewer.
-- Cranelift alone holds `gimli`, `hashbrown`, `memmap2`, `smallvec`,
-  `rustc-hash`, `log` and `regalloc2` in the graph. Replacing those crates in
-  Fission's own code drops a direct edge but no package while Cranelift
-  stays.
+- Cranelift held `gimli`, `hashbrown`, `memmap2`, `smallvec`, `rustc-hash`,
+  `log` and `regalloc2` in the graph. It was removed on 2026-12-02 (see
+  "Removed" below); since then `rustc-hash`, `memmap2` and `gimli` are held
+  only by Fission's own crates (plus `addr2line` for `gimli`), so replacing
+  them removes the package. `smallvec` is still pulled by `rhai` and
+  `tracing-subscriber`, `hashbrown` by `indexmap` and `rkyv`, `log` by
+  `tracing-log`.
 
 ## Rules every replacement follows
 
@@ -123,8 +126,15 @@ use it without pulling `fission-core`.
 `tracing-subscriber`/`tracing`, `regex`, `indexmap`, `thiserror`, `anyhow`,
 `gimli`, the demanglers, `memmap2`.
 
-**Keep:** Cranelift (the emulator is JIT-only by design and Cranelift is
-the JIT), `libc` and `windows-sys` (they are the OS ABI), `serde` and
+**Removed (2026-12-02):** Cranelift, with the emulator's JIT: the p-code
+interpreter with a decoded-block cache was 1.08x the JIT's CPU over the verify
+gate (1.5x on emulation-bound fixtures) and faster on short runs
+(`docs/validation/2026-12-02-emulator-jit-vs-interpreter.md`). That took 29
+packages out of `Cargo.lock`, `gimli` 0.33, `hashbrown` 0.16, `memmap2` 0.2
+and `regalloc2` among them, so `memmap2` and `gimli` above are now held only
+by Fission's own code.
+
+**Keep:** `libc` and `windows-sys` (they are the OS ABI), `serde` and
 `serde_json` (the JSON contract), `mimalloc` (measured 34-40% faster
 decompile), `rayon` (perf-critical scheduler; revisit only with a measured
 in-house pool).
@@ -182,11 +192,11 @@ Sorted by wave, then by packages removed.
 | `zstd` 0.14.3 | signatures | 5 / 1 | 12 | 4 | L | decide | C | Signature pack (fpk) decompression; brings native C (zstd-sys). Either an in-house RFC 8878 decoder (L) or a pack format change to in-house deflate (format change, packs regenerated). |
 | `pdb` 0.8.0 | loader | 47 / 1 | 24 | 3 | L | replace | C | PDB reader (one file, 47 refs). MSF + DBI/TPI streams from Microsoft's published format. |
 | `cpp_demangle` 0.4.5 | loader | 2 / 1 | 2 | 1 | XL | keep | C | Itanium C++ demangling; output text is user-visible and the grammar is large. Keep unless the user wants an in-house demangler project. |
-| `memmap2` 0.9.11 | loader, signatures | 3 / 3 | 2 | 1 | M | defer | C | Removes no package (cranelift-jit uses it). Read-only mmap via libc / MapViewOfFile is easy but gains only one direct edge. |
+| `memmap2` 0.9.11 | loader, signatures | 3 / 3 | 2 | 1 | M | defer | C | With Cranelift gone, replacing it now removes the package. Read-only mmap via libc / MapViewOfFile is easy but gains only one direct edge. |
 | `msvc-demangler` 0.9.0 | loader | 8 / 2 | 2 | 1 | L | keep | C | MSVC demangling; user-visible text. Same reasoning as cpp_demangle. |
 | `anyhow` 1.0.103 | causal, cli, core, cspec, dir, dynamic, emulator, loader, plugin, quotient, sleigh, solver, static | 381 / 133 | 1 | 0 | L | defer | C | Leaf crate (no transitive packages). ~1,270 uses in 13 crates; an in-house error+context type is mechanical but a very large diff for one package. |
 | `clap` 4.6.1 | cli | 496 / 8 | 21 | 0 | L | decide | C | 496 derive/attr sites in fission-cli. `--help` and error text must stay byte-identical: needs a snapshot of every subcommand's help before replacement. Also pulled by criterion (dev), so removing criterion first is what makes clap's removal count. |
-| `gimli` 0.32.3 | loader | 136 / 7 | 8 | 0 | L | defer | C | DWARF reader (136 refs). Removes no package while cranelift uses gimli. |
+| `gimli` 0.32.3 | loader | 136 / 7 | 8 | 0 | L | defer | C | DWARF reader (136 refs). With Cranelift gone, replacing it now removes the package. |
 | `indexmap` 2.14.0 | midend-core, midend-normalize, midend-prehir, midend-structuring, pcode | 36 / 13 | 5 | 0 | M | replace | C | Insertion-ordered maps in the midend; iteration order is output-visible. Removes no package (other users). |
 | `rayon` 1.12.0 | decompiler, loader, static | 26 / 13 | 6 | 0 | - | keep | C | Work-stealing parallel iterators in decompile/loader/static. An in-house pool is L and perf-critical. Also pulled by criterion. |
 | `regex` 1.12.4 | decompiler, loader, static | 26 / 4 | 5 | 0 | M | replace | C | Fixed patterns in four files -> hand-written matchers. Removes no package while tracing-subscriber's EnvFilter keeps regex-automata. |
@@ -195,13 +205,13 @@ Sorted by wave, then by packages removed.
 | `tracing` 0.1.44 | cli, core, decompiler, dir, emulator, loader, midend-core, midend-normalize, midend-prehir, midend-structuring, pcode, plugin, sleigh, solver, static | 341 / 60 | 11 | 0 | L | decide | C | 341 refs in 15 crates. The facade is small (tracing + tracing-core); keep it unless the subscriber side is replaced too. |
 | `tracing-subscriber` 0.3.23 | core | 7 / 1 | 34 | 0 | L | decide | C | fmt + EnvFilter. Log line format must stay identical. 17 packages leave together with appender and error. |
 | `sentry` 0.49.6 | cli | 0 / 0 | 208 | 101 | - | decide | - | Optional `sentry` feature, off by default and at run time (docs/TELEMETRY.md). 105 packages under --all-features. Keep as opt-in or drop: user call. |
-| `cranelift-jit` 0.133.1 | emulator | 1 / 1 | 60 | 5 | XL | keep | - | See cranelift-codegen. |
+| `cranelift-jit` 0.133.1 | emulator | 1 / 1 | 60 | 5 | XL | removed | - | Removed with the JIT (2026-12-02). |
 | `jemallocator` 0.5.4 | cli | 6 / 3 | 33 | 2 | S | decide | - | Optional `allocator-jemallocator` feature that no build enables (mimalloc is the default). Allocator choice belongs to the decompile-speed work. |
 | `mimalloc` 0.1.52 | cli | 6 / 3 | 10 | 2 | - | keep | - | Measured 34-40% faster whole-binary decompile (fission-cli Cargo.toml). An in-house allocator is XL. Last native C code besides zstd. |
-| `cranelift-frontend` 0.133.1 | emulator | 2 / 1 | 38 | 1 | XL | keep | - | See cranelift-codegen. |
-| `cranelift-codegen` 0.133.1 | emulator | 14 / 2 | 37 | 0 | XL | keep | - | The emulator is JIT-only by design (crates/fission-emulator/AGENTS.md); Cranelift is that JIT. 27 packages, all removed only together with the five cranelift-* crates. |
-| `cranelift-module` 0.133.1 | emulator | 4 / 2 | 39 | 0 | XL | keep | - | See cranelift-codegen. |
-| `cranelift-native` 0.133.1 | emulator | 1 / 1 | 39 | 0 | XL | keep | - | See cranelift-codegen. |
+| `cranelift-frontend` 0.133.1 | emulator | 2 / 1 | 38 | 1 | XL | removed | - | Removed with the JIT (2026-12-02). |
+| `cranelift-codegen` 0.133.1 | emulator | 14 / 2 | 37 | 0 | XL | removed | - | Removed with the JIT (2026-12-02). |
+| `cranelift-module` 0.133.1 | emulator | 4 / 2 | 39 | 0 | XL | removed | - | Removed with the JIT (2026-12-02). |
+| `cranelift-native` 0.133.1 | emulator | 1 / 1 | 39 | 0 | XL | removed | - | Removed with the JIT (2026-12-02). |
 | `libc` 0.2.186 | cli, decompiler, dynamic, emulator, plugin (dev: causal) | 272 / 18 | 1 | 0 | - | keep | - | The OS ABI itself. Replacing it means hand-written extern declarations per target; no package or risk reduction. |
 | `serde` 1.0.228 | analysis-db, analysis-protocol, causal, cli, core, decompiler, dynamic, emulator, evidence, loader, midend-core, pcode, pcode-ir, plugin, project, quotient, script, signatures, sleigh, static | 811 / 111 | 7 | 0 | XL | keep | - | Derives on 111 files; the JSON contract is built on it. An in-house derive still needs syn/quote. |
 | `serde_json` 1.0.150 | causal, cli, core, decompiler, dynamic, emulator, evidence, loader, pcode, pcode-ir, plugin, project, quotient, script, signatures, sleigh, static (dev: analysis-db, analysis-protocol, dir, midend-core, midend-normalize) | 671 / 150 | 11 | 0 | XL | keep | - | Byte-identical JSON (float formatting, escaping) across 150 files is the product contract. |

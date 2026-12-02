@@ -237,7 +237,7 @@ impl OsEnvironment for WindowsEnv {
                     size
                 };
                 if free_size > 0 {
-                    emu.jit_cache.invalidate_range(addr, free_size);
+                    emu.block_cache.invalidate_range(addr, free_size);
                     emu.state.page_map.unmap_region(addr, free_size);
                 }
                 emu.win_last_error = 0;
@@ -1228,7 +1228,7 @@ fn handle_virtual_alloc(emu: &mut Emulator) -> Result<()> {
     // whatever an earlier mapping left behind at these addresses. This wrote
     // zeros over the first megabyte only, through the guest's own write
     // check, and over pages that were already committed.
-    emu.jit_cache.invalidate_range(base, size);
+    emu.block_cache.invalidate_range(base, size);
     for (start, len) in fresh.unwrap_or_else(|| vec![(base, size)]) {
         emu.state.zero_range(start, len);
     }
@@ -1265,7 +1265,7 @@ fn handle_virtual_protect(emu: &mut Emulator) -> Result<()> {
     }
     emu.state.page_map.mprotect(addr, size.max(1), p);
     // SMC
-    emu.jit_cache.invalidate_range(addr, size.max(1));
+    emu.block_cache.invalidate_range(addr, size.max(1));
     emu.write_return_val(1)?;
     Ok(())
 }
