@@ -731,6 +731,7 @@ mod tests {
     /// and require an `Ok` or a typed error, never a panic.
     #[test]
     fn rebuild_never_panics_on_hostile_extra_info() {
+        const ROUNDS: usize = 5_000;
         let hostile: [u32; 8] = [
             0,
             1,
@@ -758,11 +759,17 @@ mod tests {
             // and everything between the image and it (import list, relocs).
             let lo = xi.saturating_sub(0x400);
             let span = obuf.len() - 4 - lo;
-            for round in 0..1500 {
+            for round in 0..ROUNDS {
                 let mut buf = obuf.clone();
                 for _ in 0..1 + (round % 3) {
                     let at = lo + (next() as usize % span.saturating_sub(4).max(1)) & !3;
-                    let v = hostile[next() as usize % hostile.len()];
+                    // Half boundary values, half arbitrary words.
+                    let r = next();
+                    let v = if r & 1 == 0 {
+                        hostile[(r >> 1) as usize % hostile.len()]
+                    } else {
+                        (r >> 32) as u32
+                    };
                     buf[at..at + 4].copy_from_slice(&v.to_le_bytes());
                 }
                 let _ = rebuild(&packed, &p, &h, buf);
