@@ -739,6 +739,8 @@ impl<'a, 'b> CompiledParserWalker<'a, 'b> {
                         }
                         return Ok(sub_state);
                     }
+                    self.context_register = sub_state.context_register;
+                    self.context_known_mask = sub_state.context_known_mask;
                 }
             }
         }
@@ -1416,6 +1418,8 @@ impl<'a, 'b> CompiledParserWalker<'a, 'b> {
                     Some(*offsetbase),
                     Some(operand_absolute_offset),
                 )?;
+                self.context_register = sub_state.context_register;
+                self.context_known_mask = sub_state.context_known_mask;
                 let spec_derived_sla_operand = self
                     .selection
                     .constructor

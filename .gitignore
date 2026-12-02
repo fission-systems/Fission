@@ -13,6 +13,8 @@ ghidra_decompiler/fission_decomp
 *.lib
 *.exe
 *.pdb
+# UPX loader test inputs and packed PE fixtures are checked in.
+!crates/fission-loader/tests/fixtures/upx/*.exe
 build_log.txt
 cargo_error*.txt
 # Temporary files created during development

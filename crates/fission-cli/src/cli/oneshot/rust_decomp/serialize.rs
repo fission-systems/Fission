@@ -16,6 +16,7 @@ pub(crate) fn record_to_json(entry: &CliRustDecompileRecord, benchmark: bool) ->
             globals,
             frame,
             declared_callees,
+            code_language,
         } => {
             let mut obj = serde_json::json!({
                 "address": addr_str,
@@ -33,6 +34,11 @@ pub(crate) fn record_to_json(entry: &CliRustDecompileRecord, benchmark: bool) ->
                 "line_mapping_source": "fission_ssa_assignment_definition",
             "call_mapping_source": "fission_pcode_call_operation",
             });
+            // Absent for C, so a default run's JSON is unchanged; present
+            // whenever `code` is in another language.
+            if *code_language != fission_decompiler::OutputLanguage::C {
+                obj["code_language"] = serde_json::json!(code_language.as_str());
+            }
             // Only present when `decomp --prehir` was passed -- absence means
             // "not requested", not "structuring produced nothing".
             if let Some(prehir) = code_prehir {

@@ -41,7 +41,7 @@ pub fn write_file_atomically(path: &Path, content: &[u8]) -> std::io::Result<()>
 
 /// Get the path to the configuration file
 fn get_config_path() -> Result<PathBuf> {
-    let home = dirs::home_dir()
+    let home = fission_util::dirs::home_dir()
         .ok_or_else(|| FissionError::config("Failed to determine home directory"))?;
     Ok(home.join(CONFIG_DIR).join(CONFIG_FILE))
 }

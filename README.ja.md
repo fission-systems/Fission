@@ -52,6 +52,20 @@ Windows x64。任意の場所に展開して `bin/fission_cli` を実行する�
 `share/fission/` を見つけて使います。Android では見つけられないため、
 `--resource-root <prefix>/share/fission` を渡してください。
 
+**Linux パッケージ**:v0.5.0 より後のリリースには x86-64・arm64 用の `.deb` と
+`.rpm` が添付され、`/usr` 以下にインストールされます(glibc 2.35 以上:Debian 12、
+Ubuntu 22.04、Fedora 36、openSUSE Tumbleweed 以降)。arm64 では
+`fission-cli_arm64.deb` または `fission-cli.aarch64.rpm` を使ってください。
+
+```bash
+curl -fsSLO https://github.com/fission-systems/Fission/releases/latest/download/fission-cli_amd64.deb
+sudo apt install ./fission-cli_amd64.deb
+# または
+sudo dnf install https://github.com/fission-systems/Fission/releases/latest/download/fission-cli.x86_64.rpm
+```
+
+その他の配布チャネルと状況:[docs/DISTRIBUTION.md](docs/DISTRIBUTION.md)。
+
 **Cargo** はソースからビルドします。プロセッサ仕様とシグネチャ(約 100 MB)は
 crates.io には大きすぎるため、対応するリリースから取得します:
 
@@ -62,6 +76,20 @@ cargo install --locked --git https://github.com/fission-systems/Fission --tag "$
 mkdir -p ~/.cargo/share/fission
 curl -fsSL "https://github.com/fission-systems/Fission/releases/download/$TAG/fission-resources.tar.gz" \
   | tar -xz -C ~/.cargo/share/fission
+```
+
+**cargo binstall** はコンパイルせずにリリースアーカイブをダウンロードします。
+リソースは上と同じ `fission-resources.tar.gz` の手順で取得します:
+
+```bash
+cargo binstall fission-cli --git https://github.com/fission-systems/Fission --bin fission_cli
+```
+
+**Nix**(flakes)はソースからビルドし、リソースも一緒にインストールします:
+
+```bash
+nix run github:fission-systems/Fission -- --version
+nix profile install github:fission-systems/Fission
 ```
 
 `fission_cli resources status` で、リソースをどこで見つけたかを確認できます。

@@ -72,6 +72,7 @@ pub use pipeline::{GlobalSymbolContext, NormalizeContext, NormalizeContextGuard}
 
 pub use types::apply_callsite_type_prop_pass;
 pub use types::is_known_api_signature;
+pub use types::{BindingTypeEvidence, binding_type_evidence};
 
 pub use analysis::defuse::constant_folding_pass;
 pub use cleanup::canonicalize_extension_binding_casts_over_variables;
@@ -130,6 +131,12 @@ pub fn normalize_stmt(stmt: &mut prelude::PreHirStmt) {
     pipeline::normalize_stmt(stmt);
 }
 
-// Re-export shared types for facade callers.
+// Re-export shared types and canonical alias query surface for facade callers.
 pub use fission_midend_core::NirBuildStats;
 pub use fission_midend_prehir::{PreHirFunction, PreHirStmt};
+pub use global_opt::apply_redundant_load_elimination;
+pub use memory::{
+    AliasAnalysisContext, AliasAssumptions, AliasQueryStats, AliasResult, AliasRevisionMismatch,
+    ByteInterval, EscapeStatus, MemoryAccessDescriptor, MemoryAddressSpace, MemoryObjectId,
+    OffsetPrecision, ProvenanceEvidence,
+};

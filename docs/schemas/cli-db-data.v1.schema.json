@@ -1,0 +1,63 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://fission.sh/schemas/cli-db-data.v1.schema.json",
+  "title": "fission_cli db data (v1)",
+  "description": "Typed `data` payload emitted by `fission_cli db --json` and `fission_cli --contract v1 db`.",
+  "oneOf": [
+    {
+      "type": "object",
+      "description": "Project snapshot emitted by `db show`.",
+      "required": [
+        "binary_hash",
+        "binary_path",
+        "breakpoints",
+        "comments",
+        "names",
+        "schema_version",
+        "watchpoints"
+      ],
+      "properties": {
+        "binary_hash": { "type": "string" },
+        "binary_path": { "type": "string" },
+        "breakpoints": { "type": "array" },
+        "comments": { "type": "object" },
+        "history": { "type": "object" },
+        "names": { "type": "object" },
+        "schema_version": { "type": "integer", "minimum": 0 },
+        "signatures": { "type": "object" },
+        "watchpoints": { "type": "array" }
+      },
+      "additionalProperties": true
+    },
+    {
+      "type": "object",
+      "description": "Diff report emitted by `db diff`.",
+      "required": ["changes"],
+      "properties": {
+        "changes": { "type": "array" }
+      },
+      "additionalProperties": true
+    },
+    {
+      "type": "object",
+      "description": "History view emitted by `db history`.",
+      "required": ["cursor", "revisions"],
+      "properties": {
+        "cursor": { "type": "integer", "minimum": 0 },
+        "revisions": { "type": "array" }
+      },
+      "additionalProperties": true
+    },
+    {
+      "type": "object",
+      "description": "Edit action confirmation emitted by `db name`, `db sig`, `db note`, `db undo`, `db redo`, and related mutating commands.",
+      "required": ["action"],
+      "properties": {
+        "action": { "type": "string" },
+        "address": { "type": "string" },
+        "revision": {}
+      },
+      "additionalProperties": true
+    }
+  ]
+}
