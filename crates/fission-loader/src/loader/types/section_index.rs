@@ -13,6 +13,7 @@ use std::sync::{Arc, RwLock};
 
 /// Section count at or below which one-shot lookups use the zero-allocation
 /// linear reference scan instead of constructing an interval index.
+#[doc(hidden)]
 pub const SMALL_SECTION_SCAN_THRESHOLD: usize = 16;
 
 /// Half-open virtual extent `[start, end)` for a non-empty section, matching
@@ -127,6 +128,9 @@ impl SectionIntervalIndex {
 /// Immutable interval index for [`LoadedBinary::executable_section_containing`]
 /// and [`LoadedBinary::section_containing_for_execution`], bound to the
 /// binary's copy-on-write storage identity via [`LoadedBinaryStorageToken`].
+///
+/// Test/measurement support; no production caller outside `LoadedBinary`.
+#[doc(hidden)]
 #[derive(Clone)]
 pub struct ExecutionSectionIndex {
     token: LoadedBinaryStorageToken,
@@ -247,6 +251,7 @@ impl SectionIndexCache {
 }
 
 /// Counters recorded by [`ExecutionSectionCursor`].
+#[doc(hidden)]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ExecutionLookupStats {
     pub lookups: u64,
@@ -258,6 +263,9 @@ pub struct ExecutionLookupStats {
 
 /// Lock-free sequential-decode cursor caching the last resolved section when
 /// overlap invariants allow `O(1)` locality reuse.
+///
+/// Test/measurement support; no production caller yet.
+#[doc(hidden)]
 pub struct ExecutionSectionCursor<'a> {
     binary: &'a LoadedBinary,
     index: Option<Arc<ExecutionSectionIndex>>,
@@ -287,6 +295,7 @@ impl<'a> ExecutionSectionCursor<'a> {
 
     /// Construct a cursor with an index regardless of section count (for testing
     /// and latency comparisons).
+    #[doc(hidden)]
     pub fn with_forced_index(binary: &'a LoadedBinary) -> Self {
         let index = Arc::new(ExecutionSectionIndex::build(binary));
         Self {
@@ -339,11 +348,9 @@ impl<'a> ExecutionSectionCursor<'a> {
             return idx.and_then(|i| self.binary.sections.get(i));
         }
 
-        // Small section count: check last hit without lock (sound when executable
-        // sections do not overlap; cheap for tiny tables too).
+        // Small section count: no index; use the linear reference scan.
         self.stats.scan_hits += 1;
-        let res = self.binary.executable_section_containing_reference(address);
-        res
+        self.binary.executable_section_containing_reference(address)
     }
 
     #[inline]

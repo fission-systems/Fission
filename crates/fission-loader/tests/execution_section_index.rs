@@ -370,6 +370,7 @@ fn cursor_overlap_safety_and_locality_hits() {
 }
 
 #[test]
+#[ignore = "timing report without assertions (2-3 s); run with --ignored --nocapture"]
 fn measure_index_construction_lookup_latency_and_memory_across_cardinalities() {
     let data = vec![0x90u8; 4096];
 

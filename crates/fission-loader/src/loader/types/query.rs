@@ -107,12 +107,14 @@ impl LoadedBinary {
     }
 
     /// Create a sequential execution-lookup cursor over this binary.
+    #[doc(hidden)]
     pub fn execution_cursor(&self) -> super::ExecutionSectionCursor<'_> {
         super::ExecutionSectionCursor::new(self)
     }
 
     /// Build a standalone [`super::ExecutionSectionIndex`] bound to the current
     /// COW allocation without duplicating image bytes.
+    #[doc(hidden)]
     pub fn build_execution_section_index(&self) -> super::ExecutionSectionIndex {
         super::ExecutionSectionIndex::build(self)
     }
