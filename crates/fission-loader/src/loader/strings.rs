@@ -172,6 +172,21 @@ fn is_short_format_string(run: &[u8]) -> bool {
     false
 }
 
+/// Thread-local-storage NOBITS templates. They are SHF_ALLOC (so the loader marks
+/// them readable) but occupy no address space of their own: their VA range
+/// overlaps whatever follows, so they prove nothing about the byte at that VA.
+fn is_tls_nobits(name: &str) -> bool {
+    matches!(name.trim_matches('\0'), ".tbss" | "__thread_bss")
+}
+
+fn mapped_len(section: &SectionInfo) -> u64 {
+    if section.virtual_size > 0 {
+        section.virtual_size
+    } else {
+        section.file_size
+    }
+}
+
 fn section_has_proven_trailing_nul(
     section: &SectionInfo,
     mapped_file_len: u64,
@@ -186,33 +201,50 @@ fn section_has_proven_trailing_nul(
     let Some(va_after) = section.virtual_address.checked_add(mapped_file_len) else {
         return false;
     };
-    for other in sections {
-        let other_mapped = if other.virtual_size > 0 {
-            other.virtual_size
-        } else {
-            other.file_size
-        };
-        if !other.is_readable || other_mapped == 0 {
-            continue;
-        }
-        let other_end = other.virtual_address.saturating_add(other_mapped);
-        if va_after < other.virtual_address || va_after >= other_end {
-            continue;
-        }
+    let covering = |other: &&SectionInfo| {
+        let other_mapped = mapped_len(other);
+        other.is_readable
+            && other_mapped > 0
+            && va_after >= other.virtual_address
+            && va_after < other.virtual_address.saturating_add(other_mapped)
+    };
+    // A file-backed section covering the address decides by its own byte; this
+    // takes precedence over any zero-fill claim at the same address.
+    let mut file_backed = false;
+    let mut zero_fill = false;
+    for other in sections.iter().filter(covering) {
         let rel = va_after - other.virtual_address;
-        if rel >= other.file_size {
-            return true;
-        }
-        if let Some(pos) = other
-            .file_offset
-            .checked_add(rel)
-            .and_then(|p| usize::try_from(p).ok())
-            && data.get(pos) == Some(&0)
-        {
-            return true;
+        if rel < other.file_size {
+            file_backed = true;
+            let byte = other
+                .file_offset
+                .checked_add(rel)
+                .and_then(|p| usize::try_from(p).ok())
+                .and_then(|pos| data.get(pos).copied());
+            if byte != Some(0) {
+                return false;
+            }
+        } else if other.file_size > 0 {
+            // Zero tail of a file-backed section.
+            zero_fill = true;
+        } else if !is_tls_nobits(&other.name) && !overlaps_other_section(other, sections) {
+            // Plain NOBITS (`.bss`) that owns its address range.
+            zero_fill = true;
         }
     }
-    false
+    file_backed || zero_fill
+}
+
+fn overlaps_other_section(target: &SectionInfo, sections: &[SectionInfo]) -> bool {
+    let start = target.virtual_address;
+    let end = start.saturating_add(mapped_len(target));
+    sections.iter().any(|other| {
+        if std::ptr::eq(other, target) || !other.is_readable {
+            return false;
+        }
+        let other_end = other.virtual_address.saturating_add(mapped_len(other));
+        mapped_len(other) > 0 && other.virtual_address < end && start < other_end
+    })
 }
 
 /// Scan all applicable data sections and merge results into a single map.
@@ -247,8 +279,9 @@ pub fn scan_ascii_strings_from_sections(
         }
         let slice = &data[file_start..file_end];
         let base_addr = section.virtual_address;
-        let trailing_nul =
-            section_has_proven_trailing_nul(section, mapped_file_len, sections, data);
+        // A last byte that is already NUL needs no boundary proof.
+        let trailing_nul = slice.last() == Some(&0)
+            || section_has_proven_trailing_nul(section, mapped_file_len, sections, data);
         let found = scan_ascii_strings_inner(slice, base_addr, trailing_nul);
         for (va, s) in found {
             merged.entry(va).or_insert(s);
@@ -378,5 +411,67 @@ mod tests {
             &[section_info(".rodata", 0x2000, 6, 0, 6)],
         );
         assert_eq!(exact_end.get(&0x2000).map(String::as_str), Some("HELLO"));
+    }
+
+    #[test]
+    fn tls_nobits_overlapping_file_backed_section_is_not_zero_fill_proof() {
+        // .rodata "HELLO" | .data "WORLD\0" at 0x2005 | .tbss overlapping .data.
+        let data = b"HELLOWORLD\0";
+        let sections = [
+            section_info(".rodata", 0x2000, 5, 0, 5),
+            section_info(".data", 0x2005, 6, 5, 6),
+            section_info(".tbss", 0x2005, 16, 0, 0),
+        ];
+        let map = scan_ascii_strings_from_sections(data, &sections);
+        assert!(!map.contains_key(&0x2000), "got {map:?}");
+        assert_eq!(map.get(&0x2005).map(String::as_str), Some("WORLD"));
+        // A lone .tbss must not prove a boundary either.
+        let lone = scan_ascii_strings_from_sections(
+            b"HELLO",
+            &[
+                section_info(".rodata", 0x2000, 5, 0, 5),
+                section_info(".tbss", 0x2005, 16, 0, 0),
+            ],
+        );
+        assert!(lone.is_empty(), "got {lone:?}");
+        // An overlapping non-TLS NOBITS section is not proof either.
+        let overlap = scan_ascii_strings_from_sections(
+            b"HELLO",
+            &[
+                section_info(".rodata", 0x2000, 5, 0, 5),
+                section_info(".bss", 0x2005, 16, 0, 0),
+                section_info(".other", 0x2008, 16, 0, 0),
+            ],
+        );
+        assert!(overlap.is_empty(), "got {overlap:?}");
+    }
+
+    #[test]
+    fn mapped_length_is_bounded_by_virtual_size() {
+        // file_size 11 but only 5 bytes are mapped: the NUL at offset 10 is not
+        // part of the mapped section, so "HELLO" is unterminated.
+        let map = scan_ascii_strings_from_sections(
+            b"HELLOWORLD\0",
+            &[section_info(".rodata", 0x2000, 5, 0, 11)],
+        );
+        assert!(map.is_empty(), "got {map:?}");
+    }
+
+    #[test]
+    fn unreadable_section_is_not_boundary_proof() {
+        let mut bss = section_info(".bss", 0x2005, 16, 0, 0);
+        bss.is_readable = false;
+        let zero_fill = scan_ascii_strings_from_sections(
+            b"HELLO",
+            &[section_info(".rodata", 0x2000, 5, 0, 5), bss],
+        );
+        assert!(zero_fill.is_empty(), "got {zero_fill:?}");
+        let mut zero_byte = section_info(".data", 0x2005, 6, 5, 6);
+        zero_byte.is_readable = false;
+        let file_backed = scan_ascii_strings_from_sections(
+            b"HELLO\0NEXT\0",
+            &[section_info(".rodata", 0x2000, 5, 0, 5), zero_byte],
+        );
+        assert!(!file_backed.contains_key(&0x2000), "got {file_backed:?}");
     }
 }
