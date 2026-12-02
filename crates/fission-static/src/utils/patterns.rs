@@ -11,15 +11,15 @@
 //! - **Cleanup**: Code simplification and sanitization
 //! - **Structure**: Code structure normalization
 
-use once_cell::sync::Lazy;
 use regex::Regex;
+use std::sync::LazyLock;
 
 // ============================================================================
 // Arithmetic Patterns
 // ============================================================================
 
 /// Pattern for int64 sign extension via CONCAT44
-pub static SIGN_EXT_INT64_CONCAT: Lazy<Regex> = Lazy::new(|| {
+pub static SIGN_EXT_INT64_CONCAT: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(concat!(
         r"(?s)",
         r"(?P<s1>\w+)\s*=\s*(?P<high>\w+)\s*>>\s*0x1[fF];\s*",
@@ -30,31 +30,31 @@ pub static SIGN_EXT_INT64_CONCAT: Lazy<Regex> = Lazy::new(|| {
 });
 
 /// Pattern for int32 sign extension
-pub static SIGN_EXT_INT32: Lazy<Regex> = Lazy::new(|| {
+pub static SIGN_EXT_INT32: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?s)(?P<s1>\w+)\s*=\s*(?P<high>\w+)\s*>>\s*0x1[fF];\s*(?P<out>\w+)\s*=\s*\((?P<val>[\w\->\.\*]+)\s*\^\s*(?P<s2>\w+)\)\s*-\s*(?P<s3>\w+);")
         .unwrap_or_else(|e| panic!("regex should compile: {}", e))
 });
 
 /// Pattern for aligned division optimization
-pub static ALIGNED_DIV: Lazy<Regex> = Lazy::new(|| {
+pub static ALIGNED_DIV: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?s)\(\s*(?P<val>[\w\->\.\*]+)\s*\+\s*\((?P<s1>\w+)\s*>>\s*(?P<sh1>0x[0-9a-fA-F]+)\)\s*&\s*(?P<mask>0x[0-9a-fA-F]+|[\d]+)\s*\)\s*-\s*\(\s*(?P<s2>\w+)\s*>>\s*(?P<sh2>0x[0-9a-fA-F]+|[\d]+)\s*\)")
         .unwrap_or_else(|e| panic!("regex should compile: {}", e))
 });
 
 /// Extract sign bit pattern
-pub static SIGN_BIT: Lazy<Regex> = Lazy::new(|| {
+pub static SIGN_BIT: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"\(int\)\s*(\w+)\s*>>\s*0x1[fF]")
         .unwrap_or_else(|e| panic!("regex should compile: {}", e))
 });
 
 /// Magic number division pattern
-pub static MAGIC_DIV: Lazy<Regex> = Lazy::new(|| {
+pub static MAGIC_DIV: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?s)\(uint\)\s*\(\s*\(ulonglong\)\s*(?P<val>[\w\->\.\*]+)\s*\*\s*(?P<magic>0x[0-9a-fA-F]+)\s*>>\s*0x20\s*\)\s*(?:>>\s*(?P<shift>0x[0-9a-fA-F]+|[\d]+))?")
         .unwrap_or_else(|e| panic!("regex should compile: {}", e))
 });
 
 /// CONCAT44 sign extension pattern
-pub static CONCAT44_SIGN: Lazy<Regex> = Lazy::new(|| {
+pub static CONCAT44_SIGN: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
         r"CONCAT44\s*\(\s*(?P<hi>[\w\->\.\*]+)\s*>>\s*0x1[fF]\s*,\s*(?P<lo>[\w\->\.\*]+)\s*\)",
     )
@@ -62,55 +62,55 @@ pub static CONCAT44_SIGN: Lazy<Regex> = Lazy::new(|| {
 });
 
 /// CONCAT44 zero extension pattern
-pub static CONCAT44_ZERO: Lazy<Regex> = Lazy::new(|| {
+pub static CONCAT44_ZERO: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"CONCAT44\s*\(\s*0\s*,\s*(?P<lo>[^)]+?)\s*\)")
         .unwrap_or_else(|e| panic!("regex should compile: {}", e))
 });
 
 /// CONCAT with input register pattern (first position)
-pub static CONCAT_INPUT_FIRST: Lazy<Regex> = Lazy::new(|| {
+pub static CONCAT_INPUT_FIRST: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"CONCAT\d+\s*\(\s*(?:(?:\([^)]*\)\s*)?in_\w+\s*,\s*(?P<real1>[^,)]+))\s*\)")
         .unwrap_or_else(|e| panic!("regex should compile: {}", e))
 });
 
 /// CONCAT with input register pattern (second position)
-pub static CONCAT_INPUT_SECOND: Lazy<Regex> = Lazy::new(|| {
+pub static CONCAT_INPUT_SECOND: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"CONCAT\d+\s*\(\s*(?P<real2>[^,)]+?)\s*,\s*(?:\([^)]*\)\s*)?in_\w+\s*\)")
         .unwrap_or_else(|e| panic!("regex should compile: {}", e))
 });
 
 /// CONCAT with capital input register pattern
-pub static CONCAT_CAP_INPUT: Lazy<Regex> = Lazy::new(|| {
+pub static CONCAT_CAP_INPUT: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"CONCAT\d+\s*\(\s*(?:\([^)]*\)\s*)?(?:in_[A-Z]\w*)\s*,\s*(?P<lo_val>[^)]+?)\s*\)")
         .unwrap_or_else(|e| panic!("regex should compile: {}", e))
 });
 
 /// Modulo to subtraction pattern
-pub static MODULO_TO_SUB: Lazy<Regex> = Lazy::new(|| {
+pub static MODULO_TO_SUB: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?s)\(\s*(?P<val>[\w\->\.\*]+)\s*-\s*\(\s*(?:[\w\s\(\)\*>>&\^|~]+)\s*\+\s*(?P<v2>[\w\->\.\*]+)\s*/\s*(?P<divisor>\d+)\s*\)\s*\)")
         .unwrap_or_else(|e| panic!("regex should compile: {}", e))
 });
 
 /// Unsigned right shift pattern
-pub static UNSIGNED_RSHIFT: Lazy<Regex> = Lazy::new(|| {
+pub static UNSIGNED_RSHIFT: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"\(uint\)\s*(?P<val>\w+)\s*>>\s*(?P<sh>\d+)\b")
         .unwrap_or_else(|e| panic!("regex should compile: {}", e))
 });
 
 /// Left shift pattern
-pub static LEFT_SHIFT: Lazy<Regex> = Lazy::new(|| {
+pub static LEFT_SHIFT: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"\b(?P<val>\w+)\s*<<\s*(?P<sh>[1-9]\d*)\b")
         .unwrap_or_else(|e| panic!("regex should compile: {}", e))
 });
 
 /// Bitwise AND mask pattern
-pub static BITWISE_AND_MASK: Lazy<Regex> = Lazy::new(|| {
+pub static BITWISE_AND_MASK: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"\b(?P<val>\w+)\s*&\s*(?P<mask>0x[0-9a-fA-F]+)\b")
         .unwrap_or_else(|e| panic!("regex should compile: {}", e))
 });
 
 /// Signed 32-bit overflow/wrap pattern (complex)
-pub static SIGNED_OVERFLOW_32: Lazy<Regex> = Lazy::new(|| {
+pub static SIGNED_OVERFLOW_32: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(concat!(
         r"\(\s*\((?P<val1>\w+)\s*-\s*(?P<low1>0x[0-9a-fA-F]+|-?\d+)\s*\)\s*",
         r"\^\s*(?P<high>\w+)\s*>>\s*0x1[fF]\s*\)\s*-\s*",
@@ -120,7 +120,7 @@ pub static SIGNED_OVERFLOW_32: Lazy<Regex> = Lazy::new(|| {
 });
 
 /// Signed 64-bit overflow/wrap pattern (complex)
-pub static SIGNED_OVERFLOW_64: Lazy<Regex> = Lazy::new(|| {
+pub static SIGNED_OVERFLOW_64: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(concat!(
         r"CONCAT44\s*\(\s*",
         r"\(\s*\(\s*(?P<valh1>\w+)\s*-\s*(?P<lowh1>0x[0-9a-fA-F]+|-?\d+)\s*\)\s*",
@@ -134,19 +134,19 @@ pub static SIGNED_OVERFLOW_64: Lazy<Regex> = Lazy::new(|| {
 });
 
 /// XOR with sign bit pattern
-pub static XOR_SIGN_BIT: Lazy<Regex> = Lazy::new(|| {
+pub static XOR_SIGN_BIT: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"\b(?P<val>\w+)\s*\^\s*(?:0x80000000|-2147483648)\b")
         .unwrap_or_else(|e| panic!("regex should compile: {}", e))
 });
 
 /// Multiplication context detector
-pub static MULT_CONTEXT: Lazy<Regex> = Lazy::new(|| {
+pub static MULT_CONTEXT: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"\*\s*(0[xX][0-9a-fA-F]+|[1-9][0-9]*)")
         .unwrap_or_else(|e| panic!("regex should compile: {}", e))
 });
 
 /// Bitwise operation context detector
-pub static BITWISE_CTX: Lazy<Regex> = Lazy::new(|| {
+pub static BITWISE_CTX: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r">>|<<|\^|\b&\b|\|").unwrap_or_else(|e| panic!("regex should compile: {}", e))
 });
 
@@ -155,80 +155,80 @@ pub static BITWISE_CTX: Lazy<Regex> = Lazy::new(|| {
 // ============================================================================
 
 /// Pointer offset pattern: *(ptr + offset)
-pub static PTR_OFFSET: Lazy<Regex> = Lazy::new(|| {
+pub static PTR_OFFSET: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"\*\s*\(\s*(\w+)\s*\+\s*(0x[0-9a-fA-F]+|\d+)\s*\)")
         .unwrap_or_else(|e| panic!("regex should compile: {}", e))
 });
 
 /// Cast pointer offset pattern: *(type*)(ptr + offset)
-pub static CAST_PTR_OFFSET: Lazy<Regex> = Lazy::new(|| {
+pub static CAST_PTR_OFFSET: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"\*\s*\(\s*[\w\s]+\*\s*\)\s*\(\s*(\w+)\s*\+\s*(0x[0-9a-fA-F]+|\d+)\s*\)")
         .unwrap_or_else(|e| panic!("regex should compile: {}", e))
 });
 
 /// Array index pattern: var[0xNN]
-pub static ARRAY_INDEX: Lazy<Regex> = Lazy::new(|| {
+pub static ARRAY_INDEX: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(\w+)\[\s*(0x[0-9a-fA-F]+|\d+)\s*\]")
         .unwrap_or_else(|e| panic!("regex should compile: {}", e))
 });
 
 /// Field offset pattern: var._N_M_
-pub static FIELD_OFFSET: Lazy<Regex> = Lazy::new(|| {
+pub static FIELD_OFFSET: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(\w+)\._([\d]+)_([\d]+)_")
         .unwrap_or_else(|e| panic!("regex should compile: {}", e))
 });
 
 /// Double pointer deref pattern: (**(*ptr + offset))
-pub static DOUBLE_PTR_DEREF: Lazy<Regex> = Lazy::new(|| {
+pub static DOUBLE_PTR_DEREF: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"\(\*\*\([\w\s\*]+\)\(\*(\w+)\s*\+\s*(0x[0-9a-fA-F]+)\)\)")
         .unwrap_or_else(|e| panic!("regex should compile: {}", e))
 });
 
 /// XMM register field pattern: axVarN._8_8_
-pub static XMM_FIELD: Lazy<Regex> = Lazy::new(|| {
+pub static XMM_FIELD: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(axVar\d+)\._(8)_(8)_").unwrap_or_else(|e| panic!("regex should compile: {}", e))
 });
 
 /// Swift/Rust mangled name pattern
-pub static MANGLED_NAME: Lazy<Regex> = Lazy::new(|| {
+pub static MANGLED_NAME: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(_\$s[a-zA-Z0-9_\$]+|__T[a-zA-Z0-9_\$]+|_T[a-zA-Z0-9_\$]+)")
         .unwrap_or_else(|e| panic!("regex should compile: {}", e))
 });
 
 /// For loop initialization pattern
-pub static FOR_INIT: Lazy<Regex> = Lazy::new(|| {
+pub static FOR_INIT: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"for\s*\(\s*(\w+)\s*=").unwrap_or_else(|e| panic!("regex should compile: {}", e))
 });
 
 /// Generic variable pattern
-pub static GENERIC_VAR: Lazy<Regex> = Lazy::new(|| {
+pub static GENERIC_VAR: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^(local_\w+|[a-z]Var\d+)$")
         .unwrap_or_else(|e| panic!("regex should compile: {}", e))
 });
 
 /// Identifier pattern
-pub static IDENTIFIER: Lazy<Regex> = Lazy::new(|| {
+pub static IDENTIFIER: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"\b([a-zA-Z_]\w*)\b").unwrap_or_else(|e| panic!("regex should compile: {}", e))
 });
 
 /// Main function entry pattern
-pub static MAIN_FUNC: Lazy<Regex> = Lazy::new(|| {
+pub static MAIN_FUNC: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"\bmain\s*\(").unwrap_or_else(|e| panic!("regex should compile: {}", e))
 });
 
 /// Return statement pattern
-pub static RETURN_STMT: Lazy<Regex> = Lazy::new(|| {
+pub static RETURN_STMT: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"\breturn\s+(\w+)\s*;").unwrap_or_else(|e| panic!("regex should compile: {}", e))
 });
 
 /// Function call assignment pattern
-pub static FUNC_CALL_ASSIGN: Lazy<Regex> = Lazy::new(|| {
+pub static FUNC_CALL_ASSIGN: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"\b(local_\w+|[a-z]Var\d+)\s*=\s*(?:\([^)]*\)\s*)?(\w+)\s*\(")
         .unwrap_or_else(|e| panic!("regex should compile: {}", e))
 });
 
 /// Undefined type declaration pattern
-pub static UNDEF_TYPE_DECL: Lazy<Regex> = Lazy::new(|| {
+pub static UNDEF_TYPE_DECL: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"\b(undefined\d*)\b\s+(\w+\s*\()")
         .unwrap_or_else(|e| panic!("regex should compile: {}", e))
 });
@@ -238,12 +238,12 @@ pub static UNDEF_TYPE_DECL: Lazy<Regex> = Lazy::new(|| {
 // ============================================================================
 
 /// Empty else block pattern
-pub static EMPTY_ELSE: Lazy<Regex> = Lazy::new(|| {
+pub static EMPTY_ELSE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"\}\s*else\s*\{\s*\}").unwrap_or_else(|e| panic!("regex should compile: {}", e))
 });
 
 /// If-else with gotos pattern
-pub static IF_ELSE_GOTO: Lazy<Regex> = Lazy::new(|| {
+pub static IF_ELSE_GOTO: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(concat!(
         r"(?s)if\s*\(\s*([^\{]+?)\s*\)\s*\{\s*",
         r"(?P<then_body>(?:[^{}]|\{[^}]*\})*?)",
@@ -255,42 +255,42 @@ pub static IF_ELSE_GOTO: Lazy<Regex> = Lazy::new(|| {
 });
 
 /// If not pattern: if (!var) { return ...; }
-pub static IF_NOT_PATTERN: Lazy<Regex> = Lazy::new(|| {
+pub static IF_NOT_PATTERN: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^(\s*)if\s*\(\s*!(\w+)\s*\)\s*\{\s*(return\s+[^;]+;)\s*\}")
         .unwrap_or_else(|e| panic!("regex should compile: {}", e))
 });
 
 /// If comparison pattern
-pub static IF_COMPARISON: Lazy<Regex> = Lazy::new(|| {
+pub static IF_COMPARISON: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^\s*if\s*\(\s*(\w+)\s*[<>]=?\s*(?:0[xX][0-9a-fA-F]+|\d+)\s*\)\s*\{")
         .unwrap_or_else(|e| panic!("regex should compile: {}", e))
 });
 
 /// Return statement (line level)
-pub static RETURN_LINE: Lazy<Regex> = Lazy::new(|| {
+pub static RETURN_LINE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^\s*(return\s+[^;]+;)\s*$")
         .unwrap_or_else(|e| panic!("regex should compile: {}", e))
 });
 
 /// Close brace only pattern
-pub static CLOSE_BRACE: Lazy<Regex> = Lazy::new(|| {
+pub static CLOSE_BRACE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^\s*\}\s*$").unwrap_or_else(|e| panic!("regex should compile: {}", e))
 });
 
 /// If-else combined pattern
-pub static IF_ELSE_COMBINED: Lazy<Regex> = Lazy::new(|| {
+pub static IF_ELSE_COMBINED: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^(\s*)if\s*\(\s*(\w+)\s*(?:==|!=|<|<=|>|>=)\s*([^)]+)\s*\)\s*\{\s*$")
         .unwrap_or_else(|e| panic!("regex should compile: {}", e))
 });
 
 /// Else block start pattern
-pub static ELSE_START: Lazy<Regex> = Lazy::new(|| {
+pub static ELSE_START: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^\s*(?:\}\s*)?else\s*\{\s*$")
         .unwrap_or_else(|e| panic!("regex should compile: {}", e))
 });
 
 /// Assignment statement pattern
-pub static ASSIGNMENT: Lazy<Regex> = Lazy::new(|| {
+pub static ASSIGNMENT: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^\s*(\w+)\s*=\s*([^;]+);\s*$")
         .unwrap_or_else(|e| panic!("regex should compile: {}", e))
 });
@@ -300,43 +300,43 @@ pub static ASSIGNMENT: Lazy<Regex> = Lazy::new(|| {
 // ============================================================================
 
 /// While true pattern
-pub static WHILE_TRUE: Lazy<Regex> = Lazy::new(|| {
+pub static WHILE_TRUE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^(\s*)while\s*\(\s*(?:true|1)\s*\)\s*\{\s*$")
         .unwrap_or_else(|e| panic!("regex should compile: {}", e))
 });
 
 /// If break pattern
-pub static IF_BREAK: Lazy<Regex> = Lazy::new(|| {
+pub static IF_BREAK: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^\s*if\s*\(\s*(.+?)\s*\)\s*\{?\s*break\s*;\s*\}?\s*$")
         .unwrap_or_else(|e| panic!("regex should compile: {}", e))
 });
 
 /// Increment/decrement pattern
-pub static INC_DEC: Lazy<Regex> = Lazy::new(|| {
+pub static INC_DEC: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^\s*(\w+)\s*(\+\+|--)\s*;\s*$")
         .unwrap_or_else(|e| panic!("regex should compile: {}", e))
 });
 
 /// Compound assignment pattern
-pub static COMPOUND_ASSIGN: Lazy<Regex> = Lazy::new(|| {
+pub static COMPOUND_ASSIGN: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^\s*(\w+)\s*(\+=|-=)\s*(.+?)\s*;\s*$")
         .unwrap_or_else(|e| panic!("regex should compile: {}", e))
 });
 
 /// Simple assignment in loop pattern
-pub static LOOP_ASSIGN: Lazy<Regex> = Lazy::new(|| {
+pub static LOOP_ASSIGN: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^\s*(\w+)\s*=\s*(.+?)\s*;\s*$")
         .unwrap_or_else(|e| panic!("regex should compile: {}", e))
 });
 
 /// While true (multiline) pattern
-pub static WHILE_TRUE_ML: Lazy<Regex> = Lazy::new(|| {
+pub static WHILE_TRUE_ML: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?m)^(\s*)while\s*\(\s*(?:true|1)\s*\)\s*\{")
         .unwrap_or_else(|e| panic!("regex should compile: {}", e))
 });
 
 /// For init-cond-inc pattern
-pub static FOR_PATTERN: Lazy<Regex> = Lazy::new(|| {
+pub static FOR_PATTERN: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(concat!(
         r"(?s)^(\s*)(\w+)\s*=\s*([^;]+);\s*",
         r"while\s*\(\s*(?:true|1)\s*\)\s*\{\s*",
@@ -349,7 +349,7 @@ pub static FOR_PATTERN: Lazy<Regex> = Lazy::new(|| {
 });
 
 /// While to for conversion pattern
-pub static WHILE_TO_FOR: Lazy<Regex> = Lazy::new(|| {
+pub static WHILE_TO_FOR: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(concat!(
         r"^(\s*)(\w+)\s*=\s*([^;]+);\s*",
         r"while\s*\(\s*(\w+)\s*",
@@ -360,7 +360,7 @@ pub static WHILE_TO_FOR: Lazy<Regex> = Lazy::new(|| {
 });
 
 /// For with initialization pattern
-pub static FOR_WITH_INIT: Lazy<Regex> = Lazy::new(|| {
+pub static FOR_WITH_INIT: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(concat!(
         r"^(\s*)for\s*\(\s*",
         r"(\w+)\s*=\s*([^;]+)\s*;\s*",
@@ -371,40 +371,41 @@ pub static FOR_WITH_INIT: Lazy<Regex> = Lazy::new(|| {
 });
 
 /// Do-while pattern
-pub static DO_OPEN: Lazy<Regex> = Lazy::new(|| {
+pub static DO_OPEN: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^(\s*)do\s*\{\s*$").unwrap_or_else(|e| panic!("regex should compile: {}", e))
 });
 
 /// Do-while close pattern
-pub static DO_WHILE_CLOSE: Lazy<Regex> = Lazy::new(|| {
+pub static DO_WHILE_CLOSE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^(\s*)\}\s*while\s*\(\s*(\w+)\s*(!=|<|<=|>|>=)\s*([^)]+)\)\s*;\s*$")
         .unwrap_or_else(|e| panic!("regex should compile: {}", e))
 });
 
 /// Single identifier pattern
-pub static SINGLE_IDENT: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r"^\w+$").unwrap_or_else(|e| panic!("regex should compile: {}", e)));
+pub static SINGLE_IDENT: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^\w+$").unwrap_or_else(|e| panic!("regex should compile: {}", e))
+});
 
 /// Cast to simple variable pattern
-pub static CAST_VAR: Lazy<Regex> = Lazy::new(|| {
+pub static CAST_VAR: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^\s*(?:\(\s*\w+\s*\)\s*)?(\w+)\s*$")
         .unwrap_or_else(|e| panic!("regex should compile: {}", e))
 });
 
 /// Increment (++) pattern
-pub static INC_PP: Lazy<Regex> = Lazy::new(|| {
+pub static INC_PP: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^\s*(\w+)\s*\+\+\s*;\s*$")
         .unwrap_or_else(|e| panic!("regex should compile: {}", e))
 });
 
 /// Add-assign (+=) pattern
-pub static ADD_ASSIGN: Lazy<Regex> = Lazy::new(|| {
+pub static ADD_ASSIGN: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^\s*(\w+)\s*\+=\s*(.+?)\s*;\s*$")
         .unwrap_or_else(|e| panic!("regex should compile: {}", e))
 });
 
 /// Add pattern: var = var + expr
-pub static ADD_PATTERN: Lazy<Regex> = Lazy::new(|| {
+pub static ADD_PATTERN: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^\s*(\w+)\s*=\s*(\w+)\s*\+\s*(.+?)\s*;\s*$")
         .unwrap_or_else(|e| panic!("regex should compile: {}", e))
 });
@@ -414,49 +415,49 @@ pub static ADD_PATTERN: Lazy<Regex> = Lazy::new(|| {
 // ============================================================================
 
 /// Inline assembly pattern
-pub static INLINE_ASM: Lazy<Regex> = Lazy::new(|| {
+pub static INLINE_ASM: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?s)__asm\s*\([^\)]*\)|asm\s*\([^\)]*\)|__asm__\s*\([^\)]*\)")
         .unwrap_or_else(|e| panic!("regex should compile: {}", e))
 });
 
 /// Printf-like debug pattern
-pub static PRINTF_DEBUG: Lazy<Regex> = Lazy::new(|| {
+pub static PRINTF_DEBUG: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?s)(printf|fprintf|NSLog|os_log|android_log_print)\s*\([^\{]*\);?")
         .unwrap_or_else(|e| panic!("regex should compile: {}", e))
 });
 
 /// Go panic pattern
-pub static GO_PANIC: Lazy<Regex> = Lazy::new(|| {
+pub static GO_PANIC: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?s)if\s*\([^\{]*\)\s*\{\s*runtime\.gopanic\([^\{]*\);?\s*\}")
         .unwrap_or_else(|e| panic!("regex should compile: {}", e))
 });
 
 /// Malloc/calloc/realloc pattern
-pub static MALLOC_PATTERN: Lazy<Regex> = Lazy::new(|| {
+pub static MALLOC_PATTERN: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(\w+)\s*=\s*((?:malloc|calloc|realloc)\s*\([^;]*\))\s*;")
         .unwrap_or_else(|e| panic!("regex should compile: {}", e))
 });
 
 /// Long type pointer offset pattern
-pub static LONG_PTR_OFFSET: Lazy<Regex> = Lazy::new(|| {
+pub static LONG_PTR_OFFSET: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"\*\s*\(\s*((?:ulong|ulonglong|undefined\d*|long|longlong)\s+\w+)\s*\+\s*(0x[0-9a-fA-F]+|\d+)\s*\)")
         .unwrap_or_else(|e| panic!("regex should compile: {}", e))
 });
 
 /// Base array access pattern: *(base + idx)
-pub static BASE_ARRAY_ACCESS: Lazy<Regex> = Lazy::new(|| {
+pub static BASE_ARRAY_ACCESS: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"\*\s*\(\s*(?P<base>[\w\->\.]+)\s*\+\s*(?P<idx>[\w\->\.0-9]+)\s*\)")
         .unwrap_or_else(|e| panic!("regex should compile: {}", e))
 });
 
 /// Reverse array access pattern: *(idx + base)
-pub static REV_ARRAY_ACCESS: Lazy<Regex> = Lazy::new(|| {
+pub static REV_ARRAY_ACCESS: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"\*\s*\(\s*(?P<idx>\d+|0x[0-9a-fA-F]+)\s*\+\s*(?P<base>[\w\->\.]+)\s*\)")
         .unwrap_or_else(|e| panic!("regex should compile: {}", e))
 });
 
 /// Multi-line array conversion pattern (first part)
-pub static ARRAY_CONV_FIRST: Lazy<Regex> = Lazy::new(|| {
+pub static ARRAY_CONV_FIRST: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(concat!(
         r"(?s)(\w+)\s*=\s*",
         r"\*\s*\(\s*(?P<type>[\w\s]+?)\s*\)\s*",
@@ -466,7 +467,7 @@ pub static ARRAY_CONV_FIRST: Lazy<Regex> = Lazy::new(|| {
 });
 
 /// Multi-line array conversion pattern (second part)
-pub static ARRAY_CONV_SECOND: Lazy<Regex> = Lazy::new(|| {
+pub static ARRAY_CONV_SECOND: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(concat!(
         r"(?s)\*\s*\(\s*(?P<type>[\w\s]+?)\s*\)\s*",
         r"\(\s*(?P<base>[\w\->\.]+)\s*\+\s*(?P<idx>[\w\->\.0-9]+)\s*\)\s*=\s*",
@@ -476,57 +477,58 @@ pub static ARRAY_CONV_SECOND: Lazy<Regex> = Lazy::new(|| {
 });
 
 /// While false pattern
-pub static WHILE_FALSE: Lazy<Regex> = Lazy::new(|| {
+pub static WHILE_FALSE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?s)\bwhile\s*\(\s*(?:false|0)\s*\)\s*\{(?P<body>[^}]*)\}")
         .unwrap_or_else(|e| panic!("regex should compile: {}", e))
 });
 
 /// If false with else pattern
-pub static IF_FALSE_ELSE: Lazy<Regex> = Lazy::new(|| {
+pub static IF_FALSE_ELSE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?s)\bif\s*\(\s*(?:false|0)\s*\)\s*\{[^}]*\}\s*else\s*\{(?P<else_body>[^}]*)\}")
         .unwrap_or_else(|e| panic!("regex should compile: {}", e))
 });
 
 /// If false pattern
-pub static IF_FALSE: Lazy<Regex> = Lazy::new(|| {
+pub static IF_FALSE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?s)\bif\s*\(\s*(?:false|0)\s*\)\s*\{(?P<body>[^}]*)\}")
         .unwrap_or_else(|e| panic!("regex should compile: {}", e))
 });
 
 /// If true with else pattern
-pub static IF_TRUE_ELSE: Lazy<Regex> = Lazy::new(|| {
+pub static IF_TRUE_ELSE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?s)\bif\s*\(\s*(?:true|1)\s*\)\s*\{(?P<body>[^}]*)\}\s*else\s*\{[^}]*\}")
         .unwrap_or_else(|e| panic!("regex should compile: {}", e))
 });
 
 /// If true pattern
-pub static IF_TRUE: Lazy<Regex> = Lazy::new(|| {
+pub static IF_TRUE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?s)\bif\s*\(\s*(?:true|1)\s*\)\s*\{(?P<body>[^}]*)\}")
         .unwrap_or_else(|e| panic!("regex should compile: {}", e))
 });
 
 /// Generic local variable pattern
-pub static LOCAL_VAR_PATTERN: Lazy<Regex> = Lazy::new(|| {
+pub static LOCAL_VAR_PATTERN: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"\b(local_\w+|[a-z]Var\d+)\b")
         .unwrap_or_else(|e| panic!("regex should compile: {}", e))
 });
 
 /// Local variable assignment pattern
-pub static LOCAL_VAR_ASSIGN: Lazy<Regex> = Lazy::new(|| {
+pub static LOCAL_VAR_ASSIGN: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^\s*(local_\w+|[a-z]Var\d+)\s*=\s*(.+?)\s*;\s*$")
         .unwrap_or_else(|e| panic!("regex should compile: {}", e))
 });
 
 /// Function call context pattern
-pub static FUNC_CALL: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r"\w+\s*\(").unwrap_or_else(|e| panic!("regex should compile: {}", e)));
+pub static FUNC_CALL: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"\w+\s*\(").unwrap_or_else(|e| panic!("regex should compile: {}", e))
+});
 
 // ============================================================================
 // Switch/Case Reconstruction Patterns
 // ============================================================================
 
 /// Sequential equality check with return: if (var == N) { return expr; }
-pub static SEQ_EQ_RETURN: Lazy<Regex> = Lazy::new(|| {
+pub static SEQ_EQ_RETURN: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
         r"^(\s*)if\s*\(\s*(\w+)\s*==\s*(-?(?:0[xX][0-9a-fA-F]+|\d+))\s*\)\s*\{\s*(return\s+[^;]+;)\s*\}",
     )
@@ -534,7 +536,7 @@ pub static SEQ_EQ_RETURN: Lazy<Regex> = Lazy::new(|| {
 });
 
 /// Reverse form: if (N == var) { return expr; }
-pub static SEQ_EQ_RETURN_REV: Lazy<Regex> = Lazy::new(|| {
+pub static SEQ_EQ_RETURN_REV: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
         r"^(\s*)if\s*\(\s*(-?(?:0[xX][0-9a-fA-F]+|\d+))\s*==\s*(\w+)\s*\)\s*\{\s*(return\s+[^;]+;)\s*\}",
     )
@@ -542,55 +544,55 @@ pub static SEQ_EQ_RETURN_REV: Lazy<Regex> = Lazy::new(|| {
 });
 
 /// Pattern: if (!var) { return expr; } (equivalently var == 0)
-pub static SEQ_NOT_RETURN: Lazy<Regex> = Lazy::new(|| {
+pub static SEQ_NOT_RETURN: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^(\s*)if\s*\(\s*!(\w+)\s*\)\s*\{\s*(return\s+[^;]+;)\s*\}")
         .unwrap_or_else(|e| panic!("regex should compile: {}", e))
 });
 
 /// Range guard for BST: if (var < N) { or if (var > N) {
-pub static RANGE_GUARD_OPEN: Lazy<Regex> = Lazy::new(|| {
+pub static RANGE_GUARD_OPEN: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^\s*if\s*\(\s*(\w+)\s*[<>]=?\s*(?:0[xX][0-9a-fA-F]+|\d+)\s*\)\s*\{")
         .unwrap_or_else(|e| panic!("regex should compile: {}", e))
 });
 
 /// Default return statement
-pub static DEFAULT_RETURN: Lazy<Regex> = Lazy::new(|| {
+pub static DEFAULT_RETURN: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^\s*(return\s+[^;]+;)\s*$")
         .unwrap_or_else(|e| panic!("regex should compile: {}", e))
 });
 
 /// Multi-line equality opening: if (var == N) {
-pub static ML_EQ_OPEN: Lazy<Regex> = Lazy::new(|| {
+pub static ML_EQ_OPEN: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^(\s*)if\s*\(\s*(\w+)\s*==\s*(-?(?:0[xX][0-9a-fA-F]+|\d+))\s*\)\s*\{\s*$")
         .unwrap_or_else(|e| panic!("regex should compile: {}", e))
 });
 
 /// Multi-line not opening: if (!var) {
-pub static ML_NOT_OPEN: Lazy<Regex> = Lazy::new(|| {
+pub static ML_NOT_OPEN: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^(\s*)if\s*\(\s*!(\w+)\s*\)\s*\{\s*$")
         .unwrap_or_else(|e| panic!("regex should compile: {}", e))
 });
 
 /// Multi-line return line pattern
-pub static ML_RETURN_LINE: Lazy<Regex> = Lazy::new(|| {
+pub static ML_RETURN_LINE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^\s*(return\s+[^;]+;)\s*$")
         .unwrap_or_else(|e| panic!("regex should compile: {}", e))
 });
 
 /// If-not opening for switch reconstruction: if (!var) {
-pub static IF_NOT_OPEN: Lazy<Regex> = Lazy::new(|| {
+pub static IF_NOT_OPEN: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^(\s*)if\s*\(\s*!(\w+)\s*\)\s*\{\s*$")
         .unwrap_or_else(|e| panic!("regex should compile: {}", e))
 });
 
 /// If-equals opening: if (var == N) {
-pub static IF_EQ_OPEN: Lazy<Regex> = Lazy::new(|| {
+pub static IF_EQ_OPEN: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^(\s*)if\s*\(\s*(\w+)\s*==\s*(-?(?:0[xX][0-9a-fA-F]+|\d+))\s*\)\s*\{\s*$")
         .unwrap_or_else(|e| panic!("regex should compile: {}", e))
 });
 
 /// Else-if arm opening: } else if (var == N) {
-pub static ELSE_IF_EQ_OPEN: Lazy<Regex> = Lazy::new(|| {
+pub static ELSE_IF_EQ_OPEN: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
         r"^\s*(?:\}\s*)?else\s+if\s*\(\s*(\w+)\s*==\s*(-?(?:0[xX][0-9a-fA-F]+|\d+))\s*\)\s*\{\s*$",
     )
@@ -598,13 +600,13 @@ pub static ELSE_IF_EQ_OPEN: Lazy<Regex> = Lazy::new(|| {
 });
 
 /// Else block opening: } else {
-pub static ELSE_OPEN: Lazy<Regex> = Lazy::new(|| {
+pub static ELSE_OPEN: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^\s*(?:\}\s*)?else\s*\{\s*$")
         .unwrap_or_else(|e| panic!("regex should compile: {}", e))
 });
 
 /// Return variable pattern: return var;
-pub static RETURN_VAR: Lazy<Regex> = Lazy::new(|| {
+pub static RETURN_VAR: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^\s*return\s+(\w+)\s*;\s*$")
         .unwrap_or_else(|e| panic!("regex should compile: {}", e))
 });
