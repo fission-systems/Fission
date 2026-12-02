@@ -226,6 +226,10 @@ pub struct Emulator {
 
     /// Set by HLE/CallOther when guest requests process exit.
     pub halt_requested: bool,
+    /// Optional allowlist of decoded guest PCs for bounded single-function calls.
+    /// When set and non-empty, jumping or returning to a PC outside this set
+    /// stops execution before decoding/executing unmodeled memory.
+    allowed_code_pcs: Option<Arc<std::collections::BTreeSet<u64>>>,
     /// A Linux HLE requested a task switch. The JIT consumes this at its
     /// translation-block boundary so it cannot chain with the outgoing
     /// task's register values.
@@ -303,6 +307,18 @@ pub struct Emulator {
     /// a fault can leave the instruction un-retired -- see
     /// [`Self::deliver_memory_fault`].
     pub(crate) insn_checkpoint: Vec<(u64, u32, [u8; 8], [Option<u32>; 8])>,
+    /// Next monotonic translation-revision counter assigned to newly seen code shapes.
+    next_translation_revision: u64,
+    /// Cached code revision identities keyed by `(entry_pc, mapping_epoch, code_hash)`.
+    known_code_revisions:
+        std::collections::HashMap<(u64, u64, u64), crate::observe::CodeRevisionId>,
+    /// Latest code revision translated/run at each block entry PC.
+    latest_block_revisions: std::collections::HashMap<u64, crate::observe::CodeRevisionId>,
+    /// Code revision of the currently executing translation block.
+    active_block_revision: Option<crate::observe::CodeRevisionId>,
+    /// Instruction that began execution (`on_insn_attempt`) and awaits either
+    /// retirement (`on_insn_retire`) or fault attribution (`on_insn_fault`).
+    pending_attempted_insn: Option<(crate::observe::CodeRevisionId, u64, u32)>,
     /// Execution deadline, after which run loops halt with `RunOutcome::Interrupted`.
     pub deadline: Option<std::time::Instant>,
     /// Monotonic event ID generator for behavior attempt/completion correlation.
@@ -540,6 +556,7 @@ impl Emulator {
             breakpoints: std::collections::BTreeSet::new(),
             control_reconvergence_cache: std::collections::HashMap::new(),
             halt_requested: false,
+            allowed_code_pcs: None,
             task_switch_requested: false,
             magic_range,
             decode_context,
@@ -562,6 +579,11 @@ impl Emulator {
             last_fault: None,
             exit_signal: None,
             insn_checkpoint: Vec::new(),
+            next_translation_revision: 1,
+            known_code_revisions: std::collections::HashMap::new(),
+            latest_block_revisions: std::collections::HashMap::new(),
+            active_block_revision: None,
+            pending_attempted_insn: None,
             deadline: None,
             next_behavior_event_id: 1,
             blocked_syscall_events: BTreeMap::new(),
@@ -1507,23 +1529,135 @@ impl Emulator {
         }
     }
 
-    pub(crate) fn notify_translate(&mut self, entry_pc: u64, insns: &[(u64, u32)]) {
+    pub(crate) fn resolve_code_revision(
+        &mut self,
+        entry_pc: u64,
+        insns: &[crate::jit::compiler::GuestInsn],
+    ) -> crate::observe::CodeRevisionId {
+        let mapping_epoch = self.jit_cache.epoch();
+        let code_hash = self.hash_block_bytes(insns);
+        let key = (entry_pc, mapping_epoch, code_hash);
+        let rev = if let Some(&existing) = self.known_code_revisions.get(&key) {
+            existing
+        } else {
+            let translation_revision = self.next_translation_revision;
+            self.next_translation_revision = self.next_translation_revision.saturating_add(1);
+            let created = crate::observe::CodeRevisionId {
+                entry_pc,
+                mapping_epoch,
+                translation_revision,
+                code_hash,
+            };
+            self.known_code_revisions.insert(key, created);
+            created
+        };
+        self.latest_block_revisions.insert(entry_pc, rev);
+        rev
+    }
+
+    fn hash_block_bytes(&mut self, insns: &[crate::jit::compiler::GuestInsn]) -> u64 {
+        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+        let ram = self.state.ram_space();
+        for insn in insns {
+            for b in insn.pc.to_le_bytes() {
+                h ^= u64::from(b);
+                h = h.wrapping_mul(0x0100_0000_01b3);
+            }
+            for b in insn.len.to_le_bytes() {
+                h ^= u64::from(b);
+                h = h.wrapping_mul(0x0100_0000_01b3);
+            }
+            let len = usize::from(u16::try_from(insn.len).unwrap_or(16)).min(16);
+            if let Ok(bytes) = self.state.read_space(ram, insn.pc, len) {
+                for b in bytes {
+                    h ^= u64::from(b);
+                    h = h.wrapping_mul(0x0100_0000_01b3);
+                }
+            }
+        }
+        h
+    }
+
+    pub(crate) fn notify_translate_revision(
+        &mut self,
+        revision: crate::observe::CodeRevisionId,
+        insns: &[(u64, u32)],
+    ) {
+        self.latest_block_revisions
+            .insert(revision.entry_pc, revision);
         for o in &mut self.observers {
-            o.on_translate(entry_pc, insns);
+            o.on_translate_revision(revision, insns);
         }
     }
 
+    /// Set or clear the optional allowlist of guest code addresses permitted during a run.
+    pub fn set_allowed_code_pcs(&mut self, allowed: Option<Arc<std::collections::BTreeSet<u64>>>) {
+        self.allowed_code_pcs = allowed;
+    }
+
     pub(crate) fn notify_block(&mut self, pc: u64) {
+        if self.pending_attempted_insn.is_some() {
+            let faulted = self.memory_fault.is_some();
+            self.settle_pending_instruction(faulted);
+        }
+        let rev = self
+            .latest_block_revisions
+            .get(&pc)
+            .copied()
+            .or_else(|| self.jit_cache.block_revision(pc))
+            .unwrap_or_else(|| {
+                crate::observe::CodeRevisionId::untracked(pc, self.jit_cache.epoch())
+            });
+        self.active_block_revision = Some(rev);
         for o in &mut self.observers {
-            o.on_block(pc);
+            o.on_block_revision(rev);
+        }
+        if let Some(allowed) = &self.allowed_code_pcs
+            && !allowed.is_empty()
+            && !allowed.contains(&pc)
+        {
+            self.halt_requested = true;
         }
     }
 
     pub(crate) fn notify_insn(&mut self, pc: u64) {
-        self.current_insn_pc = pc;
-        for o in &mut self.observers {
-            o.on_insn(pc);
+        if self.memory_fault.is_some() {
+            self.settle_pending_instruction(true);
+            return;
         }
+        self.settle_pending_instruction(false);
+        self.current_insn_pc = pc;
+        let len = self.current_insn_len;
+        let rev = self
+            .active_block_revision
+            .or_else(|| self.latest_block_revisions.get(&pc).copied())
+            .unwrap_or_else(|| {
+                crate::observe::CodeRevisionId::untracked(pc, self.jit_cache.epoch())
+            });
+        self.pending_attempted_insn = Some((rev, pc, len));
+        for o in &mut self.observers {
+            o.on_insn_attempt(rev, pc, len);
+        }
+    }
+
+    pub(crate) fn settle_pending_instruction(&mut self, faulted: bool) {
+        let Some((rev, pc, len)) = self.pending_attempted_insn.take() else {
+            return;
+        };
+        if faulted {
+            for o in &mut self.observers {
+                o.on_insn_fault(rev, pc, len);
+            }
+        } else {
+            for o in &mut self.observers {
+                o.on_insn_retire(rev, pc, len);
+            }
+        }
+    }
+
+    pub(crate) fn finish_block_observation(&mut self, faulted: bool) {
+        self.settle_pending_instruction(faulted);
+        self.active_block_revision = None;
     }
 
     /// An indirect call or jump at `site` is about to go to `target`.
@@ -2958,12 +3092,18 @@ impl Emulator {
                     self.pc,
                     block.guest_insns
                 );
+                if let Some(rev) = self.jit_cache.block_revision(self.pc) {
+                    self.latest_block_revisions.insert(self.pc, rev);
+                    self.active_block_revision = Some(rev);
+                }
                 self.metrics.tbs_cache_hits += 1;
                 let func: extern "C" fn(*mut Emulator) -> u64 =
                     unsafe { std::mem::transmute(block.host_func_ptr) };
                 // inst_count is advanced inside the TB via jit_count_insn.
                 let next_pc = func(self as *mut _);
                 self.pc = next_pc;
+                let faulted = self.memory_fault.is_some();
+                self.finish_block_observation(faulted);
                 if let Some(error) = self.memory_fault.take() {
                     return self.memory_fault_after_block(error);
                 }
@@ -3004,15 +3144,20 @@ impl Emulator {
             last.pc.wrapping_add(last.len as u64)
         };
 
-        if !self.observers.is_empty() {
+        let code_revision = if !self.observers.is_empty() {
             let shape: Vec<(u64, u32)> = insns.iter().map(|i| (i.pc, i.len)).collect();
-            self.notify_translate(start_pc, &shape);
-        }
+            let rev = self.resolve_code_revision(start_pc, &insns);
+            self.notify_translate_revision(rev, &shape);
+            Some(rev)
+        } else {
+            None
+        };
 
         // Interpret when asked to, when there is no JIT for this host, or when
         // the JIT declines this particular block. Compiling is the fast path,
         // not the only one.
         if self.force_interpreter || self.jit.is_none() {
+            self.active_block_revision = code_revision;
             return self.run_block_interpreted(&insns);
         }
 
@@ -3038,6 +3183,7 @@ impl Emulator {
                 tracing::debug!(
                     "JIT declined TB@0x{start_pc:X} ({guest_insns} insns): {e:#} -- interpreting"
                 );
+                self.active_block_revision = code_revision;
                 return self.run_block_interpreted(&insns);
             }
         };
@@ -3065,6 +3211,10 @@ impl Emulator {
         // finalized code in `self.jit`'s module, which outlives the cache entry
         // and never frees code memory, compiled with the callback signature.
         unsafe { self.jit_cache.insert(start_pc, block.clone()) };
+        if let Some(rev) = code_revision {
+            self.jit_cache.set_block_revision(start_pc, rev);
+            self.active_block_revision = Some(rev);
+        }
 
         tracing::debug!(
             "JIT: compiled TB@0x{:X} ({} insns, {} bytes)",
@@ -3076,6 +3226,8 @@ impl Emulator {
             unsafe { std::mem::transmute(block.host_func_ptr) };
         let next_pc = func(self as *mut _);
         self.pc = next_pc;
+        let faulted = self.memory_fault.is_some();
+        self.finish_block_observation(faulted);
         if let Some(error) = self.memory_fault.take() {
             return self.memory_fault_after_block(error);
         }
@@ -3097,10 +3249,23 @@ impl Emulator {
     /// contract: `Ok(false)` means the run should stop.
     fn run_block_interpreted(&mut self, insns: &[crate::jit::compiler::GuestInsn]) -> Result<bool> {
         use crate::interp::InterpExit;
+        if !self.observers.is_empty() && !insns.is_empty() {
+            let entry_pc = insns[0].pc;
+            if self
+                .active_block_revision
+                .is_none_or(|rev| rev.entry_pc != entry_pc)
+            {
+                let rev = self.resolve_code_revision(entry_pc, insns);
+                let shape: Vec<(u64, u32)> = insns.iter().map(|i| (i.pc, i.len)).collect();
+                self.notify_translate_revision(rev, &shape);
+                self.active_block_revision = Some(rev);
+            }
+        }
         self.interpreted_blocks = self.interpreted_blocks.saturating_add(1);
         let exit = match self.interpret_translation_block(insns) {
             Ok(exit) => exit,
             Err(error) => {
+                self.finish_block_observation(true);
                 // The evaluator's own access failed. Name the instruction,
                 // as the JIT's callbacks do.
                 let pc = self.current_instruction_pc();
@@ -3115,6 +3280,8 @@ impl Emulator {
                 return Err(error.context(format!("at guest PC 0x{pc:X}")));
             }
         };
+        let faulted = self.memory_fault.is_some();
+        self.finish_block_observation(faulted);
         if let Some(error) = self.memory_fault.take() {
             return self.memory_fault_after_block(error);
         }
@@ -3191,6 +3358,13 @@ impl Emulator {
                 if self.pc == target {
                     break RunOutcome::Returned;
                 }
+            }
+            if let Some(allowed) = &self.allowed_code_pcs
+                && !allowed.is_empty()
+                && !allowed.contains(&self.pc)
+            {
+                self.halt_requested = true;
+                break RunOutcome::Halted;
             }
             if self.halt_requested {
                 break RunOutcome::Halted;
@@ -3513,4 +3687,110 @@ pub enum RunOutcome {
     /// A watched memory range was accessed. Details in
     /// [`Emulator::last_watch_hit`].
     HitWatchpoint(WatchHit),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fixture_emulator() -> Emulator {
+        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("testdata/x64_static_printf_malloc.elf");
+        let binary = LoadedBinary::from_file(&path).expect("load test ELF");
+        let mut state = MachineState::new();
+        let info = crate::os::linux::loader::load_elf(&mut state, &binary).expect("ELF");
+        let load_spec = binary.load_spec().expect("load spec").clone();
+        let sleigh =
+            fission_sleigh::runtime::RuntimeSleighFrontend::new_candidate_frontends_for_load_spec(
+                &load_spec,
+            )
+            .expect("frontend")
+            .into_iter()
+            .next()
+            .expect("sleigh");
+        let arch = crate::arch::ArchInfo::from_language_id(
+            load_spec.pair.language_id.as_str(),
+            Some(&binary),
+        )
+        .expect("arch");
+        let mut emu = Emulator::new(
+            state,
+            binary,
+            sleigh,
+            arch,
+            Box::new(crate::os::LinuxEnv::new()),
+        )
+        .expect("emu")
+        .with_max_inst(Some(1000));
+        emu.apply_linux_image(info).expect("image");
+        emu
+    }
+
+    /// Counts translation-block entries, so a test can tell how far a run got.
+    struct BlockCounter(Arc<std::sync::atomic::AtomicUsize>);
+
+    impl crate::observe::Observer for BlockCounter {
+        fn interest(&self) -> crate::observe::ObserveMask {
+            crate::observe::ObserveMask::block()
+        }
+        fn on_block(&mut self, _pc: u64) {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+    }
+
+    /// Reachable only through `notify_block`: blocks already compiled and
+    /// chained to each other never return to the run loop, so the loop-top
+    /// check cannot see a stray block entered by chaining. The first stray
+    /// block entry must stop the chain (`halt_requested` ends chaining).
+    #[test]
+    fn allowed_code_pcs_stops_a_chained_run_at_the_first_stray_block() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let mut emu = fixture_emulator().with_max_inst(Some(5000));
+        let entry = emu.pc;
+        let blocks = Arc::new(AtomicUsize::new(0));
+        emu.add_observer(Box::new(BlockCounter(Arc::clone(&blocks))));
+
+        // Prime the cache with no allowlist so the blocks chain.
+        let primed = emu.run_until_pc(0).expect("unrestricted run");
+        let unrestricted_blocks = blocks.swap(0, Ordering::Relaxed);
+        assert!(
+            unrestricted_blocks > 4,
+            "fixture must chain several blocks ({primed:?}, {unrestricted_blocks})"
+        );
+
+        emu.pc = entry;
+        emu.inst_count = 0;
+        emu.halt_requested = false;
+        emu.exit_code = None;
+        emu.exit_signal = None;
+        emu.set_allowed_code_pcs(Some(Arc::new(std::collections::BTreeSet::from([entry]))));
+        let outcome = emu.run_until_pc(0).expect("restricted run");
+        assert_eq!(outcome, RunOutcome::Halted);
+        // The entry block, then at most the first stray block (its entry is
+        // what `notify_block` reports before it halts the chain).
+        let restricted_blocks = blocks.load(Ordering::Relaxed);
+        assert!(
+            restricted_blocks <= 2,
+            "chaining must stop at the first stray block, entered {restricted_blocks} blocks"
+        );
+    }
+
+    #[test]
+    fn allowed_code_pcs_halts_before_executing_stray_pc() {
+        let mut emu = fixture_emulator();
+
+        let stray_pc = 0x1u64;
+        let allowed = Arc::new(std::collections::BTreeSet::from([emu.pc]));
+        emu.set_allowed_code_pcs(Some(allowed));
+        emu.pc = stray_pc;
+
+        let outcome = emu.run_until_pc(0).expect("run");
+        assert_eq!(outcome, RunOutcome::Halted);
+        assert_eq!(emu.inst_count, 0);
+        assert_eq!(emu.metrics.tbs_compiled, 0);
+        assert_eq!(emu.pc, stray_pc);
+    }
 }

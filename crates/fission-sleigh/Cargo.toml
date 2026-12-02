@@ -25,4 +25,4 @@ smallvec = "1.15"
 [dev-dependencies]
 fission-loader = { path = "../fission-loader" }
 fission-static = { path = "../fission-static" }
-tempfile = "3.23.0"
+fission-util = { path = "../fission-util" }

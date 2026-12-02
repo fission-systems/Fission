@@ -800,11 +800,12 @@ impl<'a> Evaluator<'a> {
 
         match op.opcode {
             // ── Memory ───────────────────────────────────────────────────────
-            PcodeOpcode::Copy => {
+            PcodeOpcode::Copy | PcodeOpcode::Cast => {
                 let out = op.output.as_ref().expect("COPY must have output");
                 let node = self.read_varnode_shadow(&op.inputs[0]);
                 if Self::is_wide(out) || Self::is_wide(&op.inputs[0]) {
-                    let data = self.read_varnode_bytes(&op.inputs[0])?;
+                    let mut data = self.read_varnode_bytes(&op.inputs[0])?;
+                    data.resize(out.size as usize, 0);
                     self.write_varnode_bytes(out, &data)?;
                 } else {
                     let val = self.read_varnode_u64(&op.inputs[0])?;
@@ -1396,12 +1397,6 @@ impl<'a> Evaluator<'a> {
             }
 
             // ── SSA / type / special ──────────────────────────────────────────
-            PcodeOpcode::Cast => {
-                // Type cast — semantics are bit-identical, just copy.
-                let val = self.read_varnode_u64(&op.inputs[0])?;
-                let out = op.output.as_ref().expect("CAST must have output");
-                self.write_varnode_u64(out, val)?;
-            }
             PcodeOpcode::MultiEqual => {
                 // SSA phi node — pick the first non-zero input or the first input.
                 let val = self.read_varnode_u64(&op.inputs[0])?;

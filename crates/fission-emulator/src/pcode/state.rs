@@ -4,6 +4,41 @@ use anyhow::{Result, bail};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
+/// Deserialize an `im::HashMap` without trusting the encoded length for allocation.
+///
+/// `im`'s own `Deserialize` calls `Vec::with_capacity(len)` with the length read from
+/// the (untrusted) stream, so a crafted length aborts or panics before any entry is
+/// read. Here entries are pushed one at a time; the byte limit bounds the real work.
+fn deserialize_im_map<'de, D, K, V>(deserializer: D) -> Result<im::HashMap<K, V>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    K: Deserialize<'de> + std::hash::Hash + Eq + Clone,
+    V: Deserialize<'de> + Clone,
+{
+    struct MapVisitor<K, V>(std::marker::PhantomData<(K, V)>);
+    impl<'de, K, V> serde::de::Visitor<'de> for MapVisitor<K, V>
+    where
+        K: Deserialize<'de> + std::hash::Hash + Eq + Clone,
+        V: Deserialize<'de> + Clone,
+    {
+        type Value = im::HashMap<K, V>;
+        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+            f.write_str("a map")
+        }
+        fn visit_map<A: serde::de::MapAccess<'de>>(
+            self,
+            mut access: A,
+        ) -> Result<Self::Value, A::Error> {
+            let mut map = im::HashMap::new();
+            while let Some((k, v)) = access.next_entry()? {
+                map.insert(k, v);
+            }
+            Ok(map)
+        }
+    }
+    deserializer.deserialize_map(MapVisitor(std::marker::PhantomData))
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 pub enum MemoryPage {
     /// Pure concrete page (e.g. .text or un-tainted RAM). Length is always page_size.
@@ -40,6 +75,7 @@ impl MemoryPage {
 pub struct AddressSpace {
     pub name: String,
     // Hybrid Page-based memory allocation (4KB pages)
+    #[serde(deserialize_with = "deserialize_im_map")]
     pub pages: im::HashMap<u64, MemoryPage>,
     pub page_size: u64,
     /// Root symbolic array representing this address space in SMT Array Theory
@@ -117,6 +153,14 @@ impl AddressSpace {
     /// is an atomic refcount check, and the byte loop ran it once per byte of
     /// every store.
     pub fn write(&mut self, addr: u64, data: &[u8]) -> Result<()> {
+        self.write_inner(addr, data, true)
+    }
+
+    pub fn write_concrete_only(&mut self, addr: u64, data: &[u8]) -> Result<()> {
+        self.write_inner(addr, data, false)
+    }
+
+    fn write_inner(&mut self, addr: u64, data: &[u8], clear_shadow: bool) -> Result<()> {
         let ps = self.page_size as usize;
         let page_mask = self.page_size - 1;
         let mut done = 0usize;
@@ -131,9 +175,11 @@ impl AddressSpace {
                 }
                 MemoryPage::Symbolic { concrete, shadow } => {
                     Arc::make_mut(concrete)[offset..offset + take].copy_from_slice(chunk);
-                    // Concrete bytes replace whatever the shadow said about
-                    // them, byte for byte.
-                    Arc::make_mut(shadow)[offset..offset + take].fill(None);
+                    if clear_shadow {
+                        // Concrete bytes replace whatever the shadow said about
+                        // them, byte for byte.
+                        Arc::make_mut(shadow)[offset..offset + take].fill(None);
+                    }
                 }
                 // A concrete write to an array-theory page is not modelled;
                 // it was ignored before this and still is.
@@ -223,6 +269,7 @@ pub type LazyMemory = std::sync::Arc<dyn Fn(u64) -> u8 + Send + Sync>;
 /// Holds the complete state of the emulated machine.
 #[derive(Clone, Serialize, Deserialize)]
 pub struct MachineState {
+    #[serde(deserialize_with = "deserialize_im_map")]
     pub spaces: im::HashMap<u64, AddressSpace>,
 
     /// Guest virtual memory map + protections (user-mode).
@@ -646,6 +693,28 @@ impl MachineState {
     }
 
     pub fn write_space(&mut self, space_id: u64, addr: u64, data: &[u8]) -> Result<()> {
+        self.write_space_inner(space_id, addr, data, true)
+    }
+
+    /// Write concrete bytes into `space_id` without clearing existing shadow
+    /// metadata. Used when flushing Cranelift unique-space SSA variables into
+    /// `MachineState` before a wide or bulk callback reads their concrete value.
+    pub fn write_space_concrete_only(
+        &mut self,
+        space_id: u64,
+        addr: u64,
+        data: &[u8],
+    ) -> Result<()> {
+        self.write_space_inner(space_id, addr, data, false)
+    }
+
+    fn write_space_inner(
+        &mut self,
+        space_id: u64,
+        addr: u64,
+        data: &[u8],
+        clear_shadow: bool,
+    ) -> Result<()> {
         if space_id == 0 {
             bail!("Attempted to write to const space");
         }
@@ -677,15 +746,17 @@ impl MachineState {
         let host_ok = is_reg && self.host_reg_in_range(addr, data.len());
         {
             let space = self.spaces.get_mut(&space_id).unwrap();
-            space.write(addr, data)?;
+            space.write_inner(addr, data, clear_shadow)?;
 
-            // When writing concrete bytes, clear their shadow memory taint.
-            for i in 0..data.len() {
-                let curr_addr = addr.wrapping_add(i as u64);
-                let old_node = space.clear_shadow(curr_addr);
-                if self.tracing_memory && old_node.is_some() {
-                    self.trace_shadow_writes
-                        .push((space_id, curr_addr, old_node, None));
+            if clear_shadow {
+                // When writing concrete bytes, clear their shadow memory taint.
+                for i in 0..data.len() {
+                    let curr_addr = addr.wrapping_add(i as u64);
+                    let old_node = space.clear_shadow(curr_addr);
+                    if self.tracing_memory && old_node.is_some() {
+                        self.trace_shadow_writes
+                            .push((space_id, curr_addr, old_node, None));
+                    }
                 }
             }
         }

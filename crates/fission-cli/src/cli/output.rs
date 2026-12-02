@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 #[cfg(unix)]
 use std::fs::OpenOptions;
 #[cfg(unix)]
@@ -5,6 +6,53 @@ use std::io;
 
 #[cfg(unix)]
 use std::os::unix::io::AsRawFd;
+
+/// Escape terminal control characters and Unicode bidi formatting controls for
+/// human-readable output so target-derived binary strings, section names, or
+/// project annotations cannot forge terminal UI state or reorder text.
+///
+/// Structured JSON outputs MUST bypass this helper and preserve exact bytes.
+pub fn escape_for_terminal(text: &str) -> Cow<'_, str> {
+    if !text.chars().any(|c| c == '\\' || is_terminal_control(c)) {
+        return Cow::Borrowed(text);
+    }
+
+    let mut out = String::with_capacity(text.len());
+    for ch in text.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '\t' => out.push_str("\\t"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            _ if is_terminal_control(ch) => {
+                let code = ch as u32;
+                if code <= 0xFF {
+                    use std::fmt::Write as _;
+                    let _ = write!(out, "\\x{code:02x}");
+                } else {
+                    use std::fmt::Write as _;
+                    let _ = write!(out, "\\u{{{code:04x}}}");
+                }
+            }
+            _ => out.push(ch),
+        }
+    }
+    Cow::Owned(out)
+}
+
+const fn is_terminal_control(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{0000}'..='\u{001F}'
+            | '\u{007F}'
+            | '\u{0080}'..='\u{009F}'
+            | '\u{061C}'
+            | '\u{200E}'
+            | '\u{200F}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2066}'..='\u{2069}'
+    )
+}
 
 #[cfg(unix)]
 pub struct OutputSilencer {
@@ -161,5 +209,40 @@ pub struct OutputSilencer;
 impl OutputSilencer {
     pub fn new_if(_enabled: bool) -> Option<Self> {
         None
+    }
+}
+
+#[cfg(test)]
+mod terminal_escape_tests {
+    use super::escape_for_terminal;
+    use std::borrow::Cow;
+
+    #[test]
+    fn clean_ascii_and_utf8_borrow_without_allocating() {
+        let ascii = "plain .rodata label (ok)";
+        assert!(matches!(escape_for_terminal(ascii), Cow::Borrowed(s) if s == ascii));
+
+        let utf8 = "함수_이름_αβγ";
+        assert!(matches!(escape_for_terminal(utf8), Cow::Borrowed(s) if s == utf8));
+    }
+
+    #[test]
+    fn escapes_c0_del_c1_and_unicode_bidi_controls() {
+        let malicious = "\x1b[31mred\x1b[0m\x07\r\n\t\x7f\u{009b}\u{202e}rlO\u{2066}";
+        let escaped = escape_for_terminal(malicious);
+        assert_eq!(
+            escaped.as_ref(),
+            "\\x1b[31mred\\x1b[0m\\x07\\r\\n\\t\\x7f\\x9b\\u{202e}rlO\\u{2066}"
+        );
+        assert!(!escaped.chars().any(super::is_terminal_control));
+    }
+
+    #[test]
+    fn backslash_is_escaped_so_literal_text_cannot_mimic_an_escape() {
+        assert_eq!(escape_for_terminal("a\\x1b").as_ref(), "a\\\\x1b");
+        assert_ne!(
+            escape_for_terminal("\\x1b").as_ref(),
+            escape_for_terminal("\x1b").as_ref()
+        );
     }
 }

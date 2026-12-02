@@ -13,8 +13,8 @@
 //!   communicate only over bounded stdio JSON-RPC (`crate::worker`) and are untrusted until
 //!   the host authorizes each requested operation against an active [`SessionId`] grant.
 
+use fission_util::sha256::Sha256;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::fs::File;
@@ -199,13 +199,7 @@ pub fn compute_file_sha256(path: &Path) -> std::io::Result<String> {
 }
 
 fn hex_digest(hasher: Sha256) -> String {
-    let digest = hasher.finalize();
-    let mut hex = String::with_capacity(64);
-    for byte in digest {
-        use fmt::Write;
-        let _ = write!(&mut hex, "{byte:02x}");
-    }
-    hex
+    fission_util::hex::to_hex(&hasher.finalize())
 }
 
 /// Upper bound on an artifact the host will stage and hash in one pass.

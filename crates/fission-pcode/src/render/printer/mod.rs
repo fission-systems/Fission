@@ -32,6 +32,7 @@ use types::*;
 // Paths outside `printer` name these as `printer::<fn>`; keep them stable.
 pub(super) use calls::call_argument_type;
 pub(crate) use plain::{print_expr, print_stmt};
+pub use types::{aggregate_type_name, is_aggregate_type_name};
 pub(crate) use types::{print_type, surface_type_definition_source, type_byte_size};
 
 struct LineTrace<'a> {
@@ -343,7 +344,7 @@ impl<'a> PrintCtx<'a> {
     /// The bare `*p` and `p[i]` spellings only work when the declared type
     /// already says what the access needs; otherwise the deref has to name the
     /// type it is reading. The disagreement that matters is about
-    /// aggregate-ness, not about spelling: `LPRECT` and `fission_agg16 *` are
+    /// aggregate-ness, not about spelling: `LPRECT` and `struct s16 *` are
     /// both pointers to a 16-byte aggregate, and treating the different text
     /// as a mismatch strips a recovered type off every Windows typedef.
     ///

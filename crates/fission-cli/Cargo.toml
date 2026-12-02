@@ -68,7 +68,6 @@ miette = { version = "7.4", features = ["fancy"] }
 libc = "0.2"
 mimalloc = { version = "0.1", optional = true }
 jemallocator = { version = "0.5", optional = true }
-ctrlc = "3.5.2"
 
 [[bin]]
 name = "fission_cli"
@@ -86,7 +85,21 @@ path = "src/bin/fission_nir_worker.rs"
 test = false
 
 [dev-dependencies]
-tempfile = "3"
+fission-util = { path = "../fission-util" }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", optional = true, features = ["Win32_Foundation", "Win32_System_Threading"] }
+
+# `cargo binstall` downloads the release archive instead of compiling. The
+# archives hold only `fission_cli` (the worker binaries are not shipped), so
+# binstall installs that one. Resources are not a binstall concept: unpack
+# `fission-resources.tar.gz` into `~/.cargo/share/fission`, as for
+# `cargo install` (README, docs/DISTRIBUTION.md).
+[package.metadata.binstall]
+pkg-url = "{ repo }/releases/download/v{ version }/fission-{ target }{ archive-suffix }"
+bin-dir = "fission-{ target }/bin/{ bin }{ binary-ext }"
+pkg-fmt = "tgz"
+disabled-strategies = ["quick-install", "compile"]
+
+[package.metadata.binstall.overrides.x86_64-pc-windows-msvc]
+pkg-fmt = "zip"

@@ -1,6 +1,8 @@
 use fission_loader::detector;
+use fission_loader::loader::containers::archive::{ArchiveMember, ArchiveMemberKind};
 use fission_loader::loader::function_view::{
-    canonical_exports_sorted, canonical_imports_sorted, canonical_view_counts,
+    canonical_export_forwarders, canonical_exports_sorted, canonical_imports_sorted,
+    canonical_view_counts,
 };
 use fission_loader::loader::{FunctionInfo, LoadedBinary};
 use fission_static::analysis::build_xref_index;
@@ -10,6 +12,7 @@ use std::io::{self, Write};
 pub(super) fn print_binary_info(
     binary: &LoadedBinary,
     universal: &[fission_loader::loader::macho::UniversalSlice],
+    archive_member: Option<&ArchiveMember>,
     json: bool,
     include_detections: bool,
     include_identity: bool,
@@ -47,9 +50,31 @@ pub(super) fn print_binary_info(
             "imports": counts.imports,
             "exports": counts.exports,
         });
+        // Everything above describes this one member, not the archive.
+        if let Some(member) = archive_member {
+            payload["archive_member"] = serde_json::json!(member.name);
+        }
         // `entry` stays a string under contract v1; this says it is not one.
         if binary.declared_entry_point().is_none() {
             payload["entry_declared"] = serde_json::json!(false);
+        }
+        // Present only when there is something to say, so a plain binary's
+        // shape is unchanged: the packing fact when a packer was detected or
+        // suspected, and the origin when these bytes were unpacked from the
+        // file rather than read from it.
+        if let Some(report) = binary
+            .packing
+            .as_ref()
+            .filter(|r| r.verdict != fission_loader::loader::packers::PackingVerdict::NotPacked)
+        {
+            payload["packing"] = serde_json::to_value(report).map_err(|e| {
+                io::Error::new(io::ErrorKind::Other, format!("packing JSON failed: {e}"))
+            })?;
+        }
+        if let Some(origin) = &binary.unpacked_from {
+            payload["unpacked_from"] = serde_json::to_value(origin).map_err(|e| {
+                io::Error::new(io::ErrorKind::Other, format!("unpack JSON failed: {e}"))
+            })?;
         }
         if include_detections {
             let dr = detector::detect(binary);
@@ -116,6 +141,9 @@ pub(super) fn print_binary_info(
         )?;
         writeln!(stdout, "║ Path:       {} ║", fit(&binary.path, 46))?;
         writeln!(stdout, "║ Format:     {} ║", fit(&binary.format, 46))?;
+        if let Some(member) = archive_member {
+            writeln!(stdout, "║ Member:     {} ║", fit(&member.name, 46))?;
+        }
 
         let arch_display = binary
             .architecture
@@ -124,6 +152,39 @@ pub(super) fn print_binary_info(
             .unwrap_or_else(|| "unknown".to_string());
 
         writeln!(stdout, "║ Arch:       {} ║", fit(&arch_display, 46))?;
+
+        // Which bytes everything below describes: the file, or the program
+        // Fission unpacked from it.
+        if let Some(origin) = &binary.unpacked_from {
+            writeln!(
+                stdout,
+                "║ Image:      {} ║",
+                fit(
+                    &format!(
+                        "unpacked from {} {} ({} -> {} bytes)",
+                        origin.packer, origin.method, origin.packed_size, origin.derived_size
+                    ),
+                    46
+                )
+            )?;
+        } else if let Some(report) = binary
+            .packing
+            .as_ref()
+            .filter(|r| r.verdict != fission_loader::loader::packers::PackingVerdict::NotPacked)
+        {
+            let what = report.packer.as_ref().map_or_else(
+                || "unknown packer".to_string(),
+                |p| match &p.method {
+                    Some(m) => format!("{} {m}", p.name),
+                    None => p.name.clone(),
+                },
+            );
+            writeln!(
+                stdout,
+                "║ Packed:     {} ║",
+                fit(&format!("{:?}: {what} (packed bytes)", report.verdict), 46)
+            )?;
+        }
 
         // Which architectures the file carries, and which one everything
         // below is about. A universal binary silently analysed as whichever
@@ -499,6 +560,9 @@ pub(super) fn print_imports(binary: &LoadedBinary, with_xrefs: bool, json: bool)
 pub(super) fn print_exports(binary: &LoadedBinary, json: bool) -> io::Result<()> {
     let mut stdout = io::stdout().lock();
     let exports: Vec<&FunctionInfo> = canonical_exports_sorted(binary);
+    // Exports implemented in another module (PE forwarders): exported names
+    // all the same, so they are listed, after the code exports.
+    let forwarders = canonical_export_forwarders(binary);
 
     if json {
         let funcs: Vec<serde_json::Value> = exports
@@ -516,6 +580,20 @@ pub(super) fn print_exports(binary: &LoadedBinary, json: bool) -> io::Result<()>
                     "thunk_target": f.thunk_target.map(|target| format!("0x{target:x}")),
                 })
             })
+            .chain(forwarders.iter().map(|forwarder| {
+                serde_json::json!({
+                    "address": format!("0x{:x}", forwarder.address),
+                    "name": forwarder.name,
+                    "size": 0,
+                    "origin": "pe-export-table",
+                    "kind": "export_forwarder",
+                    "source_section": null,
+                    "external_library": forwarder.target.split_once('.').map(|(module, _)| module),
+                    "forwarded_to": forwarder.target,
+                    "is_thunk_like": false,
+                    "thunk_target": null,
+                })
+            }))
             .collect();
         writeln!(
             stdout,
@@ -535,6 +613,13 @@ pub(super) fn print_exports(binary: &LoadedBinary, json: bool) -> io::Result<()>
                 "  0x{:012x}  {:>6}  {}",
                 func.address, func.size, func.name
             )?;
+        }
+        if !forwarders.is_empty() {
+            writeln!(stdout)?;
+            writeln!(stdout, "Forwarded Exports ({}):", forwarders.len())?;
+            for forwarder in &forwarders {
+                writeln!(stdout, "  {} -> {}", forwarder.name, forwarder.target)?;
+            }
         }
     }
     Ok(())
@@ -653,4 +738,112 @@ mod fit_tests {
             .sum();
         assert_eq!(width, 20, "{fitted}");
     }
+}
+
+/// `info` on an `ar` archive: what it holds, since no single member is the
+/// program. Each member is listed with what it is, so a caller can pick one
+/// for `--member` without extracting the archive first.
+pub(super) fn print_archive_info(
+    path: &std::path::Path,
+    members: &[ArchiveMember],
+    universal: &[fission_loader::loader::macho::UniversalSlice],
+    archive_size: usize,
+    json: bool,
+) -> io::Result<()> {
+    let mut stdout = io::stdout().lock();
+    let listed: Vec<&ArchiveMember> = members
+        .iter()
+        .filter(|member| {
+            !matches!(
+                member.kind,
+                ArchiveMemberKind::SymbolIndex | ArchiveMemberKind::LongNames
+            )
+        })
+        .collect();
+    let count = |label: &str| listed.iter().filter(|m| m.kind.label() == label).count();
+    let has_symbol_index = members
+        .iter()
+        .any(|member| member.kind == ArchiveMemberKind::SymbolIndex);
+    if json {
+        let entries: Vec<Value> = listed
+            .iter()
+            .map(|member| {
+                let mut entry = serde_json::json!({
+                    "name": member.name,
+                    "offset": format!("0x{:x}", member.offset),
+                    "size": member.size,
+                    "kind": member.kind.label(),
+                });
+                match &member.kind {
+                    ArchiveMemberKind::Object(format) => {
+                        entry["format"] = serde_json::json!(format)
+                    }
+                    ArchiveMemberKind::ShortImport { symbol, dll } => {
+                        entry["import"] = serde_json::json!({ "symbol": symbol, "dll": dll });
+                    }
+                    ArchiveMemberKind::Other(what) => entry["detail"] = serde_json::json!(what),
+                    ArchiveMemberKind::SymbolIndex | ArchiveMemberKind::LongNames => {}
+                }
+                entry
+            })
+            .collect();
+        let mut payload = serde_json::json!({
+            "path": path.display().to_string(),
+            "format": "ar archive",
+            "size": archive_size,
+            "symbol_index": has_symbol_index,
+            "member_counts": {
+                "object": count("object"),
+                "short_import": count("short_import"),
+                "other": count("other"),
+            },
+            "members": entries,
+        });
+        if !universal.is_empty() {
+            payload["universal"] = serde_json::json!(
+                universal
+                    .iter()
+                    .map(|slice| slice.arch.as_str())
+                    .collect::<Vec<_>>()
+            );
+        }
+        return writeln!(
+            stdout,
+            "{}",
+            serde_json::to_string_pretty(&payload).map_err(|e| io::Error::new(
+                io::ErrorKind::Other,
+                format!("JSON serialization failed: {}", e)
+            ))?
+        );
+    }
+    writeln!(stdout, "Path:     {}", path.display())?;
+    writeln!(stdout, "Format:   ar archive ({archive_size} bytes)")?;
+    if !universal.is_empty() {
+        let carried: Vec<&str> = universal.iter().map(|slice| slice.arch.as_str()).collect();
+        writeln!(stdout, "Universal: {}", carried.join(", "))?;
+    }
+    writeln!(
+        stdout,
+        "Members:  {} object, {} short import, {} other{}",
+        count("object"),
+        count("short_import"),
+        count("other"),
+        if has_symbol_index {
+            " (plus a symbol index)"
+        } else {
+            ""
+        }
+    )?;
+    writeln!(stdout, "Pick one with --member <NAME>.")?;
+    writeln!(stdout)?;
+    for member in &listed {
+        let what = match &member.kind {
+            ArchiveMemberKind::Object(format) => format.clone(),
+            ArchiveMemberKind::ShortImport { symbol, dll } => format!("import {symbol} from {dll}"),
+            ArchiveMemberKind::Other(what) => what.clone(),
+            ArchiveMemberKind::SymbolIndex | ArchiveMemberKind::LongNames => continue,
+        };
+        writeln!(stdout, "  {:>10}  {:<40}  {what}", member.size, member.name)?;
+    }
+    Ok(())
 }

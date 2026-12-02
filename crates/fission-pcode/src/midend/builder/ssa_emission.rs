@@ -2079,3 +2079,573 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod parallel_copy_property_tests {
+    use super::*;
+
+    const DEFAULT_CASES: usize = 1_000;
+    const DEFAULT_SEED: u64 = 0x1252_0002_DEAD_C0DE;
+
+    #[derive(Clone)]
+    struct SplitMix64(u64);
+
+    impl SplitMix64 {
+        fn next_u64(&mut self) -> u64 {
+            self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+            let mut z = self.0;
+            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+            z ^ (z >> 31)
+        }
+
+        fn gen_range(&mut self, upper: usize) -> usize {
+            if upper == 0 {
+                return 0;
+            }
+            (self.next_u64() as usize) % upper
+        }
+
+        fn chance(&mut self, num: usize, den: usize) -> bool {
+            self.gen_range(den) < num
+        }
+    }
+
+    #[derive(Debug, Clone, Default)]
+    struct PlanCategories {
+        empty_or_self_only: usize,
+        chains: usize,
+        fanout: usize,
+        single_cycle: usize,
+        multi_cycle: usize,
+        cycle_with_fanout: usize,
+        multi_component: usize,
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct ParallelCopyCase {
+        copies: Vec<(String, String, u32)>,
+        bystanders: Vec<String>,
+    }
+
+    fn var_name(idx: usize) -> String {
+        format!("r{idx}")
+    }
+
+    fn push_unique_dst(
+        copies: &mut Vec<(String, String, u32)>,
+        dst: String,
+        src: String,
+        bytes: u32,
+    ) {
+        if !copies.iter().any(|(d, _, _)| *d == dst) {
+            copies.push((dst, src, bytes));
+        }
+    }
+
+    fn classify_case(case: &ParallelCopyCase, stats: &mut PlanCategories) {
+        let non_self: Vec<(&str, &str)> = case
+            .copies
+            .iter()
+            .filter(|(d, s, _)| d != s)
+            .map(|(d, s, _)| (d.as_str(), s.as_str()))
+            .collect();
+        if non_self.is_empty() {
+            stats.empty_or_self_only += 1;
+            return;
+        }
+        let mut src_counts = BTreeMap::<&str, usize>::new();
+        let mut map = BTreeMap::<&str, &str>::new();
+        for &(d, s) in &non_self {
+            *src_counts.entry(s).or_default() += 1;
+            map.insert(d, s);
+        }
+        let has_fanout = src_counts.values().any(|&c| c >= 2);
+        if has_fanout {
+            stats.fanout += 1;
+        }
+
+        // Count directed cycles (every node has out-degree <= 1 in `dst -> src`).
+        let mut state = BTreeMap::<&str, u8>::new();
+        let mut cycles = 0usize;
+        let mut cycle_nodes = BTreeSet::<&str>::new();
+        for &start in map.keys() {
+            if state.contains_key(start) {
+                continue;
+            }
+            let mut path = Vec::new();
+            let mut cur = Some(start);
+            while let Some(u) = cur {
+                match state.get(u).copied() {
+                    Some(1) => {
+                        cycles += 1;
+                        let pos = path.iter().position(|&x| x == u).unwrap_or(0);
+                        for &node in &path[pos..] {
+                            cycle_nodes.insert(node);
+                        }
+                        break;
+                    }
+                    Some(2) => break,
+                    _ => {
+                        state.insert(u, 1);
+                        path.push(u);
+                        cur = map.get(u).copied();
+                    }
+                }
+            }
+            for node in path {
+                state.insert(node, 2);
+            }
+        }
+
+        if cycles == 0 && !has_fanout {
+            stats.chains += 1;
+        } else if cycles == 1 {
+            stats.single_cycle += 1;
+        } else if cycles >= 2 {
+            stats.multi_cycle += 1;
+        }
+        if cycles >= 1
+            && non_self
+                .iter()
+                .any(|&(d, s)| cycle_nodes.contains(s) && !cycle_nodes.contains(d))
+        {
+            stats.cycle_with_fanout += 1;
+        }
+
+        // Count weakly connected components among non-self copies.
+        let mut adj = BTreeMap::<&str, Vec<&str>>::new();
+        for &(d, s) in &non_self {
+            adj.entry(d).or_default().push(s);
+            adj.entry(s).or_default().push(d);
+        }
+        let mut seen = BTreeSet::new();
+        let mut components = 0usize;
+        for &node in adj.keys() {
+            if !seen.insert(node) {
+                continue;
+            }
+            components += 1;
+            let mut q = VecDeque::from([node]);
+            while let Some(u) = q.pop_front() {
+                if let Some(nbrs) = adj.get(u) {
+                    for &v in nbrs {
+                        if seen.insert(v) {
+                            q.push_back(v);
+                        }
+                    }
+                }
+            }
+        }
+        if components >= 2 {
+            stats.multi_component += 1;
+        }
+    }
+
+    fn generate_parallel_copy_case(rng: &mut SplitMix64) -> ParallelCopyCase {
+        let mut copies = Vec::new();
+        let mut next_var = 0usize;
+        let width_choices = [1u32, 2, 4, 8];
+        let rand_width = |rng: &mut SplitMix64| width_choices[rng.gen_range(width_choices.len())];
+
+        match rng.gen_range(7) {
+            0 => {
+                // Empty or self-copy-only
+                let count = rng.gen_range(4);
+                for _ in 0..count {
+                    let v = var_name(next_var);
+                    next_var += 1;
+                    let w = rand_width(rng);
+                    push_unique_dst(&mut copies, v.clone(), v, w);
+                }
+            }
+            1 => {
+                // Pure chain (`r0 <- r1, r1 <- r2, ...`, unordered so topological sorting matters)
+                let len = 2 + rng.gen_range(5);
+                let base = next_var;
+                next_var += len + 1;
+                let mut indices: Vec<usize> = (base..base + len).collect();
+                for i in (1..indices.len()).rev() {
+                    let j = rng.gen_range(i + 1);
+                    indices.swap(i, j);
+                }
+                for i in indices {
+                    let w = rand_width(rng);
+                    push_unique_dst(&mut copies, var_name(i), var_name(i + 1), w);
+                }
+            }
+            2 => {
+                // Pure fanout from one source (`r0..rk <- rk+1`)
+                let fan = 2 + rng.gen_range(4);
+                let src = var_name(next_var);
+                next_var += 1;
+                for _ in 0..fan {
+                    let dst = var_name(next_var);
+                    next_var += 1;
+                    let w = rand_width(rng);
+                    push_unique_dst(&mut copies, dst, src.clone(), w);
+                }
+            }
+            3 => {
+                // Single cycle of length 2..=6
+                let cyc = 2 + rng.gen_range(5);
+                let base = next_var;
+                next_var += cyc;
+                for i in 0..cyc {
+                    let w = rand_width(rng);
+                    push_unique_dst(
+                        &mut copies,
+                        var_name(base + i),
+                        var_name(base + ((i + 1) % cyc)),
+                        w,
+                    );
+                }
+            }
+            4 => {
+                // Two disjoint cycles
+                for _ in 0..2 {
+                    let cyc = 2 + rng.gen_range(3);
+                    let base = next_var;
+                    next_var += cyc;
+                    for i in 0..cyc {
+                        let w = rand_width(rng);
+                        push_unique_dst(
+                            &mut copies,
+                            var_name(base + i),
+                            var_name(base + ((i + 1) % cyc)),
+                            w,
+                        );
+                    }
+                }
+            }
+            5 => {
+                // Cycle with external fanout reading a cycle variable (`d <- c_0`)
+                let cyc = 2 + rng.gen_range(4);
+                let base = next_var;
+                next_var += cyc;
+                for i in 0..cyc {
+                    let w = rand_width(rng);
+                    push_unique_dst(
+                        &mut copies,
+                        var_name(base + i),
+                        var_name(base + ((i + 1) % cyc)),
+                        w,
+                    );
+                }
+                let fan = 1 + rng.gen_range(3);
+                for _ in 0..fan {
+                    let dst = var_name(next_var);
+                    next_var += 1;
+                    let cycle_src = var_name(base + rng.gen_range(cyc));
+                    let w = rand_width(rng);
+                    push_unique_dst(&mut copies, dst, cycle_src, w);
+                }
+            }
+            _ => {
+                // Arbitrary well-formed mix (up to 10 distinct destinations) across
+                // a small pool of variables, inducing multi-component cycles, fanout,
+                // self-copies, and chains.
+                let pool = 2 + rng.gen_range(7);
+                let n_copies = 1 + rng.gen_range(10.min(pool));
+                let mut dsts: Vec<usize> = (0..pool).collect();
+                for i in (1..dsts.len()).rev() {
+                    let j = rng.gen_range(i + 1);
+                    dsts.swap(i, j);
+                }
+                for dst in dsts.into_iter().take(n_copies) {
+                    let src = if rng.chance(1, 3) && dst + 1 < pool {
+                        dst + 1
+                    } else {
+                        rng.gen_range(pool)
+                    };
+                    let w = rand_width(rng);
+                    push_unique_dst(&mut copies, var_name(dst), var_name(src), w);
+                }
+            }
+        }
+
+        let _ = next_var;
+        ParallelCopyCase {
+            copies,
+            bystanders: vec!["unrelated_0".to_string(), "unrelated_1".to_string()],
+        }
+    }
+
+    fn verify_parallel_copy_schedule_with(
+        case: &ParallelCopyCase,
+        scheduler: &mut dyn FnMut(
+            Vec<(String, String, NirType)>,
+            &mut dyn FnMut(&NirType) -> String,
+        ) -> Vec<PreHirStmt>,
+    ) -> Result<(), String> {
+        let typed_copies: Vec<(String, String, NirType)> = case
+            .copies
+            .iter()
+            .map(|(d, s, bytes)| (d.clone(), s.clone(), type_from_size(*bytes, false)))
+            .collect();
+
+        // Collect all program variables (destinations, sources, bystanders).
+        let mut program_vars = BTreeSet::<String>::new();
+        for (dst, src, _) in &typed_copies {
+            program_vars.insert(dst.clone());
+            program_vars.insert(src.clone());
+        }
+        for b in &case.bystanders {
+            program_vars.insert(b.clone());
+        }
+
+        let mut tmp_counter = 0usize;
+        let mut allocated_temps = BTreeSet::<String>::new();
+        let mut duplicate_temp = None;
+        let mut fresh = |_ty: &NirType| -> String {
+            let name = format!("__prop_tmp_{tmp_counter}");
+            tmp_counter += 1;
+            if !allocated_temps.insert(name.clone()) {
+                duplicate_temp = Some(name.clone());
+            }
+            name
+        };
+
+        let scheduled = scheduler(typed_copies.clone(), &mut fresh);
+        if let Some(dup) = duplicate_temp {
+            return Err(format!("temporary allocator reused temp '{dup}'"));
+        }
+
+        // Check production validator agreement on well-formed cases.
+        if let Err(err) =
+            validate_parallel_copy_schedule(&typed_copies, &scheduled, "prop", 1, None)
+        {
+            return Err(format!(
+                "validate_parallel_copy_schedule rejected: {}",
+                err.message
+            ));
+        }
+
+        // Independent simultaneous snapshot evaluation with unique values per variable.
+        let mut initial_env = BTreeMap::<String, u64>::new();
+        for (idx, var) in program_vars.iter().enumerate() {
+            initial_env.insert(var.clone(), (idx as u64) + 1);
+        }
+
+        let mut expected_env = initial_env.clone();
+        for (dst, src, _) in &typed_copies {
+            expected_env.insert(dst.clone(), initial_env[src]);
+        }
+
+        let mut env = initial_env.clone();
+        for (step_idx, stmt) in scheduled.iter().enumerate() {
+            let PreHirStmt::Assign {
+                lhs: PreHirLValue::Var(lhs),
+                rhs: PreHirExpr::Var(rhs),
+            } = stmt
+            else {
+                return Err(format!("step {step_idx}: non-var-copy stmt {stmt:?}"));
+            };
+            let Some(&val) = env.get(rhs) else {
+                return Err(format!("step {step_idx}: read uninitialized '{rhs}'"));
+            };
+            // Any variable written that is not a declared destination must be a fresh temp
+            // disjoint from all program variables (including bystanders and read sources).
+            if !typed_copies.iter().any(|(d, _, _)| d == lhs) && program_vars.contains(lhs) {
+                return Err(format!(
+                    "step {step_idx}: non-fresh target '{lhs}' collides with program variable"
+                ));
+            }
+            env.insert(lhs.clone(), val);
+        }
+
+        for (var, expected_val) in &expected_env {
+            if env.get(var) != Some(expected_val) {
+                return Err(format!(
+                    "final value mismatch for '{var}': actual={:?} expected={expected_val}",
+                    env.get(var)
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    fn verify_production_parallel_copy(case: &ParallelCopyCase) -> Result<(), String> {
+        verify_parallel_copy_schedule_with(case, &mut |copies, fresh| {
+            schedule_parallel_copies(copies, |ty| fresh(ty))
+        })
+    }
+
+    /// Validity-preserving shrinker over copy plans (preserves distinct destinations).
+    fn shrink_parallel_copy_case(
+        initial: ParallelCopyCase,
+        mut pred: impl FnMut(&ParallelCopyCase) -> bool,
+    ) -> ParallelCopyCase {
+        let mut best = initial;
+        loop {
+            let mut improved = false;
+            for i in (0..best.copies.len()).rev() {
+                if best.copies.len() <= 1 {
+                    break;
+                }
+                let mut cand = best.clone();
+                cand.copies.remove(i);
+                if pred(&cand) {
+                    best = cand;
+                    improved = true;
+                    break;
+                }
+            }
+            if !improved {
+                break;
+            }
+        }
+        best
+    }
+
+    fn env_usize(name: &str, default: usize) -> usize {
+        std::env::var(name)
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(default)
+    }
+
+    fn env_u64(name: &str, default: u64) -> u64 {
+        std::env::var(name)
+            .ok()
+            .and_then(|v| {
+                let trimmed = v.trim();
+                if let Some(hex) = trimmed.strip_prefix("0x") {
+                    u64::from_str_radix(hex, 16).ok()
+                } else {
+                    trimmed.parse().ok()
+                }
+            })
+            .unwrap_or(default)
+    }
+
+    #[test]
+    fn seeded_property_campaign_matches_simultaneous_snapshot_model() {
+        let seed = env_u64("FISSION_PROP_SEED", DEFAULT_SEED);
+        let cases = env_usize("FISSION_PROP_CASES", DEFAULT_CASES);
+        let mut rng = SplitMix64(seed);
+        let mut stats = PlanCategories::default();
+
+        for idx in 0..cases {
+            let case = generate_parallel_copy_case(&mut rng);
+            classify_case(&case, &mut stats);
+            if let Err(err) = verify_production_parallel_copy(&case) {
+                let min = shrink_parallel_copy_case(case, |c| {
+                    verify_production_parallel_copy(c).is_err()
+                });
+                panic!(
+                    "parallel-copy property failure (seed=0x{seed:x}, case={idx}): {err}\nminimal counterexample: {min:?}"
+                );
+            }
+        }
+
+        assert!(stats.empty_or_self_only > 0, "{stats:?}");
+        assert!(stats.chains > 0, "{stats:?}");
+        assert!(stats.fanout > 0, "{stats:?}");
+        assert!(stats.single_cycle > 0, "{stats:?}");
+        assert!(stats.multi_cycle > 0, "{stats:?}");
+        assert!(stats.cycle_with_fanout > 0, "{stats:?}");
+        assert!(stats.multi_component > 0, "{stats:?}");
+    }
+
+    #[test]
+    fn minimized_parallel_copy_regressions_replay_deterministically() {
+        let cases = vec![
+            ParallelCopyCase {
+                copies: vec![("r0".into(), "r1".into(), 8), ("r1".into(), "r0".into(), 8)],
+                bystanders: vec!["unrelated_0".into()],
+            },
+            ParallelCopyCase {
+                copies: vec![
+                    ("a".into(), "b".into(), 4),
+                    ("b".into(), "c".into(), 4),
+                    ("c".into(), "a".into(), 4),
+                    ("d".into(), "a".into(), 4),
+                    ("e".into(), "d".into(), 4),
+                ],
+                bystanders: vec!["unrelated_0".into(), "unrelated_1".into()],
+            },
+            ParallelCopyCase {
+                copies: vec![
+                    ("x0".into(), "x1".into(), 8),
+                    ("x1".into(), "x0".into(), 8),
+                    ("y0".into(), "y1".into(), 8),
+                    ("y1".into(), "y2".into(), 8),
+                    ("y2".into(), "y0".into(), 8),
+                    ("s".into(), "s".into(), 4),
+                    ("c0".into(), "c1".into(), 2),
+                    ("c1".into(), "c2".into(), 2),
+                ],
+                bystanders: vec!["unrelated_0".into(), "unrelated_1".into()],
+            },
+        ];
+        for (idx, case) in cases.iter().enumerate() {
+            verify_production_parallel_copy(case)
+                .unwrap_or_else(|e| panic!("minimized regression {idx} failed: {e}"));
+        }
+    }
+
+    #[test]
+    fn property_harness_detects_faulty_parallel_copy_schedulers_and_shrinks() {
+        // 1. Naive sequential copy emitter clobbers cycles, and shrinker reduces
+        // a multi-component case down to the 2-copy swap.
+        let bloated_cycle_case = ParallelCopyCase {
+            copies: vec![
+                ("c0".into(), "c1".into(), 8),
+                ("s".into(), "s".into(), 8),
+                ("a".into(), "b".into(), 8),
+                ("b".into(), "a".into(), 8),
+                ("fan".into(), "c1".into(), 8),
+            ],
+            bystanders: vec!["unrelated_0".into()],
+        };
+        let mut naive_sched =
+            |copies: Vec<(String, String, NirType)>, _fresh: &mut dyn FnMut(&NirType) -> String| {
+                copies
+                    .into_iter()
+                    .map(|(d, s, _)| PreHirStmt::Assign {
+                        lhs: PreHirLValue::Var(d),
+                        rhs: PreHirExpr::Var(s),
+                    })
+                    .collect()
+            };
+        assert!(verify_parallel_copy_schedule_with(&bloated_cycle_case, &mut naive_sched).is_err());
+        let shrunk = shrink_parallel_copy_case(bloated_cycle_case, |c| {
+            verify_parallel_copy_schedule_with(c, &mut naive_sched).is_err()
+        });
+        assert_eq!(shrunk.copies.len(), 2, "expected 2-copy swap: {shrunk:?}");
+
+        // 2. Drops duplicate-source fanout copies.
+        let fanout_case = ParallelCopyCase {
+            copies: vec![
+                ("dst0".into(), "src".into(), 4),
+                ("dst1".into(), "src".into(), 4),
+            ],
+            bystanders: vec!["unrelated_0".into()],
+        };
+        let mut drop_fanout =
+            |copies: Vec<(String, String, NirType)>, _fresh: &mut dyn FnMut(&NirType) -> String| {
+                let mut seen_src = BTreeSet::new();
+                copies
+                    .into_iter()
+                    .filter(|(_, s, _)| seen_src.insert(s.clone()))
+                    .map(|(d, s, _)| PreHirStmt::Assign {
+                        lhs: PreHirLValue::Var(d),
+                        rhs: PreHirExpr::Var(s),
+                    })
+                    .collect()
+            };
+        assert!(verify_parallel_copy_schedule_with(&fanout_case, &mut drop_fanout).is_err());
+
+        // 3. Non-fresh temporary collides with bystander `unrelated_0`.
+        let swap_case = ParallelCopyCase {
+            copies: vec![("a".into(), "b".into(), 8), ("b".into(), "a".into(), 8)],
+            bystanders: vec!["unrelated_0".into()],
+        };
+        let mut clobbering_temp =
+            |copies: Vec<(String, String, NirType)>, _fresh: &mut dyn FnMut(&NirType) -> String| {
+                schedule_parallel_copies(copies, |_| "unrelated_0".to_string())
+            };
+        assert!(verify_parallel_copy_schedule_with(&swap_case, &mut clobbering_temp).is_err());
+    }
+}

@@ -33,9 +33,13 @@ impl MemoryDelta {
 /// Shadow state change record for Taint tracking
 #[derive(Debug, Clone)]
 pub struct ShadowDelta {
+    /// Address space identifier for this shadow change.
     pub space_id: u64,
+    /// Address of this shadow change.
     pub address: u64,
+    /// Node id before the change, or `None` if there was none.
     pub old_node: Option<u32>,
+    /// Node id after the change, or `None` if there is none.
     pub new_node: Option<u32>,
 }
 

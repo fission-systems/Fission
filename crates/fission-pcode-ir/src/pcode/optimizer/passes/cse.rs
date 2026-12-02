@@ -1,3 +1,4 @@
+use crate::block_cfg::instruction_local_branch_targets;
 use crate::pcode::{PcodeFunction, PcodeOpcode, Varnode};
 use std::collections::HashMap;
 
@@ -29,7 +30,22 @@ impl CommonSubexpressionEliminator {
         for block in &mut func.blocks {
             self.available_exprs.clear();
 
-            for op in &mut block.ops {
+            // SLEIGH branches between the ops of one instruction without ending
+            // the block: forward to skip some (a conditional move), backward to
+            // repeat some (a bit scan). The scan below visits ops in layout
+            // order, which is not the order they execute in around such a
+            // branch. An expression registered in a skipped region may never
+            // have been computed by the time a later op wants it, and one
+            // registered ahead of a loop head describes inputs the loop body
+            // has since rewritten. Availability therefore restarts wherever a
+            // branch lands as well as wherever one leaves.
+            let branch_targets = instruction_local_branch_targets(block);
+
+            for (op, is_branch_target) in block.ops.iter_mut().zip(branch_targets) {
+                if is_branch_target {
+                    self.available_exprs.clear();
+                }
+
                 // This is not SSA: registers and reused `unique` varnodes are
                 // written again inside a block. An expression stays available
                 // only while neither its inputs nor the varnode holding its

@@ -170,7 +170,59 @@ fn substitute_var(e: &PreHirExpr, name: &str, value: &PreHirExpr) -> PreHirExpr 
             rhs: sub(rhs),
             ty: ty.clone(),
         },
-        other => other.clone(),
+        PreHirExpr::PtrOffset { base, offset } => PreHirExpr::PtrOffset {
+            base: sub(base),
+            offset: *offset,
+        },
+        PreHirExpr::Index {
+            base,
+            index,
+            elem_ty,
+        } => PreHirExpr::Index {
+            base: sub(base),
+            index: sub(index),
+            elem_ty: elem_ty.clone(),
+        },
+        PreHirExpr::FieldAccess {
+            base,
+            field_name,
+            offset,
+            ty,
+        } => PreHirExpr::FieldAccess {
+            base: sub(base),
+            field_name: field_name.clone(),
+            offset: *offset,
+            ty: ty.clone(),
+        },
+        PreHirExpr::AggregateCopy { src, size } => PreHirExpr::AggregateCopy {
+            src: sub(src),
+            size: *size,
+        },
+        PreHirExpr::Select {
+            cond,
+            then_expr,
+            else_expr,
+            ty,
+        } => PreHirExpr::Select {
+            cond: sub(cond),
+            then_expr: sub(then_expr),
+            else_expr: sub(else_expr),
+            ty: ty.clone(),
+        },
+        PreHirExpr::Call {
+            origin,
+            target,
+            args,
+            ty,
+        } => PreHirExpr::Call {
+            origin: origin.clone(),
+            target: target.clone(),
+            args: args
+                .iter()
+                .map(|arg| substitute_var(arg, name, value))
+                .collect(),
+            ty: ty.clone(),
+        },
     }
 }
 
@@ -240,4 +292,99 @@ fn log_short_circuit_cache(
 #[allow(dead_code)]
 fn _use_structuring_diag() {
     let _ = structuring_diag_enabled();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::fold_prefix_into_cond;
+    use fission_midend_core::ir::NirType;
+    use fission_midend_prehir::{PreHirExpr, PreHirLValue, PreHirStmt};
+
+    fn var(name: &str) -> PreHirExpr {
+        PreHirExpr::Var(name.to_string())
+    }
+
+    #[test]
+    fn fold_prefix_into_cond_substitutes_inside_all_composite_variants() {
+        let u32_ty = NirType::Int {
+            bits: 32,
+            signed: false,
+        };
+        let u64_ty = NirType::Int {
+            bits: 64,
+            signed: false,
+        };
+        let rhs = PreHirExpr::Load {
+            ptr: Box::new(var("p")),
+            ty: u32_ty.clone(),
+        };
+        let prefix = [PreHirStmt::Assign {
+            lhs: PreHirLValue::Var("t".to_string()),
+            rhs: rhs.clone(),
+        }];
+        let composites = [
+            PreHirExpr::PtrOffset {
+                base: Box::new(var("t")),
+                offset: 8,
+            },
+            PreHirExpr::Index {
+                base: Box::new(var("arr")),
+                index: Box::new(var("t")),
+                elem_ty: u32_ty.clone(),
+            },
+            PreHirExpr::Index {
+                base: Box::new(var("t")),
+                index: Box::new(PreHirExpr::Const(0, u64_ty)),
+                elem_ty: u32_ty.clone(),
+            },
+            PreHirExpr::FieldAccess {
+                base: Box::new(var("t")),
+                field_name: "flags".to_string(),
+                offset: 4,
+                ty: u32_ty.clone(),
+            },
+            PreHirExpr::AggregateCopy {
+                src: Box::new(var("t")),
+                size: 16,
+            },
+            PreHirExpr::Select {
+                cond: Box::new(var("t")),
+                then_expr: Box::new(var("a")),
+                else_expr: Box::new(var("b")),
+                ty: u32_ty.clone(),
+            },
+            PreHirExpr::Select {
+                cond: Box::new(var("flag")),
+                then_expr: Box::new(var("t")),
+                else_expr: Box::new(var("b")),
+                ty: u32_ty.clone(),
+            },
+            PreHirExpr::Select {
+                cond: Box::new(var("flag")),
+                then_expr: Box::new(var("a")),
+                else_expr: Box::new(var("t")),
+                ty: u32_ty,
+            },
+            PreHirExpr::Call {
+                origin: None,
+                target: "foo".to_string(),
+                args: vec![var("t")],
+                ty: NirType::Bool,
+            },
+        ];
+
+        for expr in composites {
+            let folded = fold_prefix_into_cond(&prefix, &expr).expect("single read of t folds");
+            assert_eq!(
+                super::count_var_reads(&folded, "t"),
+                0,
+                "stale Var(\"t\") survived in {folded:?}"
+            );
+            assert_eq!(
+                super::count_var_reads(&folded, "p"),
+                1,
+                "expected substituted Load(p) in {folded:?}"
+            );
+        }
+    }
 }

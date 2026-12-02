@@ -8,6 +8,7 @@ Declared in root [`Cargo.toml`](https://github.com/fission-systems/Fission/blob/
 
 | Crate path | Role (summary) |
 |------------|----------------|
+| [`crates/fission-util`](../crates/fission-util) | In-house replacements for small external crates: SHA-256, LRU cache, platform directories, hex (leaf; only OS bindings; see [DEPENDENCY_REDUCTION.md](DEPENDENCY_REDUCTION.md)) |
 | [`crates/fission-core`](https://github.com/fission-systems/Fission/tree/main/crates/fission-core) | Shared core types/utilities |
 | [`crates/fission-loader`](https://github.com/fission-systems/Fission/tree/main/crates/fission-loader) | Binary loading, sections, symbols, relocations, virtual types; structured **`loader::identity`** report (entropy/overlay/PE hints + evidence) |
 | [`crates/fission-analysis-protocol`](https://github.com/fission-systems/Fission/tree/main/crates/fission-analysis-protocol) | Result shapes `fission_cli` prints as JSON (`list`, `callgraph`, `disasm`) |
@@ -41,11 +42,17 @@ Declared in root [`Cargo.toml`](https://github.com/fission-systems/Fission/blob/
 
 | Path | Purpose |
 |------|---------|
+| [`bench/`](https://github.com/fission-systems/Fission/tree/main/bench) | Emulator throughput comparison against Unicorn and Ghidra's `PcodeEmulator`, with the sources to reproduce it |
 | [`benchmark/`](https://github.com/fission-systems/Fission/tree/main/benchmark) | Corpus configs and patch-validation pool (benchmark: see [`BENCHMARK_FRESHBENCH.md`](BENCHMARK_FRESHBENCH.md)) |
 | [`docs/`](index.md) | Versioned guides: architecture, CLI, evaluation, changelog, onboarding (this tree) |
+| [`image/`](https://github.com/fission-systems/Fission/tree/main/image) | Logo and mark artwork (the READMEs link `fission-logo.svg`) |
+| [`nix/`](https://github.com/fission-systems/Fission/tree/main/nix), `flake.nix` | Nix package (source build), checked by `distribution-smoke.yml`; see [`DISTRIBUTION.md`](DISTRIBUTION.md) |
+| [`packaging/`](https://github.com/fission-systems/Fission/tree/main/packaging) | Container image definition, built from the release archives |
 | [`scripts/`](https://github.com/fission-systems/Fission/tree/main/scripts) | Benchmark/test helpers (`scripts/quality`, `scripts/ci`, `scripts/release`, `scripts/test`) |
+| [`skills/`](https://github.com/fission-systems/Fission/tree/main/skills) | Agent usage skill, embedded in and printed by `fission_cli skill` |
 | [`utils/`](https://github.com/fission-systems/Fission/tree/main/utils) | Checked-in specs/data (see [`utils/MANIFEST.md`](https://github.com/fission-systems/Fission/blob/main/utils/MANIFEST.md)) |
-| `vendor/` (local) | Optional reference trees described in [`THIRD_PARTY.md`](https://github.com/fission-systems/Fission/blob/main/THIRD_PARTY.md) |
+| `vendor/` (local) | Optional reference trees described in [`THIRD_PARTY.md`](https://github.com/fission-systems/Fission/blob/main/THIRD_PARTY.md); gitignored, never committed |
+| [`xtask/`](https://github.com/fission-systems/Fission/tree/main/xtask) | `cargo xtask preflight` (the CI Fast Gate checks, run locally), `cleanup`, `remote` |
 | [`.github/workflows/`](https://github.com/fission-systems/Fission/tree/main/.github/workflows) | CI/CD: `ci.yml` (L0), `ci-heavy.yml` (L1), `release-e2e.yml` (L2), `release-tag.yml`, `cd.yml` (L3), `reusable-*.yml` |
 
 ## Where to read next

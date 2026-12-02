@@ -706,6 +706,173 @@ fn invalid_pointer_separates_synthetic_lazy_memory_from_native_fault() {
     assert_eq!(both_fault.denominators.unknown_runs, 1);
 }
 
+/// 5b. Only PreHIR reads synthetic lazy memory (HIR and the machine never touch
+/// memory). The admissibility decision must see PreHIR's reads too: a run
+/// whose agreement depended on synthetic bytes is `SyntheticModel`, never
+/// `NativeAdmissible`.
+#[test]
+fn prehir_only_synthetic_read_is_not_native_admissible() {
+    // 31 c0    xor eax, eax
+    // c3       ret
+    let elf = build_x86_64_elf("prehir_only_read", &[0x31, 0xc0, 0xc3]);
+    let mut harness = EmulatorHarness::build(&elf.path, Some(50_000)).expect("harness");
+
+    let hir = make_hir(
+        "const_zero",
+        vec![binding("param_1", ptr_ty())],
+        Vec::new(),
+        int_ty(32, true),
+        vec![HirStmt::Return(Some(HirExpr::Const(0, int_ty(32, true))))],
+    );
+    // Same observable behaviour, but the dead load goes through lazy memory.
+    let reading = make_hir(
+        "const_zero_prehir",
+        vec![binding("param_1", ptr_ty())],
+        vec![binding("t", int_ty(32, true))],
+        int_ty(32, true),
+        vec![
+            HirStmt::Assign {
+                lhs: HirLValue::Var("t".to_string()),
+                rhs: HirExpr::Load {
+                    ptr: Box::new(HirExpr::Var("param_1".to_string())),
+                    ty: int_ty(32, true),
+                },
+            },
+            HirStmt::Return(Some(HirExpr::Const(0, int_ty(32, true)))),
+        ],
+    );
+    let grounding = leaf_grounding(&elf.path, TEST_CODE_VADDR, BTreeMap::new());
+    let report = check_ground_truth_report(
+        &mut harness,
+        TEST_CODE_VADDR,
+        &to_prehir(&reading),
+        &hir,
+        &RunPlan {
+            runs: 16,
+            ..RunPlan::default()
+        },
+        &grounding,
+    );
+    assert!(
+        matches!(report.outcome, VerifyOutcome::Equivalent { .. }),
+        "{report:?}"
+    );
+    assert!(report.synthetic_agreements() > 0, "{report:?}");
+    assert_eq!(
+        report.native_admissible_agreements(),
+        0,
+        "a PreHIR-only synthetic read must not be counted native-admissible: {report:?}"
+    );
+}
+
+/// A loop that calls through a stub forever is stopped by the stubbed-call
+/// budget, not left to burn the whole instruction budget.
+#[test]
+fn stubbed_call_budget_ends_a_call_loop_early() {
+    // 0: e8 02 00 00 00   call 7
+    // 5: eb f9            jmp 0
+    // 7: c3               ret
+    let elf = build_x86_64_elf(
+        "call_loop",
+        &[0xe8, 0x02, 0x00, 0x00, 0x00, 0xeb, 0xf9, 0xc3],
+    );
+    let mut harness = EmulatorHarness::build(&elf.path, Some(500_000)).expect("harness");
+    let bin = LoadedBinary::from_file(&elf.path).expect("load");
+    let flow = call_sites(&bin, TEST_CODE_VADDR).expect("flow");
+    let run = harness
+        .call_stubbed(TEST_CODE_VADDR, &[], &flow, &|_| 0)
+        .expect("run");
+    assert!(
+        matches!(
+            run.end,
+            fission_dir::emu_driver::StubbedEnd::Other(
+                fission_dir::emu_driver::CallOutcome::HitBudget
+            )
+        ),
+        "{:?}",
+        run.end
+    );
+    assert_eq!(
+        run.calls.len(),
+        fission_dir::emu_driver::MAX_STUBBED_CALLS,
+        "the stub budget, not the instruction budget, must end the loop"
+    );
+}
+
+/// Stores a run made before it left the decoded code are not an observation of
+/// a finished call: no written values are reported for a run that neither
+/// returned nor stopped at a no-return call.
+#[test]
+fn a_run_that_leaves_decoded_code_reports_no_written_values() {
+    // c7 07 34 12 00 00   mov dword ptr [rdi], 0x1234
+    // b8 00 20 40 00      mov eax, 0x402000
+    // ff e0               jmp rax            (outside the decoded flow)
+    let elf = build_x86_64_elf(
+        "leave_code",
+        &[
+            0xc7, 0x07, 0x34, 0x12, 0x00, 0x00, 0xb8, 0x00, 0x20, 0x40, 0x00, 0xff, 0xe0,
+        ],
+    );
+    let mut harness = EmulatorHarness::build(&elf.path, Some(50_000)).expect("harness");
+    let scratch = harness.install_scratch(&[0u8; 8]).expect("scratch");
+    let bin = LoadedBinary::from_file(&elf.path).expect("load");
+    let flow = call_sites(&bin, TEST_CODE_VADDR).expect("flow");
+    let run = harness
+        .call_stubbed(TEST_CODE_VADDR, &[scratch], &flow, &|_| 0)
+        .expect("run");
+    assert!(
+        matches!(
+            run.end,
+            fission_dir::emu_driver::StubbedEnd::LeftDecodedCode(0x40_2000)
+        ),
+        "{:?}",
+        run.end
+    );
+    assert!(run.writes.is_empty(), "{:?}", run.writes);
+    assert!(run.all_writes.is_empty(), "{:?}", run.all_writes);
+}
+
+/// A run that patches its own code and then executes the patch leaves a block
+/// compiled from the patched bytes in the JIT cache. The next run starts from
+/// the restored image, so it must not see that block.
+#[test]
+fn a_run_that_patches_its_code_leaves_no_stale_block_for_the_next_run() {
+    // 00: 85 ff                   test edi, edi
+    // 02: 74 09                   jz   0x0d
+    // 04: c6 05 03 00 00 00 07    mov byte ptr [rip + 3], 7   ; patches the imm below
+    // 0b: eb 00                   jmp  0x0d
+    // 0d: b8 01 00 00 00          mov eax, 1
+    // 12: c3                      ret
+    let elf = build_x86_64_elf(
+        "smc_stale",
+        &[
+            0x85, 0xff, 0x74, 0x09, 0xc6, 0x05, 0x03, 0x00, 0x00, 0x00, 0x07, 0xeb, 0x00, 0xb8,
+            0x01, 0x00, 0x00, 0x00, 0xc3,
+        ],
+    );
+    // Make the segment RWX (PF_R | PF_W | PF_X): a code page that can be written.
+    let mut image = std::fs::read(&elf.path).expect("read ELF");
+    image[64 + 4] = 7;
+    std::fs::write(&elf.path, &image).expect("rewrite ELF");
+    let mut harness = EmulatorHarness::build(&elf.path, Some(50_000)).expect("harness");
+    let bin = LoadedBinary::from_file(&elf.path).expect("load");
+    let flow = call_sites(&bin, TEST_CODE_VADDR).expect("flow");
+    let returned = |harness: &mut EmulatorHarness, arg: u64| match harness
+        .call_stubbed(TEST_CODE_VADDR, &[arg], &flow, &|_| 0)
+        .expect("run")
+        .end
+    {
+        fission_dir::emu_driver::StubbedEnd::Returned(v) => v & 0xffff_ffff,
+        other => panic!("expected a return, got {other:?}"),
+    };
+    assert_eq!(returned(&mut harness, 1), 7, "the patched immediate runs");
+    assert_eq!(
+        returned(&mut harness, 0),
+        1,
+        "a fresh run executes the original image, not the previous run's patched block"
+    );
+}
+
 /// 6. Modeled vs. unmodeled call handling:
 /// Modeled stubbed calls classify as `SyntheticModel` (never `NativeAdmissible`);
 /// missing call flow reports `Unsupported` and counts skipped runs accurately.

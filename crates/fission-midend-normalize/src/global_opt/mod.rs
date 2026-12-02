@@ -19,6 +19,7 @@ pub use cse::apply_cse_pass;
 pub use dead_store::apply_dead_store_elimination;
 pub use gvn_join::apply_gvn_join_hoist_pass;
 pub use licm::apply_licm_pass;
+pub(crate) use licm::{collect_address_taken_in_func, collect_address_taken_in_stmts};
 pub use mem_ssa::{AliasKey, MemDef, MemPhi, MemUse, build_mem_ssa, nir_byte_size};
 pub use nz_mask::{apply_nz_mask_simplification_pass, compute_nz_masks};
 pub use post_assign::apply_post_assign_value_representative_pass;

@@ -849,7 +849,7 @@ fn rust_string(value: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use tempfile::tempdir;
+    use fission_util::tempdir::tempdir;
 
     use super::*;
     use crate::compiler::{

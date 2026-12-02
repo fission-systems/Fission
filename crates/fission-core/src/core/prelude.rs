@@ -15,9 +15,6 @@ pub use super::errors::{FissionError, Result};
 pub use super::models::QuickPatch;
 pub use crate::err;
 
-// Re-export settings types
-pub use crate::core::settings::{SettingsState, ThemeMode};
-
 // Re-export common std types
 pub use std::collections::{BTreeMap, HashMap, HashSet};
 pub use std::path::{Path, PathBuf};

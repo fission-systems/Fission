@@ -49,6 +49,31 @@
               "size": "number",
               "stack_offset": "null",
               "type": "string",
+              "type_evidence": {
+                "object": {
+                  "agreement": "string",
+                  "definitions": "number",
+                  "joined_type": {
+                    "object": {
+                      "bits": "number",
+                      "kind": "string",
+                      "pointee": {
+                        "object": {
+                          "bits": "number",
+                          "kind": "string",
+                          "signed": "bool"
+                        }
+                      },
+                      "signed": "bool"
+                    },
+                    "optional": [
+                      "bits",
+                      "pointee",
+                      "signed"
+                    ]
+                  }
+                }
+              },
               "type_shape": {
                 "object": {
                   "bits": "number",
@@ -70,7 +95,8 @@
               }
             },
             "optional": [
-              "addresses"
+              "addresses",
+              "type_evidence"
             ]
           }
         }
