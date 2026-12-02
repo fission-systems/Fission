@@ -548,6 +548,8 @@ impl WindowsThreads {
         emu.state
             .page_map
             .map_region(teb, layout.size, prot::RW | prot::ANON, true);
+        emu.state
+            .zero_range(teb + layout.tls_slots, TLS_MINIMUM_AVAILABLE * pointer_size);
         let tid = self.next_tid.max(ROOT_TID + 4);
         self.next_tid = tid + 4;
         let peb = read_pointer(emu, root_teb + layout.peb)?;
@@ -647,14 +649,36 @@ impl WindowsThreads {
 
     // ── TLS ─────────────────────────────────────────────────────────────────
 
-    pub fn tls_alloc(&mut self) -> u64 {
-        for index in 0..TLS_MINIMUM_AVAILABLE {
-            if self.tls_used & (1 << index) == 0 {
-                self.tls_used |= 1 << index;
-                return index;
+    pub fn tls_alloc(&mut self, emu: &mut Emulator) -> Result<u64> {
+        self.ensure_root(emu);
+        let Some(index) = (0..TLS_MINIMUM_AVAILABLE).find(|&i| self.tls_used & (1 << i) == 0)
+        else {
+            return Ok(TLS_OUT_OF_INDEXES);
+        };
+        let layout = TebLayout::for_pointer_size(emu.arch.pointer_size);
+        let slot_offset = layout.tls_slots + index * u64::from(emu.arch.pointer_size);
+        let write_size = usize::from(emu.arch.pointer_size);
+        let live_slots: Vec<u64> = self
+            .threads
+            .values()
+            .filter(|thread| !matches!(thread.status, Status::Exited(_)))
+            .map(|thread| thread.teb + slot_offset)
+            .collect();
+        // Pre-validate write permissions across every live thread's TEB before
+        // modifying guest memory or publishing `index` in `tls_used`.
+        if emu.state.enforce_page_faults {
+            for &slot in &live_slots {
+                emu.state
+                    .page_map
+                    .check_range(slot, write_size, crate::pcode::page_map::AccessKind::Write)
+                    .map_err(|e| anyhow::anyhow!(e))?;
             }
         }
-        TLS_OUT_OF_INDEXES
+        for slot in live_slots {
+            write_pointer(emu, slot, 0)?;
+        }
+        self.tls_used |= 1 << index;
+        Ok(index)
     }
 
     pub fn tls_free(&mut self, index: u64) -> bool {
