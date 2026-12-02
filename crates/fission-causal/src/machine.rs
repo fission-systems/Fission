@@ -165,7 +165,7 @@ impl Program {
             language,
             input: input.to_vec(),
             args,
-            binary_blake3: blake3::hash(&bytes).to_hex().to_string(),
+            binary_blake3: fission_util::blake3::hash(&bytes).to_hex().to_string(),
             initial_state_blake3: String::new(),
             registers: Vec::new(),
             register_space: 0,
@@ -222,7 +222,7 @@ impl Program {
             contract: CONTRACT_VERSION.to_string(),
             binary_blake3: self.binary_blake3.clone(),
             language: self.language.clone(),
-            input_blake3: blake3::hash(&self.input).to_hex().to_string(),
+            input_blake3: fission_util::blake3::hash(&self.input).to_hex().to_string(),
             input_len: self.input.len(),
             argv: self.args.argv.clone(),
             envp: self.args.envp.clone(),
@@ -302,7 +302,7 @@ impl Program {
 /// BLAKE3 over the register file and every mapped RAM page, in address
 /// order. Used to pin the initial state.
 pub fn state_digest(emu: &Emulator) -> String {
-    let mut hasher = blake3::Hasher::new();
+    let mut hasher = fission_util::blake3::Hasher::new();
     hasher.update(&emu.pc.to_le_bytes());
     let mut spaces: Vec<u64> = emu.state.spaces.keys().copied().collect();
     spaces.sort_unstable();
@@ -334,7 +334,7 @@ pub fn state_digest(emu: &Emulator) -> String {
 /// BLAKE3 over what a run left behind: exit status, standard output and the
 /// retired-instruction count.
 pub fn end_digest(run: &Run) -> String {
-    let mut hasher = blake3::Hasher::new();
+    let mut hasher = fission_util::blake3::Hasher::new();
     hasher.update(&run.emu.inst_count.to_le_bytes());
     hasher.update(&run.emu.exit_code.unwrap_or(u32::MAX).to_le_bytes());
     hasher.update(&run.emu.exit_signal.unwrap_or(0).to_le_bytes());

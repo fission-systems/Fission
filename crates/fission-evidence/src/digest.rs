@@ -21,7 +21,10 @@ pub struct ContentDigest(String);
 
 impl ContentDigest {
     pub fn of(bytes: &[u8]) -> Self {
-        Self(format!("{PREFIX}{}", blake3::hash(bytes).to_hex()))
+        Self(format!(
+            "{PREFIX}{}",
+            fission_util::blake3::hash(bytes).to_hex()
+        ))
     }
 
     /// Wrap a bare BLAKE3 hex string, the form the loader records for a binary.
@@ -39,7 +42,7 @@ impl ContentDigest {
     /// Canonical because every contract type serializes its fields in declared
     /// order and holds only ordered collections.
     pub(crate) fn of_canonical<T: Serialize>(domain: &str, value: &T) -> Self {
-        let mut hasher = blake3::Hasher::new();
+        let mut hasher = fission_util::blake3::Hasher::new();
         hasher.update(domain.as_bytes());
         hasher.update(&[0]);
         // The contract types hold strings, integers and ordered collections, so
