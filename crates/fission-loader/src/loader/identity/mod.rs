@@ -3,7 +3,7 @@
 //! Phase 1 attaches a structured [`BinaryIdentityReport`] to [`LoadedBinary`] without changing parse results.
 
 mod die_compat;
-mod entropy;
+pub(crate) mod entropy;
 mod evidence;
 mod model;
 mod overlay;

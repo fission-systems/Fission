@@ -20,6 +20,5 @@ memmap2 = "0.9"
 fission-util = { path = "../fission-util" }
 zstd = "0.14"
 tracing = "0.1"
-quick-xml = "0.41"
 
 [dev-dependencies]

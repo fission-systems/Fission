@@ -19,8 +19,9 @@ use fission_loader::loader::LoadedBinary;
 use fission_project::{Project, ProjectLock};
 
 pub fn run(args: DbArgs) -> Result<()> {
-    let mut binary = LoadedBinary::from_file(&args.binary)
-        .with_context(|| format!("failed to read binary at {}", args.binary.display()))?;
+    // The same image every other command analyses (unpacked when packed),
+    // so the project is keyed by the hash `list`/`decomp` see.
+    let mut binary = crate::cli::unpack::load_analysed(&args.binary)?;
     // The same discovery every other command runs. Without it `db` sees only
     // the functions the container's symbol table names, and refuses to name
     // one that `list` had just printed -- which is how this was found.

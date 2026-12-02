@@ -133,6 +133,8 @@ pub struct OneShotArgs {
     pub analysis_db: Option<PathBuf>,
     /// Ignore the analysis database.
     pub no_analysis_db: bool,
+    /// `--no-unpack`: analyse a packed file's own bytes.
+    pub no_unpack: bool,
 }
 
 impl Default for OneShotArgs {
@@ -233,6 +235,7 @@ impl Default for OneShotArgs {
             raw_entry: None,
             analysis_db: None,
             no_analysis_db: false,
+            no_unpack: false,
         }
     }
 }
