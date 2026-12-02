@@ -1098,6 +1098,12 @@ fn optimizer_rewrites_through_the_checker() {
                             other => (Outcome::Neither, seconds, format!("{kernel:?} / {other:?}")),
                         }
                     };
+                    eprintln!(
+                        "checked {:?}<{}> {outcome:?} refuted={} kernel {kernel_seconds:.2}s",
+                        rewrite.original.opcode,
+                        rewrite.original.inputs[0].size,
+                        refuted.is_some()
+                    );
                     records.lock().unwrap().push(Record {
                         opcode: format!(
                             "{:?}<{}>",
