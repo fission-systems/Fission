@@ -396,6 +396,14 @@ impl JitCompiler {
                 crate::jit::callbacks::jit_shadow_copy as *const u8,
             ),
             (
+                "jit_shadow_extend",
+                crate::jit::callbacks::jit_shadow_extend as *const u8,
+            ),
+            (
+                "jit_shadow_clear",
+                crate::jit::callbacks::jit_shadow_clear as *const u8,
+            ),
+            (
                 "jit_shadow_load",
                 crate::jit::callbacks::jit_shadow_load as *const u8,
             ),
@@ -917,6 +925,20 @@ impl JitCompiler {
             .declare_function("jit_shadow_copy", Linkage::Import, &sig_sh_copy)
             .unwrap();
 
+        let mut sig_sh_ext = self.module.make_signature();
+        sig_sh_ext.params.extend([AbiParam::new(types::I64); 7]);
+        let shadow_extend_fn = self
+            .module
+            .declare_function("jit_shadow_extend", Linkage::Import, &sig_sh_ext)
+            .unwrap();
+
+        let mut sig_sh_clr = self.module.make_signature();
+        sig_sh_clr.params.extend([AbiParam::new(types::I64); 4]);
+        let shadow_clear_fn = self
+            .module
+            .declare_function("jit_shadow_clear", Linkage::Import, &sig_sh_clr)
+            .unwrap();
+
         let mut sig_sh_load = self.module.make_signature();
         sig_sh_load.params.extend([AbiParam::new(types::I64); 9]);
         let shadow_load_fn = self
@@ -1031,6 +1053,12 @@ impl JitCompiler {
         let shadow_copy_ref = self
             .module
             .declare_func_in_func(shadow_copy_fn, builder.func);
+        let shadow_extend_ref = self
+            .module
+            .declare_func_in_func(shadow_extend_fn, builder.func);
+        let shadow_clear_ref = self
+            .module
+            .declare_func_in_func(shadow_clear_fn, builder.func);
         let shadow_load_ref = self
             .module
             .declare_func_in_func(shadow_load_fn, builder.func);
@@ -1251,6 +1279,53 @@ impl JitCompiler {
             }};
         }
 
+        macro_rules! emit_shadow_extend {
+            ($out:expr, $src:expr) => {{
+                let out: &Varnode = $out;
+                let src: &Varnode = $src;
+                if matches!(shadow, crate::observe::ShadowMode::Symbolic) && !out.is_constant {
+                    let dsp = builder.ins().iconst(types::I64, out.space_id as i64);
+                    let doff = builder.ins().iconst(types::I64, out.offset as i64);
+                    let dsz = builder.ins().iconst(types::I64, out.size as i64);
+                    let ssp = builder.ins().iconst(
+                        types::I64,
+                        if src.is_constant {
+                            0
+                        } else {
+                            src.space_id as i64
+                        },
+                    );
+                    let soff = builder.ins().iconst(
+                        types::I64,
+                        if src.is_constant {
+                            0
+                        } else {
+                            src.offset as i64
+                        },
+                    );
+                    let ssz = builder.ins().iconst(types::I64, src.size as i64);
+                    builder.ins().call(
+                        shadow_extend_ref,
+                        &[emu_ptr, dsp, doff, dsz, ssp, soff, ssz],
+                    );
+                }
+            }};
+        }
+
+        macro_rules! emit_shadow_clear {
+            ($out:expr) => {{
+                let out: &Varnode = $out;
+                if matches!(shadow, crate::observe::ShadowMode::Symbolic) && !out.is_constant {
+                    let dsp = builder.ins().iconst(types::I64, out.space_id as i64);
+                    let doff = builder.ins().iconst(types::I64, out.offset as i64);
+                    let dsz = builder.ins().iconst(types::I64, out.size as i64);
+                    builder
+                        .ins()
+                        .call(shadow_clear_ref, &[emu_ptr, dsp, doff, dsz]);
+                }
+            }};
+        }
+
         macro_rules! load_vn {
             ($vn:expr) => {{
                 let vn: &Varnode = $vn;
@@ -1438,7 +1513,7 @@ impl JitCompiler {
                             let sz = builder.ins().iconst(types::I64, rsz as i64);
                             builder
                                 .ins()
-                                .call(write_space_ref, &[emu_ptr, sp, off, sz, val]);
+                                .call(flush_unique_space_ref, &[emu_ptr, sp, off, sz, val]);
                         }
                         if let Some(whi) = vn.offset.checked_add(u64::from(rsz)) {
                             let wlo = vn.offset;
@@ -1509,7 +1584,7 @@ impl JitCompiler {
                                 let sz = builder.ins().iconst(types::I64, size as i64);
                                 builder
                                     .ins()
-                                    .call(write_space_ref, &[emu_ptr, sp, off, sz, old]);
+                                    .call(flush_unique_space_ref, &[emu_ptr, sp, off, sz, old]);
                                 var_map.remove(&key);
                                 straddled = true;
                             }
@@ -1520,7 +1595,7 @@ impl JitCompiler {
                             let sz = builder.ins().iconst(types::I64, rsz as i64);
                             builder
                                 .ins()
-                                .call(write_space_ref, &[emu_ptr, sp, off, sz, val]);
+                                .call(flush_unique_space_ref, &[emu_ptr, sp, off, sz, val]);
                         }
                     }
                 }
@@ -1813,6 +1888,7 @@ impl JitCompiler {
                 None
             };
 
+            let mut emitted_symbolic_shadow = false;
             match emit_opcode {
                 PcodeOpcode::Copy | PcodeOpcode::Cast => {
                     if let Some(out) = op.output.as_ref() {
@@ -1840,6 +1916,7 @@ impl JitCompiler {
                                 builder.switch_to_block(cont_b);
                                 builder.seal_block(cont_b);
                                 drop_stale_views!(out);
+                                emitted_symbolic_shadow = true;
                             } else if out.size > 8 || src.size > 8 {
                                 // Bulk copy via stack buffer.
                                 let sz = out.size.max(src.size);
@@ -1910,6 +1987,7 @@ impl JitCompiler {
                                         shadow_copy_ref,
                                         &[emu_ptr, dsp, doff, dsz, ssp, soff],
                                     );
+                                    emitted_symbolic_shadow = true;
                                 }
                             }
                         }
@@ -1985,6 +2063,7 @@ impl JitCompiler {
                                     shadow_load_ref,
                                     &[emu_ptr, dsp, doff, dsz, msp, addr, asp, aoff, asz],
                                 );
+                                emitted_symbolic_shadow = true;
                             }
                         }
                     }
@@ -2101,6 +2180,7 @@ impl JitCompiler {
                             b,
                             SymBinOpKind::Add as u32
                         );
+                        emitted_symbolic_shadow = true;
                     }
                 }
                 // INT_CARRY / INT_SCARRY / INT_SBORROW — size-aware via host callout.
@@ -2135,6 +2215,7 @@ impl JitCompiler {
                             b,
                             SymBinOpKind::Add as u32
                         );
+                        emitted_symbolic_shadow = true;
                     }
                 }
                 PcodeOpcode::IntSub => {
@@ -2150,6 +2231,7 @@ impl JitCompiler {
                             b,
                             SymBinOpKind::Sub as u32
                         );
+                        emitted_symbolic_shadow = true;
                     }
                 }
                 PcodeOpcode::IntMult => {
@@ -2165,6 +2247,7 @@ impl JitCompiler {
                             b,
                             SymBinOpKind::Mul as u32
                         );
+                        emitted_symbolic_shadow = true;
                     }
                 }
                 // Cranelift's divide instructions trap the *host* on a zero
@@ -2236,6 +2319,7 @@ impl JitCompiler {
                             _ => SymBinOpKind::Xor,
                         };
                         emit_shadow_binop!(out, &op.inputs[0], &op.inputs[1], a, b, kind as u32);
+                        emitted_symbolic_shadow = true;
                     }
                 }
                 PcodeOpcode::IntAnd => {
@@ -2251,6 +2335,7 @@ impl JitCompiler {
                             b,
                             SymBinOpKind::And as u32
                         );
+                        emitted_symbolic_shadow = true;
                     }
                 }
                 PcodeOpcode::IntOr => {
@@ -2266,6 +2351,7 @@ impl JitCompiler {
                             b,
                             SymBinOpKind::Or as u32
                         );
+                        emitted_symbolic_shadow = true;
                     }
                 }
                 PcodeOpcode::IntXor => {
@@ -2281,6 +2367,7 @@ impl JitCompiler {
                             b,
                             SymBinOpKind::Xor as u32
                         );
+                        emitted_symbolic_shadow = true;
                     }
                 }
                 PcodeOpcode::IntLeft => {
@@ -2341,6 +2428,7 @@ impl JitCompiler {
                         let a = load_vn!(&op.inputs[0]);
                         store_vn!(out, builder.ins().bnot(a));
                         emit_shadow_unop!(out, &op.inputs[0], a, SymUnOpKind::Not as u32);
+                        emitted_symbolic_shadow = true;
                     }
                 }
                 PcodeOpcode::Int2Comp => {
@@ -2348,6 +2436,7 @@ impl JitCompiler {
                         let a = load_vn!(&op.inputs[0]);
                         store_vn!(out, builder.ins().ineg(a));
                         emit_shadow_unop!(out, &op.inputs[0], a, SymUnOpKind::Neg as u32);
+                        emitted_symbolic_shadow = true;
                     }
                 }
                 PcodeOpcode::BoolNegate => {
@@ -2358,6 +2447,7 @@ impl JitCompiler {
                         let zero = builder.ins().icmp_imm(IntCC::Equal, a, 0);
                         store_vn!(out, builder.ins().uextend(types::I64, zero));
                         emit_shadow_unop!(out, &op.inputs[0], a, SymUnOpKind::BoolNot as u32);
+                        emitted_symbolic_shadow = true;
                     }
                 }
                 PcodeOpcode::IntEqual
@@ -2408,6 +2498,7 @@ impl JitCompiler {
                             _ => SymBinOpKind::Eq as u32,
                         };
                         emit_shadow_binop!(out, &op.inputs[0], &op.inputs[1], a, b, sk);
+                        emitted_symbolic_shadow = true;
                     }
                 }
                 PcodeOpcode::IntZExt => {
@@ -2421,6 +2512,8 @@ impl JitCompiler {
                             (1u64 << bits) - 1
                         };
                         store_vn!(out, builder.ins().band_imm(val, mask as i64));
+                        emit_shadow_extend!(out, in_vn);
+                        emitted_symbolic_shadow = true;
                     }
                 }
                 PcodeOpcode::IntSExt => {
@@ -2434,6 +2527,8 @@ impl JitCompiler {
                         } else {
                             store_vn!(out, val);
                         }
+                        emit_shadow_extend!(out, in_vn);
+                        emitted_symbolic_shadow = true;
                     }
                 }
                 PcodeOpcode::SubPiece => {
@@ -2693,6 +2788,7 @@ impl JitCompiler {
                             _ => SymBinOpKind::FloatAdd as u32,
                         };
                         emit_shadow_binop!(out, &op.inputs[0], &op.inputs[1], a, b, sk);
+                        emitted_symbolic_shadow = true;
                     }
                 }
                 PcodeOpcode::FloatNeg
@@ -2741,6 +2837,7 @@ impl JitCompiler {
                             _ => SymUnOpKind::FloatNeg as u32,
                         };
                         emit_shadow_unop!(out, &op.inputs[0], a, sk);
+                        emitted_symbolic_shadow = true;
                     }
                 }
 
@@ -2921,7 +3018,7 @@ impl JitCompiler {
                             let szv = builder.ins().iconst(types::I64, *sz as i64);
                             builder
                                 .ins()
-                                .call(write_space_ref, &[emu_ptr, spv, offv, szv, val]);
+                                .call(flush_unique_space_ref, &[emu_ptr, spv, offv, szv, val]);
                         }
                     }
 
@@ -3014,6 +3111,8 @@ impl JitCompiler {
                         let rcall = builder.ins().call(callother_result_ref, &[emu_ptr]);
                         let val = builder.inst_results(rcall)[0];
                         store_vn!(out, val);
+                        emit_shadow_clear!(out);
+                        emitted_symbolic_shadow = true;
                     }
 
                     if let Some(ft) = fallthrough {
@@ -3046,6 +3145,15 @@ impl JitCompiler {
                         .entry(format!("{:?}", op.opcode))
                         .or_insert(0) += 1;
                 }
+            }
+
+            if matches!(shadow, crate::observe::ShadowMode::Symbolic)
+                && !dead_ops[idx]
+                && !emitted_symbolic_shadow
+                && !branched
+                && let Some(out) = op.output.as_ref().filter(|o| !o.is_constant)
+            {
+                emit_shadow_clear!(out);
             }
 
             if let Some(index) = taint_output_index {
@@ -3108,7 +3216,7 @@ impl JitCompiler {
                 let szv = builder.ins().iconst(types::I64, sz as i64);
                 builder
                     .ins()
-                    .call(write_space_ref, &[emu_ptr, spv, offv, szv, val]);
+                    .call(flush_unique_space_ref, &[emu_ptr, spv, offv, szv, val]);
             }
         }
 
@@ -4462,7 +4570,21 @@ mod wide_copy_symbolic_parity_tests {
 
     fn canonical_expr(expr: &SymExpr) -> String {
         match expr {
-            SymExpr::Var { name, sort, .. } => format!("Var({name},{sort:?})"),
+            SymExpr::Var { name, sort, .. } => {
+                if name.starts_with("fsym_") {
+                    let prefix = name.rsplit_once('_').map_or(name.as_str(), |(p, _)| p);
+                    format!("Var({prefix},{sort:?})")
+                } else {
+                    format!("Var({name},{sort:?})")
+                }
+            }
+            SymExpr::Add(a, b) => {
+                format!("Add({}, {})", canonical_expr(a), canonical_expr(b))
+            }
+            SymExpr::And(a, b) => {
+                format!("And({}, {})", canonical_expr(a), canonical_expr(b))
+            }
+            SymExpr::FIsNan(a) => format!("FIsNan({})", canonical_expr(a)),
             other => format!("{other:?}"),
         }
     }
@@ -5030,5 +5152,250 @@ mod wide_copy_symbolic_parity_tests {
         let i_state = read_span_state(&mut interp, i_reg, 0x5200, 16);
         assert_eq!(j_state, i_state);
         assert!(j_state[0].1.is_some());
+    }
+
+    #[test]
+    fn zext_and_sext_shadow_parity_across_narrow_wide_inplace_and_constant() {
+        for opcode in [PcodeOpcode::IntZExt, PcodeOpcode::IntSExt] {
+            // 1. Narrow extension from tainted register and unique temporary to 8-byte register,
+            //    in-place extension on RAX, constant overwrite of tainted dst, and wide 16-byte extension.
+            let (mut jit, mut interp) = run_both(
+                ShadowMode::Symbolic,
+                |emu| {
+                    let reg = emu.state.register_space();
+                    let uniq = emu.state.unique_space();
+                    emu.state
+                        .write_space(reg, 0x0, &0x80_u64.to_le_bytes())
+                        .expect("rax");
+                    emu.state
+                        .write_space(reg, 0x10, &0xff_u64.to_le_bytes())
+                        .expect("rdx");
+                    emu.state
+                        .write_space(uniq, 0x40, &0xfe_u32.to_le_bytes())
+                        .expect("u40");
+                    emu.state
+                        .write_space(reg, 0x20, &0x1111_2222_3333_4444_u64.to_le_bytes())
+                        .expect("r8");
+
+                    let sym_rax = emu.solver.register_node(SymExpr::new_var("sym_rax", 32));
+                    let sym_rdx = emu.solver.register_node(SymExpr::new_var("sym_rdx", 32));
+                    let sym_uniq = emu.solver.register_node(SymExpr::new_var("sym_uniq", 32));
+                    let sym_stale = emu.solver.register_node(SymExpr::new_var("stale_dst", 64));
+
+                    emu.state.set_shadow_memory(reg, 0x0, sym_rax);
+                    emu.state.set_shadow_memory(reg, 0x10, sym_rdx);
+                    emu.state.set_shadow_memory(uniq, 0x40, sym_uniq);
+                    for i in 0..8 {
+                        emu.state.set_shadow_memory(reg, 0x20 + i, sym_stale);
+                    }
+                },
+                |emu| {
+                    let reg = emu.state.register_space();
+                    let uniq = emu.state.unique_space();
+                    vec![
+                        // Narrow reg -> reg (RDX:4 -> RBX:8)
+                        mk_op(0, opcode, Some(vn(reg, 0x18, 8)), vec![vn(reg, 0x10, 4)]),
+                        // Narrow unique -> reg (u40:4 -> RCX:8)
+                        mk_op(1, opcode, Some(vn(reg, 0x8, 8)), vec![vn(uniq, 0x40, 4)]),
+                        // In-place reg -> reg (EAX:4 -> RAX:8)
+                        mk_op(2, opcode, Some(vn(reg, 0x0, 8)), vec![vn(reg, 0x0, 4)]),
+                        // Constant input must clear stale shadow on R8:8
+                        mk_op(3, opcode, Some(vn(reg, 0x20, 8)), vec![cnst(7, 4)]),
+                        // Wide non-mirrored reg -> reg (RBX:8 -> XMM0:16)
+                        mk_op(4, opcode, Some(vn(reg, 0x1200, 16)), vec![vn(reg, 0x18, 8)]),
+                    ]
+                },
+            );
+
+            let j_reg = jit.state.register_space();
+            let i_reg = interp.state.register_space();
+            for (off, len, should_be_tainted) in [
+                (0x18u64, 8usize, true),
+                (0x8, 8, true),
+                (0x0, 8, true),
+                (0x20, 8, false),
+                (0x1200, 16, true),
+            ] {
+                let j_state = read_span_state(&mut jit, j_reg, off, len);
+                let i_state = read_span_state(&mut interp, i_reg, off, len);
+                assert_eq!(
+                    j_state, i_state,
+                    "JIT/interp mismatch for {opcode:?} at offset {off:#x}"
+                );
+                if should_be_tainted {
+                    assert!(
+                        j_state.iter().all(|(_, sh)| sh.is_some()),
+                        "{opcode:?} should propagate shadow to all {len} bytes at {off:#x}: {j_state:?}"
+                    );
+                } else {
+                    assert!(
+                        j_state.iter().all(|(_, sh)| sh.is_none()),
+                        "{opcode:?} constant overwrite must clear all {len} bytes at {off:#x}: {j_state:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn ops_without_symbolic_callback_clear_stale_unique_and_register_shadow() {
+        let (mut jit, mut interp) = run_both(
+            ShadowMode::Symbolic,
+            |emu| {
+                let reg = emu.state.register_space();
+                let uniq = emu.state.unique_space();
+                emu.state
+                    .write_space(reg, 0x0, &3_u64.to_le_bytes())
+                    .expect("rax");
+                emu.state
+                    .write_space(reg, 0x10, &10_u64.to_le_bytes())
+                    .expect("rdx");
+                emu.state
+                    .write_space(uniq, 0x80, &0x1122_3344_5566_7788_u64.to_le_bytes())
+                    .expect("u80");
+                emu.state
+                    .write_space(uniq, 0x100, &0x99aa_bbcc_ddee_ff00_u64.to_le_bytes())
+                    .expect("u100");
+                emu.state
+                    .write_space(reg, 0x18, &0x5555_6666_7777_8888_u64.to_le_bytes())
+                    .expect("rbx");
+
+                // Pre-populate stale symbolic nodes on unique temporaries and RBX.
+                let stale_u80 = emu.solver.register_node(SymExpr::new_var("stale_u80", 8));
+                let stale_u100 = emu.solver.register_node(SymExpr::new_var("stale_u100", 8));
+                let stale_rbx = emu.solver.register_node(SymExpr::new_var("stale_rbx", 8));
+                for i in 0..8 {
+                    emu.state.set_shadow_memory(uniq, 0x80 + i, stale_u80);
+                    emu.state.set_shadow_memory(uniq, 0x100 + i, stale_u100);
+                    emu.state.set_shadow_memory(reg, 0x18 + i, stale_rbx);
+                }
+            },
+            |emu| {
+                let reg = emu.state.register_space();
+                let uniq = emu.state.unique_space();
+                vec![
+                    // Issue #1598 repro shape:
+                    // 1) An op without a symbolic model (IntLeft) writes tainted unique u80.
+                    mk_op(
+                        0,
+                        PcodeOpcode::IntLeft,
+                        Some(vn(uniq, 0x80, 8)),
+                        vec![vn(reg, 0x0, 8), cnst(1, 4)],
+                    ),
+                    // 2) Copy narrow 8B and wide 16B from u80 -> must NOT pick up stale_u80.
+                    mk_op(
+                        1,
+                        PcodeOpcode::Copy,
+                        Some(vn(reg, 0x8, 8)),
+                        vec![vn(uniq, 0x80, 8)],
+                    ),
+                    mk_op(
+                        2,
+                        PcodeOpcode::Copy,
+                        Some(vn(reg, 0x5200, 16)),
+                        vec![vn(uniq, 0x80, 16)],
+                    ),
+                    // 3) Concrete IntZExt into stale unique u100, then wide 16B copy to XMM1.
+                    mk_op(
+                        3,
+                        PcodeOpcode::IntZExt,
+                        Some(vn(uniq, 0x100, 8)),
+                        vec![cnst(42, 4)],
+                    ),
+                    mk_op(
+                        4,
+                        PcodeOpcode::Copy,
+                        Some(vn(reg, 0x5220, 16)),
+                        vec![vn(uniq, 0x100, 16)],
+                    ),
+                    // 4) SubPiece into stale RBX -> must clear RBX shadow.
+                    mk_op(
+                        5,
+                        PcodeOpcode::SubPiece,
+                        Some(vn(reg, 0x18, 4)),
+                        vec![vn(reg, 0x10, 8), cnst(0, 4)],
+                    ),
+                ]
+            },
+        );
+
+        let j_reg = jit.state.register_space();
+        let i_reg = interp.state.register_space();
+        for (off, len) in [(0x8u64, 8usize), (0x5200, 16), (0x5220, 16), (0x18, 4)] {
+            let j_state = read_span_state(&mut jit, j_reg, off, len);
+            let i_state = read_span_state(&mut interp, i_reg, off, len);
+            assert_eq!(j_state, i_state, "mismatch at {off:#x}");
+            assert!(
+                j_state.iter().all(|(_, sh)| sh.is_none()),
+                "stale shadow leaked at {off:#x}: {j_state:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn bool_ptrsub_and_float_unary_shadow_parity() {
+        let (mut jit, mut interp) = run_both(
+            ShadowMode::Symbolic,
+            |emu| {
+                let reg = emu.state.register_space();
+                emu.state
+                    .write_space(reg, 0x0, &1_u64.to_le_bytes())
+                    .expect("rax");
+                emu.state
+                    .write_space(reg, 0x10, &0x4000_u64.to_le_bytes())
+                    .expect("rdx");
+                emu.state
+                    .write_space(reg, 0x18, &1.5_f64.to_bits().to_le_bytes())
+                    .expect("rbx");
+
+                let sym_a = emu.solver.register_node(SymExpr::new_var("sym_bool", 8));
+                let sym_p = emu.solver.register_node(SymExpr::new_var("sym_ptr", 64));
+                let sym_f = emu.solver.register_node(SymExpr::new_var("sym_f", 64));
+                emu.state.set_shadow_memory(reg, 0x0, sym_a);
+                emu.state.set_shadow_memory(reg, 0x10, sym_p);
+                emu.state.set_shadow_memory(reg, 0x18, sym_f);
+            },
+            |emu| {
+                let reg = emu.state.register_space();
+                vec![
+                    mk_op(
+                        0,
+                        PcodeOpcode::BoolAnd,
+                        Some(vn(reg, 0x8, 1)),
+                        vec![vn(reg, 0x0, 1), cnst(1, 1)],
+                    ),
+                    mk_op(
+                        1,
+                        PcodeOpcode::PtrSub,
+                        Some(vn(reg, 0x20, 8)),
+                        vec![vn(reg, 0x10, 8), cnst(16, 8)],
+                    ),
+                    mk_op(
+                        2,
+                        PcodeOpcode::FloatNan,
+                        Some(vn(reg, 0x28, 1)),
+                        vec![vn(reg, 0x18, 8)],
+                    ),
+                    mk_op(
+                        3,
+                        PcodeOpcode::FloatTrunc,
+                        Some(vn(reg, 0x30, 8)),
+                        vec![vn(reg, 0x18, 8)],
+                    ),
+                ]
+            },
+        );
+
+        let j_reg = jit.state.register_space();
+        let i_reg = interp.state.register_space();
+        for (off, len) in [(0x8u64, 1usize), (0x20, 8), (0x28, 1), (0x30, 8)] {
+            let j_state = read_span_state(&mut jit, j_reg, off, len);
+            let i_state = read_span_state(&mut interp, i_reg, off, len);
+            assert_eq!(j_state, i_state, "parity mismatch at {off:#x}");
+            assert!(
+                j_state.iter().all(|(_, sh)| sh.is_some()),
+                "expected symbolic node at {off:#x}: {j_state:?}"
+            );
+        }
     }
 }

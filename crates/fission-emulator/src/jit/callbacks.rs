@@ -255,10 +255,20 @@ pub unsafe extern "C" fn jit_wide_op(emu_ptr: *mut Emulator, index: u64) -> u64 
                     .unwrap_or_else(|| "<unknown>".into());
                 emu.metrics.note_unhandled_userop(&name);
             }
+            if matches!(emu.shadow_mode(), crate::observe::ShadowMode::Symbolic)
+                && let Some(out) = op.output.as_ref().filter(|o| !o.is_constant)
+            {
+                let n = (out.size as usize).min(MAX_SHADOW_BYTES) as u64;
+                for i in 0..n {
+                    emu.state.clear_shadow_memory(out.space_id, out.offset + i);
+                }
+            }
             emu.apply_taint_to_op(&op, None);
             return 0;
         }
 
+        let sym_snap = matches!(emu.shadow_mode(), crate::observe::ShadowMode::Symbolic)
+            .then(|| emu.snapshot_symbolic_op(&op));
         let mut evaluator =
             crate::pcode::eval::Evaluator::concrete(&mut emu.state, &mut emu.solver)
                 .with_nan_policy(emu.arch.nan_policy);
@@ -272,6 +282,9 @@ pub unsafe extern "C" fn jit_wide_op(emu_ptr: *mut Emulator, index: u64) -> u64 
         let unimplemented = evaluator.unimplemented;
         if let Some(opcode) = unimplemented {
             emu.metrics.note_unimplemented(opcode);
+        }
+        if let Some(ref snap) = sym_snap {
+            emu.apply_symbolic_shadow_to_op(&op, snap);
         }
         emu.apply_taint_to_op(&op, None);
         if !handled {
@@ -974,6 +987,59 @@ pub unsafe extern "C" fn jit_shadow_copy(
             .collect()
     });
     apply_shadow_copy_from_snapshot(emu, dst_sp, dst_off, dst_sz, snap.as_deref(), dst_sz, false);
+}
+
+/// Propagate per-byte shadow from `src` to `dst` across width extensions
+/// (`IntZExt`/`IntSExt`), filling extended high bytes from source byte 0 to match
+/// the interpreter. Clears `dst` if `src` is constant/concrete.
+/// # Safety
+///
+/// See the module-level [callback contract](self#callback-contract).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn jit_shadow_extend(
+    emu_ptr: *mut Emulator,
+    dst_sp: u64,
+    dst_off: u64,
+    dst_sz: u64,
+    src_sp: u64,
+    src_off: u64,
+    src_sz: u64,
+) {
+    if emu_ptr.is_null() || dst_sp == 0 {
+        return;
+    }
+    // SAFETY: Non-null `emu_ptr` points to the active `Emulator`.
+    let emu = unsafe { &mut *emu_ptr };
+    let n_src = (src_sz as usize).min(MAX_SHADOW_BYTES);
+    let snap: Option<Vec<Option<u32>>> = (src_sp != 0).then(|| {
+        (0..n_src)
+            .map(|i| emu.state.get_shadow_memory(src_sp, src_off + i as u64))
+            .collect()
+    });
+    apply_shadow_copy_from_snapshot(emu, dst_sp, dst_off, dst_sz, snap.as_deref(), src_sz, true);
+}
+
+/// Clear per-byte shadow metadata on `dst` for ops without a symbolic model so
+/// stale temporary or register shadows never leak into downstream ops.
+/// # Safety
+///
+/// See the module-level [callback contract](self#callback-contract).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn jit_shadow_clear(
+    emu_ptr: *mut Emulator,
+    dst_sp: u64,
+    dst_off: u64,
+    dst_sz: u64,
+) {
+    if emu_ptr.is_null() || dst_sp == 0 {
+        return;
+    }
+    // SAFETY: Non-null `emu_ptr` points to the active `Emulator`.
+    let emu = unsafe { &mut *emu_ptr };
+    let n = (dst_sz as usize).min(MAX_SHADOW_BYTES) as u64;
+    for i in 0..n {
+        emu.state.clear_shadow_memory(dst_sp, dst_off + i);
+    }
 }
 
 /// After LOAD: propagate memory-value and tainted-address provenance to dst.

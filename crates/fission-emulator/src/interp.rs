@@ -426,7 +426,10 @@ impl Emulator {
 
     /// The inputs of `op` as they were before it ran: concrete values and
     /// per-byte shadow nodes.
-    fn snapshot_symbolic_op(&mut self, op: &fission_pcode_ir::ir::PcodeOp) -> SymbolicOpSnapshot {
+    pub(crate) fn snapshot_symbolic_op(
+        &mut self,
+        op: &fission_pcode_ir::ir::PcodeOp,
+    ) -> SymbolicOpSnapshot {
         let values = op.inputs.iter().map(|vn| self.varnode_value(vn)).collect();
         let shadows = op
             .inputs
@@ -562,11 +565,15 @@ impl Emulator {
                 }
             }
             PcodeOpcode::IntAdd
+            | PcodeOpcode::PtrSub
             | PcodeOpcode::IntSub
             | PcodeOpcode::IntMult
             | PcodeOpcode::IntAnd
             | PcodeOpcode::IntOr
             | PcodeOpcode::IntXor
+            | PcodeOpcode::BoolAnd
+            | PcodeOpcode::BoolOr
+            | PcodeOpcode::BoolXor
             | PcodeOpcode::IntEqual
             | PcodeOpcode::IntNotEqual
             | PcodeOpcode::IntLess
@@ -588,12 +595,12 @@ impl Emulator {
                         let a_val = value(0);
                         let b_val = value(1);
                         let kind = match op.opcode {
-                            PcodeOpcode::IntAdd => SymBinOpKind::Add as u32,
+                            PcodeOpcode::IntAdd | PcodeOpcode::PtrSub => SymBinOpKind::Add as u32,
                             PcodeOpcode::IntSub => SymBinOpKind::Sub as u32,
                             PcodeOpcode::IntMult => SymBinOpKind::Mul as u32,
-                            PcodeOpcode::IntAnd => SymBinOpKind::And as u32,
-                            PcodeOpcode::IntOr => SymBinOpKind::Or as u32,
-                            PcodeOpcode::IntXor => SymBinOpKind::Xor as u32,
+                            PcodeOpcode::IntAnd | PcodeOpcode::BoolAnd => SymBinOpKind::And as u32,
+                            PcodeOpcode::IntOr | PcodeOpcode::BoolOr => SymBinOpKind::Or as u32,
+                            PcodeOpcode::IntXor | PcodeOpcode::BoolXor => SymBinOpKind::Xor as u32,
                             PcodeOpcode::IntEqual => SymBinOpKind::Eq as u32,
                             PcodeOpcode::IntNotEqual => SymBinOpKind::Neq as u32,
                             PcodeOpcode::IntLess => SymBinOpKind::Ult as u32,
@@ -637,7 +644,14 @@ impl Emulator {
             | PcodeOpcode::BoolNegate
             | PcodeOpcode::FloatNeg
             | PcodeOpcode::FloatAbs
-            | PcodeOpcode::FloatSqrt => {
+            | PcodeOpcode::FloatSqrt
+            | PcodeOpcode::FloatNan
+            | PcodeOpcode::FloatCeil
+            | PcodeOpcode::FloatFloor
+            | PcodeOpcode::FloatRound
+            | PcodeOpcode::FloatTrunc
+            | PcodeOpcode::FloatInt2Float
+            | PcodeOpcode::FloatFloat2Float => {
                 if let Some(out) = &op.output {
                     if !out.is_constant && !op.inputs.is_empty() {
                         let in0 = &op.inputs[0];
@@ -649,6 +663,13 @@ impl Emulator {
                             PcodeOpcode::FloatNeg => SymUnOpKind::FloatNeg as u32,
                             PcodeOpcode::FloatAbs => SymUnOpKind::FloatAbs as u32,
                             PcodeOpcode::FloatSqrt => SymUnOpKind::FloatSqrt as u32,
+                            PcodeOpcode::FloatNan => SymUnOpKind::FloatNan as u32,
+                            PcodeOpcode::FloatCeil => SymUnOpKind::FloatCeil as u32,
+                            PcodeOpcode::FloatFloor => SymUnOpKind::FloatFloor as u32,
+                            PcodeOpcode::FloatRound => SymUnOpKind::FloatRound as u32,
+                            PcodeOpcode::FloatTrunc => SymUnOpKind::FloatTrunc as u32,
+                            PcodeOpcode::FloatInt2Float => SymUnOpKind::FloatInt2Float as u32,
+                            PcodeOpcode::FloatFloat2Float => SymUnOpKind::FloatFloat2Float as u32,
                             _ => unreachable!(),
                         };
                         // SAFETY: `self` is a live `Emulator`, not otherwise borrowed across
