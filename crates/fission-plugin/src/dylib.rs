@@ -239,30 +239,4 @@ mod tests {
         let lib = DynamicLibrary::this().expect("open self");
         let _ = unsafe { lib.symbol::<usize>(b"strlen") };
     }
-
-    /// Error text must match what the replaced crate showed, because it is
-    /// part of the "Failed to open plugin" message.
-    #[cfg(unix)]
-    #[test]
-    fn error_text_matches_libloading() {
-        let missing = Path::new("/nonexistent/fission/libnope.so");
-        let ours = unsafe { DynamicLibrary::open(missing) }
-            .unwrap_err()
-            .to_string();
-        let theirs = unsafe { libloading::Library::new(missing) }
-            .unwrap_err()
-            .to_string();
-        assert_eq!(ours, theirs);
-
-        let lib = DynamicLibrary::this().expect("open self");
-        let ours = unsafe { lib.symbol::<usize>(b"fission_no_such_symbol_xyz\0") }
-            .unwrap_err()
-            .to_string();
-        let other = libloading::Library::from(libloading::os::unix::Library::this());
-        let theirs = unsafe { other.get::<usize>(b"fission_no_such_symbol_xyz\0") }
-            .map(|_| ())
-            .unwrap_err()
-            .to_string();
-        assert_eq!(ours, theirs);
-    }
 }

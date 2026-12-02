@@ -35,6 +35,4 @@ windows-sys = { version = "0.61", features = [
 ] }
 
 [dev-dependencies]
-# Differential test only; dropped in this PR's last commit.
-libloading = "0.9"
 tempfile = "3"
