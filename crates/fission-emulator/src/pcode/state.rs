@@ -4,6 +4,41 @@ use anyhow::{Result, bail};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
+/// Deserialize an `im::HashMap` without trusting the encoded length for allocation.
+///
+/// `im`'s own `Deserialize` calls `Vec::with_capacity(len)` with the length read from
+/// the (untrusted) stream, so a crafted length aborts or panics before any entry is
+/// read. Here entries are pushed one at a time; the byte limit bounds the real work.
+fn deserialize_im_map<'de, D, K, V>(deserializer: D) -> Result<im::HashMap<K, V>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    K: Deserialize<'de> + std::hash::Hash + Eq + Clone,
+    V: Deserialize<'de> + Clone,
+{
+    struct MapVisitor<K, V>(std::marker::PhantomData<(K, V)>);
+    impl<'de, K, V> serde::de::Visitor<'de> for MapVisitor<K, V>
+    where
+        K: Deserialize<'de> + std::hash::Hash + Eq + Clone,
+        V: Deserialize<'de> + Clone,
+    {
+        type Value = im::HashMap<K, V>;
+        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+            f.write_str("a map")
+        }
+        fn visit_map<A: serde::de::MapAccess<'de>>(
+            self,
+            mut access: A,
+        ) -> Result<Self::Value, A::Error> {
+            let mut map = im::HashMap::new();
+            while let Some((k, v)) = access.next_entry()? {
+                map.insert(k, v);
+            }
+            Ok(map)
+        }
+    }
+    deserializer.deserialize_map(MapVisitor(std::marker::PhantomData))
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 pub enum MemoryPage {
     /// Pure concrete page (e.g. .text or un-tainted RAM). Length is always page_size.
@@ -40,6 +75,7 @@ impl MemoryPage {
 pub struct AddressSpace {
     pub name: String,
     // Hybrid Page-based memory allocation (4KB pages)
+    #[serde(deserialize_with = "deserialize_im_map")]
     pub pages: im::HashMap<u64, MemoryPage>,
     pub page_size: u64,
     /// Root symbolic array representing this address space in SMT Array Theory
@@ -233,6 +269,7 @@ pub type LazyMemory = std::sync::Arc<dyn Fn(u64) -> u8 + Send + Sync>;
 /// Holds the complete state of the emulated machine.
 #[derive(Clone, Serialize, Deserialize)]
 pub struct MachineState {
+    #[serde(deserialize_with = "deserialize_im_map")]
     pub spaces: im::HashMap<u64, AddressSpace>,
 
     /// Guest virtual memory map + protections (user-mode).

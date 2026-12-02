@@ -291,6 +291,12 @@ pub(crate) struct PreviewBuilder<'a> {
     /// the hot varnode-lowering path (per-op, potentially per candidate
     /// region-proof attempt during structuring).
     pub(crate) register_namer_cache: std::cell::OnceCell<crate::midend::cspec::RegisterNamer>,
+    /// Per varnode, the first op in each block of `pcode` that kills its
+    /// definition (`first_output_redefinition_in_block_from(block, 0, ..)`).
+    /// `pcode` is borrowed immutably for the builder's lifetime, so an entry
+    /// never goes stale, and trial forks share the map.
+    pub(crate) block_redefinition_index:
+        std::rc::Rc<RefCell<BuilderCacheMap<VarnodeKey, std::rc::Rc<[Option<usize>]>>>>,
     /// Deterministic proxy for `SESE_REGION_PROOF_BUDGET_MS`: counts
     /// `sese_region_proof_budget_exceeded()` calls since the last
     /// `reset_sese_region_proof_budget()` instead of measuring wall-clock

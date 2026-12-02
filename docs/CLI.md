@@ -831,6 +831,34 @@ fission_cli decomp app.exe --all --limit 25
 
 ### Main options
 
+#### `--lang <c|go|rust>`
+
+Selects the language the code is printed in. The default is `c`, the scored
+output surface. `go` and `rust` print the **same** structured tree (ADR 0015):
+the statements, calls, loads and stores and their order are those of the C
+output; only the syntax differs, and where a construct does not exist in the
+target language it is spelled out (Go: explicit conversions, `?:` as `if`,
+`for` loops, `fallthrough`; Rust: `wrapping_*` arithmetic, labeled blocks and
+loops for `goto`, or a `loop { match state { ... } }` state machine when the
+jumps do not nest).
+
+This is syntax only. It does not recover Go or Rust *source* from Go or Rust
+binaries (goroutines, generics, traits and so on are out of scope).
+
+- JSON rows in another language carry `"code_language": "go"` or `"rust"`;
+  rows printed in C carry no such field, so default output is unchanged.
+- `line_mappings` are produced for C only.
+- Go output names the symbols it uses but does not define in
+  `//fission:extern` comments; it needs `import "unsafe"`. Rust output
+  declares them in an `unsafe extern "C"` block.
+- `--project` assembles a C translation unit and is refused with another
+  language.
+
+```bash
+fission_cli decomp app.exe --addr 0x140001000 --lang rust
+fission_cli decomp app.exe --all --lang go --json
+```
+
 #### `--profile <PROFILE>`
 
 Selects the decompilation profile.

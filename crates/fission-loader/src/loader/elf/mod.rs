@@ -383,11 +383,11 @@ impl ElfLoader {
                 endian,
                 &mut iat_symbols,
             );
-            functions_info.extend(resolve_elf_plt_stub_imports(
-                bytes,
-                &sections_info,
-                header.machine,
-                &iat_symbols,
+            let plt_stubs =
+                resolve_elf_plt_stub_imports(bytes, &sections_info, header.machine, &iat_symbols);
+            functions_info.extend(link_plt_stubs_to_local_definitions(
+                plt_stubs,
+                &functions_info,
             ));
             let patches_riscv = if is_relocatable && header.machine == EM_RISCV {
                 Some(riscv_relocation_patches_64(
@@ -699,11 +699,11 @@ impl ElfLoader {
                 endian,
                 &mut iat_symbols,
             );
-            functions_info.extend(resolve_elf_plt_stub_imports(
-                bytes,
-                &sections_info,
-                header.machine,
-                &iat_symbols,
+            let plt_stubs =
+                resolve_elf_plt_stub_imports(bytes, &sections_info, header.machine, &iat_symbols);
+            functions_info.extend(link_plt_stubs_to_local_definitions(
+                plt_stubs,
+                &functions_info,
             ));
             let patches_arm = if is_relocatable && header.machine == EM_ARM {
                 Some(arm_relocation_patches_32(
@@ -1499,6 +1499,54 @@ fn resolve_elf_plt_stub_imports(
         }
     }
     out
+}
+
+/// A PLT stub whose symbol this module defines is a thunk to that
+/// definition, not an import.
+///
+/// A shared object built without `-Bsymbolic` calls its own exported
+/// functions through the PLT, so they stay interposable: the stub's GOT slot
+/// carries a `JUMP_SLOT` for a symbol the same `.dynsym` defines. Reading every
+/// such stub as an import listed a library's own API among what it imports
+/// and left the call pointing at a stub with no way to the body. The stub
+/// keeps its address and name; it becomes a `plt_thunk` whose
+/// `thunk_target` is the definition. Only an unambiguous definition (one
+/// address for the name) is linked.
+fn link_plt_stubs_to_local_definitions(
+    mut stubs: Vec<FunctionInfo>,
+    functions: &[FunctionInfo],
+) -> Vec<FunctionInfo> {
+    let bare = |name: &str| name.split('@').next().unwrap_or(name).to_string();
+    let mut definitions: HashMap<String, Option<u64>> = HashMap::new();
+    for function in functions {
+        if function.is_import || function.is_thunk_like || function.address == 0 {
+            continue;
+        }
+        if !matches!(
+            function.origin.as_deref(),
+            Some("elf-dynsym" | "elf-symtab")
+        ) {
+            continue;
+        }
+        definitions
+            .entry(bare(&function.name))
+            .and_modify(|seen| {
+                if *seen != Some(function.address) {
+                    *seen = None;
+                }
+            })
+            .or_insert(Some(function.address));
+    }
+    for stub in &mut stubs {
+        if let Some(Some(definition)) = definitions.get(&bare(&stub.name))
+            && *definition != stub.address
+        {
+            stub.is_import = false;
+            stub.kind = Some("plt_thunk".to_string());
+            stub.thunk_target = Some(*definition);
+        }
+    }
+    stubs
 }
 
 fn parse_relocation_symbols_64(
@@ -3837,6 +3885,48 @@ mod tests {
             plt_puts.address > 0x1000,
             "PLT stub address should be a real guest VA"
         );
+    }
+
+    /// `testdata/self_plt.c`: the library calls its own export through the
+    /// PLT. That stub is a thunk to the definition; the stub for the symbol
+    /// it really imports stays an import.
+    #[test]
+    fn plt_stub_for_a_symbol_the_object_defines_is_a_thunk_not_an_import() {
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata/x64_self_plt.so");
+        let bin = LoadedBinary::from_file(&path).expect("load shared object");
+        let stub = |name: &str| {
+            bin.inner()
+                .functions
+                .iter()
+                .find(|f| f.origin.as_deref() == Some("elf-plt-stub") && f.name == name)
+                .unwrap_or_else(|| panic!("no PLT stub for {name}"))
+                .clone()
+        };
+        let definition = bin
+            .inner()
+            .functions
+            .iter()
+            .find(|f| f.name == "self_plt_callee" && f.origin.as_deref() == Some("elf-dynsym"))
+            .expect("the exported definition")
+            .address;
+
+        let own = stub("self_plt_callee");
+        assert!(!own.is_import, "{own:?}");
+        assert_eq!(own.kind.as_deref(), Some("plt_thunk"));
+        assert_eq!(own.thunk_target, Some(definition));
+        assert_ne!(own.address, definition);
+
+        let external = stub("external_helper");
+        assert!(external.is_import);
+        assert_eq!(external.kind.as_deref(), Some("import_thunk"));
+        assert_eq!(external.thunk_target, None);
+
+        let imports: Vec<_> = crate::loader::function_view::canonical_imports_sorted(&bin)
+            .into_iter()
+            .map(|f| f.name.as_str())
+            .collect();
+        assert!(!imports.contains(&"self_plt_callee"), "{imports:?}");
+        assert!(imports.contains(&"external_helper"), "{imports:?}");
     }
 
     #[test]

@@ -3,6 +3,7 @@
 mod api_signature;
 mod callsite_type_prop;
 mod constraint;
+mod def_scoped;
 mod entry_param_promotion;
 mod interproc_sig_prop;
 mod procedure_summary;
@@ -15,6 +16,7 @@ mod variadic_stack_region;
 pub use callsite_type_prop::apply_callsite_type_prop_pass;
 pub use callsite_type_prop::is_known_api_signature;
 pub use constraint::apply_type_constraint_propagation;
+pub use def_scoped::{BindingTypeEvidence, binding_type_evidence};
 pub use entry_param_promotion::apply_entry_param_promotion_pass;
 pub use interproc_sig_prop::apply_interproc_callsite_arity_pass;
 pub use procedure_summary::{summarize_wrapper_hir_function, summary_soundness_for_wrapper};

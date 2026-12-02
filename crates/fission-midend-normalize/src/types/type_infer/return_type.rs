@@ -1399,12 +1399,70 @@ fn rewrite_i32_compatible_constants_in_expr(expr: &mut PreHirExpr, narrowed_ty: 
         PreHirExpr::Unary { expr: inner, .. } => {
             rewrite_i32_compatible_constants_in_expr(inner, narrowed_ty)
         }
+        // The operands of `/ % >> < ==` carry the operation's numeric domain:
+        // turning `(ulong)x / (ulong)y` into `(int)x / (int)y` makes an
+        // unsigned divide signed. Only modular operators may be narrowed
+        // through; inside these operands only constants whose value both types
+        // read the same are retyped, which changes neither a value nor the
+        // text. They are retyped at any depth so that two operands built from
+        // the same value stay structurally equal: `x - 0u == 0u` beside
+        // `x - 0 < 0` would otherwise stop the flag-condition fold to `x <= 0`.
+        PreHirExpr::Binary { op, lhs, rhs, .. } if op.reads_operand_domain() => {
+            retype_domain_neutral_constants(lhs, narrowed_ty)
+                | retype_domain_neutral_constants(rhs, narrowed_ty)
+        }
         PreHirExpr::Binary { lhs, rhs, .. } => {
             rewrite_i32_compatible_constants_in_expr(lhs, narrowed_ty)
                 | rewrite_i32_compatible_constants_in_expr(rhs, narrowed_ty)
         }
         _ => false,
     }
+}
+
+/// Retype every unsigned constant in `expr` to `narrowed_ty` when it is in
+/// `0..=i32::MAX`, where a signed and an unsigned reading agree. Casts,
+/// selects and operators keep their types: only constant nodes change.
+fn retype_domain_neutral_constants(expr: &mut PreHirExpr, narrowed_ty: &NirType) -> bool {
+    match expr {
+        PreHirExpr::Const(..) => retype_domain_neutral_constant(expr, narrowed_ty),
+        PreHirExpr::Select {
+            cond,
+            then_expr,
+            else_expr,
+            ..
+        } => {
+            retype_domain_neutral_constants(cond, narrowed_ty)
+                | retype_domain_neutral_constants(then_expr, narrowed_ty)
+                | retype_domain_neutral_constants(else_expr, narrowed_ty)
+        }
+        PreHirExpr::Cast { expr: inner, .. } | PreHirExpr::Unary { expr: inner, .. } => {
+            retype_domain_neutral_constants(inner, narrowed_ty)
+        }
+        PreHirExpr::Binary { lhs, rhs, .. } => {
+            retype_domain_neutral_constants(lhs, narrowed_ty)
+                | retype_domain_neutral_constants(rhs, narrowed_ty)
+        }
+        _ => false,
+    }
+}
+
+fn retype_domain_neutral_constant(expr: &mut PreHirExpr, narrowed_ty: &NirType) -> bool {
+    let PreHirExpr::Const(value, ty) = expr else {
+        return false;
+    };
+    let unsigned_source = matches!(
+        ty,
+        NirType::Int {
+            bits: 64 | 32,
+            signed: false
+        }
+    );
+    let narrow_int = matches!(narrowed_ty, NirType::Int { bits: 32, .. });
+    if !unsigned_source || !narrow_int || !(0..=i64::from(i32::MAX)).contains(value) {
+        return false;
+    }
+    *ty = narrowed_ty.clone();
+    true
 }
 
 pub(super) fn strip_zero_extended_casts_to_declared_return_width(
