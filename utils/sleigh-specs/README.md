@@ -122,8 +122,14 @@ each is recorded in `MANIFEST.sha256.json` (`source_path`).
   propagated NaN had the wrong sign; they and `FMADD` are now `addend f+ (element1 f*
   element2)` with the operand negated first. `FADDP .4H` put Vm's pairwise sums in the low
   lanes; Vn's come first. Evidence: an Apple M4 run natively (nightly size). Not modelled:
-  the single rounding (#1072) and the signalling-NaN priority of FPProcessNaNs3 (#1397).
-  Re-apply with `scripts/sleigh/apply_aarch64_fpneg_faddp.py`.
+  the single rounding (#1072). Re-apply with `scripts/sleigh/apply_aarch64_fpneg_faddp.py`.
+- `AARCH64/AARCH64neon.sinc` (and the three compiled `AARCH64*.sla`): scalar
+  `FMADD`/`FMSUB`/`FNMADD`/`FNMSUB` (H, S, D) and widening `FMLAL`/`FMLAL2`/`FMLSL`/
+  `FMLSL2` (vector and element `.2S`/`.4S`) model Arm ARM `FPProcessNaNs3`: signalling NaNs
+  take priority over quiet NaNs in `addend`, `op1`, `op2` order (checking raw FP16 sNaN
+  bit `0x0200` before widening) and are quieted; a quiet `addend` combined with an `inf * 0`
+  product returns the default NaN (`#1397`, Apple M4 native differential).
+  Re-apply with `scripts/sleigh/apply_aarch64_fpmuladd_nans3.py`.
 - `AARCH64/AARCH64neon.sinc` (and the three compiled `AARCH64*.sla`): the scalar
   `FMAX`/`FMIN`/`FMAXNM`/`FMINNM` (H, S, D) follow FPMax/FPMin/FPMaxNum/FPMinNum. Upstream
   copied Rn into Rd before comparing, so with Rd = Rm (`fmax d0, d1, d0`) the result was

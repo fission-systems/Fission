@@ -10,8 +10,10 @@
 
 use super::render::{
     build_nir_type_context_from_facts, make_nir_request, nir_options_with_recovery,
-    optimizer_for_request, production_intrinsic_capabilities, render_nir_request,
+    optimizer_for_request, parse_nir_worker_pcode, production_intrinsic_capabilities,
+    render_nir_request,
 };
+use crate::NirWorkerRequest;
 use crate::PcodeFunction;
 use fission_loader::loader::LoadedBinary;
 use fission_pcode::{PcodeOp, PcodeOpcode, Varnode};
@@ -72,10 +74,47 @@ fn lift(bytes: &[u8]) -> PcodeFunction {
         .expect("lift")
 }
 
+fn fixture() -> LoadedBinary {
+    LoadedBinary::from_file(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../fission-emulator/testdata/win_x64_exit.exe"),
+    )
+    .expect("load x86-64 PE fixture")
+}
+
+/// A worker request for `pcode` after the trip through the subprocess
+/// boundary: the request serialized and parsed again, as the isolated worker
+/// receives it.
+fn worker_request(pcode_json: &str, name: &str) -> NirWorkerRequest {
+    let binary = fixture();
+    let mut request = make_nir_request(
+        pcode_json,
+        ENTRY,
+        name,
+        nir_options_with_recovery(&binary, false, false),
+        build_nir_type_context_from_facts(&binary, &FactStore::default(), ENTRY),
+    );
+    request.language_id = Some(LANGUAGE.to_string());
+    serde_json::from_str(&serde_json::to_string(&request).expect("serialize request"))
+        .expect("worker request round trip")
+}
+
+/// What the worker optimizes: the p-code it parses from the request, run
+/// through the optimizer it builds from the request's options.
 fn optimized(pcode: &PcodeFunction) -> PcodeFunction {
-    let mut out = pcode.clone();
-    optimizer_for_request(&out, Some(LANGUAGE), &production_intrinsic_capabilities())
-        .optimize(&mut out);
+    let request = worker_request(
+        &serde_json::to_string(pcode).expect("serialize p-code"),
+        "f",
+    );
+    let mut out = parse_nir_worker_pcode(&request.pcode_json).expect("worker parse");
+    assert_eq!(&out, pcode, "the worker must receive the lifted p-code");
+    optimizer_for_request(
+        &out,
+        request.language_id.as_deref(),
+        &request.options,
+        &production_intrinsic_capabilities(),
+    )
+    .optimize(&mut out);
     out
 }
 
@@ -366,24 +405,17 @@ fn request_json(pcode: &PcodeFunction) -> String {
 }
 
 /// The NIR worker's entry point -- parse, optimize, render -- keeps the
-/// returned constant. It rendered `return;` before the fix.
+/// returned constant, for the native serde JSON the isolated worker is sent
+/// and the Ghidra-style JSON. It rendered `return;` before the fix.
 #[test]
 fn worker_request_renders_the_returned_constant() {
-    let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../fission-emulator/testdata/win_x64_exit.exe");
-    let binary = LoadedBinary::from_file(fixture).expect("load x86-64 PE fixture");
     let pcode = lift(RET5);
-    let json = request_json(&pcode);
-    assert_eq!(PcodeFunction::from_json(&json).expect("parse"), pcode);
-
-    let mut request = make_nir_request(
-        &json,
-        ENTRY,
-        "ret5",
-        nir_options_with_recovery(&binary, false, false),
-        build_nir_type_context_from_facts(&binary, &FactStore::default(), ENTRY),
-    );
-    request.language_id = Some(LANGUAGE.to_string());
-    let (code, _, _) = render_nir_request(&request).expect("render");
-    assert!(code.contains("return 5;"), "{code}");
+    let legacy = request_json(&pcode);
+    assert_eq!(PcodeFunction::from_json(&legacy).expect("parse"), pcode);
+    let native = serde_json::to_string(&pcode).expect("serialize p-code");
+    for json in [native, legacy] {
+        let request = worker_request(&json, "ret5");
+        let (code, _, _) = render_nir_request(&request).expect("render");
+        assert!(code.contains("return 5;"), "{code}");
+    }
 }

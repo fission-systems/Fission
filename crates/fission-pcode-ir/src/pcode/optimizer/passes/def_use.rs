@@ -5,6 +5,7 @@
 //! - Computing non-zero masks (NZMask) for values
 //! - Enabling advanced optimizations like CSE
 
+use super::dead_code::{ranges_overlap, resolve_live_out_ranges};
 use super::function_unique_space_id;
 use crate::pcode::{PcodeFunction, PcodeOp, PcodeOpcode, Varnode, truncate_to_varnode_width};
 use std::collections::HashMap;
@@ -121,6 +122,12 @@ impl DefUseTracker {
 
     /// Build def-use chains for a function
     pub fn build(&mut self, func: &PcodeFunction) {
+        self.build_with_live_outs(func, &[]);
+    }
+
+    /// Build def-use chains for a function while seeding `live_out_varnodes`
+    /// as fully consumed on function exit.
+    pub fn build_with_live_outs(&mut self, func: &PcodeFunction, live_out_varnodes: &[Varnode]) {
         self.def_use.clear();
         self.def_counts.clear();
         self.nz_untracked.clear();
@@ -177,7 +184,7 @@ impl DefUseTracker {
         self.compute_nz_masks(func);
 
         // Pass 4: Compute consume masks
-        self.compute_consume_masks(func);
+        self.compute_consume_masks(func, live_out_varnodes);
     }
 
     /// Get def-use info for a varnode
@@ -433,10 +440,12 @@ impl DefUseTracker {
     /// `subvariable_flow` narrowed the add to a byte: `0x35` returned for
     /// `rdi = 0x1234`. `dead_bit` and `try_and_mask`'s zero fold read the
     /// same masks. RAM, and every varnode when the numbering is unknown, is
-    /// treated the same way.
-    fn compute_consume_masks(&mut self, func: &PcodeFunction) {
+    /// treated the same way. `live_out_varnodes` (ABI exit storage the caller
+    /// resolved) are seeded fully consumed too, whatever space they are in.
+    fn compute_consume_masks(&mut self, func: &PcodeFunction, live_out_varnodes: &[Varnode]) {
         let unique_space_id = function_unique_space_id(func);
         let max_iterations = 10;
+        let live_out_ranges = resolve_live_out_ranges(func, live_out_varnodes, unique_space_id);
 
         // Seed: function-local temporaries start unconsumed and grow from
         // their readers; storage observable outside the function, or overlapping
@@ -444,7 +453,10 @@ impl DefUseTracker {
         // partially-read write is not dropped), starts fully consumed.
         for (id, info) in &mut self.def_use {
             let local = unique_space_id.is_some_and(|unique| id.space_id == unique);
-            info.consume_mask = if !local || self.overlapping_storage.contains(id) {
+            info.consume_mask = if !local
+                || self.overlapping_storage.contains(id)
+                || ranges_overlap(&live_out_ranges, id.space_id, id.offset, id.size)
+            {
                 truncate_to_varnode_width(u64::MAX, id.size)
             } else {
                 0
