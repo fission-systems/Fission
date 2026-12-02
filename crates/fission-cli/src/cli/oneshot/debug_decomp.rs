@@ -81,6 +81,7 @@ pub(crate) fn debug_decomp_bundle_json(
         serde_json::json!({
             "validated_pcode_op_count": s.validated_pcode_op_count,
             "invalid_pcode_shape_count": s.invalid_pcode_shape_count,
+            "ir_invariant_violation_count": s.ir_invariant_violation_count,
             "build_duration_ms": s.build_duration_ms,
             "normalize_duration_ms": s.normalize_duration_ms,
             "structuring_duration_ms": s.structuring_duration_ms,

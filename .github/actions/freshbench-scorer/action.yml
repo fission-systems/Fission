@@ -1,0 +1,59 @@
+name: FreshBench scorer
+description: "Install the freshbench binary at the commit scripts/ci/freshbench_corpus.py pins"
+
+# `cargo install` of the pinned scorer took 57-78 s in every job that needs it,
+# on the critical path of the nightly sweep and of the PR base-vs-head check.
+# The binary is a function of the commit, the lockfile it carries (`--locked`)
+# and the compiler, so the cache key holds the commit and `rustc -vV`: a new
+# stable toolchain or a new pin builds it again, exactly as before. The rows a
+# scorer writes name it by a hash of its scoring sources (`score::SCORER` in
+# freshbench), not of the binary, so a cached build and a fresh one score alike.
+#
+# Run it after the Rust toolchain is installed.
+
+inputs:
+  root:
+    description: "Install root (`cargo install --root`); the binary is <root>/bin/freshbench"
+    required: true
+
+runs:
+  using: "composite"
+  steps:
+    - name: Name the scorer build
+      id: key
+      shell: bash
+      run: |
+        set -euo pipefail
+        commit="$(python3 -c 'import sys; sys.path.insert(0, "scripts/ci"); import freshbench_corpus as c; print(c.FRESHBENCH_COMMIT)')"
+        rustc="$(rustc -vV | sha256sum | cut -c1-16)"
+        echo "commit=$commit" >> "$GITHUB_OUTPUT"
+        echo "key=freshbench-scorer-v1-$RUNNER_OS-$RUNNER_ARCH-$commit-rustc-$rustc" >> "$GITHUB_OUTPUT"
+    - name: Restore the scorer build
+      id: cache
+      uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+      with:
+        path: ${{ inputs.root }}
+        key: ${{ steps.key.outputs.key }}
+    - name: Build the pinned scorer
+      if: steps.cache.outputs.cache-hit != 'true'
+      shell: bash
+      env:
+        COMMIT: ${{ steps.key.outputs.commit }}
+        ROOT: ${{ inputs.root }}
+      run: |
+        set -euo pipefail
+        cargo install --locked --git https://github.com/fission-systems/freshbench --rev "$COMMIT" \
+          --root "$ROOT" freshbench
+    - name: Save the scorer build
+      if: steps.cache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+      with:
+        path: ${{ inputs.root }}
+        key: ${{ steps.key.outputs.key }}
+    - name: Check the scorer runs
+      shell: bash
+      env:
+        ROOT: ${{ inputs.root }}
+      run: |
+        set -euo pipefail
+        "$ROOT/bin/freshbench" --version

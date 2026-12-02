@@ -300,6 +300,13 @@ impl<'a> Harness<'a> {
                         d.field.push_str("~fp16");
                     }
                 }
+                if self.target.isa.name == "aarch64" && is_mte_tag_instruction(&lifted.mnemonic) {
+                    for d in &mut diffs {
+                        if mte_tag_only(d) {
+                            d.field.push_str("~mtetag");
+                        }
+                    }
+                }
                 if !diffs.is_empty() {
                     diverge(stats, diffs);
                 }
@@ -595,6 +602,29 @@ fn load_baseline() -> Vec<BaselineEntry> {
     out
 }
 
+/// The MTE instructions that write an allocation tag into a register (bits
+/// 59:56): `ADDG`, `SUBG` and `LDG`. Fission lifts them tag-preserving (the
+/// spec's `ShowMemTag=0` form); the CPU recomputes the tag, or writes 0 where
+/// the process has not enabled tag access, which is system state no test input
+/// sets (#1474).
+fn is_mte_tag_instruction(mnemonic: &str) -> bool {
+    matches!(mnemonic, "ADDG" | "SUBG" | "LDG")
+}
+
+/// Whether a register difference is confined to the allocation-tag nibble.
+/// The address arithmetic in the other bits stays compared.
+fn mte_tag_only(d: &FieldDiff) -> bool {
+    const TAG: u64 = 0xF << 56;
+    let parse = |s: &str| {
+        s.strip_prefix("0x")
+            .and_then(|h| u64::from_str_radix(h, 16).ok())
+    };
+    match (parse(&d.native), parse(&d.fission)) {
+        (Some(n), Some(f)) => n != f && (n ^ f) & !TAG == 0,
+        _ => false,
+    }
+}
+
 /// `*` matches every mnemonic, `LDADD*` every one starting with `LDADD`.
 fn mnemonic_matches(pattern: &str, mnemonic: &str) -> bool {
     match pattern.strip_suffix('*') {
@@ -605,7 +635,8 @@ fn mnemonic_matches(pattern: &str, mnemonic: &str) -> bool {
 
 /// `*` covers any field; `~tag` covers any field carrying that tag (`~nan`:
 /// both sides NaN, payloads differ; `~fp16`: the instruction computes on
-/// half-precision floats).
+/// half-precision floats; `~mtetag`: an MTE tag instruction whose register
+/// differs only in bits 59:56).
 fn covered(entry: &BaselineEntry, field: &str) -> bool {
     entry
         .fields
@@ -977,4 +1008,30 @@ fn a_looping_instruction_is_stopped_on_its_own_thread() {
         "each loop ends by the watchdog on its own thread"
     );
     assert!(after, "the stub thread runs the next case normally");
+}
+
+#[test]
+fn an_mte_tag_difference_is_only_the_tag_nibble() {
+    let diff = |native: &str, fission: &str| FieldDiff {
+        field: "x8".into(),
+        input: String::new(),
+        native: native.into(),
+        fission: fission.into(),
+    };
+    // The allocation tag (bits 59:56) alone differs.
+    assert!(mte_tag_only(&diff(
+        "0x300c73caaf442b2f",
+        "0x320c73caaf442b2f"
+    )));
+    // A wrong address bit next to the tag is not excused, nor is the top byte's other nibble.
+    assert!(!mte_tag_only(&diff(
+        "0x300c73caaf442b2f",
+        "0x320c73caaf442b2e"
+    )));
+    assert!(!mte_tag_only(&diff(
+        "0x300c73caaf442b2f",
+        "0x400c73caaf442b2f"
+    )));
+    // Not a register value (a vector or `mem` difference).
+    assert!(!mte_tag_only(&diff("buf+0x0..0x4: 00", "01")));
 }

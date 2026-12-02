@@ -99,6 +99,11 @@ const CURATED: &[(&str, &[u8])] = &[
     ("xadd ecx, eax", &[0x0f, 0xc1, 0xc1]),
     ("xadd byte ptr [rsi], sil", &[0x40, 0x0f, 0xc0, 0x36]),
     ("xchg dword ptr [rsi], edi", &[0x87, 0x3e]),
+    // EXTRACTPS to memory stores 32 bits, not 64 (#1355).
+    (
+        "extractps dword ptr [rdi], xmm2, 2",
+        &[0x66, 0x0f, 0x3a, 0x17, 0x17, 0x02],
+    ),
     ("xacquire xchg dword ptr [rsi], ecx", &[0xf2, 0x87, 0x0e]),
     (
         "pinsrb xmm0, byte ptr [rsi], 5",
@@ -1011,6 +1016,7 @@ fn mask(bytes: &[u8], lifted: &Lifted, input: &CpuState) -> Mask {
                     flags: ALL_STATUS,
                     gprs: dest.map_or(0, |(i, _)| 1 << i),
                     mem: dest.is_none(),
+                    ..Mask::default()
                 }
             }
             _ => flags(AF | OF),
@@ -1032,6 +1038,7 @@ fn mask(bytes: &[u8], lifted: &Lifted, input: &CpuState) -> Mask {
                     _ => u32::MAX,
                 },
                 mem: false,
+                ..Mask::default()
             }
         }
         // SDM 2, BSWAP, Description: "When the BSWAP instruction references
