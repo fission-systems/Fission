@@ -1,12 +1,11 @@
 //! Ghidra XML Function-Start Pattern Parser
 //!
 //! Parses Ghidra's `<patternlist>` XML format (e.g. `x86-64win_patterns.xml`)
-//! using `quick-xml` and produces [`GhidraFuncPattern`] entries for the
+//! using the in-house [`crate::xml_lite`] reader and produces [`GhidraFuncPattern`] entries for the
 //! function-discovery pipeline.
 
+use crate::xml_lite::{Event, Reader};
 use fission_core::resources::ResourceProvider;
-use quick_xml::Reader;
-use quick_xml::events::Event;
 
 /// One byte of a ditted pattern: the bits that must match (`mask`) and the
 /// values they must have (`value`, already reduced to the masked bits).
@@ -85,7 +84,7 @@ pub struct ContextSetting {
 }
 
 /// The `<setcontext>` element's assignment, if its attributes are well formed.
-fn context_setting(element: &quick_xml::events::BytesStart<'_>) -> Option<ContextSetting> {
+fn context_setting(element: &crate::xml_lite::BytesStart) -> Option<ContextSetting> {
     let attr = |name: &[u8]| {
         element
             .attributes()
@@ -123,7 +122,7 @@ impl AlignRule {
 }
 
 /// The `<align>` element's constraint, if its attributes are well formed.
-fn align_rule(element: &quick_xml::events::BytesStart<'_>) -> Option<AlignRule> {
+fn align_rule(element: &crate::xml_lite::BytesStart) -> Option<AlignRule> {
     let attr = |name: &[u8]| {
         element
             .attributes()

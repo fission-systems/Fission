@@ -1,0 +1,90 @@
+//! Output languages: one structured tree, printed in one of several syntaxes.
+//!
+//! ADR 0015 fixes a single output surface: the accuracy-selected structured
+//! tree after HIR presentation. This module only chooses the *syntax* that
+//! tree is printed in. Every language prints the same `HirFunction`, so the
+//! statements, calls, loads and stores -- and the order they run in -- are
+//! the same in each; what differs is how a construct one language lacks is
+//! spelled in another (a `goto` in Rust, a `?:` in Go).
+//!
+//! ```text
+//! printed_hir_tree (presentation done, ADR 0011)
+//!         │
+//!         ├── C    ── printer/ + layered.rs (unchanged; the scored surface)
+//!         └── walk ── language-neutral lowering: explicit break/continue
+//!                     targets, switch fall-through, goto shape
+//!                       └── per-language syntax emitters
+//! ```
+//!
+//! The C backend is the existing printer, not a re-implementation on top of
+//! the neutral walk: C is the scored surface and its printer carries
+//! compiler-facing decisions (declared-type casts, `-Wpointer-arith` shapes,
+//! prototype inference) that have no counterpart in the other languages.
+//! Keeping it byte-for-byte as it was is part of this module's contract.
+//!
+//! Like the rest of `render`, nothing here imports normalize or structuring
+//! (`scripts/check/owner_boundaries.sh`), and nothing here changes the tree.
+
+mod c;
+mod common;
+mod flatten;
+mod go;
+#[cfg(test)]
+mod go_tests;
+mod rust;
+#[cfg(test)]
+mod rust_tests;
+#[cfg(test)]
+mod tests;
+mod types;
+mod walk;
+
+use super::{HirFunction, MlilPreviewOptions, RecoveredLineMapping};
+use fission_midend_core::ir::NirTypeContext;
+pub use fission_midend_core::ir::OutputLanguage;
+use std::collections::HashMap;
+
+/// A language this build cannot print yet.
+///
+/// Returned instead of falling back to another language: a caller that asked
+/// for Rust must not receive C under a Rust label.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct UnsupportedOutputLanguage(pub OutputLanguage);
+
+impl std::fmt::Display for UnsupportedOutputLanguage {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "output language `{}` is not available in this build",
+            self.0.as_str()
+        )
+    }
+}
+
+impl std::error::Error for UnsupportedOutputLanguage {}
+
+/// Whether this build can print `language`.
+pub fn output_language_available(language: OutputLanguage) -> bool {
+    matches!(
+        language,
+        OutputLanguage::C | OutputLanguage::Go | OutputLanguage::Rust
+    )
+}
+
+/// Print the final surface tree in `options.output_language`.
+///
+/// `hir_tree` is the tree after HIR presentation (`printed_hir_tree`). Line
+/// mappings are produced for C only; other languages return none rather than
+/// line numbers that point into a different text.
+pub(crate) fn render_final_surface(
+    hir_tree: &HirFunction,
+    options: &MlilPreviewOptions,
+    type_context: Option<&NirTypeContext>,
+    definitions: &HashMap<String, u64>,
+) -> Result<(String, Vec<RecoveredLineMapping>), UnsupportedOutputLanguage> {
+    match options.output_language {
+        OutputLanguage::C => Ok(c::render(hir_tree, options, type_context, definitions)),
+        OutputLanguage::Go => Ok((go::render(hir_tree, options), Vec::new())),
+        OutputLanguage::Rust => Ok((rust::render(hir_tree, options), Vec::new())),
+    }
+}

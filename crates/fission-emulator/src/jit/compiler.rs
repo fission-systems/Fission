@@ -311,8 +311,16 @@ impl JitCompiler {
                 crate::jit::callbacks::jit_write_space as *const u8,
             ),
             (
+                "jit_flush_unique_space",
+                crate::jit::callbacks::jit_flush_unique_space as *const u8,
+            ),
+            (
                 "jit_wide_op",
                 crate::jit::callbacks::jit_wide_op as *const u8,
+            ),
+            (
+                "jit_wide_copy_with_shadow",
+                crate::jit::callbacks::jit_wide_copy_with_shadow as *const u8,
             ),
             (
                 "jit_read_bytes",
@@ -717,6 +725,10 @@ impl JitCompiler {
             .module
             .declare_function("jit_write_space", Linkage::Import, &sig_ww)
             .unwrap();
+        let flush_unique_space_fn = self
+            .module
+            .declare_function("jit_flush_unique_space", Linkage::Import, &sig_ww)
+            .unwrap();
 
         let mut sig_bytes = self.module.make_signature();
         sig_bytes.params.extend([
@@ -734,6 +746,11 @@ impl JitCompiler {
         let wide_op_fn = self
             .module
             .declare_function("jit_wide_op", Linkage::Import, &sig_wide)?;
+        let wide_copy_shadow_fn = self.module.declare_function(
+            "jit_wide_copy_with_shadow",
+            Linkage::Import,
+            &sig_wide,
+        )?;
 
         let read_bytes_fn = self
             .module
@@ -958,7 +975,13 @@ impl JitCompiler {
         let write_space_ref = self
             .module
             .declare_func_in_func(write_space_fn, builder.func);
+        let flush_unique_space_ref = self
+            .module
+            .declare_func_in_func(flush_unique_space_fn, builder.func);
         let wide_op_ref = self.module.declare_func_in_func(wide_op_fn, builder.func);
+        let wide_copy_shadow_ref = self
+            .module
+            .declare_func_in_func(wide_copy_shadow_fn, builder.func);
 
         let read_bytes_ref = self
             .module
@@ -1557,7 +1580,7 @@ impl JitCompiler {
                         let sz = builder.ins().iconst(types::I64, size.min(8) as i64);
                         builder
                             .ins()
-                            .call(write_space_ref, &[emu_ptr, sp, off, sz, val]);
+                            .call(flush_unique_space_ref, &[emu_ptr, sp, off, sz, val]);
                     }
                 }
             }};
@@ -1574,6 +1597,9 @@ impl JitCompiler {
                 let pc = builder.ins().iconst(types::I64, insn.pc as i64);
                 let len = builder.ins().iconst(types::I32, i64::from(insn.len));
                 builder.ins().call(count_ref, &[emu_ptr, pc, len]);
+                if observe.insn {
+                    builder.ins().call(observe_insn_ref, &[emu_ptr, pc]);
+                }
             }
             let arg = BlockArg::from(default_next);
             builder.ins().jump(exit_block, &[arg]);
@@ -1753,8 +1779,23 @@ impl JitCompiler {
                 continue;
             }
 
+            let use_atomic_shadow_copy = shadow.is_on()
+                && matches!(emit_opcode, PcodeOpcode::Copy | PcodeOpcode::Cast)
+                && op.output.as_ref().is_some_and(|out| {
+                    !out.is_constant
+                        && op.inputs.first().is_some_and(|src| {
+                            out.size > 8
+                                || src.size > 8
+                                || out.size != src.size
+                                || is_memory_space(out.space_id)
+                                || (out.space_id == register_space
+                                    && !can_direct_host_reg_access(out.offset, out.size))
+                        })
+                });
+
             let taint_output_index = if matches!(shadow, crate::observe::ShadowMode::Taint)
                 && !dead_ops[idx]
+                && !use_atomic_shadow_copy
                 && op.output.as_ref().is_some_and(|output| !output.is_constant)
                 && !matches!(
                     op.opcode,
@@ -1777,7 +1818,29 @@ impl JitCompiler {
                     if let Some(out) = op.output.as_ref() {
                         if !op.inputs.is_empty() {
                             let src = &op.inputs[0];
-                            if out.size > 8 || src.size > 8 {
+                            if use_atomic_shadow_copy {
+                                flush_unique_views!(src);
+                                flush_unique_views!(out);
+                                let index = wide_ops.len() as i64;
+                                wide_ops.push(op.clone());
+                                let idx_val = builder.ins().iconst(types::I64, index);
+                                let call = builder
+                                    .ins()
+                                    .call(wide_copy_shadow_ref, &[emu_ptr, idx_val]);
+                                let failed = builder.inst_results(call)[0];
+                                let bad = builder.ins().icmp_imm(IntCC::NotEqual, failed, 0);
+                                let stop_b = builder.create_block();
+                                let cont_b = builder.create_block();
+                                builder.ins().brif(bad, stop_b, &[], cont_b, &[]);
+                                builder.switch_to_block(stop_b);
+                                builder.seal_block(stop_b);
+                                builder
+                                    .ins()
+                                    .jump(exit_block, &[BlockArg::from(default_next)]);
+                                builder.switch_to_block(cont_b);
+                                builder.seal_block(cont_b);
+                                drop_stale_views!(out);
+                            } else if out.size > 8 || src.size > 8 {
                                 // Bulk copy via stack buffer.
                                 let sz = out.size.max(src.size);
                                 let slot_bytes = checked_stack_slot_bytes(sz)?;
@@ -4274,5 +4337,698 @@ mod tests {
                 "round {round}: the upper half is zero"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod wide_copy_symbolic_parity_tests {
+    use super::*;
+    use crate::core::Emulator;
+    use crate::observe::ShadowMode;
+    use crate::taint::TaintSource;
+    use fission_solver::SymExpr;
+
+    fn make_shadow_emu(mode: ShadowMode) -> Emulator {
+        use crate::os::LinuxEnv;
+        use crate::pcode::state::MachineState;
+
+        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("testdata/x64_static_printf_malloc.elf");
+        let binary = fission_loader::loader::LoadedBinary::from_file(&path).expect("load test ELF");
+        let mut state = MachineState::new();
+        let info = crate::os::linux::loader::load_elf(&mut state, &binary).expect("ELF");
+        let load_spec = binary.load_spec().expect("load spec").clone();
+        let sleigh =
+            fission_sleigh::runtime::RuntimeSleighFrontend::new_candidate_frontends_for_load_spec(
+                &load_spec,
+            )
+            .expect("frontend")
+            .into_iter()
+            .next()
+            .expect("sleigh");
+        let arch = crate::arch::ArchInfo::from_language_id(
+            load_spec.pair.language_id.as_str(),
+            Some(&binary),
+        )
+        .expect("arch");
+        let mut emu =
+            Emulator::new(state, binary, sleigh, arch, Box::new(LinuxEnv::new())).expect("emu");
+        emu.apply_linux_image(info).expect("image");
+        emu.set_shadow_mode(mode);
+        emu
+    }
+
+    fn vn(space_id: u64, offset: u64, size: u32) -> Varnode {
+        Varnode {
+            space_id,
+            offset,
+            size,
+            is_constant: false,
+            constant_val: 0,
+        }
+    }
+
+    fn cnst(val: i64, size: u32) -> Varnode {
+        Varnode {
+            space_id: 0,
+            offset: val as u64,
+            size,
+            is_constant: true,
+            constant_val: val,
+        }
+    }
+
+    fn mk_op(
+        seq_num: u32,
+        opcode: PcodeOpcode,
+        output: Option<Varnode>,
+        inputs: Vec<Varnode>,
+    ) -> PcodeOp {
+        PcodeOp {
+            seq_num,
+            opcode,
+            address: 0x1000,
+            output,
+            inputs,
+            asm_mnemonic: None,
+        }
+    }
+
+    fn run_both(
+        mode: ShadowMode,
+        seed: impl Fn(&mut Emulator),
+        build_ops: impl Fn(&Emulator) -> Vec<PcodeOp>,
+    ) -> (Emulator, Emulator) {
+        let mut interp = make_shadow_emu(mode);
+        seed(&mut interp);
+        let insns_interp = [GuestInsn {
+            pc: 0x1000,
+            len: 4,
+            ops: build_ops(&interp),
+        }];
+        let interp_exit = interp
+            .interpret_translation_block(&insns_interp)
+            .expect("interpret TB");
+
+        let mut jit = make_shadow_emu(mode);
+        seed(&mut jit);
+        let ops_jit = build_ops(&jit);
+        let insns_jit = [GuestInsn {
+            pc: 0x1000,
+            len: 4,
+            ops: ops_jit,
+        }];
+        let reg_space = jit.state.register_space();
+        let uniq_space = jit.state.unique_space();
+        let mut compiler = JitCompiler::new().expect("JIT compiler");
+        compiler.shadow = mode;
+        let mut wide_ops = Vec::new();
+        let fn_ptr = compiler
+            .compile_translation_block(&insns_jit, reg_space, uniq_space, false, &mut wide_ops)
+            .expect("compile TB");
+        jit.wide_ops = wide_ops;
+        // SAFETY: `fn_ptr` was compiled by `JitCompiler` for `extern "C" fn(*mut Emulator) -> u64`.
+        let f: extern "C" fn(*mut Emulator) -> u64 = unsafe { std::mem::transmute(fn_ptr) };
+        let next_pc = f(&raw mut jit);
+        match interp_exit {
+            crate::interp::InterpExit::FallThrough(pc) | crate::interp::InterpExit::Branch(pc) => {
+                assert_eq!(next_pc, pc, "JIT vs interpreter exit PC mismatch");
+            }
+            crate::interp::InterpExit::Halt => panic!("unexpected interpreter halt"),
+        }
+
+        (jit, interp)
+    }
+
+    fn canonical_expr(expr: &SymExpr) -> String {
+        match expr {
+            SymExpr::Var { name, sort, .. } => format!("Var({name},{sort:?})"),
+            other => format!("{other:?}"),
+        }
+    }
+
+    fn read_span_state(
+        emu: &mut Emulator,
+        space: u64,
+        off: u64,
+        len: usize,
+    ) -> Vec<(u8, Option<String>)> {
+        let bytes = emu.state.read_space(space, off, len).expect("read span");
+        bytes
+            .into_iter()
+            .enumerate()
+            .map(|(i, b)| {
+                let expr = emu
+                    .state
+                    .get_shadow_memory(space, off + i as u64)
+                    .and_then(|id| emu.solver.nodes().get(&id))
+                    .map(canonical_expr);
+                (b, expr)
+            })
+            .collect()
+    }
+
+    fn read_taint_span(
+        emu: &mut Emulator,
+        space: u64,
+        off: u64,
+        len: usize,
+    ) -> Vec<(u8, Vec<String>)> {
+        let bytes = emu.state.read_space(space, off, len).expect("read span");
+        bytes
+            .into_iter()
+            .enumerate()
+            .map(|(i, b)| {
+                let labels = emu
+                    .state
+                    .get_shadow_memory(space, off + i as u64)
+                    .and_then(|set| emu.taint.data_projection(set))
+                    .map(|set| emu.taint.labels(set))
+                    .unwrap_or_default();
+                (b, labels)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn wide_copy_preserves_distinct_and_clean_byte_symbolic_nodes_across_widths() {
+        for width in [8u32, 16, 32, 64] {
+            for use_unique in [false, true] {
+                let (mut jit, mut interp) = run_both(
+                    ShadowMode::Symbolic,
+                    |emu| {
+                        let reg = emu.state.register_space();
+                        let src_off = 0x5000u64;
+                        let src_bytes: Vec<u8> =
+                            (0..width as usize).map(|i| (0x30 + i) as u8).collect();
+                        emu.state
+                            .write_space(reg, src_off, &src_bytes)
+                            .expect("seed src");
+                        let n0 = emu.solver.register_node(SymExpr::new_var("sym_byte0", 8));
+                        let n_last = emu.solver.register_node(SymExpr::new_var("sym_last", 8));
+                        emu.state.set_shadow_memory(reg, src_off, n0);
+                        emu.state
+                            .set_shadow_memory(reg, src_off + u64::from(width) - 1, n_last);
+                    },
+                    |emu| {
+                        let reg = emu.state.register_space();
+                        if use_unique {
+                            let uniq = emu.state.unique_space();
+                            vec![
+                                mk_op(
+                                    0,
+                                    PcodeOpcode::Copy,
+                                    Some(vn(uniq, 0x100, width)),
+                                    vec![vn(reg, 0x5000, width)],
+                                ),
+                                mk_op(
+                                    1,
+                                    PcodeOpcode::Copy,
+                                    Some(vn(uniq, 0x200, width)),
+                                    vec![vn(uniq, 0x100, width)],
+                                ),
+                                mk_op(
+                                    2,
+                                    PcodeOpcode::Copy,
+                                    Some(vn(reg, 0x5200, width)),
+                                    vec![vn(uniq, 0x200, width)],
+                                ),
+                            ]
+                        } else {
+                            vec![mk_op(
+                                0,
+                                PcodeOpcode::Copy,
+                                Some(vn(reg, 0x5200, width)),
+                                vec![vn(reg, 0x5000, width)],
+                            )]
+                        }
+                    },
+                );
+
+                let j_reg = jit.state.register_space();
+                let i_reg = interp.state.register_space();
+
+                let j_state = read_span_state(&mut jit, j_reg, 0x5200, width as usize);
+                let i_state = read_span_state(&mut interp, i_reg, 0x5200, width as usize);
+                assert_eq!(
+                    j_state, i_state,
+                    "width={width} use_unique={use_unique}: JIT vs interp mismatch"
+                );
+                assert!(j_state[0].1.is_some());
+                assert_ne!(j_state[0].1, j_state[width as usize - 1].1);
+
+                // Byte-0 concrete + last-byte symbolic behaves identically across both engines.
+                let (mut jit2, mut interp2) = run_both(
+                    ShadowMode::Symbolic,
+                    |emu| {
+                        let reg = emu.state.register_space();
+                        let src_bytes: Vec<u8> =
+                            (0..width as usize).map(|i| (0xA0 + i) as u8).collect();
+                        emu.state
+                            .write_space(reg, 0x5000, &src_bytes)
+                            .expect("seed src");
+                        let n_last = emu
+                            .solver
+                            .register_node(SymExpr::new_var("sym_only_last", 8));
+                        emu.state
+                            .set_shadow_memory(reg, 0x5000 + u64::from(width) - 1, n_last);
+                    },
+                    |emu| {
+                        let reg = emu.state.register_space();
+                        if use_unique {
+                            let uniq = emu.state.unique_space();
+                            vec![
+                                mk_op(
+                                    0,
+                                    PcodeOpcode::Copy,
+                                    Some(vn(uniq, 0x100, width)),
+                                    vec![vn(reg, 0x5000, width)],
+                                ),
+                                mk_op(
+                                    1,
+                                    PcodeOpcode::Copy,
+                                    Some(vn(reg, 0x5200, width)),
+                                    vec![vn(uniq, 0x100, width)],
+                                ),
+                            ]
+                        } else {
+                            vec![mk_op(
+                                0,
+                                PcodeOpcode::Copy,
+                                Some(vn(reg, 0x5200, width)),
+                                vec![vn(reg, 0x5000, width)],
+                            )]
+                        }
+                    },
+                );
+                let j_reg2 = jit2.state.register_space();
+                let i_reg2 = interp2.state.register_space();
+                let j_state2 = read_span_state(&mut jit2, j_reg2, 0x5200, width as usize);
+                let i_state2 = read_span_state(&mut interp2, i_reg2, 0x5200, width as usize);
+                assert_eq!(j_state2, i_state2);
+                assert_eq!(j_state2[0].1, None);
+                assert!(j_state2[width as usize - 1].1.is_some());
+            }
+        }
+    }
+
+    #[test]
+    fn overlapping_and_self_wide_copy_preserve_symbolic_bytes() {
+        for width in [16u32, 32] {
+            for (src_off, dst_off) in [(0x5100u64, 0x5104u64), (0x5104, 0x5100), (0x5100, 0x5100)] {
+                let (mut jit, mut interp) = run_both(
+                    ShadowMode::Symbolic,
+                    |emu| {
+                        let reg = emu.state.register_space();
+                        let src_bytes: Vec<u8> =
+                            (0..width as usize).map(|i| (0x40 + i) as u8).collect();
+                        emu.state
+                            .write_space(reg, src_off, &src_bytes)
+                            .expect("seed src");
+                        let n0 = emu.solver.register_node(SymExpr::new_var("ov_b0", 8));
+                        let n5 = emu.solver.register_node(SymExpr::new_var("ov_b5", 8));
+                        emu.state.set_shadow_memory(reg, src_off, n0);
+                        emu.state.set_shadow_memory(reg, src_off + 5, n5);
+                    },
+                    |emu| {
+                        let reg = emu.state.register_space();
+                        vec![mk_op(
+                            0,
+                            PcodeOpcode::Copy,
+                            Some(vn(reg, dst_off, width)),
+                            vec![vn(reg, src_off, width)],
+                        )]
+                    },
+                );
+                let j_reg = jit.state.register_space();
+                let i_reg = interp.state.register_space();
+                let j_state = read_span_state(&mut jit, j_reg, dst_off, width as usize);
+                let i_state = read_span_state(&mut interp, i_reg, dst_off, width as usize);
+                assert_eq!(
+                    j_state, i_state,
+                    "width={width} src={src_off:#x} dst={dst_off:#x}"
+                );
+                assert!(j_state[0].1.is_some());
+                assert!(j_state[5].1.is_some());
+                assert_ne!(j_state[0].1, j_state[5].1);
+            }
+        }
+    }
+
+    #[test]
+    fn wide_constant_copy_clears_destination_symbolic_shadow() {
+        for width in [16u32, 32] {
+            let (mut jit, mut interp) = run_both(
+                ShadowMode::Symbolic,
+                |emu| {
+                    let reg = emu.state.register_space();
+                    emu.state
+                        .write_space(reg, 0x5200, &vec![0xCCu8; width as usize])
+                        .expect("seed dst");
+                    let stale = emu.solver.register_node(SymExpr::new_var("stale", 8));
+                    for i in 0..u64::from(width) {
+                        emu.state.set_shadow_memory(reg, 0x5200 + i, stale);
+                    }
+                },
+                |emu| {
+                    let reg = emu.state.register_space();
+                    vec![mk_op(
+                        0,
+                        PcodeOpcode::Copy,
+                        Some(vn(reg, 0x5200, width)),
+                        vec![cnst(0x1122_3344_5566_7788_u64 as i64, width)],
+                    )]
+                },
+            );
+            let j_reg = jit.state.register_space();
+            let i_reg = interp.state.register_space();
+            let j_state = read_span_state(&mut jit, j_reg, 0x5200, width as usize);
+            let i_state = read_span_state(&mut interp, i_reg, 0x5200, width as usize);
+            assert_eq!(j_state, i_state);
+            assert!(j_state.iter().all(|(_, sh)| sh.is_none()));
+        }
+    }
+
+    #[test]
+    fn mismatched_width_copy_respects_defined_source_bounds() {
+        // Widening: dst:16 <- src:8 with unrelated shadow at src + 8 must NOT leak into dst[8..16].
+        let (mut jit, mut interp) = run_both(
+            ShadowMode::Symbolic,
+            |emu| {
+                let reg = emu.state.register_space();
+                emu.state
+                    .write_space(reg, 0x5000, &[0x11; 8])
+                    .expect("src low");
+                emu.state
+                    .write_space(reg, 0x5008, &[0x99; 8])
+                    .expect("neighbor");
+                emu.state
+                    .write_space(reg, 0x5200, &[0xEE; 16])
+                    .expect("dst pre");
+                let s_low = emu.solver.register_node(SymExpr::new_var("src_low", 8));
+                let s_neighbor = emu.solver.register_node(SymExpr::new_var("neighbor", 8));
+                let s_stale = emu.solver.register_node(SymExpr::new_var("dst_stale", 8));
+                emu.state.set_shadow_memory(reg, 0x5000, s_low);
+                emu.state.set_shadow_memory(reg, 0x5008, s_neighbor);
+                for i in 8..16 {
+                    emu.state.set_shadow_memory(reg, 0x5200 + i, s_stale);
+                }
+            },
+            |emu| {
+                let reg = emu.state.register_space();
+                vec![mk_op(
+                    0,
+                    PcodeOpcode::Copy,
+                    Some(vn(reg, 0x5200, 16)),
+                    vec![vn(reg, 0x5000, 8)],
+                )]
+            },
+        );
+        let j_reg = jit.state.register_space();
+        let i_reg = interp.state.register_space();
+        let j_wide = read_span_state(&mut jit, j_reg, 0x5200, 16);
+        let i_wide = read_span_state(&mut interp, i_reg, 0x5200, 16);
+        assert_eq!(j_wide, i_wide);
+        assert!(j_wide[0..8].iter().all(|(_, sh)| sh.is_some()));
+        assert!(j_wide[8..16].iter().all(|(b, sh)| *b == 0 && sh.is_none()));
+
+        // Truncating: dst:8 <- src:16 preserves low 8 bytes and leaves dst + 8 untouched.
+        let (mut jit2, mut interp2) = run_both(
+            ShadowMode::Symbolic,
+            |emu| {
+                let reg = emu.state.register_space();
+                emu.state
+                    .write_space(reg, 0x5000, &[0x22; 16])
+                    .expect("src16");
+                emu.state
+                    .write_space(reg, 0x5208, &[0x77; 8])
+                    .expect("dst hi");
+                let s_low = emu.solver.register_node(SymExpr::new_var("trunc_low", 8));
+                let s_hi = emu.solver.register_node(SymExpr::new_var("trunc_hi", 8));
+                let s_guard = emu.solver.register_node(SymExpr::new_var("guard_hi", 8));
+                emu.state.set_shadow_memory(reg, 0x5000, s_low);
+                emu.state.set_shadow_memory(reg, 0x5008, s_hi);
+                emu.state.set_shadow_memory(reg, 0x5208, s_guard);
+            },
+            |emu| {
+                let reg = emu.state.register_space();
+                vec![mk_op(
+                    0,
+                    PcodeOpcode::Copy,
+                    Some(vn(reg, 0x5200, 8)),
+                    vec![vn(reg, 0x5000, 16)],
+                )]
+            },
+        );
+        let j_reg2 = jit2.state.register_space();
+        let i_reg2 = interp2.state.register_space();
+        let j_trunc = read_span_state(&mut jit2, j_reg2, 0x5200, 16);
+        let i_trunc = read_span_state(&mut interp2, i_reg2, 0x5200, 16);
+        assert_eq!(j_trunc, i_trunc);
+        assert!(j_trunc[0].1.is_some());
+        assert_ne!(j_trunc[0].1, j_trunc[8].1);
+    }
+
+    #[test]
+    fn wide_copy_feeds_downstream_symbolic_cbranch_in_both_engines() {
+        let (jit, interp) = run_both(
+            ShadowMode::Symbolic,
+            |emu| {
+                let reg = emu.state.register_space();
+                emu.state
+                    .write_space(reg, 0x5000, &[0x41; 16])
+                    .expect("seed src");
+                let sym = emu.solver.register_node(SymExpr::new_var("stdin_0", 8));
+                emu.state.set_shadow_memory(reg, 0x5000, sym);
+            },
+            |emu| {
+                let reg = emu.state.register_space();
+                let uniq = emu.state.unique_space();
+                let ram = emu.state.ram_space();
+                vec![
+                    mk_op(
+                        0,
+                        PcodeOpcode::Copy,
+                        Some(vn(reg, 0x5200, 16)),
+                        vec![vn(reg, 0x5000, 16)],
+                    ),
+                    mk_op(
+                        1,
+                        PcodeOpcode::IntEqual,
+                        Some(vn(uniq, 0x100, 1)),
+                        vec![vn(reg, 0x5200, 1), cnst(0x41, 1)],
+                    ),
+                    mk_op(
+                        2,
+                        PcodeOpcode::CBranch,
+                        None,
+                        vec![vn(ram, 0x2000, 8), vn(uniq, 0x100, 1)],
+                    ),
+                ]
+            },
+        );
+
+        assert_eq!(jit.sym_events.len(), 1);
+        assert_eq!(interp.sym_events.len(), 1);
+        let j_expr = jit
+            .solver
+            .nodes()
+            .get(&jit.sym_events[0].condition_node.expect("jit cond"))
+            .expect("jit solver node");
+        let i_expr = interp
+            .solver
+            .nodes()
+            .get(&interp.sym_events[0].condition_node.expect("interp cond"))
+            .expect("interp solver node");
+
+        let mentions_stdin = |expr: &SymExpr| {
+            let mut hit = false;
+            expr.visit_preorder(&mut |e| {
+                if let SymExpr::Var { name, .. } = e {
+                    hit |= name == "stdin_0";
+                }
+            });
+            hit
+        };
+        assert!(mentions_stdin(j_expr), "JIT lost symbolic dep: {j_expr:?}");
+        assert!(
+            mentions_stdin(i_expr),
+            "interp lost symbolic dep: {i_expr:?}"
+        );
+    }
+
+    #[test]
+    fn narrow_and_wide_cast_match_between_jit_and_interpreter() {
+        for width in [8u32, 16] {
+            let (mut jit, mut interp) = run_both(
+                ShadowMode::Symbolic,
+                |emu| {
+                    let reg = emu.state.register_space();
+                    let bytes: Vec<u8> = (0..width as usize).map(|i| (0x60 + i) as u8).collect();
+                    emu.state.write_space(reg, 0x5000, &bytes).expect("src");
+                    let sym = emu.solver.register_node(SymExpr::new_var("cast_src", 8));
+                    emu.state.set_shadow_memory(reg, 0x5000, sym);
+                },
+                |emu| {
+                    let reg = emu.state.register_space();
+                    vec![mk_op(
+                        0,
+                        PcodeOpcode::Cast,
+                        Some(vn(reg, 0x5200, width)),
+                        vec![vn(reg, 0x5000, width)],
+                    )]
+                },
+            );
+            let j_reg = jit.state.register_space();
+            let i_reg = interp.state.register_space();
+            let j_state = read_span_state(&mut jit, j_reg, 0x5200, width as usize);
+            let i_state = read_span_state(&mut interp, i_reg, 0x5200, width as usize);
+            assert_eq!(j_state, i_state, "CAST width={width}");
+            assert!(j_state[0].1.is_some());
+        }
+    }
+
+    #[test]
+    fn overlapping_wide_copy_preserves_taint_set_union_semantics() {
+        let (mut jit, mut interp) = run_both(
+            ShadowMode::Taint,
+            |emu| {
+                let reg = emu.state.register_space();
+                let bytes: Vec<u8> = (0..16).map(|i| (0x80 + i) as u8).collect();
+                emu.state.write_space(reg, 0x5100, &bytes).expect("seed");
+                let s0 = emu.taint.add_source(TaintSource {
+                    label: "src_a".into(),
+                    pc: 0x1000,
+                    addr: 0,
+                    len: 1,
+                });
+                let s1 = emu.taint.add_source(TaintSource {
+                    label: "src_b".into(),
+                    pc: 0x1000,
+                    addr: 15,
+                    len: 1,
+                });
+                emu.state.set_shadow_memory(reg, 0x5100, s0);
+                emu.state.set_shadow_memory(reg, 0x510F, s1);
+            },
+            |emu| {
+                let reg = emu.state.register_space();
+                vec![mk_op(
+                    0,
+                    PcodeOpcode::Copy,
+                    Some(vn(reg, 0x5104, 16)),
+                    vec![vn(reg, 0x5100, 16)],
+                )]
+            },
+        );
+
+        let j_reg = jit.state.register_space();
+        let i_reg = interp.state.register_space();
+        let j_state = read_taint_span(&mut jit, j_reg, 0x5104, 16);
+        let i_state = read_taint_span(&mut interp, i_reg, 0x5104, 16);
+        assert_eq!(j_state, i_state);
+        assert_eq!(j_state[0].1, vec!["src_a".to_string(), "src_b".to_string()]);
+    }
+
+    #[test]
+    fn copy_wider_than_shadow_cap_reports_truncation_explicitly() {
+        for mode in [ShadowMode::Symbolic, ShadowMode::Taint] {
+            let (mut jit, mut interp) = run_both(
+                mode,
+                |emu| {
+                    let reg = emu.state.register_space();
+                    let bytes: Vec<u8> = (0..128).map(|i| i as u8).collect();
+                    emu.state.write_space(reg, 0x5000, &bytes).expect("src");
+                    let sh = match mode {
+                        ShadowMode::Symbolic => {
+                            emu.solver.register_node(SymExpr::new_var("wide_128", 8))
+                        }
+                        ShadowMode::Taint => emu.taint.add_source(TaintSource {
+                            label: "wide_taint".into(),
+                            pc: 0x1000,
+                            addr: 0,
+                            len: 1,
+                        }),
+                        ShadowMode::Off => unreachable!(),
+                    };
+                    emu.state.set_shadow_memory(reg, 0x5000, sh);
+                    emu.state.set_shadow_memory(reg, 0x5000 + 80, sh);
+                },
+                |emu| {
+                    let reg = emu.state.register_space();
+                    vec![mk_op(
+                        0,
+                        PcodeOpcode::Copy,
+                        Some(vn(reg, 0x5200, 128)),
+                        vec![vn(reg, 0x5000, 128)],
+                    )]
+                },
+            );
+
+            let j_reg = jit.state.register_space();
+            let i_reg = interp.state.register_space();
+            match mode {
+                ShadowMode::Symbolic => {
+                    let j_state = read_span_state(&mut jit, j_reg, 0x5200, 128);
+                    let i_state = read_span_state(&mut interp, i_reg, 0x5200, 128);
+                    assert_eq!(j_state, i_state);
+                    assert!(j_state[0].1.is_some());
+                    assert!(j_state[64..].iter().all(|(_, sh)| sh.is_none()));
+                }
+                ShadowMode::Taint => {
+                    let j_state = read_taint_span(&mut jit, j_reg, 0x5200, 128);
+                    let i_state = read_taint_span(&mut interp, i_reg, 0x5200, 128);
+                    assert_eq!(j_state, i_state);
+                    assert_eq!(j_state[0].1, vec!["wide_taint".to_string()]);
+                    assert!(j_state[64..].iter().all(|(_, sh)| sh.is_empty()));
+                }
+                ShadowMode::Off => unreachable!(),
+            }
+            assert!(jit.metrics.shadow_width_truncations > 0);
+            assert_eq!(
+                jit.metrics.shadow_width_truncations,
+                interp.metrics.shadow_width_truncations
+            );
+        }
+    }
+
+    #[test]
+    fn unique_flush_before_wide_copy_preserves_narrow_symbolic_shadow() {
+        let (mut jit, mut interp) = run_both(
+            ShadowMode::Symbolic,
+            |emu| {
+                let reg = emu.state.register_space();
+                emu.state
+                    .write_space(reg, 0x10, &0x1122_3344_5566_7788_u64.to_le_bytes())
+                    .expect("reg");
+                let sym = emu.solver.register_node(SymExpr::new_var("uniq_sym", 8));
+                emu.state.set_shadow_memory(reg, 0x10, sym);
+            },
+            |emu| {
+                let reg = emu.state.register_space();
+                let uniq = emu.state.unique_space();
+                vec![
+                    mk_op(
+                        0,
+                        PcodeOpcode::Copy,
+                        Some(vn(uniq, 0x40, 8)),
+                        vec![vn(reg, 0x10, 8)],
+                    ),
+                    mk_op(
+                        1,
+                        PcodeOpcode::Copy,
+                        Some(vn(reg, 0x5200, 16)),
+                        vec![vn(uniq, 0x40, 16)],
+                    ),
+                ]
+            },
+        );
+
+        let j_reg = jit.state.register_space();
+        let i_reg = interp.state.register_space();
+        let j_state = read_span_state(&mut jit, j_reg, 0x5200, 16);
+        let i_state = read_span_state(&mut interp, i_reg, 0x5200, 16);
+        assert_eq!(j_state, i_state);
+        assert!(j_state[0].1.is_some());
     }
 }

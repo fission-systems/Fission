@@ -15,8 +15,8 @@ fn cli() -> Command {
 
 /// A private copy, because the database lives beside the binary and these
 /// tests write one.
-fn sample(name: &str) -> (tempfile::TempDir, PathBuf) {
-    let dir = tempfile::tempdir().expect("temp dir");
+fn sample(name: &str) -> (fission_util::tempdir::TempDir, PathBuf) {
+    let dir = fission_util::tempdir::tempdir().expect("temp dir");
     let path = dir.path().join(name);
     std::fs::copy(
         concat!(
@@ -246,7 +246,7 @@ fn an_unreadable_signature_is_refused() {
 fn a_chosen_signature_reaches_the_callers() {
     // A fixture with calls in it: the PE one above holds a single function,
     // so nothing in it can declare anything.
-    let dir = tempfile::tempdir().expect("temp dir");
+    let dir = fission_util::tempdir::tempdir().expect("temp dir");
     let binary = dir.path().join("static.elf");
     std::fs::copy(
         concat!(

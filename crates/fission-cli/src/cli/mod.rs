@@ -5,10 +5,12 @@
 
 pub mod build_identity;
 pub mod contract;
+pub mod interrupt;
 pub mod oneshot;
 pub mod output;
 pub mod resources;
 pub mod skill;
+pub(crate) mod unpack;
 
 mod args;
 

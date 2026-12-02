@@ -31,7 +31,7 @@ fn valid_native_manifest(path: &std::path::Path) -> PluginManifest {
 
 #[test]
 fn native_plugin_policy_enforces_opt_in_origins_and_manifest_identity() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = fission_util::tempdir::tempdir().unwrap();
     let approved_dir = tmp.path().join("approved");
     let target_dir = approved_dir.join("target_sample");
     let unapproved_dir = tmp.path().join("unapproved");
@@ -263,7 +263,7 @@ for raw in sys.stdin:
 
 #[test]
 fn external_worker_enforces_capabilities_sessions_revocation_env_crash_timeout_and_bounds() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = fission_util::tempdir::tempdir().unwrap();
     let script = write_worker_script(tmp.path(), "worker.py", RPC_WORKER_PY);
     let python = find_python3();
     let authorizer = Arc::new(Mutex::new(SessionAuthorizer::new()));

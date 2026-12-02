@@ -210,6 +210,7 @@ pub(crate) fn finish_rust_sleigh_render(
     options.pe_x64_only = config.pe_x64_only;
     options.conservative_irreducible_fallback = config.conservative_irreducible_fallback;
     options.resource_limits = config.resource_limits;
+    options.output_language = config.output_language;
     options.userops = userops;
     apply_spec_overrides(binary, &mut options);
 

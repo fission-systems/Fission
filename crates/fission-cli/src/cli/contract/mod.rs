@@ -6,6 +6,7 @@
 //! copy of itself, so every command gets the same envelope and exit codes
 //! without each one having to return a typed payload.
 
+mod capabilities;
 mod errors;
 mod schema;
 mod supervisor;

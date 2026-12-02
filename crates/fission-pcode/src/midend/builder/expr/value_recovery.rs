@@ -63,6 +63,20 @@ impl<'a> PreviewBuilder<'a> {
             return true;
         }
         let vn_end = vn.offset.saturating_add(u64::from(vn.size));
+        let merges_in_space = |phis: &[NirPhiNode], space_id: u64| {
+            // Sorted by storage, and the pieces of one space are disjoint.
+            let first = phis.partition_point(|phi| {
+                phi.storage.space_id < space_id
+                    || (phi.storage.space_id == space_id
+                        && phi
+                            .storage
+                            .offset
+                            .saturating_add(u64::from(phi.storage.size))
+                            <= vn.offset)
+            });
+            phis.get(first)
+                .is_some_and(|phi| phi.storage.space_id == space_id && phi.storage.offset < vn_end)
+        };
         let merges_here = |block: usize| {
             let Some(phis) = u32::try_from(block)
                 .ok()
@@ -70,19 +84,12 @@ impl<'a> PreviewBuilder<'a> {
             else {
                 return false;
             };
-            // Sorted by storage, and the pieces of one space are disjoint.
-            let first = phis.partition_point(|phi| {
-                phi.storage.space_id < vn.space_id
-                    || (phi.storage.space_id == vn.space_id
-                        && phi
-                            .storage
-                            .offset
-                            .saturating_add(u64::from(phi.storage.size))
-                            <= vn.offset)
-            });
-            phis.get(first).is_some_and(|phi| {
-                phi.storage.space_id == vn.space_id && phi.storage.offset < vn_end
-            })
+            if is_register_space_id(vn.space_id) {
+                merges_in_space(phis, REGISTER_SPACE_ID)
+                    || merges_in_space(phis, RUST_SLEIGH_REGISTER_SPACE_ID)
+            } else {
+                merges_in_space(phis, vn.space_id)
+            }
         };
         let mut block = use_block;
         loop {

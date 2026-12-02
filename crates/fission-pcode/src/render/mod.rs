@@ -11,6 +11,7 @@
 //!        ├── layer        dual-surface contracts
 //!        ├── printer      C print (Nir / Hir profiles)
 //!        ├── presentation HIR-only tree polish
+//!        ├── lang         output language: C printer or a neutral walk + emitter
 //!        └── pipeline     single-surface render orchestration
 //! ```
 
@@ -49,6 +50,7 @@ pub(crate) fn expr_type(expr: &HirExpr) -> NirType {
 }
 
 mod globals;
+mod lang;
 mod layer;
 mod layered;
 /// Facade re-exports for layered print + global recovery (see `pipeline.rs`).
@@ -57,23 +59,28 @@ mod presentation;
 mod printer;
 mod variables;
 
+pub(crate) use lang::render_final_surface;
+pub use lang::{OutputLanguage, UnsupportedOutputLanguage, output_language_available};
 pub use layer::{PrintProfile, RecoveredLineMapping};
 
+use layered::referenced_global_decls;
 #[cfg(test)]
 pub(crate) use pipeline::render_layered_pseudocode;
 pub(crate) use pipeline::{recover_global_symbol_accesses, render_hir_function_with_global_decls};
 pub(crate) use presentation::apply_hir_presentation;
+use printer::has_unknown_arity_declaration;
 pub use printer::{
-    INFERRED_PROTOTYPE_MARKER, print_inferred_extern, print_unknown_arity_extern,
-    render_contracted_wrapper_summary,
+    INFERRED_PROTOTYPE_MARKER, aggregate_type_name, is_aggregate_type_name, print_inferred_extern,
+    print_unknown_arity_extern, render_contracted_wrapper_summary,
 };
 pub(crate) use printer::{
     print_expr, print_hir_function, print_hir_function_with_global_names,
-    print_hir_function_with_profile, print_stmt, print_type,
+    print_hir_function_with_profile, print_stmt, print_type, type_byte_size,
 };
 pub(crate) use variables::recovered_variables_with_instruction_addresses;
 pub use variables::{
-    RecoveredTypeField, RecoveredTypeShape, RecoveredVariable, recovered_variables,
+    RecoveredTypeEvidence, RecoveredTypeField, RecoveredTypeShape, RecoveredVariable,
+    recovered_variables,
 };
 
 pub use layered::PrintedGlobal;

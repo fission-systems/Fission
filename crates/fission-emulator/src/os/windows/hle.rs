@@ -544,22 +544,34 @@ impl OsEnvironment for WindowsEnv {
             // TLS lives in each thread's TEB, where programs also read it
             // directly through the segment register.
             "TlsAlloc" => {
-                let index = self.lock_threads().tls_alloc();
+                let index = self.lock_threads().tls_alloc(emu)?;
+                if index == crate::os::windows::threads::TLS_OUT_OF_INDEXES {
+                    emu.win_last_error = 8; // ERROR_NOT_ENOUGH_MEMORY
+                }
                 emu.write_return_val(index)?;
             }
             "TlsFree" => {
                 let index = emu.read_arg(0)? & 0xFFFF_FFFF;
                 let ok = self.lock_threads().tls_free(index);
+                if !ok {
+                    emu.win_last_error = 87; // ERROR_INVALID_PARAMETER
+                }
                 emu.write_return_val(u64::from(ok))?;
             }
             "TlsGetValue" => {
                 let index = emu.read_arg(0)? & 0xFFFF_FFFF;
                 let slot = self.lock_threads().tls_slot(emu, index);
-                let value = match slot {
-                    Some(slot) => crate::os::windows::threads::read_pointer(emu, slot)?,
-                    None => 0,
-                };
-                emu.write_return_val(value)?;
+                match slot {
+                    Some(slot) => {
+                        let value = crate::os::windows::threads::read_pointer(emu, slot)?;
+                        emu.win_last_error = 0; // ERROR_SUCCESS
+                        emu.write_return_val(value)?;
+                    }
+                    None => {
+                        emu.win_last_error = 87; // ERROR_INVALID_PARAMETER
+                        emu.write_return_val(0)?;
+                    }
+                }
             }
             "TlsSetValue" => {
                 let index = emu.read_arg(0)? & 0xFFFF_FFFF;
@@ -570,7 +582,10 @@ impl OsEnvironment for WindowsEnv {
                         crate::os::windows::threads::write_pointer(emu, slot, value)?;
                         emu.write_return_val(1)?;
                     }
-                    None => emu.write_return_val(0)?,
+                    None => {
+                        emu.win_last_error = 87; // ERROR_INVALID_PARAMETER
+                        emu.write_return_val(0)?;
+                    }
                 }
             }
             "InitializeCriticalSection"

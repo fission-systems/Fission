@@ -141,11 +141,10 @@ def record(args) -> int:
     speed = None
     if not args.no_speed:
         binaries = sorted(corpus.stripped(entries), key=lambda e: e["sha256"])[: speed_compare.BINARIES]
-        per_binary = {}
         cache = Path(tempfile.mkdtemp(prefix="ledger-speed-cache-"))
-        for entry in binaries:
-            binary = corpus.fetch(entry, args.data)
-            per_binary[entry["path"]] = speed_compare.cost(args.cli, binary, corpus.REPO / "utils", cache=cache)
+        tasks = [(args.cli, corpus.fetch(entry, args.data), corpus.REPO / "utils", cache) for entry in binaries]
+        counts = speed_compare.costs(tasks, jobs=speed_compare.default_jobs())
+        per_binary = {entry["path"]: count for entry, count in zip(binaries, counts)}
         speed = {"instructions": sum(per_binary.values()), "binaries": per_binary}
 
     entry = entry_from_run(run, report, speed)

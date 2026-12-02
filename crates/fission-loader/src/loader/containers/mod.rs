@@ -1,5 +1,7 @@
 use crate::prelude::*;
 
+pub mod archive;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ContainerFormat {
     CompoundDocument,
@@ -10,6 +12,8 @@ pub enum ContainerFormat {
     SevenZip,
     Rar,
     UnixArchive,
+    /// GNU thin archive: its members are paths to other files.
+    ThinArchive,
 }
 
 impl ContainerFormat {
@@ -23,6 +27,7 @@ impl ContainerFormat {
             Self::SevenZip => "SevenZip",
             Self::Rar => "Rar",
             Self::UnixArchive => "UnixArchive",
+            Self::ThinArchive => "ThinArchive",
         }
     }
 }
@@ -59,6 +64,9 @@ pub fn detect_container(bytes: &[u8]) -> Result<Option<ContainerFormat>> {
     if looks_like_unix_archive(bytes) {
         return Ok(Some(ContainerFormat::UnixArchive));
     }
+    if bytes.starts_with(archive::THIN_ARCHIVE_MAGIC) {
+        return Ok(Some(ContainerFormat::ThinArchive));
+    }
     Ok(None)
 }
 
@@ -93,7 +101,7 @@ fn looks_like_cabinet(bytes: &[u8]) -> bool {
 }
 
 fn looks_like_unix_archive(bytes: &[u8]) -> bool {
-    bytes.starts_with(b"!<arch>\n")
+    archive::is_archive(bytes)
 }
 
 fn validate_compound_document_header(bytes: &[u8]) -> Result<()> {
@@ -268,6 +276,12 @@ mod tests {
         assert_eq!(
             detect_container(b"!<arch>\nmember").unwrap(),
             Some(ContainerFormat::UnixArchive)
+        );
+        // A thin archive names files elsewhere; it used to fall through to
+        // "unknown binary format".
+        assert_eq!(
+            detect_container(b"!<thin>\nmember").unwrap(),
+            Some(ContainerFormat::ThinArchive)
         );
     }
 

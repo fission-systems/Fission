@@ -13,7 +13,7 @@ impl<'a> PreviewBuilder<'a> {
 
         if let Some(operands) = self.match_cmp_zero_flag_from_peeled(&peeled) {
             if let Some(result) = operands.destructive_result() {
-                return Some(X86BranchPredicate::EqZero(result.clone()));
+                return Some(X86BranchPredicate::EqZero(result.value.clone()));
             }
             if self.is_simple_branch_value(&operands.lhs)
                 && self.is_simple_branch_value(&operands.rhs)
@@ -25,7 +25,7 @@ impl<'a> PreviewBuilder<'a> {
             && let Some(operands) = self.match_cmp_zero_flag(&inner)
         {
             if let Some(result) = operands.destructive_result() {
-                return Some(X86BranchPredicate::NeZero(result.clone()));
+                return Some(X86BranchPredicate::NeZero(result.value.clone()));
             }
             if self.is_simple_branch_value(&operands.lhs)
                 && self.is_simple_branch_value(&operands.rhs)
@@ -343,7 +343,10 @@ impl<'a> PreviewBuilder<'a> {
             lhs: op.inputs[0].clone(),
             rhs: op.inputs[1].clone(),
             site,
-            result: Some(peeled.clone()),
+            result: Some(FlagDifference {
+                value: peeled.clone(),
+                site,
+            }),
         })
     }
 
@@ -367,12 +370,61 @@ impl<'a> PreviewBuilder<'a> {
         if op.opcode != PcodeOpcode::IntLess || op.inputs.len() != 2 {
             return None;
         }
+        let lhs = op.inputs[0].clone();
+        let rhs = op.inputs[1].clone();
+        let result = self.destructive_difference_after(site, &lhs, &rhs);
         Some(X86CompareOperands {
-            lhs: op.inputs[0].clone(),
-            rhs: op.inputs[1].clone(),
+            lhs,
+            rhs,
             site,
-            result: None,
+            result,
         })
+    }
+
+    /// The `IntSub lhs, rhs` of the same instruction as the compare at
+    /// `site` that writes its output over one of its inputs.
+    ///
+    /// A borrow flag is computed from the inputs before a two-address
+    /// subtraction replaces one of them (`CF = a < b; a = a - b`). The
+    /// compare reads the inputs at `site`, but lowering them can still name
+    /// the overwritten variable, so the predicate needs the difference to
+    /// recover them (see `restate_rebound_compare_inputs`). The search stops
+    /// at the instruction's end and at any other write to an input, after
+    /// which a later subtraction no longer reads the compared values.
+    fn destructive_difference_after(
+        &self,
+        site: LoweringSite,
+        lhs: &Varnode,
+        rhs: &Varnode,
+    ) -> Option<FlagDifference> {
+        let ops = &self.pcode.blocks.get(site.block_idx)?.ops;
+        let address = ops.get(site.op_idx)?.address;
+        for (op_idx, op) in ops.iter().enumerate().skip(site.op_idx + 1) {
+            if op.address != address {
+                return None;
+            }
+            let Some(output) = op.output.as_ref() else {
+                continue;
+            };
+            if op.opcode == PcodeOpcode::IntSub
+                && op.inputs.len() == 2
+                && op.inputs[0] == *lhs
+                && op.inputs[1] == *rhs
+                && (output == lhs || output == rhs)
+            {
+                return Some(FlagDifference {
+                    value: output.clone(),
+                    site: LoweringSite {
+                        block_idx: site.block_idx,
+                        op_idx,
+                    },
+                });
+            }
+            if varnodes_overlap(output, lhs) || varnodes_overlap(output, rhs) {
+                return None;
+            }
+        }
+        None
     }
 
     fn match_cmp_sign_flag(&self, vn: &Varnode) -> Option<X86CompareOperands> {
@@ -493,4 +545,14 @@ impl<'a> PreviewBuilder<'a> {
             || is_register_space_id(peeled.space_id)
             || is_unique_space_id(peeled.space_id)
     }
+}
+
+/// Whether a write to `output` changes any byte of `input`.
+fn varnodes_overlap(output: &Varnode, input: &Varnode) -> bool {
+    if output.is_constant || input.is_constant || output.space_id != input.space_id {
+        return false;
+    }
+    let output_end = output.offset.saturating_add(u64::from(output.size));
+    let input_end = input.offset.saturating_add(u64::from(input.size));
+    output.offset < input_end && input.offset < output_end
 }

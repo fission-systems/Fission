@@ -158,10 +158,10 @@ pub fn resolve_signatures_base_from_bundles() -> Option<PathBuf> {
 }
 
 /// Standard platform user cache directory for Fission:
-/// `$XDG_CACHE_HOME/fission/cache` or `dirs::cache_dir().join("fission").join("cache")`.
+/// `$XDG_CACHE_HOME/fission/cache` or `fission_util::dirs::cache_dir().join("fission").join("cache")`.
 #[must_use]
 pub fn fission_cache_dir() -> Option<PathBuf> {
-    dirs::cache_dir().map(|d| d.join("fission").join("cache"))
+    fission_util::dirs::cache_dir().map(|d| d.join("fission").join("cache"))
 }
 
 /// Resolve the Ghidra data directory containing `.opinion` and `.xml` constraints.
@@ -476,19 +476,19 @@ fn user_data_bundle_roots_labeled() -> Vec<(&'static str, PathBuf)> {
         v.push(("XDG_DATA_HOME/fission/resources", root));
     }
 
-    if let Some(d) = dirs::data_local_dir() {
+    if let Some(d) = fission_util::dirs::data_local_dir() {
         let root = d.join("fission").join("resources");
         v.push(("dirs_data_local/fission/resources", root));
     }
 
     #[cfg(windows)]
-    if let Some(d) = dirs::data_dir() {
+    if let Some(d) = fission_util::dirs::data_dir() {
         let root = d.join("Fission").join("resources");
         v.push(("dirs_data_dir/Fission/resources", root));
     }
 
     #[cfg(not(windows))]
-    if let Some(d) = dirs::data_dir() {
+    if let Some(d) = fission_util::dirs::data_dir() {
         let root = d.join("fission").join("resources");
         v.push(("dirs_data_dir/fission/resources", root));
     }
@@ -521,7 +521,7 @@ mod resource_bundle_tests {
 
     #[test]
     fn a_directory_lists_packed_and_bare_fid_databases_in_order() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = fission_util::tempdir::tempdir().unwrap();
         touch(
             dir.path(),
             &["d.fn.fpk", "d.lib.fpk", "a.fn.fpk", "b.fidbf", "notes.txt"],
@@ -538,7 +538,7 @@ mod resource_bundle_tests {
     #[test]
     fn user_signature_directories_follow_the_bundle_and_are_listed_once() {
         let _guard = DETECT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let dir = tempfile::tempdir().unwrap();
+        let dir = fission_util::tempdir::tempdir().unwrap();
         touch(dir.path(), &["mine.fn.fpk"]);
         set_cli_signature_paths(vec![dir.path().to_path_buf(), dir.path().to_path_buf()]);
 
@@ -560,7 +560,7 @@ mod resource_bundle_tests {
     #[test]
     fn a_signature_path_that_is_missing_or_a_file_is_an_error() {
         let _guard = DETECT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let dir = tempfile::tempdir().unwrap();
+        let dir = fission_util::tempdir::tempdir().unwrap();
 
         set_cli_signature_paths(vec![dir.path().join("nope")]);
         let err = validate_user_signature_dirs().unwrap_err();
@@ -579,7 +579,7 @@ mod resource_bundle_tests {
 
     #[test]
     fn bundle_root_nested_signatures_resolves() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = fission_util::tempdir::tempdir().unwrap();
         let sig = dir.path().join("signatures");
         fs::create_dir_all(sig.join("fid")).unwrap();
         let got = signatures_base_from_bundle_root(dir.path()).expect("signatures base");
@@ -590,7 +590,7 @@ mod resource_bundle_tests {
     fn cli_override_selects_signatures_base() {
         let _guard = DETECT_LOCK.lock().expect("detect lock poisoned");
 
-        let dir = tempfile::tempdir().unwrap();
+        let dir = fission_util::tempdir::tempdir().unwrap();
         let sig = dir.path().join("signatures");
         fs::create_dir_all(&sig).unwrap();
 
@@ -607,7 +607,7 @@ mod resource_bundle_tests {
 
         set_cli_resource_bundle_root(None);
 
-        let dir = tempfile::tempdir().unwrap();
+        let dir = fission_util::tempdir::tempdir().unwrap();
         let sig = dir.path().join("signatures");
         fs::create_dir_all(&sig).unwrap();
 
@@ -639,7 +639,7 @@ mod resource_bundle_tests {
     fn bundle_root_can_provide_sleigh_specs_and_ghidra_data() {
         let _guard = DETECT_LOCK.lock().expect("detect lock poisoned");
 
-        let dir = tempfile::tempdir().unwrap();
+        let dir = fission_util::tempdir::tempdir().unwrap();
         let ghidra_dir = dir.path().join("ghidra-data");
         let specs_dir = dir.path().join("sleigh-specs");
         fs::create_dir_all(&ghidra_dir).unwrap();
@@ -657,7 +657,7 @@ mod resource_bundle_tests {
     fn canonical_exe_resolves_pinned_generation_across_atomic_current_flip() {
         use std::os::unix::fs::symlink;
 
-        let dir = tempfile::tempdir().unwrap();
+        let dir = fission_util::tempdir::tempdir().unwrap();
         let prefix = fs::canonicalize(dir.path()).unwrap();
         let bin_dir = prefix.join("bin");
         let store = prefix.join("lib").join("fission");

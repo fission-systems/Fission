@@ -27,7 +27,7 @@ mod return_type;
 
 mod pointer_roles;
 pub(super) use pointer_roles::{
-    ScalarInductionEvidence, pointer_compare_peer_promotions,
+    ScalarInductionEvidence, collect_offset_temp_bases, pointer_compare_peer_promotions,
     pointer_compare_peer_promotions_with_evidence, scalar_induction_evidence,
     transitive_address_pointer_locals, transitive_address_pointer_locals_with_dependencies,
     transitive_address_pointer_locals_with_evidence,
@@ -1837,6 +1837,228 @@ mod tests {
                     if matches!(e2.as_ref(), PreHirExpr::Const(-1, _)))),
             "expected -1 const in select arms, got {rhs:?}"
         );
+    }
+
+    /// Narrowing the return to signed `int` rewrites `ulong` casts across the
+    /// whole body; it must not reach into the operands of a divide.
+    /// `(ulong)x / (ulong)y` is p-code `INT_DIV`; once `Div` is a single
+    /// operator those casts are the only record that it is unsigned, and
+    /// retyping them to `int` prints a signed `/`.
+    #[test]
+    fn signed_return_narrowing_keeps_unsigned_divide_operands() {
+        let u64_ty = NirType::Int {
+            bits: 64,
+            signed: false,
+        };
+        let i32_ty = NirType::Int {
+            bits: 32,
+            signed: true,
+        };
+        let unsigned_divide = |op| PreHirExpr::Binary {
+            op,
+            lhs: Box::new(PreHirExpr::Cast {
+                ty: u64_ty.clone(),
+                expr: Box::new(PreHirExpr::Var("param_1".into())),
+            }),
+            rhs: Box::new(PreHirExpr::Cast {
+                ty: u64_ty.clone(),
+                expr: Box::new(PreHirExpr::Var("param_2".into())),
+            }),
+            ty: u64_ty.clone(),
+        };
+        for op in [PreHirBinaryOp::Div, PreHirBinaryOp::Mod] {
+            let mut func = PreHirFunction {
+                name: "mixed_domain_divide".to_owned(),
+                int_param_offsets: Vec::new(),
+                params: vec![
+                    make_param("param_1", i32_ty.clone()),
+                    make_param("param_2", i32_ty.clone()),
+                ],
+                locals: vec![make_binding("xVar8"), make_binding("xVar9")],
+                return_type: u64_ty.clone(),
+                surface_return_type_name: None,
+                body: vec![
+                    make_assign("xVar9", unsigned_divide(op)),
+                    // signum-shaped join: the -1 arm is the signed evidence
+                    // that narrows the return to `int`.
+                    make_assign(
+                        "xVar8",
+                        PreHirExpr::Select {
+                            cond: Box::new(PreHirExpr::Var("c1".into())),
+                            then_expr: Box::new(PreHirExpr::Const(1, u64_ty.clone())),
+                            else_expr: Box::new(PreHirExpr::Const(4294967295, u64_ty.clone())),
+                            ty: u64_ty.clone(),
+                        },
+                    ),
+                    PreHirStmt::Return(Some(PreHirExpr::Var("xVar8".into()))),
+                ],
+                ..Default::default()
+            };
+            assert!(super::apply_type_inference_pass(&mut func));
+            assert_eq!(func.return_type, i32_ty, "{op:?}: narrowing must still run");
+            let PreHirStmt::Assign { rhs, .. } = &func.body[0] else {
+                panic!("expected assign, got {:?}", func.body[0]);
+            };
+            assert_eq!(
+                rhs,
+                &unsigned_divide(op),
+                "{op:?}: operand domain was rewritten"
+            );
+        }
+    }
+
+    /// A small unsigned constant operand of a comparison reads the same as
+    /// `int`, so the narrowing still retypes it (the flag-condition fold
+    /// relies on that); a constant outside `0..=i32::MAX` keeps its type.
+    #[test]
+    fn signed_return_narrowing_retypes_only_value_neutral_compare_constants() {
+        let u64_ty = NirType::Int {
+            bits: 64,
+            signed: false,
+        };
+        let i32_ty = NirType::Int {
+            bits: 32,
+            signed: true,
+        };
+        let compare = |value| PreHirExpr::Binary {
+            op: PreHirBinaryOp::SLe,
+            lhs: Box::new(PreHirExpr::Const(value, u64_ty.clone())),
+            rhs: Box::new(PreHirExpr::Var("param_1".into())),
+            ty: NirType::Bool,
+        };
+        let mut func = PreHirFunction {
+            name: "compare_constants".to_owned(),
+            int_param_offsets: Vec::new(),
+            params: vec![make_param("param_1", i32_ty.clone())],
+            locals: vec![
+                make_binding("xVar8"),
+                make_binding("xVar9"),
+                make_binding("xVar10"),
+            ],
+            return_type: u64_ty.clone(),
+            surface_return_type_name: None,
+            body: vec![
+                make_assign("xVar9", compare(0)),
+                make_assign("xVar10", compare(0x8000_0000)),
+                make_assign(
+                    "xVar8",
+                    PreHirExpr::Select {
+                        cond: Box::new(PreHirExpr::Var("c1".into())),
+                        then_expr: Box::new(PreHirExpr::Const(1, u64_ty.clone())),
+                        else_expr: Box::new(PreHirExpr::Const(4294967295, u64_ty.clone())),
+                        ty: u64_ty.clone(),
+                    },
+                ),
+                PreHirStmt::Return(Some(PreHirExpr::Var("xVar8".into()))),
+            ],
+            ..Default::default()
+        };
+        assert!(super::apply_type_inference_pass(&mut func));
+        assert_eq!(func.return_type, i32_ty);
+        let lhs_const = |stmt: &PreHirStmt| match stmt {
+            PreHirStmt::Assign {
+                rhs: PreHirExpr::Binary { lhs, .. },
+                ..
+            } => match lhs.as_ref() {
+                PreHirExpr::Const(value, ty) => (*value, ty.clone()),
+                other => panic!("expected const, got {other:?}"),
+            },
+            other => panic!("expected compare assign, got {other:?}"),
+        };
+        assert_eq!(lhs_const(&func.body[0]), (0, i32_ty));
+        assert_eq!(lhs_const(&func.body[1]), (0x8000_0000, u64_ty));
+    }
+
+    /// Inside an operand of a domain-reading operator, a value-neutral
+    /// constant is retyped at any depth, so `x - 0u == 0` and `x - 0 < 0`
+    /// stay structurally equal for the flag-condition folds; a cast in the
+    /// same operand keeps its type.
+    #[test]
+    fn signed_return_narrowing_retypes_nested_neutral_constants_only() {
+        let u32_ty = NirType::Int {
+            bits: 32,
+            signed: false,
+        };
+        let u64_ty = NirType::Int {
+            bits: 64,
+            signed: false,
+        };
+        let i32_ty = NirType::Int {
+            bits: 32,
+            signed: true,
+        };
+        let compare = PreHirExpr::Binary {
+            op: PreHirBinaryOp::Eq,
+            lhs: Box::new(PreHirExpr::Binary {
+                op: PreHirBinaryOp::Sub,
+                lhs: Box::new(PreHirExpr::Cast {
+                    ty: u64_ty.clone(),
+                    expr: Box::new(PreHirExpr::Var("param_1".into())),
+                }),
+                rhs: Box::new(PreHirExpr::Const(0, u32_ty.clone())),
+                ty: u64_ty.clone(),
+            }),
+            rhs: Box::new(PreHirExpr::Const(0, u32_ty.clone())),
+            ty: NirType::Bool,
+        };
+        let mut func = PreHirFunction {
+            name: "nested_compare_constants".to_owned(),
+            int_param_offsets: Vec::new(),
+            params: vec![make_param("param_1", i32_ty.clone())],
+            locals: vec![make_binding("xVar8"), make_binding("xVar9")],
+            return_type: u64_ty.clone(),
+            surface_return_type_name: None,
+            body: vec![
+                make_assign("xVar9", compare),
+                make_assign(
+                    "xVar8",
+                    PreHirExpr::Select {
+                        cond: Box::new(PreHirExpr::Var("c1".into())),
+                        then_expr: Box::new(PreHirExpr::Const(1, u64_ty.clone())),
+                        else_expr: Box::new(PreHirExpr::Const(4294967295, u64_ty.clone())),
+                        ty: u64_ty.clone(),
+                    },
+                ),
+                PreHirStmt::Return(Some(PreHirExpr::Var("xVar8".into()))),
+            ],
+            ..Default::default()
+        };
+        assert!(super::apply_type_inference_pass(&mut func));
+        assert_eq!(func.return_type, i32_ty);
+        let PreHirStmt::Assign {
+            rhs: PreHirExpr::Binary { lhs, rhs, .. },
+            ..
+        } = &func.body[0]
+        else {
+            panic!("expected compare assign, got {:?}", func.body[0]);
+        };
+        assert_eq!(**rhs, PreHirExpr::Const(0, i32_ty.clone()));
+        let PreHirExpr::Binary {
+            lhs: cast,
+            rhs: nested,
+            ..
+        } = lhs.as_ref()
+        else {
+            panic!("expected sub, got {lhs:?}");
+        };
+        assert_eq!(**nested, PreHirExpr::Const(0, i32_ty), "nested constant");
+        assert!(
+            matches!(cast.as_ref(), PreHirExpr::Cast { ty, .. } if *ty == u64_ty),
+            "the cast keeps its domain: {cast:?}"
+        );
+    }
+
+    #[test]
+    fn modular_operators_alone_are_domain_neutral() {
+        use PreHirBinaryOp::*;
+        for op in [Add, Sub, Mul, And, Or, Xor, Shl] {
+            assert!(!op.reads_operand_domain(), "{op:?}");
+        }
+        for op in [
+            Div, Mod, Shr, Sar, Eq, Ne, Lt, Le, Gt, Ge, SLt, SLe, SGt, SGe, LogicalAnd, LogicalOr,
+        ] {
+            assert!(op.reads_operand_domain(), "{op:?}");
+        }
     }
 
     /// saturating_add-style: multi-assign join temp with INT_MIN bit pattern.
