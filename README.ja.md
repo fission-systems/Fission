@@ -1,0 +1,190 @@
+<div align="center">
+
+<img src="https://raw.githubusercontent.com/fission-systems/Fission/main/image/fission-logo.svg" alt="Fission" width="760" />
+
+**エージェントとスクリプトのために作られた、バイナリ解析・逆コンパイル CLI。**
+
+[![CI](https://github.com/fission-systems/Fission/actions/workflows/ci.yml/badge.svg)](https://github.com/fission-systems/Fission/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/fission-systems/Fission?sort=semver)](https://github.com/fission-systems/Fission/releases/latest)
+[![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
+
+[English](README.md) · [한국어](README.ko.md) · **日本語** · [简体中文](README.zh-CN.md)
+
+</div>
+
+> この文書は [README.md](README.md) の翻訳です。内容が食い違う場合は英語版が正となります。
+
+---
+
+Fission は ELF・PE・Mach-O バイナリを C に逆コンパイルします。機械語は Ghidra の
+Sleigh プロセッサ仕様で lift し、それ以降(IR、型復元、制御フローの構造化、
+C 出力)はすべて Fission 自身の Rust コードが担います。インターフェースは
+`fission_cli` コマンドラインのみで、エージェントやスクリプト向けにバージョン管理
+された JSON 契約を備えています。GUI は意図的に持ちません。
+
+<p align="center">
+  <img src="docs/assets/demo/fission-demo.gif" alt="小さな x86-64 Linux サンプルに対する fission_cli の実行: info、list、switch・構造体アクセス・ループの逆コンパイル、同じ呼び出しの JSON 出力" width="900" />
+</p>
+
+現在の CLI を編集なしで実際に実行した画面です。サンプルのソース、ビルドスクリプト、
+録画スクリプトは [`docs/assets/demo/`](docs/assets/demo/) にあります。
+
+## インストール
+
+**Homebrew**(macOS、Linux):
+
+```bash
+brew install fission-systems/tap/fission-cli
+```
+
+**インストールスクリプト**(macOS、Linux、Android/Termux)。`~/.local` に
+インストールし、ダウンロードの SHA-256 を検証します。`FISSION_PREFIX` で
+インストール先を、`FISSION_VERSION` でリリースタグを指定できます。
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/fission-systems/Fission/main/install.sh | sh
+```
+
+**リリースアーカイブ**は 6 ターゲット分が
+[リリースページ](https://github.com/fission-systems/Fission/releases/latest)に
+あります:Linux x86-64・arm64、Android arm64(Termux)、macOS Apple silicon・Intel、
+Windows x64。任意の場所に展開して `bin/fission_cli` を実行すると、隣の
+`share/fission/` を見つけて使います。Android では見つけられないため、
+`--resource-root <prefix>/share/fission` を渡してください。
+
+**Cargo** はソースからビルドします。プロセッサ仕様とシグネチャ(約 100 MB)は
+crates.io には大きすぎるため、対応するリリースから取得します:
+
+```bash
+TAG=$(curl -fsSL https://api.github.com/repos/fission-systems/Fission/releases/latest \
+  | sed -n 's/.*"tag_name": *"\([^"]*\)".*/\1/p')
+cargo install --locked --git https://github.com/fission-systems/Fission --tag "$TAG" fission-cli
+mkdir -p ~/.cargo/share/fission
+curl -fsSL "https://github.com/fission-systems/Fission/releases/download/$TAG/fission-resources.tar.gz" \
+  | tar -xz -C ~/.cargo/share/fission
+```
+
+`fission_cli resources status` で、リソースをどこで見つけたかを確認できます。
+
+## クイックスタート
+
+```c
+// hello.c
+#include <stdio.h>
+#include <stdlib.h>
+
+int sum_to(int n)
+{
+    int s = 0;
+    for (int i = 0; i <= n; i++)
+        s += i;
+    return s;
+}
+
+int main(int argc, char **argv)
+{
+    printf("%d\n", sum_to(argc > 1 ? atoi(argv[1]) : 10));
+    return 0;
+}
+```
+
+x86-64 Linux 向けに `-O1` でコンパイルしたもの(`zig cc -target x86_64-linux-gnu -O1 -fno-inline -o hello hello.c`。
+zig 0.15.2。どのコンパイラでも動き、アドレスは環境によって変わります):
+
+```text
+$ fission_cli info hello
+║ Format:     ELF64                                          ║
+║ Arch:       x86 64-bit (default)                           ║
+║ Language:   x86:LE:64:default  /  gcc                      ║
+║ Entry:      0x10014b0                                      ║
+
+$ fission_cli list hello
+Functions (5):
+           Address      Size  Name
+────────────────────────────────────────────────────────────
+  0x0000010014b0      43  _start [export]
+  0x0000010014e0      28  sum_to [export]
+  0x000001001500      52  main [export]
+  0x000001001540     102  __libc_csu_init [export]
+  0x0000010015b0       6  __libc_csu_fini [export]
+
+$ fission_cli decomp hello --name sum_to --no-header
+int sum_to(int n)
+{
+    if (n >= 0) {
+        return (uint)((n - 1) * n >> 1) + n;
+    } else {
+        return 0;
+    }
+}
+```
+
+コンパイラはループを閉じた式に置き換えており、出力はソースではなくバイナリが実際に
+行うことを示します。`decomp hello --all` で全関数を、`disasm` で命令を表示します。
+
+相互参照、コールグラフ、パッチ、スクリプト、エミュレータのサンドボックス、
+デバッグ、そして逆コンパイル結果をエミュレートした機械語と照合する `verify` まで、
+すべてのコマンドは [`docs/CLI.md`](docs/CLI.md) にあります。
+
+## エージェント・スクリプト向け
+
+`--contract v1` と `--json` を付けると、stdout に JSON エンベロープを 1 つと、
+型付きの終了コード(0 ok、1 failed、2 usage、3 input、4 partial、5 timeout、
+6 environment、70 internal)を返します:
+
+```bash
+fission_cli --contract v1 decomp hello --name sum_to --json
+```
+
+`fission_cli schema` はエンベロープの JSON Schema を、`fission_cli schema
+--error-codes` は安定したエラーコード一覧を、`fission_cli skill` はバイナリに
+組み込まれた利用ガイドを出力します。契約の仕様は
+[`docs/CLI.md`](docs/CLI.md#machine-contract---contract-v1)、スキーマは
+[`docs/schemas/`](docs/schemas/) にあります。
+
+## 対応フォーマット
+
+ELF、PE、Mach-O、および `--language` と `--base` で読む raw イメージ
+(ファームウェア、シェルコード)。ELF x86-64・x86-32・ARM32 と PE x64・x86 は
+テスト済みで、AArch64 も FreshBench のコーパスに含まれます。Sleigh が記述する
+その他のアーキテクチャはベストエフォートで
+読み込み・逆コンパイルできます。計測したサポート表は
+[`docs/roadmap/1.0-criteria.md`](docs/roadmap/1.0-criteria.md#support-matrix-measured-2026-11-13)
+にあります。
+
+## 仕組みと計測
+
+ローダー → 静的ファクト → Sleigh による p-code への lift → SSA・正規化・構造化 →
+1 本の C ツリー。Fission は Sleigh 仕様を入力データとして読むだけで Ghidra を
+実行せず、Ghidra は参考であって正しさの判定基準(oracle)ではありません
+([ADR 0017](docs/adr/0017-ghidra-is-not-an-oracle.md))。クレートと担当範囲は
+[`docs/PROJECT_MAP.md`](docs/PROJECT_MAP.md)、設計は
+[`docs/architecture/ARCHITECTURE.md`](docs/architecture/ARCHITECTURE.md) にあります。
+
+出力品質は [FreshBench](docs/BENCHMARK_FRESHBENCH.md) で計測し、意味的な正しさは
+実行によって別途検査します(`verify` とエミュレータとの差分テスト、
+[`docs/EVALUATION.md`](docs/EVALUATION.md))。リリースノートは
+[`docs/changelog/`](docs/changelog/) にあります。
+
+## コントリビュート
+
+まず [`CONTRIBUTING.md`](CONTRIBUTING.md) と [`AGENTS.md`](AGENTS.md) を読んで
+ください。逆コンパイル出力への変更は、合成テストが通るかではなく、実際の
+バイナリでの計測によって判断します。
+
+```bash
+cargo build -p fission-cli --release
+cargo nextest run --workspace
+cargo fmt --all --check
+```
+
+Android arm64(Termux)ビルドを提供してくれた [@cingxcong](https://github.com/cingxcong) に感謝します([#1458](https://github.com/fission-systems/Fission/pull/1458))。
+
+Fission は信頼できないバイナリを読みます。サンプルの取り扱いルールは
+[`docs/MALWARE_SAMPLE_POLICY.md`](docs/MALWARE_SAMPLE_POLICY.md) にあり、
+脆弱性は [`SECURITY.md`](SECURITY.md) に従って非公開で報告してください。
+
+## ライセンス
+
+Apache-2.0。[`LICENSE`](LICENSE)、[`NOTICE`](NOTICE)、
+[`THIRD_PARTY.md`](THIRD_PARTY.md) を参照してください。

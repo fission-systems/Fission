@@ -247,6 +247,40 @@ pub fn is_instruction_local_branch(
             }))
 }
 
+/// For each op of `block`, whether an instruction-local branch of the block
+/// transfers control to it.
+///
+/// Such an op is a merge point in the middle of the block: it is reached by
+/// falling through from the op before it and by the jump. A forward target
+/// ends a region that only some executions run; a backward target heads a
+/// region that runs again. A block-local analysis scanning the ops in layout
+/// order therefore cannot carry a fact across one -- what it learned on the
+/// way down did not necessarily happen, or no longer holds on the next pass.
+///
+/// A skip to the end of the block (see
+/// [`same_block_forward_branch_target_op_idx`]) has no target op and sets no
+/// flag: the region it guards runs to the block's last op.
+pub fn instruction_local_branch_targets(block: &crate::pcode::PcodeBasicBlock) -> Vec<bool> {
+    let mut is_target = vec![false; block.ops.len()];
+    for (op_idx, op) in block.ops.iter().enumerate() {
+        if !matches!(op.opcode, PcodeOpcode::Branch | PcodeOpcode::CBranch) {
+            continue;
+        }
+        let Some(target) = op.inputs.first() else {
+            continue;
+        };
+        let forward =
+            same_block_forward_branch_target_op_idx(block, op_idx, block.ops.len(), op, target);
+        let backward = same_block_backward_branch_target_op_idx(block, op_idx, op, target);
+        for target_idx in forward.into_iter().chain(backward) {
+            if let Some(flag) = is_target.get_mut(target_idx) {
+                *flag = true;
+            }
+        }
+    }
+    is_target
+}
+
 /// Resolve a branch back to an earlier op of the same instruction, the loop
 /// edge SLEIGH emits for instructions that iterate internally (x86 `BSR`,
 /// `BSF`, `TZCNT`, `LZCNT`).
