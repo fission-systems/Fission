@@ -125,6 +125,8 @@ class ProbeTests(unittest.TestCase):
         self.assertEqual(probe_mod.overspecified(
             {"expect": [{"stdout": "contains", "value": "secret(uVar3);"}]}), ["uVar3"])
         self.assertEqual(probe_mod.overspecified(
+            {"expect": [{"stdout": "not_contains", "value": "uchar tmp_1003a00;"}]}), ["tmp_1003a00"])
+        self.assertEqual(probe_mod.overspecified(
             {"expect": [{"stdout": "not_contains", "value": "halt_baddata"}]}), [])
 
     def test_evidence_tier(self):
@@ -186,6 +188,8 @@ class GateTests(unittest.TestCase):
                             "expect": [{"path": "outcome", "op": "eq", "value": "equivalent"}]})
         r = self.gate(o, {"decomp": [b"x"], "verify": [{"outcome": "diverged"}]})
         self.assertEqual((r["verdict"], r["evidence"]), ("admitted", "verifier"))
+        self.assertTrue(r["split_predicate"])
+        self.assertFalse(self.gate(obs(), {"list": [{"functions": [{}]}]})["split_predicate"])
 
     def test_round_counts_every_verdict(self):
         obs_list = [obs("r001-t-1"), obs("r001-t-2", category="nope")]

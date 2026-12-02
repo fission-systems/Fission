@@ -87,6 +87,12 @@ def gate_one(obs: dict, cli: str, targets: dict, runner=probe_mod.spawn) -> dict
     out["probe_id"] = probe_mod.probe_id(probe)
     out["acceptance_id"] = probe_mod.probe_id(accept)
     out["evidence"] = strongest(probe_mod.evidence_tier(probe), probe_mod.evidence_tier(accept))
+    # A probe and an acceptance on different subcommands can each be true about
+    # *different* defects (round 1: a decomp spelling probe paired with a verify
+    # divergence caused by an unrelated dropped call). Not a rejection -- a
+    # verifier acceptance is the strongest kind -- but the builder must know the
+    # two arms may not describe one defect.
+    out["split_predicate"] = probe_mod.subcommand(probe["cmd"]) != probe_mod.subcommand(accept["cmd"])
     names = probe_mod.overspecified(probe) + probe_mod.overspecified(accept)
     if names:
         return {**out, "verdict": "overspecified",

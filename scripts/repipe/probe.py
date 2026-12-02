@@ -85,7 +85,7 @@ NUM_OPS = frozenset({"le", "ge"})
 AUTONAME = re.compile(
     r"\b(?:[a-z]{1,3}Var\d+|FUN_[0-9A-Fa-f]{4,}|sub_[0-9A-Fa-f]{4,}|DAT_[0-9A-Fa-f]{4,}"
     r"|LAB_[0-9A-Fa-f]{4,}|local_[0-9A-Fa-f]+|param_\d+|in_[a-z]{2,4}\d*|unaff_[a-z0-9]+"
-    r"|extraout_[a-z0-9]+|fission_agg\d+)\b"
+    r"|extraout_[a-z0-9]+|fission_agg\d+|tmp_[0-9A-Fa-f]{4,})\b"
 )
 
 
