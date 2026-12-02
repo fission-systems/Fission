@@ -1,0 +1,124 @@
+//! Ctrl+C handling without an external crate.
+//!
+//! [`set_flag_on_interrupt`] makes Ctrl+C (SIGINT on Unix; CTRL_C_EVENT and
+//! CTRL_BREAK_EVENT on Windows) set a `'static` [`AtomicBool`] instead of
+//! terminating the process. The handler does nothing but an atomic store,
+//! which is async-signal-safe, so no helper thread or self-pipe is needed.
+//!
+//! On Unix the handler is installed with `SA_RESTART`, so a system call the
+//! signal interrupts is restarted rather than failing with `EINTR`.
+//! Installing again replaces the flag; only one flag is active at a time.
+
+use std::io;
+use std::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
+
+static FLAG: AtomicPtr<AtomicBool> = AtomicPtr::new(std::ptr::null_mut());
+
+fn raise_flag() {
+    let flag = FLAG.load(Ordering::SeqCst);
+    if !flag.is_null() {
+        // SAFETY: only `'static` references are ever stored in FLAG.
+        unsafe { (*flag).store(true, Ordering::Relaxed) };
+    }
+}
+
+/// Route Ctrl+C to `flag` (set to `true`) for the rest of the process.
+pub fn set_flag_on_interrupt(flag: &'static AtomicBool) -> io::Result<()> {
+    FLAG.store(
+        flag as *const AtomicBool as *mut AtomicBool,
+        Ordering::SeqCst,
+    );
+    install()
+}
+
+#[cfg(unix)]
+fn install() -> io::Result<()> {
+    extern "C" fn on_sigint(_signal: libc::c_int) {
+        raise_flag();
+    }
+    // SAFETY: a zeroed sigaction is a valid starting value; every field the
+    // kernel reads is set below.
+    unsafe {
+        let mut action: libc::sigaction = std::mem::zeroed();
+        action.sa_sigaction = on_sigint as extern "C" fn(libc::c_int) as libc::sighandler_t;
+        action.sa_flags = libc::SA_RESTART;
+        libc::sigemptyset(&mut action.sa_mask);
+        if libc::sigaction(libc::SIGINT, &action, std::ptr::null_mut()) != 0 {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn install() -> io::Result<()> {
+    const CTRL_C_EVENT: u32 = 0;
+    const CTRL_BREAK_EVENT: u32 = 1;
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn SetConsoleCtrlHandler(
+            handler: Option<unsafe extern "system" fn(u32) -> i32>,
+            add: i32,
+        ) -> i32;
+    }
+
+    unsafe extern "system" fn on_ctrl(event: u32) -> i32 {
+        match event {
+            CTRL_C_EVENT | CTRL_BREAK_EVENT => {
+                raise_flag();
+                1
+            }
+            _ => 0,
+        }
+    }
+
+    static INSTALLED: AtomicBool = AtomicBool::new(false);
+    if INSTALLED.swap(true, Ordering::SeqCst) {
+        return Ok(());
+    }
+    // SAFETY: `on_ctrl` has the PHANDLER_ROUTINE signature and lives forever.
+    if unsafe { SetConsoleCtrlHandler(Some(on_ctrl), 1) } == 0 {
+        INSTALLED.store(false, Ordering::SeqCst);
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+#[cfg(not(any(unix, windows)))]
+fn install() -> io::Result<()> {
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "Ctrl+C handling is not supported on this platform",
+    ))
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    // One test: the handler and FLAG are process-wide, so two tests running
+    // on parallel threads would race on which flag is installed.
+    #[test]
+    fn sigint_sets_the_flag_with_sa_restart_and_does_not_terminate() {
+        static FLAG_UNDER_TEST: AtomicBool = AtomicBool::new(false);
+        set_flag_on_interrupt(&FLAG_UNDER_TEST).expect("install handler");
+
+        let mut current: libc::sigaction = unsafe { std::mem::zeroed() };
+        assert_eq!(
+            unsafe { libc::sigaction(libc::SIGINT, std::ptr::null(), &mut current) },
+            0
+        );
+        assert_ne!(current.sa_flags & libc::SA_RESTART, 0);
+        assert_ne!(current.sa_sigaction, libc::SIG_DFL);
+
+        assert!(!FLAG_UNDER_TEST.load(Ordering::SeqCst));
+        // raise() delivers the signal to this thread before it returns.
+        assert_eq!(unsafe { libc::raise(libc::SIGINT) }, 0);
+        assert!(FLAG_UNDER_TEST.load(Ordering::SeqCst));
+        // A second Ctrl+C is handled the same way: the process is still here.
+        FLAG_UNDER_TEST.store(false, Ordering::SeqCst);
+        assert_eq!(unsafe { libc::raise(libc::SIGINT) }, 0);
+        assert!(FLAG_UNDER_TEST.load(Ordering::SeqCst));
+    }
+}

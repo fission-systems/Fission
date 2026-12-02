@@ -21,6 +21,7 @@ Canonical subcommands (the source of truth is `CANONICAL_SUBCOMMANDS` in
 | Changes and decisions | `patch`, `db` | CLI (`patch`), `fission-project` (`db`) |
 | Batch | `inventory {program-metadata, function-facts, preview-candidates}` | `fission-static`, `fission-analysis-db` |
 | Dynamic | `sandbox`, `call`, `debug` (+ `debug session`), `verify` | `fission-emulator`, `fission-dynamic`, `fission-dir` |
+| Runtime evidence | `evidence {import, explain}` | `fission-analysis-kernel`, `fission-evidence` |
 | Experimental | `quotient` | `fission-quotient` (RFC #1093) |
 | Scripting | `script {check, run}` | `fission-script` |
 | Environment and contract | `resources status`, `languages`, `schema`, `skill` | `fission-core`, `fission-sleigh` |
@@ -33,6 +34,10 @@ command parses and does not read (`--compiler-id`, `--profile`, `--format`,
 `--engine`).
 
 The [CLI reference](../../docs/CLI.md) documents each command and its JSON.
+A new subcommand must be added to its summary table: `tests/docs_command_drift_cli.rs`
+compares the table with `fission_cli --help`, and `src/cli/skill.rs` checks
+every documented `fission_cli` line against the parser. What the CLI does not
+expose, and why, is in [CLI_SURFACE_AUDIT.md](../../docs/CLI_SURFACE_AUDIT.md).
 
 Legacy flat invocations are still supported as deprecated compatibility shims. They must normalize into the same internal execution path instead of creating a second behavior path.
 

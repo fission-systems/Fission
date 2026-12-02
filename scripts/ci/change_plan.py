@@ -39,6 +39,7 @@ PREMERGE = (
     "scripts/macos/", ".github/fixtures/",
     ".github/workflows/reusable-base-head.yml", "scripts/ci/output_diff.py",
     "scripts/ci/speed_compare.py", "scripts/ci/base_sha.py",
+    ".github/verify-gate/", "scripts/ci/verify_gate.py", ".github/actions/setup-z3/",
 )
 # What the native single-instruction differential checks: the SLEIGH lift
 # (runtime and specs) and the p-code interpreter that executes it, with what
@@ -53,6 +54,17 @@ NATIVE_DIFF = (
     "crates/fission-emulator/tests/native_differential/",
     ".github/workflows/native-differential.yml",
 )
+# What `fission_cli verify` exercises on the gate's fixtures: the decompiler
+# that produced the code, the loader and static facts it starts from, the
+# PreHIR/HIR evaluators and harness (fission-dir), the emulator that runs the
+# machine code, the solver of the symbolic tier and the CLI around them.
+# (DECOMPILER's benchmark scripts and configs do not change its results.)
+VERIFY = tuple(path for path in DECOMPILER if path.startswith(("crates/", "utils/"))) + (
+    "crates/fission-dir/", "crates/fission-emulator/", "crates/fission-solver/",
+    "crates/fission-static/", "crates/fission-loader/", "crates/fission-core/",
+    "crates/fission-cli/",
+)
+
 # The nightly full-corpus sweep cannot run on a PR; one binary through the same
 # jobs proves the download, decompile and scoring path still works.
 SWEEP = (
@@ -171,6 +183,9 @@ def plan(paths: list[str], event: str) -> tuple[str, dict[str, bool]]:
     before_merge = event in {"pull_request", "merge_group"}
     lanes = before_merge and any(path.startswith(PREMERGE) for path in paths)
     native = full or lanes or any(path.startswith(DEBUGGER) for path in paths)
+    decomp_corpus = lanes or before_merge and (full or any(path.startswith(DECOMPILER) for path in paths))
+    loader_fixtures = lanes or before_merge and (full or any(path.startswith("crates/fission-loader/") for path in paths))
+    verify_gate = lanes or before_merge and (full or any(path.startswith(VERIFY) for path in paths))
     return lane, {
         "run_doc_checks": event == "workflow_dispatch" or any(
             path in DOC_ROOT or path.startswith(DOC_CHECKS) for path in paths
@@ -194,8 +209,12 @@ def plan(paths: list[str], event: str) -> tuple[str, dict[str, bool]]:
         "run_platform_debugger": native and before_merge,
         "run_solver_diff": lanes or before_merge and (full or any(path.startswith("crates/fission-solver/") for path in paths)),
         "run_native_diff": lanes or before_merge and (full or any(path.startswith(NATIVE_DIFF) for path in paths)),
-        "run_loader_fixtures": lanes or before_merge and (full or any(path.startswith("crates/fission-loader/") for path in paths)),
-        "run_decomp_corpus": lanes or before_merge and (full or any(path.startswith(DECOMPILER) for path in paths)),
+        "run_loader_fixtures": loader_fixtures,
+        "run_decomp_corpus": decomp_corpus,
+        "run_verify_gate": verify_gate,
+        # The one Linux CLI those three run; on a main push it runs only to
+        # save the Rust cache pull requests restore (ci.yml release-cli).
+        "run_release_cli": decomp_corpus or loader_fixtures or verify_gate or (event == "push" and rust),
         "run_package_check": before_merge and any(path.startswith(RELEASE) for path in paths),
         "run_sweep_smoke": before_merge and any(path.startswith(SWEEP) for path in paths),
         "run_sccache_fallback": event == "workflow_dispatch" or any(

@@ -15,7 +15,7 @@ use crate::debug::traits::ExecutionBackend;
 use crate::debug::types::{Breakpoint, DebugState, DebugStatus, ProcessInfo, RegisterState};
 use fission_core::{FissionError, Result as FissionResult};
 
-use crossbeam_channel::{Receiver, Sender};
+use std::sync::mpsc::{Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
@@ -945,7 +945,7 @@ impl WindowsDebugger {
 /// Start debug event loop for the attached process (legacy channel-based API).
 ///
 /// Spawns a background thread that polls for Win32 debug events, translates
-/// them into [`DebugEvent`] values, and sends them through a crossbeam channel.
+/// them into [`DebugEvent`] values, and sends them through a channel.
 ///
 /// > **Prefer** [`WindowsDebugger::poll_event`] for new code — it keeps
 /// > `DebugState` synchronized automatically.

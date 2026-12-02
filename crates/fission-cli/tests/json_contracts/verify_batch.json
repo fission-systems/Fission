@@ -3,7 +3,7 @@
     "verify",
     "crates/fission-dir/testdata/ground_truth_fixture.elf",
     "--addresses-file",
-    "$TMP/fission-contract-57403-verify-batch/addrs.txt",
+    "$TMP/fission-contract-33783-verify-batch/addrs.txt",
     "--tier",
     "concrete"
   ],
@@ -15,7 +15,25 @@
           "category": "string",
           "checked": "number",
           "detail": "string",
-          "reason": "string"
+          "proved": "bool",
+          "reason": "string",
+          "sample_status": "string",
+          "samples": {
+            "object": {
+              "agreed": "number",
+              "asymmetric_error_reasons": {
+                "object": {}
+              },
+              "asymmetric_errors": "number",
+              "comparable": "number",
+              "divergent": "number",
+              "requested": "number",
+              "symmetric_error_reasons": {
+                "object": {}
+              },
+              "symmetric_errors": "number"
+            }
+          }
         }
       },
       "name": "string",

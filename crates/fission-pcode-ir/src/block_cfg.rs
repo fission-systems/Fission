@@ -247,6 +247,40 @@ pub fn is_instruction_local_branch(
             }))
 }
 
+/// For each op of `block`, whether an instruction-local branch of the block
+/// transfers control to it.
+///
+/// Such an op is a merge point in the middle of the block: it is reached by
+/// falling through from the op before it and by the jump. A forward target
+/// ends a region that only some executions run; a backward target heads a
+/// region that runs again. A block-local analysis scanning the ops in layout
+/// order therefore cannot carry a fact across one -- what it learned on the
+/// way down did not necessarily happen, or no longer holds on the next pass.
+///
+/// A skip to the end of the block (see
+/// [`same_block_forward_branch_target_op_idx`]) has no target op and sets no
+/// flag: the region it guards runs to the block's last op.
+pub fn instruction_local_branch_targets(block: &crate::pcode::PcodeBasicBlock) -> Vec<bool> {
+    let mut is_target = vec![false; block.ops.len()];
+    for (op_idx, op) in block.ops.iter().enumerate() {
+        if !matches!(op.opcode, PcodeOpcode::Branch | PcodeOpcode::CBranch) {
+            continue;
+        }
+        let Some(target) = op.inputs.first() else {
+            continue;
+        };
+        let forward =
+            same_block_forward_branch_target_op_idx(block, op_idx, block.ops.len(), op, target);
+        let backward = same_block_backward_branch_target_op_idx(block, op_idx, op, target);
+        for target_idx in forward.into_iter().chain(backward) {
+            if let Some(flag) = is_target.get_mut(target_idx) {
+                *flag = true;
+            }
+        }
+    }
+    is_target
+}
+
 /// Resolve a branch back to an earlier op of the same instruction, the loop
 /// edge SLEIGH emits for instructions that iterate internally (x86 `BSR`,
 /// `BSF`, `TZCNT`, `LZCNT`).
@@ -489,6 +523,221 @@ pub fn structuring_cfg_edges(pcode: &PcodeFunction) -> Vec<crate::cfg::AddressEd
     edges.sort_unstable();
     edges.dedup();
     edges
+}
+
+/// One strongly connected component in a reachable CFG condensation DAG.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SccComponent {
+    /// Block indices belonging to this SCC in deterministic intra-SCC reverse post-order.
+    pub nodes: Vec<usize>,
+    /// `true` when this component contains a cycle (`nodes.len() > 1` or a self-loop `u -> u`).
+    pub is_cyclic: bool,
+}
+
+/// Reachable strongly-connected-component condensation of a directed CFG.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReachableSccCondensation {
+    /// Strongly connected components in topological order starting from the entry SCC.
+    pub components: Vec<SccComponent>,
+    /// Maps each block index to its component index in [`Self::components`], or `None` if unreachable.
+    pub component_of: Vec<Option<usize>>,
+    /// Number of reachable nodes starting from the entry node.
+    pub reachable_nodes: usize,
+    /// Number of in-bounds directed edges originating from reachable nodes.
+    pub reachable_edges: usize,
+}
+
+impl ReachableSccCondensation {
+    /// Approximate heap memory retained by this condensation in bytes.
+    pub fn estimated_memory_bytes(&self) -> usize {
+        std::mem::size_of::<Self>()
+            + self.component_of.capacity() * std::mem::size_of::<Option<usize>>()
+            + self.components.capacity() * std::mem::size_of::<SccComponent>()
+            + self
+                .components
+                .iter()
+                .map(|c| c.nodes.capacity() * std::mem::size_of::<usize>())
+                .sum::<usize>()
+    }
+}
+
+/// Computes the reachable SCC condensation of a CFG in iterative `O(V + E)` time and `O(V)` space.
+///
+/// Out-of-bounds successor targets (`>= node_count`) are ignored. Returned components are ordered
+/// topologically from the entry component (`component_of[entry] == Some(0)` when valid), and nodes
+/// inside cyclic components are ordered in deterministic reverse post-order starting from sorted
+/// component entry headers.
+pub fn compute_reachable_scc_condensation(
+    node_count: usize,
+    entry: usize,
+    successors: &[Vec<usize>],
+) -> ReachableSccCondensation {
+    if node_count == 0 || entry >= node_count || successors.len() < node_count {
+        return ReachableSccCondensation {
+            components: Vec::new(),
+            component_of: vec![None; node_count],
+            reachable_nodes: 0,
+            reachable_edges: 0,
+        };
+    }
+
+    struct TarjanFrame {
+        node: usize,
+        edge_idx: usize,
+    }
+
+    let mut index_of = vec![None; node_count];
+    let mut lowlink = vec![0usize; node_count];
+    let mut on_stack = vec![false; node_count];
+    let mut scc_stack = Vec::new();
+    let mut dfs_stack = Vec::new();
+    let mut raw_components: Vec<Vec<usize>> = Vec::new();
+    let mut next_index = 0usize;
+    let mut reachable_nodes = 0usize;
+    let mut reachable_edges = 0usize;
+
+    index_of[entry] = Some(0);
+    lowlink[entry] = 0;
+    next_index = 1;
+    reachable_nodes = 1;
+    on_stack[entry] = true;
+    scc_stack.push(entry);
+    dfs_stack.push(TarjanFrame {
+        node: entry,
+        edge_idx: 0,
+    });
+
+    while let Some(top) = dfs_stack.last_mut() {
+        let u = top.node;
+        let succs = &successors[u];
+        if top.edge_idx < succs.len() {
+            let v = succs[top.edge_idx];
+            top.edge_idx += 1;
+            if v >= node_count {
+                continue;
+            }
+            reachable_edges += 1;
+            if index_of[v].is_none() {
+                let idx = next_index;
+                next_index += 1;
+                index_of[v] = Some(idx);
+                lowlink[v] = idx;
+                on_stack[v] = true;
+                scc_stack.push(v);
+                reachable_nodes += 1;
+                dfs_stack.push(TarjanFrame {
+                    node: v,
+                    edge_idx: 0,
+                });
+            } else if on_stack[v] {
+                if let Some(v_idx) = index_of[v] {
+                    lowlink[u] = lowlink[u].min(v_idx);
+                }
+            }
+        } else {
+            let u_low = lowlink[u];
+            let u_idx = index_of[u].unwrap_or(0);
+            dfs_stack.pop();
+            if let Some(parent) = dfs_stack.last() {
+                lowlink[parent.node] = lowlink[parent.node].min(u_low);
+            }
+            if u_low == u_idx {
+                let mut component = Vec::new();
+                while let Some(w) = scc_stack.pop() {
+                    on_stack[w] = false;
+                    component.push(w);
+                    if w == u {
+                        break;
+                    }
+                }
+                raw_components.push(component);
+            }
+        }
+    }
+
+    // Tarjan emits SCCs in reverse topological order; reversing puts entry first.
+    raw_components.reverse();
+
+    let mut component_of = vec![None; node_count];
+    for (comp_idx, nodes) in raw_components.iter().enumerate() {
+        for &node in nodes {
+            component_of[node] = Some(comp_idx);
+        }
+    }
+
+    let mut scc_entries = vec![Vec::new(); raw_components.len()];
+    if let Some(entry_comp) = component_of[entry] {
+        scc_entries[entry_comp].push(entry);
+    }
+    for u in 0..node_count {
+        let Some(cu) = component_of[u] else {
+            continue;
+        };
+        for &v in &successors[u] {
+            if v < node_count {
+                if let Some(cv) = component_of[v] {
+                    if cu != cv {
+                        scc_entries[cv].push(v);
+                    }
+                }
+            }
+        }
+    }
+
+    let mut rpo_seen = vec![false; node_count];
+    let mut rpo_stack: Vec<(usize, usize)> = Vec::new();
+    let mut components = Vec::with_capacity(raw_components.len());
+
+    for (comp_idx, mut nodes) in raw_components.into_iter().enumerate() {
+        if nodes.len() <= 1 {
+            let is_cyclic = nodes
+                .first()
+                .is_some_and(|&u| successors[u].iter().any(|&v| v == u));
+            components.push(SccComponent { nodes, is_cyclic });
+            continue;
+        }
+
+        nodes.sort_unstable();
+        let entries = &mut scc_entries[comp_idx];
+        entries.sort_unstable();
+        entries.dedup();
+
+        let mut postorder = Vec::with_capacity(nodes.len());
+        for start in entries.iter().copied().chain(nodes.iter().copied()) {
+            if rpo_seen[start] {
+                continue;
+            }
+            rpo_seen[start] = true;
+            rpo_stack.push((start, 0));
+            while let Some((u, edge_idx)) = rpo_stack.last_mut() {
+                let succs = &successors[*u];
+                if *edge_idx < succs.len() {
+                    let v = succs[*edge_idx];
+                    *edge_idx += 1;
+                    if v < node_count && component_of[v] == Some(comp_idx) && !rpo_seen[v] {
+                        rpo_seen[v] = true;
+                        rpo_stack.push((v, 0));
+                    }
+                } else {
+                    if let Some((finished, _)) = rpo_stack.pop() {
+                        postorder.push(finished);
+                    }
+                }
+            }
+        }
+        postorder.reverse();
+        components.push(SccComponent {
+            nodes: postorder,
+            is_cyclic: true,
+        });
+    }
+
+    ReachableSccCondensation {
+        components,
+        component_of,
+        reachable_nodes,
+        reachable_edges,
+    }
 }
 
 #[cfg(test)]
@@ -800,5 +1049,75 @@ mod indirect_successor_tests {
                 to: 0x1020,
             }]
         );
+    }
+}
+
+#[cfg(test)]
+mod scc_condensation_tests {
+    use super::*;
+
+    #[test]
+    fn long_15k_acyclic_chain_is_iterative_and_topological() {
+        let n = 15_000usize;
+        let successors: Vec<Vec<usize>> = (0..n)
+            .map(|i| if i + 1 < n { vec![i + 1] } else { vec![] })
+            .collect();
+
+        let cond = compute_reachable_scc_condensation(n, 0, &successors);
+        assert_eq!(cond.reachable_nodes, n);
+        assert_eq!(cond.reachable_edges, n - 1);
+        assert_eq!(cond.components.len(), n);
+        assert!(cond.components.iter().all(|c| !c.is_cyclic));
+        for i in 0..n {
+            assert_eq!(cond.component_of[i], Some(i));
+            assert_eq!(cond.components[i].nodes, vec![i]);
+        }
+    }
+
+    #[test]
+    fn diamond_nested_loop_self_loop_and_irreducible_sccs_order_correctly() {
+        // 0 -> {1, 2}
+        // 1 <-> 2 (irreducible 2-entry loop), 1 -> 1 (self-edge irrelevant), 2 -> 3
+        // 3 -> 3 (singleton self-loop), 3 -> 4 (exit)
+        // 5 -> 6 (unreachable)
+        let successors = vec![
+            vec![1, 2],
+            vec![2],
+            vec![1, 3],
+            vec![3, 4],
+            vec![],
+            vec![6],
+            vec![5],
+        ];
+        let cond = compute_reachable_scc_condensation(7, 0, &successors);
+        assert_eq!(cond.reachable_nodes, 5);
+        assert_eq!(cond.component_of[5], None);
+        assert_eq!(cond.component_of[6], None);
+
+        assert_eq!(cond.components.len(), 4);
+        assert_eq!(cond.components[0].nodes, vec![0]);
+        assert!(!cond.components[0].is_cyclic);
+
+        assert!(cond.components[1].is_cyclic);
+        assert_eq!(cond.components[1].nodes.len(), 2);
+        assert!(cond.components[1].nodes.contains(&1));
+        assert!(cond.components[1].nodes.contains(&2));
+
+        assert_eq!(cond.components[2].nodes, vec![3]);
+        assert!(cond.components[2].is_cyclic);
+
+        assert_eq!(cond.components[3].nodes, vec![4]);
+        assert!(!cond.components[3].is_cyclic);
+
+        for (u, succs) in successors.iter().enumerate() {
+            let Some(cu) = cond.component_of[u] else {
+                continue;
+            };
+            for &v in succs {
+                if let Some(cv) = cond.component_of[v] {
+                    assert!(cu <= cv, "inter-SCC edge {u}->{v} broke topological order");
+                }
+            }
+        }
     }
 }
