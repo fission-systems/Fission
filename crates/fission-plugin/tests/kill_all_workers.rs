@@ -22,7 +22,7 @@ impl HostOperationHandler for NullHandler {
 
 #[test]
 fn kill_all_external_workers_terminates_live_workers() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = fission_util::tempdir::tempdir().unwrap();
     let script = tmp.path().join("hang.py");
     std::fs::write(
         &script,

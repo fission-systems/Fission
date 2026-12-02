@@ -52,7 +52,7 @@ fn function_address(name: &str) -> String {
 
 #[test]
 fn two_recorded_runs_explain_two_targets_and_decomp_is_unaffected() {
-    let directory = tempfile::tempdir().expect("tempdir");
+    let directory = fission_util::tempdir::tempdir().expect("tempdir");
     let binary = fixture();
     let first = directory.path().join("first.json");
     let second = directory.path().join("second.json");
@@ -176,7 +176,7 @@ fn two_recorded_runs_explain_two_targets_and_decomp_is_unaffected() {
 
 #[test]
 fn a_refused_trace_leaves_the_evidence_file_as_it_was() {
-    let directory = tempfile::tempdir().expect("tempdir");
+    let directory = fission_util::tempdir::tempdir().expect("tempdir");
     let binary = fixture();
     let trace = directory.path().join("trace.json");
     let store = directory.path().join("evidence.json");

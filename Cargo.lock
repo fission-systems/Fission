@@ -710,12 +710,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2acce4a10f12dc2fb14a218589d4f1f62ef011b2d0cc4b3cb1bba8e94da14649"
 
 [[package]]
-name = "fastrand"
-version = "2.4.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9f1f227452a390804cdb637b74a86990f2a7d7ba4b7d5693aac9b4dd6defd8d6"
-
-[[package]]
 name = "find-msvc-tools"
 version = "0.1.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -742,7 +736,7 @@ dependencies = [
  "fission-evidence",
  "fission-loader",
  "fission-sleigh",
- "tempfile",
+ "fission-util",
  "thiserror",
 ]
 
@@ -792,6 +786,7 @@ dependencies = [
  "fission-signatures",
  "fission-sleigh",
  "fission-static",
+ "fission-util",
  "jemallocator",
  "libc",
  "miette",
@@ -799,7 +794,6 @@ dependencies = [
  "sentry",
  "serde",
  "serde_json",
- "tempfile",
  "tracing",
  "unicode-width 0.2.0",
  "windows-sys 0.61.2",
@@ -814,7 +808,6 @@ dependencies = [
  "rkyv",
  "serde",
  "serde_json",
- "tempfile",
  "thiserror",
  "toml",
  "tracing",
@@ -944,6 +937,7 @@ dependencies = [
  "crc32fast",
  "fission-core",
  "fission-signatures",
+ "fission-util",
  "gimli 0.32.3",
  "memmap2 0.9.11",
  "msvc-demangler",
@@ -954,7 +948,6 @@ dependencies = [
  "rustc-demangle",
  "serde",
  "serde_json",
- "tempfile",
  "tracing",
 ]
 
@@ -1045,7 +1038,6 @@ dependencies = [
  "libc",
  "serde",
  "serde_json",
- "tempfile",
  "tracing",
  "windows-sys 0.61.2",
 ]
@@ -1056,9 +1048,9 @@ version = "0.5.0"
 dependencies = [
  "blake3",
  "fission-loader",
+ "fission-util",
  "serde",
  "serde_json",
- "tempfile",
  "thiserror",
 ]
 
@@ -1119,12 +1111,12 @@ dependencies = [
  "fission-loader",
  "fission-pcode-ir",
  "fission-static",
+ "fission-util",
  "flate2",
  "rkyv",
  "serde",
  "serde_json",
  "smallvec",
- "tempfile",
  "tracing",
 ]
 
@@ -2841,19 +2833,6 @@ name = "target-lexicon"
 version = "0.13.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "adb6935a6f5c20170eeceb1a3835a49e12e19d792f6dd344ccc76a985ca5a6ca"
-
-[[package]]
-name = "tempfile"
-version = "3.27.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
-dependencies = [
- "fastrand",
- "getrandom 0.4.3",
- "once_cell",
- "rustix",
- "windows-sys 0.61.2",
-]
 
 [[package]]
 name = "terminal_size"

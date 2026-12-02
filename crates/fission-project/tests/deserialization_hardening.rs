@@ -24,7 +24,7 @@ fn sample_binary(hash: &str) -> LoadedBinary {
 
 #[test]
 fn rejects_oversized_file_before_unbounded_read() {
-    let dir = tempfile::tempdir().expect("tempdir");
+    let dir = fission_util::tempdir::tempdir().expect("tempdir");
     let path = dir.path().join("huge.fission.json");
     let padding = "a".repeat(2048);
     let body = format!(
@@ -43,7 +43,7 @@ fn rejects_oversized_file_before_unbounded_read() {
 
 #[test]
 fn rejects_deeply_nested_hostile_json_and_duplicate_address_keys() {
-    let dir = tempfile::tempdir().expect("tempdir");
+    let dir = fission_util::tempdir::tempdir().expect("tempdir");
 
     // 1. Deeply nested JSON exceeds depth limit before serde deserialization.
     let deep_path = dir.path().join("deep.fission.json");
@@ -81,7 +81,7 @@ fn rejects_deeply_nested_hostile_json_and_duplicate_address_keys() {
 
 #[test]
 fn rejects_invalid_schema_empty_hash_watchpoints_breakpoints_and_history() {
-    let dir = tempfile::tempdir().expect("tempdir");
+    let dir = fission_util::tempdir::tempdir().expect("tempdir");
 
     let cases: [(&str, &str); 6] = [
         (
@@ -199,7 +199,7 @@ fn invalid_project_refuses_apply_without_mutating_binary() {
 
 #[test]
 fn duplicate_breakpoints_in_an_existing_project_are_deduplicated_on_read() {
-    let dir = tempfile::tempdir().expect("tempdir");
+    let dir = fission_util::tempdir::tempdir().expect("tempdir");
     let path = dir.path().join("dup_bp.fission.json");
     std::fs::write(
         &path,

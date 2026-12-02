@@ -20,8 +20,8 @@ fn status(resource_root: &Path) -> Value {
     serde_json::from_slice(&output.stdout).expect("json")
 }
 
-fn bundle_with_manifest(version: &str) -> tempfile::TempDir {
-    let root = tempfile::tempdir().expect("temp dir");
+fn bundle_with_manifest(version: &str) -> fission_util::tempdir::TempDir {
+    let root = fission_util::tempdir::tempdir().expect("temp dir");
     std::fs::create_dir(root.path().join("signatures")).expect("signatures");
     let manifest = serde_json::json!({
         "schema": 1,
@@ -70,7 +70,7 @@ fn a_bundle_for_another_version_is_a_mismatch() {
 
 #[test]
 fn a_bundle_without_a_manifest_is_reported_missing() {
-    let root = tempfile::tempdir().expect("temp dir");
+    let root = fission_util::tempdir::tempdir().expect("temp dir");
     std::fs::create_dir(root.path().join("signatures")).expect("signatures");
     let manifest = status(root.path())["resource_manifest"].clone();
     assert_eq!(manifest["state"], "missing", "{manifest}");

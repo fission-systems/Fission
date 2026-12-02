@@ -2195,7 +2195,7 @@ mod cache_tests {
     /// old database kept being served.
     #[test]
     fn a_newer_packed_corpus_makes_the_default_cache_stale() {
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = fission_util::tempdir::tempdir().expect("tempdir");
         let root = dir.path().join("mirror");
         fs::create_dir_all(root.join("db")).expect("mirror");
         let earlier = SystemTime::now() - Duration::from_secs(3600);
@@ -2226,7 +2226,7 @@ mod cache_tests {
 
     #[test]
     fn a_missing_source_does_not_invalidate_the_cache_but_a_missing_cache_is_stale() {
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = fission_util::tempdir::tempdir().expect("tempdir");
         let cache = dir.path().join("cache.json");
         let absent = dir.path().join("absent.fpk");
         assert!(!cache_is_fresh(&cache, &[]));
@@ -2241,7 +2241,7 @@ mod cache_tests {
     /// truncated that same file under it.
     #[test]
     fn a_cache_write_replaces_the_file_whole() {
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = fission_util::tempdir::tempdir().expect("tempdir");
         let cache = dir.path().join("cache.json");
         let old = serde_json::to_string(&database("old")).unwrap();
         fs::write(&cache, &old).unwrap();

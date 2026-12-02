@@ -32,7 +32,7 @@ fn emulator_session_commands_explain_the_process_boundary() {
 #[cfg(unix)]
 #[test]
 fn without_a_native_session_the_commands_say_so() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = fission_util::tempdir::tempdir().unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_fission_cli"))
         .args(["debug", "threads"])
         .env("TMPDIR", dir.path())

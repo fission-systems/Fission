@@ -17,4 +17,4 @@ serde_json = "1.0"
 thiserror = "2.0"
 
 [dev-dependencies]
-tempfile = "3"
+fission-util = { path = "../fission-util" }
