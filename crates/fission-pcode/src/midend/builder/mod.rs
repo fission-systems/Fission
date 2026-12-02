@@ -29,7 +29,6 @@ mod ssa_recurrences;
 mod ssa_test_support;
 mod ssa_value_facts;
 mod ssa_value_numbering;
-mod stack_elaboration;
 pub(in crate::midend) use scalar_ssa::resolve_lifted_direct_call_target;
 mod stats;
 pub(super) mod switch_table;
