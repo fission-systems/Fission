@@ -163,8 +163,6 @@ fn fold_signed_eq_zero_or_slt_zero_to_sle() {
 
 #[test]
 fn condexe_folding_merges_sequential_siblings() {
-    use crate::cleanup::apply_condexe_folding_pass;
-
     let mut func = PreHirFunction {
         variadic_fixed_arity: None,
         name: "test_condexe_siblings".to_string(),
@@ -203,7 +201,7 @@ fn condexe_folding_merges_sequential_siblings() {
         callee_summaries: Default::default(),
     };
 
-    assert!(apply_condexe_folding_pass(&mut func.body));
+    assert!(run_condexe(&mut func.body));
     assert_eq!(func.body.len(), 1);
     let PreHirStmt::If {
         cond,
@@ -220,8 +218,6 @@ fn condexe_folding_merges_sequential_siblings() {
 
 #[test]
 fn condexe_folding_merges_nested_ifs() {
-    use crate::cleanup::apply_condexe_folding_pass;
-
     let mut func = PreHirFunction {
         variadic_fixed_arity: None,
         name: "test_condexe_nested".to_string(),
@@ -254,7 +250,7 @@ fn condexe_folding_merges_nested_ifs() {
         callee_summaries: Default::default(),
     };
 
-    assert!(apply_condexe_folding_pass(&mut func.body));
+    assert!(run_condexe(&mut func.body));
     assert_eq!(func.body.len(), 1);
     let PreHirStmt::If {
         cond,
@@ -276,8 +272,6 @@ fn condexe_folding_merges_nested_ifs() {
 
 #[test]
 fn condexe_folding_preserves_safety_on_assignment() {
-    use crate::cleanup::apply_condexe_folding_pass;
-
     let mut func = PreHirFunction {
         variadic_fixed_arity: None,
         name: "test_condexe_safety".to_string(),
@@ -317,7 +311,7 @@ fn condexe_folding_preserves_safety_on_assignment() {
     };
 
     // Should not fold/merge because "a" is modified in the first then_body
-    assert!(!apply_condexe_folding_pass(&mut func.body));
+    assert!(!run_condexe(&mut func.body));
     assert_eq!(func.body.len(), 2);
 }
 
@@ -338,8 +332,6 @@ fn assign_var(name: &str, value: i64) -> PreHirStmt {
 
 #[test]
 fn condexe_folding_keeps_two_evaluations_of_a_condition_that_calls() {
-    use crate::cleanup::apply_condexe_folding_pass;
-
     // `if (f()) x = 1; if (f()) y = 2;` calls `f` twice, and may take a
     // different branch the second time. Merged, it calls `f` once.
     let call = || PreHirExpr::Call {
@@ -353,14 +345,12 @@ fn condexe_folding_keeps_two_evaluations_of_a_condition_that_calls() {
         if_then(call(), vec![assign_var("y", 2)]),
     ];
 
-    assert!(!apply_condexe_folding_pass(&mut body));
+    assert!(!run_condexe(&mut body));
     assert_eq!(body.len(), 2);
 }
 
 #[test]
 fn condexe_folding_keeps_a_condition_that_reads_memory_the_first_body_writes() {
-    use crate::cleanup::apply_condexe_folding_pass;
-
     // `if (*p) *p = 0; if (*p) y = 2;` -- the second test sees the store.
     let load = || PreHirExpr::Load {
         ptr: Box::new(PreHirExpr::Var("p".to_string())),
@@ -378,14 +368,12 @@ fn condexe_folding_keeps_a_condition_that_reads_memory_the_first_body_writes() {
         if_then(load(), vec![assign_var("y", 2)]),
     ];
 
-    assert!(!apply_condexe_folding_pass(&mut body));
+    assert!(!run_condexe(&mut body));
     assert_eq!(body.len(), 2);
 }
 
 #[test]
 fn condexe_folding_still_merges_a_pure_condition_with_an_unrelated_assignment() {
-    use crate::cleanup::apply_condexe_folding_pass;
-
     // Positive control for the two tests above: a side-effect-free condition
     // whose variable the first body never touches is still merged, so the
     // guard is not just "never fold".
@@ -398,7 +386,7 @@ fn condexe_folding_still_merges_a_pure_condition_with_an_unrelated_assignment() 
         if_then(PreHirExpr::Var("a".to_string()), vec![assign_var("y", 2)]),
     ];
 
-    assert!(apply_condexe_folding_pass(&mut body));
+    assert!(run_condexe(&mut body));
     assert_eq!(body.len(), 1);
 }
 
@@ -439,8 +427,6 @@ fn call_to(target: &str) -> PreHirExpr {
 /// `if (cond) { stop(); return; } else { <between>; if (cond) y = 2; }`, and
 /// whether the pass left the inner test where it was.
 fn inner_test_survives(cond: impl Fn() -> PreHirExpr, between: Vec<PreHirStmt>) -> bool {
-    use crate::cleanup::apply_condexe_folding_pass;
-
     let mut else_body = between;
     let inner_at = else_body.len();
     else_body.push(if_then(cond(), vec![assign_var("y", 2)]));
@@ -449,7 +435,7 @@ fn inner_test_survives(cond: impl Fn() -> PreHirExpr, between: Vec<PreHirStmt>) 
         vec![PreHirStmt::Expr(call_to("stop")), PreHirStmt::Return(None)],
         else_body,
     )];
-    apply_condexe_folding_pass(&mut body);
+    run_condexe(&mut body);
     let PreHirStmt::If { else_body, .. } = &body[0] else {
         panic!("the outer test is gone");
     };
@@ -512,21 +498,17 @@ fn condexe_folding_keeps_a_test_behind_a_label() {
 
 #[test]
 fn condexe_folding_keeps_a_second_call_in_a_nested_condition() {
-    use crate::cleanup::apply_condexe_folding_pass;
-
     // `if (f()) { if (f()) x = 1; }` calls `f` twice.
     let mut body = vec![if_then(
         call_to("f"),
         vec![if_then(call_to("f"), vec![assign_var("x", 1)])],
     )];
 
-    assert!(!apply_condexe_folding_pass(&mut body));
+    assert!(!run_condexe(&mut body));
 }
 
 #[test]
 fn condexe_folding_keeps_a_test_of_memory_the_loop_around_it_writes() {
-    use crate::cleanup::apply_condexe_folding_pass;
-
     let looped = |after_the_test: PreHirStmt| {
         vec![if_then(
             load_through("p"),
@@ -544,11 +526,131 @@ fn condexe_folding_keeps_a_test_of_memory_the_loop_around_it_writes() {
     // `if (*p) while (c) { if (*p) y = 2; *p = 0; }` -- the second time
     // round, the store has run.
     let mut body = looped(store_through("p", 0));
-    assert!(!apply_condexe_folding_pass(&mut body));
+    assert!(!run_condexe(&mut body));
 
     // Positive control: a body that writes no memory leaves `*p` as it was.
     let mut body = looped(assign_var("x", 1));
-    assert!(apply_condexe_folding_pass(&mut body));
+    assert!(run_condexe(&mut body));
+}
+
+#[test]
+fn condexe_sibling_merge_rejects_labels_inside_either_branch() {
+    let mut label_in_first = vec![
+        if_then(
+            PreHirExpr::Var("a".to_string()),
+            vec![PreHirStmt::Label("L".to_string()), assign_var("x", 1)],
+        ),
+        if_then(PreHirExpr::Var("a".to_string()), vec![assign_var("y", 2)]),
+    ];
+    assert!(!run_condexe(&mut label_in_first));
+    assert_eq!(label_in_first.len(), 2);
+
+    let mut label_in_second = vec![
+        if_then(PreHirExpr::Var("a".to_string()), vec![assign_var("x", 1)]),
+        if_then(
+            PreHirExpr::Var("a".to_string()),
+            vec![PreHirStmt::Label("L2".to_string()), assign_var("y", 2)],
+        ),
+    ];
+    assert!(!run_condexe(&mut label_in_second));
+    assert_eq!(label_in_second.len(), 2);
+}
+
+#[test]
+fn condexe_sibling_merge_respects_field_access_and_base_overwrite() {
+    let field_cond = || PreHirExpr::FieldAccess {
+        base: Box::new(PreHirExpr::Var("s".to_string())),
+        field_name: "f".to_string(),
+        offset: 0,
+        ty: int(32),
+    };
+
+    // Overwriting base struct `s = other` must block merging sequential `if (s.f)`.
+    let mut overwrite_base = vec![
+        if_then(
+            field_cond(),
+            vec![PreHirStmt::Assign {
+                lhs: PreHirLValue::Var("s".to_string()),
+                rhs: PreHirExpr::Var("other".to_string()),
+            }],
+        ),
+        if_then(field_cond(), vec![assign_var("y", 2)]),
+    ];
+    assert!(!run_condexe(&mut overwrite_base));
+    assert_eq!(overwrite_base.len(), 2);
+
+    // Mutating `s.f = 0` must also block merging sequential `if (s.f)`.
+    let mut overwrite_field = vec![
+        if_then(
+            field_cond(),
+            vec![PreHirStmt::Assign {
+                lhs: PreHirLValue::FieldAccess {
+                    base: Box::new(PreHirExpr::Var("s".to_string())),
+                    field_name: "f".to_string(),
+                    offset: 0,
+                    ty: int(32),
+                },
+                rhs: PreHirExpr::Const(0, int(32)),
+            }],
+        ),
+        if_then(field_cond(), vec![assign_var("y", 2)]),
+    ];
+    assert!(!run_condexe(&mut overwrite_field));
+    assert_eq!(overwrite_field.len(), 2);
+
+    // Positive control: unrelated plain local write still merges `if (s.f)`.
+    let mut unrelated = vec![
+        if_then(field_cond(), vec![assign_var("x", 1)]),
+        if_then(field_cond(), vec![assign_var("y", 2)]),
+    ];
+    assert!(run_condexe(&mut unrelated));
+    assert_eq!(unrelated.len(), 1);
+}
+
+#[test]
+fn condexe_folding_invalidates_address_taken_locals_for_headers_and_side_effecting_conds() {
+    // 1. Address-taken local `a` written through `*p = 0`: inner `if (a)` must stay.
+    let mut body_addr_taken = vec![
+        PreHirStmt::Assign {
+            lhs: PreHirLValue::Var("p".to_string()),
+            rhs: PreHirExpr::AddressOfLocal("a".to_string()),
+        },
+        if_else(
+            PreHirExpr::Var("a".to_string()),
+            vec![PreHirStmt::Expr(call_to("stop")), PreHirStmt::Return(None)],
+            vec![
+                store_through("p", 0),
+                if_then(PreHirExpr::Var("a".to_string()), vec![assign_var("y", 2)]),
+            ],
+        ),
+    ];
+    assert!(!run_condexe(&mut body_addr_taken));
+
+    // 2. `For` init mutating `a` must invalidate outer `if (a)`.
+    let mut body_for_init = vec![if_then(
+        PreHirExpr::Var("a".to_string()),
+        vec![PreHirStmt::For {
+            init: Some(Box::new(assign_var("a", 0))),
+            cond: Some(PreHirExpr::Var("c".to_string())),
+            update: None,
+            body: vec![if_then(
+                PreHirExpr::Var("a".to_string()),
+                vec![assign_var("y", 2)],
+            )]
+            .into(),
+        }],
+    )];
+    assert!(!run_condexe(&mut body_for_init));
+
+    // 3. Side-effecting inner `if (call())` condition must invalidate outer memory `*p`.
+    let mut body_side_eff_if = vec![if_then(
+        load_through("p"),
+        vec![if_then(
+            call_to("mutate_memory"),
+            vec![if_then(load_through("p"), vec![assign_var("y", 2)])],
+        )],
+    )];
+    assert!(!run_condexe(&mut body_side_eff_if));
 }
 
 #[test]
@@ -795,4 +897,226 @@ fn iblock_phi_elimination_does_not_fold_across_a_call_that_may_write_the_slot() 
         PreHirStmt::Return(Some(PreHirExpr::Var("slot".to_string()))),
     ];
     assert!(apply_iblock_phi_elimination(&mut plain));
+}
+
+/// Runs the condexe pass the way a test of the pass alone can: the address-taken
+/// set comes from the list under test. The driver computes it once per function
+/// instead; see `condexe_address_taken_set_reaches_nested_loop_bodies`.
+fn run_condexe(stmts: &mut Vec<PreHirStmt>) -> bool {
+    let mut address_taken = crate::HashSet::default();
+    crate::global_opt::collect_address_taken_in_stmts(stmts, &mut address_taken);
+    crate::cleanup::apply_condexe_folding_pass(stmts, &address_taken)
+}
+
+fn call_stmt(target: &str) -> PreHirStmt {
+    PreHirStmt::Expr(call_to(target))
+}
+
+fn stmt_calls(stmt: &PreHirStmt, target: &str) -> bool {
+    let any = |body: &[PreHirStmt]| body.iter().any(|s| stmt_calls(s, target));
+    match stmt {
+        PreHirStmt::Expr(PreHirExpr::Call { target: t, .. }) => t == target,
+        PreHirStmt::Block(body)
+        | PreHirStmt::While { body, .. }
+        | PreHirStmt::DoWhile { body, .. }
+        | PreHirStmt::For { body, .. } => any(body),
+        PreHirStmt::If {
+            then_body,
+            else_body,
+            ..
+        } => any(then_body) || any(else_body),
+        _ => false,
+    }
+}
+
+fn stmt_stores_through_pointer(stmt: &PreHirStmt) -> bool {
+    let any = |body: &[PreHirStmt]| body.iter().any(stmt_stores_through_pointer);
+    match stmt {
+        PreHirStmt::Assign {
+            lhs: PreHirLValue::Deref { .. },
+            ..
+        } => true,
+        PreHirStmt::Block(body)
+        | PreHirStmt::While { body, .. }
+        | PreHirStmt::DoWhile { body, .. }
+        | PreHirStmt::For { body, .. } => any(body),
+        PreHirStmt::If {
+            then_body,
+            else_body,
+            ..
+        } => any(then_body) || any(else_body),
+        _ => false,
+    }
+}
+
+/// Whether some single `if` arm holds both a store through a pointer and `g()`.
+fn store_and_call_share_an_arm(stmts: &[PreHirStmt]) -> bool {
+    stmts.iter().any(|stmt| match stmt {
+        PreHirStmt::If {
+            then_body,
+            else_body,
+            ..
+        } => {
+            let shares = |arm: &[PreHirStmt]| {
+                arm.iter().any(stmt_stores_through_pointer)
+                    && arm.iter().any(|s| stmt_calls(s, "g"))
+            };
+            shares(then_body)
+                || shares(else_body)
+                || store_and_call_share_an_arm(then_body)
+                || store_and_call_share_an_arm(else_body)
+        }
+        PreHirStmt::Block(body)
+        | PreHirStmt::While { body, .. }
+        | PreHirStmt::DoWhile { body, .. }
+        | PreHirStmt::For { body, .. } => store_and_call_share_an_arm(body),
+        _ => false,
+    })
+}
+
+/// `p = &a; while (c) { if (a) { *p = 0; h(); } if (a) { g(); } }`
+///
+/// The driver folds every nested list before the top one, so the address-taken
+/// set has to be the function's: the loop body alone never mentions `&a`. The
+/// merge `if (a) { *p = 0; h(); g(); }` would skip `g()` after `*p` cleared `a`.
+fn address_taken_outside_loop_body() -> Vec<PreHirStmt> {
+    vec![
+        PreHirStmt::Assign {
+            lhs: PreHirLValue::Var("p".to_string()),
+            rhs: PreHirExpr::AddressOfLocal("a".to_string()),
+        },
+        PreHirStmt::While {
+            cond: PreHirExpr::Var("c".to_string()),
+            body: vec![
+                if_then(
+                    PreHirExpr::Var("a".to_string()),
+                    vec![store_through("p", 0), call_stmt("h")],
+                ),
+                if_then(PreHirExpr::Var("a".to_string()), vec![call_stmt("g")]),
+            ]
+            .into(),
+        },
+    ]
+}
+
+#[test]
+fn condexe_address_taken_set_reaches_nested_loop_bodies() {
+    let mut body = address_taken_outside_loop_body();
+    crate::normalize_function_body(&mut body);
+    assert!(
+        !store_and_call_share_an_arm(&body),
+        "g() was merged under the guard that *p = 0 can falsify: {body:#?}"
+    );
+    assert!(body.iter().any(|s| stmt_calls(s, "g")), "{body:#?}");
+}
+
+#[test]
+fn condexe_sibling_merge_sees_aggregate_base_and_for_header_writes() {
+    // The condition is a plain local, so the memory check does not apply: only
+    // the assigned-variable walk can tell the first body rewrites it.
+    let s = || PreHirExpr::Var("s".to_string());
+    let field_store = PreHirStmt::Assign {
+        lhs: PreHirLValue::FieldAccess {
+            base: Box::new(s()),
+            field_name: "f".to_string(),
+            offset: 0,
+            ty: int(32),
+        },
+        rhs: PreHirExpr::Const(0, int(32)),
+    };
+    let index_store = PreHirStmt::Assign {
+        lhs: PreHirLValue::Index {
+            base: Box::new(s()),
+            index: Box::new(PreHirExpr::Const(0, int(32))),
+            elem_ty: int(32),
+        },
+        rhs: PreHirExpr::Const(0, int(32)),
+    };
+    for first in [field_store, index_store] {
+        let mut body = vec![
+            if_then(s(), vec![first]),
+            if_then(s(), vec![call_stmt("h")]),
+        ];
+        assert!(!run_condexe(&mut body));
+        assert_eq!(body.len(), 2);
+    }
+
+    let a = || PreHirExpr::Var("a".to_string());
+    let for_with =
+        |init: Option<Box<PreHirStmt>>, update: Option<Box<PreHirStmt>>| PreHirStmt::For {
+            init,
+            cond: Some(PreHirExpr::Var("c".to_string())),
+            update,
+            body: Vec::new().into(),
+        };
+    for first in [
+        for_with(Some(Box::new(assign_var("a", 0))), None),
+        for_with(None, Some(Box::new(assign_var("a", 0)))),
+    ] {
+        let mut body = vec![
+            if_then(a(), vec![first]),
+            if_then(a(), vec![call_stmt("h")]),
+        ];
+        assert!(!run_condexe(&mut body));
+        assert_eq!(body.len(), 2);
+    }
+
+    // Control: nothing writes the condition, so the merge still happens.
+    let mut body = vec![
+        if_then(a(), vec![call_stmt("g")]),
+        if_then(a(), vec![call_stmt("h")]),
+    ];
+    assert!(run_condexe(&mut body));
+    assert_eq!(body.len(), 1);
+}
+
+#[test]
+fn condexe_header_side_effects_forget_proven_memory_conditions() {
+    // `if (*p) { <loop/switch whose header calls mutate()> { if (*p) y = 2; } }`:
+    // evaluating the header may rewrite *p, so the inner test is a new question.
+    let inner = || vec![if_then(load_through("p"), vec![assign_var("y", 2)])];
+    let mutate = || call_to("mutate_memory");
+    let c = || PreHirExpr::Var("c".to_string());
+    let shapes = vec![
+        PreHirStmt::While {
+            cond: mutate(),
+            body: inner().into(),
+        },
+        PreHirStmt::DoWhile {
+            cond: mutate(),
+            body: inner().into(),
+        },
+        PreHirStmt::For {
+            init: None,
+            cond: Some(mutate()),
+            update: None,
+            body: inner().into(),
+        },
+        PreHirStmt::Switch {
+            expr: mutate(),
+            cases: vec![PreHirSwitchCase {
+                values: vec![0],
+                body: inner().into(),
+            }],
+            default: Vec::new().into(),
+        },
+    ];
+    for shape in shapes {
+        let mut body = vec![if_then(load_through("p"), vec![shape.clone()])];
+        assert!(!run_condexe(&mut body), "{shape:#?}");
+    }
+
+    // Control: a header with no side effect keeps the proof, so the inner test folds.
+    let mut body = vec![if_then(
+        load_through("p"),
+        vec![PreHirStmt::Switch {
+            expr: c(),
+            cases: vec![PreHirSwitchCase {
+                values: vec![0],
+                body: inner().into(),
+            }],
+            default: Vec::new().into(),
+        }],
+    )];
+    assert!(run_condexe(&mut body));
 }
