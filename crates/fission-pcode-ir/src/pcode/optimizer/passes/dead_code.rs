@@ -3,42 +3,15 @@
 //! Removes operations whose outputs are never used, except for operations
 //! with side effects (stores, calls, returns, branches).
 
-use super::function_unique_space_id;
+use super::{function_unique_space_id, space_has_observable_storage};
 use crate::pcode::{
     CheckedIntrinsicOutcome, IntrinsicRegistry, IntrinsicScope, PcodeFunction, PcodeOpcode, Varnode,
-};
-use crate::space::{
-    REGISTER_SPACE_ID, RUST_SLEIGH_ALT_REGISTER_SPACE_ID, RUST_SLEIGH_REGISTER_SPACE_ID,
-    RUST_SLEIGH_UNIQUE_SPACE_ID, UNIQUE_SPACE_ID,
 };
 use std::collections::HashMap;
 
 /// Dead code eliminator
 pub struct DeadCodeEliminator {
     // Can add configuration or statistics here later
-}
-
-/// Whether writing `out` is an observable memory effect (e.g., direct RAM write)
-/// rather than a local register or unique temporary definition.
-///
-/// Uses [`function_unique_space_id`] so space 3 is preserved as RAM under
-/// Rust-Sleigh numbering and space 0 (non-constant RAM) is preserved under
-/// legacy numbering; when numbering is ambiguous (`None`), writes are
-/// conservatively kept.
-fn output_has_observable_effect(out: &Varnode, unique_space_id: Option<u64>) -> bool {
-    if out.is_constant {
-        return false;
-    }
-    match unique_space_id {
-        Some(RUST_SLEIGH_UNIQUE_SPACE_ID) => !matches!(
-            out.space_id,
-            RUST_SLEIGH_UNIQUE_SPACE_ID
-                | RUST_SLEIGH_REGISTER_SPACE_ID
-                | RUST_SLEIGH_ALT_REGISTER_SPACE_ID
-        ),
-        Some(UNIQUE_SPACE_ID) => !matches!(out.space_id, UNIQUE_SPACE_ID | REGISTER_SPACE_ID),
-        _ => true,
-    }
 }
 
 fn is_varnode_used(used_ranges_by_space: &HashMap<u64, Vec<(u64, u64)>>, out: &Varnode) -> bool {
@@ -114,7 +87,13 @@ impl DeadCodeEliminator {
 
         let unique_space_id = function_unique_space_id(func);
 
-        // Remove operations with unused outputs or preserve observable memory writes
+        let output_is_live = |out: &Varnode| {
+            !out.is_constant
+                && (space_has_observable_storage(out.space_id, unique_space_id)
+                    || is_varnode_used(&used_ranges_by_space, out))
+        };
+
+        // Preserve observable writes and definitions with local uses.
         for block in &mut func.blocks {
             let original_len = block.ops.len();
 
@@ -127,8 +106,7 @@ impl DeadCodeEliminator {
                         )
                     });
                     if eliminable && let Some(out) = &op.output {
-                        return output_has_observable_effect(out, unique_space_id)
-                            || is_varnode_used(&used_ranges_by_space, out);
+                        return output_is_live(out);
                     }
                     true
                 }
@@ -142,8 +120,7 @@ impl DeadCodeEliminator {
                 | PcodeOpcode::BranchInd => true,
                 _ => {
                     if let Some(out) = &op.output {
-                        output_has_observable_effect(out, unique_space_id)
-                            || is_varnode_used(&used_ranges_by_space, out)
+                        output_is_live(out)
                     } else {
                         true
                     }
@@ -165,6 +142,10 @@ mod tests {
         ImplementationAvailability, IntrinsicDeclaration, IntrinsicEffects, IntrinsicIdentity,
         IntrinsicScope, IntrinsicSignature, IntrinsicValueKind, IntrinsicWidthConstraint,
         OperandDecl, PcodeBasicBlock, PcodeOp, SemanticProvenance,
+    };
+    use crate::space::{
+        REGISTER_SPACE_ID, RUST_SLEIGH_REGISTER_SPACE_ID, RUST_SLEIGH_UNIQUE_SPACE_ID,
+        UNIQUE_SPACE_ID,
     };
     use std::collections::BTreeMap;
 
@@ -389,5 +370,79 @@ mod tests {
         DeadCodeEliminator::new().eliminate(&mut func, &mut modified);
         assert!(!modified);
         assert_eq!(func.blocks[0].ops[0].output, Some(space3));
+    }
+
+    #[test]
+    fn direct_ram_self_copy_preserves_its_accesses() {
+        let ram = vn(RUNTIME_RAM_SPACE_ID, 0x40_4000, 4);
+        let reg = vn(RUST_SLEIGH_REGISTER_SPACE_ID, 0, 8);
+        let mut func = func_with_ops(vec![
+            op(0, PcodeOpcode::Copy, Some(ram.clone()), vec![ram.clone()]),
+            op(1, PcodeOpcode::Copy, Some(reg.clone()), vec![reg.clone()]),
+            op(2, PcodeOpcode::Return, None, vec![reg]),
+        ]);
+
+        PcodeOptimizer::new(PcodeOptimizerConfig::default()).optimize(&mut func);
+        let ops = &func.blocks[0].ops;
+        assert_eq!(ops.len(), 2, "{ops:?}");
+        assert_eq!(ops[0].output.as_ref(), Some(&ram));
+        assert_eq!(ops[0].inputs, [ram]);
+    }
+
+    #[test]
+    fn repeated_direct_ram_writes_do_not_become_memory_reads_or_disappear() {
+        let ram = vn(RUNTIME_RAM_SPACE_ID, 0x40_4000, 4);
+        let reg = vn(RUST_SLEIGH_REGISTER_SPACE_ID, 0, 4);
+        let inputs = vec![reg.clone(), Varnode::constant(1, 4)];
+        let mut func = func_with_ops(vec![
+            op(0, PcodeOpcode::IntAdd, Some(ram.clone()), inputs.clone()),
+            op(1, PcodeOpcode::IntAdd, Some(ram.clone()), inputs.clone()),
+            op(2, PcodeOpcode::Return, None, vec![reg]),
+        ]);
+
+        PcodeOptimizer::new(PcodeOptimizerConfig::default()).optimize(&mut func);
+        let writes: Vec<_> = func.blocks[0]
+            .ops
+            .iter()
+            .filter(|op| op.output.as_ref() == Some(&ram))
+            .collect();
+        assert_eq!(writes.len(), 2, "{writes:?}");
+        assert!(
+            writes
+                .iter()
+                .all(|op| op.opcode == PcodeOpcode::IntAdd && op.inputs == inputs)
+        );
+    }
+
+    #[test]
+    fn a_direct_ram_write_consumes_bits_unused_by_local_reads() {
+        let ram = vn(RUNTIME_RAM_SPACE_ID, 0x40_4000, 4);
+        let reg = vn(RUST_SLEIGH_REGISTER_SPACE_ID, 0, 4);
+        let low_bit = vn(RUST_SLEIGH_UNIQUE_SPACE_ID, 0x100, 4);
+        let mut func = func_with_ops(vec![
+            op(
+                0,
+                PcodeOpcode::IntAnd,
+                Some(ram.clone()),
+                vec![reg, Varnode::constant(0x100, 4)],
+            ),
+            op(
+                1,
+                PcodeOpcode::IntAnd,
+                Some(low_bit.clone()),
+                vec![ram.clone(), Varnode::constant(1, 4)],
+            ),
+            op(2, PcodeOpcode::Return, None, vec![low_bit]),
+        ]);
+
+        PcodeOptimizer::new(PcodeOptimizerConfig::default()).optimize(&mut func);
+        assert!(
+            func.blocks[0]
+                .ops
+                .iter()
+                .any(|op| { op.output.as_ref() == Some(&ram) && op.opcode == PcodeOpcode::IntAnd }),
+            "{:?}",
+            func.blocks[0].ops
+        );
     }
 }
