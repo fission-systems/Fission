@@ -379,13 +379,14 @@ fn is_byte_sum(
     }
 }
 
-fn is_byte_int_ty(ty: &NirType) -> bool {
-    matches!(ty, NirType::Int { bits, .. } if *bits <= 8)
+fn is_unsigned_byte_int_ty(ty: &NirType) -> bool {
+    matches!(ty, NirType::Bool)
+        || matches!(ty, NirType::Int { bits, signed: false } if (1..=8).contains(bits))
 }
 
 fn ptr_elem_is_byte(ty: &NirType) -> bool {
     match ty {
-        NirType::Ptr(inner) => is_byte_int_ty(inner),
+        NirType::Ptr(inner) => is_unsigned_byte_int_ty(inner),
         _ => false,
     }
 }
@@ -400,44 +401,63 @@ fn expr_is_byte_ranged(
             if byte_ranged.get(name).copied().unwrap_or(false) {
                 return true;
             }
-            // Typed as uchar / byte binding.
-            type_map.get(name).is_some_and(is_byte_int_ty)
+            // Typed as uchar / unsigned byte binding.
+            type_map.get(name).is_some_and(is_unsigned_byte_int_ty)
         }
         PreHirExpr::Load { ptr, ty, .. } => {
-            if is_byte_int_ty(ty) {
+            if is_unsigned_byte_int_ty(ty) {
                 return true;
             }
-            // `*uchar_ptr` may be typed as a wider int after promotion.
+            // An explicit wider or signed load type (e.g. `*(uint32_t *)u8_ptr` or `*i8_ptr`)
+            // is never unsigned-byte-ranged just because the base pointer points to bytes.
+            if !matches!(ty, NirType::Unknown) {
+                return false;
+            }
             if let PreHirExpr::Var(pn) = ptr.as_ref() {
                 if type_map.get(pn).is_some_and(ptr_elem_is_byte) {
                     return true;
                 }
             }
             match fission_midend_prehir::util::expr_type(ptr) {
-                NirType::Ptr(inner) => is_byte_int_ty(&inner),
+                NirType::Ptr(inner) => is_unsigned_byte_int_ty(&inner),
                 _ => false,
             }
         }
         PreHirExpr::Cast { ty, expr: inner } => {
-            is_byte_int_ty(ty) || expr_is_byte_ranged(inner, byte_ranged, type_map)
+            if is_unsigned_byte_int_ty(ty) {
+                true
+            } else if matches!(ty, NirType::Int { bits, .. } if *bits > 8) {
+                expr_is_byte_ranged(inner, byte_ranged, type_map)
+            } else {
+                false
+            }
         }
         PreHirExpr::Binary {
             op: PreHirBinaryOp::And,
             rhs,
             lhs,
-            ..
-        } => match (lhs.as_ref(), rhs.as_ref()) {
-            (PreHirExpr::Const(m, _), _) | (_, PreHirExpr::Const(m, _)) => {
-                let m = *m as u64;
-                m == 0xff || m == 255
+            ty,
+        } => {
+            if matches!(ty, NirType::Int { bits, signed: true } if *bits <= 8) {
+                return false;
             }
-            _ => false,
-        },
+            match (lhs.as_ref(), rhs.as_ref()) {
+                (PreHirExpr::Const(m, _), _) | (_, PreHirExpr::Const(m, _)) => {
+                    let m = *m as u64;
+                    m == 0xff || m == 255
+                }
+                _ => false,
+            }
+        }
         PreHirExpr::Binary {
             op: PreHirBinaryOp::Mod,
             rhs,
+            ty,
             ..
-        } => matches!(rhs.as_ref(), PreHirExpr::Const(m, _) if *m == 256 || *m == 0x100),
+        } => {
+            matches!(ty, NirType::Int { signed: false, .. })
+                && matches!(rhs.as_ref(), PreHirExpr::Const(m, _) if *m == 256 || *m == 0x100)
+        }
         _ => false,
     }
 }
@@ -801,5 +821,111 @@ mod tests {
                 "masking a signed byte after widening changes -56 into 200"
             );
         }
+    }
+
+    #[test]
+    fn u32_load_through_byte_pointer_is_not_byte_ranged() {
+        // *(uint32_t *)p_u8 has explicit 32-bit load width and can exceed 255.
+        let mut f = func(
+            vec![
+                binding("p_u8", NirType::Ptr(Box::new(u8_ty()))),
+                binding("a", u32_ty()),
+                binding("b", u8_ty()),
+                binding("sum", u32_ty()),
+                binding("lane", u8_ty()),
+            ],
+            vec![
+                assign(
+                    "a",
+                    PreHirExpr::Load {
+                        ptr: Box::new(var("p_u8")),
+                        ty: u32_ty(),
+                    },
+                ),
+                assign("sum", add(u32_ty())),
+                assign("lane", var("sum")),
+            ],
+        );
+        assert!(!apply_byte_sum_index_trunc(&mut f));
+        assert!(!is_masked(&f.body[2]));
+    }
+
+    #[test]
+    fn signed_mod_256_and_signed_byte_cast_are_not_unsigned_byte_ranged() {
+        let i32_ty = NirType::Int {
+            bits: 32,
+            signed: true,
+        };
+        let mut signed_mod = func(
+            vec![
+                binding("x", i32_ty.clone()),
+                binding("a", i32_ty.clone()),
+                binding("b", u8_ty()),
+                binding("sum", u32_ty()),
+                binding("lane", u8_ty()),
+            ],
+            vec![
+                assign(
+                    "a",
+                    PreHirExpr::Binary {
+                        op: PreHirBinaryOp::Mod,
+                        lhs: Box::new(var("x")),
+                        rhs: Box::new(PreHirExpr::Const(256, i32_ty.clone())),
+                        ty: i32_ty.clone(),
+                    },
+                ),
+                assign("sum", add(u32_ty())),
+                assign("lane", var("sum")),
+            ],
+        );
+        assert!(!apply_byte_sum_index_trunc(&mut signed_mod));
+
+        let mut signed_cast = func(
+            vec![
+                binding("x", i32_ty.clone()),
+                binding("a", u32_ty()),
+                binding("b", u8_ty()),
+                binding("sum", u32_ty()),
+                binding("lane", u8_ty()),
+            ],
+            vec![
+                assign(
+                    "a",
+                    PreHirExpr::Cast {
+                        ty: i8_ty(),
+                        expr: Box::new(var("x")),
+                    },
+                ),
+                assign("sum", add(u32_ty())),
+                assign("lane", var("sum")),
+            ],
+        );
+        assert!(!apply_byte_sum_index_trunc(&mut signed_cast));
+
+        // Positive control: unsigned `x % 256` IS guaranteed to be 0..=255.
+        let mut unsigned_mod = func(
+            vec![
+                binding("x", u32_ty()),
+                binding("a", u32_ty()),
+                binding("b", u8_ty()),
+                binding("sum", u32_ty()),
+                binding("lane", u8_ty()),
+            ],
+            vec![
+                assign(
+                    "a",
+                    PreHirExpr::Binary {
+                        op: PreHirBinaryOp::Mod,
+                        lhs: Box::new(var("x")),
+                        rhs: Box::new(PreHirExpr::Const(256, u32_ty())),
+                        ty: u32_ty(),
+                    },
+                ),
+                assign("sum", add(u8_ty())),
+                assign("lane", var("sum")),
+            ],
+        );
+        assert!(apply_byte_sum_index_trunc(&mut unsigned_mod));
+        assert!(is_masked(&unsigned_mod.body[2]));
     }
 }

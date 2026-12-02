@@ -88,13 +88,14 @@ jobs:
         if: inputs.probe == 'output'
         with:
           toolchain: stable
-      - name: Build the pinned scorer
+      - uses: ./.github/actions/freshbench-scorer
+        if: inputs.probe == 'output'
+        with:
+          root: ${{ runner.temp }}/freshbench-tool
+      - name: Collect the scorer
         if: inputs.probe == 'output'
         run: |
           set -euo pipefail
-          commit="$(python3 -c 'import sys; sys.path.insert(0, "scripts/ci"); import freshbench_corpus as c; print(c.FRESHBENCH_COMMIT)')"
-          cargo install --locked --git https://github.com/fission-systems/freshbench --rev "$commit" \
-            --root "$RUNNER_TEMP/freshbench-tool" freshbench
           mkdir -p scorer && cp "$RUNNER_TEMP/freshbench-tool/bin/freshbench" scorer/
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: inputs.probe == 'output'

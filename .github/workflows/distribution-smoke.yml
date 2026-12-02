@@ -1,0 +1,183 @@
+name: Distribution channels
+
+# Installs fission_cli through the channels that do not go through cd.yml's
+# release candidate, then runs scripts/release/smoke_installed.sh on the
+# result: resources resolve to the channel's own share/fission and `decomp`
+# runs, from an unrelated directory with no FISSION_* environment.
+#
+# * cargo binstall: the [package.metadata.binstall] in crates/fission-cli
+#   against the published release whose tag equals that manifest's version.
+#   Between a Release PR's merge and its tag the release does not exist yet;
+#   the job says so and stops.
+# * Nix: `nix build` of flake.nix (a source build), on x86-64 Linux.
+#
+# Nothing is published. Runs on changes to those files, when a release is
+# published, weekly (Cargo.lock drift can break the Nix build without any
+# Nix file changing) and by hand.
+
+on:
+  pull_request:
+    paths:
+      - flake.nix
+      - flake.lock
+      - nix/**
+      - crates/fission-cli/Cargo.toml
+      - scripts/release/smoke_installed.sh
+      - .github/workflows/distribution-smoke.yml
+  release:
+    types: [published]
+  schedule:
+    - cron: "41 5 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: distribution-smoke-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+env:
+  FIXTURE: crates/fission-sleigh/testdata/a64_csel_select.so
+
+jobs:
+  changes:
+    name: Which channels changed
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      nix: ${{ steps.plan.outputs.nix }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - id: plan
+        shell: bash
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          # Outside a pull request every channel runs.
+          if [[ -z "${BASE}" ]]; then
+            echo "nix=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          changed=$(git diff --name-only "${BASE}...HEAD")
+          if grep -qE '^(flake\.nix|flake\.lock|nix/|scripts/release/smoke_installed\.sh|\.github/workflows/distribution-smoke\.yml)' <<<"${changed}"; then
+            echo "nix=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "nix=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  binstall:
+    name: cargo binstall
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      BINSTALL_VERSION: v1.29.0
+      # GitHub's digest of cargo-binstall-x86_64-unknown-linux-musl.tgz for v1.29.0.
+      BINSTALL_SHA256: c8e8f2b51819b8b58603d38419898a610b9e571182a3344afe5e728004c62609
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Install cargo-binstall (pinned, checksum-verified)
+        shell: bash
+        run: |
+          set -euo pipefail
+          work="${RUNNER_TEMP}/binstall"
+          mkdir -p "${work}"
+          curl --fail --silent --show-error --location --proto '=https' --tlsv1.2 \
+            --output "${work}/binstall.tgz" \
+            "https://github.com/cargo-bins/cargo-binstall/releases/download/${BINSTALL_VERSION}/cargo-binstall-x86_64-unknown-linux-musl.tgz"
+          echo "${BINSTALL_SHA256}  ${work}/binstall.tgz" | sha256sum -c -
+          tar -C "${work}" -xzf "${work}/binstall.tgz"
+          echo "${work}" >> "$GITHUB_PATH"
+
+      - name: Find the release this manifest names
+        id: release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          version=$(sed -n '/^\[package\]/,/^\[/s/^version = "\(.*\)"/\1/p' crates/fission-cli/Cargo.toml | head -1)
+          tag="v${version}"
+          echo "tag=${tag}" >> "$GITHUB_OUTPUT"
+          if gh release view "${tag}" --repo "${GITHUB_REPOSITORY}" --json tagName >/dev/null 2>&1; then
+            echo "published=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "published=false" >> "$GITHUB_OUTPUT"
+            echo "::notice title=binstall skipped::${tag} is not published yet; cargo binstall has nothing to download."
+          fi
+
+      # The metadata under test is this checkout's; the archives are the
+      # published release's.
+      - name: cargo binstall --manifest-path (this checkout's metadata)
+        if: steps.release.outputs.published == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          root="${RUNNER_TEMP}/binstall-root"
+          cargo-binstall fission-cli --manifest-path crates/fission-cli --root "${root}" \
+            --bin fission_cli --no-confirm --no-track --disable-telemetry
+          echo "BINSTALL_ROOT=${root}" >> "$GITHUB_ENV"
+
+      # What a user types. Clones the default branch, so on a pull request it
+      # would test main's metadata, not this change's.
+      - name: cargo binstall --git (what users run)
+        if: steps.release.outputs.published == 'true' && github.event_name != 'pull_request'
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo-binstall fission-cli --git "https://github.com/${GITHUB_REPOSITORY}" \
+            --root "${RUNNER_TEMP}/binstall-git-root" \
+            --bin fission_cli --no-confirm --no-track --disable-telemetry
+          test -x "${RUNNER_TEMP}/binstall-git-root/bin/fission_cli"
+
+      - name: Resources and install smoke
+        if: steps.release.outputs.published == 'true'
+        shell: bash
+        env:
+          TAG: ${{ steps.release.outputs.tag }}
+          FISSION_BUILD_TAG: ${{ steps.release.outputs.tag }}
+        run: |
+          set -euo pipefail
+          mkdir -p "${BINSTALL_ROOT}/share/fission"
+          curl --fail --silent --show-error --location --proto '=https' --tlsv1.2 \
+            "https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/fission-resources.tar.gz" \
+            | tar -xz -C "${BINSTALL_ROOT}/share/fission"
+          sh scripts/release/smoke_installed.sh "${BINSTALL_ROOT}/bin/fission_cli" \
+            "${FIXTURE}" "${BINSTALL_ROOT}/share/fission"
+
+  nix:
+    name: Nix flake (x86_64-linux)
+    needs: [changes]
+    if: needs.changes.outputs.nix == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
+        with:
+          extra_nix_config: |
+            experimental-features = nix-command flakes
+
+      - name: nix flake check (evaluation only)
+        run: nix flake check --no-build --print-build-logs
+
+      - name: nix build
+        run: nix build .#default --print-build-logs
+
+      - name: Install smoke
+        shell: bash
+        run: |
+          set -euo pipefail
+          out=$(readlink -f result)
+          ls "${out}/bin" "${out}/share/fission"
+          sh scripts/release/smoke_installed.sh "${out}/bin/fission_cli" "${FIXTURE}" "${out}/share/fission"

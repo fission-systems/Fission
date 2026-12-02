@@ -660,13 +660,11 @@ fn render_mlil_preview_with_binary_and_context_output(
         .into_iter()
         .collect();
     let printed_hir = crate::render::printed_hir_tree(&hir, options);
-    let (rendered, line_mappings) = crate::render::render_hir_function_with_provenance(
-        &printed_hir,
-        options,
-        type_context,
-        crate::render::PrintProfile::Hir,
-        &definitions,
-    );
+    // The same tree in the requested syntax; C is the scored surface and the
+    // default. A language this build cannot print is an error, not C.
+    let (rendered, line_mappings) =
+        crate::render::render_final_surface(&printed_hir, options, type_context, &definitions)
+            .map_err(|_| MlilPreviewError::UnsupportedPattern("output language not available"))?;
     #[cfg(test)]
     MECHANICAL_PRINT.with(|slot| {
         *slot.borrow_mut() = Some(

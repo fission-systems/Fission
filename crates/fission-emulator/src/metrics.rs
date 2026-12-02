@@ -408,17 +408,67 @@ pub struct TaintHitReport {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct CoverageReport {
+    /// Entry addresses executed (distinct VAs).
     pub blocks_executed: usize,
+    /// Instruction count exposed for backward compatibility: in `ExactInstruction`
+    /// mode this equals `retired_instructions`; in `BlockEntry` mode this is
+    /// the coarse `entered_block_instructions` upper bound (see `mode`,
+    /// `retirement_data_available`, and `scope_note`).
     pub instructions_executed: usize,
+    /// Bytes covered (`retired_bytes` in `ExactInstruction`, `entered_block_bytes`
+    /// in `BlockEntry`).
     pub bytes_covered: u64,
     /// Entry addresses of the blocks that ran, in address order.
-    ///
-    /// Counts say how much ran; only addresses say *what*. Anything that acts
-    /// on a run -- deciding a check was never reached, or where to patch --
-    /// needs the addresses, and a caller that only wants the totals can ignore
-    /// the field.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub blocks: Vec<u64>,
+    /// Granularity mode used to collect this report.
+    #[serde(default)]
+    pub mode: crate::observe::CoverageMode,
+    /// Whether per-instruction attempt/fault/retirement hooks ran.
+    #[serde(default)]
+    pub retirement_data_available: bool,
+    /// Explicit epistemic contract: unobserved code may still be reachable along untaken paths.
+    #[serde(default)]
+    pub absence_does_not_prove_unreachability: bool,
+    /// Number of distinct code revisions translated in view of the observer.
+    #[serde(default)]
+    pub blocks_translated: usize,
+    /// Number of distinct code revisions whose block entry executed.
+    #[serde(default)]
+    pub blocks_entered: usize,
+    /// Alias of `blocks_entered` highlighting revision separation.
+    #[serde(default)]
+    pub code_revisions_entered: usize,
+    /// Distinct `(pc, len, revision)` entries translated.
+    #[serde(default)]
+    pub translated_instructions: usize,
+    /// Distinct instruction VAs belonging to entered blocks across revisions.
+    #[serde(default)]
+    pub entered_block_instructions: usize,
+    /// Bytes covered across entered blocks (upper bound).
+    #[serde(default)]
+    pub entered_block_bytes: u64,
+    /// Distinct `(pc, len, revision)` instructions whose execution started (`ExactInstruction` mode).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attempted_instructions: Option<usize>,
+    /// Distinct `(pc, len, revision)` instructions that retired cleanly (`ExactInstruction` mode).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retired_instructions: Option<usize>,
+    /// Distinct `(pc, len, revision)` instructions that faulted before retiring (`ExactInstruction` mode).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub faulted_instructions: Option<usize>,
+    /// Bytes of retired instructions (`ExactInstruction` mode).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retired_bytes: Option<u64>,
+    /// True when record storage hit `Coverage::max_records`.
+    #[serde(default)]
+    pub truncated: bool,
+    /// Number of new revision records dropped because `truncated` was true.
+    #[serde(default)]
+    pub dropped_records: u64,
+    /// Human-readable qualification of scope, mode, and limitations.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub scope_note: String,
 }
 
 fn is_zero_u64(v: &u64) -> bool {
@@ -718,11 +768,34 @@ impl SandboxMetricsReport {
             dropped: log.dropped,
             dropped_completions: log.dropped_completions,
             arg_policy: Some(log.arg_policy()),
-            coverage: coverage.map(|c| CoverageReport {
-                blocks_executed: c.blocks.len(),
-                instructions_executed: c.executed_instructions().len(),
-                bytes_covered: c.bytes_covered(),
-                blocks: c.blocks.keys().copied().collect(),
+            coverage: coverage.map(|c| {
+                let attempted = c.attempted_instructions().map(|v| v.len());
+                let retired = c.retired_instructions().map(|v| v.len());
+                let faulted = c.faulted_instructions().map(|v| v.len());
+                let entered_revs = c.entered_code_revisions().len();
+                let retired_bytes = c.retired_bytes();
+                CoverageReport {
+                    blocks_executed: c.blocks.len(),
+                    instructions_executed: c.executed_instructions().len(),
+                    bytes_covered: c.bytes_covered(),
+                    blocks: c.blocks.keys().copied().collect(),
+                    mode: c.mode(),
+                    retirement_data_available: c.retirement_data_available(),
+                    absence_does_not_prove_unreachability: true,
+                    blocks_translated: c.block_revisions.len(),
+                    blocks_entered: entered_revs,
+                    code_revisions_entered: entered_revs,
+                    translated_instructions: c.translated_instructions().len(),
+                    entered_block_instructions: c.entered_block_instruction_pcs().len(),
+                    entered_block_bytes: c.entered_block_bytes(),
+                    attempted_instructions: attempted,
+                    retired_instructions: retired,
+                    faulted_instructions: faulted,
+                    retired_bytes,
+                    truncated: c.truncated,
+                    dropped_records: c.dropped_records,
+                    scope_note: c.scope_note().to_string(),
+                }
             }),
             taint: None,
         });

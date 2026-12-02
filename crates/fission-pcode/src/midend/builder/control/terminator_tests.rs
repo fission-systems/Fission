@@ -2316,3 +2316,246 @@ fn predicate_family_respects_bool_negate_and_distinguishes_lower_bound() {
         Some(4)
     );
 }
+
+/// Flag registers written by SLEIGH's x86 `sub`.
+struct SubFlags {
+    cf: Varnode,
+    zf: Varnode,
+    sf: Varnode,
+    of: Varnode,
+}
+
+/// `mov rax, rdi; mov [g], rax; sub rax, 3; j<cc> 0x2000` (x86 two-address
+/// SUB), where `branch_ops` computes the jump condition from the flags.
+///
+/// The jump tests the flags of `rax - 3`, which describe the value *before*
+/// the subtraction. The pre-value is stored and the difference is returned,
+/// so both are live and the builder gives the register one variable that the
+/// subtraction updates in place. The branch is printed after that update.
+fn destructive_sub_flag_branch_pcode(
+    branch_ops: impl FnOnce(&SubFlags) -> Vec<(PcodeOpcode, Option<Varnode>, Vec<Varnode>)>,
+) -> PcodeFunction {
+    let reg = |offset, size| Varnode {
+        space_id: RUST_SLEIGH_REGISTER_SPACE_ID,
+        offset,
+        size,
+        is_constant: false,
+        constant_val: 0,
+    };
+    let rax = reg(0x0, 8);
+    let rdi = reg(0x38, 8);
+    let flags = SubFlags {
+        cf: reg(0x200, 1),
+        zf: reg(0x206, 1),
+        sf: reg(0x207, 1),
+        of: reg(0x20b, 1),
+    };
+    let three = Varnode::constant(3, 8);
+    let zero = Varnode::constant(0, 8);
+    let op = |seq_num, opcode, address, output: Option<Varnode>, inputs: Vec<Varnode>| PcodeOp {
+        seq_num,
+        opcode,
+        address,
+        output,
+        inputs,
+        asm_mnemonic: None,
+    };
+    let g = vec![
+        Varnode::constant(3, 4),
+        Varnode::constant(0x5000, 8),
+        rax.clone(),
+    ];
+    let mut entry = vec![
+        op(0, PcodeOpcode::Copy, 0x1000, Some(rax.clone()), vec![rdi]),
+        op(1, PcodeOpcode::Store, 0x1003, None, g),
+        // SLEIGH `sub rax, 3`: borrow and overflow from the inputs, then the
+        // subtraction over its first input, then sign and zero of the result.
+        op(
+            2,
+            PcodeOpcode::IntLess,
+            0x100b,
+            Some(flags.cf.clone()),
+            vec![rax.clone(), three.clone()],
+        ),
+        op(
+            3,
+            PcodeOpcode::IntSBorrow,
+            0x100b,
+            Some(flags.of.clone()),
+            vec![rax.clone(), three.clone()],
+        ),
+        op(
+            4,
+            PcodeOpcode::IntSub,
+            0x100b,
+            Some(rax.clone()),
+            vec![rax.clone(), three],
+        ),
+        op(
+            5,
+            PcodeOpcode::IntSLess,
+            0x100b,
+            Some(flags.sf.clone()),
+            vec![rax.clone(), zero.clone()],
+        ),
+        op(
+            6,
+            PcodeOpcode::IntEqual,
+            0x100b,
+            Some(flags.zf.clone()),
+            vec![rax.clone(), zero],
+        ),
+    ];
+    for (opcode, output, inputs) in branch_ops(&flags) {
+        let seq_num = entry.len() as u32;
+        entry.push(op(seq_num, opcode, 0x100f, output, inputs));
+    }
+    PcodeFunction {
+        blocks: vec![
+            PcodeBasicBlock {
+                index: 0,
+                start_address: 0x1000,
+                successors: vec![1, 2],
+                ops: entry,
+            },
+            PcodeBasicBlock {
+                index: 1,
+                start_address: 0x1011,
+                successors: Vec::new(),
+                ops: vec![op(
+                    0,
+                    PcodeOpcode::Return,
+                    0x1011,
+                    None,
+                    vec![Varnode::constant(0, 8)],
+                )],
+            },
+            PcodeBasicBlock {
+                index: 2,
+                start_address: 0x2000,
+                successors: Vec::new(),
+                ops: vec![
+                    op(
+                        0,
+                        PcodeOpcode::Copy,
+                        0x2000,
+                        Some(rax),
+                        vec![Varnode::constant(-1, 8)],
+                    ),
+                    op(
+                        1,
+                        PcodeOpcode::Return,
+                        0x2007,
+                        None,
+                        vec![Varnode::constant(0, 8)],
+                    ),
+                ],
+            },
+        ],
+    }
+}
+
+fn branch_temp(offset: u64) -> Varnode {
+    Varnode {
+        space_id: crate::midend::UNIQUE_SPACE_ID,
+        offset,
+        size: 1,
+        is_constant: false,
+        constant_val: 0,
+    }
+}
+
+fn render_destructive_sub_flag_branch(pcode: &PcodeFunction) -> String {
+    let options = preview_options_with_cspec(MlilPreviewOptions {
+        pe_x64_only: false,
+        is_64bit: true,
+        is_big_endian: false,
+        pointer_size: 8,
+        format: "ELF".to_string(),
+        image_base: 0,
+        sections: vec![(0x1000, 0x6000)],
+        region_linearize_structuring: false,
+        force_linear_structuring: false,
+        conservative_irreducible_fallback: false,
+        structuring_engine: StructuringEngineKind::GraphCollapseV1,
+        global_names: Default::default(),
+        global_sizes: Default::default(),
+        relocation_names: Default::default(),
+        calling_convention: CallingConvention::SystemVAmd64,
+        ..Default::default()
+    });
+    render_mlil_preview(pcode, "destructive_sub_branch", 0x1000, &options).expect("preview render")
+}
+
+#[test]
+fn unsigned_above_branch_after_destructive_sub_reads_the_input() {
+    // `ja`: !(CF || ZF)
+    let pcode = destructive_sub_flag_branch_pcode(|flags| {
+        let (or, not) = (branch_temp(0x100), branch_temp(0x110));
+        vec![
+            (
+                PcodeOpcode::BoolOr,
+                Some(or.clone()),
+                vec![flags.cf.clone(), flags.zf.clone()],
+            ),
+            (PcodeOpcode::BoolNegate, Some(not.clone()), vec![or]),
+            (
+                PcodeOpcode::CBranch,
+                None,
+                vec![Varnode::constant(0x2000, 8), not],
+            ),
+        ]
+    });
+    let code = render_destructive_sub_flag_branch(&pcode);
+    // Taken (to `-1`) when the input is above 3: the fall-through compares
+    // the input, recovered as `difference + 3`, not the difference.
+    assert!(
+        code.contains("if ((unsigned long long)(xVar0 + 3) <= 3)"),
+        "{code}"
+    );
+}
+
+#[test]
+fn unsigned_below_branch_after_destructive_sub_reads_the_input() {
+    // `jb`: CF
+    let pcode = destructive_sub_flag_branch_pcode(|flags| {
+        vec![(
+            PcodeOpcode::CBranch,
+            None,
+            vec![Varnode::constant(0x2000, 8), flags.cf.clone()],
+        )]
+    });
+    let code = render_destructive_sub_flag_branch(&pcode);
+    assert!(
+        code.contains("if ((unsigned long long)(xVar0 + 3) >= 3)"),
+        "{code}"
+    );
+}
+
+#[test]
+fn signed_greater_branch_after_destructive_sub_reads_the_input() {
+    // `jg`: !ZF && SF == OF
+    let pcode = destructive_sub_flag_branch_pcode(|flags| {
+        let (nz, same, and) = (branch_temp(0x100), branch_temp(0x110), branch_temp(0x120));
+        vec![
+            (
+                PcodeOpcode::BoolNegate,
+                Some(nz.clone()),
+                vec![flags.zf.clone()],
+            ),
+            (
+                PcodeOpcode::IntEqual,
+                Some(same.clone()),
+                vec![flags.of.clone(), flags.sf.clone()],
+            ),
+            (PcodeOpcode::BoolAnd, Some(and.clone()), vec![nz, same]),
+            (
+                PcodeOpcode::CBranch,
+                None,
+                vec![Varnode::constant(0x2000, 8), and],
+            ),
+        ]
+    });
+    let code = render_destructive_sub_flag_branch(&pcode);
+    assert!(code.contains("if (xVar0 + 3 <= 3)"), "{code}");
+}

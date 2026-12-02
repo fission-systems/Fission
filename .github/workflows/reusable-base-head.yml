@@ -14,7 +14,11 @@ name: Reusable base-vs-head decompiler comparison
 #   functions whose text changed first, then score deltas on those
 #   (scripts/ci/output_diff.py). The base side comes from main's output
 #   ledger (output-ledger.yml) when it has a matching run; otherwise the
-#   base is decompiled here.
+#   base is decompiled here;
+# - verify (decompiler changes only): `fission_cli verify` of both CLIs over
+#   the verify gate's fixtures, per-function category changes
+#   (`scripts/ci/verify_gate.py delta`). The gate itself runs in Fast Gate;
+#   this shows what a change moved, including within the baseline.
 # Report-only: neither gates the merge yet.
 
 on:
@@ -66,13 +70,10 @@ jobs:
           # One target directory: the base build reuses every unchanged crate.
           (cd "$RUNNER_TEMP/base" && CARGO_TARGET_DIR="$GITHUB_WORKSPACE/target" cargo build --locked --release -p fission-cli)
           cp target/release/fission_cli "$RUNNER_TEMP/base_cli"
-      - name: Build the pinned scorer
+      - uses: ./.github/actions/freshbench-scorer
         if: inputs.output_diff
-        run: |
-          set -euo pipefail
-          commit="$(python3 -c 'import sys; sys.path.insert(0, "scripts/ci"); import freshbench_corpus as c; print(c.FRESHBENCH_COMMIT)')"
-          cargo install --locked --git https://github.com/fission-systems/freshbench --rev "$commit" \
-            --root "$RUNNER_TEMP/freshbench-tool" freshbench
+        with:
+          root: ${{ runner.temp }}/freshbench-tool
       - name: Install valgrind
         run: |
           set -euo pipefail
@@ -95,6 +96,17 @@ jobs:
               --freshbench "$RUNNER_TEMP/freshbench-tool/bin/freshbench" \
               --base-cli "$RUNNER_TEMP/base_cli" --head-cli "$RUNNER_TEMP/head_cli" \
               --base-repo "$RUNNER_TEMP/base" --base-sha "$BASE_SHA" --fetch-base-run --out output-diff
+      # After the cost and output comparisons, so it shares no CPU with them.
+      # ~3 min per side on this runner. A run that fails on either side is
+      # reported by `delta` as a run problem, never as a red job.
+      - name: Verify the gate fixtures with both and compare (report-only)
+        if: inputs.output_diff
+        run: |
+          set -uo pipefail
+          python3 scripts/ci/verify_gate.py run --cli "$RUNNER_TEMP/base_cli" \
+            --resource-root "$RUNNER_TEMP/base/utils" --out output-diff/verify-base
+          python3 scripts/ci/verify_gate.py run --cli "$RUNNER_TEMP/head_cli" --out output-diff/verify-head
+          python3 scripts/ci/verify_gate.py delta --base output-diff/verify-base --head output-diff/verify-head
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:

@@ -21,6 +21,13 @@ Fission 将 ELF、PE 和 Mach-O 二进制反编译为 C:机器码通过 Ghidra �
 Fission 自己的 Rust 代码完成。它唯一的界面是 `fission_cli` 命令行,并为智能体和
 脚本提供带版本的 JSON 契约;刻意不提供 GUI。
 
+<p align="center">
+  <img src="docs/assets/demo/fission-demo.gif" alt="fission_cli 处理一个小型 x86-64 Linux 示例:info、list,反编译 switch、结构体访问和循环,再以 JSON 输出同一调用" width="900" />
+</p>
+
+当前 CLI 的真实运行画面,未经剪辑。示例的源码、构建脚本和录制脚本位于
+[`docs/assets/demo/`](docs/assets/demo/)。
+
 ## 安装
 
 **Homebrew**(macOS、Linux):
@@ -43,6 +50,20 @@ Windows x64。解压到任意位置后运行 `bin/fission_cli`,它会自动找�
 `share/fission/`。在 Android 上无法自动找到,请传入
 `--resource-root <prefix>/share/fission`。
 
+**Linux 软件包**:v0.5.0 之后的发布会附带 x86-64 与 arm64 的 `.deb` 和 `.rpm`,
+安装到 `/usr` 下(需要 glibc 2.35 或更新:Debian 12、Ubuntu 22.04、Fedora 36、
+openSUSE Tumbleweed 及以后)。arm64 请使用 `fission-cli_arm64.deb` 或
+`fission-cli.aarch64.rpm`。
+
+```bash
+curl -fsSLO https://github.com/fission-systems/Fission/releases/latest/download/fission-cli_amd64.deb
+sudo apt install ./fission-cli_amd64.deb
+# 或
+sudo dnf install https://github.com/fission-systems/Fission/releases/latest/download/fission-cli.x86_64.rpm
+```
+
+其他分发渠道及其状态:[docs/DISTRIBUTION.md](docs/DISTRIBUTION.md)。
+
 **Cargo** 从源码构建。处理器规范和签名(约 100 MB)对 crates.io 来说太大,
 需要从对应版本的发布中下载:
 
@@ -53,6 +74,20 @@ cargo install --locked --git https://github.com/fission-systems/Fission --tag "$
 mkdir -p ~/.cargo/share/fission
 curl -fsSL "https://github.com/fission-systems/Fission/releases/download/$TAG/fission-resources.tar.gz" \
   | tar -xz -C ~/.cargo/share/fission
+```
+
+**cargo binstall** 直接下载发布归档而不编译;资源仍按上面的
+`fission-resources.tar.gz` 步骤获取:
+
+```bash
+cargo binstall fission-cli --git https://github.com/fission-systems/Fission --bin fission_cli
+```
+
+**Nix**(flakes)从源码构建,并一同安装资源:
+
+```bash
+nix run github:fission-systems/Fission -- --version
+nix profile install github:fission-systems/Fission
 ```
 
 `fission_cli resources status` 会显示程序在哪里找到了资源。
