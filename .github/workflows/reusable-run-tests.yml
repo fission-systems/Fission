@@ -66,6 +66,14 @@ on:
         required: false
         default: false
         description: "Compile alternate CLI feature configurations when the CLI is affected"
+      partitions:
+        type: number
+        required: false
+        default: 1
+        description: >-
+          With parallel_lanes, split nextest over this many "core" jobs
+          (1 or 2; `--partition count:K/N`). The caller decides from the
+          selected packages (scripts/ci/select_affected_crates.py).
       evidence_name:
         type: string
         required: false
@@ -105,15 +113,15 @@ jobs:
     timeout-minutes: ${{ inputs.timeout_minutes }}
     strategy:
       fail-fast: false
-      # With parallel lanes, nextest's tests are split over two "core" jobs
-      # (`--partition count:N/2`). On 2026-12-01/02 the slow third of Linux
-      # core jobs (10-17 min, the Fast Gate's critical path) spent 340-510 s
-      # running tests against 216-416 s compiling them, and the run is
-      # CPU-bound (809 test-seconds in 209 s on 4 vCPUs), so a second runner
-      # halves the larger half. Each part compiles the same tests (sccache
-      # and the Rust cache make that the cheaper half).
+      # With parallel lanes and partitions: 2, nextest's tests are split over
+      # two "core" jobs (`--partition count:K/2`). On 2026-12-01/02 the slow
+      # third of Linux core jobs (10-17 min, the Fast Gate's critical path)
+      # spent 290-513 s running tests against 216-416 s compiling them, and
+      # the run is CPU-bound (809 test-seconds in 209 s on 4 vCPUs), so a
+      # second runner halves the larger half. Each part compiles the same
+      # tests, which is why small sets stay in one job.
       matrix:
-        include: ${{ fromJSON(inputs.parallel_lanes && '[{"lane":"core","part":1},{"lane":"core","part":2},{"lane":"extras"}]' || '[{"lane":"all"}]') }}
+        include: ${{ fromJSON(!inputs.parallel_lanes && '[{"lane":"all"}]' || inputs.partitions == 2 && '[{"lane":"core","part":1},{"lane":"core","part":2},{"lane":"extras"}]' || '[{"lane":"core"},{"lane":"extras"}]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:

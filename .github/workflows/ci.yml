@@ -59,6 +59,7 @@ jobs:
       run_sweep_smoke: ${{ steps.filter.outputs.run_sweep_smoke }}
       run_sccache_fallback: ${{ steps.filter.outputs.run_sccache_fallback }}
       test_crates: ${{ steps.impact.outputs.crates }}
+      test_partitions: ${{ steps.impact.outputs.test_partitions }}
       run_interactive_runtime_tests: ${{ steps.impact.outputs.run_interactive_runtime_tests }}
       run_script_emulator_tests: ${{ steps.impact.outputs.run_script_emulator_tests }}
       run_emulator_softfloat_check: ${{ steps.impact.outputs.run_emulator_softfloat_check }}
@@ -296,6 +297,8 @@ jobs:
       run_cli_alt_feature_checks: ${{ needs.changes.outputs.run_cli_alt_feature_checks == 'true' }}
       # Doctests and optional-feature suites run beside nextest, not after it.
       parallel_lanes: true
+      # 2 for large sets including fission-cli (select_affected_crates.py).
+      partitions: ${{ needs.changes.outputs.test_partitions == '2' && 2 || 1 }}
       evidence_name: linux
 
   # Native debugger tests are feature-gated and exercise OS process control.
