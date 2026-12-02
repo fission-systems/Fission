@@ -250,7 +250,7 @@ pub struct Emulator {
     /// Linux signal pending/actions/blocked mask (user-mode).
     pub signals: crate::os::linux::signal::SignalState,
 
-    /// Windows `GetLastError` / `SetLastError` thread state (deterministic HLE).
+    /// Windows `GetLastError` / `SetLastError` state of the running guest thread.
     pub win_last_error: u32,
 
     /// If set, the next TB exit / outer PC update uses this instead of the
