@@ -121,9 +121,11 @@ def cmd_report(a):
     for s in sorted(testers, key=lambda s: s["target"]):
         r = s.get("report") or {}
         lines.append(f"| {s['target']} | {s['model']} | {r.get('outcome', '—')} | {s['grade']['verdict']} | "
-                     f"{s.get('cost_usd') if s.get('cost_usd') is not None else '—'} | {s.get('num_turns')} | "
+                     f"{round(s['cost_usd'], 4) if s.get('cost_usd') is not None else '—'} | {s.get('num_turns')} | "
                      f"{s['wall_s']} | {s['toolcalls']['calls']} | {s['toolcalls']['refused']} | "
                      f"{s.get('observation_files', 0)} |")
+    total = sum(s.get("cost_usd") or 0 for s in testers)
+    lines += ["", f"Total tester cost: USD {total:.4f}."]
     lines += ["", "## Gate\n", "| verdict | count |", "|---|---|"]
     lines += [f"| {v} | {c} |" for v, c in gate["counts"].items()]
     lines += ["", "## Observations\n", "| id | category | verdict | need | title |", "|---|---|---|---|---|"]

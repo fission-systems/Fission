@@ -69,6 +69,8 @@ Rules for good predicates, learned the hard way:
   (`uVar3`, `FUN_00401000`, `param_1`, `local_10`, `v2`) or whole signature lines
   in a value: renumber one variable and the check flips with nothing fixed.
   Reports that do this are rejected automatically.
+  To point at a function, assert on its address instead, which does not move:
+  `{"path": "[*].address", "op": "contains", "value": "0x10017f4"}`.
 - **Assert the symptom's absence rather than the fix you imagine.** Prefer
   "the output no longer contains `halt_baddata`" over "the output contains
   exactly `if (x == 5)`".

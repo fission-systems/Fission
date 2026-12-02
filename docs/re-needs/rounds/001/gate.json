@@ -2,14 +2,14 @@
   "build": {
     "cli_sha256": "b4ca7840a6601f800c42aaedf101f047cddf7cc7eab005ccba6103b7f3d6ce8d",
     "git_dirty": false,
-    "git_head": "8f96611b2b0855b9b056d808bd55764cf9a8313e"
+    "git_head": "b6c5a4a7474080f44f4c75c93b1157fa9bc500cf"
   },
   "counts": {
-    "admitted": 11,
+    "admitted": 10,
     "already-supported": 0,
     "flaky": 0,
     "not-reproducible": 1,
-    "overspecified": 4,
+    "overspecified": 5,
     "unprobeable": 0,
     "unrunnable": 0
   },
@@ -65,11 +65,12 @@
         "passed": false,
         "probe_id": "ce8a2a25cd94",
         "walls_ms": [
-          587,
-          916
+          152,
+          274
         ]
       },
       "reason": "probe does not fire",
+      "split_predicate": false,
       "target": "frame_parser",
       "verdict": "not-reproducible"
     },
@@ -80,116 +81,20 @@
       "id": "r001-frame_parser-2",
       "probe_id": "34a724ef7728",
       "reason": "asserts auto-generated names: local_30",
+      "split_predicate": false,
       "target": "frame_parser",
       "verdict": "overspecified"
     },
     {
       "acceptance_id": "994478d82247",
-      "acceptance_result": {
-        "clauses": [
-          [
-            {
-              "clause": {
-                "exit": 0
-              },
-              "detail": "exit=0",
-              "held": true
-            },
-            {
-              "clause": {
-                "stdout": "not_contains",
-                "value": "tmp_1003a00"
-              },
-              "detail": "stdout_len=6155",
-              "held": false
-            }
-          ],
-          [
-            {
-              "clause": {
-                "exit": 0
-              },
-              "detail": "exit=0",
-              "held": true
-            },
-            {
-              "clause": {
-                "stdout": "not_contains",
-                "value": "tmp_1003a00"
-              },
-              "detail": "stdout_len=6155",
-              "held": false
-            }
-          ]
-        ],
-        "exits": [
-          0,
-          0
-        ],
-        "flaky": false,
-        "passed": false,
-        "probe_id": "994478d82247",
-        "walls_ms": [
-          1988,
-          618
-        ]
-      },
       "category": "wrong",
       "evidence": "static",
       "id": "r001-frame_parser-3",
       "probe_id": "3ce98272c661",
-      "probe_result": {
-        "clauses": [
-          [
-            {
-              "clause": {
-                "exit": 0
-              },
-              "detail": "exit=0",
-              "held": true
-            },
-            {
-              "clause": {
-                "stdout": "contains",
-                "value": "tmp_1003a00"
-              },
-              "detail": "stdout_len=6155",
-              "held": true
-            }
-          ],
-          [
-            {
-              "clause": {
-                "exit": 0
-              },
-              "detail": "exit=0",
-              "held": true
-            },
-            {
-              "clause": {
-                "stdout": "contains",
-                "value": "tmp_1003a00"
-              },
-              "detail": "stdout_len=6155",
-              "held": true
-            }
-          ]
-        ],
-        "exits": [
-          0,
-          0
-        ],
-        "flaky": false,
-        "passed": true,
-        "probe_id": "3ce98272c661",
-        "walls_ms": [
-          1682,
-          2318
-        ]
-      },
-      "reason": "probe passes and acceptance fails",
+      "reason": "asserts auto-generated names: tmp_1003a00",
+      "split_predicate": false,
       "target": "frame_parser",
-      "verdict": "admitted"
+      "verdict": "overspecified"
     },
     {
       "acceptance_id": "90fe035df048",
@@ -238,8 +143,8 @@
         "passed": false,
         "probe_id": "90fe035df048",
         "walls_ms": [
-          790,
-          726
+          113,
+          70
         ]
       },
       "category": "costly",
@@ -291,11 +196,12 @@
         "passed": true,
         "probe_id": "1d39545f8d3c",
         "walls_ms": [
-          955,
-          714
+          66,
+          103
         ]
       },
       "reason": "probe passes and acceptance fails",
+      "split_predicate": false,
       "target": "frame_parser",
       "verdict": "admitted"
     },
@@ -346,8 +252,8 @@
         "passed": false,
         "probe_id": "9c1b304d589a",
         "walls_ms": [
-          19419,
-          19879
+          7083,
+          8727
         ]
       },
       "category": "wrong",
@@ -369,7 +275,7 @@
                 "stdout": "contains",
                 "value": "(ushort)"
               },
-              "detail": "stdout_len=71767",
+              "detail": "stdout_len=71806",
               "held": true
             }
           ],
@@ -386,7 +292,7 @@
                 "stdout": "contains",
                 "value": "(ushort)"
               },
-              "detail": "stdout_len=71758",
+              "detail": "stdout_len=71767",
               "held": true
             }
           ]
@@ -399,11 +305,12 @@
         "passed": true,
         "probe_id": "22b56edf5df7",
         "walls_ms": [
-          3202,
-          2653
+          1119,
+          1790
         ]
       },
       "reason": "probe passes and acceptance fails",
+      "split_predicate": true,
       "target": "serial_check",
       "verdict": "admitted"
     },
@@ -460,8 +367,8 @@
         "passed": false,
         "probe_id": "e70e886b0e60",
         "walls_ms": [
-          16633,
-          16893
+          6331,
+          11558
         ]
       },
       "category": "wrong",
@@ -519,11 +426,12 @@
         "passed": true,
         "probe_id": "18b38f0d4923",
         "walls_ms": [
-          18113,
-          15960
+          4661,
+          5097
         ]
       },
       "reason": "probe passes and acceptance fails",
+      "split_predicate": false,
       "target": "serial_check",
       "verdict": "admitted"
     },
@@ -544,7 +452,7 @@
                 "stderr": "not_contains",
                 "value": "DEBUG"
               },
-              "detail": "stderr_len=485398",
+              "detail": "stderr_len=485400",
               "held": false
             }
           ],
@@ -561,7 +469,7 @@
                 "stderr": "not_contains",
                 "value": "DEBUG"
               },
-              "detail": "stderr_len=485396",
+              "detail": "stderr_len=485401",
               "held": false
             }
           ]
@@ -574,8 +482,8 @@
         "passed": false,
         "probe_id": "bf5a2d6ea086",
         "walls_ms": [
-          11680,
-          11667
+          19332,
+          17299
         ]
       },
       "category": "costly",
@@ -597,7 +505,7 @@
                 "stderr": "contains",
                 "value": "DEBUG"
               },
-              "detail": "stderr_len=485386",
+              "detail": "stderr_len=485396",
               "held": true
             }
           ],
@@ -614,7 +522,7 @@
                 "stderr": "contains",
                 "value": "DEBUG"
               },
-              "detail": "stderr_len=485390",
+              "detail": "stderr_len=485401",
               "held": true
             }
           ]
@@ -627,11 +535,12 @@
         "passed": true,
         "probe_id": "c614b3b721aa",
         "walls_ms": [
-          10368,
-          11263
+          17380,
+          15616
         ]
       },
       "reason": "probe passes and acceptance fails",
+      "split_predicate": false,
       "target": "serial_check",
       "verdict": "admitted"
     },
@@ -642,6 +551,7 @@
       "id": "r001-serial_check-4",
       "probe_id": "7ae6dbda1b3f",
       "reason": "asserts auto-generated names: sub_1001520",
+      "split_predicate": false,
       "target": "serial_check",
       "verdict": "overspecified"
     },
@@ -692,8 +602,8 @@
         "passed": false,
         "probe_id": "152284d78a14",
         "walls_ms": [
-          10737,
-          7575
+          20997,
+          22670
         ]
       },
       "category": "confusing",
@@ -745,11 +655,12 @@
         "passed": true,
         "probe_id": "04b59180132e",
         "walls_ms": [
-          13655,
-          13068
+          17148,
+          15190
         ]
       },
       "reason": "probe passes and acceptance fails",
+      "split_predicate": false,
       "target": "serial_check",
       "verdict": "admitted"
     },
@@ -760,6 +671,7 @@
       "id": "r001-tiny_vm-1",
       "probe_id": "4656afb39a6d",
       "reason": "asserts auto-generated names: sub_10017f4",
+      "split_predicate": false,
       "target": "tiny_vm",
       "verdict": "overspecified"
     },
@@ -783,7 +695,7 @@
                 "stdout": "not_contains",
                 "value": "return rax"
               },
-              "detail": "stdout_len=33529",
+              "detail": "stdout_len=33482",
               "held": false
             }
           ],
@@ -803,7 +715,7 @@
                 "stdout": "not_contains",
                 "value": "return rax"
               },
-              "detail": "stdout_len=33525",
+              "detail": "stdout_len=33636",
               "held": false
             }
           ]
@@ -816,8 +728,8 @@
         "passed": false,
         "probe_id": "aeb5d04ce0d0",
         "walls_ms": [
-          543,
-          618
+          1374,
+          1067
         ]
       },
       "category": "wrong",
@@ -842,7 +754,7 @@
                 "stdout": "contains",
                 "value": "return rax"
               },
-              "detail": "stdout_len=33527",
+              "detail": "stdout_len=33530",
               "held": true
             }
           ],
@@ -862,7 +774,7 @@
                 "stdout": "contains",
                 "value": "return rax"
               },
-              "detail": "stdout_len=33516",
+              "detail": "stdout_len=33597",
               "held": true
             }
           ]
@@ -875,11 +787,12 @@
         "passed": true,
         "probe_id": "fa9ef69e40ce",
         "walls_ms": [
-          474,
-          460
+          1300,
+          986
         ]
       },
       "reason": "probe passes and acceptance fails",
+      "split_predicate": false,
       "target": "tiny_vm",
       "verdict": "admitted"
     },
@@ -930,8 +843,8 @@
         "passed": false,
         "probe_id": "9ad18b2435ed",
         "walls_ms": [
-          351,
-          216
+          647,
+          476
         ]
       },
       "category": "missing",
@@ -983,11 +896,12 @@
         "passed": true,
         "probe_id": "3ea47508bd6b",
         "walls_ms": [
-          547,
-          602
+          710,
+          818
         ]
       },
       "reason": "probe passes and acceptance fails",
+      "split_predicate": false,
       "target": "tiny_vm",
       "verdict": "admitted"
     },
@@ -1008,7 +922,7 @@
                 "stderr": "not_contains",
                 "value": "DEBUG"
               },
-              "detail": "stderr_len=230432",
+              "detail": "stderr_len=230428",
               "held": false
             }
           ],
@@ -1038,8 +952,8 @@
         "passed": false,
         "probe_id": "04d5d13df81d",
         "walls_ms": [
-          10127,
-          8149
+          22007,
+          22603
         ]
       },
       "category": "costly",
@@ -1061,7 +975,7 @@
                 "stderr": "contains",
                 "value": "DEBUG"
               },
-              "detail": "stderr_len=230441",
+              "detail": "stderr_len=230428",
               "held": true
             }
           ],
@@ -1078,7 +992,7 @@
                 "stderr": "contains",
                 "value": "DEBUG"
               },
-              "detail": "stderr_len=230430",
+              "detail": "stderr_len=230438",
               "held": true
             }
           ]
@@ -1091,11 +1005,12 @@
         "passed": true,
         "probe_id": "2c89c621cc23",
         "walls_ms": [
-          10777,
-          11832
+          14689,
+          23457
         ]
       },
       "reason": "probe passes and acceptance fails",
+      "split_predicate": false,
       "target": "tiny_vm",
       "verdict": "admitted"
     },
@@ -1146,8 +1061,8 @@
         "passed": false,
         "probe_id": "ae1905fd503c",
         "walls_ms": [
-          1131,
-          1382
+          1403,
+          1642
         ]
       },
       "category": "wrong",
@@ -1199,11 +1114,12 @@
         "passed": true,
         "probe_id": "a959d961876d",
         "walls_ms": [
-          1392,
-          884
+          1786,
+          1667
         ]
       },
       "reason": "probe passes and acceptance fails",
+      "split_predicate": false,
       "target": "vault",
       "verdict": "admitted"
     },
@@ -1214,6 +1130,7 @@
       "id": "r001-vault-2",
       "probe_id": "306f713eba5a",
       "reason": "asserts auto-generated names: sub_1001664",
+      "split_predicate": false,
       "target": "vault",
       "verdict": "overspecified"
     },
@@ -1264,8 +1181,8 @@
         "passed": false,
         "probe_id": "b3eb094314e9",
         "walls_ms": [
-          1176,
-          1947
+          1833,
+          1768
         ]
       },
       "category": "confusing",
@@ -1317,11 +1234,12 @@
         "passed": true,
         "probe_id": "b5dd16701029",
         "walls_ms": [
-          1477,
-          1392
+          1475,
+          2119
         ]
       },
       "reason": "probe passes and acceptance fails",
+      "split_predicate": false,
       "target": "vault",
       "verdict": "admitted"
     }

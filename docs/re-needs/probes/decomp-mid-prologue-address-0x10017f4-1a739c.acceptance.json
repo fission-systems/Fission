@@ -1,0 +1,26 @@
+{
+  "cmd": [
+    "decomp",
+    "{{BIN}}",
+    "--addr",
+    "0x10017f4",
+    "--json"
+  ],
+  "contract": false,
+  "expect": [
+    {
+      "exit_in": [
+        0,
+        1
+      ]
+    },
+    {
+      "stdout": "not_contains",
+      "value": "return rax"
+    }
+  ],
+  "repeat": 2,
+  "schema": "fission-repipe/probe/v1",
+  "target": "tiny_vm",
+  "timeout_s": 120
+}

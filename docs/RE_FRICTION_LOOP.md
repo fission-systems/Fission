@@ -211,3 +211,65 @@ Scheduling comes only after phases 1 and 2 have been shown to work, and only
 with the user's agreement. Every tester run spends the user's usage.
 
 ## Round 1
+
+Run 2026-12-02, recorded in [`re-needs/rounds/001/`](re-needs/rounds/001/README.md).
+
+**Testers.** Four `haiku` testers, one per target, USD 1.00 cap each. All four
+solved their task, and every answer was graded `emulator-accepts` with the
+answer key's wrong inputs rejected by the same emulator. They spent **USD 0.084
+in total** (USD 0.019–0.023 each, 14–33 turns, 4–5.5 minutes) and made 84
+`fission_cli` calls. The transcript tripwire stayed clean. Each tester had one
+or two tool calls denied, all ordinary shell habits: piping through
+`grep`/`wc`, writing to `/tmp`, and one attempt to read a large tool output
+that Claude Code had saved outside the arena. Solving is a secondary signal,
+since these targets are small. The main output of a round is its gated reports.
+
+**Gate.** 16 reports went in: 10 `admitted`, 5 `overspecified`, 1
+`not-reproducible`, 0 `already-supported`. The 10 collapsed into 9 needs; the
+two `sandbox --json` stderr-flood reports merged.
+
+- The `not-reproducible` report claimed `list` omits `main`. In fact `list`
+  shows the address and only the *name* is missing. A second tester's
+  version of the same complaint, asserting the name, was admitted.
+- Kuna's bar for a working gate is at least two `already-supported` rejections.
+  Measured against that bar, this round **missed it**. The rejections came from
+  `overspecified` and `not-reproducible` instead.
+
+**Two gate rules were added after reading the admitted predicates.** The run
+above is the re-gate under those rules, on the same `fission_cli` binary.
+
+- Fission's address-derived global names (`tmp_1003a00`) were not in the
+  auto-name list. A probe asserting one had been admitted. It is now
+  `overspecified`.
+- `serial_check`'s first report pairs a `decomp` spelling probe with a `verify`
+  acceptance. On inspection, the verifier diverges for a *different* reason,
+  the dropped call below. The gate now records `split_predicate` for any pair
+  that runs different subcommands, and the need record warns the builder. This
+  is Kuna's finding again: the symptom was real and the attached diagnosis was
+  not.
+
+**Checked by hand.** The strongest need is code loss in the decompiled
+`main`, which drops the final `call puts`:
+
+- In `vault`, the disassembly at `0x1001644` has the `call puts` and the
+  pseudocode has no call.
+- `verify --tier ground-truth` independently reports `serial_check`'s `main`
+  as `diverged` with "machine call #0 at 0x100175d is missing from the tree".
+  The prehir, HIR and emulator return values agree, so the divergence is the
+  lost call alone.
+
+This is the verifier giving evidence that a text assertion could not.
+
+**Weak predicates that still got through** (left as filed, for the builder
+to judge):
+
+- The `disasm` truncation need's acceptance asks for more instructions by
+  default, while the complaint is the missing truncation marker.
+- The `sandbox` stdout need's acceptance asks for the decoded text in stdout.
+- The mid-prologue `decomp` need is a downstream symptom of `list` reporting
+  functions at interior addresses (`sleigh-scan-inferred`, size 0). The two
+  reports that named that root cause were rejected for spelling the function
+  as `sub_<addr>`. The tester prompt now shows how to assert on `[*].address`
+  instead.
+
+**Not built yet.** Phase 2 (builders) has not run. Every need is `open`.

@@ -105,6 +105,7 @@ def cluster(observations: list, gate: dict, needs_dir: Path, round_no: int) -> d
                 "subcommand": sub, "evidence": admitted[oid]["evidence"],
                 "instances": 0, "targets": [], "observations": [],
                 "first_round": round_no, "last_round": round_no, "cluster_key": key,
+                "split_predicate": bool(admitted[oid].get("split_predicate")),
                 "probe": f"probes/{nid}.probe.json", "acceptance": f"probes/{nid}.acceptance.json",
                 "gated_at": gate["build"],
             }

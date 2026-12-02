@@ -19,6 +19,7 @@ from pathlib import Path
 
 STATUSES = ("open", "proposal", "closed", "regressed")
 FIELD_ORDER = ("need_id", "title", "status", "category", "track", "subcommand", "evidence",
+               "split_predicate",
                "instances", "targets", "observations", "first_round", "last_round",
                "cluster_key", "probe", "acceptance", "gated_at", "closed_at")
 
@@ -71,6 +72,10 @@ def render_body(meta: dict, instances: list, probe: dict, acceptance: dict, hist
     hyps = [i["hypothesis"].strip() for i in instances if i.get("hypothesis")]
     parts.append("\n".join(f"- {h}" for h in hyps) if hyps else "_None recorded._")
     parts.append("")
+    if meta.get("split_predicate"):
+        parts.append("> **Split predicate:** the probe and the acceptance run different subcommands, so "
+                     "each can be true about a *different* defect. Confirm that the acceptance fails "
+                     "for the reason in the symptom before building against it.\n")
     parts.append("## Track notes\n")
     parts.append(TRACK_NOTES[meta["track"]])
     parts.append("")
