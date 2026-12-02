@@ -3,15 +3,31 @@
 
 Wall time on a shared CI runner moves 10-20% between identical runs, more
 than most regressions. Instructions executed (valgrind cachegrind, `Ir`)
-measure the work itself. Measured on one fixture, eight runs, one thread:
-the first run is ~3% high (a cold start), the rest within 1.3% of each other.
-So each binary is decompiled once to warm up and then RUNS times, and the
-minimum is kept; both CLIs run on the same runner in the same job, because
-library code can pick different instructions on different CPUs.
+measure the work itself. Measured on one fixture, eight runs: the first run
+is ~3% high (a cold start), the rest within 1.3% of each other. So each binary
+is decompiled once to warm up and then RUNS times, and the minimum is kept;
+both CLIs run on the same runner in the same job, because library code can
+pick different instructions on different CPUs.
+
+Instructions only measure the work if the same work is done every time. On
+`aarch64-clang-O0/.../grainex` one commit counted 20.4e9-28.6e9 (3 of 4 runs)
+for two reasons:
+
+- Each function has a 30 s wall-clock budget (`--timeout-ms`). Valgrind is
+  ~50x slower than native, so a function that takes 0.6 s natively runs out of
+  it, is abandoned, and the Ir counts only the work done before that. Which
+  functions run out depends on the runner's speed. `--timeout-ms 0` removes the
+  budget, and a run in which any function still fails is refused, not compared.
+- `RAYON_NUM_THREADS=1` does not make `decomp --all` single-threaded. The batch
+  runs one decompile worker per CPU (`resolve_worker_count`), and valgrind runs
+  them all on one core; with the budget on, the timed-out workers also held
+  their slots and the next functions failed with "quota exhausted".
+  `FISSION_RUST_DECOMP_WORKERS=1` gives one worker. With no budget, four
+  workers measured 36.5e9 (0.3% spread, 3 runs) and one worker 33.7e9 (0.2%).
 
 The sample is fixed by rule: the first BINARIES stripped FreshBench M1
-binaries in sha256 order (freshbench_corpus.py), LIMIT functions each (`decomp --all --limit`), with one decompile
-worker and static. That bounds the cost: under valgrind one run of 40 functions took
+binaries in sha256 order (freshbench_corpus.py), LIMIT functions each (`decomp --all --limit`), with one
+decompile worker, no per-function timeout, and static. That bounds the cost: under valgrind one run of 40 functions took
 25-76 s, and start-up alone (load, SLEIGH frontend) is ~3.7e9 instructions,
 which stays in the count on purpose -- it is paid on every CLI call. Linux only.
 
@@ -21,12 +37,6 @@ for functions the native CLI finishes: they were abandoned at a point set by
 the runner's speed, and one binary's count moved between 25e9 and 40e9 on the
 same commit, with different output each time. Without the limit every run
 decompiles the same thing, and the count is the work the native CLI does.
-
-`RAYON_NUM_THREADS=1` does not make `decomp --all` single-threaded: the batch
-starts one decompile worker per CPU (`resolve_worker_count`), and valgrind runs
-them on one core, so which worker computes what depends on scheduling.
-`FISSION_RUST_DECOMP_WORKERS=1` gives one worker. A run in which any function
-reports an error is refused: its count covers the work done before giving up.
 
 That also makes the runs independent of each other's speed, so default_jobs()
 of them run at once (4 on a 4-vCPU runner). Measured on one CLI standing in
@@ -93,8 +103,12 @@ def instructions(cli: Path, binary: Path, resources: Path, cache: Path | None = 
 
 
 def require_complete(output: bytes, binary: Path) -> None:
-    """Refuse a run in which a function failed (a timeout, a worker quota, a
-    crash): the instructions it counted are the work done before giving up."""
+    """Refuse a run in which a function failed.
+
+    Instructions executed by a run that gave up on some functions (a timeout,
+    a worker quota, a crash) count what it did before giving up, which says
+    nothing about what the decompiler costs and differs run to run.
+    """
     failed = [
         f"{record.get('address', '?')}: {record['error']}"
         for record in json.loads(output)
@@ -148,8 +162,9 @@ def markdown(report: dict, title: str) -> str:
     for r in report["rows"]:
         delta = (r["head"] - r["base"]) / r["base"] if r["base"] else 0.0
         lines.append(f"| `{r['binary']}` | {r['functions']} | {r['base']:,} | {r['head']:,} | {delta:+.2%} |")
-    lines += ["", "Instructions executed under valgrind cachegrind, one decompile worker, no per-function "
-              f"time limit, minimum of {RUNS} runs after a warm-up; identical CLIs differ by up to ~1% per binary."]
+    lines += ["", "Instructions executed under valgrind cachegrind, one decompile worker per CLI, no per-function "
+              f"time limit, minimum of {RUNS} runs after a warm-up; independent measurements are bounded by CPU "
+              "and memory, and identical CLIs differ by up to ~0.9% per binary."]
     return "\n".join(lines) + "\n"
 
 
