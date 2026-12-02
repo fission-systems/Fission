@@ -1,3 +1,4 @@
+use super::{function_unique_space_id, space_has_observable_storage};
 use crate::block_cfg::instruction_local_branch_targets;
 use crate::pcode::{PcodeFunction, PcodeOpcode, Varnode};
 use std::collections::HashMap;
@@ -26,6 +27,10 @@ impl CommonSubexpressionEliminator {
     /// Returns true if any changes were made
     pub fn eliminate(&mut self, func: &mut PcodeFunction) -> bool {
         let mut modified = false;
+        let unique_space_id = function_unique_space_id(func);
+        let has_observable_access = |vn: &Varnode| {
+            !vn.is_constant && space_has_observable_storage(vn.space_id, unique_space_id)
+        };
 
         for block in &mut func.blocks {
             self.available_exprs.clear();
@@ -72,7 +77,12 @@ impl CommonSubexpressionEliminator {
                     continue;
                 };
 
-                if !self.is_pure_arithmetic(op.opcode) {
+                // Reusing a direct memory output adds a read. Reusing an
+                // expression with a direct memory input suppresses a read.
+                if !self.is_pure_arithmetic(op.opcode)
+                    || has_observable_access(&written)
+                    || op.inputs.iter().any(has_observable_access)
+                {
                     self.kill_overlapping(&written);
                     continue;
                 }

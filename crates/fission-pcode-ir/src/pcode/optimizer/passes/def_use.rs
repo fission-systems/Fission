@@ -5,6 +5,7 @@
 //! - Computing non-zero masks (NZMask) for values
 //! - Enabling advanced optimizations like CSE
 
+use super::{function_unique_space_id, space_has_observable_storage};
 use crate::pcode::{PcodeFunction, PcodeOp, PcodeOpcode, Varnode, truncate_to_varnode_width};
 use std::collections::HashMap;
 
@@ -448,8 +449,13 @@ impl DefUseTracker {
         // - Varnodes that overlap a sub/super-register or distinct alias in the
         //   same space are seeded as fully consumed so backward bit-liveness and
         //   dead-bit elimination do not drop partially-read writes.
+        let unique_space_id = function_unique_space_id(func);
         for (id, info) in &mut self.def_use {
-            info.consume_mask = if self.overlapping_storage.contains(id) {
+            // Writing to memory consumes every bit even with no local reload.
+            info.consume_mask = if self.overlapping_storage.contains(id)
+                || (info.def.is_some()
+                    && space_has_observable_storage(id.space_id, unique_space_id))
+            {
                 truncate_to_varnode_width(u64::MAX, id.size)
             } else {
                 0

@@ -9,7 +9,8 @@
 use super::passes::def_use::OpRef;
 use super::passes::{
     CommonSubexpressionEliminator, CopyPropagator, DeadCodeEliminator, DefUseTracker,
-    LoopHeaderTempCoalescer, SubvariableFlowOptimizer,
+    LoopHeaderTempCoalescer, SubvariableFlowOptimizer, function_unique_space_id,
+    space_has_observable_storage,
 };
 use super::rules::OptimizationRules;
 use crate::pcode::{IntrinsicRegistry, IntrinsicScope, PcodeFunction, PcodeOpcode};
@@ -200,6 +201,7 @@ impl PcodeOptimizer {
 
     /// Remove identity operations (COPY x -> x, etc.)
     fn remove_identity_ops(&mut self, func: &mut PcodeFunction) {
+        let unique_space_id = function_unique_space_id(func);
         for block in &mut func.blocks {
             let original_len = block.ops.len();
 
@@ -207,7 +209,9 @@ impl PcodeOptimizer {
                 // Remove COPY where output == input
                 if op.opcode == PcodeOpcode::Copy && op.inputs.len() == 1 {
                     if let Some(out) = &op.output {
-                        if &op.inputs[0] == out {
+                        if &op.inputs[0] == out
+                            && !space_has_observable_storage(out.space_id, unique_space_id)
+                        {
                             return false; // Remove this op
                         }
                     }
