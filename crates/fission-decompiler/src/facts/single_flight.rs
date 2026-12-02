@@ -13,7 +13,7 @@
 //!   (never waiting on another caller's `Condvar`) while still counting
 //!   duplicate work and cache contention.
 
-use lru::LruCache;
+use fission_util::lru::LruCache;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::hash::Hash;

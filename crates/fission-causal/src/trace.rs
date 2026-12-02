@@ -16,7 +16,7 @@ use fission_pcode_ir::ir::PcodeOpcode;
 
 use crate::cfg::{CodeIndex, Flow, flow_of};
 use crate::contract::{EnvClass, MemPredicate, SinkObservation, SinkPoint, SinkSpec};
-use crate::machine::{Engine, Program, Run, SyscallEvent};
+use crate::machine::{Program, Run, SyscallEvent};
 
 /// Instruction fetches read this many bytes; data reads of exactly this
 /// size from executable pages are treated as fetches and dropped.
@@ -496,7 +496,7 @@ pub fn record(
     interventions: &[crate::contract::Intervention],
     max_steps: u64,
 ) -> Result<Trace> {
-    let mut run = program.fresh(Engine::Interpreter)?;
+    let mut run = program.fresh()?;
     record_on(program, &mut run, sink, interventions, max_steps)
 }
 
@@ -871,7 +871,7 @@ pub fn observe_fast(
     (obs, end)
 }
 
-/// The guest PC a JIT memory-fault error names.
+/// The guest PC a memory-fault error names.
 pub fn guest_fault_pc(message: &str) -> Option<u64> {
     let at = message.find("guest PC 0x")? + "guest PC 0x".len();
     let hex: String = message[at..]

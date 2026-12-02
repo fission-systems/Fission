@@ -17,6 +17,8 @@ pub mod constants;
 pub mod errors;
 pub mod evidence_policy;
 pub mod ghidra_no_return;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod log_file;
 pub mod logging;
 pub mod models;
 pub mod path_config;
@@ -25,8 +27,8 @@ pub mod resource_layout;
 pub mod resource_manifest;
 pub mod resource_roots;
 pub mod resources;
-pub mod settings;
 pub mod toml_config;
+pub mod toml_lite;
 pub mod utils;
 
 // Re-export commonly used items at the core level

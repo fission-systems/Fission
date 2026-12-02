@@ -1,6 +1,6 @@
 [package]
 name = "fission-static"
-version = "0.5.0"
+version = "0.6.0"
 edition = "2024"
 authors = ["Fission Dev Team"]
 description = "Static analysis services and decompilation-facing facts for Fission"
@@ -27,8 +27,7 @@ serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 tracing = "0.1"
 regex = "1.12"
-lru = "0.18"
-dirs = "6.0"
+fission-util = { path = "../fission-util" }
 rustc-hash = "2.1"
 rayon = "1.10"
 aho-corasick = "1.1.4"

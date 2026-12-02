@@ -1170,6 +1170,319 @@ mod tests {
     }
 
     #[test]
+    fn arm_thumb2_it_block_conditional_lift_and_disasm() {
+        // Encodings verified via `llvm-mc --triple=thumbv7-unknown-linux-gnueabihf --show-encoding`:
+        // 1) ite ne; movne.w r11, #1; moveq.w r11, #0; nop (#1532 fmal)
+        // 2) itt eq; ldrbeq r3, [r2, #1]; addeq r2, #1; nop (#1532 __res_context_search)
+        // 3) itee hi; movhi r0, #1; movls r0, #2; addls r0, r0, #3; nop
+        // 4) itttt eq; addeq r0, #1; addeq r0, #2; addeq r0, #3; addeq r0, #4; nop
+        let cases: &[(&str, &[u8], &[(u64, &str, bool)])] = &[
+            (
+                "ite ne",
+                &[
+                    0x14, 0xbf, // 0x100000: ite ne
+                    0x4f, 0xf0, 0x01, 0x0b, // 0x100002: movne.w r11, #1
+                    0x4f, 0xf0, 0x00, 0x0b, // 0x100006: moveq.w r11, #0
+                    0x00, 0xbf, // 0x10000a: nop
+                ],
+                &[
+                    (2, "it", false),
+                    (4, ".ne", true),
+                    (4, ".eq", true),
+                    (2, "nop", false),
+                ],
+            ),
+            (
+                "itt eq",
+                &[
+                    0x04, 0xbf, // 0x100000: itt eq
+                    0x53, 0x78, // 0x100002: ldrbeq r3, [r2, #1]
+                    0x01, 0x32, // 0x100004: addeq r2, #1
+                    0x00, 0xbf, // 0x100006: nop
+                ],
+                &[
+                    (2, "it", false),
+                    (2, ".eq", true),
+                    (2, "add.eq", true),
+                    (2, "nop", false),
+                ],
+            ),
+            (
+                "itee hi",
+                &[
+                    0x8e, 0xbf, // 0x100000: itee hi
+                    0x01, 0x20, // 0x100002: movhi r0, #1
+                    0x02, 0x20, // 0x100004: movls r0, #2
+                    0xc0, 0x1c, // 0x100006: addls r0, r0, #3
+                    0x00, 0xbf, // 0x100008: nop
+                ],
+                &[
+                    (2, "it", false),
+                    (2, ".hi", true),
+                    (2, ".ls", true),
+                    (2, "add.ls", true),
+                    (2, "nop", false),
+                ],
+            ),
+            (
+                "itttt eq",
+                &[
+                    0x01, 0xbf, // 0x100000: itttt eq
+                    0x01, 0x30, // 0x100002: addeq r0, #1
+                    0x02, 0x30, // 0x100004: addeq r0, #2
+                    0x03, 0x30, // 0x100006: addeq r0, #3
+                    0x04, 0x30, // 0x100008: addeq r0, #4
+                    0x00, 0xbf, // 0x10000a: nop
+                ],
+                &[
+                    (2, "it", false),
+                    (2, "add.eq", true),
+                    (2, "add.eq", true),
+                    (2, "add.eq", true),
+                    (2, "add.eq", true),
+                    (2, "nop", false),
+                ],
+            ),
+        ];
+
+        for language in ["ARM7_le", "ARM8_le", "ARM8m_le"] {
+            let frontend =
+                RuntimeSleighFrontend::new_for_language(language).expect("ARM LE runtime");
+            let entry = 0x100001u64;
+            let addr_state = frontend.normalize_low_bit_code_address(entry);
+
+            for &(label, bytes, expected) in cases {
+                let no_pcode = frontend
+                    .decode_window_no_pcode_in_context(
+                        bytes,
+                        addr_state.address,
+                        expected.len() + 2,
+                        addr_state.context_override,
+                    )
+                    .unwrap_or_else(|err| {
+                        panic!("{language} {label} decode_window_no_pcode: {err:#}")
+                    });
+                let with_pcode = frontend
+                    .decode_window_with_context_override(
+                        bytes,
+                        addr_state.address,
+                        expected.len() + 2,
+                        addr_state.context_override,
+                    )
+                    .unwrap_or_else(|err| panic!("{language} {label} decode_window: {err:#}"));
+                let no_pcode_summary: Vec<_> = no_pcode
+                    .iter()
+                    .map(|ins| {
+                        (
+                            ins.address,
+                            &ins.bytes,
+                            ins.length,
+                            &ins.mnemonic,
+                            ins.flow_kind,
+                            ins.direct_target,
+                            &ins.pending_context_commits,
+                        )
+                    })
+                    .collect();
+                let with_pcode_summary: Vec<_> = with_pcode
+                    .iter()
+                    .map(|ins| {
+                        (
+                            ins.address,
+                            &ins.bytes,
+                            ins.length,
+                            &ins.mnemonic,
+                            ins.flow_kind,
+                            ins.direct_target,
+                            &ins.pending_context_commits,
+                        )
+                    })
+                    .collect();
+                assert_eq!(
+                    no_pcode_summary, with_pcode_summary,
+                    "{language} {label} parity"
+                );
+                assert_eq!(
+                    with_pcode.len(),
+                    expected.len(),
+                    "{language} {label} instruction count: {with_pcode:?}"
+                );
+
+                let mut cur = addr_state.address;
+                for (ins, &(exp_len, exp_substr, _)) in with_pcode.iter().zip(expected.iter()) {
+                    assert_eq!(ins.address, cur, "{language} {label} address");
+                    assert_eq!(
+                        ins.length, exp_len as usize,
+                        "{language} {label} length at {cur:#x}"
+                    );
+                    assert!(
+                        ins.mnemonic.contains(exp_substr),
+                        "{language} {label} at {cur:#x}: expected mnemonic containing {exp_substr:?}, got {:?} ({})",
+                        ins.mnemonic,
+                        ins.operands_text
+                    );
+                    assert!(
+                        !ins.mnemonic.contains("adds"),
+                        "{language} {label} at {cur:#x}: expected non-flag-setting add in IT block, got {:?}",
+                        ins.mnemonic
+                    );
+                    cur += exp_len;
+                }
+
+                let lifted = frontend
+                    .lift_raw_pcode_function_with_context_and_memory_context(
+                        bytes,
+                        addr_state.address,
+                        DecodeContract::strict_function(32),
+                        &DecodeMemoryContext::default(),
+                        addr_state.context_override,
+                    )
+                    .unwrap_or_else(|err| panic!("{language} {label} lift: {err:#}"));
+                let all_ops: Vec<&PcodeOp> = lifted
+                    .function
+                    .blocks
+                    .iter()
+                    .flat_map(|b| b.ops.iter())
+                    .collect();
+
+                let mut cur = addr_state.address;
+                for &(exp_len, _, expect_cbranch) in expected {
+                    let next = cur + exp_len;
+                    let cbranch_to_next = all_ops.iter().any(|op| {
+                        op.address == cur
+                            && op.opcode == PcodeOpcode::CBranch
+                            && op.inputs.first().is_some_and(|t| t.offset == next)
+                    });
+                    assert_eq!(
+                        cbranch_to_next, expect_cbranch,
+                        "{language} {label} at {cur:#x} (len={exp_len}): expected conditional skip to {next:#x} = {expect_cbranch}, ops={:?}",
+                        all_ops.iter().filter(|op| op.address == cur).collect::<Vec<_>>()
+                    );
+                    cur = next;
+                }
+
+                if label == "ite ne" {
+                    let ne_ops: Vec<PcodeOpcode> = all_ops
+                        .iter()
+                        .filter(|op| op.address == 0x100002)
+                        .map(|op| op.opcode)
+                        .collect();
+                    let eq_ops: Vec<PcodeOpcode> = all_ops
+                        .iter()
+                        .filter(|op| op.address == 0x100006)
+                        .map(|op| op.opcode)
+                        .collect();
+                    assert_ne!(
+                        ne_ops, eq_ops,
+                        "{language} ite ne: T and E slots must emit distinct guard p-code"
+                    );
+                }
+            }
+
+            // Same opcode bytes [0x01, 0x32] inside `itt eq` (`add.eq r2, #1`) vs after (`adds r2, #1`):
+            // verify IT suppresses CPSR flag writes while keeping the post-IT instruction unconditional `adds`.
+            let flag_bytes = [
+                0x04, 0xbf, // 0x100000: itt eq
+                0x53, 0x78, // 0x100002: ldrbeq r3, [r2, #1]
+                0x01, 0x32, // 0x100004: addeq r2, #1
+                0x01, 0x32, // 0x100006: adds r2, #1 (outside IT)
+                0x00, 0xbf, // 0x100008: nop
+            ];
+            let flag_disasm = frontend
+                .decode_window_with_context_override(
+                    &flag_bytes,
+                    addr_state.address,
+                    6,
+                    addr_state.context_override,
+                )
+                .expect("ARM LE add.eq vs adds disasm");
+            assert_eq!(flag_disasm[2].mnemonic, "add.eq");
+            assert_eq!(flag_disasm[3].mnemonic, "adds");
+            let flag_lifted = frontend
+                .lift_raw_pcode_function_with_context_and_memory_context(
+                    &flag_bytes,
+                    addr_state.address,
+                    DecodeContract::strict_function(32),
+                    &DecodeMemoryContext::default(),
+                    addr_state.context_override,
+                )
+                .expect("ARM LE add.eq vs adds lift");
+            let count_reg_writes = |addr: u64| -> usize {
+                flag_lifted
+                    .function
+                    .blocks
+                    .iter()
+                    .flat_map(|b| b.ops.iter())
+                    .filter(|op| op.address == addr)
+                    .filter_map(|op| op.output.as_ref())
+                    .filter(|out| {
+                        !out.is_constant
+                            && fission_pcode_ir::space::is_register_space_id(out.space_id)
+                    })
+                    .count()
+            };
+            assert!(
+                count_reg_writes(0x100006) > count_reg_writes(0x100004),
+                "{language} adds after IT must write flags whereas addeq inside IT must not (inside={}, outside={})",
+                count_reg_writes(0x100004),
+                count_reg_writes(0x100006)
+            );
+        }
+    }
+
+    #[test]
+    fn arm_thumb2_it_block_big_endian_ite() {
+        let frontend = RuntimeSleighFrontend::new_for_language("ARM8_be").expect("ARM8_be runtime");
+        let addr_state = frontend.normalize_low_bit_code_address(0x100001);
+        // `llvm-mc --triple=thumbebv7-unknown-linux-gnueabihf`:
+        // ite ne; movne.w r11, #1; moveq.w r11, #0; nop
+        let bytes = [
+            0xbf, 0x14, // 0x100000: ite ne
+            0xf0, 0x4f, 0x0b, 0x01, // 0x100002: movne.w r11, #1
+            0xf0, 0x4f, 0x0b, 0x00, // 0x100006: moveq.w r11, #0
+            0xbf, 0x00, // 0x10000a: nop
+        ];
+        let decoded = frontend
+            .decode_window_with_context_override(
+                &bytes,
+                addr_state.address,
+                6,
+                addr_state.context_override,
+            )
+            .expect("ARM8_be decode_window");
+        assert_eq!(decoded.len(), 4, "{decoded:?}");
+        assert!(decoded[1].mnemonic.contains(".ne"), "{:?}", decoded[1]);
+        assert!(decoded[2].mnemonic.contains(".eq"), "{:?}", decoded[2]);
+        assert!(!decoded[3].mnemonic.contains('.'), "{:?}", decoded[3]);
+
+        let lifted = frontend
+            .lift_raw_pcode_function_with_context_and_memory_context(
+                &bytes,
+                addr_state.address,
+                DecodeContract::strict_function(32),
+                &DecodeMemoryContext::default(),
+                addr_state.context_override,
+            )
+            .expect("ARM8_be lift");
+        let all_ops: Vec<&PcodeOp> = lifted
+            .function
+            .blocks
+            .iter()
+            .flat_map(|b| b.ops.iter())
+            .collect();
+        for (addr, next) in [(0x100002u64, 0x100006u64), (0x100006u64, 0x10000au64)] {
+            assert!(
+                all_ops.iter().any(|op| {
+                    op.address == addr
+                        && op.opcode == PcodeOpcode::CBranch
+                        && op.inputs.first().is_some_and(|t| t.offset == next)
+                }),
+                "ARM8_be missing conditional skip from {addr:#x} to {next:#x}"
+            );
+        }
+    }
+
+    #[test]
     fn runtime_frontend_load_spec_matches_entry_id_frontend_for_ret() {
         let load_spec = BinaryLoadSpec::new(
             "PE",

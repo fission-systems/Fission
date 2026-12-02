@@ -64,8 +64,7 @@ fn budget(args: &QuotientArgs) -> QuotientBudget {
 }
 
 pub(crate) fn run(args: &QuotientArgs) -> Result<()> {
-    let binary = fission_loader::loader::LoadedBinary::from_file(&args.binary)
-        .with_context(|| format!("failed to read binary at {}", args.binary.display()))?;
+    let binary = crate::cli::unpack::load_analysed(&args.binary)?;
     let entry = match (args.addr, args.name.as_deref()) {
         (Some(address), _) => address,
         (None, Some(name)) => {

@@ -8,7 +8,9 @@ use std::sync::Arc;
 
 impl LoadedBinaryBuilder {
     pub fn new(path: String, data: super::DataBuffer) -> Self {
-        let hash = blake3::hash(data.as_slice()).to_hex().to_string();
+        let hash = fission_util::blake3::hash(data.as_slice())
+            .to_hex()
+            .to_string();
         Self {
             path,
             hash,

@@ -48,6 +48,9 @@ with overflow checks), whose Rust cache is saved from main only. z3 is installed
 by `.github/actions/setup-z3` from a cache keyed by version, OS and arch, with
 the archive and binary SHA-256 pinned; it remains a CI-only oracle binary and
 never a Rust dependency.
+For decompiler PRs the report-only base-vs-head job also runs the base and
+head CLIs over the same fixtures and lists per-function category changes
+(`verify_gate.py delta`), including changes among baselined functions.
 Packaging changes rehearse all five targets on PRs and merge candidates.
 
 Operator rollout:
@@ -262,9 +265,8 @@ register, flag, vector register and a 16 KiB scratch buffer.
   only that case.
 - **Where.** On pull requests and merge candidates that touch
   `crates/fission-sleigh/`, `utils/sleigh-specs/`,
-  `crates/fission-emulator/src/pcode*`, `interp.rs`, `arch/`, the float
-  helpers and CALLOTHER callbacks under `jit/` that the interpreter calls, or
-  the test itself, the `native-diff` pre-merge lane runs it on `ubuntu-24.04`
+  `crates/fission-emulator/src/pcode*`, `interp.rs`, `block.rs`, `arch/`,
+  the float helpers (`float_ops.rs`, `softfloat.rs`), or the test itself, the `native-diff` pre-merge lane runs it on `ubuntu-24.04`
   (x86-64) and `ubuntu-24.04-arm` (AArch64): about 10 s of test time after the
   build. `native-differential.yml` runs it nightly with 128 states and 100,000
   random cases per ISA and reports into a `ci-red` issue. The test also runs

@@ -1,6 +1,6 @@
 [package]
 name = "fission-signatures"
-version = "0.5.0"
+version = "0.6.0"
 edition = "2024"
 authors = ["Fission Dev Team"]
 description = "Function signature database for Fission"
@@ -17,9 +17,8 @@ serde_json = "1.0"
 thiserror = "2.0"
 flate2 = "1.1"
 memmap2 = "0.9"
-sha2 = "0.10"
+fission-util = { path = "../fission-util" }
 zstd = "0.14"
 tracing = "0.1"
-quick-xml = "0.41"
 
 [dev-dependencies]

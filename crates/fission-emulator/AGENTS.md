@@ -1,30 +1,34 @@
 # fission-emulator Agent Guide
 
-Generated: 2026-07-09
+Generated: 2026-07-09; engine section updated 2026-12-02
 Scope: `crates/fission-emulator`
 
 ## Overview
 
-`fission-emulator` is Fission's pure-Rust **JIT-only** guest execution engine. Guest instructions are lifted with Sleigh to P-Code, then compiled to host code with Cranelift. It supports taint tracking, time-travel debugging, OS HLE, and concolic exploration around that JIT path.
+`fission-emulator` is Fission's pure-Rust guest execution engine. Guest instructions are lifted with Sleigh to P-Code and run by a p-code **interpreter** over cached, pre-flattened translation blocks. It supports taint tracking, symbolic shadow, time-travel debugging, OS HLE, and concolic exploration around that one engine.
 
 This crate is a **dynamic analysis pillar**, not a decompiler semantic repair layer. Do not use it to patch decompiler output.
 
-**Execution policy: JIT only.** Do not restore a P-Code interpreter as a runtime fallback. Expand Cranelift lowering and host callouts instead.
+**Execution policy: one engine, the interpreter.** The Cranelift JIT was removed on 2026-12-02 (measurements: `docs/validation/2026-12-02-emulator-jit-vs-interpreter.md`): with a decoded-block cache the interpreter was 1.08x the JIT's CPU over the verify gate (1.5x on emulation-bound fixtures), faster on short runs, and keeping two engines in shadow/taint parity kept producing bugs. Do not add a second execution engine (JIT or otherwise); make the interpreter faster instead.
 
-**QEMU reference:** `vendor/qemu-11.0.2` may be consulted for structure (TB cache, page protection, linux-user mmap/brk, SMC invalidation). Never link, bind, shell out to, or copy QEMU into production paths. See `docs/plans/emulator-jit-only-roadmap.md`.
+**QEMU reference:** `vendor/qemu-11.0.2` may be consulted for structure (TB cache, page protection, linux-user mmap/brk, SMC invalidation). Never link, bind, shell out to, or copy QEMU into production paths.
+
+**No `unsafe`.** The crate is `#![cfg_attr(not(test), forbid(unsafe_code))]`: guest bytes are untrusted and are handled in safe Rust only.
 
 ## Module Map
 
 | Module | File | Purpose |
 |---|---|---|
-| `Emulator` | `src/core.rs` | Main state machine: JIT run loop, TTD hooks, register I/O, arch-agnostic CC helpers |
+| `Emulator` | `src/core.rs` | Main state machine: block run loop, TTD hooks, register I/O, arch-agnostic CC helpers |
 | `MachineState` | `src/pcode/state.rs` | Address spaces, shadow memory (taint map), page map, memory trace buffers |
 | `PageMap` | `src/pcode/page_map.rs` | Guest virtual map + R/W/X protections + mmap/brk |
 | `SpaceLayout` | `src/pcode/spaces.rs` | SLA-native ram/register/unique indices |
-| `Evaluator` | `src/pcode/eval.rs` | Offline / symbolic helper dispatch (not the primary run loop) |
-| `JitCompiler` | `src/jit/compiler.rs` | Multi-insn TB: P-Code → Cranelift (sole execution engine) |
-| `JitCache` | `src/jit/cache.rs` | Guest PC → host TB; page-level SMC invalidation |
-| JIT callbacks | `src/jit/callbacks.rs` | space I/O, float, bulk bytes, CallOther, soft chain |
+| `Evaluator` | `src/pcode/eval.rs` | P-code op semantics (all opcodes, wide integers) |
+| Interpreter | `src/interp.rs` | `PreparedBlock` (flattened TB, dead-value ops), block execution, CallOther, symbolic shadow |
+| `GuestInsn` | `src/block.rs` | One lifted instruction; relative-branch remapping, fault checkpoints |
+| `BlockCache` | `src/block_cache.rs` | Guest PC → `PreparedBlock`; page-level SMC invalidation |
+| Shadow ops | `src/shadow_ops.rs` | Taint/symbolic propagation for COPY/LOAD/STORE/binop/unop |
+| Float helpers | `src/float_ops.rs`, `src/softfloat.rs` | Guest NaN policy; `softfloat` feature |
 | `SymbolicExecutor` | `src/sym/mod.rs` | TTD-backed concolic exploration driver |
 | `TraceLog` | `src/trace.rs` | Per-instruction audit trail |
 | Linux HLE | `src/os/linux/mod.rs` | Linux syscall HLE + `image_info` + `signal` delivery |
@@ -35,22 +39,22 @@ This crate is a **dynamic analysis pillar**, not a decompiler semantic repair la
 
 ## Key Invariants
 
-1. **JIT only** — Runtime execution is Cranelift-compiled blocks only. Compile failure is a hard error, not a silent skip and not an interpreter fallback.
+1. **One engine** — The p-code interpreter runs every block. It is also the reference: there is no second engine to compare against, so semantics are pinned by golden tests and by `tests/native_differential` (interpreter vs the host CPU).
 2. **No external runtime** — Never depend on QEMU, Unicorn, Capstone, or any native C/C++ binary emulation library.
 3. **Taint is per-byte** — Shadow memory tracks taint at individual byte granularity via page-level symbolic maps.
 4. **Concrete write clears taint** — When `write_space()` stores concrete bytes, the corresponding shadow entries are removed.
 5. **TTD snapshots are complete** — Each `ExecutionSnapshot` must include `MemoryDelta` and `ShadowDelta` so that `ttd_seek()` can fully reconstruct both concrete and symbolic state.
 6. **Taint sources are explicit** — Only designated OS HLE handlers (e.g., `sys_read`) may tag new `SymExpr::Var` nodes as taint sources.
-7. **SMC invalidation** — Writes that touch EXEC-mapped guest pages must invalidate `JitCache` entries for those pages.
+7. **SMC invalidation** — Writes that touch EXEC-mapped guest pages (a STORE, or any op whose output varnode is in RAM) must invalidate `BlockCache` entries for those pages.
 8. **Emulator is not a semantic repair layer** — If decompiler output is wrong, fix it in `fission-pcode`, not here.
 
 ## Where To Look
 
 | Task | Location |
 |---|---|
-| Lower a new P-Code opcode in the JIT | `src/jit/compiler.rs` |
-| Host callouts (mem/reg/userop) | `src/jit/callbacks.rs` |
-| JIT cache / SMC invalidation | `src/jit/cache.rs`, `jit_write_space` |
+| Implement a P-Code opcode | `src/pcode/eval.rs` |
+| Block execution, userops (CallOther), dead-op skipping | `src/interp.rs` |
+| Block cache / SMC invalidation | `src/block_cache.rs`, `interp.rs` (`smc_write`) |
 | Guest page map / mmap / brk | `src/pcode/page_map.rs`, `src/os/linux/syscall.rs` |
 | Add a new syscall handler (Linux) | `src/os/linux/mod.rs` + `syscall.rs` |
 | Add a new syscall handler (Windows) | `src/os/windows/hle.rs` |
@@ -58,7 +62,6 @@ This crate is a **dynamic analysis pillar**, not a decompiler semantic repair la
 | Change TTD snapshot interval or format | `src/core.rs` — `run()` loop, `ttd_seek()` |
 | Add a new architecture | `src/arch/` — implement `CallingConvention` trait and register map |
 | Change exploration strategy | `src/sym/mod.rs` — `SymbolicExecutor::explore()` |
-| Roadmap | `docs/plans/emulator-jit-only-roadmap.md` |
 
 ## Core Data Flow
 
@@ -97,7 +100,7 @@ SymbolicExecutor.explore()
 
 ## Anti-Patterns
 
-- Do not reintroduce a P-Code interpreter as the run-loop execution engine.
+- Do not add a second execution engine (a JIT, or a "fast path" with its own semantics) beside the interpreter.
 - Do not add QEMU, Unicorn, or Capstone as dependencies (vendor QEMU is reference-only).
 - Do not hardcode register offsets or syscall numbers for specific binaries.
 - Do not invent new calling convention or type rules in HLE handlers — consume ABI facts from `arch/`.
@@ -105,7 +108,7 @@ SymbolicExecutor.explore()
 - Do not use the emulator as a decompiler semantic patch.
 - Do not add Z3, STP, or any C++ SMT solver as a dependency. The solver must remain pure Rust via `fission-solver`.
 - Do not record shadow deltas for memory spaces that are not `ram` (space_id=3) or `register` (space_id=2) unless you add a new canonical taint space.
-- Do not silently skip instructions on JIT compile failure.
+- Do not silently skip an instruction the decoder or evaluator cannot handle; count it in `EmulatorMetrics`.
 
 ## Build / Test Commands
 
@@ -145,5 +148,5 @@ None currently. Add them if `os/`, `arch/`, or `sym/` grow large enough to warra
 - `crates/fission-cli/src/cli/oneshot/mod.rs` — CLI surface integrating the emulator
 - `vendor/qemu-11.0.2/` — Structural reference only (TB, pages, linux-user); no dependencies
 - `vendor/angr-master/` — Symbolic/HLE reference only; no dependencies
-- `docs/plans/emulator-jit-only-roadmap.md` — JIT-only roadmap
+- `docs/validation/2026-12-02-emulator-jit-vs-interpreter.md` — why the JIT was removed
 - Root `AGENTS.md` — Repository-level rules that override anything here if they conflict

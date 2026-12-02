@@ -12,14 +12,14 @@
 //!
 //! The consequence is [`ObserveMask`]: the union of what every registered
 //! observer wants, read once per block by the compiler. Changing it has to
-//! flush the block cache ([`crate::jit::cache::JitCache::flush_all`]), because
+//! flush the block cache ([`crate::block_cache::BlockCache::flush_all`]), because
 //! blocks compiled earlier carry the older decision.
 //!
 //! # What an observer is handed
 //!
 //! Plain values, never the emulator. A callback that could reach back into
-//! `Emulator` would alias the `&mut` the callback was reached through, and the
-//! hook sites are inside the JIT's own callbacks where that borrow is live.
+//! `Emulator` would alias the `&mut` the callback was reached through, which
+//! is live at every hook site.
 //! Anything an observer needs is read at the hook site and passed in --
 //! syscall arguments, for instance, are pulled from the ABI's registers by the
 //! syscall hook rather than by the observer.
@@ -83,14 +83,12 @@ impl ObserveMask {
 
 /// What the per-byte shadow layer carries, if anything.
 ///
-/// The shadow callbacks (`jit_shadow_copy`/`_load`/`_store`/`_binop`/`_unop`)
-/// were emitted into every compiled block unconditionally, so every arithmetic
-/// op in every run paid a host call that almost always looked up two empty
-/// shadow bytes and returned. Same decision as [`ObserveMask`], same place to
-/// make it: at translation, so a run that wants none carries none.
+/// Shadow propagation after every op used to be unconditional, so every
+/// arithmetic op in every run paid a lookup of two empty shadow bytes. Same
+/// decision as [`ObserveMask`]: a run that wants none pays for none.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ShadowMode {
-    /// No shadow at all. Compiled blocks carry no shadow callbacks.
+    /// No shadow at all.
     #[default]
     Off,
     /// Per-byte labels, unioned when values combine. No solver: a label says
@@ -976,7 +974,7 @@ impl std::fmt::Display for SyscallArg {
 /// What the run attempted in modeled guest state, in order.
 ///
 /// Needs no compiled-code instrumentation at all: syscalls and HLE stubs are
-/// dispatched by the OS layer, outside the JIT.
+/// dispatched by the OS layer, outside block execution.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BehaviorEvent {
     Syscall {

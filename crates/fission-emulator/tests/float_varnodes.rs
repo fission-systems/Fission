@@ -294,7 +294,7 @@ fn half_precision_conversions_and_comparisons() {
 
 const AARCH64_CODE: u64 = 0x5000_0000;
 
-fn aarch64_machine(insns: &[u32], interpret: bool) -> Emulator {
+fn aarch64_machine(insns: &[u32]) -> Emulator {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata/aarch64_control_flow.elf");
     let binary = LoadedBinary::from_file(&path).expect("load");
     let mut state = MachineState::new();
@@ -310,7 +310,6 @@ fn aarch64_machine(insns: &[u32], interpret: bool) -> Emulator {
     let mut emu = Emulator::new(state, binary, sleigh, arch, Box::new(LinuxEnv::new()))
         .expect("emulator")
         .with_max_inst(Some(insns.len() as u64));
-    emu.force_interpreter = interpret;
     emu.apply_linux_image(info).expect("image");
 
     emu.state
@@ -345,57 +344,54 @@ fn write_reg_bytes(emu: &mut Emulator, name: &str, data: &[u8]) {
 }
 
 #[test]
-fn aarch64_fp16_scalar_and_indexed_ops_match_hardware_in_both_engines() {
+fn aarch64_fp16_scalar_and_indexed_ops_match_hardware() {
     // 1) fadd h0, h1, h2 (0x1ee22820)
     // 2) fmul h16, h2, v1.h[5] (0x5f119850)
     let code = [0x1ee2_2820u32, 0x5f11_9850u32];
-    for interpret in [false, true] {
-        let engine = if interpret { "interpreter" } else { "JIT" };
-        let mut emu = aarch64_machine(&code, interpret);
-        // Preload garbage in destinations to verify 2-byte stores overwrite them.
-        emu.write_register_u64("h0", 0xBEEF).unwrap();
-        emu.write_register_u64("h16", 0xDEAD).unwrap();
-        emu.write_register_u64("h1", 0x3134).unwrap();
-        emu.write_register_u64("h2", 0x3800).unwrap();
-        let mut q1 = [0u8; 16];
-        // Note: setting h1 above touched q1[0..2]; preserve lane 0 = 0x3134 and
-        // set lane h[5] (bytes 10..12) to 0x3e00 (1.5).
-        q1[0..2].copy_from_slice(&0x3134u16.to_le_bytes());
-        q1[10..12].copy_from_slice(&0x3e00u16.to_le_bytes());
-        write_reg_bytes(&mut emu, "q1", &q1);
+    let mut emu = aarch64_machine(&code);
+    // Preload garbage in destinations to verify 2-byte stores overwrite them.
+    emu.write_register_u64("h0", 0xBEEF).unwrap();
+    emu.write_register_u64("h16", 0xDEAD).unwrap();
+    emu.write_register_u64("h1", 0x3134).unwrap();
+    emu.write_register_u64("h2", 0x3800).unwrap();
+    let mut q1 = [0u8; 16];
+    // Note: setting h1 above touched q1[0..2]; preserve lane 0 = 0x3134 and
+    // set lane h[5] (bytes 10..12) to 0x3e00 (1.5).
+    q1[0..2].copy_from_slice(&0x3134u16.to_le_bytes());
+    q1[10..12].copy_from_slice(&0x3e00u16.to_le_bytes());
+    write_reg_bytes(&mut emu, "q1", &q1);
 
-        emu.run().expect("run");
-        assert_eq!(emu.inst_count, 2, "{engine}: executed both instructions");
-        assert_eq!(
-            emu.read_register_u64("h0").unwrap(),
-            0x394d,
-            "{engine}: fadd h0, h1, h2"
-        );
-        // After fadd, h2 = 0x3800 (0.5) and v1.h[5] = 0x3e00 (1.5) -> 0.75 = 0x3a00.
-        assert_eq!(
-            emu.read_register_u64("h16").unwrap(),
-            0x3a00,
-            "{engine}: fmul h16, h2, v1.h[5]"
-        );
+    emu.run().expect("run");
+    assert_eq!(emu.inst_count, 2, "executed both instructions");
+    assert_eq!(
+        emu.read_register_u64("h0").unwrap(),
+        0x394d,
+        "fadd h0, h1, h2"
+    );
+    // After fadd, h2 = 0x3800 (0.5) and v1.h[5] = 0x3e00 (1.5) -> 0.75 = 0x3a00.
+    assert_eq!(
+        emu.read_register_u64("h16").unwrap(),
+        0x3a00,
+        "fmul h16, h2, v1.h[5]"
+    );
 
-        // Also check issue #1065's exact h2=0x3134 * v1.h[5]=0x3e00 -> 0x33ce.
-        let mut emu2 = aarch64_machine(&[0x5f11_9850u32], interpret);
-        emu2.write_register_u64("h16", 0xDEAD).unwrap();
-        let mut q1_b = [0u8; 16];
-        q1_b[10..12].copy_from_slice(&0x3e00u16.to_le_bytes());
-        write_reg_bytes(&mut emu2, "q1", &q1_b);
-        emu2.write_register_u64("h2", 0x3134).unwrap();
-        emu2.run().expect("run");
-        assert_eq!(
-            emu2.read_register_u64("h16").unwrap(),
-            0x33ce,
-            "{engine}: fmul h16, h2(0x3134), v1.h[5](0x3e00)"
-        );
-    }
+    // Also check issue #1065's exact h2=0x3134 * v1.h[5]=0x3e00 -> 0x33ce.
+    let mut emu2 = aarch64_machine(&[0x5f11_9850u32]);
+    emu2.write_register_u64("h16", 0xDEAD).unwrap();
+    let mut q1_b = [0u8; 16];
+    q1_b[10..12].copy_from_slice(&0x3e00u16.to_le_bytes());
+    write_reg_bytes(&mut emu2, "q1", &q1_b);
+    emu2.write_register_u64("h2", 0x3134).unwrap();
+    emu2.run().expect("run");
+    assert_eq!(
+        emu2.read_register_u64("h16").unwrap(),
+        0x33ce,
+        "fmul h16, h2(0x3134), v1.h[5](0x3e00)"
+    );
 }
 
 #[test]
-fn aarch64_fp16_vector_fdiv_and_conversions_match_hardware_in_both_engines() {
+fn aarch64_fp16_vector_fdiv_and_conversions_match_hardware() {
     // 1) fdiv v0.4h, v1.4h, v2.4h (0x2e423c20)
     // 2) fcvt s1, h0 (0x1ee24001)  [h0 is lane 0 of v0 = 0x3800 (0.5)]
     // 3) fcvt d3, h3 (0x1ee2c063)
@@ -410,48 +406,41 @@ fn aarch64_fp16_vector_fdiv_and_conversions_match_hardware_in_both_engines() {
         0x1ee2_0005u32,
         0x1ef8_00a2u32,
     ];
-    for interpret in [false, true] {
-        let engine = if interpret { "interpreter" } else { "JIT" };
-        let mut emu = aarch64_machine(&code, interpret);
-        emu.write_register_u64("d0", 0xDEAD_BEEF_DEAD_BEEF).unwrap();
-        emu.write_register_u64("d1", 0x4400_4200_4000_3c00).unwrap(); // [1.0, 2.0, 3.0, 4.0]
-        emu.write_register_u64("d2", 0x4000_3c00_4000_4000).unwrap(); // [2.0, 2.0, 1.0, 2.0]
-        emu.write_register_u64("h3", 0x3555).unwrap(); // ~1/3
-        emu.write_register_u64("w0", (-7i32) as u32 as u64).unwrap();
+    let mut emu = aarch64_machine(&code);
+    emu.write_register_u64("d0", 0xDEAD_BEEF_DEAD_BEEF).unwrap();
+    emu.write_register_u64("d1", 0x4400_4200_4000_3c00).unwrap(); // [1.0, 2.0, 3.0, 4.0]
+    emu.write_register_u64("d2", 0x4000_3c00_4000_4000).unwrap(); // [2.0, 2.0, 1.0, 2.0]
+    emu.write_register_u64("h3", 0x3555).unwrap(); // ~1/3
+    emu.write_register_u64("w0", (-7i32) as u32 as u64).unwrap();
 
-        emu.run().expect("run");
-        assert_eq!(emu.inst_count, 6, "{engine}: ran all 6 instructions");
-        assert_eq!(
-            emu.read_register_u64("d0").unwrap(),
-            0x4000_4200_3c00_3800,
-            "{engine}: fdiv v0.4h, v1.4h, v2.4h"
-        );
-        assert_eq!(
-            emu.read_register_u64("s1").unwrap(),
-            0.5f32.to_bits() as u64,
-            "{engine}: fcvt s1, h0"
-        );
-        assert_eq!(
-            emu.read_register_u64("d3").unwrap(),
-            0x3fd5_5400_0000_0000,
-            "{engine}: fcvt d3, h3"
-        );
-        assert_eq!(
-            emu.read_register_u64("h4").unwrap(),
-            0x3555,
-            "{engine}: fcvt h4, d3"
-        );
-        assert_eq!(
-            emu.read_register_u64("h5").unwrap(),
-            0xc700,
-            "{engine}: scvtf h5, w0(-7)"
-        );
-        assert_eq!(
-            emu.read_register_u64("w2").unwrap(),
-            (-7i32) as u32 as u64,
-            "{engine}: fcvtzs w2, h5"
-        );
-    }
+    emu.run().expect("run");
+    assert_eq!(emu.inst_count, 6, "ran all 6 instructions");
+    assert_eq!(
+        emu.read_register_u64("d0").unwrap(),
+        0x4000_4200_3c00_3800,
+        "fdiv v0.4h, v1.4h, v2.4h"
+    );
+    assert_eq!(
+        emu.read_register_u64("s1").unwrap(),
+        0.5f32.to_bits() as u64,
+        "fcvt s1, h0"
+    );
+    assert_eq!(
+        emu.read_register_u64("d3").unwrap(),
+        0x3fd5_5400_0000_0000,
+        "fcvt d3, h3"
+    );
+    assert_eq!(emu.read_register_u64("h4").unwrap(), 0x3555, "fcvt h4, d3");
+    assert_eq!(
+        emu.read_register_u64("h5").unwrap(),
+        0xc700,
+        "scvtf h5, w0(-7)"
+    );
+    assert_eq!(
+        emu.read_register_u64("w2").unwrap(),
+        (-7i32) as u32 as u64,
+        "fcvtzs w2, h5"
+    );
 }
 
 fn run_with_policy(
@@ -601,13 +590,7 @@ fn binary_float_nan_propagation_respects_nan_policy() {
 
 const TEST_CODE: u64 = 0x5000_0000;
 
-fn setup_machine(
-    fixture: &str,
-    code: &[u8],
-    pad_word: &[u8],
-    count: u64,
-    interpret: bool,
-) -> Emulator {
+fn setup_machine(fixture: &str, code: &[u8], pad_word: &[u8], count: u64) -> Emulator {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("testdata")
         .join(fixture);
@@ -625,7 +608,6 @@ fn setup_machine(
     let mut emu = Emulator::new(state, binary, sleigh, arch, Box::new(LinuxEnv::new()))
         .expect("emulator")
         .with_max_inst(Some(count));
-    emu.force_interpreter = interpret;
     emu.apply_linux_image(info).expect("image");
 
     emu.state
@@ -676,7 +658,7 @@ fn read_xmm_lanes(emu: &mut Emulator, name: &str) -> [u32; 4] {
 }
 
 #[test]
-fn x86_64_float_nan_propagation_matches_intel_sdm_in_both_engines() {
+fn x86_64_float_nan_propagation_matches_intel_sdm() {
     // Issue #1055 repro 1: addps xmm0, xmm1 (0f 58 c1)
     // Lane 0: (QNaN1, QNaN2) -> QNaN1 (0xffff_ff64)
     // Lane 1: (QNaN, SNaN)   -> QNaN  (0xffff_ff64, NOT SNaN!)
@@ -687,48 +669,30 @@ fn x86_64_float_nan_propagation_matches_intel_sdm_in_both_engines() {
     let xmm1_lanes = [0xffff_ffff, 0xffac_ffc4, 0xffff_ff23, 0xffac_ffc4];
     let addps_expected = [0xffff_ff64, 0xffff_ff64, 0x7fe0_0001, 0xffec_ffc4];
 
-    for interpret in [false, true] {
-        let engine = if interpret { "interpreter" } else { "JIT" };
-        let mut emu = setup_machine(
-            "x64_static_printf_malloc.elf",
-            &addps,
-            &[0x90],
-            1,
-            interpret,
-        );
-        write_xmm_lanes(&mut emu, "XMM0", xmm0_lanes);
-        write_xmm_lanes(&mut emu, "XMM1", xmm1_lanes);
-        emu.run().expect("run");
-        assert_eq!(
-            read_xmm_lanes(&mut emu, "XMM0"),
-            addps_expected,
-            "{engine}: addps xmm0, xmm1"
-        );
-    }
+    let mut emu = setup_machine("x64_static_printf_malloc.elf", &addps, &[0x90], 1);
+    write_xmm_lanes(&mut emu, "XMM0", xmm0_lanes);
+    write_xmm_lanes(&mut emu, "XMM1", xmm1_lanes);
+    emu.run().expect("run");
+    assert_eq!(
+        read_xmm_lanes(&mut emu, "XMM0"),
+        addps_expected,
+        "addps xmm0, xmm1"
+    );
 
     // Issue #1055 repro 2: addsubps xmm0, xmm1 (f2 0f d0 c1)
     let addsubps = [0xf2, 0x0f, 0xd0, 0xc1];
     let as_xmm0 = [0xffff_ffff, 0xffff_ff64, 0x7fa0_0005, 0xffff_ff01];
     let as_xmm1 = [0xffff_ff23, 0xffff_ff99, 0xffff_ff10, 0x7fa0_0007];
     let as_expected = [0xffff_ffff, 0xffff_ff64, 0x7fe0_0005, 0xffff_ff01];
-    for interpret in [false, true] {
-        let engine = if interpret { "interpreter" } else { "JIT" };
-        let mut emu = setup_machine(
-            "x64_static_printf_malloc.elf",
-            &addsubps,
-            &[0x90],
-            1,
-            interpret,
-        );
-        write_xmm_lanes(&mut emu, "XMM0", as_xmm0);
-        write_xmm_lanes(&mut emu, "XMM1", as_xmm1);
-        emu.run().expect("run");
-        assert_eq!(
-            read_xmm_lanes(&mut emu, "XMM0"),
-            as_expected,
-            "{engine}: addsubps xmm0, xmm1"
-        );
-    }
+    let mut emu = setup_machine("x64_static_printf_malloc.elf", &addsubps, &[0x90], 1);
+    write_xmm_lanes(&mut emu, "XMM0", as_xmm0);
+    write_xmm_lanes(&mut emu, "XMM1", as_xmm1);
+    emu.run().expect("run");
+    assert_eq!(
+        read_xmm_lanes(&mut emu, "XMM0"),
+        as_expected,
+        "addsubps xmm0, xmm1"
+    );
 
     // Scalar double addsd xmm0, xmm1 (f2 0f 58 c1) and subsd xmm0, xmm1 (f2 0f 5c c1)
     let addsd = [0xf2, 0x0f, 0x58, 0xc1];
@@ -737,24 +701,16 @@ fn x86_64_float_nan_propagation_matches_intel_sdm_in_both_engines() {
     let dq2 = 0x7ff8_0000_0000_0022u64;
     let ds2 = 0x7ff0_0000_0000_0033u64;
     for (insn, b_val, name) in [(&addsd, dq2, "addsd"), (&subsd, ds2, "subsd")] {
-        for interpret in [false, true] {
-            let engine = if interpret { "interpreter" } else { "JIT" };
-            let mut emu =
-                setup_machine("x64_static_printf_malloc.elf", insn, &[0x90], 1, interpret);
-            emu.write_register_u64("XMM0_Qa", dq1).unwrap();
-            emu.write_register_u64("XMM1_Qa", b_val).unwrap();
-            emu.run().expect("run");
-            assert_eq!(
-                emu.read_register_u64("XMM0_Qa").unwrap(),
-                dq1,
-                "{engine}: {name}"
-            );
-        }
+        let mut emu = setup_machine("x64_static_printf_malloc.elf", insn, &[0x90], 1);
+        emu.write_register_u64("XMM0_Qa", dq1).unwrap();
+        emu.write_register_u64("XMM1_Qa", b_val).unwrap();
+        emu.run().expect("run");
+        assert_eq!(emu.read_register_u64("XMM0_Qa").unwrap(), dq1, "{name}");
     }
 }
 
 #[test]
-fn aarch64_float_nan_propagation_matches_arm_fpprocessnans_in_both_engines() {
+fn aarch64_float_nan_propagation_matches_arm_fpprocessnans() {
     let nop = 0xd503_201fu32.to_le_bytes();
     // 1) fsub s0, s1, s2 (0x1e223820): qNaN 0xffc00001 - sNaN 0xffacffc4 -> quieted sNaN 0xffecffc4
     // 2) fadd s3, s4, s5 (0x1e252883): qNaN 0xffffff64 + qNaN 0xffffffff -> first qNaN 0xffffff64
@@ -767,45 +723,42 @@ fn aarch64_float_nan_propagation_matches_arm_fpprocessnans_in_both_engines() {
     let dq1 = 0x7ff8_0000_0000_0011u64;
     let ds2 = 0x7ff0_0000_0000_0033u64;
 
-    for interpret in [false, true] {
-        let engine = if interpret { "interpreter" } else { "JIT" };
-        let mut emu = setup_machine("aarch64_control_flow.elf", &code, &nop, 3, interpret);
-        emu.write_register_u64("s1", 0xffc0_0001).unwrap();
-        emu.write_register_u64("s2", 0xffac_ffc4).unwrap();
-        emu.write_register_u64("s4", 0xffff_ff64).unwrap();
-        emu.write_register_u64("s5", 0xffff_ffff).unwrap();
-        emu.write_register_u64("d7", dq1).unwrap();
-        emu.write_register_u64("d8", ds2).unwrap();
+    let mut emu = setup_machine("aarch64_control_flow.elf", &code, &nop, 3);
+    emu.write_register_u64("s1", 0xffc0_0001).unwrap();
+    emu.write_register_u64("s2", 0xffac_ffc4).unwrap();
+    emu.write_register_u64("s4", 0xffff_ff64).unwrap();
+    emu.write_register_u64("s5", 0xffff_ffff).unwrap();
+    emu.write_register_u64("d7", dq1).unwrap();
+    emu.write_register_u64("d8", ds2).unwrap();
 
-        emu.run().expect("run");
-        assert_eq!(emu.inst_count, 3, "{engine}: ran all 3 instructions");
-        assert_eq!(
-            emu.read_register_u64("s0").unwrap(),
-            0xffec_ffc4,
-            "{engine}: fsub s0, s1, s2"
-        );
-        assert_eq!(
-            emu.read_register_u64("s3").unwrap(),
-            0xffff_ff64,
-            "{engine}: fadd s3, s4, s5"
-        );
-        assert_eq!(
-            emu.read_register_u64("d6").unwrap(),
-            ds2 | 0x0008_0000_0000_0000,
-            "{engine}: fsub d6, d7, d8"
-        );
-    }
+    emu.run().expect("run");
+    assert_eq!(emu.inst_count, 3, "ran all 3 instructions");
+    assert_eq!(
+        emu.read_register_u64("s0").unwrap(),
+        0xffec_ffc4,
+        "fsub s0, s1, s2"
+    );
+    assert_eq!(
+        emu.read_register_u64("s3").unwrap(),
+        0xffff_ff64,
+        "fadd s3, s4, s5"
+    );
+    assert_eq!(
+        emu.read_register_u64("d6").unwrap(),
+        ds2 | 0x0008_0000_0000_0000,
+        "fsub d6, d7, d8"
+    );
 }
 
-/// Half precision follows the guest's NaN policy in the interpreter too, the
-/// way the JIT's float callout does, rather than the host CPU's own rule.
+/// Half precision follows the guest's NaN policy, the way single and double
+/// precision do, rather than the host CPU's own rule.
 ///
 /// Both policies are checked so the test fails on either host: an x86 host
 /// propagates the first operand, an Arm host the signaling one, and only one
 /// of them is the guest's. Negation and absolute value only touch the sign
 /// bit, so a signaling NaN stays signaling (as `FNEG`/`FABS` leave it).
 #[test]
-fn half_precision_nan_propagation_follows_the_policy_in_the_interpreter() {
+fn half_precision_nan_propagation_follows_the_guest_policy() {
     let mut state = MachineState::new();
     let (a, b, out) = (slot(0x100, 2), slot(0x110, 2), slot(0x120, 2));
     let qnan = 0x7e01u16; // quiet, payload 1

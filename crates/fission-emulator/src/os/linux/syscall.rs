@@ -759,7 +759,7 @@ pub(crate) fn execute_mmap(
         Err(MmapPlacementError::NoMemory) => return Err(MmapError::NoMemory),
     };
 
-    emu.jit_cache.invalidate_range(base, aligned_len);
+    emu.block_cache.invalidate_range(base, aligned_len);
     emu.state.zero_range(base, aligned_len);
     if let Some(data) = staged_bytes
         && !data.is_empty()
@@ -853,7 +853,7 @@ impl SimProcedure for SysMprotect {
                 .page_map
                 .mprotect_checked(addr, len.max(1), prot_bits & 0x07 | prot::VALID);
         if ok {
-            emu.jit_cache.invalidate_range(addr, len.max(1));
+            emu.block_cache.invalidate_range(addr, len.max(1));
             tracing::info!(
                 "sys_mprotect(0x{:X}, {}, 0x{:X}) -> 0",
                 addr,
@@ -881,7 +881,7 @@ impl SimProcedure for SysMunmap {
         let addr = emu.syscall_arg(0);
         let len = emu.syscall_arg(1);
         emu.state.page_map.unmap_region(addr, len);
-        emu.jit_cache.invalidate_range(addr, len.max(1));
+        emu.block_cache.invalidate_range(addr, len.max(1));
         tracing::info!("sys_munmap(0x{:X}, {})", addr, len);
         emu.set_syscall_return(0)?;
         Ok(HleResult::Continue)
@@ -911,14 +911,6 @@ impl SimProcedure for SysExit {
         let code = (emu.syscall_arg(0) as u32) & 0xFF;
         tracing::info!("sys_exit({}). Emulation finished.", code);
         Ok(HleResult::Halt(code))
-    }
-}
-
-pub struct SysGetpid;
-impl SimProcedure for SysGetpid {
-    fn run(&self, emu: &mut Emulator) -> Result<HleResult> {
-        emu.set_syscall_return(1000)?;
-        Ok(HleResult::Continue)
     }
 }
 
@@ -1188,21 +1180,28 @@ impl SimProcedure for SysRtSigprocmask {
     }
 }
 
+/// Standalone `kill(2)` fallback. The guest task scheduler intercepts syscall 62
+/// with the configured process identity first, so this only models the default
+/// identity when invoked directly.
 pub struct SysKill;
 impl SimProcedure for SysKill {
     fn run(&self, emu: &mut Emulator) -> Result<HleResult> {
-        let pid = emu.syscall_arg(0) as i64;
+        let pid = emu.syscall_arg(0) as i32;
         let sig = emu.syscall_arg(1) as i32;
         tracing::info!("sys_kill(pid={}, sig={})", pid, sig);
-        // Only deliver to self (pid 0, -1, or our fake pid 1000).
-        if pid == 0 || pid == -1 || pid == 1000 || pid == emu.inst_count as i64 {
-            if sig == 0 {
-                // Existence check
-                emu.set_syscall_return(0)?;
-            } else {
+        if !(0..=64).contains(&sig) {
+            emu.set_syscall_return((-22i64) as u64)?; // EINVAL
+            return Ok(HleResult::Continue);
+        }
+        if pid == 0 || pid == -1 || pid == -super::task::GuestProcessIdentity::default().pgid {
+            emu.set_syscall_return((-38i64) as u64)?; // ENOSYS (unmodeled group/broadcast)
+            return Ok(HleResult::Continue);
+        }
+        if pid == super::task::GuestProcessIdentity::default().pid {
+            if sig != 0 {
                 emu.raise_signal(sig);
-                emu.set_syscall_return(0)?;
             }
+            emu.set_syscall_return(0)?;
         } else {
             emu.set_syscall_return((-3i64) as u64)?; // ESRCH
         }

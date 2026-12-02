@@ -107,9 +107,9 @@ fn get_go_function_hints(name: &str, binary: &LoadedBinary) -> Option<NirFunctio
 const BINARY_SCOPED_RULES_CACHE_CAPACITY: usize = 256;
 
 static BINARY_SCOPED_RULES: LazyLock<
-    Mutex<lru::LruCache<(String, bool, u128), Arc<Vec<NirCallParamRule>>>>,
+    Mutex<fission_util::lru::LruCache<(String, bool, u128), Arc<Vec<NirCallParamRule>>>>,
 > = LazyLock::new(|| {
-    Mutex::new(lru::LruCache::new(
+    Mutex::new(fission_util::lru::LruCache::new(
         std::num::NonZeroUsize::new(BINARY_SCOPED_RULES_CACHE_CAPACITY).expect("non-zero capacity"),
     ))
 });
@@ -1381,15 +1381,16 @@ pub fn callee_summary_single_flight_metrics() -> super::single_flight::SingleFli
 /// unlike the summary above it needs no context in its key. It is cached
 /// separately because the summary key cannot be built without it: the key
 /// names the callee's own callees, which only the decoded body knows.
-static CALLEE_PCODE_CACHE: LazyLock<Mutex<lru::LruCache<(String, u64), CachedCalleePcode>>> =
-    LazyLock::new(|| {
-        Mutex::new(lru::LruCache::new(
-            std::num::NonZeroUsize::new(CALLEE_PCODE_CACHE_CAPACITY).expect("non-zero capacity"),
-        ))
-    });
+static CALLEE_PCODE_CACHE: LazyLock<
+    Mutex<fission_util::lru::LruCache<(String, u64), CachedCalleePcode>>,
+> = LazyLock::new(|| {
+    Mutex::new(fission_util::lru::LruCache::new(
+        std::num::NonZeroUsize::new(CALLEE_PCODE_CACHE_CAPACITY).expect("non-zero capacity"),
+    ))
+});
 
 fn lock_disposable_pcode_cache()
--> std::sync::MutexGuard<'static, lru::LruCache<(String, u64), CachedCalleePcode>> {
+-> std::sync::MutexGuard<'static, fission_util::lru::LruCache<(String, u64), CachedCalleePcode>> {
     match CALLEE_PCODE_CACHE.lock() {
         Ok(guard) => guard,
         Err(poisoned) => {

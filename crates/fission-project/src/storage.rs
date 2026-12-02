@@ -83,6 +83,9 @@ pub const MAX_INSPECTED_TEMP_FILES: usize = 256;
 /// Upper bound on lock file bytes read when inspecting recovery state.
 pub const MAX_LOCK_INSPECT_BYTES: usize = 4096;
 
+/// Default upper bound on persisted project JSON file bytes read into memory.
+pub const MAX_PROJECT_BYTES: u64 = 16 * 1024 * 1024;
+
 /// Points inside a commit where tests interleave an adversarial writer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CommitStage {
@@ -307,18 +310,44 @@ pub enum CommitPrecondition {
     Unconditional,
 }
 
-fn stamp_from_file(file: &mut File) -> std::io::Result<(ProjectRevision, Vec<u8>)> {
-    let meta = file.metadata()?;
+fn stamp_from_file_bounded(
+    file: &mut File,
+    path: &Path,
+    max_bytes: u64,
+) -> Result<(ProjectRevision, Vec<u8>), ProjectError> {
+    let meta = file.metadata().map_err(|source| ProjectError::Read {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    if meta.len() > max_bytes {
+        return Err(ProjectError::TooLarge {
+            path: path.to_path_buf(),
+            max_bytes,
+        });
+    }
     let mut bytes = Vec::with_capacity(usize::try_from(meta.len()).unwrap_or(0));
-    file.read_to_end(&mut bytes)?;
-    let digest = *blake3::hash(&bytes).as_bytes();
-    let revision =
-        ProjectRevision::present(digest, bytes.len() as u64, Some(FileIdentity::of(&meta)));
+    std::io::Read::by_ref(file)
+        .take(max_bytes.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .map_err(|source| ProjectError::Read {
+            path: path.to_path_buf(),
+            source,
+        })?;
+    let actual_len = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
+    if actual_len > max_bytes {
+        return Err(ProjectError::TooLarge {
+            path: path.to_path_buf(),
+            max_bytes,
+        });
+    }
+    let digest = *fission_util::blake3::hash(&bytes).as_bytes();
+    let revision = ProjectRevision::present(digest, actual_len, Some(FileIdentity::of(&meta)));
     Ok((revision, bytes))
 }
 
-pub(crate) fn read_persisted_bytes_and_revision(
+pub(crate) fn read_persisted_bytes_and_revision_bounded(
     path: &Path,
+    max_bytes: u64,
 ) -> Result<Option<(Vec<u8>, ProjectRevision)>, ProjectError> {
     let mut file = match OpenOptions::new().read(true).open(path) {
         Ok(file) => file,
@@ -330,11 +359,14 @@ pub(crate) fn read_persisted_bytes_and_revision(
             });
         }
     };
-    let (revision, bytes) = stamp_from_file(&mut file).map_err(|source| ProjectError::Read {
-        path: path.to_path_buf(),
-        source,
-    })?;
+    let (revision, bytes) = stamp_from_file_bounded(&mut file, path, max_bytes)?;
     Ok(Some((bytes, revision)))
+}
+
+pub(crate) fn read_persisted_bytes_and_revision(
+    path: &Path,
+) -> Result<Option<(Vec<u8>, ProjectRevision)>, ProjectError> {
+    read_persisted_bytes_and_revision_bounded(path, MAX_PROJECT_BYTES)
 }
 
 pub(crate) fn read_persisted_revision(path: &Path) -> Result<ProjectRevision, ProjectError> {
@@ -597,7 +629,7 @@ fn inspect_lock_file(lock_path: &Path) -> Result<Option<InspectedLock>, ProjectE
     };
     let truncated = bytes.len() > MAX_LOCK_INSPECT_BYTES;
     let slice = &bytes[..bytes.len().min(MAX_LOCK_INSPECT_BYTES)];
-    let digest = blake3::hash(slice).to_hex().to_string();
+    let digest = fission_util::blake3::hash(slice).to_hex().to_string();
     let raw = String::from_utf8_lossy(slice).into_owned();
     let mut identity = parse_lock_identity(raw);
     if truncated {
@@ -991,6 +1023,10 @@ impl ProjectLock {
         precondition: CommitPrecondition,
     ) -> Result<CommitReceipt, ProjectError> {
         project.history.validate()?;
+        // Never persist what the reader would reject: a file the next read
+        // refuses is worse than a failed write, which still leaves the old
+        // project intact.
+        project.validate_with_limits(&crate::ProjectLimits::default())?;
         let fail = |source| ProjectError::Write {
             path: self.path.clone(),
             source,
@@ -1021,7 +1057,7 @@ impl ProjectLock {
                 source,
             })?;
         text.push('\n');
-        let digest = *blake3::hash(text.as_bytes()).as_bytes();
+        let digest = *fission_util::blake3::hash(text.as_bytes()).as_bytes();
         let len = text.len() as u64;
 
         #[cfg(test)]
@@ -1250,7 +1286,7 @@ mod tests {
 
     #[test]
     fn a_lock_excludes_another_writer_and_is_released_on_drop() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = fission_util::tempdir::tempdir().unwrap();
         let path = dir.path().join("nested/project.json");
         let guard = ProjectLock::acquire(&path).unwrap();
         assert!(matches!(
@@ -1270,7 +1306,7 @@ mod tests {
 
     #[test]
     fn failed_replacement_cleans_owned_temporary_files() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = fission_util::tempdir::tempdir().unwrap();
         let path = dir.path().join("project.json");
         // rename cannot replace a nonempty directory on any supported OS.
         std::fs::create_dir(&path).unwrap();
@@ -1288,7 +1324,7 @@ mod tests {
     #[cfg(unix)]
     fn a_symlink_is_not_replaced_and_original_permissions_survive() {
         use std::os::unix::fs::{PermissionsExt, symlink};
-        let dir = tempfile::tempdir().unwrap();
+        let dir = fission_util::tempdir::tempdir().unwrap();
         let target = dir.path().join("target.json");
         let link = dir.path().join("link.json");
         project().create_if_absent(&target).unwrap();
@@ -1312,7 +1348,7 @@ mod tests {
 
     #[test]
     fn create_if_absent_cas_and_unconditional_preconditions_are_distinct() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = fission_util::tempdir::tempdir().unwrap();
         let path = dir.path().join("project.json");
 
         let (missing, absent_rev) = Project::read_with_revision(&path).unwrap();
@@ -1364,7 +1400,7 @@ mod tests {
     #[test]
     fn two_stale_readers_reject_second_commit_for_disjoint_and_overlapping_edits() {
         for disjoint in [true, false] {
-            let dir = tempfile::tempdir().unwrap();
+            let dir = fission_util::tempdir::tempdir().unwrap();
             let path = dir.path().join("shared.json");
 
             let mut base = project();
@@ -1436,7 +1472,7 @@ mod tests {
 
     #[test]
     fn no_aba_after_undo_redo_branch_replacement_or_identical_byte_rewrite() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = fission_util::tempdir::tempdir().unwrap();
         let path = dir.path().join("aba.json");
 
         let mut base = project();
@@ -1479,7 +1515,7 @@ mod tests {
         // rejected, but soundness does not rest on that (inodes are reused,
         // clocks are coarse): if the token is indistinguishable, the file is
         // byte-for-byte the state the stale writer read, so nothing is lost.
-        let fresh_dir = tempfile::tempdir().unwrap();
+        let fresh_dir = fission_util::tempdir::tempdir().unwrap();
         let id_path = fresh_dir.path().join("identical.json");
         let t0 = project().create_if_absent(&id_path).unwrap();
         let mut modified = project();
@@ -1498,7 +1534,7 @@ mod tests {
 
     #[test]
     fn create_if_absent_without_hard_links_still_creates_and_rejects_existing() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = fission_util::tempdir::tempdir().unwrap();
         let path = dir.path().join("p.json");
         set_hard_links_unsupported(true);
         let created = project().create_if_absent(&path);
@@ -1512,7 +1548,7 @@ mod tests {
 
     #[test]
     fn external_edit_and_delete_recreate_reject_stale_revision() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = fission_util::tempdir::tempdir().unwrap();
         let path = dir.path().join("external.json");
 
         let rev0 = project().create_if_absent(&path).unwrap();
@@ -1592,7 +1628,7 @@ mod tests {
 
     #[test]
     fn concurrent_separate_processes_preserve_winner_and_reject_stale_loser() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = fission_util::tempdir::tempdir().unwrap();
         let project_path = dir.path().join("race.json");
         let go_path = dir.path().join("go");
         let ready_a = dir.path().join("ready_a");
@@ -1684,7 +1720,7 @@ mod tests {
     fn an_external_replace_while_the_new_bytes_are_written_is_detected() {
         // The comparison must happen after the slow part (serialise, write,
         // fsync), so an edit that completes during it is seen, not overwritten.
-        let dir = tempfile::tempdir().unwrap();
+        let dir = fission_util::tempdir::tempdir().unwrap();
         let path = dir.path().join("p.json");
         let rev0 = project().create_if_absent(&path).unwrap();
         let mut mine = project();
@@ -1709,7 +1745,7 @@ mod tests {
         // Create-if-absent has a portable atomic primitive (an exclusive hard
         // link), so it holds even against writers that ignore the lock.
         for expect_absent_token in [false, true] {
-            let dir = tempfile::tempdir().unwrap();
+            let dir = fission_util::tempdir::tempdir().unwrap();
             let path = dir.path().join("p.json");
             let external = external_bytes("raced-create");
             let ext = external.clone();
@@ -1743,7 +1779,7 @@ mod tests {
         // If the token were re-read from the path after replacing, a writer
         // landing in between would be adopted as "ours" and the next checked
         // commit would silently overwrite it.
-        let dir = tempfile::tempdir().unwrap();
+        let dir = fission_util::tempdir::tempdir().unwrap();
         let path = dir.path().join("p.json");
         let rev0 = project().create_if_absent(&path).unwrap();
         let mut mine = project();
@@ -1768,7 +1804,7 @@ mod tests {
 
     #[test]
     fn the_returned_token_matches_a_fresh_read_when_nothing_intervenes() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = fission_util::tempdir::tempdir().unwrap();
         let path = dir.path().join("p.json");
         let rev0 = project().create_if_absent(&path).unwrap();
         assert_eq!(rev0, read_persisted_revision(&path).unwrap());
@@ -1786,7 +1822,7 @@ mod tests {
         // renames atomically, so a writer that ignores the lock and lands
         // between the comparison and the rename is lost. If this starts
         // failing, the guarantee got stronger: update docs/CLI.md.
-        let dir = tempfile::tempdir().unwrap();
+        let dir = fission_util::tempdir::tempdir().unwrap();
         let path = dir.path().join("p.json");
         let rev0 = project().create_if_absent(&path).unwrap();
         let mut mine = project();
@@ -1805,7 +1841,7 @@ mod tests {
         // Removing a live lock (mistaking it for a crashed writer's) lets a
         // second writer in. The displaced writer must not commit, and its
         // drop must not delete the successor's lock.
-        let dir = tempfile::tempdir().unwrap();
+        let dir = fission_util::tempdir::tempdir().unwrap();
         let path = dir.path().join("p.json");
         let rev0 = project().create_if_absent(&path).unwrap();
         let first = ProjectLock::acquire(&path).unwrap();
@@ -1872,7 +1908,7 @@ mod tests {
         // Conflict/Locked. Any lost update leaves the counter short.
         const PROCESSES: u64 = 4;
         const ITERATIONS: u64 = 15;
-        let dir = tempfile::tempdir().unwrap();
+        let dir = fission_util::tempdir::tempdir().unwrap();
         let path = dir.path().join("counter.json");
         let go = dir.path().join("go");
         let mut base = project();
@@ -1915,7 +1951,7 @@ mod tests {
         }
         let _reset = ResetFault;
 
-        let dir = tempfile::tempdir().unwrap();
+        let dir = fission_util::tempdir::tempdir().unwrap();
         let path = dir.path().join("project.json");
         let mut initial = project();
         initial.set_name(0x1000, "initial");

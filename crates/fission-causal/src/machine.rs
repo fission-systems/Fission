@@ -15,15 +15,6 @@ use fission_sleigh::runtime::RuntimeSleighFrontend;
 
 use crate::contract::{CONTRACT_VERSION, EnvSource, Location, ReplayFingerprint};
 
-/// Which execution engine a replay uses.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Engine {
-    /// Cranelift blocks; the production path.
-    Jit,
-    /// The p-code interpreter (single-stepping always uses it).
-    Interpreter,
-}
-
 /// One guest syscall as the OS layer named it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SyscallEvent {
@@ -93,9 +84,6 @@ impl Run {
             return Ok(true);
         }
         let saved = self.emu.max_inst;
-        // Only the interpreter retires exactly the requested number of
-        // instructions; a JIT block can overrun `max_inst` by one.
-        let engine = std::mem::replace(&mut self.emu.force_interpreter, true);
         self.emu.max_inst = Some(step);
         // A breakpoint set for a sink stops the run early; positioning
         // goes on through it.
@@ -108,7 +96,6 @@ impl Run {
             }
         };
         self.emu.max_inst = saved;
-        self.emu.force_interpreter = engine;
         result
     }
 
@@ -178,7 +165,7 @@ impl Program {
             language,
             input: input.to_vec(),
             args,
-            binary_blake3: blake3::hash(&bytes).to_hex().to_string(),
+            binary_blake3: fission_util::blake3::hash(&bytes).to_hex().to_string(),
             initial_state_blake3: String::new(),
             registers: Vec::new(),
             register_space: 0,
@@ -186,7 +173,7 @@ impl Program {
             pc_register: String::new(),
             sp_register: String::new(),
         };
-        let run = program.fresh(Engine::Jit)?;
+        let run = program.fresh()?;
         let mut registers: Vec<(u64, u32, String)> = run
             .emu
             .register_map
@@ -204,13 +191,13 @@ impl Program {
     }
 
     /// A new emulator at the initial state, with the input stream seeded.
-    pub fn fresh(&self, engine: Engine) -> Result<Run> {
-        self.fresh_with_input(engine, &self.input)
+    pub fn fresh(&self) -> Result<Run> {
+        self.fresh_with_input(&self.input)
     }
 
     /// [`Self::fresh`] with another input stream: the same binary, image
     /// and environment, a different standard input.
-    pub fn fresh_with_input(&self, engine: Engine, input: &[u8]) -> Result<Run> {
+    pub fn fresh_with_input(&self, input: &[u8]) -> Result<Run> {
         let arch = ArchInfo::from_language_id(&self.language, Some(&self.binary))
             .map_err(|e| anyhow!("no arch info for {}: {e}", self.language))?;
         let mut emu = Emulator::new(
@@ -220,7 +207,6 @@ impl Program {
             arch,
             Box::new(LinuxEnv::new()),
         )?;
-        emu.force_interpreter = engine == Engine::Interpreter;
         emu.apply_linux_image(self.image.clone())?;
         emu.seed_stdin(input);
         emu.set_host_stdout_echo(false);
@@ -236,14 +222,13 @@ impl Program {
             contract: CONTRACT_VERSION.to_string(),
             binary_blake3: self.binary_blake3.clone(),
             language: self.language.clone(),
-            input_blake3: blake3::hash(&self.input).to_hex().to_string(),
+            input_blake3: fission_util::blake3::hash(&self.input).to_hex().to_string(),
             input_len: self.input.len(),
             argv: self.args.argv.clone(),
             envp: self.args.envp.clone(),
             initial_state_blake3: self.initial_state_blake3.clone(),
             environment_sources,
-            engine: "fission-emulator: JIT for replays, interpreter for the recorded trace"
-                .to_string(),
+            engine: "fission-emulator: p-code interpreter".to_string(),
         }
     }
 
@@ -317,7 +302,7 @@ impl Program {
 /// BLAKE3 over the register file and every mapped RAM page, in address
 /// order. Used to pin the initial state.
 pub fn state_digest(emu: &Emulator) -> String {
-    let mut hasher = blake3::Hasher::new();
+    let mut hasher = fission_util::blake3::Hasher::new();
     hasher.update(&emu.pc.to_le_bytes());
     let mut spaces: Vec<u64> = emu.state.spaces.keys().copied().collect();
     spaces.sort_unstable();
@@ -349,7 +334,7 @@ pub fn state_digest(emu: &Emulator) -> String {
 /// BLAKE3 over what a run left behind: exit status, standard output and the
 /// retired-instruction count.
 pub fn end_digest(run: &Run) -> String {
-    let mut hasher = blake3::Hasher::new();
+    let mut hasher = fission_util::blake3::Hasher::new();
     hasher.update(&run.emu.inst_count.to_le_bytes());
     hasher.update(&run.emu.exit_code.unwrap_or(u32::MAX).to_le_bytes());
     hasher.update(&run.emu.exit_signal.unwrap_or(0).to_le_bytes());

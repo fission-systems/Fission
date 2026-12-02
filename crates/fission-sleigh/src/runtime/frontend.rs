@@ -3,7 +3,7 @@ use super::*;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 // `Arc`-wrapped so cache hits are a refcount bump instead of a deep clone of
 // the whole compiled SLEIGH constructor/subtable/pattern-node graph -- for
@@ -16,7 +16,49 @@ struct RuntimeFrontendArtifacts {
     compiled: Option<std::sync::Arc<CompiledFrontend>>,
 }
 
-static RUNTIME_FRONTEND_ARTIFACT_CACHE: OnceLock<Mutex<HashMap<String, RuntimeFrontendArtifacts>>> =
+/// A process-wide map in which each key's value is built **once**, however
+/// many threads ask for it at the same time.
+///
+/// The batch decompiler starts one worker per CPU and every worker's first
+/// function asks for the same frontend. Looking the key up, releasing the
+/// lock, loading and then inserting lets every worker that arrives before the
+/// first insert find nothing and load its own copy: N reads and N
+/// deserializations of a ~46 MB AArch64 frontend, with N set by thread
+/// scheduling rather than by the input. Here a key's slot is created under the
+/// map lock and the load runs under the slot's lock, so a late arrival waits
+/// for the first loader and reuses its result. A failed load leaves the slot
+/// empty, so the next caller retries, as before.
+struct SingleFlightMap<V> {
+    slots: Mutex<HashMap<String, Arc<Mutex<Option<V>>>>>,
+}
+
+impl<V: Clone> SingleFlightMap<V> {
+    fn new() -> Self {
+        Self {
+            slots: Mutex::new(HashMap::new()),
+        }
+    }
+
+    fn get_or_load(&self, key: &str, load: impl FnOnce() -> Result<V>) -> Result<V> {
+        let slot = Arc::clone(
+            self.slots
+                .lock()
+                .expect("runtime artifact cache poisoned")
+                .entry(key.to_string())
+                .or_default(),
+        );
+        // Not the map lock: loading one entry must not block lookups of others.
+        let mut value = slot.lock().expect("runtime artifact slot poisoned");
+        if let Some(value) = value.as_ref() {
+            return Ok(value.clone());
+        }
+        let loaded = load()?;
+        *value = Some(loaded.clone());
+        Ok(loaded)
+    }
+}
+
+static RUNTIME_FRONTEND_ARTIFACT_CACHE: OnceLock<SingleFlightMap<RuntimeFrontendArtifacts>> =
     OnceLock::new();
 
 pub(super) fn entry_matches_language_name(entry: &EntrySpec, language_name: &str) -> bool {
@@ -51,22 +93,11 @@ impl RuntimeSleighFrontend {
         entry: &EntrySpec,
         status: RuntimeFrontendStatus,
     ) -> Result<RuntimeFrontendArtifacts> {
-        let cache = RUNTIME_FRONTEND_ARTIFACT_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
-        if let Some(artifacts) = cache
-            .lock()
-            .expect("runtime artifact cache poisoned")
-            .get(&entry.entry_id)
-            .cloned()
-        {
-            return Ok(artifacts);
-        }
-
-        let artifacts = Self::load_runtime_artifacts_for_entry(entry, status)?;
-        cache
-            .lock()
-            .expect("runtime artifact cache poisoned")
-            .insert(entry.entry_id.clone(), artifacts.clone());
-        Ok(artifacts)
+        RUNTIME_FRONTEND_ARTIFACT_CACHE
+            .get_or_init(SingleFlightMap::new)
+            .get_or_load(&entry.entry_id, || {
+                Self::load_runtime_artifacts_for_entry(entry, status)
+            })
     }
 
     fn load_runtime_artifacts_for_entry(
@@ -169,5 +200,59 @@ impl RuntimeSleighFrontend {
 
     pub fn runtime_attempt_report(&self) -> Result<RuntimeAttemptReport> {
         Ok(self.compile_language_runtime()?.attempt_report())
+    }
+}
+
+#[cfg(test)]
+mod single_flight_tests {
+    use super::SingleFlightMap;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Barrier};
+
+    /// Many threads that all miss at once must run the loader once. Every
+    /// thread waits at the barrier first and the loader sleeps, so under the
+    /// old look-up / unlock / load / insert order each of them is inside the
+    /// loader before the first insert and the count equals the thread count.
+    #[test]
+    fn concurrent_first_requests_load_once() {
+        const THREADS: usize = 16;
+        let map = Arc::new(SingleFlightMap::<usize>::new());
+        let loads = Arc::new(AtomicUsize::new(0));
+        let barrier = Arc::new(Barrier::new(THREADS));
+        let handles: Vec<_> = (0..THREADS)
+            .map(|_| {
+                let (map, loads, barrier) = (map.clone(), loads.clone(), barrier.clone());
+                std::thread::spawn(move || {
+                    barrier.wait();
+                    map.get_or_load("AARCH64", || {
+                        loads.fetch_add(1, Ordering::SeqCst);
+                        std::thread::sleep(std::time::Duration::from_millis(50));
+                        Ok(7)
+                    })
+                    .unwrap()
+                })
+            })
+            .collect();
+        for handle in handles {
+            assert_eq!(handle.join().unwrap(), 7);
+        }
+        assert_eq!(loads.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn different_keys_load_independently() {
+        let map = SingleFlightMap::<&'static str>::new();
+        assert_eq!(map.get_or_load("a", || Ok("a")).unwrap(), "a");
+        assert_eq!(map.get_or_load("b", || Ok("b")).unwrap(), "b");
+        assert_eq!(map.get_or_load("a", || Ok("changed")).unwrap(), "a");
+    }
+
+    #[test]
+    fn a_failed_load_is_retried_not_cached() {
+        let map = SingleFlightMap::<u8>::new();
+        assert!(map
+            .get_or_load("k", || Err(anyhow::anyhow!("boom")))
+            .is_err());
+        assert_eq!(map.get_or_load("k", || Ok(1)).unwrap(), 1);
     }
 }

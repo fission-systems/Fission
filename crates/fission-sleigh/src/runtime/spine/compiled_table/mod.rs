@@ -693,13 +693,15 @@ fn context_commit_handle_is_const_space(handle: &RuntimeHandle) -> Result<bool> 
 /// The caller should apply these to the context cache for future instruction decodes.
 pub(crate) type ResolvedContextCommit = (u64, u32, u32, u32);
 
-/// Resolves `context_commits` from a decoded instruction into concrete
+/// Resolves `context_commits` from a decoded instruction (and any nested
+/// subtable states, such as ARM Thumb `ItCond`) into concrete
 /// `(target_address, word_index, mask, value)` tuples for the caller to apply.
 ///
 /// Ghidra algorithm (SleighParserContext.applyCommits):
-/// - For each commit, look up the handle or built-in target symbol.
-/// - Extract the target address from the handle's offset.
-/// - Read the current context bits at (word_index, mask).
+/// - Walk the resolved constructor tree recursively.
+/// - For each commit, resolve target address from the local constructor's
+///   handle or built-in root `inst_start`/`inst_next` symbol.
+/// - Read the final post-decode context bits at (word_index, mask).
 /// - Return (target_addr, word_index, mask, value) for the caller to apply.
 pub(crate) fn apply_context_commits(
     compiled: &CompiledFrontend,
@@ -707,20 +709,37 @@ pub(crate) fn apply_context_commits(
     instruction_address: u64,
     current_context: ContextWords,
 ) -> Result<Vec<ResolvedContextCommit>> {
+    let root_instruction_length =
+        checked_runtime_length_u64(decoded.length, "context commit decoded")?;
     let mut results = Vec::new();
-    for commit in &decoded.context_commits {
+    collect_context_commits(
+        compiled,
+        decoded,
+        instruction_address,
+        root_instruction_length,
+        current_context,
+        &mut results,
+    )?;
+    Ok(results)
+}
+
+fn collect_context_commits(
+    compiled: &CompiledFrontend,
+    node: &RuntimeConstructState,
+    instruction_address: u64,
+    root_instruction_length: u64,
+    current_context: ContextWords,
+    results: &mut Vec<ResolvedContextCommit>,
+) -> Result<()> {
+    for commit in &node.context_commits {
         let target_addr = match commit.target {
             CompiledContextCommitTarget::InstStart => instruction_address,
-            CompiledContextCommitTarget::InstNext => {
-                let decoded_length =
-                    checked_runtime_length_u64(decoded.length, "context commit decoded")?;
-                instruction_address
-                    .checked_add(decoded_length)
-                    .ok_or_else(|| anyhow!("context commit InstNext address overflowed"))?
-            }
+            CompiledContextCommitTarget::InstNext => instruction_address
+                .checked_add(root_instruction_length)
+                .ok_or_else(|| anyhow!("context commit InstNext address overflowed"))?,
             CompiledContextCommitTarget::OperandHandle { hand_index } => {
                 let hand_index = checked_context_commit_handle_index(hand_index)?;
-                let handle = decoded.handles.get(hand_index).ok_or_else(|| {
+                let handle = node.handles.get(hand_index).ok_or_else(|| {
                     anyhow!("context commit references missing operand handle {hand_index}")
                 })?;
                 // Ghidra SleighParserContext.applyCommits(): context-set addresses
@@ -748,11 +767,23 @@ pub(crate) fn apply_context_commits(
                 }
             }
         };
-        // Read current context bits at (word_index, mask) to get the value to commit.
+        // Read final post-decode context bits at (word_index, mask) to get the value to commit.
         let value = packed_context_word(current_context, commit.word_index)? & commit.mask;
         results.push((target_addr, commit.word_index, commit.mask, value));
     }
-    Ok(results)
+    for handle in &node.handles {
+        if let Some(sub_state) = &handle.subtable_state {
+            collect_context_commits(
+                compiled,
+                sub_state,
+                instruction_address,
+                root_instruction_length,
+                current_context,
+                results,
+            )?;
+        }
+    }
+    Ok(())
 }
 
 /// Applies resolved context commits to a mutable context register.

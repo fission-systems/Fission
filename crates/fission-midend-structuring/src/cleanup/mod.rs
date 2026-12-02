@@ -1248,10 +1248,10 @@ mod tests {
         })
     }
 
-    /// `if (c) goto L; L: rest` is `if (!c) { rest }` -- when the goto is the
-    /// only way to `L`.
+    /// `if (c) goto L; L: rest` runs `rest` on both paths -- when the goto is
+    /// the only way to `L`, drop both the no-op jump and label and keep `rest`.
     #[test]
-    fn a_guard_goto_to_the_next_label_is_inverted_when_it_is_the_only_reference() {
+    fn a_noop_guard_goto_to_the_next_label_drops_both_when_it_is_the_only_reference() {
         let body = vec![
             goto_if("c", "L"),
             PreHirStmt::Label("L".to_string()),
@@ -1262,7 +1262,32 @@ mod tests {
             !collect_defined_labels(&out).contains("L"),
             "the only jump to L is gone, so is L: {out:?}"
         );
-        assert!(matches!(out.as_slice(), [PreHirStmt::If { .. }]), "{out:?}");
+        assert_eq!(out, vec![call("rest")]);
+    }
+
+    #[test]
+    fn guard_clause_promotion_does_not_drop_tail_after_empty_arm() {
+        let body = vec![
+            goto_if("c", "L"),
+            PreHirStmt::If {
+                cond: PreHirExpr::Var("d".to_string()),
+                then_body: Vec::new().into(),
+                else_body: vec![PreHirStmt::Return(None)].into(),
+            },
+            PreHirStmt::Label("L".to_string()),
+            PreHirStmt::Return(Some(PreHirExpr::Const(
+                42,
+                NirType::Int {
+                    bits: 32,
+                    signed: true,
+                },
+            ))),
+        ];
+        let out = eliminate_redundant_gotos(body);
+        assert!(
+            matches!(out.last(), Some(PreHirStmt::Return(Some(_)))),
+            "tail return reachable via empty then_body must remain in sequence: {out:?}"
+        );
     }
 
     /// Another jump to `L` -- here inside a loop that comes after the label --
@@ -1693,9 +1718,9 @@ mod tests {
     }
 
     #[test]
-    fn goto_elim_inverts_conditional_goto_followed_by_label() {
-        // `if (cond) { Goto(L) }; Label(L); Return` →
-        // `if (!cond) { Return }` (conditional inversion).
+    fn goto_elim_drops_noop_conditional_goto_followed_by_label() {
+        // `if (cond) { Goto(L) }; Label(L); Return` → both arms execute `Return`,
+        // so the no-op branch and label disappear and `Return` stays unconditional.
         let stmts = vec![
             PreHirStmt::If {
                 cond: PreHirExpr::Var("cond".to_string()),
@@ -1706,22 +1731,91 @@ mod tests {
             PreHirStmt::Return(None),
         ];
         let result = eliminate_redundant_gotos(stmts);
-        // After inversion the Label should be gone and we should have a single If.
+        assert_eq!(result, vec![PreHirStmt::Return(None)]);
+    }
+
+    #[test]
+    fn goto_elim_noop_conditional_goto_keeps_unconditional_tail_side_effects_and_shared_labels() {
+        // 1. Multiple statements after Label(L) remain unconditional.
+        let body = vec![
+            PreHirStmt::If {
+                cond: PreHirExpr::Var("cond".to_string()),
+                then_body: vec![PreHirStmt::Goto("L".to_string())].into(),
+                else_body: Vec::new().into(),
+            },
+            PreHirStmt::Label("L".to_string()),
+            PreHirStmt::Assign {
+                lhs: PreHirLValue::Var("x".to_string()),
+                rhs: PreHirExpr::Const(
+                    1,
+                    NirType::Int {
+                        bits: 32,
+                        signed: true,
+                    },
+                ),
+            },
+            PreHirStmt::Return(Some(PreHirExpr::Var("x".to_string()))),
+        ];
         assert_eq!(
-            result.len(),
-            1,
-            "expected single If after inversion: {result:?}"
+            eliminate_redundant_gotos(body),
+            vec![
+                PreHirStmt::Assign {
+                    lhs: PreHirLValue::Var("x".to_string()),
+                    rhs: PreHirExpr::Const(
+                        1,
+                        NirType::Int {
+                            bits: 32,
+                            signed: true
+                        }
+                    ),
+                },
+                PreHirStmt::Return(Some(PreHirExpr::Var("x".to_string()))),
+            ]
         );
-        let PreHirStmt::If {
-            else_body,
-            then_body,
-            ..
-        } = &result[0]
-        else {
-            panic!("expected If: {result:?}");
+
+        // 2. Call in `cond` is preserved as an Expr statement when dropping the branch.
+        let call_expr = PreHirExpr::Call {
+            origin: None,
+            target: "foo".to_string(),
+            args: Vec::new(),
+            ty: NirType::Bool,
         };
-        assert!(else_body.is_empty(), "else should be empty: {result:?}");
-        assert_eq!(**then_body, vec![PreHirStmt::Return(None)]);
+        let with_call = vec![
+            PreHirStmt::If {
+                cond: call_expr.clone(),
+                then_body: vec![PreHirStmt::Goto("L".to_string())].into(),
+                else_body: Vec::new().into(),
+            },
+            PreHirStmt::Label("L".to_string()),
+            PreHirStmt::Return(None),
+        ];
+        assert_eq!(
+            eliminate_redundant_gotos(with_call),
+            vec![PreHirStmt::Expr(call_expr), PreHirStmt::Return(None)]
+        );
+
+        // 3. Another `Goto(L)` keeps `Label(L)`.
+        let shared = vec![
+            PreHirStmt::If {
+                cond: PreHirExpr::Var("cond".to_string()),
+                then_body: vec![PreHirStmt::Goto("L".to_string())].into(),
+                else_body: Vec::new().into(),
+            },
+            PreHirStmt::Label("L".to_string()),
+            PreHirStmt::If {
+                cond: PreHirExpr::Var("again".to_string()),
+                then_body: vec![PreHirStmt::Goto("L".to_string())].into(),
+                else_body: Vec::new().into(),
+            },
+            PreHirStmt::Return(None),
+        ];
+        let result = eliminate_redundant_gotos(shared);
+        assert!(
+            result
+                .iter()
+                .any(|stmt| matches!(stmt, PreHirStmt::Label(l) if l == "L")),
+            "label L still referenced later must be preserved: {result:?}"
+        );
     }
 
     #[test]

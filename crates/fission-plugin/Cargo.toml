@@ -1,6 +1,6 @@
 [package]
 name = "fission-plugin"
-version = "0.5.0"
+version = "0.6.0"
 edition = "2024"
 authors = ["Fission Dev Team"]
 description = "Plugin facade crate for Fission runtime"
@@ -18,10 +18,9 @@ interactive_runtime = []
 fission-core = { path = "../fission-core" }
 fission-loader = { path = "../fission-loader" }
 anyhow = "1.0"
-dirs = "6.0"
+fission-util = { path = "../fission-util" }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
-sha2 = "0.10"
 tracing = "0.1"
 
 [target.'cfg(unix)'.dependencies]
@@ -35,4 +34,3 @@ windows-sys = { version = "0.61", features = [
 ] }
 
 [dev-dependencies]
-tempfile = "3"

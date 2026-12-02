@@ -27,6 +27,15 @@ class ChangePlanTests(unittest.TestCase):
         for job in ("run_platform_debugger", "run_solver_diff", "run_loader_fixtures", "run_decomp_corpus"):
             self.assertTrue(jobs[job], job)
 
+    def test_release_packaging_changes_rehearse_the_package_build(self):
+        # The container Dockerfile is built and smoked only by cd.yml's
+        # rehearsal; a change to it alone must still run that rehearsal.
+        for path in ("packaging/container/Dockerfile", "scripts/release/package.sh"):
+            _, jobs = plan([path], "pull_request")
+            self.assertTrue(jobs["run_package_check"], path)
+        _, jobs = plan(["docs/DISTRIBUTION.md"], "pull_request")
+        self.assertFalse(jobs["run_package_check"])
+
     def test_premerge_definition_changes_run_every_premerge_lane(self):
         lanes = ("run_platform_debugger", "run_solver_diff", "run_loader_fixtures", "run_decomp_corpus",
                  "run_verify_gate", "run_release_cli")
@@ -47,8 +56,9 @@ class ChangePlanTests(unittest.TestCase):
                      "crates/fission-emulator/src/interp.rs",
                      "crates/fission-emulator/src/arch/vector.rs",
                      "crates/fission-emulator/src/arch/vector/x86.rs",
-                     "crates/fission-emulator/src/jit/float_ops.rs",
-                     "crates/fission-emulator/src/jit/softfloat.rs",
+                     "crates/fission-emulator/src/float_ops.rs",
+                     "crates/fission-emulator/src/softfloat.rs",
+                     "crates/fission-emulator/src/block.rs",
                      "crates/fission-emulator/tests/native_differential/baseline.txt",
                      ".github/workflows/native-differential.yml",
                      ".github/workflows/reusable-premerge.yml"):

@@ -14,11 +14,6 @@
 # set takes about 3 min there.
 #
 # runs=<n> sets the ground-truth tier's runs per function (default 256).
-#
-# Not listed until #1550 is fixed: the musl static -O2 binaries in
-# crates/fission-causal/testdata (x64_rfc_auth_o2.elf, x64_xor_gate_o2.elf).
-# Verify does not finish them in 6 min on a hosted runner, even with runs=16:
-# it stops on `exit`, which never returns.
 
 # fission-dir's own verification fixtures (sources in crates/fission-dir/testdata/)
 crates/fission-dir/testdata/ground_truth_fixture.elf x86_64
@@ -42,3 +37,7 @@ crates/fission-sleigh/testdata/riscv64_llvm_local_labels.elf riscv64
 # Indirect dispatch (sources in crates/fission-emulator/testdata/src/)
 crates/fission-emulator/testdata/indirect_dispatch_x64.elf x86_64
 crates/fission-emulator/testdata/indirect_dispatch_aarch64.elf aarch64
+
+# Static musl -O2 fixtures (sources in crates/fission-causal/testdata/)
+crates/fission-causal/testdata/x64_rfc_auth_o2.elf x86_64
+crates/fission-causal/testdata/x64_xor_gate_o2.elf x86_64

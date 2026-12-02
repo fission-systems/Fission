@@ -7,6 +7,7 @@ use crate::{HashMap, HashSet};
 /// Discovers struct and array structures by propagating constraints algebraically
 /// (using a fixed-point solver) forward and backward along the dataflow graph.
 pub fn apply_type_constraint_propagation(func: &mut PreHirFunction) -> bool {
+    let pointer_bytes = if func.is_64bit { 8 } else { 4 };
     let mut changed = scalarize_fieldless_aggregate_values(&mut func.body);
 
     // 1. Initialize constraints for each local and parameter variable
@@ -40,7 +41,7 @@ pub fn apply_type_constraint_propagation(func: &mut PreHirFunction) -> bool {
             let mut max_offset = 0u32;
             let mut struct_fields = Vec::new();
             for (&offset, ty) in fields {
-                let size = type_byte_size(ty).unwrap_or(1).max(1);
+                let size = type_byte_size(ty, pointer_bytes).unwrap_or(1).max(1);
                 let Some(end) = offset.checked_add(size) else {
                     continue;
                 };
@@ -159,10 +160,10 @@ pub fn apply_type_constraint_propagation(func: &mut PreHirFunction) -> bool {
 
     // 5. Walk AST and update expression/statement type annotations where necessary
     if changed {
-        update_ast_types(&mut func.body, &var_types);
+        update_ast_types(&mut func.body, &var_types, pointer_bytes);
     }
 
-    changed |= reconcile_assignment_access_types(&mut func.body, &var_types);
+    changed |= reconcile_assignment_access_types(&mut func.body, &var_types, pointer_bytes);
     let surface_overrides = func
         .params
         .iter()
@@ -179,6 +180,7 @@ pub fn apply_type_constraint_propagation(func: &mut PreHirFunction) -> bool {
         &var_types,
         &field_accesses,
         &surface_overrides,
+        pointer_bytes,
     );
 
     changed
@@ -333,15 +335,25 @@ fn scalarize_fieldless_aggregate_values(stmts: &mut [PreHirStmt]) -> bool {
     changed
 }
 
-fn type_byte_size(ty: &NirType) -> Option<u32> {
+fn type_byte_size(ty: &NirType, pointer_bytes: u32) -> Option<u32> {
     match ty {
         NirType::Bool => Some(1),
         NirType::Int { bits, .. } => Some(bits / 8),
-        NirType::Ptr(_) => Some(8),
+        NirType::Ptr(_) => Some(pointer_bytes),
         NirType::Aggregate { size, .. } => Some(*size),
         NirType::Float { bits } => Some(bits / 8),
         NirType::Unknown => None,
     }
+}
+
+fn same_byte_width(lhs: &NirType, rhs: &NirType, pointer_bytes: u32) -> bool {
+    matches!(
+        (
+            type_byte_size(lhs, pointer_bytes),
+            type_byte_size(rhs, pointer_bytes)
+        ),
+        (Some(lhs_bytes), Some(rhs_bytes)) if lhs_bytes > 0 && lhs_bytes == rhs_bytes
+    )
 }
 
 fn collect_constraints(
@@ -713,23 +725,29 @@ fn is_nonaggregate_value_type(ty: &NirType) -> bool {
 fn reconcile_assignment_access_types(
     stmts: &mut [PreHirStmt],
     var_types: &HashMap<String, NirType>,
+    pointer_bytes: u32,
 ) -> bool {
     fn assignment(
         lhs: &mut PreHirLValue,
         rhs: &mut PreHirExpr,
         var_types: &HashMap<String, NirType>,
+        pointer_bytes: u32,
     ) -> bool {
         let mut changed = false;
         if let PreHirLValue::Var(name) = lhs {
             let expected = var_types.get(name).cloned().unwrap_or(NirType::Unknown);
             if is_nonaggregate_value_type(&expected) {
                 match rhs {
-                    PreHirExpr::Load { ty, .. } if matches!(ty, NirType::Aggregate { .. }) => {
+                    PreHirExpr::Load { ty, .. }
+                        if matches!(ty, NirType::Aggregate { .. })
+                            && same_byte_width(ty, &expected, pointer_bytes) =>
+                    {
                         *ty = expected;
                         changed = true;
                     }
                     PreHirExpr::Index { elem_ty, .. }
-                        if matches!(elem_ty, NirType::Aggregate { .. }) =>
+                        if matches!(elem_ty, NirType::Aggregate { .. })
+                            && same_byte_width(elem_ty, &expected, pointer_bytes) =>
                     {
                         *elem_ty = expected;
                         changed = true;
@@ -772,15 +790,13 @@ fn reconcile_assignment_access_types(
         }
         match lhs {
             PreHirLValue::Deref { ty, .. } if matches!(ty, NirType::Aggregate { .. }) => {
-                let same_width = type_byte_size(ty) == type_byte_size(&rhs_ty);
-                if same_width {
+                if same_byte_width(ty, &rhs_ty, pointer_bytes) {
                     *ty = rhs_ty;
                     changed = true;
                 }
             }
             PreHirLValue::Index { elem_ty, .. } if matches!(elem_ty, NirType::Aggregate { .. }) => {
-                let same_width = type_byte_size(elem_ty) == type_byte_size(&rhs_ty);
-                if same_width {
+                if same_byte_width(elem_ty, &rhs_ty, pointer_bytes) {
                     *elem_ty = rhs_ty;
                     changed = true;
                 }
@@ -793,12 +809,13 @@ fn reconcile_assignment_access_types(
     let mut changed = false;
     for stmt in stmts {
         changed |= match stmt {
-            PreHirStmt::Assign { lhs, rhs } => assignment(lhs, rhs, var_types),
+            PreHirStmt::Assign { lhs, rhs } => assignment(lhs, rhs, var_types, pointer_bytes),
             PreHirStmt::Block(body)
             | PreHirStmt::While { body, .. }
             | PreHirStmt::DoWhile { body, .. } => reconcile_assignment_access_types(
                 std::rc::Rc::<Vec<PreHirStmt>>::make_mut(body),
                 var_types,
+                pointer_bytes,
             ),
             PreHirStmt::If {
                 then_body,
@@ -808,9 +825,11 @@ fn reconcile_assignment_access_types(
                 reconcile_assignment_access_types(
                     std::rc::Rc::<Vec<PreHirStmt>>::make_mut(then_body),
                     var_types,
+                    pointer_bytes,
                 ) | reconcile_assignment_access_types(
                     std::rc::Rc::<Vec<PreHirStmt>>::make_mut(else_body),
                     var_types,
+                    pointer_bytes,
                 )
             }
             PreHirStmt::For {
@@ -820,15 +839,18 @@ fn reconcile_assignment_access_types(
                     reconcile_assignment_access_types(
                         std::slice::from_mut(stmt.as_mut()),
                         var_types,
+                        pointer_bytes,
                     )
                 }) | update.as_mut().is_some_and(|stmt| {
                     reconcile_assignment_access_types(
                         std::slice::from_mut(stmt.as_mut()),
                         var_types,
+                        pointer_bytes,
                     )
                 }) | reconcile_assignment_access_types(
                     std::rc::Rc::<Vec<PreHirStmt>>::make_mut(body),
                     var_types,
+                    pointer_bytes,
                 )
             }
             PreHirStmt::Switch { cases, default, .. } => {
@@ -837,12 +859,14 @@ fn reconcile_assignment_access_types(
                     inner_changed |= reconcile_assignment_access_types(
                         std::rc::Rc::<Vec<PreHirStmt>>::make_mut(&mut case.body),
                         var_types,
+                        pointer_bytes,
                     );
                 }
                 inner_changed
                     | reconcile_assignment_access_types(
                         std::rc::Rc::<Vec<PreHirStmt>>::make_mut(default),
                         var_types,
+                        pointer_bytes,
                     )
             }
             _ => false,
@@ -859,11 +883,14 @@ fn reconcile_assignment_access_types(
 /// size, so the emitted typedef refers to itself:
 ///
 /// ```text
-/// typedef struct fission_agg16 { fission_agg16 field_0; } fission_agg16;
+/// struct s16 { struct s16 field_0; };
 /// ```
 ///
 /// That type has no finite size and no compiler accepts it.
-fn aggregate_type_from_fields(fields: &HashMap<u32, NirType>) -> Option<NirType> {
+fn aggregate_type_from_fields(
+    fields: &HashMap<u32, NirType>,
+    pointer_bytes: u32,
+) -> Option<NirType> {
     if fields.len() == 1
         && fields
             .get(&0)
@@ -875,7 +902,8 @@ fn aggregate_type_from_fields(fields: &HashMap<u32, NirType>) -> Option<NirType>
     let mut struct_fields = fields
         .iter()
         .map(|(&offset, ty)| {
-            size = size.max(offset.saturating_add(type_byte_size(ty).unwrap_or(1).max(1)));
+            size = size
+                .max(offset.saturating_add(type_byte_size(ty, pointer_bytes).unwrap_or(1).max(1)));
             StructField {
                 offset,
                 ty: ty.clone(),
@@ -895,25 +923,33 @@ fn cast_mismatched_field_access_bases(
     var_types: &HashMap<String, NirType>,
     field_accesses: &HashMap<String, HashMap<u32, NirType>>,
     surface_overrides: &HashSet<String>,
+    pointer_bytes: u32,
 ) -> bool {
     fn expr(
         e: &mut PreHirExpr,
         var_types: &HashMap<String, NirType>,
         field_accesses: &HashMap<String, HashMap<u32, NirType>>,
         surface_overrides: &HashSet<String>,
+        pointer_bytes: u32,
     ) -> bool {
         let mut changed = false;
         match e {
             PreHirExpr::FieldAccess {
                 base, field_name, ..
             } => {
-                changed |= expr(base, var_types, field_accesses, surface_overrides);
+                changed |= expr(
+                    base,
+                    var_types,
+                    field_accesses,
+                    surface_overrides,
+                    pointer_bytes,
+                );
                 let PreHirExpr::Var(name) = base.as_ref() else {
                     return changed;
                 };
                 let Some(aggregate) = field_accesses
                     .get(name)
-                    .and_then(aggregate_type_from_fields)
+                    .and_then(|fields| aggregate_type_from_fields(fields, pointer_bytes))
                 else {
                     return changed;
                 };
@@ -936,11 +972,29 @@ fn cast_mismatched_field_access_bases(
             | PreHirExpr::Load { ptr: inner, .. }
             | PreHirExpr::PtrOffset { base: inner, .. }
             | PreHirExpr::AggregateCopy { src: inner, .. } => {
-                changed |= expr(inner, var_types, field_accesses, surface_overrides)
+                changed |= expr(
+                    inner,
+                    var_types,
+                    field_accesses,
+                    surface_overrides,
+                    pointer_bytes,
+                )
             }
             PreHirExpr::Binary { lhs, rhs, .. } => {
-                changed |= expr(lhs, var_types, field_accesses, surface_overrides);
-                changed |= expr(rhs, var_types, field_accesses, surface_overrides);
+                changed |= expr(
+                    lhs,
+                    var_types,
+                    field_accesses,
+                    surface_overrides,
+                    pointer_bytes,
+                );
+                changed |= expr(
+                    rhs,
+                    var_types,
+                    field_accesses,
+                    surface_overrides,
+                    pointer_bytes,
+                );
             }
             PreHirExpr::Select {
                 cond,
@@ -948,18 +1002,54 @@ fn cast_mismatched_field_access_bases(
                 else_expr,
                 ..
             } => {
-                changed |= expr(cond, var_types, field_accesses, surface_overrides);
-                changed |= expr(then_expr, var_types, field_accesses, surface_overrides);
-                changed |= expr(else_expr, var_types, field_accesses, surface_overrides);
+                changed |= expr(
+                    cond,
+                    var_types,
+                    field_accesses,
+                    surface_overrides,
+                    pointer_bytes,
+                );
+                changed |= expr(
+                    then_expr,
+                    var_types,
+                    field_accesses,
+                    surface_overrides,
+                    pointer_bytes,
+                );
+                changed |= expr(
+                    else_expr,
+                    var_types,
+                    field_accesses,
+                    surface_overrides,
+                    pointer_bytes,
+                );
             }
             PreHirExpr::Call { args, .. } => {
                 for arg in args {
-                    changed |= expr(arg, var_types, field_accesses, surface_overrides);
+                    changed |= expr(
+                        arg,
+                        var_types,
+                        field_accesses,
+                        surface_overrides,
+                        pointer_bytes,
+                    );
                 }
             }
             PreHirExpr::Index { base, index, .. } => {
-                changed |= expr(base, var_types, field_accesses, surface_overrides);
-                changed |= expr(index, var_types, field_accesses, surface_overrides);
+                changed |= expr(
+                    base,
+                    var_types,
+                    field_accesses,
+                    surface_overrides,
+                    pointer_bytes,
+                );
+                changed |= expr(
+                    index,
+                    var_types,
+                    field_accesses,
+                    surface_overrides,
+                    pointer_bytes,
+                );
             }
             PreHirExpr::Var(_)
             | PreHirExpr::AddressOfGlobal(_)
@@ -974,6 +1064,7 @@ fn cast_mismatched_field_access_bases(
         var_types: &HashMap<String, NirType>,
         field_accesses: &HashMap<String, HashMap<u32, NirType>>,
         surface_overrides: &HashSet<String>,
+        pointer_bytes: u32,
     ) -> bool {
         match lhs {
             PreHirLValue::FieldAccess {
@@ -985,7 +1076,13 @@ fn cast_mismatched_field_access_bases(
                     offset: 0,
                     ty: NirType::Unknown,
                 };
-                let changed = expr(&mut wrapper, var_types, field_accesses, surface_overrides);
+                let changed = expr(
+                    &mut wrapper,
+                    var_types,
+                    field_accesses,
+                    surface_overrides,
+                    pointer_bytes,
+                );
                 let PreHirExpr::FieldAccess {
                     base: rewritten, ..
                 } = wrapper
@@ -995,12 +1092,27 @@ fn cast_mismatched_field_access_bases(
                 *base = rewritten;
                 changed
             }
-            PreHirLValue::Deref { ptr, .. } => {
-                expr(ptr, var_types, field_accesses, surface_overrides)
-            }
+            PreHirLValue::Deref { ptr, .. } => expr(
+                ptr,
+                var_types,
+                field_accesses,
+                surface_overrides,
+                pointer_bytes,
+            ),
             PreHirLValue::Index { base, index, .. } => {
-                expr(base, var_types, field_accesses, surface_overrides)
-                    | expr(index, var_types, field_accesses, surface_overrides)
+                expr(
+                    base,
+                    var_types,
+                    field_accesses,
+                    surface_overrides,
+                    pointer_bytes,
+                ) | expr(
+                    index,
+                    var_types,
+                    field_accesses,
+                    surface_overrides,
+                    pointer_bytes,
+                )
             }
             PreHirLValue::Var(_) => false,
         }
@@ -1008,122 +1120,175 @@ fn cast_mismatched_field_access_bases(
 
     let mut changed = false;
     for stmt in stmts {
-        changed |=
-            match stmt {
-                PreHirStmt::Assign { lhs, rhs } => {
-                    lvalue(lhs, var_types, field_accesses, surface_overrides)
-                        | expr(rhs, var_types, field_accesses, surface_overrides)
-                }
-                PreHirStmt::VaStart { va_list, .. }
-                | PreHirStmt::Expr(va_list)
-                | PreHirStmt::Return(Some(va_list)) => {
-                    expr(va_list, var_types, field_accesses, surface_overrides)
-                }
-                PreHirStmt::Block(body)
-                | PreHirStmt::While { body, .. }
-                | PreHirStmt::DoWhile { body, .. } => cast_mismatched_field_access_bases(
+        changed |= match stmt {
+            PreHirStmt::Assign { lhs, rhs } => {
+                lvalue(
+                    lhs,
+                    var_types,
+                    field_accesses,
+                    surface_overrides,
+                    pointer_bytes,
+                ) | expr(
+                    rhs,
+                    var_types,
+                    field_accesses,
+                    surface_overrides,
+                    pointer_bytes,
+                )
+            }
+            PreHirStmt::VaStart { va_list, .. }
+            | PreHirStmt::Expr(va_list)
+            | PreHirStmt::Return(Some(va_list)) => expr(
+                va_list,
+                var_types,
+                field_accesses,
+                surface_overrides,
+                pointer_bytes,
+            ),
+            PreHirStmt::Block(body)
+            | PreHirStmt::While { body, .. }
+            | PreHirStmt::DoWhile { body, .. } => cast_mismatched_field_access_bases(
+                std::rc::Rc::<Vec<PreHirStmt>>::make_mut(body),
+                var_types,
+                field_accesses,
+                surface_overrides,
+                pointer_bytes,
+            ),
+            PreHirStmt::If {
+                cond,
+                then_body,
+                else_body,
+            } => {
+                expr(
+                    cond,
+                    var_types,
+                    field_accesses,
+                    surface_overrides,
+                    pointer_bytes,
+                ) | cast_mismatched_field_access_bases(
+                    std::rc::Rc::<Vec<PreHirStmt>>::make_mut(then_body),
+                    var_types,
+                    field_accesses,
+                    surface_overrides,
+                    pointer_bytes,
+                ) | cast_mismatched_field_access_bases(
+                    std::rc::Rc::<Vec<PreHirStmt>>::make_mut(else_body),
+                    var_types,
+                    field_accesses,
+                    surface_overrides,
+                    pointer_bytes,
+                )
+            }
+            PreHirStmt::For {
+                init,
+                cond,
+                update,
+                body,
+            } => {
+                init.as_mut().is_some_and(|stmt| {
+                    cast_mismatched_field_access_bases(
+                        std::slice::from_mut(stmt.as_mut()),
+                        var_types,
+                        field_accesses,
+                        surface_overrides,
+                        pointer_bytes,
+                    )
+                }) | cond.as_mut().is_some_and(|cond| {
+                    expr(
+                        cond,
+                        var_types,
+                        field_accesses,
+                        surface_overrides,
+                        pointer_bytes,
+                    )
+                }) | update.as_mut().is_some_and(|stmt| {
+                    cast_mismatched_field_access_bases(
+                        std::slice::from_mut(stmt.as_mut()),
+                        var_types,
+                        field_accesses,
+                        surface_overrides,
+                        pointer_bytes,
+                    )
+                }) | cast_mismatched_field_access_bases(
                     std::rc::Rc::<Vec<PreHirStmt>>::make_mut(body),
                     var_types,
                     field_accesses,
                     surface_overrides,
-                ),
-                PreHirStmt::If {
-                    cond,
-                    then_body,
-                    else_body,
-                } => {
-                    expr(cond, var_types, field_accesses, surface_overrides)
-                        | cast_mismatched_field_access_bases(
-                            std::rc::Rc::<Vec<PreHirStmt>>::make_mut(then_body),
-                            var_types,
-                            field_accesses,
-                            surface_overrides,
-                        )
-                        | cast_mismatched_field_access_bases(
-                            std::rc::Rc::<Vec<PreHirStmt>>::make_mut(else_body),
-                            var_types,
-                            field_accesses,
-                            surface_overrides,
-                        )
-                }
-                PreHirStmt::For {
-                    init,
-                    cond,
-                    update,
-                    body,
-                } => {
-                    init.as_mut().is_some_and(|stmt| {
-                        cast_mismatched_field_access_bases(
-                            std::slice::from_mut(stmt.as_mut()),
-                            var_types,
-                            field_accesses,
-                            surface_overrides,
-                        )
-                    }) | cond.as_mut().is_some_and(|cond| {
-                        expr(cond, var_types, field_accesses, surface_overrides)
-                    }) | update.as_mut().is_some_and(|stmt| {
-                        cast_mismatched_field_access_bases(
-                            std::slice::from_mut(stmt.as_mut()),
-                            var_types,
-                            field_accesses,
-                            surface_overrides,
-                        )
-                    }) | cast_mismatched_field_access_bases(
-                        std::rc::Rc::<Vec<PreHirStmt>>::make_mut(body),
+                    pointer_bytes,
+                )
+            }
+            PreHirStmt::Switch {
+                expr: switch_expr,
+                cases,
+                default,
+            } => {
+                let mut inner_changed = expr(
+                    switch_expr,
+                    var_types,
+                    field_accesses,
+                    surface_overrides,
+                    pointer_bytes,
+                );
+                for case in cases {
+                    inner_changed |= cast_mismatched_field_access_bases(
+                        std::rc::Rc::<Vec<PreHirStmt>>::make_mut(&mut case.body),
                         var_types,
                         field_accesses,
                         surface_overrides,
+                        pointer_bytes,
+                    );
+                }
+                inner_changed
+                    | cast_mismatched_field_access_bases(
+                        std::rc::Rc::<Vec<PreHirStmt>>::make_mut(default),
+                        var_types,
+                        field_accesses,
+                        surface_overrides,
+                        pointer_bytes,
                     )
-                }
-                PreHirStmt::Switch {
-                    expr: switch_expr,
-                    cases,
-                    default,
-                } => {
-                    let mut inner_changed =
-                        expr(switch_expr, var_types, field_accesses, surface_overrides);
-                    for case in cases {
-                        inner_changed |= cast_mismatched_field_access_bases(
-                            std::rc::Rc::<Vec<PreHirStmt>>::make_mut(&mut case.body),
-                            var_types,
-                            field_accesses,
-                            surface_overrides,
-                        );
-                    }
-                    inner_changed
-                        | cast_mismatched_field_access_bases(
-                            std::rc::Rc::<Vec<PreHirStmt>>::make_mut(default),
-                            var_types,
-                            field_accesses,
-                            surface_overrides,
-                        )
-                }
-                _ => false,
-            };
+            }
+            _ => false,
+        };
     }
     changed
 }
 
-fn update_ast_types(stmts: &mut [PreHirStmt], var_types: &HashMap<String, NirType>) {
+fn update_ast_types(
+    stmts: &mut [PreHirStmt],
+    var_types: &HashMap<String, NirType>,
+    pointer_bytes: u32,
+) {
     for stmt in stmts {
         match stmt {
             PreHirStmt::Assign { lhs, rhs } => {
-                update_ast_lvalue(lhs, var_types);
-                update_ast_expr(rhs, var_types);
+                update_ast_lvalue(lhs, var_types, pointer_bytes);
+                update_ast_expr(rhs, var_types, pointer_bytes);
             }
             PreHirStmt::Expr(expr) | PreHirStmt::Return(Some(expr)) => {
-                update_ast_expr(expr, var_types);
+                update_ast_expr(expr, var_types, pointer_bytes);
             }
             PreHirStmt::Block(body) => {
-                update_ast_types(std::rc::Rc::<Vec<PreHirStmt>>::make_mut(body), var_types);
+                update_ast_types(
+                    std::rc::Rc::<Vec<PreHirStmt>>::make_mut(body),
+                    var_types,
+                    pointer_bytes,
+                );
             }
             PreHirStmt::While { cond, body } => {
-                update_ast_expr(cond, var_types);
-                update_ast_types(std::rc::Rc::<Vec<PreHirStmt>>::make_mut(body), var_types);
+                update_ast_expr(cond, var_types, pointer_bytes);
+                update_ast_types(
+                    std::rc::Rc::<Vec<PreHirStmt>>::make_mut(body),
+                    var_types,
+                    pointer_bytes,
+                );
             }
             PreHirStmt::DoWhile { body, cond } => {
-                update_ast_types(std::rc::Rc::<Vec<PreHirStmt>>::make_mut(body), var_types);
-                update_ast_expr(cond, var_types);
+                update_ast_types(
+                    std::rc::Rc::<Vec<PreHirStmt>>::make_mut(body),
+                    var_types,
+                    pointer_bytes,
+                );
+                update_ast_expr(cond, var_types, pointer_bytes);
             }
             PreHirStmt::For {
                 init,
@@ -1132,29 +1297,43 @@ fn update_ast_types(stmts: &mut [PreHirStmt], var_types: &HashMap<String, NirTyp
                 body,
             } => {
                 if let Some(init_stmt) = init {
-                    update_ast_types(std::slice::from_mut(init_stmt.as_mut()), var_types);
+                    update_ast_types(
+                        std::slice::from_mut(init_stmt.as_mut()),
+                        var_types,
+                        pointer_bytes,
+                    );
                 }
                 if let Some(cond_expr) = cond {
-                    update_ast_expr(cond_expr, var_types);
+                    update_ast_expr(cond_expr, var_types, pointer_bytes);
                 }
                 if let Some(update_stmt) = update {
-                    update_ast_types(std::slice::from_mut(update_stmt.as_mut()), var_types);
+                    update_ast_types(
+                        std::slice::from_mut(update_stmt.as_mut()),
+                        var_types,
+                        pointer_bytes,
+                    );
                 }
-                update_ast_types(std::rc::Rc::<Vec<PreHirStmt>>::make_mut(body), var_types);
+                update_ast_types(
+                    std::rc::Rc::<Vec<PreHirStmt>>::make_mut(body),
+                    var_types,
+                    pointer_bytes,
+                );
             }
             PreHirStmt::If {
                 cond,
                 then_body,
                 else_body,
             } => {
-                update_ast_expr(cond, var_types);
+                update_ast_expr(cond, var_types, pointer_bytes);
                 update_ast_types(
                     std::rc::Rc::<Vec<PreHirStmt>>::make_mut(then_body),
                     var_types,
+                    pointer_bytes,
                 );
                 update_ast_types(
                     std::rc::Rc::<Vec<PreHirStmt>>::make_mut(else_body),
                     var_types,
+                    pointer_bytes,
                 );
             }
             PreHirStmt::Switch {
@@ -1162,27 +1341,36 @@ fn update_ast_types(stmts: &mut [PreHirStmt], var_types: &HashMap<String, NirTyp
                 cases,
                 default,
             } => {
-                update_ast_expr(expr, var_types);
+                update_ast_expr(expr, var_types, pointer_bytes);
                 for case in cases {
                     update_ast_types(
                         std::rc::Rc::<Vec<PreHirStmt>>::make_mut(&mut case.body),
                         var_types,
+                        pointer_bytes,
                     );
                 }
-                update_ast_types(std::rc::Rc::<Vec<PreHirStmt>>::make_mut(default), var_types);
+                update_ast_types(
+                    std::rc::Rc::<Vec<PreHirStmt>>::make_mut(default),
+                    var_types,
+                    pointer_bytes,
+                );
             }
             _ => {}
         }
     }
 }
 
-fn update_ast_lvalue(lhs: &mut PreHirLValue, var_types: &HashMap<String, NirType>) {
+fn update_ast_lvalue(
+    lhs: &mut PreHirLValue,
+    var_types: &HashMap<String, NirType>,
+    pointer_bytes: u32,
+) {
     match lhs {
         PreHirLValue::Deref { ptr, ty } => {
-            update_ast_expr(ptr, var_types);
+            update_ast_expr(ptr, var_types, pointer_bytes);
             let ptr_ty = get_expr_type(ptr, var_types);
             if let NirType::Ptr(inner) = ptr_ty
-                && pointee_may_retype_access(&inner, ty)
+                && pointee_may_retype_access(&inner, ty, pointer_bytes)
             {
                 *ty = *inner;
             }
@@ -1192,11 +1380,11 @@ fn update_ast_lvalue(lhs: &mut PreHirLValue, var_types: &HashMap<String, NirType
             index,
             elem_ty,
         } => {
-            update_ast_expr(base, var_types);
-            update_ast_expr(index, var_types);
+            update_ast_expr(base, var_types, pointer_bytes);
+            update_ast_expr(index, var_types, pointer_bytes);
             let base_ty = get_expr_type(base, var_types);
             if let NirType::Ptr(inner) = base_ty
-                && pointee_may_retype_access(&inner, elem_ty)
+                && pointee_may_retype_access(&inner, elem_ty, pointer_bytes)
             {
                 *elem_ty = *inner;
             }
@@ -1205,19 +1393,20 @@ fn update_ast_lvalue(lhs: &mut PreHirLValue, var_types: &HashMap<String, NirType
     }
 }
 
-fn update_ast_expr(expr: &mut PreHirExpr, var_types: &HashMap<String, NirType>) {
+fn update_ast_expr(
+    expr: &mut PreHirExpr,
+    var_types: &HashMap<String, NirType>,
+    pointer_bytes: u32,
+) {
     match expr {
         PreHirExpr::Load { ptr, ty } => {
-            update_ast_expr(ptr, var_types);
+            update_ast_expr(ptr, var_types, pointer_bytes);
             let ptr_ty = get_expr_type(ptr, var_types);
             // A load's type is also how many bytes it reads. The pointee
-            // may refine it (signedness, pointer-ness) but not erase or
-            // resize it: `*(uint *)(&g + 8)` read as `Unknown` printed
-            // `*(undefined *)` and read the wrong number of bytes.
-            // (A pointer's width is the target's, which this table does
-            // not know, so a pointer on either side is not compared.)
+            // may refine it (signedness, pointer-ness) only when it preserves
+            // the exact machine width under `pointer_bytes`.
             if let NirType::Ptr(inner) = ptr_ty
-                && pointee_may_retype_access(&inner, ty)
+                && pointee_may_retype_access(&inner, ty, pointer_bytes)
             {
                 *ty = *inner;
             }
@@ -1226,11 +1415,11 @@ fn update_ast_expr(expr: &mut PreHirExpr, var_types: &HashMap<String, NirType>) 
         | PreHirExpr::Unary { expr, .. }
         | PreHirExpr::PtrOffset { base: expr, .. }
         | PreHirExpr::AggregateCopy { src: expr, .. } => {
-            update_ast_expr(expr, var_types);
+            update_ast_expr(expr, var_types, pointer_bytes);
         }
         PreHirExpr::Binary { lhs, rhs, .. } => {
-            update_ast_expr(lhs, var_types);
-            update_ast_expr(rhs, var_types);
+            update_ast_expr(lhs, var_types, pointer_bytes);
+            update_ast_expr(rhs, var_types, pointer_bytes);
         }
         PreHirExpr::Select {
             cond,
@@ -1238,13 +1427,13 @@ fn update_ast_expr(expr: &mut PreHirExpr, var_types: &HashMap<String, NirType>) 
             else_expr,
             ..
         } => {
-            update_ast_expr(cond, var_types);
-            update_ast_expr(then_expr, var_types);
-            update_ast_expr(else_expr, var_types);
+            update_ast_expr(cond, var_types, pointer_bytes);
+            update_ast_expr(then_expr, var_types, pointer_bytes);
+            update_ast_expr(else_expr, var_types, pointer_bytes);
         }
         PreHirExpr::Call { args, .. } => {
             for arg in args {
-                update_ast_expr(arg, var_types);
+                update_ast_expr(arg, var_types, pointer_bytes);
             }
         }
         PreHirExpr::Index {
@@ -1252,11 +1441,11 @@ fn update_ast_expr(expr: &mut PreHirExpr, var_types: &HashMap<String, NirType>) 
             index,
             elem_ty,
         } => {
-            update_ast_expr(base, var_types);
-            update_ast_expr(index, var_types);
+            update_ast_expr(base, var_types, pointer_bytes);
+            update_ast_expr(index, var_types, pointer_bytes);
             let base_ty = get_expr_type(base, var_types);
             if let NirType::Ptr(inner) = base_ty
-                && pointee_may_retype_access(&inner, elem_ty)
+                && pointee_may_retype_access(&inner, elem_ty, pointer_bytes)
             {
                 *elem_ty = *inner;
             }
@@ -1271,16 +1460,10 @@ fn update_ast_expr(expr: &mut PreHirExpr, var_types: &HashMap<String, NirType>) 
 /// The access type of a load, a store or an indexed element is also how many
 /// bytes the machine moves (and, for an index, the scale of the address), and
 /// that width comes from the p-code op, not from inference. The pointee may
-/// refine it -- signedness, pointer-ness -- but never erase or resize it: a
-/// one-byte `STORE` through a pointer inferred as `struct *` printed as a
-/// 44-byte store, and one through `unsigned long long *` as an 8-byte store.
-/// A pointer's width is the target's, which this table does not know, so a
-/// pointer on either side is not compared.
-fn pointee_may_retype_access(pointee: &NirType, access: &NirType) -> bool {
-    !matches!(pointee, NirType::Unknown)
-        && (matches!(pointee, NirType::Ptr(_))
-            || matches!(access, NirType::Ptr(_) | NirType::Unknown)
-            || type_byte_size(pointee) == type_byte_size(access))
+/// refine it -- signedness, pointer-ness -- only when both sides have a known,
+/// identical byte width under `pointer_bytes`.
+fn pointee_may_retype_access(pointee: &NirType, access: &NirType, pointer_bytes: u32) -> bool {
+    same_byte_width(pointee, access, pointer_bytes)
 }
 
 #[cfg(test)]
@@ -1419,31 +1602,39 @@ mod tests {
         assert_eq!(propagate_one(p_ty, store(byte(false))), store(byte(true)));
     }
 
-    /// The retype rule on its own, one case per branch. The store, load and
-    /// index tests above reach it through the pass; this pins the rule every
-    /// one of them shares.
+    /// The retype rule on its own: both sides must have a known, identical
+    /// byte width under the target's pointer size, with no pointer or
+    /// `Unknown` bypasses.
     #[test]
     fn pointee_retypes_an_access_only_without_changing_its_width() {
         let int = |bits| NirType::Int { bits, signed: true };
         let ptr = || NirType::Ptr(Box::new(int(8)));
-        // An unknown pointee says nothing, whatever the access.
-        assert!(!pointee_may_retype_access(&NirType::Unknown, &int(32)));
+        // An unknown pointee or access has no proven width to compare.
+        assert!(!pointee_may_retype_access(&NirType::Unknown, &int(32), 8));
         assert!(!pointee_may_retype_access(
             &NirType::Unknown,
-            &NirType::Unknown
+            &NirType::Unknown,
+            8
         ));
-        // A pointer's width is the target's, so a pointer on either side is not compared.
-        assert!(pointee_may_retype_access(&ptr(), &int(16)));
-        assert!(pointee_may_retype_access(&int(16), &ptr()));
-        // An unknown access has no width to keep.
-        assert!(pointee_may_retype_access(&int(16), &NirType::Unknown));
-        // Otherwise only a pointee of the access's width may replace it.
+        assert!(!pointee_may_retype_access(&int(16), &NirType::Unknown, 8));
+        // Pointers follow target pointer width, never bypassing size checks.
+        assert!(!pointee_may_retype_access(&ptr(), &int(8), 8));
+        assert!(!pointee_may_retype_access(&ptr(), &int(16), 8));
+        assert!(!pointee_may_retype_access(&int(16), &ptr(), 8));
+        assert!(!pointee_may_retype_access(&ptr(), &int(32), 8));
+        assert!(pointee_may_retype_access(&ptr(), &int(64), 8));
+        assert!(pointee_may_retype_access(&int(64), &ptr(), 8));
+        assert!(pointee_may_retype_access(&ptr(), &int(32), 4));
+        assert!(pointee_may_retype_access(&int(32), &ptr(), 4));
+        assert!(pointee_may_retype_access(&ptr(), &ptr(), 4));
+        // Equal-width scalar refinement still holds.
         assert!(pointee_may_retype_access(
             &int(32),
-            &NirType::Float { bits: 32 }
+            &NirType::Float { bits: 32 },
+            8
         ));
-        assert!(!pointee_may_retype_access(&int(64), &int(8)));
-        assert!(!pointee_may_retype_access(&aggregate(44), &int(8)));
+        assert!(!pointee_may_retype_access(&int(64), &int(8), 8));
+        assert!(!pointee_may_retype_access(&aggregate(44), &int(8), 8));
     }
 
     #[test]
@@ -1824,5 +2015,254 @@ mod tests {
             !matches!(p_ty, NirType::Ptr(inner) if matches!(inner.as_ref(), NirType::Aggregate { size, .. } if *size > 0x1000)),
             "negative PtrOffset must not synthesize a ~4GB Aggregate: {p_ty:?}"
         );
+    }
+
+    #[test]
+    fn pointer_pointee_cannot_resize_byte_or_halfword_access_or_index_stride() {
+        let u16_ty = NirType::Int {
+            bits: 16,
+            signed: false,
+        };
+        let p_byte_ptr = NirType::Ptr(Box::new(NirType::Ptr(Box::new(byte(false)))));
+        let p_u16_ptr = NirType::Ptr(Box::new(NirType::Ptr(Box::new(u16_ty.clone()))));
+
+        for is_64bit in [true, false] {
+            let store = PreHirStmt::Assign {
+                lhs: PreHirLValue::Deref {
+                    ptr: Box::new(PreHirExpr::Var("p".to_owned())),
+                    ty: byte(false),
+                },
+                rhs: PreHirExpr::Const(0, byte(false)),
+            };
+            let mut store_fn = PreHirFunction {
+                locals: vec![
+                    binding("p", p_byte_ptr.clone()),
+                    binding("y", NirType::Unknown),
+                ],
+                body: vec![
+                    store.clone(),
+                    PreHirStmt::Assign {
+                        lhs: PreHirLValue::Var("y".to_owned()),
+                        rhs: PreHirExpr::Var("p".to_owned()),
+                    },
+                ],
+                is_64bit,
+                ..Default::default()
+            };
+            apply_type_constraint_propagation(&mut store_fn);
+            assert_eq!(store_fn.body[0], store, "is_64bit={is_64bit}");
+
+            let halfword_load = PreHirStmt::Assign {
+                lhs: PreHirLValue::Var("v".to_owned()),
+                rhs: PreHirExpr::Load {
+                    ptr: Box::new(PreHirExpr::Var("p".to_owned())),
+                    ty: u16_ty.clone(),
+                },
+            };
+            let mut load_fn = PreHirFunction {
+                locals: vec![
+                    binding("p", p_u16_ptr.clone()),
+                    binding("v", u16_ty.clone()),
+                    binding("y", NirType::Unknown),
+                ],
+                body: vec![
+                    halfword_load.clone(),
+                    PreHirStmt::Assign {
+                        lhs: PreHirLValue::Var("y".to_owned()),
+                        rhs: PreHirExpr::Var("p".to_owned()),
+                    },
+                ],
+                is_64bit,
+                ..Default::default()
+            };
+            apply_type_constraint_propagation(&mut load_fn);
+            assert_eq!(load_fn.body[0], halfword_load, "is_64bit={is_64bit}");
+
+            let indexed = PreHirStmt::Assign {
+                lhs: PreHirLValue::Index {
+                    base: Box::new(PreHirExpr::Var("p".to_owned())),
+                    index: Box::new(PreHirExpr::Const(
+                        1,
+                        NirType::Int {
+                            bits: 32,
+                            signed: true,
+                        },
+                    )),
+                    elem_ty: u16_ty.clone(),
+                },
+                rhs: PreHirExpr::Const(0, u16_ty.clone()),
+            };
+            let mut index_fn = PreHirFunction {
+                locals: vec![
+                    binding("p", p_u16_ptr.clone()),
+                    binding("y", NirType::Unknown),
+                ],
+                body: vec![
+                    indexed.clone(),
+                    PreHirStmt::Assign {
+                        lhs: PreHirLValue::Var("y".to_owned()),
+                        rhs: PreHirExpr::Var("p".to_owned()),
+                    },
+                ],
+                is_64bit,
+                ..Default::default()
+            };
+            apply_type_constraint_propagation(&mut index_fn);
+            assert_eq!(index_fn.body[0], indexed, "is_64bit={is_64bit}");
+        }
+    }
+
+    #[test]
+    fn pointer_pointee_retypes_same_width_word_access_for_target_width() {
+        let u32_ty = NirType::Int {
+            bits: 32,
+            signed: false,
+        };
+        let u64_ty = NirType::Int {
+            bits: 64,
+            signed: false,
+        };
+        let inner_ptr = NirType::Ptr(Box::new(byte(false)));
+        let outer_ptr = NirType::Ptr(Box::new(inner_ptr.clone()));
+
+        // Same-width 64-bit word access on 64-bit target promotes to pointer.
+        let mut fn64 = PreHirFunction {
+            locals: vec![
+                binding("p", outer_ptr.clone()),
+                binding("y", NirType::Unknown),
+            ],
+            body: vec![
+                PreHirStmt::Assign {
+                    lhs: PreHirLValue::Deref {
+                        ptr: Box::new(PreHirExpr::Var("p".to_owned())),
+                        ty: u64_ty,
+                    },
+                    rhs: PreHirExpr::Const(0, byte(false)),
+                },
+                PreHirStmt::Assign {
+                    lhs: PreHirLValue::Var("y".to_owned()),
+                    rhs: PreHirExpr::Var("p".to_owned()),
+                },
+            ],
+            is_64bit: true,
+            ..Default::default()
+        };
+        apply_type_constraint_propagation(&mut fn64);
+        assert!(matches!(
+            &fn64.body[0],
+            PreHirStmt::Assign { lhs: PreHirLValue::Deref { ty, .. }, .. } if *ty == inner_ptr
+        ));
+
+        // 32-bit target matches u32 access, while 64-bit target preserves u32 width.
+        for is_64bit in [false, true] {
+            let mut func = PreHirFunction {
+                locals: vec![
+                    binding("p", outer_ptr.clone()),
+                    binding("y", NirType::Unknown),
+                ],
+                body: vec![
+                    PreHirStmt::Assign {
+                        lhs: PreHirLValue::Deref {
+                            ptr: Box::new(PreHirExpr::Var("p".to_owned())),
+                            ty: u32_ty.clone(),
+                        },
+                        rhs: PreHirExpr::Const(0, u32_ty.clone()),
+                    },
+                    PreHirStmt::Assign {
+                        lhs: PreHirLValue::Var("y".to_owned()),
+                        rhs: PreHirExpr::Var("p".to_owned()),
+                    },
+                ],
+                is_64bit,
+                ..Default::default()
+            };
+            apply_type_constraint_propagation(&mut func);
+            let expected = if is_64bit { &u32_ty } else { &inner_ptr };
+            assert!(matches!(
+                &func.body[0],
+                PreHirStmt::Assign { lhs: PreHirLValue::Deref { ty, .. }, .. } if ty == expected
+            ));
+        }
+    }
+
+    #[test]
+    fn aggregate_load_and_index_are_not_shrunk_to_narrower_scalar_binding() {
+        let u32_ty = NirType::Int {
+            bits: 32,
+            signed: false,
+        };
+        let agg16 = NirType::Aggregate {
+            size: 16,
+            fields: vec![StructField {
+                offset: 0,
+                ty: u32_ty.clone(),
+                name: "field_0".to_owned(),
+            }],
+        };
+        let mut func = PreHirFunction {
+            locals: vec![
+                binding("p", NirType::Ptr(Box::new(agg16.clone()))),
+                binding("s", u32_ty.clone()),
+                binding("t", u32_ty.clone()),
+            ],
+            body: vec![
+                PreHirStmt::Assign {
+                    lhs: PreHirLValue::Var("s".to_owned()),
+                    rhs: PreHirExpr::Load {
+                        ptr: Box::new(PreHirExpr::Var("p".to_owned())),
+                        ty: agg16.clone(),
+                    },
+                },
+                PreHirStmt::Assign {
+                    lhs: PreHirLValue::Var("t".to_owned()),
+                    rhs: PreHirExpr::Index {
+                        base: Box::new(PreHirExpr::Var("p".to_owned())),
+                        index: Box::new(PreHirExpr::Const(1, u32_ty)),
+                        elem_ty: agg16.clone(),
+                    },
+                },
+            ],
+            ..Default::default()
+        };
+
+        apply_type_constraint_propagation(&mut func);
+
+        assert!(matches!(
+            &func.body[0],
+            PreHirStmt::Assign { rhs: PreHirExpr::Load { ty, .. }, .. } if *ty == agg16
+        ));
+        assert!(matches!(
+            &func.body[1],
+            PreHirStmt::Assign { rhs: PreHirExpr::Index { elem_ty, .. }, .. } if *elem_ty == agg16
+        ));
+    }
+
+    #[test]
+    fn same_width_fieldless_aggregate_load_still_reconciles_to_scalar() {
+        let u32_ty = NirType::Int {
+            bits: 32,
+            signed: false,
+        };
+        let agg4 = aggregate(4);
+        let mut func = PreHirFunction {
+            locals: vec![
+                binding("p", NirType::Ptr(Box::new(agg4.clone()))),
+                binding("s", u32_ty.clone()),
+            ],
+            body: vec![PreHirStmt::Assign {
+                lhs: PreHirLValue::Var("s".to_owned()),
+                rhs: PreHirExpr::Load {
+                    ptr: Box::new(PreHirExpr::Var("p".to_owned())),
+                    ty: agg4,
+                },
+            }],
+            ..Default::default()
+        };
+
+        assert!(apply_type_constraint_propagation(&mut func));
+        assert!(matches!(
+            &func.body[0],
+            PreHirStmt::Assign { rhs: PreHirExpr::Load { ty, .. }, .. } if *ty == u32_ty
+        ));
     }
 }

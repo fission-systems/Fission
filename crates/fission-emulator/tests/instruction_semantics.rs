@@ -1,9 +1,9 @@
-//! Single x86-64 instructions, run from their machine-code bytes in both
-//! engines and checked against what the processor does.
+//! Single x86-64 instructions, run from their machine-code bytes in the
+//! interpreter and checked against what the processor does.
 //!
 //! The lifter's control flow *inside* one instruction -- the `goto <label>`
-//! constructs in SLEIGH -- is where both engines share code and so cannot
-//! catch each other, so these check against the architecture instead.
+//! constructs in SLEIGH -- has no second implementation to be compared with,
+//! so these check against the architecture instead.
 
 use std::path::PathBuf;
 
@@ -21,7 +21,7 @@ const DATA: u64 = 0x5001_0000;
 
 /// An x86-64 machine with `code` at `CODE` (followed by `hlt`-free padding)
 /// and nothing else of interest, set to run exactly `count` instructions.
-fn machine(code: &[u8], count: u64, interpret: bool) -> Emulator {
+fn machine(code: &[u8], count: u64) -> Emulator {
     let path =
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata/x64_static_printf_malloc.elf");
     let binary = LoadedBinary::from_file(&path).expect("load");
@@ -38,7 +38,6 @@ fn machine(code: &[u8], count: u64, interpret: bool) -> Emulator {
     let mut emu = Emulator::new(state, binary, sleigh, arch, Box::new(LinuxEnv::new()))
         .expect("emulator")
         .with_max_inst(Some(count));
-    emu.force_interpreter = interpret;
     emu.apply_linux_image(info).expect("image");
 
     emu.state.page_map.map_region(CODE, 0x1000, prot::RX, true);
@@ -84,31 +83,20 @@ fn a_failed_cmpxchg_loads_the_memory_value_and_stores_nothing() {
         0x0F, 0xB1, 0x37, //
         0xBB, 0x07, 0x00, 0x00, 0x00,
     ];
-    for interpret in [false, true] {
-        let mut emu = machine(&code, 3, interpret);
-        emu.write_register_u64("RDI", DATA).unwrap();
-        emu.write_register_u64("RSI", 5).unwrap();
-        write_u32(&mut emu, DATA, 2);
-        let _ = emu.run();
-        let engine = if interpret { "interpreter" } else { "JIT" };
-        assert_eq!(emu.inst_count, 3, "{engine}: ran three instructions");
-        assert_eq!(read_u32(&mut emu, DATA), 2, "{engine}: memory untouched");
-        assert_eq!(
-            emu.read_register_u64("RAX").unwrap(),
-            2,
-            "{engine}: eax = memory"
-        );
-        assert_eq!(
-            emu.read_register_u64("ZF").unwrap() & 1,
-            0,
-            "{engine}: ZF clear"
-        );
-        assert_eq!(
-            emu.read_register_u64("RBX").unwrap(),
-            7,
-            "{engine}: and on to the next"
-        );
-    }
+    let mut emu = machine(&code, 3);
+    emu.write_register_u64("RDI", DATA).unwrap();
+    emu.write_register_u64("RSI", 5).unwrap();
+    write_u32(&mut emu, DATA, 2);
+    let _ = emu.run();
+    assert_eq!(emu.inst_count, 3, "ran three instructions");
+    assert_eq!(read_u32(&mut emu, DATA), 2, "memory untouched");
+    assert_eq!(emu.read_register_u64("RAX").unwrap(), 2, "eax = memory");
+    assert_eq!(emu.read_register_u64("ZF").unwrap() & 1, 0, "ZF clear");
+    assert_eq!(
+        emu.read_register_u64("RBX").unwrap(),
+        7,
+        "and on to the next"
+    );
 }
 
 /// The succeeding comparison, for contrast: memory takes `esi`, ZF is set.
@@ -120,36 +108,30 @@ fn a_successful_cmpxchg_stores_the_new_value() {
         0x0F, 0xB1, 0x37, //
         0xBB, 0x07, 0x00, 0x00, 0x00,
     ];
-    for interpret in [false, true] {
-        let mut emu = machine(&code, 3, interpret);
-        emu.write_register_u64("RDI", DATA).unwrap();
-        emu.write_register_u64("RSI", 5).unwrap();
-        write_u32(&mut emu, DATA, 2);
-        let _ = emu.run();
-        let engine = if interpret { "interpreter" } else { "JIT" };
-        assert_eq!(read_u32(&mut emu, DATA), 5, "{engine}: memory = esi");
-        assert_eq!(
-            emu.read_register_u64("ZF").unwrap() & 1,
-            1,
-            "{engine}: ZF set"
-        );
-        assert_eq!(
-            emu.read_register_u64("RBX").unwrap(),
-            7,
-            "{engine}: and on to the next"
-        );
-    }
+    let mut emu = machine(&code, 3);
+    emu.write_register_u64("RDI", DATA).unwrap();
+    emu.write_register_u64("RSI", 5).unwrap();
+    write_u32(&mut emu, DATA, 2);
+    let _ = emu.run();
+    assert_eq!(read_u32(&mut emu, DATA), 5, "memory = esi");
+    assert_eq!(emu.read_register_u64("ZF").unwrap() & 1, 1, "ZF set");
+    assert_eq!(
+        emu.read_register_u64("RBX").unwrap(),
+        7,
+        "and on to the next"
+    );
 }
 
-/// A snapshot saved to disk and loaded back restores the registers the JIT
-/// wrote. The JIT keeps registers in the host-side mirror, which the
-/// serialiser skipped: the loaded mirror was empty while its bounds check used
-/// the full size, so the first register read after `restore_into` panicked.
+/// A snapshot saved to disk and loaded back restores the registers the guest
+/// wrote. Registers live in the flat host-side register file, which the
+/// serialiser once skipped: the loaded file was empty while its bounds check
+/// used the full size, so the first register read after `restore_into`
+/// panicked.
 #[test]
 fn a_snapshot_round_trips_through_disk_with_its_registers() {
     // mov eax, 0x1234 ; mov ebx, 0x5678
     let code = [0xB8, 0x34, 0x12, 0x00, 0x00, 0xBB, 0x78, 0x56, 0x00, 0x00];
-    let mut emu = machine(&code, 2, false);
+    let mut emu = machine(&code, 2);
     let _ = emu.run();
     assert_eq!(emu.read_register_u64("RAX").unwrap(), 0x1234);
 
@@ -161,8 +143,8 @@ fn a_snapshot_round_trips_through_disk_with_its_registers() {
     let loaded = fission_emulator::EmulatorSnapshot::load_from_disk(&path).expect("load");
     std::fs::remove_dir_all(&dir).ok();
 
-    let mut fresh = machine(&[0x90], 1, false);
-    loaded.restore_into(&mut fresh);
+    let mut fresh = machine(&[0x90], 1);
+    loaded.restore_into(&mut fresh).expect("restore");
     assert_eq!(fresh.read_register_u64("RAX").unwrap(), 0x1234);
     assert_eq!(fresh.read_register_u64("RBX").unwrap(), 0x5678);
 }
@@ -210,19 +192,14 @@ fn the_default_stack_pointer_is_inside_the_default_stack() {
     assert_eq!(sp, DEFAULT_STACK_TOP_64);
 }
 
-/// Runs one instruction in both engines after `setup`, returning each
-/// engine's emulator for the caller's checks.
-fn run_one(code: &[u8], setup: impl Fn(&mut Emulator)) -> Vec<(&'static str, Emulator)> {
-    [false, true]
-        .into_iter()
-        .map(|interpret| {
-            let mut emu = machine(code, 1, interpret);
-            setup(&mut emu);
-            let _ = emu.run();
-            assert_eq!(emu.inst_count, 1);
-            (if interpret { "interpreter" } else { "JIT" }, emu)
-        })
-        .collect()
+/// Runs one instruction after `setup`, returning the emulator for the
+/// caller's checks.
+fn run_one(code: &[u8], setup: impl Fn(&mut Emulator)) -> Emulator {
+    let mut emu = machine(code, 1);
+    setup(&mut emu);
+    let _ = emu.run();
+    assert_eq!(emu.inst_count, 1);
+    emu
 }
 
 /// AF is the carry or borrow out of bit 3 (SDM Vol. 1, 3.4.3.1), set by every
@@ -252,17 +229,16 @@ fn arithmetic_sets_af_from_the_carry_out_of_bit_3() {
     ];
     let mut failures: Vec<String> = Vec::new();
     for &(name, code, al, cl, cf, af) in cases {
-        for (engine, mut emu) in run_one(code, |emu| {
+        let mut emu = run_one(code, |emu| {
             emu.write_register_u64("RAX", al).unwrap();
             emu.write_register_u64("RCX", cl).unwrap();
             emu.write_register_u64("CF", cf).unwrap();
             emu.write_register_u64("AF", af ^ 1).unwrap();
-        }) {
-            if emu.read_register_u64("AF").unwrap() & 1 != af {
-                failures.push(format!(
-                    "{engine}: {name} with al={al:#x}, cl={cl:#x}, CF={cf}: AF != {af}"
-                ));
-            }
+        });
+        if emu.read_register_u64("AF").unwrap() & 1 != af {
+            failures.push(format!(
+                "{name} with al={al:#x}, cl={cl:#x}, CF={cf}: AF != {af}"
+            ));
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
@@ -375,7 +351,7 @@ fn memory_and_lock_arithmetic_sets_af_from_the_carry_out_of_bit_3() {
     ];
     let mut failures: Vec<String> = Vec::new();
     for &(name, code, before, cl, cf, after, af) in cases {
-        for (engine, mut emu) in run_one(code, |emu| {
+        let mut emu = run_one(code, |emu| {
             // al = 0x20 makes cmpxchg's `al - [rdi]` borrow out of bit 3.
             emu.write_register_u64("RAX", 0x20).unwrap();
             emu.write_register_u64("RDI", DATA).unwrap();
@@ -383,15 +359,14 @@ fn memory_and_lock_arithmetic_sets_af_from_the_carry_out_of_bit_3() {
             emu.write_register_u64("CF", cf).unwrap();
             emu.write_register_u64("AF", af ^ 1).unwrap();
             write_u32(emu, DATA, u32::from(before));
-        }) {
-            let memory = read_u32(&mut emu, DATA);
-            let got_af = emu.read_register_u64("AF").unwrap() & 1;
-            if (memory, got_af) != (u32::from(after), af) {
-                failures.push(format!(
-                    "{engine}: {name} with [rdi]={before:#x}, cl={cl:#x}, CF={cf}: \
-                     [rdi]={memory:#x} AF={got_af}, want [rdi]={after:#x} AF={af}"
-                ));
-            }
+        });
+        let memory = read_u32(&mut emu, DATA);
+        let got_af = emu.read_register_u64("AF").unwrap() & 1;
+        if (memory, got_af) != (u32::from(after), af) {
+            failures.push(format!(
+                "{name} with [rdi]={before:#x}, cl={cl:#x}, CF={cf}: \
+                 [rdi]={memory:#x} AF={got_af}, want [rdi]={after:#x} AF={af}"
+            ));
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
@@ -642,17 +617,14 @@ fn scalar_conversions_round_to_even_and_return_the_integer_indefinite() {
     ];
     let mut failures: Vec<String> = Vec::new();
     for &(name, code, bits, expected) in cases {
-        for (engine, mut emu) in run_one(code, |emu| {
+        let mut emu = run_one(code, |emu| {
             emu.write_register_u64("RAX", 0x1234_5678_9ABC_DEF0)
                 .unwrap();
             emu.write_register_u64("XMM1_Qa", bits).unwrap();
-        }) {
-            let rax = emu.read_register_u64("RAX").unwrap();
-            if rax != expected {
-                failures.push(format!(
-                    "{engine}: {name} gave {rax:#x}, want {expected:#x}"
-                ));
-            }
+        });
+        let rax = emu.read_register_u64("RAX").unwrap();
+        if rax != expected {
+            failures.push(format!("{name} gave {rax:#x}, want {expected:#x}"));
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
@@ -714,16 +686,13 @@ fn packed_conversions_round_to_even_and_return_the_integer_indefinite() {
     ];
     let mut failures: Vec<String> = Vec::new();
     for (name, code, setup, expected) in cases {
-        for (engine, mut emu) in run_one(code, setup) {
-            let got = [
-                emu.read_register_u64("XMM0_Qa").unwrap(),
-                emu.read_register_u64("XMM0_Qb").unwrap(),
-            ];
-            if got != expected {
-                failures.push(format!(
-                    "{engine}: {name} gave {got:x?}, want {expected:x?}"
-                ));
-            }
+        let mut emu = run_one(code, setup);
+        let got = [
+            emu.read_register_u64("XMM0_Qa").unwrap(),
+            emu.read_register_u64("XMM0_Qb").unwrap(),
+        ];
+        if got != expected {
+            failures.push(format!("{name} gave {got:x?}, want {expected:x?}"));
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));

@@ -2,7 +2,7 @@ use crate::HashMap;
 use crate::HashSet;
 use fission_midend_core::ir::*;
 use fission_midend_prehir::ir::*;
-use fission_midend_prehir::util::{collect_referenced_label_counts, negate_expr};
+use fission_midend_prehir::util::collect_referenced_label_counts;
 
 // ---------------------------------------------------------------------------
 // Goto elimination post-pass
@@ -15,8 +15,9 @@ use fission_midend_prehir::util::{collect_referenced_label_counts, negate_expr};
 //  2. Empty-jump removal:   `Goto(L)` immediately followed by `Label(L)` → remove the Goto.
 //  3. Single-reference inline: `Label(L)` referenced exactly once as `Goto(L)` → remove the
 //     Label and the Goto (they're already adjacent after rule 1 or after inlining).
-//  4. Conditional goto inversion: `if (cond) { Goto(L) }` directly followed by `Label(L)`
-//     and the rest of the code → replace with `if (!cond) { rest_code }`.
+//  4. Adjacent conditional jump removal: `if (cond) { Goto(L) }` directly followed by
+//     single-ref `Label(L)` runs the tail on both paths → drop the no-op branch and label
+//     (preserving `cond` as an expression statement if it calls or loads).
 //  5. Guard clause promotion: `if (cond) { Goto(L) }; code; L: return val` →
 //     `if (cond) { return val }; code`.  Handles the extremely common early-exit guard
 //     pattern where a forward goto jumps over the main body to a trailing return.
@@ -318,13 +319,43 @@ fn single_ref_label_inline(stmts: Vec<PreHirStmt>, changed: &mut bool) -> Vec<Pr
     out
 }
 
-/// Rule 3: `if (cond) { Goto(L) }` directly followed by `Label(L)` + rest →
-/// `if (!cond) { rest }`.  This handles early-exit / guard patterns.
+fn expr_has_call_or_load(expr: &PreHirExpr) -> bool {
+    match expr {
+        PreHirExpr::Call { .. } | PreHirExpr::Load { .. } => true,
+        PreHirExpr::Var(_)
+        | PreHirExpr::AddressOfGlobal(_)
+        | PreHirExpr::AddressOfLocal(_)
+        | PreHirExpr::Const(..) => false,
+        PreHirExpr::Cast { expr, .. }
+        | PreHirExpr::Unary { expr, .. }
+        | PreHirExpr::PtrOffset { base: expr, .. }
+        | PreHirExpr::FieldAccess { base: expr, .. }
+        | PreHirExpr::AggregateCopy { src: expr, .. } => expr_has_call_or_load(expr),
+        PreHirExpr::Binary { lhs, rhs, .. } => {
+            expr_has_call_or_load(lhs) || expr_has_call_or_load(rhs)
+        }
+        PreHirExpr::Index { base, index, .. } => {
+            expr_has_call_or_load(base) || expr_has_call_or_load(index)
+        }
+        PreHirExpr::Select {
+            cond,
+            then_expr,
+            else_expr,
+            ..
+        } => {
+            expr_has_call_or_load(cond)
+                || expr_has_call_or_load(then_expr)
+                || expr_has_call_or_load(else_expr)
+        }
+    }
+}
+
+/// Rule 3: `if (cond) { Goto(L) }` directly followed by single-ref `Label(L)` + rest →
+/// drop the no-op branch and `Label(L)` so `rest` runs unconditionally on both paths.
 fn cond_goto_inversion(stmts: Vec<PreHirStmt>, changed: &mut bool) -> Vec<PreHirStmt> {
-    // The inversion deletes `Label(L)`, so it is only sound when the guard's
-    // goto is the *only* reference to `L`. Any other `goto L` -- in a branch or
-    // a loop later in the list -- would be left jumping to a label that no
-    // longer exists.
+    // Removing `Label(L)` is only sound when the guard's goto is the *only*
+    // reference to `L`. Any other `goto L` -- in a branch or a loop later in
+    // the list -- would be left jumping to a label that no longer exists.
     let ref_counts = collect_referenced_label_counts(&stmts);
     let mut out = Vec::with_capacity(stmts.len());
     let mut i = 0;
@@ -342,18 +373,12 @@ fn cond_goto_inversion(stmts: Vec<PreHirStmt>, changed: &mut bool) -> Vec<PreHir
                     if i + 1 < stmts.len() {
                         if let PreHirStmt::Label(label) = &stmts[i + 1] {
                             if goto_label == label && ref_counts.get(label).copied() == Some(1) {
-                                // Collect everything after the label as the inlined else body.
-                                let inverted_cond = negate_expr(cond.clone());
-                                let rest_body: Vec<PreHirStmt> = stmts[i + 2..].to_vec();
-                                if !rest_body.is_empty() {
-                                    *changed = true;
-                                    out.push(PreHirStmt::If {
-                                        cond: inverted_cond,
-                                        then_body: std::rc::Rc::new(rest_body),
-                                        else_body: std::rc::Rc::new(Vec::new()),
-                                    });
-                                    break; // rest_body is now inside the if, stop iteration
+                                *changed = true;
+                                if expr_has_call_or_load(cond) {
+                                    out.push(PreHirStmt::Expr(cond.clone()));
                                 }
+                                i += 2;
+                                continue;
                             }
                         }
                     }
@@ -455,7 +480,7 @@ fn guard_clause_promotion(stmts: Vec<PreHirStmt>, changed: &mut bool) -> Vec<Pre
 /// far cheaper than silently deleting a live return path.
 fn stmts_may_fall_through(stmts: &[PreHirStmt]) -> bool {
     match stmts.last() {
-        None => false,
+        None => true,
         Some(stmt) => stmt_may_fall_through(stmt),
     }
 }
