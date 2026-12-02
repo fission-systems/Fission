@@ -3,6 +3,7 @@ pub mod dynlink;
 pub mod image_info;
 pub mod libc;
 pub mod loader;
+pub mod shared_map;
 pub mod signal;
 pub mod syscall;
 pub mod syscall_abi;
@@ -121,6 +122,9 @@ impl LinuxEnv {
         simos.register_syscall(262, Box::new(syscall::SysNewfstatat));
         simos.register_syscall(302, Box::new(syscall::SysPrlimit64));
         simos.register_syscall(318, Box::new(syscall::SysGetrandom));
+        simos.register_syscall(77, Box::new(syscall::SysFtruncate));
+        simos.register_syscall(319, Box::new(syscall::SysMemfdCreate));
+        simos.register_syscall(26, Box::new(syscall::SysMsync));
 
         Self {
             simos,

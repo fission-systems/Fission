@@ -13,6 +13,7 @@ pub mod srd;
 pub mod sym;
 pub mod taint;
 pub mod trace;
+pub mod unpack;
 
 /// Convert a byte-oriented emulator size to the solver's bit-width unit.
 pub(crate) const fn bit_width_from_byte_size(byte_size: u32) -> u32 {

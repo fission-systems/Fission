@@ -168,6 +168,7 @@ mod tests {
             "function_not_found",
             "function_ambiguous",
             "quality_budget_exceeded",
+            "unpack_budget_exhausted",
             "unclassified",
         ];
         for code in named {

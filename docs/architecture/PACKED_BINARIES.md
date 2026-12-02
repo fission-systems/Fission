@@ -1,8 +1,10 @@
-# Packed binaries: detection, static unpacking, and emulated unpacking (design)
+# Packed binaries: detection, static unpacking, and emulated unpacking
 
 Status: detection and static UPX unpacking are implemented
-(`crates/fission-loader/src/loader/packers/`). Emulated unpacking is a
-**design only**; nothing in this document beyond sections 1-2 exists yet.
+(`crates/fission-loader/src/loader/packers/`). Emulated unpacking is
+implemented as an opt-in path (`--unpack emulate`): the run is in
+`crates/fission-emulator/src/unpack.rs`, the rebuild in
+`crates/fission-loader/src/loader/packers/dump.rs`.
 
 ## 1. Detection (implemented)
 
@@ -60,7 +62,7 @@ Not yet supported, each detected and reported as
   after UPX shared libraries, but they are below x86 ELF/PE on Fission's
   priority list.
 
-## 3. Emulated unpacking (design, follow-up)
+## 3. Emulated unpacking (implemented, opt-in)
 
 Goal: for a packer with no static unpacker, run the stub **inside
 `fission-emulator`** until it hands control to the original program. Then
@@ -68,61 +70,99 @@ dump the image and analyse that dump as a derived image.
 
 ### Safety contract
 
-- **Opt-in only.** A dedicated flag (`--unpack=emulate`) or a separate
-  `unpack --emulate` command. It is never the default and never automatic on
-  a `suspected` verdict.
-- **Emulator only.** It goes through the JIT emulator's existing loaders
-  (`os::linux::loader`, `os::windows::loader`) and HLE. There is no native
-  execution path, no host syscall passthrough, and no fallback to running
-  the file.
-- **Bounded.** An instruction budget, a wall-clock budget, a cap on guest
-  memory, and a cap on dumped bytes. When a budget runs out, the result is a
-  typed `EmulatedUnpackError::BudgetExhausted`, not a partial image that
-  passes for complete.
-- **Static/dynamic boundary.** The emulator produces a typed
-  `EmulatedUnpackResult` (memory regions, OEP, the import evidence it
-  observed). `fission-loader` turns that into a `DerivedImage`. The
-  emulator never mutates loader facts, and the loader never drives the
-  emulator. The CLI is the only place where the two meet.
+- **Opt-in only.** `--unpack emulate` on a one-shot command (`info`,
+  `list`, `decomp`, ...). The default stays `static`; nothing switches to
+  emulation on a `suspected` verdict, and `--no-unpack` conflicts with it.
+  It does not apply to `patch` or to a raw image (`--base`).
+- **Emulator only.** The image is loaded by the loaders the `sandbox`
+  command uses (`os::linux::loader`, `os::windows::loader`) with their HLE,
+  an empty environment, no host stdin and no console echo, and runs under
+  the JIT; a host without a JIT is refused rather than interpreted. There
+  is no native execution path, no host syscall passthrough, and no fallback
+  to running the file.
+- **Bounded.** `UnpackBudget` caps instructions (500 M), wall clock
+  (120 s), resident guest memory (1 GiB of touched pages), dumped bytes
+  (256 MiB) and intermediate layers (8). Running out of any of them is
+  `EmulatedUnpackError::BudgetExhausted { budget, .. }`; the CLI fails with
+  `unpack_budget_exhausted` and analyses nothing. A guest that exits or
+  faults first is `NoTransfer` / `Emulator`, also with no image.
+- **Static/dynamic boundary.** The emulator returns a `ProcessDump`, plain
+  data defined by `fission-loader` (regions with their final protections,
+  the OEP and its evidence, the import slots it saw filled).
+  `packers::derived_image_from_dump` turns that into a `DerivedImage`. The
+  emulator never mutates loader facts and the loader never drives the
+  emulator; `fission-cli`'s `emulated_unpack` is the only place they meet.
 
 ### Algorithm
 
-1. **Load** the packed image into a fresh `MachineState` with the same
-   loader the `sandbox` command uses. Seed an empty environment (no real
-   files, no network).
-2. **Write-then-execute tracking.** Record every guest page written after
-   load (page-granular dirty set via the `PageMap` write path, which SMC
-   invalidation already hooks). On each new translation block, check
-   whether its page is in the dirty set.
-3. **OEP candidate.** Take the first control transfer into a dirty page
-   that lies in an originally mapped, non-stub region (for UPX-like stubs,
-   the `UPX0`-style empty section). Confirm it by requiring a jump from the
-   stub region, not a fall-through, and stop *before* executing that block.
-   Several layers (a stub unpacking a stub) repeat this. Keep the last
-   transfer whose target region did not itself get rewritten afterwards,
-   bounded by a layer cap.
-4. **Dump.** Snapshot all mapped regions with their final protections.
-   Prefer original section boundaries when the header is still intact;
-   otherwise emit one region per contiguous mapping.
-5. **Imports.** HLE already sees every `GetProcAddress`/`LoadLibrary` (PE)
-   and every `dlsym`/PLT resolution (ELF) the stub performs. Record
-   `(slot address written, module, symbol)` whenever a resolved pointer is
-   stored into the dumped image. Rebuild an import directory from those
-   slots, the same way the static PE rebuild does from UPX's list. Slots
-   with no observed resolution stay unnamed and are listed as limitations.
-6. **Rebuild** a PE/ELF from the dump with the entry set to the OEP, and
-   return it as a `DerivedImage` whose `UnpackProvenance` says
-   `packer: "emulated"`, with the instruction count and OEP evidence.
+1. **Load** the packed image into a fresh `MachineState` as `sandbox` does.
+   The *image* is every mapping the loader made from the file (non-anonymous
+   mappings); the stack, heap, PEB/TEB and other OS structures are mapped
+   anonymously and are not part of it.
+2. **Write-then-execute, by content.** Guest RAM is a persistent map of
+   copy-on-write pages, so the map as it stood after loading is kept for
+   O(1). The run loop offers every block it has not compiled to an
+   `ExecGate` before decoding it (`Emulator::exec_gate`). Chained execution
+   only enters compiled blocks, and a write to a compiled page invalidates
+   it, so a transfer into code nothing has run yet always reaches the gate.
+   The gate compares the block's page with the page as loaded (pointer
+   equality first, then bytes). This replaces the dirty-bit idea of the
+   first draft: it sees writes from every path (JIT stores, the
+   interpreter, HLE and syscalls such as `read` into a mapping) without
+   instrumenting each, and a write that left the bytes as they were is
+   rightly not a write.
+3. **OEP.** The first block in a page of the image whose bytes differ from
+   what was loaded is the original entry point; the run stops **before** it
+   executes (`RunOutcome::ExecGate`). A block outside the image (an
+   allocation, the stack, a mapping made after load) is generated code: an
+   intermediate layer, counted against the layer cap, and the mapping it
+   is in is accepted as that layer while its pages stay as they were. A
+   page that changes again after it was accepted is re-examined. The first
+   draft's "jump, not fall-through" confirmation is not implemented: the
+   gate sees the target, not the source.
+4. **Dump.** Every current mapping inside the image's ranges, clipped to
+   them, with its bytes and final protection.
+5. **Imports.** The OS layer records every stub address it hands out with
+   its symbol and, when known, its module (`OsEnvironment::resolved_stubs`):
+   the PE import table's DLL for patched IAT slots, and for
+   `GetProcAddress` the module whose `LoadLibrary` produced the handle
+   (`LoadLibraryA/W` now return a distinct handle per module). Every
+   pointer-sized slot of the dump that holds one of those addresses is an
+   `ObservedImport`. This reads the slots as they are at the stop, which is
+   what an import directory describes. Linux has no `dlsym` HLE, so ELF
+   dumps carry no import evidence; a static ELF needs none.
+6. **Rebuild.**
+   - ELF: when the original ELF header and program headers are back in
+     memory at the image base (a stub that restores the original first
+     segment puts them there), every `PT_LOAD` is copied to its original
+     file offset (with the load bias removed for `ET_DYN`), `e_entry` is the
+     OEP and the section-header fields are cleared, since section headers
+     are not loaded. Otherwise one `PT_LOAD` per dumped region is emitted.
+   - PE: the packed file's headers and section table are kept, each
+     section's bytes are what memory held, the entry is the OEP, relocations
+     are dropped (`RELOCS_STRIPPED`, no `DYNAMIC_BASE`: the image is fixed
+     at the base it ran at), and an import directory is rebuilt in a new
+     `.fimport` section: one descriptor per run of consecutive slots from
+     one module, with its own lookup table, and each slot pointed back at
+     its hint/name as in an unbound file.
+   - `UnpackProvenance` says `packer: "emulated"`, `method:
+     "write-then-execute"`, and carries `emulation` (OEP, instruction count,
+     layers and where each was entered, the OEP page). Everything the
+     rebuild could not restore is in `limitations`.
 
 ### Validation
 
-- Repo-built fixtures only, as in `tests/fixtures/upx/build.sh`. Pack them,
-  then compare against the static unpacker's output: emulated and static
-  dumps must agree on code bytes and entry.
-- A negative test: a stub that never reaches its OEP must end in
-  `BudgetExhausted`, not in a dump.
-- Measure decomp parity (functions found, per-function output) against
-  the unpacked original before any claim of quality.
+- `crates/fission-emulator/tests/emulated_unpack.rs`, on the UPX fixtures
+  built by `tests/fixtures/upx/build.sh` (never executed natively):
+  RESULTS_PLACEHOLDER
+- A two-stage fixture (`testdata/src/unpack_two_layers.S`: stage 1 copies
+  stage 2 into an anonymous RWX page, stage 2 writes the payload into the
+  image) stops before the payload with one layer counted. A spinning stub
+  (`unpack_never_transfers.S`) ends in `BudgetExhausted` for the
+  instruction, wall-clock and guest-memory budgets; the layer and dump-size
+  caps end the two-stage fixture the same way. Neither produces an image.
+- Decomp parity of the emulated dump against the unpacked original has not
+  been measured; no quality claim is made.
 
 ### Out of scope
 

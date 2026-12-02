@@ -9,7 +9,7 @@ mod work_limit;
 pub use decomp::DecompArgs;
 pub use inventory::{InventoryArgs, InventoryCommand};
 pub use legacy::{LegacyCliArgs, LegacyInvocationKind, ParsedOneShotArgs, normalize_legacy};
-pub use oneshot::OneShotArgs;
+pub use oneshot::{OneShotArgs, UnpackMode};
 pub use work_limit::{WorkLimitFlag, overrides_with_flags};
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
@@ -468,8 +468,20 @@ struct CliArgs {
     /// nothing is executed and the file on disk is never changed. `info`
     /// reports which image was analysed. This flag turns that off, so the
     /// unpacking stub itself is what gets listed and decompiled.
-    #[arg(long = "no-unpack", global = true)]
+    #[arg(long = "no-unpack", global = true, conflicts_with = "unpack")]
     no_unpack: bool,
+
+    /// How to unpack a packed input: `static` (the default) or `emulate`.
+    ///
+    /// `emulate` runs the file's unpacking stub inside Fission's emulator --
+    /// never on the host -- until it is about to execute code it wrote into
+    /// its own image, and analyses that memory as the program. It is never
+    /// chosen automatically. The run is bounded (instructions, wall clock,
+    /// guest memory, dump size); running out fails the command with
+    /// `unpack_budget_exhausted` instead of analysing a partial image. Use it
+    /// only on files you are allowed to execute.
+    #[arg(long = "unpack", value_enum, global = true, value_name = "MODE")]
+    unpack: Option<crate::cli::args::UnpackMode>,
 
     /// Machine-contract mode: one JSON envelope on stdout, typed exit codes.
     ///
@@ -1594,6 +1606,7 @@ where
         let analysis_db = cli.analysis_db.clone();
         let no_analysis_db = cli.no_analysis_db;
         let no_unpack = cli.no_unpack;
+        let unpack_mode = cli.unpack.unwrap_or_default();
         let invocation = normalize_canonical(cli);
         let invocation = match invocation {
             ParsedInvocation::OneShot(mut parsed) => {
@@ -1604,6 +1617,7 @@ where
                 parsed.args.analysis_db = analysis_db.clone();
                 parsed.args.no_analysis_db = no_analysis_db;
                 parsed.args.no_unpack = no_unpack;
+                parsed.args.unpack_mode = unpack_mode;
                 ParsedInvocation::OneShot(parsed)
             }
             ParsedInvocation::Db(mut db) => {

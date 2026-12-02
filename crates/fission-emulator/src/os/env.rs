@@ -19,6 +19,18 @@ pub enum HleResult {
     JumpTo(u64),
 }
 
+/// An address the OS layer handed the guest in place of a real function.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolvedStub {
+    pub stub: u64,
+    /// The module, as the guest named it (`LoadLibrary`'s argument or the
+    /// import table's DLL name). `None` when the handle was not one the
+    /// environment issued.
+    pub module: Option<String>,
+    /// Bare symbol name, or `Ordinal_N`.
+    pub symbol: String,
+}
+
 /// Abstraction over an OS execution environment.
 ///
 /// Each concrete implementation handles one OS (Windows, Linux, bare-metal…)
@@ -52,6 +64,14 @@ pub trait OsEnvironment: Send + Sync {
     /// implementation learns which of the two it is looking at.
     fn magic_range(&self) -> (u64, u64) {
         (0xFFFF_FFF0_0000_0000, u64::MAX)
+    }
+
+    /// Every HLE stub address this environment has handed to the guest, with
+    /// the symbol it stands for and, when known, the module it was resolved
+    /// from. An emulated unpacker reads this to name the import slots a stub
+    /// filled in. Environments that hand out no addresses return nothing.
+    fn resolved_stubs(&self) -> Vec<ResolvedStub> {
+        Vec::new()
     }
 
     /// Dispatch an HLE call for `func_name`.

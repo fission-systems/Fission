@@ -39,7 +39,7 @@ fission_cli --contract v1 list ./target.bin --json
 | Exit | Meaning | Next step |
 |------|---------|-----------|
 | 0 | Done. A batch with some good items still exits 0; failures are listed in `data`. | Check each item's `error` and `fell_back`. |
-| 1 | No usable result (`all_items_failed`, `quality_budget_exceeded`, `unclassified`) | Read `error.message` and the item `error` fields. |
+| 1 | No usable result (`all_items_failed`, `quality_budget_exceeded`, `unpack_budget_exhausted`, `unclassified`) | Read `error.message` and the item `error` fields. |
 | 2 | Bad arguments (`usage_error`, `json_required`) | Fix the call; `--help` on the subcommand. |
 | 3 | Input missing, unreadable or unsupported (`input_not_found`, `input_unsupported_format`), or a `--name` that did not resolve (`function_not_found`, `function_ambiguous`) | Check the path and the file type; for names, `list` and pass `--addr`. |
 | 4 | Some items failed and `--fail-on-partial` was given (`partial_failure`) | Retry the failed addresses one by one. |

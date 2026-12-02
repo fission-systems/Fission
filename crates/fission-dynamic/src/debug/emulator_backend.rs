@@ -149,7 +149,8 @@ impl EmulatorBackend {
             | RunOutcome::SymGate
             | RunOutcome::HitBudget
             | RunOutcome::LoopExit
-            | RunOutcome::Interrupted => None,
+            | RunOutcome::Interrupted
+            | RunOutcome::ExecGate(_) => None,
         };
         if let Some(event) = event {
             self.events.push_back(event);
@@ -346,6 +347,7 @@ impl ExecutionBackend for EmulatorBackend {
             RunOutcome::SymGate => "symbolic-gate".into(),
             RunOutcome::LoopExit => "no-more-code".into(),
             RunOutcome::Interrupted => "interrupted".into(),
+            RunOutcome::ExecGate(pc) => format!("exec-gate:0x{pc:x}"),
         };
         Some(reason)
     }

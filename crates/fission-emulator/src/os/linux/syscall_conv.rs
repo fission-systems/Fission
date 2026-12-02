@@ -148,6 +148,7 @@ fn x86_32_to_x86_64(number: u64) -> Option<u64> {
         54 => 16,        // ioctl
         78 => 96,        // gettimeofday
         90 | 192 => 9,   // mmap / mmap2
+        93 => 77,        // ftruncate
         91 => 11,        // munmap
         108 | 197 => 5,  // fstat / fstat64
         116 => 99,       // sysinfo
@@ -155,6 +156,7 @@ fn x86_32_to_x86_64(number: u64) -> Option<u64> {
         120 => 56,       // clone
         122 => 63,       // uname
         125 => 10,       // mprotect
+        144 => 26,       // msync
         146 => 20,       // writev
         158 => 24,       // sched_yield
         174 => 13,       // rt_sigaction
@@ -170,6 +172,7 @@ fn x86_32_to_x86_64(number: u64) -> Option<u64> {
         305 => 267,      // readlinkat
         340 => 302,      // prlimit64
         355 => 318,      // getrandom
+        356 => 319,      // memfd_create
         _ => return None,
     })
 }

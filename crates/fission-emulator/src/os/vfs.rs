@@ -19,6 +19,10 @@ pub enum VfsError {
     BadFd(u64),
     #[error("write would grow the file past {MAX_FILE_SIZE} bytes")]
     TooLarge,
+    /// The descriptor's file is mapped `MAP_SHARED`; the mapping is a copy,
+    /// so a write would leave it stale.
+    #[error("the file is mapped shared; writing it is not modelled")]
+    MappedShared,
 }
 
 impl VfsError {
@@ -27,6 +31,8 @@ impl VfsError {
         match self {
             VfsError::BadFd(_) => 9,  // EBADF
             VfsError::TooLarge => 27, // EFBIG
+            // ETXTBSY: refused, as Linux refuses writes to a running image.
+            VfsError::MappedShared => 26,
         }
     }
 }
@@ -75,6 +81,10 @@ pub struct SimFile {
     pub mappable: bool,
     /// Optional host path for re-open / diagnostics.
     pub host_path: Option<PathBuf>,
+    /// Has a live `MAP_SHARED` mapping (`os::linux::shared_map`): writes
+    /// through the descriptor are refused, since the mapping would not see
+    /// them.
+    pub shared_mapped: bool,
 }
 
 impl SimFile {
@@ -87,6 +97,7 @@ impl SimFile {
             access: VfsOpenAccess::ReadWrite,
             mappable: true,
             host_path: None,
+            shared_mapped: false,
         }
     }
 
@@ -128,6 +139,9 @@ impl SimFile {
     /// zeros in any gap) when the write ends past its end. A write that would
     /// end past [`MAX_FILE_SIZE`] stores nothing and moves nothing.
     pub fn write(&mut self, data: &[u8]) -> Result<usize> {
+        if self.shared_mapped {
+            return Err(VfsError::MappedShared);
+        }
         let start = self.cursor;
         let end = start
             .checked_add(data.len())
@@ -339,6 +353,33 @@ impl SimVFS {
     pub fn file_access(&self, fd: u64) -> Result<VfsOpenAccess> {
         let file = self.files.get(&fd).ok_or(VfsError::BadFd(fd))?;
         Ok(file.access)
+    }
+
+    /// Open a new empty, readable and writable file that no path names
+    /// (`memfd_create`, `O_TMPFILE`).
+    pub fn open_anonymous(&mut self, name: &str) -> u64 {
+        let fd = self.next_fd;
+        self.next_fd += 1;
+        self.files.insert(fd, SimFile::new(name, Vec::new()));
+        fd
+    }
+
+    /// Set the size of `fd`'s file: cut, or grown with zeros. The cursor
+    /// does not move.
+    pub fn truncate(&mut self, fd: u64, len: usize) -> Result<()> {
+        let file = self.files.get_mut(&fd).ok_or(VfsError::BadFd(fd))?;
+        if len > MAX_FILE_SIZE {
+            return Err(VfsError::TooLarge);
+        }
+        if !file.access.allows_write() {
+            // ftruncate(2): "EBADF or EINVAL: fd is not open for writing".
+            return Err(VfsError::BadFd(fd));
+        }
+        if file.shared_mapped {
+            return Err(VfsError::MappedShared);
+        }
+        file.content.resize(len, 0);
+        Ok(())
     }
 
     pub fn is_mappable(&self, fd: u64) -> Result<bool> {

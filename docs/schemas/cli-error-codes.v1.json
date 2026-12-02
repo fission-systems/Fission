@@ -93,6 +93,13 @@
       "summary": "A sandbox run exceeded a quality budget (unmodelled libc or syscalls); the report was still printed."
     },
     {
+      "code": "unpack_budget_exhausted",
+      "exit_code": 1,
+      "kind": "failed",
+      "retryable": false,
+      "summary": "--unpack emulate ran out of a budget before the stub reached code it wrote; no image was analysed."
+    },
+    {
       "code": "unclassified",
       "exit_code": 1,
       "kind": "failed",

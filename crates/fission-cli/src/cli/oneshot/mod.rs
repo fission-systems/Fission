@@ -300,6 +300,54 @@ fn warn_if_packed_or_protected(binary: &LoadedBinary) {
     }
 }
 
+/// `--unpack emulate`: run the input's unpacking stub in the emulator and
+/// rebuild an image from the memory it left. This is the one place the
+/// emulator's dump and the loader's rebuild meet; neither drives the other.
+///
+/// It is only ever reached on an explicit `--unpack emulate`. A budget that
+/// runs out fails the command (`unpack_budget_exhausted`): no partial image
+/// is analysed in place of the program.
+fn emulated_unpack(
+    path: &std::path::Path,
+    packed: &[u8],
+) -> Result<fission_loader::loader::packers::DerivedImage> {
+    use fission_emulator::unpack::{EmulatedUnpackError, UnpackBudget, emulate_unpack};
+    let display = path.display();
+    let binary = LoadedBinary::from_bytes(packed.to_vec(), path.to_string_lossy().to_string())
+        .with_context(|| format!("load `{display}` for emulated unpacking"))?;
+    let budget = UnpackBudget::default();
+    eprintln!(
+        "[*] --unpack emulate: running `{display}`'s entry code in the emulator (not on the \
+         host), at most {} instructions / {} s, until it transfers into code it wrote.",
+        budget.max_instructions,
+        budget.wall_clock.as_secs()
+    );
+    let result = emulate_unpack(binary, &budget).map_err(|err| match err {
+        EmulatedUnpackError::BudgetExhausted { .. } => {
+            anyhow::Error::new(crate::cli::contract::UnpackBudgetExhausted(err.to_string()))
+        }
+        other => anyhow::anyhow!("emulated unpacking of `{display}` failed: {other}"),
+    })?;
+    let derived = fission_loader::loader::packers::derived_image_from_dump(packed, &result.dump)
+        .with_context(|| format!("rebuild an image from the emulated run of `{display}`"))?;
+    let evidence = &result.dump.evidence;
+    eprintln!(
+        "[*] `{display}`: the stub transferred into code it wrote at {:#x} after {} \
+         instructions ({} intermediate layer(s)); analysing the memory image rebuilt from \
+         that point ({} -> {} bytes, {} import slot(s) named). The file is unchanged.",
+        evidence.oep,
+        evidence.instructions,
+        evidence.layers,
+        derived.provenance.packed_size,
+        derived.provenance.derived_size,
+        result.dump.imports.len()
+    );
+    for note in &derived.provenance.limitations {
+        eprintln!("[*] unpack: {note}");
+    }
+    Ok(derived)
+}
+
 /// Entry point for one-shot CLI mode
 pub fn run_oneshot() -> Result<()> {
     run()
@@ -1229,7 +1277,16 @@ fn execute_command(cli: &OneShotArgs) -> Result<()> {
     // and the loaded binary records where it came from. `patch` edits the
     // file's own bytes, so it always sees them as they are.
     let mut unpacked_from = None;
-    let binary_data = if cli.raw_base.is_none() && !cli.no_unpack && cli.patch.is_none() {
+    let emulate = cli.unpack_mode == crate::cli::args::UnpackMode::Emulate;
+    anyhow::ensure!(
+        !emulate || (cli.raw_base.is_none() && cli.patch.is_none()),
+        "--unpack emulate does not apply to a raw image (--base) or to patch"
+    );
+    let binary_data = if emulate {
+        let derived = emulated_unpack(&cli.binary, &binary_data)?;
+        unpacked_from = Some(derived.provenance);
+        derived.bytes
+    } else if cli.raw_base.is_none() && !cli.no_unpack && cli.patch.is_none() {
         match fission_loader::loader::packers::unpack_static(&binary_data) {
             Ok(Some(derived)) => {
                 let origin = &derived.provenance;

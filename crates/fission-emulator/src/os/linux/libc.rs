@@ -727,6 +727,7 @@ impl SimProcedure for Getline {
         // A real stream ends at EOF; this only guards one that somehow never
         // does, so a bad guest can't hang the emulator inside one call.
         const MAX_LINE: usize = 1 << 20;
+        super::shared_map::write_back(emu, fd);
         let mut line = Vec::new();
         loop {
             if line.len() >= MAX_LINE {

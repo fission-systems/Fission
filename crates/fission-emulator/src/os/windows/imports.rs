@@ -49,6 +49,10 @@ pub fn bare_api_name(raw: &str) -> String {
 pub struct ImportTable {
     /// Magic trampoline address → bare API name.
     by_magic: HashMap<u64, String>,
+    /// Magic trampoline address → module it was resolved from, when known:
+    /// the DLL named in the image's import table, or the module whose
+    /// `LoadLibrary` handle a `GetProcAddress` was given.
+    module_by_magic: HashMap<u64, String>,
     /// Next free trampoline index (IAT + GetProcAddress).
     next_index: u64,
     /// Where this process's trampolines live, and how wide a slot is. Both
@@ -60,7 +64,33 @@ pub struct ImportTable {
 impl ImportTable {
     pub fn clear(&mut self) {
         self.by_magic.clear();
+        self.module_by_magic.clear();
         self.next_index = 0;
+    }
+
+    /// Every stub handed out so far, with the module it came from when that
+    /// is known. Sorted by stub address, so the order is deterministic.
+    pub fn resolved_stubs(&self) -> Vec<crate::os::env::ResolvedStub> {
+        let mut out: Vec<_> = self
+            .by_magic
+            .iter()
+            .map(|(&stub, name)| crate::os::env::ResolvedStub {
+                stub,
+                module: self.module_by_magic.get(&stub).cloned(),
+                symbol: name.clone(),
+            })
+            .collect();
+        out.sort_by_key(|r| r.stub);
+        out
+    }
+
+    /// [`Self::alloc_stub`], remembering which module `name` came from.
+    pub fn alloc_stub_from(&mut self, module: Option<&str>, name: &str) -> u64 {
+        let magic = self.alloc_stub(name);
+        if let Some(module) = module {
+            self.module_by_magic.insert(magic, module.to_string());
+        }
+        magic
     }
 
     /// The trampoline region, as a half-open range. Before any image is
@@ -134,7 +164,8 @@ impl ImportTable {
                 state.write_space(state.ram_space(), addr, &bytes[..self.ptr_size])?;
                 continue;
             }
-            let magic = self.alloc_stub(name);
+            let module = name.split_once('!').map(|(dll, _)| dll);
+            let magic = self.alloc_stub_from(module, name);
             tracing::debug!(
                 "IAT patch: {} @ 0x{:X} → trampoline 0x{:X}",
                 name,

@@ -388,6 +388,9 @@ fn hint_for(code: &str) -> Option<&'static str> {
         "quality_budget_exceeded" => Some(
             "The guest used libc or syscalls the emulator does not model; rerun without the budget flags to see the output.",
         ),
+        "unpack_budget_exhausted" => Some(
+            "The stub did not reach code it wrote within the budget; analyse the packed bytes with --no-unpack.",
+        ),
         _ => None,
     }
 }

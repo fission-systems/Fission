@@ -125,3 +125,17 @@ for target in x86_64:x64 aarch64:aarch64; do
     -o ../indirect_dispatch_${target##*:}.elf indirect_dispatch.c
 done
 ```
+
+## Emulated-unpacking fixtures
+
+`unpack_two_layers.S` is a two-stage "stub" (stage 2 runs from an anonymous
+RWX mapping and writes the payload into the image); `unpack_never_transfers.S`
+spins without ever reaching code it wrote. `tests/emulated_unpack.rs` runs
+them only inside Fission's emulator. Build from this directory with:
+
+```sh
+for f in unpack_two_layers unpack_never_transfers; do
+  zig cc -target x86_64-linux-musl -static -nostdlib -fno-pie -no-pie \
+    -Wl,-e,_start -Wl,--build-id=none -o ../$f.elf $f.S
+done
+```

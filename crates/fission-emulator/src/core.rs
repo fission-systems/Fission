@@ -310,6 +310,25 @@ pub struct Emulator {
     /// Blocked syscall attempt IDs keyed by guest task ID so resumption can
     /// correlate completion status back to the original attempt.
     pub(crate) blocked_syscall_events: BTreeMap<u64, u64>,
+    /// Asked before the run loop translates a block it has not compiled; it
+    /// can stop the run there, before the block executes
+    /// ([`RunOutcome::ExecGate`]). See [`ExecGate`].
+    pub exec_gate: Option<Box<dyn ExecGate>>,
+    /// Live `MAP_SHARED` file mappings (`os::linux::shared_map`).
+    pub(crate) shared_file_maps: Vec<crate::os::linux::shared_map::SharedFileMap>,
+}
+
+/// A check the run loop makes before it translates code it has not run yet.
+///
+/// Every block the dispatcher has not compiled -- the first time it is
+/// reached, or again after a write to its page invalidated the compilation
+/// -- is offered to the gate before it is decoded. Chained execution only
+/// ever enters blocks that are already compiled, so a transfer into code
+/// nothing has run yet always comes through here. The interpreter compiles
+/// nothing, so with it every block is offered.
+pub trait ExecGate: Send {
+    /// `true` stops the run before the block at `pc` executes.
+    fn before_block(&mut self, state: &MachineState, pc: u64) -> bool;
 }
 
 /// Max guest instructions per translation block.
@@ -565,6 +584,8 @@ impl Emulator {
             deadline: None,
             next_behavior_event_id: 1,
             blocked_syscall_events: BTreeMap::new(),
+            exec_gate: None,
+            shared_file_maps: Vec::new(),
         };
 
         // Default SP if no OS image applies one (bare metal): the top of the
@@ -659,8 +680,14 @@ impl Emulator {
                 .unwrap_or("guest");
             format!("/fission-guest/{basename}")
         };
-        self.vfs.seed_path(&exe_link_target, bytes);
+        self.vfs.seed_path(&exe_link_target, bytes.clone());
         self.vfs.seed_symlink("/proc/self/exe", exe_link_target);
+        // `open("/proc/self/exe")` reads the guest's own image. Unseeded, the
+        // VFS would fall through to the host path of that name -- on a Linux
+        // host, the emulator's own executable.
+        self.vfs
+            .path_seeds
+            .insert("/proc/self/exe".to_string(), bytes);
         if !host_path.is_empty() {
             self.vfs
                 .alias_host(&guest_name, std::path::PathBuf::from(&host_path));
@@ -3296,6 +3323,15 @@ impl Emulator {
                 continue;
             }
 
+            if self.exec_gate.is_some() && self.jit_cache.lookup(self.pc).is_none() {
+                let mut gate = self.exec_gate.take().expect("checked above");
+                let stop = gate.before_block(&self.state, self.pc);
+                self.exec_gate = Some(gate);
+                if stop {
+                    break RunOutcome::ExecGate(self.pc);
+                }
+            }
+
             if !self.run_instruction()? {
                 // `run_instruction`'s JIT path returns `Ok(!self.halt_requested)`
                 // (see its doc), so `Ok(false)` means EITHER a genuine
@@ -3377,6 +3413,7 @@ impl Emulator {
                 RunOutcome::HitBreakpoint(pc) => format!("breakpoint:0x{pc:x}"),
                 RunOutcome::Stepped => "stepped".into(),
                 RunOutcome::HitWatchpoint(hit) => format!("watchpoint:0x{:x}", hit.address),
+                RunOutcome::ExecGate(pc) => format!("exec_gate:0x{pc:x}"),
             });
         }
         tracing::info!(
@@ -3513,4 +3550,7 @@ pub enum RunOutcome {
     /// A watched memory range was accessed. Details in
     /// [`Emulator::last_watch_hit`].
     HitWatchpoint(WatchHit),
+    /// The [`ExecGate`] stopped the run before the block at this address,
+    /// which has not executed.
+    ExecGate(u64),
 }

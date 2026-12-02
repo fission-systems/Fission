@@ -131,6 +131,18 @@ pub struct OneShotArgs {
     pub no_analysis_db: bool,
     /// `--no-unpack`: analyse a packed file's own bytes.
     pub no_unpack: bool,
+    /// `--unpack MODE`: how a packed input is unpacked.
+    pub unpack_mode: UnpackMode,
+}
+
+/// How a packed input is unpacked before analysis (`--unpack`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, clap::ValueEnum)]
+pub enum UnpackMode {
+    /// Rebuild the original from the packer's own data; nothing is executed.
+    #[default]
+    Static,
+    /// Run the unpacking stub in the emulator and analyse the memory it left.
+    Emulate,
 }
 
 impl Default for OneShotArgs {
@@ -230,6 +242,7 @@ impl Default for OneShotArgs {
             analysis_db: None,
             no_analysis_db: false,
             no_unpack: false,
+            unpack_mode: UnpackMode::Static,
         }
     }
 }

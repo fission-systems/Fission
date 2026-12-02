@@ -231,6 +231,7 @@ pub fn normalize_legacy(cli: LegacyCliArgs) -> ParsedOneShotArgs {
         analysis_db: None,
         no_analysis_db: false,
         no_unpack: false,
+        unpack_mode: crate::cli::args::UnpackMode::Static,
         strings_xrefs: false,
         strings_context: false,
         strings_contains: None,

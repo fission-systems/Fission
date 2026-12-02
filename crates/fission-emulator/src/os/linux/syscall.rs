@@ -116,6 +116,8 @@ pub(crate) fn write_from_guest(emu: &mut Emulator, fd: u64, buf: u64, count: u64
 ///    failure is never end-of-file: it is `-EINTR`, `-EAGAIN` or `-EIO` per
 ///    [`crate::core::HostStdinError`], with nothing committed.
 pub(crate) fn read_to_guest(emu: &mut Emulator, fd: u64, buf: u64, count: u64) -> i64 {
+    // A live shared mapping of this file holds its newest bytes.
+    super::shared_map::write_back(emu, fd);
     enum ReadSource {
         Vfs(usize),
         StdinBuffer,
@@ -382,11 +384,53 @@ impl SimProcedure for SysReadlinkat {
     }
 }
 
+/// `memfd_create(name, flags)`: an anonymous, empty, readable and writable
+/// file. It has no path, so nothing else can open it.
+pub struct SysMemfdCreate;
+impl SimProcedure for SysMemfdCreate {
+    fn run(&self, emu: &mut Emulator) -> Result<HleResult> {
+        const MFD_CLOEXEC: u64 = 0x1;
+        const MFD_ALLOW_SEALING: u64 = 0x2;
+        let name_ptr = emu.syscall_arg(0);
+        let flags = emu.syscall_arg(1);
+        if flags & !(MFD_CLOEXEC | MFD_ALLOW_SEALING) != 0 {
+            // MFD_HUGETLB, MFD_NOEXEC_SEAL, ...: not modelled.
+            emu.set_syscall_return((-22i64) as u64)?; // EINVAL
+            return Ok(HleResult::Continue);
+        }
+        let name = read_string(emu, name_ptr).unwrap_or_default();
+        let fd = emu.vfs.open_anonymous(&format!("memfd:{name}"));
+        tracing::info!("sys_memfd_create(\"{}\", 0x{:X}) -> {}", name, flags, fd);
+        emu.set_syscall_return(fd)?;
+        Ok(HleResult::Continue)
+    }
+}
+
+/// `ftruncate(fd, length)`: grow with zeros or cut the file to `length`.
+pub struct SysFtruncate;
+impl SimProcedure for SysFtruncate {
+    fn run(&self, emu: &mut Emulator) -> Result<HleResult> {
+        let fd = emu.syscall_arg(0);
+        let length = emu.syscall_arg(1) as i64;
+        let ret = match usize::try_from(length) {
+            Err(_) => -22, // EINVAL: negative length
+            Ok(length) => match emu.vfs.truncate(fd, length) {
+                Ok(()) => 0,
+                Err(error) => -error.errno(),
+            },
+        };
+        tracing::info!("sys_ftruncate({}, {}) -> {}", fd, length, ret);
+        emu.set_syscall_return(ret as u64)?;
+        Ok(HleResult::Continue)
+    }
+}
+
 pub struct SysClose;
 impl SimProcedure for SysClose {
     fn run(&self, emu: &mut Emulator) -> Result<HleResult> {
         let fd = emu.syscall_arg(0);
         tracing::info!("sys_close({})", fd);
+        super::shared_map::orphan_fd(emu, fd);
         if emu.vfs.close(fd).is_ok() {
             emu.set_syscall_return(0)?;
         } else {
@@ -553,6 +597,7 @@ impl SimProcedure for SysAccess {
 /// `PROT_WRITE` was not filled at all -- not even with its file.
 const MAP_TYPE_MASK: u64 = 0x0f;
 const MAP_SHARED: u64 = 0x01;
+const PROT_WRITE_BIT: u64 = 0x02;
 const MAP_PRIVATE: u64 = 0x02;
 const MAP_SHARED_VALIDATE: u64 = 0x03;
 const MAP_FIXED: u64 = 0x10;
@@ -649,7 +694,9 @@ pub(crate) fn execute_mmap(
         // change semantics (writes must reach the file and other mappers), so
         // it stays an explicit refusal instead of a silently wrong mapping.
         MAP_SHARED | MAP_SHARED_VALIDATE if map_anon => {}
-        MAP_SHARED | MAP_SHARED_VALIDATE => return Err(MmapError::Unsupported),
+        // File-backed shared mappings are modelled by `shared_map`: exact for
+        // one live mapping of a file, refused where they would alias.
+        MAP_SHARED | MAP_SHARED_VALIDATE => {}
         _ => return Err(MmapError::InvalidArgument),
     }
 
@@ -702,6 +749,18 @@ pub(crate) fn execute_mmap(
         if !access.allows_read() {
             return Err(MmapError::AccessDenied);
         }
+        if map_type != MAP_PRIVATE {
+            // Linux: a shared, writable mapping needs a writable descriptor.
+            if req.prot & PROT_WRITE_BIT != 0 && !access.allows_write() {
+                return Err(MmapError::AccessDenied);
+            }
+            if super::shared_map::would_alias(emu, fd, req.addr, aligned_len, map_fixed) {
+                return Err(MmapError::Unsupported);
+            }
+        }
+        // The copy staged below must see what live shared mappings of this
+        // file have stored.
+        super::shared_map::write_back(emu, fd);
         if req.offset_bytes % PAGE_SIZE != 0 {
             return Err(MmapError::InvalidArgument);
         }
@@ -728,7 +787,13 @@ pub(crate) fn execute_mmap(
         None
     };
 
+    let shared_file = !map_anon && map_type != MAP_PRIVATE;
     let page_prot = ((req.prot as u8) & 0x07) | prot::VALID;
+    if map_fixed {
+        // A shared file mapping about to be mapped over hands its bytes to
+        // its file first.
+        super::shared_map::write_back_range(emu, req.addr, aligned_len);
+    }
     // Only a file-backed copy can fail after placement, so only that path needs
     // a layout snapshot. Cloning every mapping on every anonymous mmap made a
     // program with many mappings quadratic.
@@ -769,6 +834,25 @@ pub(crate) fn execute_mmap(
             emu.state.page_map.restore_layout(saved_layout);
         }
         return Err(MmapError::NoMemory);
+    }
+    super::shared_map::forget_range(emu, base, aligned_len);
+    if shared_file {
+        // Checked above: a file-backed mapping has a descriptor.
+        let fd = req.fd as u64;
+        let fd_writable = emu
+            .vfs
+            .file_access(fd)
+            .is_ok_and(|access| access.allows_write());
+        super::shared_map::track(
+            emu,
+            super::shared_map::SharedFileMap {
+                base,
+                len: aligned_len,
+                fd: Some(fd),
+                offset: req.offset_bytes,
+                fd_writable,
+            },
+        );
     }
 
     Ok(base)
@@ -845,6 +929,20 @@ impl SimProcedure for SysMprotect {
         let addr = emu.syscall_arg(0);
         let len = emu.syscall_arg(1);
         let prot_bits = emu.syscall_arg(2) as u8;
+        // Linux: a shared mapping of a file opened read-only never becomes
+        // writable.
+        if prot_bits & prot::WRITE != 0
+            && super::shared_map::has_read_only_file(emu, addr, len.max(1))
+        {
+            tracing::info!(
+                "sys_mprotect(0x{:X}, {}, 0x{:X}) -> -EACCES (shared read-only file)",
+                addr,
+                len,
+                prot_bits
+            );
+            emu.set_syscall_return((-13i64) as u64)?;
+            return Ok(HleResult::Continue);
+        }
         // Linux: mprotect on a fully/partially unmapped range returns -ENOMEM.
         // Returning success for unmapped pages made musl mallocng treat a huge
         // corrupted page-count as infinite free pages (silent write failures).
@@ -880,10 +978,45 @@ impl SimProcedure for SysMunmap {
     fn run(&self, emu: &mut Emulator) -> Result<HleResult> {
         let addr = emu.syscall_arg(0);
         let len = emu.syscall_arg(1);
+        super::shared_map::write_back_range(emu, addr, len);
         emu.state.page_map.unmap_region(addr, len);
+        super::shared_map::forget_range(emu, addr, len);
         emu.jit_cache.invalidate_range(addr, len.max(1));
         tracing::info!("sys_munmap(0x{:X}, {})", addr, len);
         emu.set_syscall_return(0)?;
+        Ok(HleResult::Continue)
+    }
+}
+
+/// `msync(addr, length, flags)`: write shared file mappings in the range
+/// back to their files (`os::linux::shared_map`).
+pub struct SysMsync;
+impl SimProcedure for SysMsync {
+    fn run(&self, emu: &mut Emulator) -> Result<HleResult> {
+        const MS_ASYNC: u64 = 1;
+        const MS_INVALIDATE: u64 = 2;
+        const MS_SYNC: u64 = 4;
+        let addr = emu.syscall_arg(0);
+        let len = emu.syscall_arg(1);
+        let flags = emu.syscall_arg(2);
+        let ret: i64 = if addr % PAGE_SIZE != 0
+            || flags & !(MS_ASYNC | MS_INVALIDATE | MS_SYNC) != 0
+            || flags & (MS_ASYNC | MS_SYNC) == (MS_ASYNC | MS_SYNC)
+        {
+            -22 // EINVAL
+        } else if !emu
+            .state
+            .page_map
+            .unmapped_ranges(addr, len.max(1))
+            .is_empty()
+        {
+            -12 // ENOMEM: part of the range is not mapped
+        } else {
+            super::shared_map::write_back_range(emu, addr, len);
+            0
+        };
+        tracing::info!("sys_msync(0x{:X}, {}, 0x{:X}) -> {}", addr, len, flags, ret);
+        emu.set_syscall_return(ret as u64)?;
         Ok(HleResult::Continue)
     }
 }

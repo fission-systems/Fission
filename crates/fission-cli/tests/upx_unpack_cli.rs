@@ -73,3 +73,57 @@ fn input_file_is_not_modified() {
     let _ = info_json("elf32_static.nrv2e.upx", &[]);
     assert_eq!(std::fs::read(&path).unwrap(), before);
 }
+
+/// `--unpack emulate` runs the stub in the emulator (never on the host) and
+/// analyses the memory it left at the transfer into code it wrote: the same
+/// entry and imports as the original program.
+#[test]
+fn emulated_unpack_is_opt_in_and_reaches_the_original_entry() {
+    for (packed, original) in [
+        ("pe64.nrv2e.upx.exe", "pe64.exe"),
+        ("elf64_static.lzma.upx", "elf64_static"),
+    ] {
+        let (orig, _) = info_json(original, &[]);
+        let (emulated, stderr) = info_json(packed, &["--unpack", "emulate"]);
+        assert!(
+            stderr.contains("in the emulator (not on the host)"),
+            "{stderr}"
+        );
+        assert_eq!(emulated["unpacked_from"]["packer"], "emulated", "{packed}");
+        assert_eq!(
+            emulated["unpacked_from"]["emulation"]["oep"], orig["entry"],
+            "{packed}"
+        );
+        assert_eq!(emulated["entry"], orig["entry"], "{packed}");
+        if packed.ends_with(".exe") {
+            // The program's imports, plus the stub's own import table, whose
+            // slots the dump still holds.
+            assert!(
+                emulated["imports"].as_u64() >= orig["imports"].as_u64(),
+                "{packed}: {} < {}",
+                emulated["imports"],
+                orig["imports"]
+            );
+        }
+        // The default is still the static unpacker.
+        let (default, _) = info_json(packed, &[]);
+        assert_eq!(default["unpacked_from"]["packer"], "UPX");
+    }
+}
+
+#[test]
+fn emulate_and_no_unpack_conflict() {
+    let path = format!("{FIXTURES}/elf64_static.nrv2e.upx");
+    let out = run(&[
+        "info",
+        path.as_str(),
+        "--json",
+        "--no-db",
+        "--no-unpack",
+        "--unpack",
+        "emulate",
+    ]);
+    assert!(!out.status.success());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("cannot be used with"), "{stderr}");
+}

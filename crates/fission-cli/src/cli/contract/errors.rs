@@ -129,6 +129,12 @@ pub const ERROR_CODES: &[CodeInfo] = &[
         summary: "A sandbox run exceeded a quality budget (unmodelled libc or syscalls); the report was still printed.",
     },
     CodeInfo {
+        code: "unpack_budget_exhausted",
+        kind: ErrorKind::Failed,
+        retryable: false,
+        summary: "--unpack emulate ran out of a budget before the stub reached code it wrote; no image was analysed.",
+    },
+    CodeInfo {
         code: "unclassified",
         kind: ErrorKind::Failed,
         retryable: false,
@@ -171,6 +177,18 @@ impl std::fmt::Display for QualityBudgetExceeded {
 
 impl std::error::Error for QualityBudgetExceeded {}
 
+/// `--unpack emulate` ran out of a budget before an original entry point.
+#[derive(Debug)]
+pub(crate) struct UnpackBudgetExhausted(pub String);
+
+impl std::fmt::Display for UnpackBudgetExhausted {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for UnpackBudgetExhausted {}
+
 /// A `--name` selector that did not resolve to exactly one function.
 #[derive(Debug)]
 pub(crate) struct FunctionSelectorError(pub crate::cli::oneshot::NameLookupError);
@@ -210,6 +228,12 @@ pub fn classify_error(error: &anyhow::Error) -> &'static str {
         .any(|cause| cause.downcast_ref::<QualityBudgetExceeded>().is_some())
     {
         return "quality_budget_exceeded";
+    }
+    if error
+        .chain()
+        .any(|cause| cause.downcast_ref::<UnpackBudgetExhausted>().is_some())
+    {
+        return "unpack_budget_exhausted";
     }
     let by_text = classify_message(&format!("{error:#}"));
     if by_text != "unclassified" {
@@ -332,6 +356,17 @@ mod tests {
         ));
         assert_eq!(classify_error(&error), "quality_budget_exceeded");
         let info = lookup("quality_budget_exceeded").expect("registered");
+        assert_eq!(info.kind, ErrorKind::Failed);
+    }
+
+    #[test]
+    fn an_emulated_unpack_budget_overrun_has_its_own_code() {
+        let error = anyhow::Error::new(UnpackBudgetExhausted(
+            "instruction budget exhausted after 500000000 guest instructions".into(),
+        ))
+        .context("load `packed.exe`");
+        assert_eq!(classify_error(&error), "unpack_budget_exhausted");
+        let info = lookup("unpack_budget_exhausted").expect("registered");
         assert_eq!(info.kind, ErrorKind::Failed);
     }
 

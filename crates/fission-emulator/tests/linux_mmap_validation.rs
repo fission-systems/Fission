@@ -269,11 +269,20 @@ fn invalid_fd_access_offsets_and_flags_return_typed_errors_without_mutating_stat
         -EINVAL
     );
 
-    // 6. File-backed MAP_SHARED changes write-back semantics and stays an
-    //    explicit refusal.
+    // 6. A writable shared mapping needs a writable descriptor (Linux).
+    let ro_fd = call_sys_openat(&env, &mut emu, "seeded.bin", 0) as u64;
     assert_eq!(
-        call_sys_mmap(&env, &mut emu, 0, 0x1000, PROT_READ, MAP_SHARED, rw_fd, 0),
-        -EOPNOTSUPP
+        call_sys_mmap(
+            &env,
+            &mut emu,
+            0,
+            0x1000,
+            PROT_READ | PROT_WRITE,
+            MAP_SHARED,
+            ro_fd,
+            0
+        ),
+        -EACCES
     );
     assert_eq!(
         call_sys_mmap(
@@ -338,6 +347,115 @@ fn invalid_fd_access_offsets_and_flags_return_typed_errors_without_mutating_stat
     assert!(
         noreplace_hint > 0,
         "MAP_FIXED_NOREPLACE with a null hint must succeed, got {noreplace_hint}"
+    );
+}
+
+fn call_syscall(env: &LinuxEnv, emu: &mut Emulator, number: u64, args: [u64; 6]) -> i64 {
+    for (reg, val) in ["RDI", "RSI", "RDX", "R10", "R8", "R9"]
+        .into_iter()
+        .zip(args)
+    {
+        emu.write_register_u64(reg, val).expect("write syscall arg");
+    }
+    emu.write_register_u64("RAX", number).expect("write sysnum");
+    let outcome = env.dispatch_hle(emu, "syscall").expect("dispatch syscall");
+    assert!(matches!(outcome, HleResult::Continue));
+    emu.read_register_u64("RAX").expect("read RAX") as i64
+}
+
+/// A shared file mapping is modelled as a copy that owns its file range
+/// while it lives: reads of the file see its stores, and what it cannot
+/// reproduce (a second live mapping, writing the file under it) is refused.
+#[test]
+fn shared_file_mapping_writes_back_and_refuses_what_it_cannot_model() {
+    const SYS_READ: u64 = 0;
+    const SYS_WRITE: u64 = 1;
+    const SYS_MPROTECT: u64 = 10;
+    const SYS_MUNMAP: u64 = 11;
+    const ETXTBSY: i64 = 26;
+    let (env, mut emu) = build_x64_linux_emu();
+    let ram = emu.state.ram_space();
+    emu.vfs
+        .seed_path("shared.bin", b"0123456789abcdef".to_vec());
+    let fd = call_sys_openat(&env, &mut emu, "shared.bin", O_RDWR) as u64;
+
+    let base = call_sys_mmap(
+        &env,
+        &mut emu,
+        0,
+        0x1000,
+        PROT_READ | PROT_WRITE,
+        MAP_SHARED,
+        fd,
+        0,
+    );
+    assert!(base > 0, "shared file mmap must succeed, got {base}");
+    let base = base as u64;
+    assert_eq!(
+        emu.state.read_space(ram, base, 16).unwrap(),
+        b"0123456789abcdef"
+    );
+    emu.state.write_space(ram, base + 2, b"XY").unwrap();
+
+    // The file read through the descriptor sees the store.
+    let buf = emu.heap_alloc(16).expect("alloc");
+    assert_eq!(
+        call_syscall(&env, &mut emu, SYS_READ, [fd, buf, 16, 0, 0, 0]),
+        16
+    );
+    assert_eq!(
+        emu.state.read_space(ram, buf, 16).unwrap(),
+        b"01XY456789abcdef"
+    );
+
+    // A second live mapping of the file would alias the first.
+    assert_eq!(
+        call_sys_mmap(&env, &mut emu, 0, 0x1000, PROT_READ, MAP_SHARED, fd, 0),
+        -EOPNOTSUPP
+    );
+    // Writing the file under the mapping would leave it stale.
+    assert_eq!(
+        call_syscall(&env, &mut emu, SYS_WRITE, [fd, buf, 4, 0, 0, 0]),
+        -ETXTBSY
+    );
+
+    // Unmapped, the mapping's bytes stay in the file, which can be mapped
+    // and written again.
+    emu.state.write_space(ram, base + 4, b"Z").unwrap();
+    assert_eq!(
+        call_syscall(&env, &mut emu, SYS_MUNMAP, [base, 0x1000, 0, 0, 0, 0]),
+        0
+    );
+    let again = call_sys_mmap(&env, &mut emu, 0, 0x1000, PROT_READ, MAP_PRIVATE, fd, 0);
+    assert!(again > 0);
+    assert_eq!(
+        emu.state.read_space(ram, again as u64, 16).unwrap(),
+        b"01XYZ56789abcdef"
+    );
+    assert!(call_syscall(&env, &mut emu, SYS_WRITE, [fd, buf, 4, 0, 0, 0]) >= 0);
+
+    // A shared mapping of a read-only descriptor never becomes writable.
+    let ro_fd = call_sys_openat(&env, &mut emu, "shared.bin", 0) as u64;
+    let ro = call_sys_mmap(&env, &mut emu, 0, 0x1000, PROT_READ, MAP_SHARED, ro_fd, 0);
+    assert!(ro > 0);
+    assert_eq!(
+        call_syscall(
+            &env,
+            &mut emu,
+            SYS_MPROTECT,
+            [ro as u64, 0x1000, PROT_READ | PROT_WRITE, 0, 0, 0]
+        ),
+        -EACCES
+    );
+    assert_eq!(
+        call_syscall(
+            &env,
+            &mut emu,
+            SYS_MPROTECT,
+            [ro as u64, 0x1000, 0x5, 0, 0, 0]
+        ),
+        0,
+        "read and execute stay allowed"
     );
 }
 

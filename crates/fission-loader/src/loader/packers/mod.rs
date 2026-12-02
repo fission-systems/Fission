@@ -7,7 +7,13 @@
 //! image from the packed bytes and never modifies the input.
 
 pub mod detect;
+pub mod dump;
 pub mod upx;
+
+pub use dump::{
+    DumpFormat, DumpRebuildError, DumpRegion, EmulationEvidence, ImportSymbol, ObservedImport,
+    ProcessDump, derived_image_from_dump,
+};
 
 pub use detect::{
     PACKING_SCHEMA_VERSION, PackerIdentity, PackingReport, PackingSignal, PackingSignalKind,
@@ -35,6 +41,10 @@ pub struct UnpackProvenance {
     /// What the rebuild could not restore exactly (e.g. resources, overlay).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub limitations: Vec<String>,
+    /// Set when the image came from an emulated run (`packer: "emulated"`):
+    /// where the run stopped and why that is taken to be the entry point.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub emulation: Option<EmulationEvidence>,
 }
 
 /// A loadable image derived from a packed input.
@@ -62,6 +72,7 @@ pub fn unpack_static(packed: &[u8]) -> Result<Option<DerivedImage>, upx::UpxErro
         packed_size: packed.len() as u64,
         derived_size: bytes.len() as u64,
         limitations,
+        emulation: None,
     };
     Ok(Some(DerivedImage { bytes, provenance }))
 }

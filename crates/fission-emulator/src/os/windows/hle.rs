@@ -85,7 +85,16 @@ pub struct WindowsEnv {
     crt_globals: Mutex<Option<CrtGlobals>>,
     /// Guest threads, events and TLS. See `os::windows::threads`.
     threads: Mutex<WindowsThreads>,
+    /// Modules `LoadLibrary` has handed out a handle for, in order. The
+    /// handle is the index's, so `GetProcAddress` can say which module a
+    /// procedure was asked of.
+    modules: Mutex<Vec<String>>,
 }
+
+/// The first `LoadLibrary` handle. Later modules get the next 64 KiB step,
+/// the granularity real module bases have.
+const MODULE_HANDLE_BASE: u64 = 0x1000_0000;
+const MODULE_HANDLE_STEP: u64 = 0x1_0000;
 
 impl WindowsEnv {
     pub fn new() -> Self {
@@ -95,7 +104,32 @@ impl WindowsEnv {
             initterm: Mutex::new(Vec::new()),
             crt_globals: Mutex::new(None),
             threads: Mutex::new(WindowsThreads::default()),
+            modules: Mutex::new(Vec::new()),
         }
+    }
+
+    /// The handle for module `name`, the same one every time it is asked for
+    /// (case-insensitively, as Windows matches module names).
+    fn module_handle(&self, name: &str) -> u64 {
+        let mut modules = self.modules.lock().unwrap_or_else(|e| e.into_inner());
+        let index = match modules.iter().position(|m| m.eq_ignore_ascii_case(name)) {
+            Some(index) => index,
+            None => {
+                modules.push(name.to_string());
+                modules.len() - 1
+            }
+        };
+        MODULE_HANDLE_BASE + index as u64 * MODULE_HANDLE_STEP
+    }
+
+    /// The module a `LoadLibrary` handle stands for, if it is one.
+    fn module_name(&self, handle: u64) -> Option<String> {
+        let offset = handle.checked_sub(MODULE_HANDLE_BASE)?;
+        if offset % MODULE_HANDLE_STEP != 0 {
+            return None;
+        }
+        let modules = self.modules.lock().unwrap_or_else(|e| e.into_inner());
+        modules.get((offset / MODULE_HANDLE_STEP) as usize).cloned()
     }
 }
 
@@ -201,13 +235,20 @@ impl OsEnvironment for WindowsEnv {
             .magic_range()
     }
 
+    fn resolved_stubs(&self) -> Vec<crate::os::env::ResolvedStub> {
+        self.imports
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .resolved_stubs()
+    }
+
     fn dispatch_hle(&self, emu: &mut Emulator, func_name: &str) -> Result<HleResult> {
         tracing::info!("HLE Intercept: {}", func_name);
         emu.metrics.note_userop(&format!("win32:{func_name}"));
         let globals = *self.crt_globals.lock().unwrap_or_else(|e| e.into_inner());
         match func_name {
-            "LoadLibraryA" | "LoadLibraryExA" => handle_load_library_a(emu)?,
-            "LoadLibraryW" | "LoadLibraryExW" => handle_load_library_w(emu)?,
+            "LoadLibraryA" | "LoadLibraryExA" => handle_load_library_a(emu, self)?,
+            "LoadLibraryW" | "LoadLibraryExW" => handle_load_library_w(emu, self)?,
             "GetProcAddress" => handle_get_proc_address(emu, self)?,
             "FreeLibrary" => {
                 emu.write_return_val(1)?;
@@ -1009,27 +1050,29 @@ fn read_wide_string(emu: &mut Emulator, addr: u64) -> Result<String> {
 
 // ── Win32 API handlers ────────────────────────────────────────────────────────
 
-fn handle_load_library_a(emu: &mut Emulator) -> Result<()> {
+fn handle_load_library_a(emu: &mut Emulator, env: &WindowsEnv) -> Result<()> {
     let addr = emu.read_arg(0)?;
     let name = if addr == 0 {
         String::from("<null>")
     } else {
         read_string(emu, addr)?
     };
-    tracing::info!("LoadLibraryA(\"{}\")", name);
-    emu.write_return_val(0x10000000)?; // dummy HMODULE
+    let handle = env.module_handle(&name);
+    tracing::info!("LoadLibraryA(\"{}\") -> 0x{:X}", name, handle);
+    emu.write_return_val(handle)?; // no DLL is loaded; the handle names the module
     Ok(())
 }
 
-fn handle_load_library_w(emu: &mut Emulator) -> Result<()> {
+fn handle_load_library_w(emu: &mut Emulator, env: &WindowsEnv) -> Result<()> {
     let addr = emu.read_arg(0)?;
     let name = if addr == 0 {
         String::from("<null>")
     } else {
         read_wide_string(emu, addr)?
     };
-    tracing::info!("LoadLibraryW(\"{}\")", name);
-    emu.write_return_val(0x10000001)?; // dummy HMODULE
+    let handle = env.module_handle(&name);
+    tracing::info!("LoadLibraryW(\"{}\") -> 0x{:X}", name, handle);
+    emu.write_return_val(handle)?;
     Ok(())
 }
 
@@ -1041,11 +1084,12 @@ fn handle_get_proc_address(emu: &mut Emulator, env: &WindowsEnv) -> Result<()> {
     } else {
         read_string(emu, name_ptr)?
     };
+    let module = env.module_name(h_module);
     let magic = env
         .imports
         .lock()
         .unwrap_or_else(|e| e.into_inner())
-        .alloc_stub(&proc_name);
+        .alloc_stub_from(module.as_deref(), &proc_name);
     tracing::info!(
         "GetProcAddress(0x{:X}, \"{}\") -> trampoline 0x{:X}",
         h_module,
