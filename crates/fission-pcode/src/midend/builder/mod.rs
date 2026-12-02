@@ -23,6 +23,7 @@ mod memory;
 mod pointee_layout;
 mod scalar_ssa;
 mod ssa_emission;
+mod ssa_recurrences;
 #[cfg(test)]
 mod ssa_test_support;
 mod ssa_value_facts;

@@ -573,6 +573,17 @@ pub(super) fn execute(
     big: bool,
     observer: &mut impl Observer,
 ) -> Result<(), Violation> {
+    execute_bounded(f, run, big, 400, observer)
+}
+
+/// [`execute`] with an explicit bound on executed operations, for loops.
+pub(super) fn execute_bounded(
+    f: &PcodeFunction,
+    run: u64,
+    big: bool,
+    max_steps: usize,
+    observer: &mut impl Observer,
+) -> Result<(), Violation> {
     let mut m = Machine::new(run, big);
     let mut block = 0usize;
     let mut steps = 0;
@@ -583,7 +594,7 @@ pub(super) fn execute(
         let mut next = (block + 1 < f.blocks.len()).then_some(block + 1);
         while k < ops.len() {
             steps += 1;
-            if steps > 400 {
+            if steps > max_steps {
                 return Ok(());
             }
             observer.before_op(&mut m, block, k)?;
