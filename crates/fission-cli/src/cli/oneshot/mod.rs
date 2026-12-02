@@ -36,7 +36,9 @@ mod similar;
 mod strings;
 mod xrefs;
 
-use binary_info::{print_binary_info, print_exports, print_imports, print_sections};
+use binary_info::{
+    print_archive_info, print_binary_info, print_exports, print_imports, print_sections,
+};
 pub use callgraph::build_protocol_callgraph;
 use callgraph::run_callgraph;
 pub use disasm::to_disasm_response;
@@ -286,6 +288,18 @@ fn warn_if_packed_or_protected(binary: &LoadedBinary) {
         "[!] WARNING: binary appears packed/protected ({}) -- decompiled output may be unreliable until unpacked. Run `fission_cli info --detections` for the full list.",
         names.join(", ")
     );
+    let statically_unpackable = binary
+        .packing
+        .as_ref()
+        .and_then(|r| r.packer.as_ref())
+        .is_some_and(|p| {
+            p.unpack_support == fission_loader::loader::packers::UnpackSupport::Static
+        });
+    if statically_unpackable && binary.unpacked_from.is_none() {
+        eprintln!(
+            "[!] Fission can unpack this file statically; without --no-unpack it analyses the original program."
+        );
+    }
 }
 
 /// Entry point for one-shot CLI mode
@@ -421,8 +435,7 @@ fn run_verify(args: crate::cli::args::VerifyArgs) -> Result<()> {
     logging_options.level = if batch { "error" } else { "warn" }.to_string();
     fission_core::logging::init_with_options(logging_options);
 
-    let binary = LoadedBinary::from_file(&args.binary)
-        .with_context(|| format!("failed to read binary at {}", args.binary.display()))?;
+    let binary = crate::cli::unpack::load_analysed(&args.binary)?;
     let facts =
         fission_static::analysis::decomp::facts::FactStore::from_binary_without_signature_matches(
             &binary,
@@ -499,7 +512,7 @@ fn run_verify(args: crate::cli::args::VerifyArgs) -> Result<()> {
                             let plan = ground_truth_plan(&args);
                             let grounding =
                                 fission_dir::Grounding::for_function(&binary, func.address, &pair);
-                            let outcome = fission_dir::check_ground_truth_with(
+                            let report = fission_dir::check_ground_truth_report(
                                 harness,
                                 func.address,
                                 &pair.prehir,
@@ -507,12 +520,13 @@ fn run_verify(args: crate::cli::args::VerifyArgs) -> Result<()> {
                                 &plan,
                                 &grounding,
                             );
+                            let outcome = &report.outcome;
                             tiers.push((
                                 "ground_truth",
                                 outcome.category().into(),
                                 format!("{outcome:?}"),
-                                verify_outcome_reason(&outcome),
-                                verify_outcome_fields(&outcome),
+                                verify_outcome_reason(outcome),
+                                ground_truth_report_fields(&report),
                             ));
                         }
                         Err(err) => tiers.push((
@@ -525,8 +539,13 @@ fn run_verify(args: crate::cli::args::VerifyArgs) -> Result<()> {
                     }
                 }
                 if run_symbolic {
-                    let outcome = fission_dir::check_symbolic_equivalence(&pair.prehir, &pair.hir);
-                    let (category, desc, reason, fields) = match outcome {
+                    let report = fission_dir::symbolic::check_symbolic_equivalence_with_options(
+                        &pair.prehir,
+                        &pair.hir,
+                        symbolic_options(&args),
+                    );
+                    let assurance = symbolic_assurance_fields(&report);
+                    let (category, desc, reason, mut fields) = match report.outcome {
                         fission_dir::symbolic::SymbolicOutcome::Equivalent => (
                             "equivalent",
                             "Equivalent (proved, Unsat)".to_string(),
@@ -558,6 +577,9 @@ fn run_verify(args: crate::cli::args::VerifyArgs) -> Result<()> {
                             serde_json::json!({}),
                         ),
                     };
+                    if let serde_json::Value::Object(map) = &mut fields {
+                        map.insert("assurance".into(), assurance);
+                    }
                     tiers.push(("symbolic", category.into(), desc, reason, fields));
                 }
             }
@@ -622,6 +644,136 @@ fn ground_truth_plan(args: &crate::cli::args::VerifyArgs) -> fission_dir::RunPla
         runs: args.runs,
         seed: args.seed,
     }
+}
+
+/// The symbolic tier's options, from the command line.
+fn symbolic_options(
+    args: &crate::cli::args::VerifyArgs,
+) -> fission_dir::symbolic::SymbolicVerificationOptions {
+    use crate::cli::args::VerifyReturnModeArg;
+    use fission_dir::symbolic::ReturnComparisonMode;
+    fission_dir::symbolic::SymbolicVerificationOptions {
+        return_mode: match args.return_mode {
+            VerifyReturnModeArg::LanguageValue => ReturnComparisonMode::LanguageValue,
+            VerifyReturnModeArg::ExactScalar => ReturnComparisonMode::ExactScalar,
+            VerifyReturnModeArg::BitPattern => ReturnComparisonMode::BitPattern,
+        },
+        solver_check_lowered_paths: args.check_paths,
+        check_leaf_reachability: args.check_reachability,
+        ..Default::default()
+    }
+}
+
+/// Stable name of an obligation's status; the detail text stays out of the
+/// key so a caller can switch on it.
+fn obligation_status(status: &fission_dir::symbolic::ObligationStatus) -> serde_json::Value {
+    use fission_dir::symbolic::ObligationStatus;
+    let (name, detail) = match status {
+        ObligationStatus::Discharged => ("discharged", None),
+        ObligationStatus::DischargedByConstruction => ("discharged_by_construction", None),
+        ObligationStatus::Failed { detail } => ("failed", Some(detail)),
+        ObligationStatus::Unknown { detail } => ("unknown", Some(detail)),
+        ObligationStatus::SkippedBudget { detail } => ("skipped_budget", Some(detail)),
+    };
+    match detail {
+        Some(detail) => serde_json::json!({ "status": name, "detail": detail }),
+        None => serde_json::json!({ "status": name }),
+    }
+}
+
+fn assumption_fields(assumptions: &[fission_dir::ValidationAssumption]) -> serde_json::Value {
+    assumptions
+        .iter()
+        .map(|a| serde_json::json!({ "kind": a.kind.as_str(), "description": a.description }))
+        .collect()
+}
+
+fn unresolved_effect_fields(effects: &[fission_dir::UnresolvedEffect]) -> serde_json::Value {
+    effects
+        .iter()
+        .map(|e| serde_json::json!({ "kind": e.kind.as_str(), "description": e.description }))
+        .collect()
+}
+
+/// How strong the symbolic tier's answer is, and what it rests on: an
+/// `equivalent` category alone does not say whether it was proved for every
+/// input or only under assumptions.
+fn symbolic_assurance_fields(
+    report: &fission_dir::symbolic::SymbolicEquivalenceReport,
+) -> serde_json::Value {
+    let obligations = report.path_obligations.as_ref().map(|o| {
+        let side = |s: &fission_dir::symbolic::SidePathObligationReport| {
+            serde_json::json!({
+                "return_leaves": s.return_leaf_count,
+                "path_coverage": obligation_status(&s.path_coverage),
+                "path_exclusivity": obligation_status(&s.path_exclusivity),
+                "complete_exit_modeling": obligation_status(&s.complete_exit_modeling),
+                "leaf_reachability": s.leaf_reachability.as_ref().map(obligation_status),
+                "unreachable_leaves": s.unreachable_leaf_count,
+            })
+        };
+        serde_json::json!({
+            "all_required_discharged": o.all_required_discharged,
+            "domain_non_vacuity": obligation_status(&o.domain_non_vacuity),
+            "prehir": side(&o.prehir),
+            "hir": side(&o.hir),
+        })
+    });
+    serde_json::json!({
+        "band": report.band().as_str(),
+        "verdict": report.verdict.as_str(),
+        "evidence_strength": report.evidence.strength.as_str(),
+        "assumptions": assumption_fields(&report.evidence.assumptions),
+        "unresolved_effects": unresolved_effect_fields(&report.evidence.unresolved_effects),
+        "obligations": obligations,
+    })
+}
+
+/// The ground-truth outcome's fields plus the run accounting behind them:
+/// how many runs were planned, checked, agreed, skipped and why, and whether
+/// each divergence started from a state the native code could really see.
+fn ground_truth_report_fields(report: &fission_dir::GroundTruthReport) -> serde_json::Value {
+    let mut obj = match verify_outcome_fields(&report.outcome) {
+        serde_json::Value::Object(map) => map,
+        _ => serde_json::Map::new(),
+    };
+    let d = &report.denominators;
+    obj.insert(
+        "denominators".into(),
+        serde_json::json!({
+            "planned_runs": d.planned_runs,
+            "attempted_runs": d.attempted_runs,
+            "checked_runs": d.checked_runs,
+            "agreed_runs": d.agreed_runs,
+            "diverged_runs": d.diverged_runs,
+            "suspect_runs": d.suspect_runs,
+            "native_admissible_runs": d.native_admissible_runs,
+            "synthetic_model_runs": d.synthetic_model_runs,
+            "unknown_runs": d.unknown_runs,
+            "skipped_interpreter_errors": d.skipped_interpreter_errors,
+            "skipped_emulator_errors": d.skipped_emulator_errors,
+            "asymmetric_fault_runs": d.asymmetric_fault_runs,
+            "unjustified_frame_runs": d.unjustified_frame_runs,
+            "abi_violation_runs": d.abi_violation_runs,
+            "prehir_skipped_runs": d.prehir_skipped_runs,
+            // `null` when every run sits in exactly one bucket.
+            "consistency_error": d.consistency_error(),
+        }),
+    );
+    obj.insert(
+        "native_admissible_divergences".into(),
+        report.native_admissible_divergences().len().into(),
+    );
+    obj.insert(
+        "synthetic_divergences".into(),
+        report.synthetic_divergences().len().into(),
+    );
+    obj.insert("assumptions".into(), assumption_fields(&report.assumptions));
+    obj.insert(
+        "unresolved_effects".into(),
+        unresolved_effect_fields(&report.unresolved_effects),
+    );
+    serde_json::Value::Object(obj)
 }
 
 fn concrete_diff_detail(report: &fission_dir::ConcreteDiffReport) -> String {
@@ -945,10 +1097,8 @@ fn run_sandbox(args: crate::cli::args::SandboxArgs) -> Result<()> {
     }
 
     // Setup Ctrl+C handler
-    ctrlc::set_handler(move || {
-        fission_emulator::core::IS_INTERRUPTED.store(true, std::sync::atomic::Ordering::Relaxed);
-    })
-    .unwrap_or_else(|e| tracing::warn!("Failed to set Ctrl+C handler: {}", e));
+    crate::cli::interrupt::set_flag_on_interrupt(&fission_emulator::core::IS_INTERRUPTED)
+        .unwrap_or_else(|e| tracing::warn!("Failed to set Ctrl+C handler: {}", e));
 
     if let Some(trigger) = args.snapshot_at {
         tracing::info!("Configured snapshot trigger at 0x{:X}", trigger);
@@ -958,7 +1108,9 @@ fn run_sandbox(args: crate::cli::args::SandboxArgs) -> Result<()> {
     if let Some(snapshot_path) = args.restore_snapshot {
         tracing::info!("Restoring snapshot from {}", snapshot_path.display());
         let snapshot = fission_emulator::EmulatorSnapshot::load_from_disk(&snapshot_path)?;
-        snapshot.restore_into(&mut emu);
+        snapshot
+            .try_restore_into(&mut emu)
+            .map_err(|e| anyhow::anyhow!("failed to restore snapshot: {e}"))?;
     }
     if args.dump_trace.is_some() {
         emu.trace.enabled = true;
@@ -1206,10 +1358,76 @@ fn execute_command(cli: &OneShotArgs) -> Result<()> {
         None => binary_data,
     };
 
+    // An `ar` archive holds object files, not a program: `--member` picks the
+    // one every later command sees, exactly as `--arch` picks a slice. A
+    // universal static library is an archive per slice; without `--arch` the
+    // member comes from the slice the loader would have preferred.
+    let archive_bytes = if cli.arch.is_none() && !universal.is_empty() {
+        fission_loader::loader::macho::default_universal_slice_range(&binary_data)
+            .map(|range| &binary_data[range])
+            .filter(|slice| fission_loader::loader::containers::archive::is_archive(slice))
+    } else {
+        Some(binary_data.as_slice())
+            .filter(|bytes| fission_loader::loader::containers::archive::is_archive(bytes))
+    };
+    let mut archive_member = None;
+    let binary_data = match (archive_bytes, cli.member.as_deref()) {
+        (Some(archive), Some(selector)) => {
+            let member =
+                fission_loader::loader::containers::archive::select_archive_member(archive, selector)
+                    .map_err(|err| {
+                        anyhow::Error::from(err).context(format!(
+                            "failed to select member `{selector}` of `{}` (`fission_cli info` on the archive lists its members)",
+                            cli.binary.display()
+                        ))
+                    })?;
+            let bytes = archive[member.range()].to_vec();
+            archive_member = Some(member);
+            bytes
+        }
+        (Some(archive), None) if cli.info => {
+            let members = fission_loader::loader::containers::archive::archive_members(archive)
+                .map_err(|err| {
+                    anyhow::Error::from(err)
+                        .context(format!("failed to read archive `{}`", cli.binary.display()))
+                })?
+                .unwrap_or_default();
+            return Ok(print_archive_info(
+                &cli.binary,
+                &members,
+                &universal,
+                archive.len(),
+                cli.json,
+            )?);
+        }
+        (Some(_), None) => anyhow::bail!(
+            "`{}` is an ar archive of object files; pick one with --member <NAME> (`fission_cli info {}` lists them)",
+            cli.binary.display(),
+            cli.binary.display()
+        ),
+        (None, Some(_)) => anyhow::bail!(
+            "`{}` is not an ar archive; --member has nothing to choose from",
+            cli.binary.display()
+        ),
+        (None, None) => binary_data,
+    };
+
     anyhow::ensure!(
         cli.raw_entry.is_none() || cli.raw_base.is_some(),
         "--entry only applies to a raw image; give --base too"
     );
+
+    // A file carrying a packer Fission can undo statically is analysed as the
+    // program it carries, not as its unpacking stub. Nothing is executed and
+    // the file on disk is never written: the rebuilt image lives in memory,
+    // and the loaded binary records where it came from. `patch` edits the
+    // file's own bytes, so it always sees them as they are.
+    let (binary_data, unpacked_from) =
+        if cli.raw_base.is_none() && !cli.no_unpack && cli.patch.is_none() {
+            crate::cli::unpack::unpack_for_analysis(binary_data, &cli.binary)
+        } else {
+            (binary_data, None)
+        };
     let mut binary = match cli.raw_base {
         Some(base) => load_raw_image(
             binary_data.clone(),
@@ -1253,6 +1471,8 @@ fn execute_command(cli: &OneShotArgs) -> Result<()> {
             })?
         }
     };
+
+    binary.unpacked_from = unpacked_from;
 
     // A raw image and a format that took the language at load time already
     // carry it, with their own provenance; relabelling would overwrite that.
@@ -1317,6 +1537,7 @@ fn execute_command(cli: &OneShotArgs) -> Result<()> {
         return Ok(print_binary_info(
             &binary,
             &universal,
+            archive_member.as_ref(),
             cli.json,
             cli.info_detections,
             cli.info_identity,
@@ -1384,7 +1605,9 @@ fn execute_command(cli: &OneShotArgs) -> Result<()> {
         return Ok(run_patch(
             &mut binary,
             request,
-            loaded_bytes_are_the_file,
+            // A member patched alone would be written out as a loose object
+            // in place of the archive.
+            loaded_bytes_are_the_file && archive_member.is_none(),
             cli.json,
         )?);
     }

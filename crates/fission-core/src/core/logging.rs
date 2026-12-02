@@ -17,8 +17,7 @@ mod native {
 
     use crate::config::LogConfig;
     use crate::config::LogLevel as ConfigLogLevel;
-    use tracing_appender::non_blocking::{NonBlocking, WorkerGuard};
-    use tracing_error::{ErrorLayer, SpanTrace};
+    use crate::core::log_file::{NonBlocking, WorkerGuard};
     use tracing_subscriber::fmt::format::FmtSpan;
     use tracing_subscriber::fmt::writer::{BoxMakeWriter, MakeWriterExt};
     use tracing_subscriber::layer::SubscriberExt;
@@ -185,9 +184,7 @@ mod native {
         let file_name = path.file_name().ok_or_else(|| {
             io::Error::new(io::ErrorKind::InvalidInput, "log file path has no name")
         })?;
-        let appender =
-            tracing_appender::rolling::daily(dir, file_name.to_string_lossy().to_string());
-        Ok(tracing_appender::non_blocking(appender))
+        crate::core::log_file::non_blocking_daily(dir, &file_name.to_string_lossy())
     }
 
     fn build_make_writer(options: &LoggingOptions, guards: &mut Vec<WorkerGuard>) -> BoxMakeWriter {
@@ -273,7 +270,6 @@ mod native {
 
             let registry = Registry::default()
                 .with(env_filter)
-                .with(ErrorLayer::default())
                 .with(ERROR_CALLSITE_HOOK.get().copied().map(ErrorCallsiteLayer));
             let _ = match (options.format, options.include_timestamp) {
                 (LoggingFormat::Compact, true) => registry
@@ -358,9 +354,20 @@ mod native {
     /// Dynamic post-init file logging is intentionally unsupported.
     pub fn disable_file_logging() {}
 
-    /// Capture the current [`SpanTrace`] for boundary error rendering.
-    pub fn capture_span_trace() -> SpanTrace {
-        SpanTrace::capture()
+    /// The innermost span this thread is in, rendered for boundary error
+    /// context as `   0: <target>::<name>` plus its source location, or an
+    /// empty string outside any span. At the CLI's error boundaries every
+    /// span guard has already been dropped, so this is normally empty.
+    pub fn capture_span_trace() -> String {
+        let span = tracing::Span::current();
+        let Some(meta) = span.metadata() else {
+            return String::new();
+        };
+        let mut out = format!("   0: {}::{}", meta.target(), meta.name());
+        if let (Some(file), Some(line)) = (meta.file(), meta.line()) {
+            out.push_str(&format!("\n             at {file}:{line}"));
+        }
+        out
     }
 
     /// The span trace as error context, or `None` when there is nothing to say.
@@ -377,8 +384,7 @@ mod native {
     /// the empty trace. Most failures have no spans open, and those should
     /// just say what went wrong.
     pub fn span_trace_context() -> Option<String> {
-        let trace = capture_span_trace();
-        let rendered = trace.to_string();
+        let rendered = capture_span_trace();
         (!rendered.trim().is_empty()).then(|| format!("span trace:\n{rendered}"))
     }
 
@@ -457,9 +463,15 @@ mod native {
         fn capture_span_trace_is_available() {
             init_with_options(LoggingOptions::new("info"));
             let span = tracing::info_span!("logging_test_span");
-            let _entered = span.enter();
-            let trace = capture_span_trace();
-            assert!(!format!("{trace:?}").is_empty());
+            {
+                let _entered = span.enter();
+                let trace = capture_span_trace();
+                assert!(trace.contains("logging_test_span"), "{trace}");
+                assert!(span_trace_context().is_some());
+            }
+            // Outside the span there is nothing to report.
+            assert_eq!(capture_span_trace(), "");
+            assert_eq!(span_trace_context(), None);
         }
 
         #[test]

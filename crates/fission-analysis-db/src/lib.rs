@@ -29,9 +29,17 @@ use std::fmt;
 use std::sync::Arc;
 
 mod integrity;
+mod invalidation;
 mod quarantine;
 pub use integrity::{
     FactInventory, SnapshotIntegrityIssue, SnapshotIntegrityReport, SnapshotTable,
+};
+pub use invalidation::{
+    AbstainReason, AddressResolution, AddressSpan, DeltaFootprint, DerivedResolutionComputation,
+    DerivedResolutionOutcome, IncompleteReason, InvalidationMetrics, InvalidationPolicy,
+    IsolationLevel, NaturalFactKey, ObservedQueryOutcome, PinnedReadView, PredicateScope,
+    PublishDerivedOutcome, QueryCompleteness, QueryDependencyToken, QueryShape,
+    RevisionedAddressResolver, SnapshotRevisionStamp, TableGenerations,
 };
 pub use quarantine::{QuarantinedPublication, RejectedRow, RowRejection};
 
@@ -499,6 +507,115 @@ pub struct BinaryMetadata {
     pub language_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub compiler_spec_id: Option<String>,
+    /// Packed-binary fact for the analysed image (loader `packers` module).
+    /// Boxed: rare and comparatively large, and `BinaryMetadata` is held
+    /// inline in snapshot deltas.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub packing: Option<Box<PackingFact>>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PackingVerdict {
+    NotPacked,
+    Suspected,
+    Packed,
+}
+
+/// The packed input this image was statically unpacked from.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UnpackedFrom {
+    pub packer: String,
+    pub method: String,
+    pub packed_hash: String,
+    pub packed_size: u64,
+}
+
+/// Loader fact: whether the analysed bytes are packed, by what, and whether
+/// they are themselves an image derived by unpacking. Owned by
+/// `fission_loader::loader::packers`; this is its canonical, typed copy.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PackingFact {
+    pub verdict: PackingVerdict,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub packer: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub method: Option<String>,
+    /// Fission can rebuild the original statically (no execution).
+    pub static_unpack_supported: bool,
+    /// Signal kinds that fired, in a stable order (`stub_signature`, ...).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub signals: Vec<String>,
+    /// Set when the analysed image was derived from a packed input.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unpacked_from: Option<UnpackedFrom>,
+    pub provenance: Provenance,
+}
+
+impl PackingFact {
+    /// `None` when the loader recorded neither a packing report nor an
+    /// unpack origin (e.g. a binary built by hand in a test).
+    #[must_use]
+    pub fn from_loaded_binary(binary: &LoadedBinary) -> Option<Self> {
+        use fission_loader::loader::packers as lp;
+        if binary.packing.is_none() && binary.unpacked_from.is_none() {
+            return None;
+        }
+        let report = binary.packing.as_ref();
+        let verdict = match report.map(|r| r.verdict) {
+            Some(lp::PackingVerdict::Packed) => PackingVerdict::Packed,
+            Some(lp::PackingVerdict::Suspected) => PackingVerdict::Suspected,
+            _ => PackingVerdict::NotPacked,
+        };
+        let packer = report.and_then(|r| r.packer.as_ref());
+        let mut signals: Vec<String> = report
+            .map(|r| {
+                r.signals
+                    .iter()
+                    .map(|s| {
+                        match s.kind {
+                            lp::PackingSignalKind::PackerSectionName => "packer_section_name",
+                            lp::PackingSignalKind::WritableExecutableSection => {
+                                "writable_executable_section"
+                            }
+                            lp::PackingSignalKind::HighEntropySection => "high_entropy_section",
+                            lp::PackingSignalKind::EntryOutsideCodeSection => {
+                                "entry_outside_code_section"
+                            }
+                            lp::PackingSignalKind::TinyImportTable => "tiny_import_table",
+                            lp::PackingSignalKind::StubSignature => "stub_signature",
+                        }
+                        .to_string()
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        signals.dedup();
+        let (confidence, detail) = match verdict {
+            PackingVerdict::Packed => (FactConfidence::Proven, "validated packer header"),
+            PackingVerdict::Suspected => (FactConfidence::Low, "two or more weak signals"),
+            PackingVerdict::NotPacked => (FactConfidence::Medium, "no packer header found"),
+        };
+        Some(Self {
+            verdict,
+            packer: packer.map(|p| p.name.clone()),
+            method: packer.and_then(|p| p.method.clone()),
+            static_unpack_supported: packer
+                .is_some_and(|p| p.unpack_support == lp::UnpackSupport::Static),
+            signals,
+            unpacked_from: binary.unpacked_from.as_ref().map(|u| UnpackedFrom {
+                packer: u.packer.clone(),
+                method: u.method.clone(),
+                packed_hash: u.packed_hash.clone(),
+                packed_size: u.packed_size,
+            }),
+            provenance: Provenance {
+                source: FactSource::Loader,
+                confidence,
+                detail: Some(detail.to_string()),
+            },
+        })
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -672,6 +789,30 @@ impl AddressIntervalIndex {
         }
 
         false
+    }
+
+    /// Count intervals containing `address`. Binary-searches to the last
+    /// interval starting at or before `address`, then walks backwards until
+    /// the prefix-max end proves nothing earlier can contain it. This is
+    /// O(log N + k) only when few earlier intervals are scanned; with
+    /// deeply nested intervals the backward walk can visit O(N) entries.
+    fn count_containing(&self, address: u64) -> usize {
+        let mut cursor = self
+            .intervals
+            .partition_point(|interval| interval.start <= address);
+        let mut count = 0usize;
+
+        while cursor > 0 {
+            if self.prefix_max_end[cursor - 1] <= address {
+                break;
+            }
+            cursor -= 1;
+            if address < self.intervals[cursor].end {
+                count += 1;
+            }
+        }
+
+        count
     }
 }
 
@@ -860,6 +1001,10 @@ pub enum ProgramSnapshotDelta {
         entry: u64,
         size: u64,
     },
+    RenameFunction {
+        id: FunctionId,
+        name: String,
+    },
     AddFunction(FunctionRecord),
     RemoveFunction(FunctionId),
     UpdateMemoryBlockRange {
@@ -870,6 +1015,10 @@ pub enum ProgramSnapshotDelta {
     AddMemoryBlock(MemoryBlock),
     RemoveMemoryBlock(MemoryBlockId),
     AddSymbol(SymbolRecord),
+    RenameSymbol {
+        id: SymbolId,
+        name: String,
+    },
     RemoveSymbol(SymbolId),
     AddRelocation(RelocationRecord),
     RemoveRelocation(RelocationId),
@@ -1200,6 +1349,7 @@ impl ProgramSnapshotBuilder {
                 language_id: load_spec.map(|value| value.pair.language_id.as_str().to_string()),
                 compiler_spec_id: load_spec
                     .map(|value| value.pair.compiler_spec_id.as_str().to_string()),
+                packing: PackingFact::from_loaded_binary(binary).map(Box::new),
             },
             memory_blocks,
             functions,
@@ -1339,6 +1489,12 @@ impl ProgramSnapshotBuilder {
                 row.entry = entry;
                 row.size = size;
             }
+            ProgramSnapshotDelta::RenameFunction { id, name } => {
+                let index = unique_row(&self.functions, SnapshotTable::Functions, id.0, |row| {
+                    row.id.0
+                })?;
+                self.functions[index].name = name;
+            }
             ProgramSnapshotDelta::AddFunction(function) => {
                 self.add_function(function)?;
             }
@@ -1373,6 +1529,11 @@ impl ProgramSnapshotBuilder {
             }
             ProgramSnapshotDelta::AddSymbol(symbol) => {
                 self.add_symbol(symbol)?;
+            }
+            ProgramSnapshotDelta::RenameSymbol { id, name } => {
+                let index =
+                    unique_row(&self.symbols, SnapshotTable::Symbols, id.0, |row| row.id.0)?;
+                self.symbols[index].name = name;
             }
             ProgramSnapshotDelta::RemoveSymbol(id) => {
                 let index =
@@ -1552,6 +1713,7 @@ impl ProgramSnapshot {
                 abi: None,
                 language_id: None,
                 compiler_spec_id: None,
+                packing: None,
             },
             memory_blocks: Vec::new(),
             functions: Vec::new(),
@@ -2143,6 +2305,9 @@ fn build_symbols(binary: &LoadedBinary, functions: &[FunctionRecord]) -> Vec<Sym
                 SymbolKind::Data,
                 binary.global_symbol_sizes.get(&symbol.address).copied(),
             ),
+            // Exported by name, implemented elsewhere: an export of this
+            // image whose address is its forwarder string, not code.
+            LoaderSymbolKind::ExportForwarder => (SymbolKind::Export, None),
         };
         rows.insert(
             (symbol.address, kind, symbol.name.clone()),
@@ -2709,6 +2874,33 @@ mod tests {
         assert_eq!(label.kind, SymbolKind::Label);
         assert_eq!(label.size, None);
         assert_eq!(label.provenance.source, FactSource::SymbolTable);
+    }
+
+    #[test]
+    fn export_forwarders_are_exports_in_the_snapshot() {
+        let binary = LoadedBinaryBuilder::new("fwd.dll".into(), DataBuffer::Heap(vec![0; 16]))
+            .format("PE")
+            .image_base(0x1000)
+            .is_64bit(true)
+            .add_loader_symbols([LoaderSymbolInfo {
+                address: 0x1080,
+                name: "HeapAlloc".into(),
+                kind: LoaderSymbolKind::ExportForwarder,
+                origin: "pe-export-table".into(),
+            }])
+            .build()
+            .expect("fixture should build");
+
+        let snapshot = ProgramSnapshot::try_from_loaded_binary(&binary).expect("valid");
+        let export = snapshot
+            .symbols()
+            .iter()
+            .find(|symbol| symbol.name == "HeapAlloc")
+            .expect("a forwarded export reaches the canonical symbol table");
+        assert_eq!(export.kind, SymbolKind::Export);
+        assert_eq!(export.address, 0x1080);
+        // Not code: no function is made for it.
+        assert!(snapshot.functions().iter().all(|f| f.name != "HeapAlloc"));
     }
 
     #[test]

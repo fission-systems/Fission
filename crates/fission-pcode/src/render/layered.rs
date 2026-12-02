@@ -2047,6 +2047,15 @@ pub(crate) fn printed_declared_callees(
         .collect()
 }
 
+/// The file-scope objects the C print declares for `hir`, with their types;
+/// the other output languages declare the same set.
+pub(super) fn referenced_global_decls(
+    hir: &HirFunction,
+    options: &MlilPreviewOptions,
+) -> BTreeMap<String, NirType> {
+    collect_referenced_global_decls(hir, options)
+}
+
 fn collect_referenced_global_decls(
     hir: &HirFunction,
     options: &MlilPreviewOptions,

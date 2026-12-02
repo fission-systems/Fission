@@ -1,0 +1,45 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://fission.sh/schemas/cli-verify-data.v1.schema.json",
+  "title": "fission_cli verify data (v1)",
+  "description": "Typed `data` payload emitted by `fission_cli verify --json` and `fission_cli --contract v1 verify`.",
+  "oneOf": [
+    {
+      "type": "object",
+      "description": "Verification report for a function or single-function batch row.",
+      "required": ["seed"],
+      "properties": {
+        "address": { "type": "string" },
+        "name": { "type": "string" },
+        "seed": { "type": "integer", "minimum": 0 },
+        "concrete": { "type": ["string", "object"] },
+        "symbolic": { "type": ["string", "object"] },
+        "ground_truth": { "type": ["string", "object"] },
+        "tiers": {
+          "type": "object",
+          "properties": {
+            "concrete": { "type": "object" },
+            "ground_truth": { "type": "object" },
+            "symbolic": { "type": "object" }
+          },
+          "additionalProperties": true
+        }
+      },
+      "additionalProperties": true
+    },
+    {
+      "type": "array",
+      "description": "Array of per-function verification reports in batch mode.",
+      "items": {
+        "type": "object",
+        "required": ["address", "seed"],
+        "properties": {
+          "address": { "type": "string" },
+          "name": { "type": "string" },
+          "seed": { "type": "integer", "minimum": 0 }
+        },
+        "additionalProperties": true
+      }
+    }
+  ]
+}

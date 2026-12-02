@@ -10,6 +10,7 @@ members = [
     "crates/fission-analysis-kernel",
     "crates/fission-analysis-protocol",
     "crates/fission-pcode-ir",
+    "crates/fission-util",
     "crates/fission-cspec",
     "crates/fission-pcode",
     "crates/fission-midend-core",

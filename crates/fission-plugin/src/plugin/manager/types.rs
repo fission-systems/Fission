@@ -44,7 +44,7 @@ pub(super) struct LoadedPlugin {
     pub instance: Option<Box<dyn FissionPlugin>>,
     /// The dynamic library must outlive its trait object.  This field is
     /// declared after `instance` so the plugin value is dropped first.
-    pub library: Option<libloading::Library>,
+    pub library: Option<crate::dylib::DynamicLibrary>,
     /// Has `on_load` run successfully? Registration without an API skips it,
     /// and `set_api` runs it later for plugins that have neither loaded nor
     /// already failed `on_load`.

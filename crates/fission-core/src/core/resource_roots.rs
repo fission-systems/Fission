@@ -158,10 +158,10 @@ pub fn resolve_signatures_base_from_bundles() -> Option<PathBuf> {
 }
 
 /// Standard platform user cache directory for Fission:
-/// `$XDG_CACHE_HOME/fission/cache` or `dirs::cache_dir().join("fission").join("cache")`.
+/// `$XDG_CACHE_HOME/fission/cache` or `fission_util::dirs::cache_dir().join("fission").join("cache")`.
 #[must_use]
 pub fn fission_cache_dir() -> Option<PathBuf> {
-    dirs::cache_dir().map(|d| d.join("fission").join("cache"))
+    fission_util::dirs::cache_dir().map(|d| d.join("fission").join("cache"))
 }
 
 /// Resolve the Ghidra data directory containing `.opinion` and `.xml` constraints.
@@ -476,19 +476,19 @@ fn user_data_bundle_roots_labeled() -> Vec<(&'static str, PathBuf)> {
         v.push(("XDG_DATA_HOME/fission/resources", root));
     }
 
-    if let Some(d) = dirs::data_local_dir() {
+    if let Some(d) = fission_util::dirs::data_local_dir() {
         let root = d.join("fission").join("resources");
         v.push(("dirs_data_local/fission/resources", root));
     }
 
     #[cfg(windows)]
-    if let Some(d) = dirs::data_dir() {
+    if let Some(d) = fission_util::dirs::data_dir() {
         let root = d.join("Fission").join("resources");
         v.push(("dirs_data_dir/Fission/resources", root));
     }
 
     #[cfg(not(windows))]
-    if let Some(d) = dirs::data_dir() {
+    if let Some(d) = fission_util::dirs::data_dir() {
         let root = d.join("fission").join("resources");
         v.push(("dirs_data_dir/fission/resources", root));
     }

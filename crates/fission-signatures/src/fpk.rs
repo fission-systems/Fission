@@ -783,10 +783,7 @@ pub fn pack_with_locators(
 
 /// SHA-256 of the payload, stored so a truncated or swapped body is caught.
 fn sha256(data: &[u8]) -> [u8; 32] {
-    use sha2::{Digest, Sha256};
-    let mut hasher = Sha256::new();
-    hasher.update(data);
-    hasher.finalize().into()
+    fission_util::sha256::sha256(data)
 }
 
 #[cfg(test)]

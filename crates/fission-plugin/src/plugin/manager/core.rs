@@ -30,7 +30,7 @@ impl PluginManager {
         // Avoid probing the current working directory (such as a target binary's
         // folder) by default, and enforce deny-all until the operator opts in.
         let mut search_paths = Vec::new();
-        if let Some(home) = dirs::home_dir() {
+        if let Some(home) = fission_util::dirs::home_dir() {
             search_paths.push(
                 home.join(format!(".{}", APP_DIR_NAME))
                     .join(PLUGIN_DIR_NAME),

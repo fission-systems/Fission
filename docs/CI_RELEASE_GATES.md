@@ -33,6 +33,24 @@ Run this job on a real PR before making the merge queue required. The solver
 lane uses a short differential suite with Z3 4.13.4. SLEIGH and interpreter
 changes run the native differential on x86-64 and AArch64 runners (below). Loader changes cover ELF,
 PE and Mach-O fixtures, and decompiler changes add a small checked-in corpus.
+The verify gate runs `fission_cli verify --all` (concrete, emulator ground
+truth, solver) over the checked-in fixtures in `.github/verify-gate/manifest.txt`
+on PRs and merge candidates that touch the decompiler, loader, static facts,
+fission-dir, the emulator, the solver or the CLI. It fails on a divergence that
+`.github/verify-gate/baseline.txt` does not list and on a listed one that no
+longer reproduces (`scripts/ci/verify_gate.py`), and reports equivalent /
+diverged / inconclusive counts per tier in the job summary. The same set runs
+on PRs and in the merge queue: it takes about 3 minutes, inside the time of the
+Linux test jobs, and the queue re-checks it against the real base. The emulator
+is a sandbox; no fixture is executed on the runner. The Linux fixture smokes and
+the verify gate share one `fission_cli` per run (`release-cli`, quick-release
+with overflow checks), whose Rust cache is saved from main only. z3 is installed
+by `.github/actions/setup-z3` from a cache keyed by version, OS and arch, with
+the archive and binary SHA-256 pinned; it remains a CI-only oracle binary and
+never a Rust dependency.
+For decompiler PRs the report-only base-vs-head job also runs the base and
+head CLIs over the same fixtures and lists per-function category changes
+(`verify_gate.py delta`), including changes among baselined functions.
 Packaging changes rehearse all five targets on PRs and merge candidates.
 
 Operator rollout:
@@ -87,7 +105,9 @@ still serves later steps; it runs when the setup or `ci.yml` changes.
   label when pushed, counts instructions executed by its base and head CLIs
   after its Linux tests pass
   on six fixed FreshBench M1 binaries (valgrind cachegrind; wall time on shared
-  runners is too noisy) and flags +3% in its summary; nightly `speed.yml`
+  runners is too noisy; no per-function time limit, so the count does not
+  depend on the runner's speed, and the runs go four at a time) and flags +3%
+  in its summary; nightly `speed.yml`
   compares main with the last good night and fails at +3%. Dispatch it with
   `accept_baseline` to accept a slowdown that is worth it.
 - Decompiler changes: a PR that can move output gets an output diff on a
@@ -111,8 +131,9 @@ still serves later steps; it runs when the setup or `ci.yml` changes.
   decompiled functions. Both set `FISSION_RUST_DECOMP_WORKERS` and verify the CLI's
   reported worker count, capped by the number of functions. Nightly differences
   are reported in a `ci-red` issue and are outside the release gate.
-- The PR fixture lane builds the release CLI with overflow checks and debug
-  assertions on.
+- The PR fixture lane and the verify gate run one quick-release CLI built per
+  run with overflow checks and debug assertions on (the macOS loader fixture
+  builds its own the same way).
 
 ## Parallel bisect
 
@@ -181,7 +202,7 @@ job uploads its input as a `defect-evidence-*` artifact, and fuzzing keeps its
 | native differential, a divergence `baseline.txt` does not list | `native_differential_mismatch`, one per instruction and field | `confirmed_semantic_defect` (`crash` for `panic`) |
 | fixture replay witness, a lane that disagrees with the native run | `verify_diverged` | `confirmed_semantic_defect` |
 | libFuzzer `crash-<sha1>` | `fuzz_crash`, one per input | `crash` |
-| `fission_cli verify` JSON on an in-repo fixture, a `diverged` tier (no CI job runs this yet) | `verify_diverged` | `confirmed_semantic_defect` |
+| `fission_cli verify` JSON on an in-repo fixture, a `diverged` tier the verify gate's baseline does not list | `verify_diverged` | `confirmed_semantic_defect` |
 
 These are never sent: a test that fails the same way on every attempt (the
 job's status and the `ci-red` issue already report it), timeouts, libFuzzer

@@ -8,6 +8,7 @@ Declared in root [`Cargo.toml`](https://github.com/fission-systems/Fission/blob/
 
 | Crate path | Role (summary) |
 |------------|----------------|
+| [`crates/fission-util`](../crates/fission-util) | In-house replacements for small external crates: SHA-256, LRU cache, platform directories, hex (leaf; only OS bindings; see [DEPENDENCY_REDUCTION.md](DEPENDENCY_REDUCTION.md)) |
 | [`crates/fission-core`](https://github.com/fission-systems/Fission/tree/main/crates/fission-core) | Shared core types/utilities |
 | [`crates/fission-loader`](https://github.com/fission-systems/Fission/tree/main/crates/fission-loader) | Binary loading, sections, symbols, relocations, virtual types; structured **`loader::identity`** report (entropy/overlay/PE hints + evidence) |
 | [`crates/fission-analysis-protocol`](https://github.com/fission-systems/Fission/tree/main/crates/fission-analysis-protocol) | Result shapes `fission_cli` prints as JSON (`list`, `callgraph`, `disasm`) |
