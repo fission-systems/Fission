@@ -22,5 +22,3 @@ zstd = "0.14"
 tracing = "0.1"
 
 [dev-dependencies]
-# Differential test only; dropped in this PR's last commit.
-quick-xml = "0.41"
