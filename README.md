@@ -50,6 +50,20 @@ Windows x64. Unpack one anywhere and run `bin/fission_cli`; it finds
 `share/fission/` next to itself. On Android it cannot, so pass
 `--resource-root <prefix>/share/fission`.
 
+**Linux packages**: releases after v0.5.0 attach a `.deb` and an `.rpm` for
+x86-64 and arm64 that install under `/usr` (glibc 2.35 or newer: Debian 12,
+Ubuntu 22.04, Fedora 36, openSUSE Tumbleweed and later). On arm64, use
+`fission-cli_arm64.deb` or `fission-cli.aarch64.rpm`.
+
+```bash
+curl -fsSLO https://github.com/fission-systems/Fission/releases/latest/download/fission-cli_amd64.deb
+sudo apt install ./fission-cli_amd64.deb
+# or
+sudo dnf install https://github.com/fission-systems/Fission/releases/latest/download/fission-cli.x86_64.rpm
+```
+
+Other channels and their status: [docs/DISTRIBUTION.md](docs/DISTRIBUTION.md).
+
 **Cargo** builds from source. The processor specifications and signatures
 (about 100 MB) are too large for crates.io and come from the matching release:
 
