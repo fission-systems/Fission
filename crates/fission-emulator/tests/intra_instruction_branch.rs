@@ -1,11 +1,12 @@
 //! A register read after a branch *inside* one instruction.
 //!
 //! AArch64 `csel` lifts to a p-code `CBRANCH` that skips the copy of its
-//! second operand. The JIT cached a register in a Cranelift variable at its
-//! first read -- and if that first read sat in the skipped arm, the variable
-//! had no definition on the taken path, so a later read of the same register
-//! got Cranelift's implicit zero. `cmp w1,#2; mov w8,#2; csel w10,wzr,w8,eq;
-//! mov w0,w8; ret` returned 0 where the hardware returns 2.
+//! second operand. An engine that caches a register at its first read -- as
+//! the removed Cranelift JIT did -- loses it when that first read sits in the
+//! skipped arm: the cache has no definition on the taken path, so a later
+//! read of the same register gets zero. `cmp w1,#2; mov w8,#2;
+//! csel w10,wzr,w8,eq; mov w0,w8; ret` returned 0 where the hardware returns
+//! 2. This pins the interpreter to what the hardware returns.
 //!
 //! The expected values are native: the same three sequences, built as naked
 //! functions and run on an AArch64 host, return
@@ -15,9 +16,6 @@
 //! b=2 h=2 k=0 m=2
 //! b=3 h=2 k=2 m=0
 //! ```
-//!
-//! Both engines are checked: the interpreter is the control that shows the
-//! code and the expected values are right, and the JIT is what was wrong.
 
 use std::path::PathBuf;
 
@@ -31,7 +29,7 @@ use fission_sleigh::runtime::RuntimeSleighFrontend;
 /// Where `ret` lands. Nothing is mapped there; the run stops on arrival.
 const SENTINEL: u64 = 0xDEAD_0000;
 
-fn aarch64(interpret: bool) -> Emulator {
+fn aarch64() -> Emulator {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata/aarch64_control_flow.elf");
     let binary = LoadedBinary::from_file(&path).expect("load");
     let mut state = MachineState::new();
@@ -46,14 +44,13 @@ fn aarch64(interpret: bool) -> Emulator {
         .expect("arch");
     let mut emu =
         Emulator::new(state, binary, sleigh, arch, Box::new(LinuxEnv::new())).expect("emulator");
-    emu.force_interpreter = interpret;
     emu.apply_linux_image(info).expect("image");
     emu
 }
 
 /// Run `code` at the image entry as `f(a, b)` and return `w0`.
-fn call(code: &[u32], a: u64, b: u64, interpret: bool) -> u64 {
-    let mut emu = aarch64(interpret);
+fn call(code: &[u32], a: u64, b: u64) -> u64 {
+    let mut emu = aarch64();
     let entry = emu.pc;
     let bytes: Vec<u8> = code.iter().flat_map(|w| w.to_le_bytes()).collect();
     emu.state
@@ -87,21 +84,11 @@ const M: [u32; 5] = [CMP_W1_2, MOV_W8_2, CSEL_W10_W8_WZR_EQ, MOV_W0_W10, RET];
 /// (b, h, k, m) as the hardware computes them.
 const NATIVE: [(u64, u64, u64, u64); 3] = [(1, 2, 2, 0), (2, 2, 0, 2), (3, 2, 2, 0)];
 
-fn check(interpret: bool) {
-    let engine = if interpret { "interpreter" } else { "JIT" };
+#[test]
+fn matches_native_csel() {
     for (b, h, k, m) in NATIVE {
-        assert_eq!(call(&H, 1, b, interpret), h, "{engine}: h(1, {b})");
-        assert_eq!(call(&K, 1, b, interpret), k, "{engine}: k(1, {b})");
-        assert_eq!(call(&M, 1, b, interpret), m, "{engine}: m(1, {b})");
+        assert_eq!(call(&H, 1, b), h, "h(1, {b})");
+        assert_eq!(call(&K, 1, b), k, "k(1, {b})");
+        assert_eq!(call(&M, 1, b), m, "m(1, {b})");
     }
-}
-
-#[test]
-fn the_interpreter_matches_native_csel() {
-    check(true);
-}
-
-#[test]
-fn the_jit_matches_native_csel() {
-    check(false);
 }

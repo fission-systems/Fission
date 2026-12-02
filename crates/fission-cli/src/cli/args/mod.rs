@@ -884,11 +884,10 @@ pub struct SandboxArgs {
     #[arg(long, value_name = "N", default_value_t = 64, requires = "sym_explore")]
     pub sym_max_steps: u64,
 
-    /// Run on the p-code interpreter instead of the JIT
-    ///
-    /// Slower, but covers every opcode and every host; use it to cross-check
-    /// a result that looks wrong. Same as `FISSION_EMU_INTERP=1`.
-    #[arg(long)]
+    /// Accepted and ignored: the emulator has only the p-code interpreter
+    /// now, so there is no other engine to choose. Kept so existing command
+    /// lines keep working.
+    #[arg(long, hide = true)]
     pub interp: bool,
 
     /// Stop the run after this many milliseconds of wall-clock time

@@ -162,3 +162,13 @@ runtime context differs from the lift's (ARM/Thumb interworking) is not applied.
 - Not decided here: the persistent store and concurrent writers (M2),
   contradiction tracking and withdrawal of dependents (M2/M3), path conditions
   as a scope (M4), and dependency fingerprints (M3).
+
+## Amendment (2026-12-02): `fission-util`
+
+The digest the contracts use (BLAKE3) moved from the external `blake3` crate
+to `fission-util` (see `docs/DEPENDENCY_REDUCTION.md`). `fission-util` has no
+workspace dependency itself, so depending on it cannot create a cycle and
+every engine can still depend on `fission-evidence`. The leaf test therefore
+allows exactly one workspace edge, `fission-util`, and checks that
+`fission-util`'s own manifest has none.
+

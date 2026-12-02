@@ -25,7 +25,7 @@ use fission_solver::ast::{Sort, SymExpr, SymNodeId};
 use fission_solver::solver::{SatResult, Solver, UnknownReason};
 
 use crate::contract::{SinkObservation, SinkSpec};
-use crate::machine::{Engine, Program};
+use crate::machine::Program;
 use crate::trace::{self, EndState, SinkMonitor};
 
 /// Canonical solver id of input byte `offset`.
@@ -113,7 +113,7 @@ fn negate(cond: &SymExpr) -> SymExpr {
 /// (or the run ends). Interpreter throughout: it is where the symbolic
 /// shadow and the branch events live, and it retires exact step counts.
 pub fn replay(program: &Program, input: &[u8], sink: &SinkSpec, max_steps: u64) -> Result<SymPath> {
-    let mut run = program.fresh_with_input(Engine::Interpreter, input)?;
+    let mut run = program.fresh_with_input(input)?;
     run.emu.set_shadow_mode(ShadowMode::Symbolic);
     run.emu.sym_events.clear();
     let ram = run.emu.state.ram_space();

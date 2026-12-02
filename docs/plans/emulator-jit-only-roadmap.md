@@ -1,5 +1,11 @@
 # Fission Emulator Roadmap (JIT-Only, QEMU Cleanroom Reference)
 
+> **Superseded (2026-12-02).** The emulator no longer has a JIT: the Cranelift
+> JIT was removed and the p-code interpreter, with a decoded-block cache, is the
+> only engine. Measurements and the decision are in
+> `docs/validation/2026-12-02-emulator-jit-vs-interpreter.md`. This document is
+> kept as history.
+
 **Status:** active  
 **Policy:** Cranelift JIT is the **only** execution engine. No interpreter fallback.  
 **Reference:** `vendor/qemu-11.0.2` is structural/algorithmic reference only — **no link, no bind, no copy, no runtime dependency**.

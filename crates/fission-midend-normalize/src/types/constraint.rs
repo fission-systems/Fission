@@ -883,7 +883,7 @@ fn reconcile_assignment_access_types(
 /// size, so the emitted typedef refers to itself:
 ///
 /// ```text
-/// typedef struct fission_agg16 { fission_agg16 field_0; } fission_agg16;
+/// struct s16 { struct s16 field_0; };
 /// ```
 ///
 /// That type has no finite size and no compiler accepts it.

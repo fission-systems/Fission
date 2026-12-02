@@ -256,7 +256,11 @@ pub(super) fn print_lvalue(lhs: &HirLValue, depth: usize) -> String {
             base, field_name, ..
         } => {
             let mut inner = print_expr_prec(base, 110, depth + 1);
-            if matches!(base.as_ref(), HirExpr::Cast { .. }) {
+            // A cast the printer elided (the variable is already declared
+            // with that type) leaves a bare name, which needs no parentheses.
+            if matches!(base.as_ref(), HirExpr::Cast { .. })
+                && !crate::render::globals::is_c_identifier(&inner)
+            {
                 inner = format!("({inner})");
             }
             let is_ptr = matches!(expr_type(base), NirType::Ptr(_));
@@ -464,7 +468,11 @@ pub(super) fn print_expr_prec(expr: &HirExpr, parent_prec: u8, depth: usize) -> 
             base, field_name, ..
         } => {
             let mut inner = print_expr_prec(base, 110, depth + 1);
-            if matches!(base.as_ref(), HirExpr::Cast { .. }) {
+            // A cast the printer elided (the variable is already declared
+            // with that type) leaves a bare name, which needs no parentheses.
+            if matches!(base.as_ref(), HirExpr::Cast { .. })
+                && !crate::render::globals::is_c_identifier(&inner)
+            {
                 inner = format!("({inner})");
             }
             let is_ptr = matches!(expr_type(base), NirType::Ptr(_));
@@ -473,7 +481,10 @@ pub(super) fn print_expr_prec(expr: &HirExpr, parent_prec: u8, depth: usize) -> 
         }
         HirExpr::AggregateCopy { src, size } => {
             let inner = print_expr_prec(src, 0, depth + 1);
-            (format!("*(fission_agg{} *)({inner})", size), 110)
+            (
+                format!("*({} *)({inner})", aggregate_type_name(*size, false)),
+                110,
+            )
         }
     };
 

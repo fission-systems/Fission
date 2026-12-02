@@ -195,7 +195,7 @@ fn wide_register_subpiece_projects_covering_passthrough_input_lane() {
         "expected the low scalar lane, not an aggregate cast:\n{code}"
     );
     assert!(
-        !code.contains("fission_agg16"),
+        !code.contains("undefined16") && !code.contains("struct s16"),
         "unexpected aggregate:\n{code}"
     );
 }
@@ -233,7 +233,7 @@ fn wide_register_subpiece_projects_exact_partial_lane_definition() {
         "expected the exact prior lane definition:\n{code}"
     );
     assert!(
-        !code.contains("fission_agg16"),
+        !code.contains("undefined16") && !code.contains("struct s16"),
         "unexpected aggregate:\n{code}"
     );
 }
@@ -256,17 +256,17 @@ fn wide_integer_op_uses_scalar_surface_type() {
         .expect("render wide integer op");
 
     assert!(
-        code.contains("typedef unsigned __int128 fission_agg16") && code.contains(" & "),
+        code.contains("typedef unsigned __int128 undefined16") && code.contains(" & "),
         "opaque 128-bit operands must have a scalar bit-vector representation:\n{code}"
     );
     assert!(
-        !code.contains("typedef struct fission_agg16"),
+        !code.contains("typedef struct undefined16") && !code.contains("struct s16"),
         "opaque 128-bit storage was still declared as a struct:\n{code}"
     );
     assert!(
         !code
             .lines()
-            .any(|line| line.contains("fission_agg16") && line.contains(" & ")),
+            .any(|line| line.contains("undefined16") && line.contains(" & ")),
         "aggregate value used as an integer operand:\n{code}"
     );
 }
@@ -322,7 +322,7 @@ fn wide_register_lane_add_does_not_use_aggregate_rhs() {
         "narrow integer aliases must be cast from the opaque 128-bit value at their use width:\n{code}"
     );
     assert!(
-        !code.contains("typedef struct fission_agg16"),
+        !code.contains("typedef struct undefined16") && !code.contains("struct s16"),
         "opaque 128-bit storage was still declared as a struct:\n{code}"
     );
 }
@@ -7133,10 +7133,10 @@ fn full_width_unsigned_ops_get_an_unsigned_view_of_a_signed_binding() {
 }
 
 #[test]
-fn signedness_view_leaves_a_computed_operand_alone() {
-    // `(rcx + 3) >> k`: a computed operand has no declared sign to disagree
-    // with the op, and wrapping it was measured to retype a malloc size
-    // parameter as a pointer.
+fn signedness_view_wraps_signed_computed_operand() {
+    // `(rcx + 3) >> k`: a signed computed operand feeding a logical shift or
+    // unsigned divide gets an explicit unsigned view, while an already-unsigned
+    // computed operand needs no duplicate cast.
     let pcode = pcode_function(vec![block_at(0x1000, 0, vec![])]);
     let options = test_options();
     let builder = PreviewBuilder::new(&pcode, &options, None);
@@ -7144,14 +7144,36 @@ fn signedness_view_leaves_a_computed_operand_alone() {
         bits: 64,
         signed: true,
     };
-    let sum = PreHirExpr::Binary {
+    let unsigned_64 = NirType::Int {
+        bits: 64,
+        signed: false,
+    };
+    let signed_sum = PreHirExpr::Binary {
         op: PreHirBinaryOp::Add,
         lhs: Box::new(PreHirExpr::Var("rcx".to_string())),
         rhs: Box::new(PreHirExpr::Const(3, signed_64.clone())),
         ty: signed_64,
     };
     assert_eq!(
-        builder.coerce_signedness_sensitive_operand(sum.clone(), &register(0x08, 8), false),
-        sum
+        builder.coerce_signedness_sensitive_operand(signed_sum.clone(), &register(0x08, 8), false),
+        PreHirExpr::Cast {
+            ty: unsigned_64.clone(),
+            expr: Box::new(signed_sum),
+        }
+    );
+
+    let unsigned_sum = PreHirExpr::Binary {
+        op: PreHirBinaryOp::Add,
+        lhs: Box::new(PreHirExpr::Var("rcx".to_string())),
+        rhs: Box::new(PreHirExpr::Const(3, unsigned_64.clone())),
+        ty: unsigned_64,
+    };
+    assert_eq!(
+        builder.coerce_signedness_sensitive_operand(
+            unsigned_sum.clone(),
+            &register(0x08, 8),
+            false
+        ),
+        unsigned_sum
     );
 }

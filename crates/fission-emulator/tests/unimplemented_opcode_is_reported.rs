@@ -1,18 +1,24 @@
-//! An opcode an engine does not implement has to say so.
+//! An opcode the emulator does not implement has to say so.
 //!
-//! Both engines treat an unknown p-code opcode as a no-op and emit a
+//! The evaluator treats an unknown p-code opcode as a no-op and emits a
 //! `tracing::warn`, which in a normal run goes nowhere. `EmulatorMetrics` has
 //! carried `unimplemented_opcodes`, a `note_unimplemented`, a `top_unimplemented`
 //! report and an `srd` diff for it from the beginning -- and nothing ever wrote
 //! to it. A run that silently drops semantics is a wrong answer, and the whole
 //! point of a coverage number is that a zero in it means something.
 //!
-//! So this pins the wiring rather than the coverage: it feeds the compiler an
-//! opcode nothing lowers and checks the counter moves. Without it, "no opcode
+//! So this pins the wiring rather than the coverage: it runs an opcode nothing
+//! implements and checks the counter moves. Without it, "no opcode
 //! was lowered to nothing" is indistinguishable from "nobody is counting".
 
-use fission_emulator::jit::compiler::{GuestInsn, JitCompiler};
+use std::path::PathBuf;
+
+use fission_emulator::block::GuestInsn;
+use fission_emulator::os::BareMetalEnv;
+use fission_emulator::{ArchInfo, Emulator, MachineState};
+use fission_loader::loader::LoadedBinary;
 use fission_pcode_ir::ir::{PcodeOp, PcodeOpcode, Varnode};
+use fission_sleigh::runtime::RuntimeSleighFrontend;
 
 /// `CPoolRef` is a JVM p-code op. No x86 or ARM SLEIGH spec emits one, which
 /// is exactly what makes it a safe probe: it can only appear here.
@@ -34,11 +40,30 @@ fn cpool_ref() -> PcodeOp {
 }
 
 #[test]
-fn the_compiler_counts_an_opcode_it_lowers_to_nothing() {
-    let mut jit = JitCompiler::new().expect("jit");
+fn the_interpreter_counts_an_opcode_it_runs_as_nothing() {
+    // Only here to resolve an x86-64 frontend; no code of it runs.
+    let path =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata/x64_static_printf_malloc.elf");
+    let binary = LoadedBinary::from_file(&path).expect("committed fixture loads");
+    let load_spec = binary.load_spec().expect("load spec").clone();
+    let sleigh = RuntimeSleighFrontend::new_candidate_frontends_for_load_spec(&load_spec)
+        .expect("frontend")
+        .into_iter()
+        .next()
+        .expect("an x86-64 frontend");
+    let arch = ArchInfo::from_language_id(load_spec.pair.language_id.as_str(), Some(&binary))
+        .expect("arch");
+    let mut emu = Emulator::new(
+        MachineState::new(),
+        binary,
+        sleigh,
+        arch,
+        Box::new(BareMetalEnv::new()),
+    )
+    .expect("emulator");
     assert!(
-        jit.unimplemented_ops.is_empty(),
-        "a fresh compiler has met nothing yet"
+        emu.metrics.unimplemented_opcodes.is_empty(),
+        "a fresh emulator has met nothing yet"
     );
 
     let insns = vec![GuestInsn {
@@ -46,13 +71,13 @@ fn the_compiler_counts_an_opcode_it_lowers_to_nothing() {
         len: 4,
         ops: vec![cpool_ref()],
     }];
-    jit.compile_translation_block(&insns, 2, 1, false, &mut Vec::new())
-        .expect("the block still compiles -- the op lowers to nothing, it does not fail");
+    emu.interpret_translation_block(&insns)
+        .expect("the block still runs -- the op is a no-op, not a failure");
 
     assert_eq!(
-        jit.unimplemented_ops.get("CPoolRef"),
+        emu.metrics.unimplemented_opcodes.get("CPoolRef"),
         Some(&1),
         "the op was dropped without being counted: {:?}",
-        jit.unimplemented_ops
+        emu.metrics.unimplemented_opcodes
     );
 }

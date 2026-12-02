@@ -58,7 +58,7 @@ pub fn unpack_static(packed: &[u8]) -> Result<Option<DerivedImage>, upx::UpxErro
         packer: "UPX".to_string(),
         method: found.header.method_label().to_string(),
         target: found.header.format_label().to_string(),
-        packed_hash: blake3::hash(packed).to_hex().to_string(),
+        packed_hash: fission_util::blake3::hash(packed).to_hex().to_string(),
         packed_size: packed.len() as u64,
         derived_size: bytes.len() as u64,
         limitations,

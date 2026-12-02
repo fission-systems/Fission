@@ -129,8 +129,8 @@ fn build_with_direct_write(stdin: &[u8]) -> Emulator {
 }
 
 fn build_with_transformed_write(stdin: &[u8]) -> Emulator {
-    // Exercise data taint through MOVZX (IntZExt), which has no dedicated JIT
-    // shadow callback, before the value is stored and sent to write(2).
+    // Exercise data taint through MOVZX (IntZExt), a unary extension with no
+    // dedicated shadow rule, before the value is stored and sent to write(2).
     build_with_inserted_code(
         stdin,
         0x96,
@@ -179,174 +179,156 @@ fn taint_is_off_unless_asked_for() {
 
 #[test]
 fn branch_controlled_syscall_argument_is_reported_as_control_flow() {
-    for force_interpreter in [false, true] {
-        let mut emu = build(b"A");
-        emu.force_interpreter = force_interpreter;
-        emu.set_shadow_mode(ShadowMode::Taint);
-        let _ = emu.run();
+    let mut emu = build(b"A");
+    emu.set_shadow_mode(ShadowMode::Taint);
+    let _ = emu.run();
 
-        // `read` filled a guest buffer from outside, so the run has a source.
-        let sources: Vec<&str> = emu
-            .taint
-            .sources()
-            .iter()
-            .map(|s| s.label.as_str())
-            .collect();
-        assert!(
-            sources.contains(&"read"),
-            "stdin should be a source, got {sources:?}"
-        );
+    // `read` filled a guest buffer from outside, so the run has a source.
+    let sources: Vec<&str> = emu
+        .taint
+        .sources()
+        .iter()
+        .map(|s| s.label.as_str())
+        .collect();
+    assert!(
+        sources.contains(&"read"),
+        "stdin should be a source, got {sources:?}"
+    );
 
-        assert!(
-            emu.taint.hits.iter().any(|hit| {
-                hit.kind == fission_emulator::TaintDependencyKind::Control
-                    && hit.sink == "syscall arg"
-                    && hit.sources.iter().any(|source| source == "read")
-            }),
-            "the branch-selected exit argument should retain control dependence (interpreter={force_interpreter}): {:?}",
-            emu.taint.hits
-        );
-        assert!(
-            !emu.taint.hits.iter().any(|hit| {
-                hit.kind == fission_emulator::TaintDependencyKind::Data
-                    && hit.sink == "syscall arg"
-                    && hit.sources.iter().any(|source| source == "read")
-            }),
-            "a branch-only source must not be mislabeled direct data: {:?}",
-            emu.taint.hits
-        );
-
-        let hit = emu
-            .taint
-            .hits
-            .iter()
-            .find(|hit| hit.kind == fission_emulator::TaintDependencyKind::Control)
-            .expect("control hit was checked above");
-        let serialized = serde_json::to_value(fission_emulator::metrics::TaintHitReport {
-            pc: hit.pc,
-            kind: hit.kind,
-            sink: hit.sink.clone(),
-            detail: hit.detail.clone(),
-            sources: hit.sources.clone(),
-        })
-        .expect("taint hit serializes");
-        assert_eq!(serialized["kind"], "control");
-
-        let report = fission_emulator::SandboxMetricsReport::from_run(
-            "generated.elf",
-            "ELF",
-            true,
-            emu.pc,
-            emu.metrics.clone(),
-            None,
-        )
-        .with_taint(&emu.taint);
-        let json = serde_json::to_value(report).expect("taint report serializes");
-        assert_eq!(json["behavior"]["taint"]["control_tracking_complete"], true);
-        assert_eq!(json["behavior"]["taint"]["control_scopes_dropped"], 0);
-    }
-}
-
-#[test]
-fn control_scope_truncation_is_reported_by_jit_and_test_interpreter() {
-    let mut engine_results = Vec::new();
-    for force_interpreter in [false, true] {
-        let mut emu = build_with_many_active_control_branches(
-            b"A",
-            fission_emulator::TaintState::DEFAULT_CONTROL_SCOPE_CAP + 1,
-        );
-        emu.force_interpreter = force_interpreter;
-        emu.set_shadow_mode(ShadowMode::Taint);
-        let _ = emu.run();
-
-        assert_eq!(emu.taint.control_scopes_dropped(), 1);
-        assert!(!emu.taint.control_tracking_complete());
-        assert!(emu.taint.hits.iter().any(|hit| {
+    assert!(
+        emu.taint.hits.iter().any(|hit| {
             hit.kind == fission_emulator::TaintDependencyKind::Control
                 && hit.sink == "syscall arg"
                 && hit.sources.iter().any(|source| source == "read")
-        }));
+        }),
+        "the branch-selected exit argument should retain control dependence: {:?}",
+        emu.taint.hits
+    );
+    assert!(
+        !emu.taint.hits.iter().any(|hit| {
+            hit.kind == fission_emulator::TaintDependencyKind::Data
+                && hit.sink == "syscall arg"
+                && hit.sources.iter().any(|source| source == "read")
+        }),
+        "a branch-only source must not be mislabeled direct data: {:?}",
+        emu.taint.hits
+    );
 
-        let report = fission_emulator::SandboxMetricsReport::from_run(
-            "generated-many-branches.elf",
-            "ELF",
-            true,
-            emu.pc,
-            emu.metrics.clone(),
-            None,
-        )
-        .with_taint(&emu.taint);
-        let json = serde_json::to_value(report).expect("taint report serializes");
-        assert_eq!(
-            json["behavior"]["taint"]["control_tracking_complete"],
-            false
-        );
-        assert_eq!(json["behavior"]["taint"]["control_scopes_dropped"], 1);
-        engine_results.push(emu.taint.hits.clone());
-    }
-    assert_eq!(engine_results[0], engine_results[1]);
+    let hit = emu
+        .taint
+        .hits
+        .iter()
+        .find(|hit| hit.kind == fission_emulator::TaintDependencyKind::Control)
+        .expect("control hit was checked above");
+    let serialized = serde_json::to_value(fission_emulator::metrics::TaintHitReport {
+        pc: hit.pc,
+        kind: hit.kind,
+        sink: hit.sink.clone(),
+        detail: hit.detail.clone(),
+        sources: hit.sources.clone(),
+    })
+    .expect("taint hit serializes");
+    assert_eq!(serialized["kind"], "control");
+
+    let report = fission_emulator::SandboxMetricsReport::from_run(
+        "generated.elf",
+        "ELF",
+        true,
+        emu.pc,
+        emu.metrics.clone(),
+        None,
+    )
+    .with_taint(&emu.taint);
+    let json = serde_json::to_value(report).expect("taint report serializes");
+    assert_eq!(json["behavior"]["taint"]["control_tracking_complete"], true);
+    assert_eq!(json["behavior"]["taint"]["control_scopes_dropped"], 0);
+}
+
+#[test]
+fn control_scope_truncation_is_reported() {
+    let mut emu = build_with_many_active_control_branches(
+        b"A",
+        fission_emulator::TaintState::DEFAULT_CONTROL_SCOPE_CAP + 1,
+    );
+    emu.set_shadow_mode(ShadowMode::Taint);
+    let _ = emu.run();
+
+    assert_eq!(emu.taint.control_scopes_dropped(), 1);
+    assert!(!emu.taint.control_tracking_complete());
+    assert!(emu.taint.hits.iter().any(|hit| {
+        hit.kind == fission_emulator::TaintDependencyKind::Control
+            && hit.sink == "syscall arg"
+            && hit.sources.iter().any(|source| source == "read")
+    }));
+
+    let report = fission_emulator::SandboxMetricsReport::from_run(
+        "generated-many-branches.elf",
+        "ELF",
+        true,
+        emu.pc,
+        emu.metrics.clone(),
+        None,
+    )
+    .with_taint(&emu.taint);
+    let json = serde_json::to_value(report).expect("taint report serializes");
+    assert_eq!(
+        json["behavior"]["taint"]["control_tracking_complete"],
+        false
+    );
+    assert_eq!(json["behavior"]["taint"]["control_scopes_dropped"], 1);
 }
 
 #[test]
 fn a_clean_write_at_reconvergence_removes_control_taint() {
-    for force_interpreter in [false, true] {
-        let mut emu = build_with_clean_overwrite(b"A");
-        emu.force_interpreter = force_interpreter;
-        emu.set_shadow_mode(ShadowMode::Taint);
-        let _ = emu.run();
+    let mut emu = build_with_clean_overwrite(b"A");
+    emu.set_shadow_mode(ShadowMode::Taint);
+    let _ = emu.run();
 
-        assert!(
-            !emu.taint.hits.iter().any(|hit| {
-                hit.kind == fission_emulator::TaintDependencyKind::Control
-                    && hit.sink == "syscall arg"
-                    && hit.detail == "exit arg0"
-            }),
-            "a clean post-join overwrite retained control taint (interpreter={force_interpreter}): {:?}",
-            emu.taint.hits
-        );
-    }
+    assert!(
+        !emu.taint.hits.iter().any(|hit| {
+            hit.kind == fission_emulator::TaintDependencyKind::Control
+                && hit.sink == "syscall arg"
+                && hit.detail == "exit arg0"
+        }),
+        "a clean post-join overwrite retained control taint: {:?}",
+        emu.taint.hits
+    );
 }
 
 #[test]
 fn direct_input_reaching_a_syscall_buffer_stays_data_taint() {
-    for force_interpreter in [false, true] {
-        let mut emu = build_with_direct_write(b"A");
-        emu.force_interpreter = force_interpreter;
-        emu.set_shadow_mode(ShadowMode::Taint);
-        let _ = emu.run();
+    let mut emu = build_with_direct_write(b"A");
+    emu.set_shadow_mode(ShadowMode::Taint);
+    let _ = emu.run();
 
-        assert!(
-            emu.taint.hits.iter().any(|hit| {
-                hit.kind == fission_emulator::TaintDependencyKind::Data
-                    && hit.sink == "syscall buffer"
-                    && hit.detail.starts_with("write arg1")
-                    && hit.sources.iter().any(|source| source == "read")
-            }),
-            "the byte read from stdin should remain direct data taint (interpreter={force_interpreter}): {:?}",
-            emu.taint.hits
-        );
-    }
+    assert!(
+        emu.taint.hits.iter().any(|hit| {
+            hit.kind == fission_emulator::TaintDependencyKind::Data
+                && hit.sink == "syscall buffer"
+                && hit.detail.starts_with("write arg1")
+                && hit.sources.iter().any(|source| source == "read")
+        }),
+        "the byte read from stdin should remain direct data taint: {:?}",
+        emu.taint.hits
+    );
 }
 
 #[test]
-fn direct_data_taint_survives_an_unary_extension_in_both_engines() {
-    for force_interpreter in [false, true] {
-        let mut emu = build_with_transformed_write(b"A");
-        emu.force_interpreter = force_interpreter;
-        emu.set_shadow_mode(ShadowMode::Taint);
-        let _ = emu.run();
+fn direct_data_taint_survives_an_unary_extension() {
+    let mut emu = build_with_transformed_write(b"A");
+    emu.set_shadow_mode(ShadowMode::Taint);
+    let _ = emu.run();
 
-        assert!(
-            emu.taint.hits.iter().any(|hit| {
-                hit.kind == fission_emulator::TaintDependencyKind::Data
-                    && hit.sink == "syscall buffer"
-                    && hit.detail.starts_with("write arg1")
-                    && hit.sources.iter().any(|source| source == "read")
-            }),
-            "MOVZX must preserve direct data provenance (interpreter={force_interpreter}): {:?}",
-            emu.taint.hits
-        );
-    }
+    assert!(
+        emu.taint.hits.iter().any(|hit| {
+            hit.kind == fission_emulator::TaintDependencyKind::Data
+                && hit.sink == "syscall buffer"
+                && hit.detail.starts_with("write arg1")
+                && hit.sources.iter().any(|source| source == "read")
+        }),
+        "MOVZX must preserve direct data provenance: {:?}",
+        emu.taint.hits
+    );
 }
 
 #[test]

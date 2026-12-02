@@ -1,4 +1,4 @@
-//! Host-side IEEE float helpers for JIT callouts.
+//! Host-side IEEE float helpers for the evaluator, with the guest's NaN policy.
 //!
 //! Size 2 uses exact IEEE 754 binary16 conversion via `f16_to_f64` / `f64_to_f16`.
 //! Sizes 4 and 8 use native f32/f64 by default. Size 10 (x87 extended) is
@@ -140,7 +140,7 @@ pub fn float_binop_with_policy(
     b_bits: u64,
 ) -> u64 {
     if cfg!(feature = "softfloat") {
-        return crate::jit::softfloat::soft_binop_with_policy(op, size, policy, a_bits, b_bits);
+        return crate::softfloat::soft_binop_with_policy(op, size, policy, a_bits, b_bits);
     }
     let is_arith = op == FloatBinOp::Add as u32
         || op == FloatBinOp::Sub as u32
@@ -189,7 +189,7 @@ pub fn float_binop_with_policy(
 
 pub fn float_unop(op: u32, in_size: u32, out_size: u32, a_bits: u64) -> u64 {
     if cfg!(feature = "softfloat") {
-        return crate::jit::softfloat::soft_unop(op, in_size, out_size, a_bits);
+        return crate::softfloat::soft_unop(op, in_size, out_size, a_bits);
     }
     match op {
         x if x == FloatUnOp::Neg as u32 => {

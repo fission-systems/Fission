@@ -56,8 +56,9 @@ class ChangePlanTests(unittest.TestCase):
                      "crates/fission-emulator/src/interp.rs",
                      "crates/fission-emulator/src/arch/vector.rs",
                      "crates/fission-emulator/src/arch/vector/x86.rs",
-                     "crates/fission-emulator/src/jit/float_ops.rs",
-                     "crates/fission-emulator/src/jit/softfloat.rs",
+                     "crates/fission-emulator/src/float_ops.rs",
+                     "crates/fission-emulator/src/softfloat.rs",
+                     "crates/fission-emulator/src/block.rs",
                      "crates/fission-emulator/tests/native_differential/baseline.txt",
                      ".github/workflows/native-differential.yml",
                      ".github/workflows/reusable-premerge.yml"):

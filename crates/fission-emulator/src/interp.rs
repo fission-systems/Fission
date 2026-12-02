@@ -1,34 +1,30 @@
-//! Interpreting a translation block, when compiling it is not an option.
+//! The emulator's execution engine: a p-code interpreter over translation
+//! blocks.
 //!
-//! # Why there is a second engine at all
+//! A block is decoded and lifted once, flattened into a [`PreparedBlock`]
+//! (relative branches resolved, instruction starts and fall-throughs indexed,
+//! ops whose value is never read marked), cached in
+//! [`crate::block_cache::BlockCache`], and from then on only interpreted.
+//! [`crate::pcode::eval::Evaluator`] supplies the semantics of every opcode.
 //!
-//! The JIT was the only one, and `jit::callbacks`' own doc said so: "There is
-//! no interpreter fallback path." That is a fine stance for a benchmark
-//! harness and a bad one for a product. It means an opcode Cranelift cannot
-//! lower, or a host Cranelift does not target, is not slow -- it is a hard
-//! error with nothing behind it.
+//! There used to be a Cranelift JIT beside this, and this module was its
+//! fallback. Keeping two engines in taint and symbolic-shadow parity kept
+//! producing bugs, and with the block cache the interpreter was within
+//! 1.08x of the JIT's CPU over the verify gate, so the JIT was removed
+//! (`docs/validation/2026-12-02-emulator-jit-vs-interpreter.md`). This is the
+//! reference: its semantics are pinned by golden tests and by the
+//! interpreter-vs-host-CPU differential in `tests/native_differential`.
 //!
-//! The semantics were already written. [`crate::pcode::eval::Evaluator`]
-//! implements 73 of 73 p-code opcodes against the same [`MachineState`] the
-//! JIT mutates; it had simply never been wired to the run loop. This module is
-//! that wiring, not a new engine.
-//!
-//! # Sharing what has to be shared
-//!
-//! Both engines go through the same [`crate::jit::callbacks::jit_call_other`]
-//! for userops, the same `MachineState`, and the same relative-branch
-//! remapping ([`crate::jit::compiler::remap_relative_branches`]). That last one
-//! is not an optimisation: a `goto <label>` inside one instruction's semantics
-//! is a *signed* op distance, so reading it as an unsigned index would send a
-//! backward branch off the end. Sharing the remap is also what makes the two
-//! engines comparable -- a differential that let them disagree about what an
-//! offset means would only ever be testing the disagreement.
+//! The relative-branch remap ([`crate::block::remap_relative_branches`]) is
+//! not an optimisation: a `goto <label>` inside one instruction's semantics is
+//! a *signed* op distance, so reading it as an unsigned index would send a
+//! backward branch off the end.
 
 use anyhow::{Result, bail};
 use fission_pcode_ir::ir::{PcodeOp, PcodeOpcode, Varnode};
 
+use crate::block::{GuestInsn, remap_relative_branches};
 use crate::core::Emulator;
-use crate::jit::compiler::{GuestInsn, remap_relative_branches};
 use crate::pcode::eval::{Evaluator, StepResult};
 
 /// How a block stopped.
@@ -39,6 +35,172 @@ pub enum InterpExit {
     FallThrough(u64),
     /// The guest asked to stop (`exit` HLE, halt).
     Halt,
+}
+
+/// A translation block flattened for the interpreter: built once when the
+/// block is decoded and reused every time it runs.
+pub struct PreparedBlock {
+    pub insns: Vec<GuestInsn>,
+    entry_pc: u64,
+    fallthrough: u64,
+    flat: Vec<PcodeOp>,
+    /// Op index → the guest PCs of every instruction starting there.
+    ///
+    /// A list per index, not one PC: an instruction can lift to no p-code
+    /// (x86 `nop dword ptr [rax]`), and then it shares its start index with
+    /// the next one. Taking just the first, or just the last, loses a real
+    /// instruction from the count and from anything watching.
+    starts_at: Vec<Vec<(u64, u32)>>,
+    instruction_fallthroughs: std::collections::HashMap<u64, u64>,
+    /// The registers each instruction that can fault writes, by its PC.
+    checkpoints: std::collections::HashMap<u64, Vec<(u64, u32)>>,
+    /// Ops whose result is overwritten before anything can read it
+    /// ([`dead_value_ops`]); skipped, not removed, so branch indices hold.
+    dead: Vec<bool>,
+}
+
+impl PreparedBlock {
+    pub fn new(insns: Vec<GuestInsn>, register: u64, unique: u64) -> Result<Self> {
+        if insns.is_empty() {
+            bail!("interpreter: empty translation block");
+        }
+        let entry_pc = insns[0].pc;
+        let instruction_fallthroughs = insns
+            .iter()
+            .map(|insn| (insn.pc, insn.pc.wrapping_add(u64::from(insn.len))))
+            .collect();
+        let fallthrough = {
+            let last = &insns[insns.len() - 1];
+            last.pc.wrapping_add(u64::from(last.len))
+        };
+        let mut checkpoints = std::collections::HashMap::new();
+        for insn in &insns {
+            if crate::block::insn_may_fault(&insn.ops, register, unique) {
+                checkpoints.insert(
+                    insn.pc,
+                    crate::block::insn_register_writes(&insn.ops, register),
+                );
+            }
+        }
+        // Flatten, resolving each instruction's relative branches to block
+        // op indices.
+        let mut flat: Vec<PcodeOp> = Vec::new();
+        let mut starts_at: Vec<Vec<(u64, u32)>> = Vec::new();
+        for insn in &insns {
+            let base = flat.len();
+            while starts_at.len() <= base {
+                starts_at.push(Vec::new());
+            }
+            starts_at[base].push((insn.pc, insn.len));
+            for (local_i, op) in insn.ops.iter().enumerate() {
+                let mut op = op.clone();
+                remap_relative_branches(&mut op, base, local_i, insn.ops.len());
+                flat.push(op);
+            }
+        }
+        while starts_at.len() <= flat.len() {
+            starts_at.push(Vec::new());
+        }
+        let dead = dead_value_ops(&flat, register, unique);
+        Ok(Self {
+            insns,
+            entry_pc,
+            fallthrough,
+            flat,
+            starts_at,
+            instruction_fallthroughs,
+            checkpoints,
+            dead,
+        })
+    }
+}
+
+/// Which ops in a block compute a value nothing can read before it is
+/// overwritten.
+///
+/// SLEIGH lifts every x86 arithmetic instruction with all six flags, parity
+/// included (a `POPCOUNT`), and the next arithmetic instruction overwrites
+/// almost all of them. `add eax,1; sub ecx,1; jnz` reads one flag and
+/// computes twelve.
+///
+/// Backward liveness over the block, kept sound by four rules:
+///
+/// - **Anything that can leave the block, or stop in it, is a barrier.** A
+///   branch, call, return or userop can be followed by anything, and a load,
+///   a store, or a varnode naming memory can fault, after which the guest
+///   (a signal handler, a debugger) sees every register as the instructions
+///   before it left them. The walk forgets what it knew at each.
+/// - **A write kills an earlier write only at the exact same varnode**
+///   (space, offset, size): a 4-byte write to `EAX` does not cover `RAX`.
+/// - **A read revives every varnode it overlaps**, so reading `RAX` keeps a
+///   pending `EAX` write.
+/// - **Only pure value ops are ever dropped**: never a barrier, and never
+///   one whose output is memory.
+///
+/// A block is also cut short by the instruction budget, but only the budget's
+/// last few instructions run as a block slice, which this never sees whole.
+pub(crate) fn dead_value_ops(flat: &[PcodeOp], register: u64, unique: u64) -> Vec<bool> {
+    use std::collections::HashSet;
+
+    let memory = |vn: &Varnode| {
+        !vn.is_constant && vn.space_id != 0 && vn.space_id != register && vn.space_id != unique
+    };
+    let barrier = |op: &PcodeOp| {
+        matches!(
+            op.opcode,
+            PcodeOpcode::Branch
+                | PcodeOpcode::CBranch
+                | PcodeOpcode::BranchInd
+                | PcodeOpcode::Call
+                | PcodeOpcode::CallInd
+                | PcodeOpcode::Return
+                | PcodeOpcode::CallOther
+                | PcodeOpcode::Load
+                | PcodeOpcode::Store
+                | PcodeOpcode::Unknown
+        ) || op.output.iter().any(memory)
+            || op.inputs.iter().any(memory)
+    };
+
+    let mut dead = vec![false; flat.len()];
+    // (space, offset, size) written later with nothing reading it in between.
+    let mut pending: HashSet<(u64, u64, u32)> = HashSet::new();
+
+    for (index, op) in flat.iter().enumerate().rev() {
+        if barrier(op) {
+            // Not even its own output counts as a later write: a load that
+            // faults never writes it, and what it would have overwritten is
+            // what the guest then sees.
+            pending.clear();
+        } else if let Some(out) = op.output.as_ref().filter(|out| !out.is_constant) {
+            let key = (out.space_id, out.offset, out.size);
+            if pending.contains(&key) {
+                dead[index] = true;
+                // Its inputs are not read after all.
+                continue;
+            }
+            pending.insert(key);
+        }
+        for input in op.inputs.iter().filter(|vn| !vn.is_constant) {
+            let lo = input.offset;
+            let hi = input.offset.saturating_add(u64::from(input.size));
+            pending.retain(|(space, offset, size)| {
+                *space != input.space_id
+                    || offset.saturating_add(u64::from(*size)) <= lo
+                    || *offset >= hi
+            });
+        }
+    }
+    dead
+}
+
+/// P-code ops a budgeted run may execute before the livelock fuse trips.
+///
+/// Generous per guest instruction, because one instruction legitimately can be
+/// a loop -- the `REP` string forms, and the bit-scan family's own
+/// `<loopbegin>`/`<loopend>` walk.
+pub(crate) fn pcode_budget(max_inst: u64) -> u64 {
+    max_inst.saturating_mul(2048).max(16_384)
 }
 
 impl Emulator {
@@ -57,59 +219,23 @@ impl Emulator {
     }
 
     pub fn interpret_translation_block(&mut self, insns: &[GuestInsn]) -> Result<InterpExit> {
-        if insns.is_empty() {
-            bail!("interpreter: empty translation block");
-        }
-        let entry_pc = insns[0].pc;
-        let instruction_fallthroughs = insns
-            .iter()
-            .map(|insn| (insn.pc, insn.pc.wrapping_add(u64::from(insn.len))))
-            .collect::<std::collections::HashMap<_, _>>();
-        let fallthrough = {
-            let last = &insns[insns.len() - 1];
-            last.pc.wrapping_add(u64::from(last.len))
-        };
+        let block = PreparedBlock::new(
+            insns.to_vec(),
+            self.state.register_space(),
+            self.state.unique_space(),
+        )?;
+        self.interpret_prepared_block(&block)
+    }
 
-        // Same flattening the JIT does, so relative branch targets mean the
-        // same thing in both engines.
-        let mut flat: Vec<PcodeOp> = Vec::new();
-        // Op index → the guest PCs of every instruction starting there.
-        //
-        // A list per index, not one PC: an instruction can lift to no p-code
-        // (x86 `nop dword ptr [rax]`), and then it shares its start index with
-        // the next one. Taking just the first, or just the last, loses a real
-        // instruction from the count and from anything watching.
-        let mut starts_at: Vec<Vec<(u64, u32)>> = Vec::new();
-        // The registers each instruction that can fault writes, by its PC:
-        // the same instructions, and the same registers, the JIT notes.
-        let mut checkpoints: std::collections::HashMap<u64, Vec<(u64, u32)>> =
-            std::collections::HashMap::new();
-        if self.state.enforce_page_faults {
-            let (register, unique) = (self.state.register_space(), self.state.unique_space());
-            for insn in insns {
-                if crate::jit::compiler::insn_may_fault(&insn.ops, register, unique) {
-                    checkpoints.insert(
-                        insn.pc,
-                        crate::jit::compiler::insn_register_writes(&insn.ops, register),
-                    );
-                }
-            }
-        }
-        for insn in insns {
-            let base = flat.len();
-            while starts_at.len() <= base {
-                starts_at.push(Vec::new());
-            }
-            starts_at[base].push((insn.pc, insn.len));
-            for (local_i, op) in insn.ops.iter().enumerate() {
-                let mut op = op.clone();
-                remap_relative_branches(&mut op, base, local_i, insn.ops.len());
-                flat.push(op);
-            }
-        }
-        while starts_at.len() <= flat.len() {
-            starts_at.push(Vec::new());
-        }
+    /// Run a block whose p-code was already flattened, as the decoded-block
+    /// cache hands it back.
+    pub fn interpret_prepared_block(&mut self, block: &PreparedBlock) -> Result<InterpExit> {
+        let entry_pc = block.entry_pc;
+        let fallthrough = block.fallthrough;
+        let flat = &block.flat;
+        let starts_at = &block.starts_at;
+        let instruction_fallthroughs = &block.instruction_fallthroughs;
+        let enforce_page_faults = self.state.enforce_page_faults;
 
         if self.observe.block {
             self.notify_block(entry_pc);
@@ -117,15 +243,12 @@ impl Emulator {
 
         let mut idx = 0usize;
         // Guard against a p-code-level loop that never leaves the block. The
-        // JIT has `jit_count_pcode` for the same hazard; this is its twin.
+        // budget is generous per instruction (`pcode_budget`).
         let mut ops_run: u64 = 0;
-        let op_ceiling = self
-            .max_inst
-            .map(crate::jit::callbacks::pcode_budget)
-            .unwrap_or(u64::MAX);
+        let op_ceiling = self.max_inst.map(pcode_budget).unwrap_or(u64::MAX);
 
         while idx < flat.len() {
-            for (pc, len) in starts_at[idx].clone() {
+            for &(pc, len) in &starts_at[idx] {
                 self.pc = pc;
                 // Before counting it: a budget of N runs N instructions. This
                 // checked after, and returned without running the one it had
@@ -143,7 +266,7 @@ impl Emulator {
                 if self.observe.insn {
                     self.notify_insn(pc);
                 }
-                if let Some(writes) = checkpoints.get(&pc) {
+                if enforce_page_faults && let Some(writes) = block.checkpoints.get(&pc) {
                     self.checkpoint_instruction(writes);
                 }
             }
@@ -161,9 +284,14 @@ impl Emulator {
                 );
             }
 
+            if block.dead[idx] {
+                idx += 1;
+                continue;
+            }
+
             let op = &flat[idx];
 
-            // A memory access, for anything watching. The JIT reports these
+            // A memory access, for anything watching. The JIT reported these
             // from its read/write callbacks; the interpreter has to read the
             // operands itself, because the evaluator holds the state but not
             // the observers.
@@ -191,6 +319,34 @@ impl Emulator {
                 None
             };
 
+            // Memory named directly by a varnode -- a RIP-relative or absolute
+            // address SLEIGH folded into a constant, so `mov byte [g], 1` is a
+            // COPY into RAM, never a STORE. The JIT reported every access of
+            // eight bytes or less from its space callbacks, whichever op made
+            // it; reporting only LOAD/STORE here hid those writes from
+            // `verify`'s harness, which then saw the machine leave a global
+            // untouched. Reads are reported now, with the values the op is
+            // about to read; the write after the op.
+            let direct_mem = if self.observe.mem
+                && !matches!(op.opcode, PcodeOpcode::Load | PcodeOpcode::Store)
+            {
+                let ram = self.state.ram_space();
+                let direct = |vn: &Varnode| !vn.is_constant && vn.space_id == ram && vn.size <= 8;
+                // A branch or call names its target by a RAM varnode; that is
+                // an address, not an access.
+                let skip = usize::from(matches!(
+                    op.opcode,
+                    PcodeOpcode::Branch | PcodeOpcode::CBranch | PcodeOpcode::Call
+                ));
+                for vn in op.inputs.iter().skip(skip).filter(|vn| direct(vn)) {
+                    let value = self.varnode_value(vn);
+                    self.notify_mem(vn.offset, vn.size, false, value);
+                }
+                op.output.as_ref().filter(|out| direct(out))
+            } else {
+                None
+            };
+
             let control_mem = if matches!(self.shadow_mode, crate::observe::ShadowMode::Taint)
                 && matches!(op.opcode, PcodeOpcode::Load | PcodeOpcode::Store)
                 && op.inputs.len() >= 2
@@ -207,6 +363,22 @@ impl Emulator {
                 matches!(self.shadow_mode, crate::observe::ShadowMode::Symbolic)
                     .then(|| self.snapshot_symbolic_op(op));
 
+            // A write into an executable page drops the cached blocks there,
+            // Not only STORE: a lifter
+            // folds a RIP-relative address into a constant, and the write is
+            // then a COPY whose output varnode is in RAM.
+            let smc_write = if op.opcode == PcodeOpcode::Store && op.inputs.len() >= 3 {
+                self.state
+                    .spaces_layout
+                    .is_ram(op.inputs[0].constant_val as u64)
+                    .then(|| (self.varnode_value(&op.inputs[1]), op.inputs[2].size))
+            } else {
+                op.output
+                    .as_ref()
+                    .filter(|out| self.state.spaces_layout.is_ram(out.space_id))
+                    .map(|out| (out.offset, out.size))
+            };
+
             let (step, unimplemented) = {
                 let mut evaluator = Evaluator::concrete(&mut self.state, &mut self.solver)
                     .with_nan_policy(self.arch.nan_policy);
@@ -215,6 +387,14 @@ impl Emulator {
             };
             if let Some(opcode) = unimplemented {
                 self.metrics.note_unimplemented(opcode);
+            }
+            if let Some((addr, size)) = smc_write {
+                for page in self.state.page_map.exec_pages_in_range(addr, size as usize) {
+                    let page = page & !0xFFF;
+                    if self.block_cache.has_page(page) {
+                        self.block_cache.invalidate_page(page);
+                    }
+                }
             }
 
             if let Some((addr, size, write, stored)) = pending_mem {
@@ -225,14 +405,18 @@ impl Emulator {
                 };
                 self.notify_mem(addr, size, write, value);
             }
+            if let Some(out) = direct_mem {
+                let value = self.varnode_value(out);
+                self.notify_mem(out.offset, out.size, true, value);
+            }
 
             self.apply_taint_to_op_with_snapshot(op, control_mem, taint_snapshot.as_ref());
             if matches!(self.shadow_mode, crate::observe::ShadowMode::Taint)
                 && matches!(op.opcode, PcodeOpcode::Copy | PcodeOpcode::Cast)
                 && (op.output.as_ref().is_some_and(|o| {
-                    !o.is_constant && o.size as usize > crate::jit::callbacks::MAX_SHADOW_BYTES
+                    !o.is_constant && o.size as usize > crate::shadow_ops::MAX_SHADOW_BYTES
                 }) || op.inputs.first().is_some_and(|s| {
-                    !s.is_constant && s.size as usize > crate::jit::callbacks::MAX_SHADOW_BYTES
+                    !s.is_constant && s.size as usize > crate::shadow_ops::MAX_SHADOW_BYTES
                 }))
             {
                 self.metrics.note_shadow_width_truncation();
@@ -354,9 +538,6 @@ impl Emulator {
                     input_vals,
                     output_size,
                 } => {
-                    // Same function the compiled path calls, for the same
-                    // reason: two implementations of one vector instruction
-                    // are two chances to be wrong differently.
                     if crate::arch::vector::is_vector_userop(&flat[idx], &self.userop_map) {
                         let op = flat[idx].clone();
                         if !crate::arch::vector::answer_vector_userop(self, &op) {
@@ -370,31 +551,14 @@ impl Emulator {
                         idx += 1;
                         continue;
                     }
-                    // SAFETY: `self` is a live `Emulator`, not otherwise borrowed across
-                    // the call; argument buffers are live locals sized by their length.
-                    let _control = unsafe {
-                        crate::jit::callbacks::jit_call_other(
-                            self as *mut _,
-                            userop_id,
-                            input_vals.as_ptr(),
-                            input_vals.len() as u64,
-                            u64::from(output_size),
-                        )
-                    };
+                    self.call_other(userop_id, &input_vals, output_size);
                     if let Some(out) = flat[idx].output.clone() {
-                        // `jit_call_other` returns the control result (halt,
-                        // jump, or continue), not the userop's data result.
-                        // The latter is stored in the same slot the JIT reads
-                        // after the callback. Using the control result here
-                        // made every continuing CallOther with an output look
-                        // like zero to the interpreter. AArch64's
-                        // ExclusiveMonitorPass returns Continue while its
-                        // data result is one, so this changed the predicate
-                        // that controls the exclusive-store path.
-                        // SAFETY: `self` is a live `Emulator`, not otherwise borrowed across
-                        // the call; argument buffers are live locals sized by their length.
-                        let result =
-                            unsafe { crate::jit::callbacks::jit_callother_result(self as *mut _) };
+                        // The userop's data result, not its control result
+                        // (halt, jump, continue): AArch64's
+                        // ExclusiveMonitorPass continues with a data result
+                        // of one, and reading the control result as data
+                        // sent every exclusive store down the failing path.
+                        let result = self.callother_result;
                         let mut evaluator = Evaluator::concrete(&mut self.state, &mut self.solver);
                         evaluator.write_varnode_u64(&out, result)?;
                     }
@@ -411,8 +575,8 @@ impl Emulator {
         }
 
         // Trailing instructions that lifted to nothing: reached only by
-        // falling out of the block, same as in the compiled path.
-        for (pc, len) in starts_at[flat.len()].clone() {
+        // falling out of the block.
+        for &(pc, len) in &starts_at[flat.len()] {
             self.pc = pc;
             self.note_guest_instruction(pc, len);
             self.inst_count = self.inst_count.saturating_add(1);
@@ -422,6 +586,49 @@ impl Emulator {
         }
 
         Ok(InterpExit::FallThrough(fallthrough))
+    }
+
+    /// Run a userop (`CALLOTHER`) through the OS layer: a syscall, or a
+    /// named userop the environment answers. Its data result is left in
+    /// `callother_result`; the control result is applied to the emulator
+    /// (`halt_requested`, `pc_override`, `task_switch_requested`).
+    pub(crate) fn call_other(&mut self, userop_id: u32, input_vals: &[u64], output_size: u32) {
+        use crate::os::env::HleResult;
+        let userop_name = self
+            .userop_map
+            .get(&userop_id)
+            .cloned()
+            .unwrap_or_else(|| format!("userop_{userop_id}"));
+        tracing::debug!("CallOther: {} (id={})", userop_name, userop_id);
+        self.metrics.note_userop(&userop_name);
+
+        self.callother_result = 0;
+        let os = std::sync::Arc::clone(&self.os);
+        let result = if crate::os::env::is_syscall_userop(&userop_name) {
+            os.dispatch_hle(self, "syscall").unwrap_or_else(|e| {
+                tracing::warn!("syscall dispatch error: {:?}", e);
+                HleResult::Continue
+            })
+        } else {
+            os.dispatch_userop(self, &userop_name, input_vals, output_size)
+                .unwrap_or_else(|e| {
+                    tracing::warn!("CallOther dispatch error: {:?}", e);
+                    HleResult::Continue
+                })
+        };
+        match result {
+            HleResult::Schedule => self.task_switch_requested = true,
+            HleResult::Deadlock => {
+                self.metrics.exit_reason = Some("guest_deadlock".into());
+                self.halt_requested = true;
+            }
+            HleResult::Halt(code) => {
+                self.exit_code = Some(code);
+                self.halt_requested = true;
+            }
+            HleResult::JumpTo(pc) => self.pc_override = Some(pc),
+            HleResult::Continue => {}
+        }
     }
 
     /// The inputs of `op` as they were before it ran: concrete values and
@@ -462,9 +669,9 @@ impl Emulator {
         op: &fission_pcode_ir::ir::PcodeOp,
         snapshot: &SymbolicOpSnapshot,
     ) {
-        use crate::jit::callbacks::{
-            SymBinOpKind, SymUnOpKind, apply_shadow_copy_from_snapshot, jit_shadow_binop,
-            jit_shadow_load, jit_shadow_store, jit_shadow_unop,
+        use crate::shadow_ops::{
+            SymBinOpKind, SymUnOpKind, apply_shadow_copy_from_snapshot, shadow_binop, shadow_load,
+            shadow_store, shadow_unop,
         };
 
         // Copy / Cast / IntZExt / IntSExt already captured per-byte input shadows in
@@ -513,7 +720,6 @@ impl Emulator {
             }
         }
         let value = |k: usize| snapshot.values.get(k).copied().unwrap_or(0);
-        let emu_ptr = self as *mut Emulator;
         match op.opcode {
             PcodeOpcode::Load => {
                 if let Some(out) = &op.output {
@@ -521,21 +727,17 @@ impl Emulator {
                         let space_id = op.inputs[0].constant_val as u64;
                         let in1 = &op.inputs[1];
                         let addr = value(1);
-                        // SAFETY: `self` is a live `Emulator`, not otherwise borrowed across
-                        // the call; argument buffers are live locals sized by their length.
-                        unsafe {
-                            jit_shadow_load(
-                                emu_ptr,
-                                out.space_id,
-                                out.offset,
-                                out.size as u64,
-                                space_id,
-                                addr,
-                                if in1.is_constant { 0 } else { in1.space_id },
-                                if in1.is_constant { 0 } else { in1.offset },
-                                in1.size as u64,
-                            )
-                        };
+                        shadow_load(
+                            self,
+                            out.space_id,
+                            out.offset,
+                            out.size as u64,
+                            space_id,
+                            addr,
+                            if in1.is_constant { 0 } else { in1.space_id },
+                            if in1.is_constant { 0 } else { in1.offset },
+                            in1.size as u64,
+                        );
                     }
                 }
             }
@@ -547,21 +749,17 @@ impl Emulator {
                     let addr = value(1);
                     // The callback's order (the JIT's): space, address,
                     // size, then the value's varnode, then the pointer's.
-                    // SAFETY: `self` is a live `Emulator`, not otherwise borrowed across
-                    // the call; argument buffers are live locals sized by their length.
-                    unsafe {
-                        jit_shadow_store(
-                            emu_ptr,
-                            space_id,
-                            addr,
-                            in2.size as u64,
-                            if in2.is_constant { 0 } else { in2.space_id },
-                            if in2.is_constant { 0 } else { in2.offset },
-                            if in1.is_constant { 0 } else { in1.space_id },
-                            if in1.is_constant { 0 } else { in1.offset },
-                            in1.size as u64,
-                        )
-                    };
+                    shadow_store(
+                        self,
+                        space_id,
+                        addr,
+                        in2.size as u64,
+                        if in2.is_constant { 0 } else { in2.space_id },
+                        if in2.is_constant { 0 } else { in2.offset },
+                        if in1.is_constant { 0 } else { in1.space_id },
+                        if in1.is_constant { 0 } else { in1.offset },
+                        in1.size as u64,
+                    );
                 }
             }
             PcodeOpcode::IntAdd
@@ -617,25 +815,21 @@ impl Emulator {
                             PcodeOpcode::FloatLessEqual => SymBinOpKind::FloatLe as u32,
                             _ => unreachable!(),
                         };
-                        // SAFETY: `self` is a live `Emulator`, not otherwise borrowed across
-                        // the call; argument buffers are live locals sized by their length.
-                        unsafe {
-                            jit_shadow_binop(
-                                emu_ptr,
-                                out.space_id,
-                                out.offset,
-                                out.size as u64,
-                                if in0.is_constant { 0 } else { in0.space_id },
-                                if in0.is_constant { 0 } else { in0.offset },
-                                a_val,
-                                if in0.is_constant { 8 } else { in0.size as u64 },
-                                if in1.is_constant { 0 } else { in1.space_id },
-                                if in1.is_constant { 0 } else { in1.offset },
-                                b_val,
-                                if in1.is_constant { 8 } else { in1.size as u64 },
-                                kind,
-                            )
-                        };
+                        shadow_binop(
+                            self,
+                            out.space_id,
+                            out.offset,
+                            out.size as u64,
+                            if in0.is_constant { 0 } else { in0.space_id },
+                            if in0.is_constant { 0 } else { in0.offset },
+                            a_val,
+                            if in0.is_constant { 8 } else { in0.size as u64 },
+                            if in1.is_constant { 0 } else { in1.space_id },
+                            if in1.is_constant { 0 } else { in1.offset },
+                            b_val,
+                            if in1.is_constant { 8 } else { in1.size as u64 },
+                            kind,
+                        );
                     }
                 }
             }
@@ -664,6 +858,8 @@ impl Emulator {
                             PcodeOpcode::FloatAbs => SymUnOpKind::FloatAbs as u32,
                             PcodeOpcode::FloatSqrt => SymUnOpKind::FloatSqrt as u32,
                             PcodeOpcode::FloatNan => SymUnOpKind::FloatNan as u32,
+                            // No float theory for these: a fresh float-sorted
+                            // leaf, so a branch on the result is still symbolic.
                             PcodeOpcode::FloatCeil => SymUnOpKind::FloatCeil as u32,
                             PcodeOpcode::FloatFloor => SymUnOpKind::FloatFloor as u32,
                             PcodeOpcode::FloatRound => SymUnOpKind::FloatRound as u32,
@@ -672,21 +868,17 @@ impl Emulator {
                             PcodeOpcode::FloatFloat2Float => SymUnOpKind::FloatFloat2Float as u32,
                             _ => unreachable!(),
                         };
-                        // SAFETY: `self` is a live `Emulator`, not otherwise borrowed across
-                        // the call; argument buffers are live locals sized by their length.
-                        unsafe {
-                            jit_shadow_unop(
-                                emu_ptr,
-                                out.space_id,
-                                out.offset,
-                                out.size as u64,
-                                if in0.is_constant { 0 } else { in0.space_id },
-                                if in0.is_constant { 0 } else { in0.offset },
-                                a_val,
-                                if in0.is_constant { 8 } else { in0.size as u64 },
-                                kind,
-                            )
-                        };
+                        shadow_unop(
+                            self,
+                            out.space_id,
+                            out.offset,
+                            out.size as u64,
+                            if in0.is_constant { 0 } else { in0.space_id },
+                            if in0.is_constant { 0 } else { in0.offset },
+                            a_val,
+                            if in0.is_constant { 8 } else { in0.size as u64 },
+                            kind,
+                        );
                     }
                 }
             }
@@ -861,5 +1053,232 @@ mod tests {
             .read_space(emu.state.register_space(), 0, 8)
             .expect("read untouched register");
         assert_eq!(u64::from_le_bytes(value.try_into().unwrap()), 0);
+    }
+
+    // ── dead_value_ops ───────────────────────────────────────────────────
+    //
+    // Spaces as the liveness pass sees them: 4 = register, 1 = unique,
+    // 3 = ram. The flag at register offset 0x200 stands for any value.
+
+    const REG: u64 = 4;
+    const UNIQ: u64 = 1;
+
+    fn value_op(opcode: PcodeOpcode, out: Varnode, inputs: Vec<Varnode>) -> PcodeOp {
+        PcodeOp {
+            seq_num: 0,
+            opcode,
+            address: 0,
+            output: Some(out),
+            inputs,
+            asm_mnemonic: None,
+        }
+    }
+
+    fn ram(offset: u64, size: u32) -> Varnode {
+        Varnode {
+            space_id: 3,
+            offset,
+            size,
+            is_constant: false,
+            constant_val: 0,
+        }
+    }
+
+    fn set_flag(value: i64) -> PcodeOp {
+        value_op(
+            PcodeOpcode::Copy,
+            register(0x200, 1),
+            vec![constant(value, 1)],
+        )
+    }
+
+    #[test]
+    fn a_value_overwritten_before_any_read_is_dead() {
+        let flat = [set_flag(1), set_flag(2)];
+        assert_eq!(dead_value_ops(&flat, REG, UNIQ), [true, false]);
+    }
+
+    #[test]
+    fn a_read_of_an_overlapping_varnode_keeps_the_write() {
+        // EAX = 1; RBX = RAX; EAX = 2: the 8-byte read covers the 4-byte write.
+        let flat = [
+            value_op(PcodeOpcode::Copy, register(0, 4), vec![constant(1, 4)]),
+            value_op(PcodeOpcode::Copy, register(0x18, 8), vec![register(0, 8)]),
+            value_op(PcodeOpcode::Copy, register(0, 4), vec![constant(2, 4)]),
+        ];
+        assert_eq!(dead_value_ops(&flat, REG, UNIQ), [false, false, false]);
+    }
+
+    #[test]
+    fn a_write_of_another_width_does_not_kill() {
+        // EAX = 1; RAX = 2: a different key, so the first is kept.
+        let flat = [
+            value_op(PcodeOpcode::Copy, register(0, 4), vec![constant(1, 4)]),
+            value_op(PcodeOpcode::Copy, register(0, 8), vec![constant(2, 8)]),
+        ];
+        assert_eq!(dead_value_ops(&flat, REG, UNIQ), [false, false]);
+    }
+
+    #[test]
+    fn an_op_that_can_fault_keeps_what_came_before_it() {
+        // flag = 1; RAX = *[RBX]; flag = 2. If the load faults, the handler
+        // sees flag == 1, so that write is live.
+        let load = value_op(
+            PcodeOpcode::Load,
+            register(0, 8),
+            vec![constant(3, 8), register(0x18, 8)],
+        );
+        let flat = [set_flag(1), load, set_flag(2)];
+        assert_eq!(dead_value_ops(&flat, REG, UNIQ), [false, false, false]);
+
+        // The same with memory named directly by a varnode.
+        let direct = value_op(PcodeOpcode::Copy, register(0, 8), vec![ram(0x1000, 8)]);
+        let flat = [set_flag(1), direct, set_flag(2)];
+        assert_eq!(dead_value_ops(&flat, REG, UNIQ), [false, false, false]);
+    }
+
+    #[test]
+    fn a_faulting_op_does_not_count_as_overwriting_its_output() {
+        // RAX = 1; RAX = *[RBX]: a fault leaves RAX == 1.
+        let flat = [
+            value_op(PcodeOpcode::Copy, register(0, 8), vec![constant(1, 8)]),
+            value_op(
+                PcodeOpcode::Load,
+                register(0, 8),
+                vec![constant(3, 8), register(0x18, 8)],
+            ),
+        ];
+        assert_eq!(dead_value_ops(&flat, REG, UNIQ), [false, false]);
+    }
+
+    #[test]
+    fn a_write_to_memory_is_never_dead() {
+        let flat = [
+            value_op(PcodeOpcode::Copy, ram(0x1000, 8), vec![constant(1, 8)]),
+            value_op(PcodeOpcode::Copy, ram(0x1000, 8), vec![constant(2, 8)]),
+        ];
+        assert_eq!(dead_value_ops(&flat, REG, UNIQ), [false, false]);
+    }
+
+    // ── Symbolic shadow coverage ─────────────────────────────────────────
+
+    /// Run `op` as the interpreter does in `Symbolic` mode: snapshot, step,
+    /// propagate.
+    fn step_symbolic(emu: &mut Emulator, op: &PcodeOp) {
+        let snapshot = emu.snapshot_symbolic_op(op);
+        let mut evaluator = Evaluator::concrete(&mut emu.state, &mut emu.solver);
+        evaluator.step(op).expect("step");
+        emu.apply_symbolic_shadow_to_op(op, &snapshot);
+    }
+
+    #[test]
+    fn boolean_pointer_and_float_ops_keep_a_symbolic_input_symbolic() {
+        let mut emu = test_emulator();
+        emu.set_shadow_mode(crate::observe::ShadowMode::Symbolic);
+        let reg = emu.state.register_space();
+        let (a, b, out) = (0x800u64, 0x810u64, 0x820u64);
+        let vn = |offset: u64, size: u32| Varnode {
+            space_id: reg,
+            offset,
+            size,
+            is_constant: false,
+            constant_val: 0,
+        };
+        let binary = [
+            PcodeOpcode::BoolAnd,
+            PcodeOpcode::BoolOr,
+            PcodeOpcode::BoolXor,
+            PcodeOpcode::PtrSub,
+        ];
+        let unary = [
+            PcodeOpcode::FloatNan,
+            PcodeOpcode::FloatCeil,
+            PcodeOpcode::FloatFloor,
+            PcodeOpcode::FloatRound,
+            PcodeOpcode::FloatTrunc,
+            PcodeOpcode::FloatInt2Float,
+            PcodeOpcode::FloatFloat2Float,
+        ];
+        let size = |opcode: PcodeOpcode| match opcode {
+            PcodeOpcode::BoolAnd | PcodeOpcode::BoolOr | PcodeOpcode::BoolXor => 1,
+            _ => 8,
+        };
+        for opcode in binary.into_iter().chain(unary) {
+            let n = size(opcode);
+            let x = emu.solver.register_var(format!("x_{opcode:?}"), n * 8);
+            emu.state.write_space(reg, a, &[1; 8]).unwrap();
+            emu.state.write_space(reg, b, &[2; 8]).unwrap();
+            for i in 0..u64::from(n) {
+                emu.state.set_shadow_memory(reg, a + i, x);
+            }
+            let inputs = if binary.contains(&opcode) {
+                vec![vn(a, n), vn(b, n)]
+            } else {
+                vec![vn(a, n)]
+            };
+            let op = PcodeOp {
+                seq_num: 0,
+                opcode,
+                address: 0,
+                output: Some(vn(out, n)),
+                inputs,
+                asm_mnemonic: None,
+            };
+            step_symbolic(&mut emu, &op);
+            assert!(
+                emu.state.get_shadow_memory(reg, out).is_some(),
+                "{opcode:?} of a symbolic input left no expression on its output"
+            );
+            for i in 0..8 {
+                emu.state.clear_shadow_memory(reg, out + i);
+            }
+        }
+    }
+
+    /// #1598: a widening keeps its input's expression on every output byte.
+    /// The upper bytes of a ZEXT/SEXT are a function of the input (zeros or
+    /// copies of its sign bit), so a branch on them is still symbolic; the
+    /// JIT left them with no expression at all.
+    #[test]
+    fn a_widening_carries_the_input_expression_into_its_upper_bytes() {
+        let mut emu = test_emulator();
+        emu.set_shadow_mode(crate::observe::ShadowMode::Symbolic);
+        let reg = emu.state.register_space();
+        let (src, out) = (0x900u64, 0x910u64);
+        let vn = |offset: u64, size: u32| Varnode {
+            space_id: reg,
+            offset,
+            size,
+            is_constant: false,
+            constant_val: 0,
+        };
+        for opcode in [PcodeOpcode::IntZExt, PcodeOpcode::IntSExt] {
+            let x = emu.solver.register_var(format!("x_{opcode:?}"), 32);
+            emu.state
+                .write_space(reg, src, &[0x80, 0, 0, 0x80])
+                .unwrap();
+            for i in 0..4 {
+                emu.state.set_shadow_memory(reg, src + i, x);
+            }
+            let op = PcodeOp {
+                seq_num: 0,
+                opcode,
+                address: 0,
+                output: Some(vn(out, 8)),
+                inputs: vec![vn(src, 4)],
+                asm_mnemonic: None,
+            };
+            step_symbolic(&mut emu, &op);
+            for i in 0..8 {
+                assert_eq!(
+                    emu.state.get_shadow_memory(reg, out + i),
+                    Some(x),
+                    "{opcode:?}: output byte {i} lost the input's expression"
+                );
+            }
+            for i in 0..8 {
+                emu.state.clear_shadow_memory(reg, out + i);
+            }
+        }
     }
 }
