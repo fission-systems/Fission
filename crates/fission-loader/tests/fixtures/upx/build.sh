@@ -2,9 +2,10 @@
 # Rebuild the UPX fixtures from upx_sample.c (written for this repository).
 #
 # Toolchains: zig (Linux ELF cross-compile), mingw-w64 (PE), upx 5.x.
-# The fixtures were produced with zig 0.15.2, mingw-w64 gcc (Homebrew) and
-# upx 5.3.1. A different toolchain produces different bytes; the tests only
-# depend on each packed file unpacking to its own original.
+# ELF fixtures were produced with zig 0.15.2 and UPX 5.3.1. PE fixtures were
+# produced with mingw-w64 GCC 13.2.0 and UPX 4.2.2. Different toolchains
+# produce different bytes; tests only depend on each packed file unpacking to
+# its own original.
 #
 # Nothing here runs the built or packed binaries.
 set -euo pipefail
