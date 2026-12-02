@@ -1075,3 +1075,129 @@ fn pointer_typed_frame_slot_and_its_pointee_are_not_must_alias() {
 fn int_typed_frame_slot_and_its_pointee_are_not_must_alias() {
     assert_slot_and_pointee_are_distinct(u64_ty());
 }
+
+#[test]
+fn describe_var_access_maps_named_locals_into_canonical_frame_coordinates() {
+    let func = base_func(
+        true,
+        vec![binding(
+            "p0",
+            ptr_to(u32_ty()),
+            Some(NirBindingOrigin::ParamIndex(0)),
+            None,
+        )],
+        vec![
+            binding(
+                "local_10",
+                u64_ty(),
+                Some(NirBindingOrigin::StackOffset(-0x10)),
+                None,
+            ),
+            binding(
+                "local_c",
+                u32_ty(),
+                Some(NirBindingOrigin::StackOffset(-0xc)),
+                None,
+            ),
+            binding(
+                "local_18",
+                u32_ty(),
+                Some(NirBindingOrigin::StackOffset(-0x18)),
+                None,
+            ),
+            binding(
+                "local_unk",
+                NirType::Unknown,
+                Some(NirBindingOrigin::StackOffset(-0x20)),
+                None,
+            ),
+            binding(
+                "out0",
+                u32_ty(),
+                Some(NirBindingOrigin::OutgoingArgSlot(0)),
+                None,
+            ),
+            binding("tmp", u32_ty(), Some(NirBindingOrigin::Temp), None),
+        ],
+        vec![],
+    );
+
+    let ctx = AliasAnalysisContext::for_function(&func);
+    let local_c_var = ctx.describe_var_access("local_c").expect("stack-backed");
+    let local_10_var = ctx.describe_var_access("local_10").expect("stack-backed");
+    let local_18_var = ctx.describe_var_access("local_18").expect("stack-backed");
+    let local_unk_var = ctx.describe_var_access("local_unk").expect("stack-backed");
+    let out0_var = ctx.describe_var_access("out0").expect("outgoing arg");
+
+    let local_10_plus_4 = ctx.describe_load(
+        &PreHirExpr::PtrOffset {
+            base: Box::new(PreHirExpr::AddressOfLocal("local_10".into())),
+            offset: 4,
+        },
+        &u32_ty(),
+    );
+
+    assert_eq!(
+        ctx.alias(&local_c_var, &local_10_plus_4),
+        AliasResult::MustAlias
+    );
+    assert_eq!(
+        ctx.alias(&local_10_var, &local_10_plus_4),
+        AliasResult::PartialAlias
+    );
+    assert_eq!(
+        ctx.alias(&local_18_var, &local_10_plus_4),
+        AliasResult::NoAlias
+    );
+    assert_eq!(
+        ctx.alias(&local_unk_var, &local_10_plus_4),
+        AliasResult::MayAlias
+    );
+    assert_eq!(ctx.alias(&out0_var, &local_10_plus_4), AliasResult::NoAlias);
+    assert!(ctx.describe_var_access("tmp").is_none());
+    assert!(ctx.describe_var_access("p0").is_none());
+    assert!(ctx.describe_var_access("missing").is_none());
+}
+
+#[test]
+fn overlapping_stack_locals_propagate_escape_status_deterministically() {
+    let func = base_func(
+        true,
+        vec![],
+        vec![
+            binding(
+                "local_10",
+                u64_ty(),
+                Some(NirBindingOrigin::StackOffset(-0x10)),
+                None,
+            ),
+            binding(
+                "local_c",
+                u32_ty(),
+                Some(NirBindingOrigin::StackOffset(-0xc)),
+                None,
+            ),
+            binding(
+                "local_18",
+                u32_ty(),
+                Some(NirBindingOrigin::StackOffset(-0x18)),
+                None,
+            ),
+        ],
+        vec![PreHirStmt::Expr(PreHirExpr::Call {
+            origin: None,
+            target: "escape_ptr".into(),
+            args: vec![PreHirExpr::AddressOfLocal("local_c".into())],
+            ty: NirType::Unknown,
+        })],
+    );
+
+    let ctx = AliasAnalysisContext::for_function(&func);
+    let d_10 = ctx.describe_load(&PreHirExpr::AddressOfLocal("local_10".into()), &u64_ty());
+    let d_c = ctx.describe_load(&PreHirExpr::AddressOfLocal("local_c".into()), &u32_ty());
+    let d_18 = ctx.describe_load(&PreHirExpr::AddressOfLocal("local_18".into()), &u32_ty());
+
+    assert_eq!(d_c.escape, EscapeStatus::Escaped);
+    assert_eq!(d_10.escape, EscapeStatus::Escaped);
+    assert_eq!(d_18.escape, EscapeStatus::NonEscaping);
+}
