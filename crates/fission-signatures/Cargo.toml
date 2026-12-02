@@ -19,8 +19,7 @@ flate2 = "1.1"
 memmap2 = "0.9"
 fission-util = { path = "../fission-util" }
 zstd = "0.14"
-log = "0.4"
-once_cell = "1.21"
+tracing = "0.1"
 quick-xml = "0.41"
 
 [dev-dependencies]

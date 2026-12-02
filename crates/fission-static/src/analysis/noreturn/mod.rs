@@ -33,7 +33,7 @@ use fission_sleigh::runtime::{
     DecodeContract, DecodeMemoryContext, InstructionRecords, InstructionReuse, RawDecodeSeed,
     RuntimeSleighFrontend,
 };
-use fission_util::lru::LruCache;
+use lru::LruCache;
 use rayon::prelude::*;
 
 use super::control_flow_facts::ghidra_no_return_compiler_key;

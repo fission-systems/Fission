@@ -1,6 +1,6 @@
 use fission_core::prelude::*;
 use fission_core::{APP_DIR_NAME, DECOMP_CACHE_DIR_NAME, DEFAULT_L1_CACHE_SIZE};
-use fission_util::lru::LruCache;
+use lru::LruCache;
 use std::fs;
 use std::num::NonZeroUsize;
 use std::path::PathBuf;
@@ -36,7 +36,7 @@ impl DecompilerCache {
     /// Create a new decompiler cache for a specific binary
     pub fn new(binary_hash: &str, l1_size: usize) -> Result<Self> {
         validate_binary_hash(binary_hash)?;
-        let cache_dir = fission_util::dirs::cache_dir()
+        let cache_dir = dirs::cache_dir()
             .ok_or_else(|| FissionError::other("Could not determine cache directory"))?
             .join(APP_DIR_NAME)
             .join(DECOMP_CACHE_DIR_NAME)

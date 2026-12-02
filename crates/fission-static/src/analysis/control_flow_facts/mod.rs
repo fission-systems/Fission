@@ -15,7 +15,7 @@ use fission_core::core::ghidra_no_return::{
 };
 use fission_loader::loader::{LoadedBinary, RelocationEntry};
 use fission_sleigh::runtime::{DecodeMemoryContext, InstructionReuse, RuntimeSleighFrontend};
-use fission_util::lru::LruCache;
+use lru::LruCache;
 use rustc_hash::FxHashMap;
 use serde::{Deserialize, Serialize};
 
