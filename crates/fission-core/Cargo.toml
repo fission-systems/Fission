@@ -25,6 +25,4 @@ rkyv = { version = "0.8", features = ["bytecheck"] }
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt", "json"] }
 
 [dev-dependencies]
-# Differential test only; dropped in this PR's last commit.
-tracing-appender = "0.2"
 tempfile = "3"
