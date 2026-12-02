@@ -195,7 +195,7 @@ fn wide_register_subpiece_projects_covering_passthrough_input_lane() {
         "expected the low scalar lane, not an aggregate cast:\n{code}"
     );
     assert!(
-        !code.contains("fission_agg16"),
+        !code.contains("undefined16") && !code.contains("struct s16"),
         "unexpected aggregate:\n{code}"
     );
 }
@@ -233,7 +233,7 @@ fn wide_register_subpiece_projects_exact_partial_lane_definition() {
         "expected the exact prior lane definition:\n{code}"
     );
     assert!(
-        !code.contains("fission_agg16"),
+        !code.contains("undefined16") && !code.contains("struct s16"),
         "unexpected aggregate:\n{code}"
     );
 }
@@ -256,17 +256,17 @@ fn wide_integer_op_uses_scalar_surface_type() {
         .expect("render wide integer op");
 
     assert!(
-        code.contains("typedef unsigned __int128 fission_agg16") && code.contains(" & "),
+        code.contains("typedef unsigned __int128 undefined16") && code.contains(" & "),
         "opaque 128-bit operands must have a scalar bit-vector representation:\n{code}"
     );
     assert!(
-        !code.contains("typedef struct fission_agg16"),
+        !code.contains("typedef struct undefined16") && !code.contains("struct s16"),
         "opaque 128-bit storage was still declared as a struct:\n{code}"
     );
     assert!(
         !code
             .lines()
-            .any(|line| line.contains("fission_agg16") && line.contains(" & ")),
+            .any(|line| line.contains("undefined16") && line.contains(" & ")),
         "aggregate value used as an integer operand:\n{code}"
     );
 }
@@ -322,7 +322,7 @@ fn wide_register_lane_add_does_not_use_aggregate_rhs() {
         "narrow integer aliases must be cast from the opaque 128-bit value at their use width:\n{code}"
     );
     assert!(
-        !code.contains("typedef struct fission_agg16"),
+        !code.contains("typedef struct undefined16") && !code.contains("struct s16"),
         "opaque 128-bit storage was still declared as a struct:\n{code}"
     );
 }
