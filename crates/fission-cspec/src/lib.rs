@@ -82,6 +82,8 @@ pub enum CspecPentry {
     },
     /// `<pentry><addr space="stack" offset="8"/></pentry>` — a stack slot.
     Stack { offset: i64 },
+    /// Register pieces of an output located in the join space.
+    OutputJoin { register_names: Vec<String> },
 }
 
 /// A `<prototype>` block within a `<compiler_spec>`.
@@ -183,6 +185,9 @@ pub struct ResolvedPrototype {
     /// prototype (x86's own `x86gcc.cspec` lists ST0 *and* EAX as separate
     /// `<output>` pentries for exactly this reason).
     pub float_return_offset: Option<u64>,
+    /// Register byte ranges observable at return, including joined outputs,
+    /// preserved registers, and the stack pointer. `None` means incomplete evidence.
+    pub return_live_outs: Option<Vec<(u64, u32)>>,
     /// Stack pointer offset in REGISTER space.
     pub stack_pointer_offset: Option<u64>,
     /// Byte offset where stack parameters begin (from stack `<pentry>`).
@@ -250,10 +255,9 @@ impl CspecDocument {
             .as_deref()
             .and_then(|name| resolve_reg_offset(name, reg_map));
 
-        let default_proto = self
-            .default_proto
-            .as_ref()
-            .map(|proto| resolve_prototype(proto, sp_offset, reg_map));
+        let default_proto = self.default_proto.as_ref().map(|proto| {
+            resolve_prototype(proto, sp_offset, self.stackpointer.as_deref(), reg_map)
+        });
 
         ResolvedCspec {
             stack_pointer_offset: sp_offset,
@@ -266,17 +270,22 @@ impl CspecDocument {
 // ── Resolution helpers ────────────────────────────────────────────────────────
 
 fn resolve_reg_offset(name: &str, reg_map: &SlaRegisterMap) -> Option<u64> {
+    resolve_reg_storage(name, reg_map).map(|(offset, _)| offset)
+}
+
+fn resolve_reg_storage(name: &str, reg_map: &SlaRegisterMap) -> Option<(u64, u32)> {
     // Try exact name first, then case variants (.cspec uses uppercase, SLA may vary).
     reg_map
         .get(name)
         .or_else(|| reg_map.get(&name.to_ascii_uppercase()))
         .or_else(|| reg_map.get(&name.to_ascii_lowercase()))
-        .map(|(offset, _size)| *offset)
+        .copied()
 }
 
 fn resolve_prototype(
     proto: &CspecPrototype,
     sp_offset: Option<u64>,
+    stack_pointer: Option<&str>,
     reg_map: &SlaRegisterMap,
 ) -> ResolvedPrototype {
     let int_param_offsets = proto
@@ -386,6 +395,30 @@ fn resolve_prototype(
         .filter_map(|name| resolve_reg_offset(name, reg_map))
         .collect();
 
+    let mut live_out_names = Vec::new();
+    for output in &proto.output {
+        match output {
+            CspecPentry::Register { name, .. } => live_out_names.push(name.as_str()),
+            CspecPentry::OutputJoin { register_names } => {
+                live_out_names.extend(register_names.iter().map(String::as_str));
+            }
+            CspecPentry::Stack { .. } => {}
+        }
+    }
+    let return_live_outs = (!live_out_names.is_empty())
+        .then(|| {
+            let mut registers = live_out_names
+                .into_iter()
+                .chain(proto.unaffected.iter().map(String::as_str))
+                .chain(stack_pointer)
+                .map(|name| resolve_reg_storage(name, reg_map))
+                .collect::<Option<Vec<_>>>()?;
+            registers.sort_unstable();
+            registers.dedup();
+            Some(registers)
+        })
+        .flatten();
+
     ResolvedPrototype {
         name: proto.name.clone(),
         int_param_offsets,
@@ -393,6 +426,7 @@ fn resolve_prototype(
         float_shares_int_slots,
         return_offset,
         float_return_offset,
+        return_live_outs,
         stack_pointer_offset: sp_offset,
         stack_arg_base,
         extrapop: proto.extrapop,
@@ -557,12 +591,28 @@ impl<'a> CspecParser<'a> {
                 }
             }
             "addr" if self.state == ParseState::Pentry => {
-                if attrs.get("space").is_some_and(|s| s == "stack")
-                    && let Some(offset) = attrs.get("offset").and_then(|v| parse_signed_i64(v))
-                    && let Some(proto) = self.cur_proto.as_mut()
-                    && self.cur_io == Some(IoKind::Input)
-                {
-                    proto.input.push(CspecPentry::Stack { offset });
+                if let Some(proto) = self.cur_proto.as_mut() {
+                    match (self.cur_io, attrs.get("space").map(String::as_str)) {
+                        (Some(IoKind::Input), Some("stack")) => {
+                            if let Some(offset) =
+                                attrs.get("offset").and_then(|v| parse_signed_i64(v))
+                            {
+                                proto.input.push(CspecPentry::Stack { offset });
+                            }
+                        }
+                        (Some(IoKind::Output), Some("join")) => {
+                            let mut register_names: Vec<_> = attrs
+                                .iter()
+                                .filter(|(key, _)| key.starts_with("piece"))
+                                .map(|(_, value)| value.clone())
+                                .collect();
+                            register_names.sort_unstable();
+                            proto
+                                .output
+                                .push(CspecPentry::OutputJoin { register_names });
+                        }
+                        _ => {}
+                    }
                 }
             }
             "register"
@@ -1014,6 +1064,43 @@ mod tests {
         assert_eq!(resolve_reg_offset("rax", &reg_map), Some(0x00));
         assert_eq!(resolve_reg_offset("RAX", &reg_map), Some(0x00));
     }
+
+    #[test]
+    fn resolves_joined_outputs_and_preserved_registers_as_return_live_outs() {
+        let document = CspecDocument::parse_str(
+            r#"<compiler_spec>
+                <stackpointer register="sp"/>
+                <default_proto><prototype name="test">
+                    <output>
+                        <pentry><addr space="join" piece1="r1" piece2="r0"/></pentry>
+                        <pentry metatype="float"><register name="f0"/></pentry>
+                    </output>
+                    <unaffected><register name="saved"/></unaffected>
+                </prototype></default_proto>
+            </compiler_spec>"#,
+        )
+        .expect("parse prototype");
+        let mut registers = SlaRegisterMap::from_iter([
+            ("R0".into(), (0, 4)),
+            ("R1".into(), (4, 4)),
+            ("SP".into(), (8, 4)),
+            ("F0".into(), (16, 8)),
+            ("SAVED".into(), (24, 4)),
+        ]);
+        let resolve = |registers: &SlaRegisterMap| {
+            document
+                .resolve(registers)
+                .default_proto
+                .unwrap()
+                .return_live_outs
+        };
+        assert_eq!(
+            resolve(&registers),
+            Some(vec![(0, 4), (4, 4), (8, 4), (16, 8), (24, 4)])
+        );
+        registers.remove("R1");
+        assert_eq!(resolve(&registers), None);
+    }
 }
 
 #[cfg(test)]
@@ -1098,7 +1185,7 @@ mod arm_stack_pentry_tests {
 
         let stack_pentry = proto.input.iter().find_map(|pentry| match pentry {
             CspecPentry::Stack { offset } => Some(*offset),
-            CspecPentry::Register { .. } => None,
+            CspecPentry::Register { .. } | CspecPentry::OutputJoin { .. } => None,
         });
         assert_eq!(
             stack_pentry,
