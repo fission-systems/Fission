@@ -136,10 +136,6 @@ impl Bencher {
         }
         self.elapsed = start.elapsed();
     }
-
-    pub fn elapsed(&self) -> Duration {
-        self.elapsed
-    }
 }
 
 #[derive(Debug, PartialEq)]
