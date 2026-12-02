@@ -644,10 +644,11 @@ fn render_mlil_preview_with_binary_and_context_output(
     // real type names on the bindings, which is what the printed declarations
     // will carry and what a consumer comparing against debug info needs.
     let variable_instruction_addresses = builder.recovered_variable_instruction_addresses();
-    let recovered_variables = crate::render::recovered_variables_with_instruction_addresses(
+    let mut recovered_variables = crate::render::recovered_variables_with_instruction_addresses(
         &hir,
         &variable_instruction_addresses,
     );
+    attach_definition_type_evidence(&hir, &mut recovered_variables);
     if debug.preview_debug {
         eprintln!("[mlil-preview] stage=print start fn=0x{address:x}");
     }
@@ -887,5 +888,33 @@ mod tests {
         }
         let leftover2 = take_normalize_wave_stats();
         assert_eq!(leftover2.entry_param_promotion_spill_rename_count, 0);
+    }
+}
+
+/// Attach definition-scoped type evidence (#1503) to the recovered
+/// variables: whether each variable's assignments in the final body agree on
+/// a type, and why not when they conflict. Normalize owns the analysis; this
+/// only carries its answer onto the variables an agent reads.
+fn attach_definition_type_evidence(
+    hir: &fission_midend_core::ir::HirFunction,
+    variables: &mut [crate::render::RecoveredVariable],
+) {
+    let body = fission_midend_prehir::ir::hir_stmts_to_prehir_stmts(hir.body.clone());
+    let declared: Vec<(String, fission_midend_core::ir::NirType)> = hir
+        .params
+        .iter()
+        .chain(hir.locals.iter())
+        .map(|binding| (binding.name.clone(), binding.ty.clone()))
+        .collect();
+    let evidence = fission_midend_normalize::binding_type_evidence(&body, hir.is_64bit, &declared);
+    for variable in variables {
+        if let Some(found) = evidence.get(&variable.name) {
+            variable.type_evidence = Some(crate::render::RecoveredTypeEvidence::new(
+                found.definitions,
+                found.agreement,
+                found.joined_type.as_ref(),
+                found.conflict,
+            ));
+        }
     }
 }

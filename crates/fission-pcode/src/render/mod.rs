@@ -73,7 +73,8 @@ pub(crate) use printer::{
 };
 pub(crate) use variables::recovered_variables_with_instruction_addresses;
 pub use variables::{
-    RecoveredTypeField, RecoveredTypeShape, RecoveredVariable, recovered_variables,
+    RecoveredTypeEvidence, RecoveredTypeField, RecoveredTypeShape, RecoveredVariable,
+    recovered_variables,
 };
 
 pub use layered::PrintedGlobal;
