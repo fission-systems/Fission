@@ -594,3 +594,89 @@ fn signed_compare_uses_constant_width_evidence() {
         }
     );
 }
+
+/// `local_4 < x` with `x` an 8-bit unsigned value and `local_4` a 32-bit
+/// int: the comparison is 32 bits wide, so `x` is zero-extended into it
+/// first, and that extension is what `x`'s own signedness says. A signed
+/// compare is a fact about 32-bit operands, not about `x`: reading it as
+/// "`x` is signed" turns the zero-extension into a sign-extension, and every
+/// byte >= 0x80 compares as negative (`movzbl` then `cmp`/`jge` became
+/// `char x; if (local_4 < x)`).
+#[test]
+fn signed_compare_against_a_wider_operand_keeps_the_narrow_operands_signedness() {
+    let u8_ty = NirType::Int {
+        bits: 8,
+        signed: false,
+    };
+    let i32_ty = NirType::Int {
+        bits: 32,
+        signed: true,
+    };
+    let body = vec![
+        PreHirStmt::Assign {
+            lhs: PreHirLValue::Var("x".to_owned()),
+            rhs: PreHirExpr::Load {
+                ptr: Box::new(PreHirExpr::Var("p".to_owned())),
+                ty: u8_ty.clone(),
+            },
+        },
+        PreHirStmt::If {
+            cond: PreHirExpr::Binary {
+                op: PreHirBinaryOp::SLt,
+                lhs: Box::new(PreHirExpr::Var("local_4".to_owned())),
+                rhs: Box::new(PreHirExpr::Var("x".to_owned())),
+                ty: NirType::Bool,
+            },
+            then_body: vec![].into(),
+            else_body: vec![].into(),
+        },
+    ];
+    let mut func = make_func(
+        vec![
+            make_typed_binding("local_4", i32_ty.clone(), NirBindingOrigin::Temp),
+            make_typed_binding("x", u8_ty.clone(), NirBindingOrigin::Temp),
+        ],
+        body,
+        NirType::Unknown,
+    );
+    apply_use_driven_type_infer_pass(&mut func);
+    assert_eq!(func.locals[0].ty, i32_ty);
+    assert_eq!(
+        func.locals[1].ty, u8_ty,
+        "the narrow operand of a wider signed compare must keep its own signedness"
+    );
+}
+
+/// The same compare at one width still decides signedness: a `u8` compared
+/// signed against another 8-bit value is an 8-bit signed compare.
+#[test]
+fn signed_compare_at_the_operands_own_width_still_promotes_it() {
+    let u8_ty = NirType::Int {
+        bits: 8,
+        signed: false,
+    };
+    let i8_ty = NirType::Int {
+        bits: 8,
+        signed: true,
+    };
+    let body = vec![PreHirStmt::If {
+        cond: PreHirExpr::Binary {
+            op: PreHirBinaryOp::SLt,
+            lhs: Box::new(PreHirExpr::Var("a".to_owned())),
+            rhs: Box::new(PreHirExpr::Var("x".to_owned())),
+            ty: NirType::Bool,
+        },
+        then_body: vec![].into(),
+        else_body: vec![].into(),
+    }];
+    let mut func = make_func(
+        vec![
+            make_typed_binding("a", i8_ty.clone(), NirBindingOrigin::Temp),
+            make_typed_binding("x", u8_ty, NirBindingOrigin::Temp),
+        ],
+        body,
+        NirType::Unknown,
+    );
+    assert!(apply_use_driven_type_infer_pass(&mut func));
+    assert_eq!(func.locals[1].ty, i8_ty);
+}

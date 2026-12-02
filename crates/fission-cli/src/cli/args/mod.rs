@@ -478,6 +478,16 @@ struct CliArgs {
     #[arg(long = "no-db", global = true)]
     no_analysis_db: bool,
 
+    /// Analyse a packed file's own bytes instead of the image unpacked from it.
+    ///
+    /// When the file carries a packer Fission can undo statically (UPX on
+    /// ELF and PE), commands analyse the original program rebuilt from it;
+    /// nothing is executed and the file on disk is never changed. `info`
+    /// reports which image was analysed. This flag turns that off, so the
+    /// unpacking stub itself is what gets listed and decompiled.
+    #[arg(long = "no-unpack", global = true)]
+    no_unpack: bool,
+
     /// Machine-contract mode: one JSON envelope on stdout, typed exit codes.
     ///
     /// Only `v1` exists. Requires the command's own `--json`. Also read from
@@ -1670,6 +1680,10 @@ fn finish_canonical(cli: CliArgs) -> (ParsedInvocation, Vec<String>) {
     let raw_entry = cli.raw_entry;
     let analysis_db = cli.analysis_db.clone();
     let no_analysis_db = cli.no_analysis_db;
+    // Read by every command that loads a binary (see `cli::unpack`), not
+    // just the one-shot ones, so it is set process-wide here.
+    let no_unpack = cli.no_unpack;
+    crate::cli::unpack::set_no_unpack(no_unpack);
     let used = GlobalFlagUse {
         language: language_override.is_some(),
         arch: arch.is_some(),
@@ -1689,6 +1703,7 @@ fn finish_canonical(cli: CliArgs) -> (ParsedInvocation, Vec<String>) {
             parsed.args.raw_entry = raw_entry;
             parsed.args.analysis_db = analysis_db.clone();
             parsed.args.no_analysis_db = no_analysis_db;
+            parsed.args.no_unpack = no_unpack;
             ParsedInvocation::OneShot(parsed)
         }
         ParsedInvocation::Db(mut db) => {

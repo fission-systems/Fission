@@ -507,6 +507,115 @@ pub struct BinaryMetadata {
     pub language_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub compiler_spec_id: Option<String>,
+    /// Packed-binary fact for the analysed image (loader `packers` module).
+    /// Boxed: rare and comparatively large, and `BinaryMetadata` is held
+    /// inline in snapshot deltas.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub packing: Option<Box<PackingFact>>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PackingVerdict {
+    NotPacked,
+    Suspected,
+    Packed,
+}
+
+/// The packed input this image was statically unpacked from.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UnpackedFrom {
+    pub packer: String,
+    pub method: String,
+    pub packed_hash: String,
+    pub packed_size: u64,
+}
+
+/// Loader fact: whether the analysed bytes are packed, by what, and whether
+/// they are themselves an image derived by unpacking. Owned by
+/// `fission_loader::loader::packers`; this is its canonical, typed copy.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PackingFact {
+    pub verdict: PackingVerdict,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub packer: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub method: Option<String>,
+    /// Fission can rebuild the original statically (no execution).
+    pub static_unpack_supported: bool,
+    /// Signal kinds that fired, in a stable order (`stub_signature`, ...).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub signals: Vec<String>,
+    /// Set when the analysed image was derived from a packed input.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unpacked_from: Option<UnpackedFrom>,
+    pub provenance: Provenance,
+}
+
+impl PackingFact {
+    /// `None` when the loader recorded neither a packing report nor an
+    /// unpack origin (e.g. a binary built by hand in a test).
+    #[must_use]
+    pub fn from_loaded_binary(binary: &LoadedBinary) -> Option<Self> {
+        use fission_loader::loader::packers as lp;
+        if binary.packing.is_none() && binary.unpacked_from.is_none() {
+            return None;
+        }
+        let report = binary.packing.as_ref();
+        let verdict = match report.map(|r| r.verdict) {
+            Some(lp::PackingVerdict::Packed) => PackingVerdict::Packed,
+            Some(lp::PackingVerdict::Suspected) => PackingVerdict::Suspected,
+            _ => PackingVerdict::NotPacked,
+        };
+        let packer = report.and_then(|r| r.packer.as_ref());
+        let mut signals: Vec<String> = report
+            .map(|r| {
+                r.signals
+                    .iter()
+                    .map(|s| {
+                        match s.kind {
+                            lp::PackingSignalKind::PackerSectionName => "packer_section_name",
+                            lp::PackingSignalKind::WritableExecutableSection => {
+                                "writable_executable_section"
+                            }
+                            lp::PackingSignalKind::HighEntropySection => "high_entropy_section",
+                            lp::PackingSignalKind::EntryOutsideCodeSection => {
+                                "entry_outside_code_section"
+                            }
+                            lp::PackingSignalKind::TinyImportTable => "tiny_import_table",
+                            lp::PackingSignalKind::StubSignature => "stub_signature",
+                        }
+                        .to_string()
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        signals.dedup();
+        let (confidence, detail) = match verdict {
+            PackingVerdict::Packed => (FactConfidence::Proven, "validated packer header"),
+            PackingVerdict::Suspected => (FactConfidence::Low, "two or more weak signals"),
+            PackingVerdict::NotPacked => (FactConfidence::Medium, "no packer header found"),
+        };
+        Some(Self {
+            verdict,
+            packer: packer.map(|p| p.name.clone()),
+            method: packer.and_then(|p| p.method.clone()),
+            static_unpack_supported: packer
+                .is_some_and(|p| p.unpack_support == lp::UnpackSupport::Static),
+            signals,
+            unpacked_from: binary.unpacked_from.as_ref().map(|u| UnpackedFrom {
+                packer: u.packer.clone(),
+                method: u.method.clone(),
+                packed_hash: u.packed_hash.clone(),
+                packed_size: u.packed_size,
+            }),
+            provenance: Provenance {
+                source: FactSource::Loader,
+                confidence,
+                detail: Some(detail.to_string()),
+            },
+        })
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -1240,6 +1349,7 @@ impl ProgramSnapshotBuilder {
                 language_id: load_spec.map(|value| value.pair.language_id.as_str().to_string()),
                 compiler_spec_id: load_spec
                     .map(|value| value.pair.compiler_spec_id.as_str().to_string()),
+                packing: PackingFact::from_loaded_binary(binary).map(Box::new),
             },
             memory_blocks,
             functions,
@@ -1603,6 +1713,7 @@ impl ProgramSnapshot {
                 abi: None,
                 language_id: None,
                 compiler_spec_id: None,
+                packing: None,
             },
             memory_blocks: Vec::new(),
             functions: Vec::new(),
