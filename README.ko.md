@@ -22,6 +22,13 @@ C 출력)는 모두 Fission 자체의 Rust 코드가 처리합니다. 인터페�
 `fission_cli` 명령줄 하나뿐이며, 에이전트와 스크립트를 위한 버전 관리되는
 JSON 계약을 제공합니다. GUI는 의도적으로 두지 않습니다.
 
+<p align="center">
+  <img src="docs/assets/demo/fission-demo.gif" alt="작은 x86-64 Linux 샘플에 대한 fission_cli 실행: info, list, switch·구조체 접근·루프 디컴파일, 같은 호출의 JSON 출력" width="900" />
+</p>
+
+현재 CLI를 편집 없이 실제로 실행한 화면입니다. 샘플 소스, 빌드 스크립트, 녹화
+스크립트는 [`docs/assets/demo/`](docs/assets/demo/)에 있습니다.
+
 ## 설치
 
 **Homebrew** (macOS, Linux):

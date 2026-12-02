@@ -28,4 +28,3 @@ rustc-hash = "2.1"
 indexmap = "2"
 
 [dev-dependencies]
-insta = { version = "1.47", features = ["yaml"] }
