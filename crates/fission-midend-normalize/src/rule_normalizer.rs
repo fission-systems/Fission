@@ -128,9 +128,21 @@ fn fold_constant_shift(
     out_ty: &NirType,
 ) -> Option<i64> {
     let bits = int_bit_width(out_ty)?;
-    if int_bit_width(lhs_ty)? != bits {
+    let lhs_bits = int_bit_width(lhs_ty)?;
+    // A left operand narrower than the result is only ever produced by an
+    // extension (e.g. ARM `movt`: `zext(const:2) << 16`). Widen it first:
+    // unsigned operands come from INT_ZEXT, signed ones from INT_SEXT.
+    // A wider operand would be a truncation, which this rule does not model.
+    if lhs_bits > bits {
         return None;
     }
+    let lhs_val = if lhs_bits == bits {
+        lhs_val
+    } else if matches!(lhs_ty, NirType::Int { signed: true, .. }) {
+        sign_extend_bits(lhs_val, lhs_bits)
+    } else {
+        zero_extend_bits(lhs_val, lhs_bits) as i64
+    };
     let shift = constant_u32_saturating(rhs_val, rhs_ty)?;
     match op {
         PreHirBinaryOp::Shl => {
@@ -1125,9 +1137,9 @@ mod tests {
         assert!(rule.apply_expr(&mut expr_u8_ff));
         assert_eq!(expr_u8_ff, PreHirExpr::Const(0xFF, u8_ty.clone()));
 
-        // 4. Mismatched operand/result width or Unknown types are left unfolded.
+        // 4. A wider left operand (truncation) or Unknown types are left unfolded.
         for (lhs_ty, rhs_ty, out_ty) in [
-            (u32_ty.clone(), u64_ty.clone(), u64_ty.clone()),
+            (u64_ty.clone(), u32_ty.clone(), u32_ty.clone()),
             (NirType::Unknown, u64_ty.clone(), u64_ty.clone()),
             (u64_ty.clone(), NirType::Unknown, u64_ty.clone()),
             (u64_ty, u32_ty, NirType::Unknown),
@@ -1140,5 +1152,51 @@ mod tests {
             };
             assert!(!rule.apply_expr(&mut skipped), "{skipped:?} must not fold");
         }
+    }
+
+    #[test]
+    fn fold_constant_shift_widens_narrower_lhs_for_arm_movt_shape() {
+        let u16_ty = NirType::Int {
+            bits: 16,
+            signed: false,
+        };
+        let i16_ty = NirType::Int {
+            bits: 16,
+            signed: true,
+        };
+        let u32_ty = NirType::Int {
+            bits: 32,
+            signed: false,
+        };
+        let rule = RuleFoldConstants;
+        let shl = |lhs: PreHirExpr| PreHirExpr::Binary {
+            op: PreHirBinaryOp::Shl,
+            lhs: Box::new(lhs),
+            rhs: Box::new(PreHirExpr::Const(16, u32_ty.clone())),
+            ty: u32_ty.clone(),
+        };
+
+        // movw r0,#0x250; movt r0,#0x3 => (3 << 16) | 0x250 == 0x30250.
+        let mut hi = shl(PreHirExpr::Const(3, u16_ty.clone()));
+        assert!(rule.apply_expr(&mut hi));
+        assert_eq!(hi, PreHirExpr::Const(0x30000, u32_ty.clone()));
+        let mut movt = PreHirExpr::Binary {
+            op: PreHirBinaryOp::Or,
+            lhs: Box::new(hi),
+            rhs: Box::new(PreHirExpr::Const(0x250, u32_ty.clone())),
+            ty: u32_ty.clone(),
+        };
+        assert!(rule.apply_expr(&mut movt));
+        assert_eq!(movt, PreHirExpr::Const(0x30250, u32_ty.clone()));
+
+        // Unsigned operand is zero-extended: the high bit of u16 must not leak.
+        let mut zext = shl(PreHirExpr::Const(0x8000, u16_ty));
+        assert!(rule.apply_expr(&mut zext));
+        assert_eq!(zext, PreHirExpr::Const(0x8000_0000, u32_ty.clone()));
+
+        // Signed narrower operand comes from a sign extension.
+        let mut sext = shl(PreHirExpr::Const(-1, i16_ty));
+        assert!(rule.apply_expr(&mut sext));
+        assert_eq!(sext, PreHirExpr::Const(0xFFFF_0000, u32_ty));
     }
 }
