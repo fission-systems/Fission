@@ -2413,9 +2413,13 @@ fn render_aggregate_body_with_layout(
             0
         };
         let fname = sanitize_member_name(raw_name, offset, &mut used_names);
-        let Some((c_type, layout, is_byte_array)) =
-            c_member_type_and_layout(ty, inferred_width, abi, known_agg_layouts)
-        else {
+        let Some((c_type, layout, is_byte_array)) = c_member_type_and_layout(
+            ty,
+            inferred_width,
+            abi,
+            known_agg_layouts,
+            known_agg_field_sizes,
+        ) else {
             omitted.push((fname, offset));
             continue;
         };
@@ -2593,7 +2597,10 @@ fn render_size_only_aggregate(size: u32) -> String {
     match size {
         1 | 2 | 4 | 8 => String::new(),
         16 => format!("typedef unsigned __int128 {name} __attribute__((aligned(1), may_alias));\n"),
-        _ => format!("typedef struct {name} {{ unsigned char bytes[{size}]; }} {name};\n"),
+        _ => format!(
+            "typedef struct {name} {{ unsigned char bytes[{}]; }} {name};\n",
+            size.max(1)
+        ),
     }
 }
 
@@ -4053,6 +4060,58 @@ mod global_decl_tests {
         assert!(!rendered.contains("struct s232"), "{rendered}");
     }
 
+    #[test]
+    fn nested_fieldless_aggregate_uses_the_recovered_layout_for_its_size() {
+        let nested = NirType::Aggregate {
+            size: 4,
+            fields: Vec::new(),
+        };
+        let recovered = NirType::Aggregate {
+            size: 4,
+            fields: vec![StructField {
+                offset: 0,
+                ty: NirType::Int {
+                    bits: 32,
+                    signed: false,
+                },
+                name: "value".into(),
+            }],
+        };
+        let outer = NirType::Aggregate {
+            size: 8,
+            fields: vec![StructField {
+                offset: 0,
+                ty: nested,
+                name: "inner".into(),
+            }],
+        };
+        let hir = HirFunction {
+            name: "nested_aggregate".into(),
+            params: vec![aggregate_test_binding(
+                "p",
+                NirType::Ptr(Box::new(outer)),
+                NirBindingOrigin::ParamIndex(0),
+            )],
+            locals: vec![aggregate_test_binding(
+                "recovered",
+                recovered,
+                NirBindingOrigin::StackOffset(-4),
+            )],
+            return_type: NirType::Unknown,
+            body: vec![HirStmt::Return(None)],
+            ..HirFunction::default()
+        };
+
+        let rendered =
+            render_hir_function_with_global_decls(&hir, &preview_options_with_global("unused"));
+        assert!(
+            rendered.contains("struct s4 {\n    uint value;\n};"),
+            "{rendered}"
+        );
+        assert!(rendered.contains("struct s4 inner;"), "{rendered}");
+        assert!(!rendered.contains("undefined4 inner;"), "{rendered}");
+    }
+
     fn field_read_through_cast(param_ty: NirType) -> String {
         let hir = HirFunction {
             name: "reads_field".to_string(),
@@ -4847,7 +4906,18 @@ mod global_decl_tests {
                 "nested_5".into(),
                 NirType::Aggregate {
                     size: 5,
-                    fields: Vec::new(),
+                    fields: vec![
+                        StructField {
+                            offset: 0,
+                            name: "field_0".into(),
+                            ty: u8_ty.clone(),
+                        },
+                        StructField {
+                            offset: 1,
+                            name: "field_1".into(),
+                            ty: u32_ty.clone(),
+                        },
+                    ],
                 },
             ),
         );
@@ -4857,7 +4927,18 @@ mod global_decl_tests {
                 "nested_8".into(),
                 NirType::Aggregate {
                     size: 8,
-                    fields: Vec::new(),
+                    fields: vec![
+                        StructField {
+                            offset: 0,
+                            name: "field_0".into(),
+                            ty: u32_ty.clone(),
+                        },
+                        StructField {
+                            offset: 2,
+                            name: "field_2".into(),
+                            ty: u32_ty.clone(),
+                        },
+                    ],
                 },
             ),
         );
