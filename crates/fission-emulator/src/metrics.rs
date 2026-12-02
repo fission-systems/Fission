@@ -56,6 +56,10 @@ pub struct EmulatorMetrics {
     /// Persistent register-cache misses.
     #[serde(default)]
     pub reg_cache_misses: u64,
+    /// Shadow/taint propagations whose varnode width exceeded the modeled byte cap
+    /// (`MAX_SHADOW_BYTES`), leaving upper bytes unmodeled (explicitly incomplete).
+    #[serde(default)]
+    pub shadow_width_truncations: u64,
 }
 
 impl EmulatorMetrics {
@@ -64,6 +68,10 @@ impl EmulatorMetrics {
             .unimplemented_opcodes
             .entry(format!("{op:?}"))
             .or_insert(0) += 1;
+    }
+
+    pub fn note_shadow_width_truncation(&mut self) {
+        self.shadow_width_truncations = self.shadow_width_truncations.saturating_add(1);
     }
 
     pub fn note_userop(&mut self, name: &str) {

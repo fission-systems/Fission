@@ -97,6 +97,10 @@ pub struct JitCache {
     /// the pages they cover. Shares `page_to_blocks`, so every invalidation
     /// that drops a compiled block drops a decoded one too.
     decoded: RwLock<HashMap<u64, (Arc<crate::interp::PreparedBlock>, Vec<u64>)>>,
+    /// Pages [`Self::invalidate_page`] was called for since the last
+    /// [`Self::drop_blocks_on_written_pages`]: executable pages the guest
+    /// wrote to.
+    written_pages: std::sync::Mutex<std::collections::BTreeSet<u64>>,
 }
 
 impl JitCache {
@@ -108,6 +112,7 @@ impl JitCache {
             block_revisions: RwLock::new(HashMap::default()),
             epoch: AtomicU64::new(1),
             decoded: RwLock::new(HashMap::default()),
+            written_pages: std::sync::Mutex::new(std::collections::BTreeSet::new()),
         }
     }
 
@@ -248,6 +253,39 @@ impl JitCache {
     }
 
     pub fn invalidate_page(&self, page_addr: u64) {
+        self.written_pages
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(page_addr);
+        self.drop_page(page_addr);
+    }
+
+    /// Drop the blocks on every page invalidated since the last call.
+    ///
+    /// A write to an executable page drops the blocks compiled from it, but
+    /// blocks compiled *afterwards* are built from the written bytes and stay
+    /// cached. A caller that then restores the memory image (reverting the
+    /// bytes, not the cache) calls this to drop those too, without flushing
+    /// blocks on pages nothing wrote to. Returns how many pages held blocks.
+    pub fn drop_blocks_on_written_pages(&self) -> usize {
+        let pages =
+            std::mem::take(&mut *self.written_pages.lock().unwrap_or_else(|e| e.into_inner()));
+        let mut dropped = 0;
+        for page in pages {
+            let has_blocks = self
+                .page_to_blocks
+                .read()
+                .unwrap_or_else(|e| e.into_inner())
+                .contains_key(&page);
+            if has_blocks {
+                self.drop_page(page);
+                dropped += 1;
+            }
+        }
+        dropped
+    }
+
+    fn drop_page(&self, page_addr: u64) {
         self.epoch.fetch_add(1, Ordering::AcqRel);
         let mut ptb = self
             .page_to_blocks
@@ -337,7 +375,7 @@ impl JitCache {
         };
         self.epoch.fetch_add(1, Ordering::AcqRel);
         for page in pages {
-            self.invalidate_page(page);
+            self.drop_page(page);
         }
     }
 
@@ -349,6 +387,10 @@ impl JitCache {
     /// uninstrumented for as long as it stays cached.
     pub fn flush_all(&self) {
         self.epoch.fetch_add(1, Ordering::AcqRel);
+        self.written_pages
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
         let mut blks = self.blocks.write().unwrap_or_else(|e| e.into_inner());
         let mut ptb = self
             .page_to_blocks
@@ -448,5 +490,41 @@ mod tests {
         cache.invalidate_range(0x2000, 0x1000);
         assert!(cache.is_empty());
         assert!(cache.hard_chain_host(0x2000).is_none());
+    }
+
+    #[test]
+    fn blocks_compiled_after_a_page_write_are_dropped_on_demand_only_there() {
+        let cache = JitCache::new();
+        let dummy_fn: usize = 0x1234_5678;
+        let block = |pc: u64| {
+            Arc::new(JitBlock {
+                guest_pc: pc,
+                host_func_ptr: dummy_fn as *const u8,
+                block_size: 4,
+                guest_insns: 1,
+                next_pc: Some(pc + 4),
+                pages: vec![pc & !0xfff],
+                abs_exit_targets: Vec::new(),
+            })
+        };
+        // SAFETY: the pointer is only stored and compared, never called.
+        unsafe {
+            cache.insert(0x1000, block(0x1000));
+            cache.insert(0x5000, block(0x5000));
+        }
+        // The guest writes page 0x1000: its block goes, then a block built
+        // from the written bytes is compiled and cached.
+        cache.invalidate_page(0x1000);
+        assert!(cache.lookup(0x1000).is_none());
+        // SAFETY: as above.
+        unsafe { cache.insert(0x1100, block(0x1100)) };
+        // A write to a page with no code is remembered too, and harmless.
+        cache.invalidate_page(0x9000);
+
+        assert_eq!(cache.drop_blocks_on_written_pages(), 1);
+        assert!(cache.lookup(0x1100).is_none(), "block from written bytes");
+        assert!(cache.lookup(0x5000).is_some(), "untouched page stays hot");
+        // Drained: nothing more to drop.
+        assert_eq!(cache.drop_blocks_on_written_pages(), 0);
     }
 }

@@ -85,7 +85,7 @@ path = "src/bin/fission_nir_worker.rs"
 test = false
 
 [dev-dependencies]
-tempfile = "3"
+fission-util = { path = "../fission-util" }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", optional = true, features = ["Win32_Foundation", "Win32_System_Threading"] }

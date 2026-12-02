@@ -291,7 +291,7 @@ mod tests {
     /// run printed on its first decompile.
     #[test]
     fn concurrent_writers_in_one_process_all_succeed() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = fission_util::tempdir::tempdir().unwrap();
         let path = dir.path().join("entry.bin");
         let writers = 8;
         let barrier = std::sync::Barrier::new(writers);

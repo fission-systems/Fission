@@ -20,7 +20,7 @@ use std::time::{Duration, Instant};
 
 #[test]
 fn origin_check_compares_canonical_paths_only() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = fission_util::tempdir::tempdir().unwrap();
     // Canonical base: on macOS `/var` is a symlink to `/private/var`, which would make the
     // raw spelling differ from the canonical root and hide the lexical-prefix bypass.
     let base = tmp.path().canonicalize().unwrap();
@@ -83,7 +83,7 @@ fn origin_check_compares_canonical_paths_only() {
 
 #[test]
 fn verified_artifact_is_a_private_copy_of_the_hashed_bytes() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = fission_util::tempdir::tempdir().unwrap();
     let approved = tmp.path().join("approved");
     fs::create_dir_all(&approved).unwrap();
     let original = approved.join("plugin.dylib");
@@ -202,7 +202,7 @@ time.sleep(60)
 
 #[test]
 fn stdin_write_is_bounded_by_the_request_timeout() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = fission_util::tempdir::tempdir().unwrap();
     let mut cfg = python_worker(tmp.path(), "nodrain.py", STDIN_NEVER_DRAINED_WORKER_PY);
     cfg.capabilities = CapabilitySet::read_only();
     cfg.limits.request_timeout = Duration::from_millis(500);
@@ -273,7 +273,7 @@ fn grandchild_session(dir: &Path, timeout: Duration, method: &str) -> (ExternalW
 #[cfg(unix)]
 #[test]
 fn timeout_kills_grandchildren_and_returns_promptly() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = fission_util::tempdir::tempdir().unwrap();
     let (mut session, pid) =
         grandchild_session(tmp.path(), Duration::from_millis(300), "spawn_grandchild");
 
@@ -297,7 +297,7 @@ fn timeout_kills_grandchildren_and_returns_promptly() {
 #[cfg(unix)]
 #[test]
 fn cancel_and_drop_do_not_hang_on_grandchildren() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = fission_util::tempdir::tempdir().unwrap();
     let (mut session, pid) =
         grandchild_session(tmp.path(), Duration::from_secs(5), "spawn_grandchild");
 
@@ -332,7 +332,7 @@ impl Drop for KillOnDrop {
 #[cfg(unix)]
 #[test]
 fn escaped_grandchild_cannot_stall_cancel() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = fission_util::tempdir::tempdir().unwrap();
     let (mut session, pid) = grandchild_session(
         tmp.path(),
         Duration::from_secs(5),
@@ -358,7 +358,7 @@ fn escaped_grandchild_cannot_stall_cancel() {
 #[cfg(unix)]
 #[test]
 fn escaped_grandchild_cannot_stall_timeout() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = fission_util::tempdir::tempdir().unwrap();
     let (mut session, pid) = grandchild_session(
         tmp.path(),
         Duration::from_millis(300),
@@ -398,7 +398,7 @@ fn write_sh_worker(dir: &Path) -> PathBuf {
 #[cfg(unix)]
 #[test]
 fn pinned_executable_is_hash_checked_and_run_from_a_private_copy() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = fission_util::tempdir::tempdir().unwrap();
     let exe = write_sh_worker(tmp.path());
     let digest = compute_file_sha256(&exe).unwrap();
 
@@ -478,7 +478,7 @@ fn worker_cannot_fork_by_default() {
         eprintln!("skipping: RLIMIT_NPROC is not enforced for root");
         return;
     }
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = fission_util::tempdir::tempdir().unwrap();
     let cfg = python_worker(tmp.path(), "conf.py", CONFINEMENT_WORKER_PY);
     let mut session = ExternalWorkerSession::spawn(cfg, authorizer()).expect("spawn");
     let res = session
@@ -494,7 +494,7 @@ fn worker_cannot_fork_by_default() {
 #[test]
 fn worker_does_not_inherit_unrelated_host_descriptors() {
     use std::ffi::CString;
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = fission_util::tempdir::tempdir().unwrap();
     let leaked_path = tmp.path().join("host-secret.txt");
     fs::write(&leaked_path, b"secret").unwrap();
     let c_path = CString::new(leaked_path.to_str().unwrap()).unwrap();

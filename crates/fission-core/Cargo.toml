@@ -15,7 +15,6 @@ anyhow = "1.0"
 thiserror = "2.0"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
-toml = "1.1"
 fission-util = { path = "../fission-util" }
 tracing = "0.1"
 rkyv = { version = "0.8", features = ["bytecheck"] }
@@ -25,4 +24,3 @@ rkyv = { version = "0.8", features = ["bytecheck"] }
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt", "json"] }
 
 [dev-dependencies]
-tempfile = "3"
