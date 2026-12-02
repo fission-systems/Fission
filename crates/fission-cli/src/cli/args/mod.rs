@@ -1445,8 +1445,8 @@ struct ResourcesStatusArgs {
 
 #[derive(Args, Debug)]
 #[command(
-    long_about = "Compile-check or run embedded Rhai scripts with read-only access to loaded binary inventory.\n\nScripts receive `binary` (path, format, functions, imports, …) and may call `emit` to record structured findings.",
-    after_help = "Examples:\n  fission_cli script check --script scan.rhai\n  fission_cli script run app.exe --script scan.rhai --json"
+    long_about = "Compile-check or run embedded Rhai scripts against a loaded binary.\n\nScripts receive `binary` (path, format, functions, imports, …) and may call `emit` to record structured findings. Without `--emulator` a script only reads the file; with it the script also gets `machine`, the binary running in the emulator (never natively).",
+    after_help = "Examples:\n  fission_cli script check --script scan.rhai\n  fission_cli script run app.exe --script scan.rhai --json\n  fission_cli script run app.elf --script trace.rhai --emulator --json"
 )]
 struct ScriptArgs {
     #[command(subcommand)]
@@ -1532,7 +1532,6 @@ pub(crate) const CANONICAL_SUBCOMMANDS: &[&str] = &[
     "verify",
     "debug",
     "db",
-    "ai",
     "schema",
     "skill",
     "languages",
@@ -2079,6 +2078,23 @@ pub use debug::{
 mod tests {
     use super::*;
     use clap::error::ErrorKind;
+
+    /// `CANONICAL_SUBCOMMANDS` routes argv to this parser and is what
+    /// `schema --list` advertises; it must name exactly the subcommands the
+    /// parser has, or a removed command stays advertised (as `ai` did).
+    #[test]
+    fn canonical_subcommands_match_the_parser() {
+        use clap::CommandFactory;
+        let parser: std::collections::BTreeSet<String> = CliArgs::command()
+            .get_subcommands()
+            .map(|c| c.get_name().to_string())
+            .collect();
+        let listed: std::collections::BTreeSet<String> = CANONICAL_SUBCOMMANDS
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        assert_eq!(listed, parser);
+    }
 
     fn parse_canonical(args: &[&str]) -> ParsedOneShotArgs {
         match parse_oneshot_args_from(args.iter().copied()) {
