@@ -105,6 +105,11 @@ const MAX_WORK_UNITS: u64 = 2_000_000;
 /// the test into a preheader and latch (`for (zf = x == 0; x; ...)`) where the
 /// existing path keeps the source's single head (`while (1) { ...; if (!x)
 /// break; ... }`). Until that is resolved the driver stays opt-in.
+///
+/// Known correctness defect (#1570): on the FreshBench CI sample, one of the
+/// 104 rows SAILR changes goes from `verify` Equivalent to Diverged. That row
+/// is tinydng 0x452525, where the output loses a zero-extension. Treat output
+/// produced with this switch on as experimental.
 pub fn sailr_driver_enabled() -> bool {
     static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ENABLED.get_or_init(|| {
