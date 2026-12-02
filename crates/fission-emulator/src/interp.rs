@@ -712,7 +712,11 @@ impl Emulator {
             | PcodeOpcode::FloatEqual
             | PcodeOpcode::FloatNotEqual
             | PcodeOpcode::FloatLess
-            | PcodeOpcode::FloatLessEqual => {
+            | PcodeOpcode::FloatLessEqual
+            | PcodeOpcode::BoolAnd
+            | PcodeOpcode::BoolOr
+            | PcodeOpcode::BoolXor
+            | PcodeOpcode::PtrSub => {
                 if let Some(out) = &op.output {
                     if !out.is_constant && op.inputs.len() >= 2 {
                         let in0 = &op.inputs[0];
@@ -740,6 +744,13 @@ impl Emulator {
                             PcodeOpcode::FloatNotEqual => SymBinOpKind::FloatNeq as u32,
                             PcodeOpcode::FloatLess => SymBinOpKind::FloatLt as u32,
                             PcodeOpcode::FloatLessEqual => SymBinOpKind::FloatLe as u32,
+                            // A boolean's operands are 0 or 1, so the bitwise
+                            // expression is the boolean one.
+                            PcodeOpcode::BoolAnd => SymBinOpKind::And as u32,
+                            PcodeOpcode::BoolOr => SymBinOpKind::Or as u32,
+                            PcodeOpcode::BoolXor => SymBinOpKind::Xor as u32,
+                            // A field offset into a structure: an addition.
+                            PcodeOpcode::PtrSub => SymBinOpKind::Add as u32,
                             _ => unreachable!(),
                         };
                         // SAFETY: `self` is a live `Emulator`, not otherwise borrowed across
@@ -769,7 +780,14 @@ impl Emulator {
             | PcodeOpcode::BoolNegate
             | PcodeOpcode::FloatNeg
             | PcodeOpcode::FloatAbs
-            | PcodeOpcode::FloatSqrt => {
+            | PcodeOpcode::FloatSqrt
+            | PcodeOpcode::FloatNan
+            | PcodeOpcode::FloatCeil
+            | PcodeOpcode::FloatFloor
+            | PcodeOpcode::FloatRound
+            | PcodeOpcode::FloatTrunc
+            | PcodeOpcode::FloatInt2Float
+            | PcodeOpcode::FloatFloat2Float => {
                 if let Some(out) = &op.output {
                     if !out.is_constant && !op.inputs.is_empty() {
                         let in0 = &op.inputs[0];
@@ -781,6 +799,15 @@ impl Emulator {
                             PcodeOpcode::FloatNeg => SymUnOpKind::FloatNeg as u32,
                             PcodeOpcode::FloatAbs => SymUnOpKind::FloatAbs as u32,
                             PcodeOpcode::FloatSqrt => SymUnOpKind::FloatSqrt as u32,
+                            PcodeOpcode::FloatNan => SymUnOpKind::FloatNan as u32,
+                            // No float theory for these: a fresh float-sorted
+                            // leaf, so a branch on the result is still symbolic.
+                            PcodeOpcode::FloatCeil => SymUnOpKind::FloatCeil as u32,
+                            PcodeOpcode::FloatFloor => SymUnOpKind::FloatFloor as u32,
+                            PcodeOpcode::FloatRound => SymUnOpKind::FloatRound as u32,
+                            PcodeOpcode::FloatTrunc => SymUnOpKind::FloatTrunc as u32,
+                            PcodeOpcode::FloatInt2Float => SymUnOpKind::FloatInt2Float as u32,
+                            PcodeOpcode::FloatFloat2Float => SymUnOpKind::FloatFloat2Float as u32,
                             _ => unreachable!(),
                         };
                         // SAFETY: `self` is a live `Emulator`, not otherwise borrowed across
@@ -1077,5 +1104,80 @@ mod tests {
             value_op(PcodeOpcode::Copy, ram(0x1000, 8), vec![constant(2, 8)]),
         ];
         assert_eq!(dead_value_ops(&flat, REG, UNIQ), [false, false]);
+    }
+
+    // ── Symbolic shadow coverage ─────────────────────────────────────────
+
+    /// Run `op` as the interpreter does in `Symbolic` mode: snapshot, step,
+    /// propagate.
+    fn step_symbolic(emu: &mut Emulator, op: &PcodeOp) {
+        let snapshot = emu.snapshot_symbolic_op(op);
+        let mut evaluator = Evaluator::concrete(&mut emu.state, &mut emu.solver);
+        evaluator.step(op).expect("step");
+        emu.apply_symbolic_shadow_to_op(op, &snapshot);
+    }
+
+    #[test]
+    fn boolean_pointer_and_float_ops_keep_a_symbolic_input_symbolic() {
+        let mut emu = test_emulator();
+        emu.set_shadow_mode(crate::observe::ShadowMode::Symbolic);
+        let reg = emu.state.register_space();
+        let (a, b, out) = (0x800u64, 0x810u64, 0x820u64);
+        let vn = |offset: u64, size: u32| Varnode {
+            space_id: reg,
+            offset,
+            size,
+            is_constant: false,
+            constant_val: 0,
+        };
+        let binary = [
+            PcodeOpcode::BoolAnd,
+            PcodeOpcode::BoolOr,
+            PcodeOpcode::BoolXor,
+            PcodeOpcode::PtrSub,
+        ];
+        let unary = [
+            PcodeOpcode::FloatNan,
+            PcodeOpcode::FloatCeil,
+            PcodeOpcode::FloatFloor,
+            PcodeOpcode::FloatRound,
+            PcodeOpcode::FloatTrunc,
+            PcodeOpcode::FloatInt2Float,
+            PcodeOpcode::FloatFloat2Float,
+        ];
+        let size = |opcode: PcodeOpcode| match opcode {
+            PcodeOpcode::BoolAnd | PcodeOpcode::BoolOr | PcodeOpcode::BoolXor => 1,
+            _ => 8,
+        };
+        for opcode in binary.into_iter().chain(unary) {
+            let n = size(opcode);
+            let x = emu.solver.register_var(format!("x_{opcode:?}"), n * 8);
+            emu.state.write_space(reg, a, &[1; 8]).unwrap();
+            emu.state.write_space(reg, b, &[2; 8]).unwrap();
+            for i in 0..u64::from(n) {
+                emu.state.set_shadow_memory(reg, a + i, x);
+            }
+            let inputs = if binary.contains(&opcode) {
+                vec![vn(a, n), vn(b, n)]
+            } else {
+                vec![vn(a, n)]
+            };
+            let op = PcodeOp {
+                seq_num: 0,
+                opcode,
+                address: 0,
+                output: Some(vn(out, n)),
+                inputs,
+                asm_mnemonic: None,
+            };
+            step_symbolic(&mut emu, &op);
+            assert!(
+                emu.state.get_shadow_memory(reg, out).is_some(),
+                "{opcode:?} of a symbolic input left no expression on its output"
+            );
+            for i in 0..8 {
+                emu.state.clear_shadow_memory(reg, out + i);
+            }
+        }
     }
 }
