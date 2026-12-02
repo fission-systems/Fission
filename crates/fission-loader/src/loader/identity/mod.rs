@@ -564,7 +564,7 @@ mod tests {
     fn identity_resources_synthetic_paths() {
         use std::fs;
 
-        let tmp = tempfile::tempdir().expect("tempdir");
+        let tmp = fission_util::tempdir::tempdir().expect("tempdir");
         let sig = tmp.path().join("signatures");
         fs::create_dir_all(sig.join("die").join("detect-it-easy").join("db")).expect("mkdir");
         fs::write(sig.join("die").join("pe_signatures.json"), b"{}\n").expect("write");
@@ -614,7 +614,7 @@ mod tests {
         use crate::detector::die_engine::SignatureDatabase;
         use std::fs;
 
-        let tmp = tempfile::tempdir().expect("tempdir");
+        let tmp = fission_util::tempdir::tempdir().expect("tempdir");
         let json = r#"{
             "format_version": "t",
             "description": "t",

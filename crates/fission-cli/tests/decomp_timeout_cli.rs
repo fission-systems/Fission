@@ -13,7 +13,7 @@ const FIXTURE: &str = concat!(
 const ENTRY: &str = "0x140001000";
 
 fn decomp(extra: &[&str]) -> (bool, String) {
-    let dir = tempfile::tempdir().expect("temp dir");
+    let dir = fission_util::tempdir::tempdir().expect("temp dir");
     let path = dir.path().join("sample.exe");
     std::fs::copy(FIXTURE, &path).expect("copy fixture");
     let output = Command::new(env!("CARGO_BIN_EXE_fission_cli"))
@@ -59,7 +59,7 @@ fn a_generous_timeout_still_decompiles() {
 
 #[test]
 fn debug_decomp_bundle_writes_to_bare_filename() {
-    let dir = tempfile::tempdir().expect("temp dir");
+    let dir = fission_util::tempdir::tempdir().expect("temp dir");
     let binary = dir.path().join("sample.exe");
     std::fs::copy(FIXTURE, &binary).expect("copy fixture");
     let output = Command::new(env!("CARGO_BIN_EXE_fission_cli"))
