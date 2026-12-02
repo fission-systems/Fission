@@ -354,3 +354,33 @@ fn exit_group_terminates_all_tasks_and_records_masked_exit_status() {
         assert_eq!(ret_i64(&mut fallback_emu), -ENOSYS);
     }
 }
+
+#[test]
+fn handler_self_signal_blocked_during_handler_is_delivered_after_rt_sigreturn() {
+    use fission_emulator::os::linux::SigAction;
+
+    let (env, mut emu) = build_x64_emulator(LinuxEnv::new());
+    let usr1_mask = 1u64 << (SIGUSR1 - 1);
+    emu.signals
+        .set_action(SIGUSR1, SigAction::Handler(0x1000), 0);
+
+    // Deliver SIGUSR1 to its handler; SIGUSR1 is blocked for the handler's duration.
+    emu.raise_signal(SIGUSR1);
+    emu.process_pending_signals().expect("deliver to handler");
+    assert_ne!(emu.signals.blocked_mask() & usr1_mask, 0);
+    assert_eq!(emu.signals.pending & usr1_mask, 0);
+
+    // The handler sends itself the (blocked) signal: process-pending, not yet delivered.
+    dispatch(&env, &mut emu, 62, [1000, SIGUSR1 as u64, 0, 0, 0, 0]);
+    assert_eq!(ret_i64(&mut emu), 0);
+    assert_eq!(emu.signals.pending & usr1_mask, 0);
+
+    // rt_sigreturn restores the mask, unblocking SIGUSR1: it must now be pending.
+    dispatch(&env, &mut emu, 15, [0; 6]);
+    assert_eq!(emu.signals.blocked_mask() & usr1_mask, 0);
+    assert_ne!(
+        emu.signals.pending & usr1_mask,
+        0,
+        "queued self-signal must be delivered once rt_sigreturn unblocks it"
+    );
+}

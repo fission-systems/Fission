@@ -176,9 +176,6 @@ pub enum GuestProcessLifecycle {
     Exited {
         status: u32,
     },
-    Signaled {
-        signo: i32,
-    },
     Deadlocked,
 }
 

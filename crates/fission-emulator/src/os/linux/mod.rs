@@ -106,7 +106,6 @@ impl LinuxEnv {
         simos.register_syscall(20, Box::new(syscall::SysWritev));
         simos.register_syscall(21, Box::new(syscall::SysAccess));
         simos.register_syscall(24, Box::new(syscall::SysSchedYield));
-        simos.register_syscall(39, Box::new(syscall::SysGetpid));
         simos.register_syscall(60, Box::new(syscall::SysExit));
         simos.register_syscall(63, Box::new(syscall::SysUname));
         simos.register_syscall(96, Box::new(syscall::SysGettimeofday));
@@ -169,7 +168,22 @@ impl LinuxEnv {
     ) -> Option<Result<HleResult>> {
         if !matches!(
             syscall,
-            14 | 24 | 39 | 56 | 60 | 62 | 110 | 111 | 121 | 124 | 186 | 200 | 202 | 218 | 231 | 234
+            14 | 15
+                | 24
+                | 39
+                | 56
+                | 60
+                | 62
+                | 110
+                | 111
+                | 121
+                | 124
+                | 186
+                | 200
+                | 202
+                | 218
+                | 231
+                | 234
         ) {
             return None;
         }
@@ -181,6 +195,16 @@ impl LinuxEnv {
             14 => {
                 use crate::os::procedure::SimProcedure;
                 let res = syscall::SysRtSigprocmask.run(emu);
+                if res.is_ok() {
+                    scheduler.deliver_unblocked_process_signals(emu);
+                }
+                res
+            }
+            15 => {
+                use crate::os::procedure::SimProcedure;
+                // rt_sigreturn restores the pre-handler blocked mask, which can
+                // unblock a process-directed signal queued during the handler.
+                let res = syscall::SysRtSigreturn.run(emu);
                 if res.is_ok() {
                     scheduler.deliver_unblocked_process_signals(emu);
                 }

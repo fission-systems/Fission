@@ -914,14 +914,6 @@ impl SimProcedure for SysExit {
     }
 }
 
-pub struct SysGetpid;
-impl SimProcedure for SysGetpid {
-    fn run(&self, emu: &mut Emulator) -> Result<HleResult> {
-        emu.set_syscall_return(1000)?;
-        Ok(HleResult::Continue)
-    }
-}
-
 pub struct SysGettid;
 impl SimProcedure for SysGettid {
     fn run(&self, emu: &mut Emulator) -> Result<HleResult> {
@@ -1188,6 +1180,9 @@ impl SimProcedure for SysRtSigprocmask {
     }
 }
 
+/// Standalone `kill(2)` fallback. The guest task scheduler intercepts syscall 62
+/// with the configured process identity first, so this only models the default
+/// identity when invoked directly.
 pub struct SysKill;
 impl SimProcedure for SysKill {
     fn run(&self, emu: &mut Emulator) -> Result<HleResult> {
@@ -1198,11 +1193,11 @@ impl SimProcedure for SysKill {
             emu.set_syscall_return((-22i64) as u64)?; // EINVAL
             return Ok(HleResult::Continue);
         }
-        if pid == 0 || pid == -1 || pid == -1000 {
+        if pid == 0 || pid == -1 || pid == -super::task::GuestProcessIdentity::default().pgid {
             emu.set_syscall_return((-38i64) as u64)?; // ENOSYS (unmodeled group/broadcast)
             return Ok(HleResult::Continue);
         }
-        if pid == 1000 {
+        if pid == super::task::GuestProcessIdentity::default().pid {
             if sig != 0 {
                 emu.raise_signal(sig);
             }
