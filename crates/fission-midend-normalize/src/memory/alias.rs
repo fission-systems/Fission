@@ -978,97 +978,23 @@ impl AliasAnalysisContext {
                                 true,
                             );
                         }
+                        // A bare `Var` stands for the value the local *holds*, never
+                        // for the slot itself: only `AddressOfLocal` denotes the slot.
+                        // This must not depend on the recovered type (`Ptr` vs int),
+                        // so every frame-backed origin is an unknown pointee here.
                         Some(
-                            origin @ (NirBindingOrigin::StackOffset(off)
-                            | NirBindingOrigin::DerivedFromStackOffset(off)
-                            | NirBindingOrigin::HomeSlot(off)),
+                            origin @ (NirBindingOrigin::StackOffset(_)
+                            | NirBindingOrigin::DerivedFromStackOffset(_)
+                            | NirBindingOrigin::HomeSlot(_)
+                            | NirBindingOrigin::OutgoingArgSlot(_)
+                            | NirBindingOrigin::ReturnScaffold
+                            | NirBindingOrigin::VaRegion),
                         ) => {
-                            // A pointer-typed slot accessed with field/index/offset
-                            // arithmetic (or non-zero PtrOffset) dereferences the
-                            // pointer *held* in that slot, not the slot itself.
-                            let holds_pointer = matches!(local.ty, NirType::Ptr(_))
-                                && (via_structured_field_or_index
-                                    || came_from_binary_add_sub
-                                    || via_ptr_offset
-                                    || stride.is_some()
-                                    || const_offset != 0);
-                            if holds_pointer {
-                                return self.unknown_descriptor(
-                                    width_bytes,
-                                    OffsetPrecision::Unknown,
-                                    true,
-                                    ProvenanceEvidence::BindingOrigin(origin),
-                                );
-                            }
-                            let evidence = match inherited_evidence {
-                                ProvenanceEvidence::Unproven => {
-                                    ProvenanceEvidence::BindingOrigin(origin)
-                                }
-                                other => other,
-                            };
-                            return self.build_symbolic_descriptor(
-                                MemoryAddressSpace::StackFrame,
-                                MemoryObjectId::StackFrame,
-                                evidence,
-                                i128::from(off),
-                                const_offset,
-                                stride,
+                            return self.unknown_descriptor(
                                 width_bytes,
-                                escape,
-                                through_pointer_value,
-                            );
-                        }
-                        Some(origin @ NirBindingOrigin::OutgoingArgSlot(off)) => {
-                            let holds_pointer = matches!(local.ty, NirType::Ptr(_))
-                                && (via_structured_field_or_index
-                                    || came_from_binary_add_sub
-                                    || via_ptr_offset
-                                    || stride.is_some()
-                                    || const_offset != 0);
-                            if holds_pointer {
-                                return self.unknown_descriptor(
-                                    width_bytes,
-                                    OffsetPrecision::Unknown,
-                                    true,
-                                    ProvenanceEvidence::BindingOrigin(origin),
-                                );
-                            }
-                            return self.build_symbolic_descriptor(
-                                MemoryAddressSpace::StackFrame,
-                                MemoryObjectId::OutgoingArgFrame,
+                                OffsetPrecision::Unknown,
+                                true,
                                 ProvenanceEvidence::BindingOrigin(origin),
-                                i128::from(off),
-                                const_offset,
-                                stride,
-                                width_bytes,
-                                escape,
-                                through_pointer_value,
-                            );
-                        }
-                        Some(origin @ NirBindingOrigin::ReturnScaffold) => {
-                            return self.build_symbolic_descriptor(
-                                MemoryAddressSpace::StackFrame,
-                                MemoryObjectId::ReturnScaffold,
-                                ProvenanceEvidence::BindingOrigin(origin),
-                                0,
-                                const_offset,
-                                stride,
-                                width_bytes,
-                                escape,
-                                through_pointer_value,
-                            );
-                        }
-                        Some(origin @ NirBindingOrigin::VaRegion) => {
-                            return self.build_symbolic_descriptor(
-                                MemoryAddressSpace::StackFrame,
-                                MemoryObjectId::VaRegion,
-                                ProvenanceEvidence::BindingOrigin(origin),
-                                0,
-                                const_offset,
-                                stride,
-                                width_bytes,
-                                escape,
-                                through_pointer_value,
                             );
                         }
                         Some(NirBindingOrigin::Temp | NirBindingOrigin::TempPreserved) | None => {

@@ -569,7 +569,9 @@ mod tests {
 
     /// `local_10 = *(local_10 + 8); w = *(local_10 + 8);` walks a list: the
     /// second load reads through the *new* `local_10`. Caching the first load
-    /// under `local_10` would turn the second into `w = local_10`.
+    /// under `local_10` would turn the second into `w = local_10`. A bare
+    /// `Var` is the value held in the slot, so its pointee is never a cacheable
+    /// frame location; the control uses the slot address (`&local_10 + 8`).
     #[test]
     fn load_through_its_own_destination_is_not_cached() {
         let next = || PreHirExpr::Load {
@@ -595,15 +597,22 @@ mod tests {
         };
         assert!(matches!(rhs, PreHirExpr::Load { .. }), "{rhs:?}");
 
-        // Control: the same pair with a different destination is reused.
+        // Control: the same pair over the frame slot address is reused.
+        let slot_next = || PreHirExpr::Load {
+            ptr: Box::new(PreHirExpr::PtrOffset {
+                base: Box::new(PreHirExpr::AddressOfLocal("local_10".into())),
+                offset: 8,
+            }),
+            ty: u32_ty(),
+        };
         let mut func = loop_fixture(vec![
             PreHirStmt::Assign {
                 lhs: PreHirLValue::Var("w1".into()),
-                rhs: next(),
+                rhs: slot_next(),
             },
             PreHirStmt::Assign {
                 lhs: PreHirLValue::Var("w".into()),
-                rhs: next(),
+                rhs: slot_next(),
             },
         ]);
         apply_redundant_load_elimination(&mut func);

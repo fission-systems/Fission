@@ -1017,3 +1017,61 @@ fn alias_query_precision_unknown_rate_and_timing_report() {
         elapsed
     );
 }
+
+/// `*(u64*)&local_10` reads the slot; `*local_10` reads whatever the value
+/// held in the slot points to. A bare `Var` is the held value, never the slot,
+/// so the two must not alias and RLE must not forward one to the other. The
+/// verdict must not depend on the recovered type of the slot.
+fn slot_versus_pointee_func(slot_ty: NirType) -> PreHirFunction {
+    base_func(
+        true,
+        vec![],
+        vec![
+            binding(
+                "local_10",
+                slot_ty,
+                Some(NirBindingOrigin::StackOffset(-0x10)),
+                None,
+            ),
+            binding("v1", u64_ty(), None, None),
+            binding("v2", u64_ty(), None, None),
+        ],
+        vec![
+            load_into(
+                "v1",
+                PreHirExpr::AddressOfLocal("local_10".into()),
+                u64_ty(),
+            ),
+            load_into("v2", PreHirExpr::Var("local_10".into()), u64_ty()),
+        ],
+    )
+}
+
+fn assert_slot_and_pointee_are_distinct(slot_ty: NirType) {
+    let func = slot_versus_pointee_func(slot_ty);
+    let ctx = AliasAnalysisContext::for_function(&func);
+    let slot = ctx.describe_load(&PreHirExpr::AddressOfLocal("local_10".into()), &u64_ty());
+    let pointee = ctx.describe_load(&PreHirExpr::Var("local_10".into()), &u64_ty());
+    assert_ne!(ctx.alias(&slot, &pointee), AliasResult::MustAlias);
+    assert_ne!(ctx.alias(&pointee, &slot), AliasResult::MustAlias);
+
+    let mut rewritten = func.clone();
+    apply_redundant_load_elimination(&mut rewritten);
+    let PreHirStmt::Assign { rhs, .. } = &rewritten.body[1] else {
+        panic!()
+    };
+    assert!(
+        matches!(rhs, PreHirExpr::Load { .. }),
+        "the pointee load must not be forwarded from the slot load: {rhs:?}"
+    );
+}
+
+#[test]
+fn pointer_typed_frame_slot_and_its_pointee_are_not_must_alias() {
+    assert_slot_and_pointee_are_distinct(ptr_to(u64_ty()));
+}
+
+#[test]
+fn int_typed_frame_slot_and_its_pointee_are_not_must_alias() {
+    assert_slot_and_pointee_are_distinct(u64_ty());
+}
