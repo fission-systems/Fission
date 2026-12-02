@@ -34,5 +34,5 @@ pub mod debug;
 pub use fission_plugin::plugin;
 pub mod prelude;
 pub use fission_core as core;
-pub use fission_core::{config, constants, errors, logging, prelude as core_prelude, settings};
+pub use fission_core::{config, constants, errors, logging, prelude as core_prelude};
 pub use runtime_status::{DynamicRuntimeStatus, runtime_status};

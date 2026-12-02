@@ -27,8 +27,8 @@ pub mod resource_layout;
 pub mod resource_manifest;
 pub mod resource_roots;
 pub mod resources;
-pub mod settings;
 pub mod toml_config;
+pub mod toml_lite;
 pub mod utils;
 
 // Re-export commonly used items at the core level
