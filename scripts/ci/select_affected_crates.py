@@ -28,6 +28,14 @@ WORKSPACE_WIDE_PATHS = {
 }
 
 
+# What xtask/src/preflight.rs mirrors: the Fast Gate workflows it reads and
+# the scripts its checks invoke.
+PREFLIGHT_MIRRORS = (
+    ".github/workflows/ci.yml", ".github/workflows/reusable-lint-format.yml",
+    ".github/workflows/reusable-run-tests.yml", "scripts/ci/",
+)
+
+
 def affected_packages(
     changed_paths: list[str], metadata: dict | None = None, root: Path = ROOT
 ) -> set[str]:
@@ -54,6 +62,13 @@ def affected_packages(
 
     owners: set[str] = set()
     full_workspace = False
+    # `cargo xtask preflight` replays these files' CI steps, and its tests
+    # fail when a step drifts from what it runs (#1541 added an env var to the
+    # nextest step; only the merge queue noticed). Added to, not instead of,
+    # whatever else the change selects.
+    preflight = "xtask" in packages and any(
+        path.strip().removeprefix("./").startswith(PREFLIGHT_MIRRORS) for path in changed_paths
+    )
 
     for raw_path in changed_paths:
         path = raw_path.strip().removeprefix("./")
@@ -108,6 +123,8 @@ def affected_packages(
         # core package floor. Unknown paths are handled by full_workspace.
         selected = CORE_FALLBACK & set(packages)
 
+    if preflight:
+        selected.add("xtask")
     return selected
 
 

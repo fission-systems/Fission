@@ -151,11 +151,50 @@ pub fn canonical_exports_sorted(binary: &LoadedBinary) -> Vec<&FunctionInfo> {
     binary.exports().collect()
 }
 
+/// An export implemented in another module (a PE forwarder).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExportForwarder<'a> {
+    pub name: &'a str,
+    /// Address of the forwarder string in this image.
+    pub address: u64,
+    /// `OTHERDLL.Function` or `OTHERDLL.#ordinal`, read from that string.
+    pub target: String,
+}
+
+/// Every forwarded export, by address. They are exports of this image without
+/// being functions of it, so [`canonical_exports_sorted`] (functions) leaves
+/// them out and export listings add them from here.
+pub fn canonical_export_forwarders(binary: &LoadedBinary) -> Vec<ExportForwarder<'_>> {
+    /// Longer than any `module.symbol` a linker writes; the string is
+    /// NUL-terminated and the read stops there.
+    const MAX_FORWARDER: usize = 512;
+    binary
+        .loader_symbols
+        .iter()
+        .filter(|symbol| symbol.kind == super::LoaderSymbolKind::ExportForwarder)
+        .map(|symbol| {
+            // Cut short at the section's end rather than refused there.
+            let available = binary
+                .view_bytes(symbol.address, MAX_FORWARDER)
+                .unwrap_or_default();
+            let end = available
+                .iter()
+                .position(|b| *b == 0)
+                .unwrap_or(available.len());
+            ExportForwarder {
+                name: &symbol.name,
+                address: symbol.address,
+                target: String::from_utf8_lossy(&available[..end]).into_owned(),
+            }
+        })
+        .collect()
+}
+
 pub fn canonical_view_counts(binary: &LoadedBinary) -> CanonicalViewCounts {
     CanonicalViewCounts {
         functions: canonical_functions_sorted(binary).len(),
         imports: canonical_imports_sorted(binary).len(),
-        exports: canonical_exports_sorted(binary).len(),
+        exports: canonical_exports_sorted(binary).len() + canonical_export_forwarders(binary).len(),
     }
 }
 

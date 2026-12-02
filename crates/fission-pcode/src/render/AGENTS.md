@@ -16,6 +16,7 @@ render/
 ├── printer/         # C print (shared walk; profile sugar)
 ├── presentation/    # HIR-only tree polish (apply_hir_presentation)
 │   └── mod.rs
+├── lang/            # output language: C printer, or neutral walk + Go/Rust emitter
 ├── layered.rs       # final-surface print + global/aggregate decls
 ├── globals.rs       # pre-print global symbol access recovery
 └── pipeline.rs      # thin facade re-exporting layered + globals
@@ -26,6 +27,7 @@ render/
 | `layer` | Print profiles + line-mapping type |
 | `printer` | C text emission (`PrintProfile::Nir` is the mechanical print used by tests; `Hir` is the output) |
 | `presentation` | Readability-only tree polish before HIR print |
+| `lang` | `render_final_surface`: prints the presented tree in `options.output_language`. C is the existing printer and must stay byte-identical; other languages share `walk.rs` (explicit break/continue scopes, case fall-through) and may not reorder or duplicate an evaluation |
 | `layered` | `render_pseudocode_with_provenance` (the one output surface) + print-time decls/stubs |
 | `globals` | `recover_global_symbol_accesses` (address→name rewrites) |
 | `pipeline` | Facade only — prefer importing from `crate::render` |

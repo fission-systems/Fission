@@ -173,6 +173,8 @@ pub fn cleanup_func_stmt_list(func: &mut PreHirFunction) {
     let defined_labels: HashSet<String> = crate::cleanup::utils::collect_defined_labels(&func.body)
         .into_iter()
         .collect();
+    let mut address_taken = HashSet::default();
+    crate::global_opt::collect_address_taken_in_func(func, &mut address_taken);
     cleanup_stmt_list_with_options_and_preserved(
         &mut func.body,
         &func.name,
@@ -184,6 +186,7 @@ pub fn cleanup_func_stmt_list(func: &mut PreHirFunction) {
         &preserved_temps,
         Some(&global_refs),
         Some(&defined_labels),
+        &address_taken,
     );
 }
 
@@ -983,6 +986,63 @@ mod tests {
         );
     }
 
+    /// `p` points at `a` only through a binding initializer, and the loop body
+    /// never mentions `&a`. The condexe pass runs on that body before the top
+    /// list, so the driver must hand it the function's address-taken set:
+    /// `if (a) { *p = 0; h(); g(); }` would skip `g()` after `*p = 0` cleared `a`.
+    #[test]
+    fn cleanup_func_stmt_list_gives_nested_condexe_the_function_address_taken_set() {
+        let u32_ty = || NirType::Int {
+            bits: 32,
+            signed: false,
+        };
+        let call = |target: &str| {
+            PreHirStmt::Expr(PreHirExpr::Call {
+                origin: None,
+                target: target.to_string(),
+                args: Vec::new(),
+                ty: u32_ty(),
+            })
+        };
+        let guard = |body: Vec<PreHirStmt>| PreHirStmt::If {
+            cond: PreHirExpr::Var("a".to_string()),
+            then_body: body.into(),
+            else_body: Vec::new().into(),
+        };
+        let mut func = empty_func();
+        func.locals = vec![PreHirBinding {
+            name: "p".to_string(),
+            ty: u32_ty(),
+            surface_type_name: None,
+            origin: None,
+            initializer: Some(PreHirExpr::AddressOfLocal("a".to_string())),
+        }];
+        func.body = vec![PreHirStmt::While {
+            cond: PreHirExpr::Var("c".to_string()),
+            body: vec![
+                guard(vec![
+                    PreHirStmt::Assign {
+                        lhs: PreHirLValue::Deref {
+                            ptr: Box::new(PreHirExpr::Var("p".to_string())),
+                            ty: u32_ty(),
+                        },
+                        rhs: PreHirExpr::Const(0, u32_ty()),
+                    },
+                    call("h"),
+                ]),
+                guard(vec![call("g")]),
+            ]
+            .into(),
+        }];
+
+        cleanup_func_stmt_list(&mut func);
+
+        let PreHirStmt::While { body, .. } = &func.body[0] else {
+            panic!("loop lost: {:#?}", func.body);
+        };
+        assert_eq!(body.len(), 2, "the two guards were merged: {body:#?}");
+    }
+
     /// A copy made inside one branch and read again after the branch: the
     /// later read keeps the copy alive, so it must not be folded into the
     /// branch's own condition and deleted.
@@ -1119,6 +1179,8 @@ pub fn run_cleanup_family_passes(
             wave_stats::add_cleanup_stmt_fold(1);
             changed |= run_pass_logged(func, &format!("cleanup_stmt_fold_{stage}"), perf, |f| {
                 let before = hir_shape(f);
+                let mut address_taken = HashSet::default();
+                crate::global_opt::collect_address_taken_in_func(f, &mut address_taken);
                 cleanup_stmt_list_with_options(
                     &mut f.body,
                     &f.name,
@@ -1127,6 +1189,7 @@ pub fn run_cleanup_family_passes(
                         include_boundary_labels: false,
                         round_limit: budget.round_limit,
                     },
+                    &address_taken,
                 );
                 before != hir_shape(f)
             });
@@ -1653,6 +1716,10 @@ struct CleanupStmtOptions {
 
 fn cleanup_stmt_list(stmts: &mut Vec<PreHirStmt>, func_name: &str, depth: usize) {
     let preserved_temps = HashSet::default();
+    // Whole-list facts, computed once here: the recursion below hands them to
+    // every nested list, which cannot see a `&local` taken outside itself.
+    let mut address_taken = HashSet::default();
+    crate::global_opt::collect_address_taken_in_stmts(stmts, &mut address_taken);
     let global_refs = if depth == 0 {
         let mut refs = crate::cleanup::utils::collect_referenced_labels(stmts);
         PROTECTED_LSDA_LABELS.with(|protected| {
@@ -1678,6 +1745,7 @@ fn cleanup_stmt_list(stmts: &mut Vec<PreHirStmt>, func_name: &str, depth: usize)
         &preserved_temps,
         global_refs.as_ref(),
         defined_labels.as_ref(),
+        &address_taken,
     );
 }
 
@@ -1686,6 +1754,7 @@ fn cleanup_stmt_list_with_options(
     func_name: &str,
     depth: usize,
     options: CleanupStmtOptions,
+    address_taken: &HashSet<String>,
 ) {
     let preserved_temps = HashSet::default();
     let global_refs = if depth == 0 {
@@ -1710,6 +1779,7 @@ fn cleanup_stmt_list_with_options(
         &preserved_temps,
         global_refs.as_ref(),
         defined_labels.as_ref(),
+        &address_taken,
     );
 }
 
@@ -1721,6 +1791,7 @@ fn cleanup_stmt_list_with_options_and_preserved(
     preserved_temps: &HashSet<&str>,
     global_refs: Option<&HashSet<String>>,
     defined_labels: Option<&HashSet<String>>,
+    address_taken: &HashSet<String>,
 ) {
     for stmt in stmts.iter_mut() {
         normalize_stmt(stmt);
@@ -1735,6 +1806,7 @@ fn cleanup_stmt_list_with_options_and_preserved(
                 preserved_temps,
                 global_refs,
                 defined_labels,
+                address_taken,
             ),
             PreHirStmt::For {
                 init, update, body, ..
@@ -1749,6 +1821,7 @@ fn cleanup_stmt_list_with_options_and_preserved(
                             preserved_temps,
                             global_refs,
                             defined_labels,
+                            address_taken,
                         );
                     }
                 }
@@ -1762,6 +1835,7 @@ fn cleanup_stmt_list_with_options_and_preserved(
                             preserved_temps,
                             global_refs,
                             defined_labels,
+                            address_taken,
                         );
                     }
                 }
@@ -1773,6 +1847,7 @@ fn cleanup_stmt_list_with_options_and_preserved(
                     preserved_temps,
                     global_refs,
                     defined_labels,
+                    address_taken,
                 )
             }
             PreHirStmt::If {
@@ -1788,6 +1863,7 @@ fn cleanup_stmt_list_with_options_and_preserved(
                     preserved_temps,
                     global_refs,
                     defined_labels,
+                    address_taken,
                 );
                 cleanup_stmt_list_with_options_and_preserved(
                     std::rc::Rc::<Vec<PreHirStmt>>::make_mut(else_body),
@@ -1797,6 +1873,7 @@ fn cleanup_stmt_list_with_options_and_preserved(
                     preserved_temps,
                     global_refs,
                     defined_labels,
+                    address_taken,
                 );
             }
             PreHirStmt::Switch { cases, default, .. } => {
@@ -1809,6 +1886,7 @@ fn cleanup_stmt_list_with_options_and_preserved(
                         preserved_temps,
                         global_refs,
                         defined_labels,
+                        address_taken,
                     );
                 }
                 cleanup_stmt_list_with_options_and_preserved(
@@ -1819,6 +1897,7 @@ fn cleanup_stmt_list_with_options_and_preserved(
                     preserved_temps,
                     global_refs,
                     defined_labels,
+                    address_taken,
                 );
             }
             PreHirStmt::Assign { .. }
@@ -1916,7 +1995,7 @@ fn cleanup_stmt_list_with_options_and_preserved(
             changed = true;
             last_changed_pass = Some("conditional_select_pass");
         }
-        if apply_condexe_folding_pass(stmts) {
+        if apply_condexe_folding_pass(stmts, address_taken) {
             changed = true;
             last_changed_pass = Some("apply_condexe_folding_pass");
         }

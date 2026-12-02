@@ -324,3 +324,292 @@ fn exhaustive_u8_shift_folding_matches_pcode_semantics() {
         }
     }
 }
+
+#[test]
+fn def_use_sright_large_shift_count_preserves_sign_fill_in_nz_and_consume_masks() {
+    let y = vn(0x10, 1);
+    let m = vn(0x11, 1);
+    let s = vn(0x12, 1);
+    let r = vn(0x13, 1);
+
+    // m = y:1 & 0x80; s = m s>> 0x1_0000_0000:8; r = s & 0x7F; return r
+    let nz_ops = vec![
+        op(
+            0,
+            PcodeOpcode::IntAnd,
+            m.clone(),
+            vec![y, Varnode::constant(0x80, 1)],
+        ),
+        op(
+            1,
+            PcodeOpcode::IntSRight,
+            s.clone(),
+            vec![m, Varnode::constant(0x1_0000_0000, 8)],
+        ),
+        op(
+            2,
+            PcodeOpcode::IntAnd,
+            r.clone(),
+            vec![s.clone(), Varnode::constant(0x7F, 1)],
+        ),
+        ret(3, r.clone()),
+    ];
+    let nz_func = single_block(nz_ops.clone());
+    let mut nz_tracker = DefUseTracker::new();
+    nz_tracker.build(&nz_func);
+    assert_eq!(
+        nz_tracker.get_nz_mask(&s),
+        0xFF,
+        "sign fill must keep all bits of s:1 potentially non-zero"
+    );
+    let optimized_nz = optimize_ops(nz_ops);
+    let final_ret = optimized_nz
+        .iter()
+        .find(|o| o.opcode == PcodeOpcode::Return)
+        .expect("return op");
+    assert!(
+        !final_ret.inputs[0].is_zero(),
+        "r = (y:1 & 0x80 s>> 0x1_0000_0000) & 0x7F must not fold to 0: {optimized_nz:?}"
+    );
+
+    // b = x:1 | 0x80; s = b s>> 0x1_0000_0000:8; r = s & 0x01; return r
+    let x = vn(0x20, 1);
+    let b = vn(0x21, 1);
+    let s2 = vn(0x22, 1);
+    let r2 = vn(0x23, 1);
+    let consume_ops = vec![
+        op(
+            0,
+            PcodeOpcode::IntOr,
+            b.clone(),
+            vec![x, Varnode::constant(0x80, 1)],
+        ),
+        op(
+            1,
+            PcodeOpcode::IntSRight,
+            s2.clone(),
+            vec![b.clone(), Varnode::constant(0x1_0000_0000, 8)],
+        ),
+        op(
+            2,
+            PcodeOpcode::IntAnd,
+            r2.clone(),
+            vec![s2, Varnode::constant(0x01, 1)],
+        ),
+        ret(3, r2),
+    ];
+    let consume_func = single_block(consume_ops.clone());
+    let mut consume_tracker = DefUseTracker::new();
+    consume_tracker.build(&consume_func);
+    assert_ne!(
+        consume_tracker.get_consume_mask(&b) & 0x80,
+        0,
+        "consuming low bit of s2 after saturating arithmetic shift consumes b's sign bit"
+    );
+    let optimized_consume = optimize_ops(consume_ops);
+    assert!(
+        optimized_consume
+            .iter()
+            .any(|o| o.opcode == PcodeOpcode::IntOr),
+        "IntOr setting sign bit 0x80 must not be eliminated by dead-bit elimination: {optimized_consume:?}"
+    );
+}
+
+#[test]
+fn def_use_wide_shifts_and_subpiece_stay_conservative() {
+    let v = vn(0x10, 16);
+    let r_shr = vn(0x20, 16);
+    let r_shl = vn(0x30, 16);
+    let out8 = vn(0x40, 8);
+
+    // 1. out:16 = v:16 >> 64 (must keep nz_mask = u64::MAX and consume_mask(&v) = u64::MAX)
+    let func_shr = single_block(vec![
+        op(
+            0,
+            PcodeOpcode::IntRight,
+            r_shr.clone(),
+            vec![v.clone(), Varnode::constant(64, 4)],
+        ),
+        ret(1, r_shr.clone()),
+    ]);
+    let mut tracker_shr = DefUseTracker::new();
+    tracker_shr.build(&func_shr);
+    assert_eq!(tracker_shr.get_nz_mask(&r_shr), u64::MAX);
+    assert_eq!(tracker_shr.get_consume_mask(&v), u64::MAX);
+
+    // 2. out:16 = v:16 << 64 (must keep nz_mask = u64::MAX and consume_mask(&v) = u64::MAX)
+    let func_shl = single_block(vec![
+        op(
+            0,
+            PcodeOpcode::IntLeft,
+            r_shl.clone(),
+            vec![v.clone(), Varnode::constant(64, 4)],
+        ),
+        ret(1, r_shl.clone()),
+    ]);
+    let mut tracker_shl = DefUseTracker::new();
+    tracker_shl.build(&func_shl);
+    assert_eq!(tracker_shl.get_nz_mask(&r_shl), u64::MAX);
+    assert_eq!(tracker_shl.get_consume_mask(&v), u64::MAX);
+
+    // 3. out:8 = SubPiece(v:16, 0x1_0000_0000:8) must not wrap offset to 0.
+    let func_sub = single_block(vec![
+        op(
+            0,
+            PcodeOpcode::SubPiece,
+            out8.clone(),
+            vec![v.clone(), Varnode::constant(0x1_0000_0000, 8)],
+        ),
+        ret(1, out8),
+    ]);
+    let mut tracker_sub = DefUseTracker::new();
+    tracker_sub.build(&func_sub);
+    assert_eq!(tracker_sub.get_consume_mask(&v), u64::MAX);
+}
+
+#[test]
+fn def_use_reads_narrow_shift_counts_at_declared_width() {
+    let x = vn(0x10, 1);
+    let r_zero = vn(0x11, 1);
+    let r_neg = vn(0x12, 1);
+
+    // Varnode::constant(0x100, 1) has value 0 at declared 1-byte width.
+    // Varnode::constant(-1, 1) has value 255 (>= 8) at declared 1-byte width.
+    let func = single_block(vec![
+        op(
+            0,
+            PcodeOpcode::IntSRight,
+            r_zero.clone(),
+            vec![x.clone(), Varnode::constant(0x100, 1)],
+        ),
+        op(
+            1,
+            PcodeOpcode::IntRight,
+            r_neg.clone(),
+            vec![x, Varnode::constant(-1, 1)],
+        ),
+        ret(2, r_neg.clone()),
+    ]);
+    let mut tracker = DefUseTracker::new();
+    tracker.build(&func);
+    assert_eq!(tracker.get_nz_mask(&r_zero), 0xFF);
+    assert_eq!(tracker.get_nz_mask(&r_neg), 0);
+}
+
+fn eval_u8_shift(opcode: PcodeOpcode, val: u8, raw_shift: i64, shift_size: u32) -> u8 {
+    let eff_shift = match shift_size {
+        1 => (raw_shift as u64) & 0xFF,
+        4 => (raw_shift as u64) & 0xFFFF_FFFF,
+        _ => raw_shift as u64,
+    };
+    match opcode {
+        PcodeOpcode::IntLeft => {
+            if eff_shift >= 8 {
+                0
+            } else {
+                val.wrapping_shl(eff_shift as u32)
+            }
+        }
+        PcodeOpcode::IntRight => {
+            if eff_shift >= 8 {
+                0
+            } else {
+                val.wrapping_shr(eff_shift as u32)
+            }
+        }
+        PcodeOpcode::IntSRight => {
+            if eff_shift >= 8 {
+                if (val as i8) < 0 { 0xFF } else { 0 }
+            } else {
+                ((val as i8) >> (eff_shift as u32)) as u8
+            }
+        }
+        _ => unreachable!(),
+    }
+}
+
+#[test]
+fn exhaustive_u8_def_use_shift_masks_are_sound() {
+    let in_masks: &[u8] = &[0x00, 0x01, 0x7F, 0x80, 0xFF];
+    let out_consumes: &[u8] = &[0x01, 0x0F, 0x7F, 0x80, 0xFF];
+    let opcodes = [
+        PcodeOpcode::IntLeft,
+        PcodeOpcode::IntRight,
+        PcodeOpcode::IntSRight,
+    ];
+    let shift_counts: &[(i64, u32)] = &[
+        (0, 1),
+        (1, 1),
+        (7, 1),
+        (8, 1),
+        (0x100, 1),
+        (-1, 1),
+        (32, 4),
+        (64, 4),
+        (0x1_0000_0000, 8),
+        (-1, 8),
+    ];
+
+    let y = vn(0x10, 1);
+    let m = vn(0x11, 1);
+    let s = vn(0x12, 1);
+    let r = vn(0x13, 1);
+
+    for &in_mask in in_masks {
+        for &out_consume in out_consumes {
+            for &opcode in &opcodes {
+                for &(raw_shift, shift_size) in shift_counts {
+                    let func = single_block(vec![
+                        op(
+                            0,
+                            PcodeOpcode::IntAnd,
+                            m.clone(),
+                            vec![y.clone(), Varnode::constant(i64::from(in_mask), 1)],
+                        ),
+                        op(
+                            1,
+                            opcode,
+                            s.clone(),
+                            vec![m.clone(), Varnode::constant(raw_shift, shift_size)],
+                        ),
+                        op(
+                            2,
+                            PcodeOpcode::IntAnd,
+                            r.clone(),
+                            vec![s.clone(), Varnode::constant(i64::from(out_consume), 1)],
+                        ),
+                        ret(3, r.clone()),
+                    ]);
+                    let mut tracker = DefUseTracker::new();
+                    tracker.build(&func);
+                    let nz_s = (tracker.get_nz_mask(&s) & 0xFF) as u8;
+                    let consume_m = (tracker.get_consume_mask(&m) & 0xFF) as u8;
+
+                    for val in 0u8..=255 {
+                        let m_val = val & in_mask;
+                        let s_val = eval_u8_shift(opcode, m_val, raw_shift, shift_size);
+                        assert_eq!(
+                            s_val & !nz_s,
+                            0,
+                            "nz_mask unsound for {opcode:?} in_mask={in_mask:#x} shift=({raw_shift},{shift_size}) val={val:#x}: s_val={s_val:#x} nz={nz_s:#x}"
+                        );
+
+                        for bit in 0u8..8 {
+                            if (consume_m & (1u8 << bit)) == 0 {
+                                let flipped = val ^ (1u8 << bit);
+                                let s_flipped =
+                                    eval_u8_shift(opcode, flipped, raw_shift, shift_size);
+                                let s_orig = eval_u8_shift(opcode, val, raw_shift, shift_size);
+                                assert_eq!(
+                                    s_orig & out_consume,
+                                    s_flipped & out_consume,
+                                    "consume_mask unsound for {opcode:?} out_consume={out_consume:#x} shift=({raw_shift},{shift_size}) val={val:#x} bit={bit}: consume={consume_m:#x}"
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,10 @@
+{
+  "accepts": [
+    "c0ld-st0rage-is-not-a-plan"
+  ],
+  "rejects": [
+    "c0ld-st0rage-is-not-a-plaX",
+    ""
+  ],
+  "success_text": "vault open"
+}

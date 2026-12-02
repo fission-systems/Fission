@@ -11,6 +11,7 @@
 //!        ├── layer        dual-surface contracts
 //!        ├── printer      C print (Nir / Hir profiles)
 //!        ├── presentation HIR-only tree polish
+//!        ├── lang         output language: C printer or a neutral walk + emitter
 //!        └── pipeline     single-surface render orchestration
 //! ```
 
@@ -49,6 +50,7 @@ pub(crate) fn expr_type(expr: &HirExpr) -> NirType {
 }
 
 mod globals;
+mod lang;
 mod layer;
 mod layered;
 /// Facade re-exports for layered print + global recovery (see `pipeline.rs`).
@@ -57,6 +59,8 @@ mod presentation;
 mod printer;
 mod variables;
 
+pub(crate) use lang::render_final_surface;
+pub use lang::{OutputLanguage, UnsupportedOutputLanguage, output_language_available};
 pub use layer::{PrintProfile, RecoveredLineMapping};
 
 #[cfg(test)]
@@ -73,7 +77,8 @@ pub(crate) use printer::{
 };
 pub(crate) use variables::recovered_variables_with_instruction_addresses;
 pub use variables::{
-    RecoveredTypeField, RecoveredTypeShape, RecoveredVariable, recovered_variables,
+    RecoveredTypeEvidence, RecoveredTypeField, RecoveredTypeShape, RecoveredVariable,
+    recovered_variables,
 };
 
 pub use layered::PrintedGlobal;

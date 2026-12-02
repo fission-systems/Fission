@@ -197,6 +197,16 @@ class VerifyGateTests(unittest.TestCase):
                 vg.run_one(Path("fission_cli"), fixture, ws.out, timeout=5)
         self.assertEqual(calls[0][-2:], ["--runs", "16"])
         self.assertNotIn("--runs", calls[1])
+        self.assertNotIn("--resource-root", calls[1])
+
+    def test_a_resource_root_is_a_global_flag_before_the_subcommand(self):
+        ws = Workspace(self)
+        calls = []
+        with mock.patch.object(vg.subprocess, "run", lambda command, **kw: calls.append(command) or mock.Mock(returncode=0)), \
+                mock.patch.object(vg, "REPO_ROOT", Path(__file__).resolve().parents[2]):
+            vg.run_one(Path("fission_cli"), vg.Fixture(BIN, "x86_64"), ws.out, timeout=5,
+                       resource_root=Path("/base/utils"))
+        self.assertEqual(calls[0][:4], ["fission_cli", "--resource-root", "/base/utils", "verify"])
 
     def test_the_checked_in_manifest_and_baseline_parse_and_name_real_fixtures(self):
         fixtures = vg.read_manifest(vg.REPO_ROOT / ".github" / "verify-gate" / "manifest.txt")

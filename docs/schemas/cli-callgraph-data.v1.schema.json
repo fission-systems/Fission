@@ -1,0 +1,52 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://fission.sh/schemas/cli-callgraph-data.v1.schema.json",
+  "title": "fission_cli callgraph data (v1)",
+  "description": "Typed `data` payload emitted by `fission_cli callgraph --json` and `fission_cli --contract v1 callgraph`.",
+  "type": "object",
+  "required": [
+    "analysis",
+    "edges",
+    "function_count",
+    "node_count",
+    "nodes",
+    "selected_function",
+    "total_call_sites"
+  ],
+  "properties": {
+    "analysis": {
+      "type": "object",
+      "required": ["layers"],
+      "properties": {
+        "layers": {
+          "type": "array",
+          "items": { "type": "object" }
+        }
+      },
+      "additionalProperties": true
+    },
+    "edges": {
+      "type": "array",
+      "items": { "type": "object" }
+    },
+    "function_count": { "type": "integer", "minimum": 0 },
+    "node_count": { "type": "integer", "minimum": 0 },
+    "nodes": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["address", "name", "callers", "callees"],
+        "properties": {
+          "address": { "type": "string" },
+          "name": { "type": "string" },
+          "callers": { "type": "array" },
+          "callees": { "type": "array" }
+        },
+        "additionalProperties": true
+      }
+    },
+    "selected_function": { "type": ["string", "null"] },
+    "total_call_sites": { "type": "integer", "minimum": 0 }
+  },
+  "additionalProperties": true
+}
