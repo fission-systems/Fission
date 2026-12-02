@@ -1152,14 +1152,20 @@ fn plan_register_writes(
         });
     }
 
-    let target_pc = reconcile_pc_write(
-        emu,
-        regs.pc,
-        pc_slot,
-        ram_space,
-        &planned_bytes,
-        &mut writes,
-    )?;
+    // A raw snapshot's named PC is part of the captured register storage.
+    // Its separate PC field selects where execution resumes.
+    let target_pc = if regs.has_raw_pc_register() {
+        regs.pc
+    } else {
+        reconcile_pc_write(
+            emu,
+            regs.pc,
+            pc_slot,
+            ram_space,
+            &planned_bytes,
+            &mut writes,
+        )?
+    };
     Ok(PlannedRegisterBatch {
         writes,
         pc: target_pc,
