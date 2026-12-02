@@ -38,6 +38,8 @@ pub struct OneShotArgs {
     pub profile: Option<String>,
     /// Deprecated and ignored: there is a single output surface (HIR).
     pub layer: Option<String>,
+    /// `decomp --lang`: the syntax the output surface is printed in.
+    pub output_language: fission_decompiler::OutputLanguage,
     /// Also capture/emit the pre-structuring snapshot carried by the typed
     /// render result (`decomp --prehir`).
     pub prehir: bool,
@@ -170,6 +172,7 @@ impl Default for OneShotArgs {
             compiler_id: None,
             profile: None,
             layer: None,
+            output_language: fission_decompiler::OutputLanguage::C,
             prehir: false,
             engine: None,
             output: None,

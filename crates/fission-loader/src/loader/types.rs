@@ -350,6 +350,10 @@ pub struct FunctionCandidateInfo {
 pub enum LoaderSymbolKind {
     CodeLabel,
     Data,
+    /// An export implemented in another module: the address is that of the
+    /// forwarder string (`OTHERDLL.Function`), which names where it lives.
+    /// Not code, so never a function of this image.
+    ExportForwarder,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Archive, Deserialize, Serialize)]

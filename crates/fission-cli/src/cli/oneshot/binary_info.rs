@@ -1,7 +1,8 @@
 use fission_loader::detector;
 use fission_loader::loader::containers::archive::{ArchiveMember, ArchiveMemberKind};
 use fission_loader::loader::function_view::{
-    canonical_exports_sorted, canonical_imports_sorted, canonical_view_counts,
+    canonical_export_forwarders, canonical_exports_sorted, canonical_imports_sorted,
+    canonical_view_counts,
 };
 use fission_loader::loader::{FunctionInfo, LoadedBinary};
 use fission_static::analysis::build_xref_index;
@@ -559,6 +560,9 @@ pub(super) fn print_imports(binary: &LoadedBinary, with_xrefs: bool, json: bool)
 pub(super) fn print_exports(binary: &LoadedBinary, json: bool) -> io::Result<()> {
     let mut stdout = io::stdout().lock();
     let exports: Vec<&FunctionInfo> = canonical_exports_sorted(binary);
+    // Exports implemented in another module (PE forwarders): exported names
+    // all the same, so they are listed, after the code exports.
+    let forwarders = canonical_export_forwarders(binary);
 
     if json {
         let funcs: Vec<serde_json::Value> = exports
@@ -576,6 +580,20 @@ pub(super) fn print_exports(binary: &LoadedBinary, json: bool) -> io::Result<()>
                     "thunk_target": f.thunk_target.map(|target| format!("0x{target:x}")),
                 })
             })
+            .chain(forwarders.iter().map(|forwarder| {
+                serde_json::json!({
+                    "address": format!("0x{:x}", forwarder.address),
+                    "name": forwarder.name,
+                    "size": 0,
+                    "origin": "pe-export-table",
+                    "kind": "export_forwarder",
+                    "source_section": null,
+                    "external_library": forwarder.target.split_once('.').map(|(module, _)| module),
+                    "forwarded_to": forwarder.target,
+                    "is_thunk_like": false,
+                    "thunk_target": null,
+                })
+            }))
             .collect();
         writeln!(
             stdout,
@@ -595,6 +613,13 @@ pub(super) fn print_exports(binary: &LoadedBinary, json: bool) -> io::Result<()>
                 "  0x{:012x}  {:>6}  {}",
                 func.address, func.size, func.name
             )?;
+        }
+        if !forwarders.is_empty() {
+            writeln!(stdout)?;
+            writeln!(stdout, "Forwarded Exports ({}):", forwarders.len())?;
+            for forwarder in &forwarders {
+                writeln!(stdout, "  {} -> {}", forwarder.name, forwarder.target)?;
+            }
         }
     }
     Ok(())

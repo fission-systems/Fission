@@ -1,0 +1,25 @@
+{
+  "compiler": "zig 0.15.2",
+  "targets": {
+    "serial_check": {
+      "file": "serial_check/serial_check.elf",
+      "sha256": "90720aa58e5f6fb2849921ed21d5a080f220f0f75a1cc11108119fc281737510",
+      "flags": "-target x86_64-linux-gnu.2.28 -fno-pie -no-pie -Wl,--build-id=none -fno-ident -g0 -O2"
+    },
+    "vault": {
+      "file": "vault/vault.elf",
+      "sha256": "ec8ebd946c445d2c50a57202711351e877f5ae8f6b4dc258e13fe4bacef94d1b",
+      "flags": "-target x86_64-linux-gnu.2.28 -fno-pie -no-pie -Wl,--build-id=none -fno-ident -g0 -O1"
+    },
+    "frame_parser": {
+      "file": "frame_parser/frame_parser.elf",
+      "sha256": "f9e5571b76a7c65577196b54dd7c63b585052ef3ad066a72afa279dedc1f55ca",
+      "flags": "-target x86_64-linux-gnu.2.28 -fno-pie -no-pie -Wl,--build-id=none -fno-ident -g0 -O2"
+    },
+    "tiny_vm": {
+      "file": "tiny_vm/tiny_vm.elf",
+      "sha256": "f22203ec583fc878ff30bbdb20aaecc5a5fc0f7cd3fd51e3d95c8487717253ae",
+      "flags": "-target x86_64-linux-gnu.2.28 -fno-pie -no-pie -Wl,--build-id=none -fno-ident -g0 -O2"
+    }
+  }
+}

@@ -146,6 +146,8 @@ fn x86_32_to_x86_64(number: u64) -> Option<u64> {
         49 | 201 => 107, // geteuid / geteuid32
         50 | 202 => 108, // getegid / getegid32
         54 => 16,        // ioctl
+        64 => 110,       // getppid
+        65 => 111,       // getpgrp
         78 => 96,        // gettimeofday
         90 | 192 => 9,   // mmap / mmap2
         91 => 11,        // munmap
@@ -155,7 +157,9 @@ fn x86_32_to_x86_64(number: u64) -> Option<u64> {
         120 => 56,       // clone
         122 => 63,       // uname
         125 => 10,       // mprotect
+        132 => 121,      // getpgid
         146 => 20,       // writev
+        147 => 124,      // getsid
         158 => 24,       // sched_yield
         174 => 13,       // rt_sigaction
         175 => 14,       // rt_sigprocmask
@@ -165,6 +169,7 @@ fn x86_32_to_x86_64(number: u64) -> Option<u64> {
         252 => 231,      // exit_group
         258 => 218,      // set_tid_address
         265 => 228,      // clock_gettime
+        270 => 234,      // tgkill
         295 => 257,      // openat
         300 => 262,      // fstatat64
         305 => 267,      // readlinkat
@@ -192,6 +197,8 @@ fn arm32_to_x86_64(number: u64) -> Option<u64> {
         49 | 201 => 107, // geteuid / geteuid32
         50 | 202 => 108, // getegid / getegid32
         54 => 16,        // ioctl
+        64 => 110,       // getppid
+        65 => 111,       // getpgrp
         78 => 96,        // gettimeofday
         91 => 11,        // munmap
         108 | 197 => 5,  // fstat / fstat64
@@ -200,7 +207,9 @@ fn arm32_to_x86_64(number: u64) -> Option<u64> {
         120 => 56,       // clone
         122 => 63,       // uname
         125 => 10,       // mprotect
+        132 => 121,      // getpgid
         146 => 20,       // writev
+        147 => 124,      // getsid
         158 => 24,       // sched_yield
         174 => 13,       // rt_sigaction
         175 => 14,       // rt_sigprocmask
@@ -211,6 +220,7 @@ fn arm32_to_x86_64(number: u64) -> Option<u64> {
         248 => 231,      // exit_group
         256 => 218,      // set_tid_address
         263 => 228,      // clock_gettime
+        268 => 234,      // tgkill
         322 => 257,      // openat
         327 => 262,      // fstatat64
         332 => 267,      // readlinkat
@@ -244,12 +254,16 @@ fn generic_to_x86_64(number: u64) -> Option<u64> {
         124 => 24,  // sched_yield
         129 => 62,  // kill
         130 => 200, // tkill
+        131 => 234, // tgkill
         134 => 13,  // rt_sigaction
         135 => 14,  // rt_sigprocmask
         139 => 15,  // rt_sigreturn
+        155 => 121, // getpgid
+        156 => 124, // getsid
         160 => 63,  // uname
         169 => 96,  // gettimeofday
         172 => 39,  // getpid
+        173 => 110, // getppid
         174 => 102, // getuid
         175 => 107, // geteuid
         176 => 104, // getgid
@@ -306,8 +320,13 @@ mod tests {
         assert_eq!(arm32.canonical_number(54), Some(16)); // ioctl
         assert_eq!(arm32.canonical_number(192), Some(9)); // mmap2
         assert_eq!(arm32.canonical_number(248), Some(231)); // exit_group
-        // ARM32 getppid (64), dup2 (63), setpgid (57), ftruncate (93) must not map to asm-generic write/read/close/exit
-        assert_eq!(arm32.canonical_number(64), None);
+        assert_eq!(arm32.canonical_number(64), Some(110)); // getppid (not write=1)
+        assert_eq!(arm32.canonical_number(132), Some(121)); // getpgid
+        assert_eq!(arm32.canonical_number(147), Some(124)); // getsid
+        assert_eq!(arm32.canonical_number(268), Some(234)); // tgkill
+        assert_eq!(x86_32.canonical_number(64), Some(110)); // getppid
+        assert_eq!(x86_32.canonical_number(270), Some(234)); // tgkill
+        // ARM32 dup2 (63), setpgid (57), ftruncate (93) must not map to asm-generic read/close/exit
         assert_eq!(arm32.canonical_number(63), None);
         assert_eq!(arm32.canonical_number(57), None);
         assert_eq!(arm32.canonical_number(93), None);
@@ -321,6 +340,10 @@ mod tests {
         assert_eq!(abi.canonical_number(64), Some(1));
         assert_eq!(abi.canonical_number(93), Some(60)); // exit
         assert_eq!(abi.canonical_number(94), Some(231)); // exit_group
+        assert_eq!(abi.canonical_number(131), Some(234)); // tgkill
+        assert_eq!(abi.canonical_number(155), Some(121)); // getpgid
+        assert_eq!(abi.canonical_number(156), Some(124)); // getsid
+        assert_eq!(abi.canonical_number(173), Some(110)); // getppid
         assert_eq!(abi.canonical_number(220), Some(56)); // clone
         assert_eq!(abi.canonical_number(78), Some(267)); // readlinkat
         assert_eq!(abi.canonical_number(99), None); // set_robust_list stays ABI-specific
