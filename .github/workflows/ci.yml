@@ -117,7 +117,10 @@ jobs:
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           toolchain: stable
+      # Main only; pull requests and merge candidates restore main's entry.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Run documentation examples and validate JSON schemas
         run: |
           set -euo pipefail
@@ -139,7 +142,10 @@ jobs:
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           toolchain: stable
+      # Main only; pull requests and merge candidates restore main's entry.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Run native, emulated, HIR and Python comparisons
         run: |
           set -euo pipefail
@@ -420,6 +426,14 @@ jobs:
       suite: loader
       cli_artifact: fission-cli-linux-x64
 
+  # Mach-O: builds its own CLI on macOS, so it does not wait for release-cli.
+  loader-fixtures-macos:
+    needs: [changes]
+    if: needs.changes.outputs.run_loader_fixtures == 'true'
+    uses: ./.github/workflows/reusable-premerge.yml
+    with:
+      suite: loader-macos
+
   decomp-corpus:
     needs: [changes, release-cli]
     if: >-
@@ -600,6 +614,7 @@ jobs:
         native-diff,
         release-cli,
         loader-fixtures,
+        loader-fixtures-macos,
         decomp-corpus,
         verify-gate,
         package-check,
@@ -663,6 +678,7 @@ jobs:
           require_if "${{ needs.changes.outputs.run_solver_diff }}" "solver-diff" "${{ needs.solver-diff.result }}" || FAILED=1
           require_if "${{ needs.changes.outputs.run_native_diff }}" "native-diff" "${{ needs.native-diff.result }}" || FAILED=1
           require_if "${{ needs.changes.outputs.run_loader_fixtures }}" "loader-fixtures" "${{ needs.loader-fixtures.result }}" || FAILED=1
+          require_if "${{ needs.changes.outputs.run_loader_fixtures }}" "loader-fixtures-macos" "${{ needs.loader-fixtures-macos.result }}" || FAILED=1
           require_if "${{ needs.changes.outputs.run_decomp_corpus }}" "decomp-corpus" "${{ needs.decomp-corpus.result }}" || FAILED=1
           require_if "${{ needs.changes.outputs.run_release_cli }}" "Release CLI (shared)" "${{ needs.release-cli.result }}" || FAILED=1
           require_if "${{ needs.changes.outputs.run_verify_gate }}" "verify-gate" "${{ needs.verify-gate.result }}" || FAILED=1

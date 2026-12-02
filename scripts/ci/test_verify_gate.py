@@ -69,6 +69,32 @@ class VerifyGateTests(unittest.TestCase):
         self.assertIn(f"new divergence: {BIN} 0x401000 ground_truth", out)
         self.assertIn("--tier ground-truth", out)
 
+    def test_defect_evidence_holds_only_new_divergences(self):
+        ws = Workspace(self)
+        ws.baseline.write_text(f"{BIN} 0x401000 ground_truth #1 known\n")
+        ws.results(BIN, [record("0x401000", concrete="diverged", ground_truth="diverged"),
+                         record("0x401100", ground_truth="diverged"), record("0x401200")])
+        ws.results(OTHER, [record("0x401000")])
+        defects = ws.root / "defects"
+        stdout = io.StringIO()
+        with contextlib.redirect_stdout(stdout), mock.patch.dict(os.environ, {"GITHUB_STEP_SUMMARY": ""}):
+            vg.main(["check", "--manifest", str(ws.manifest), "--baseline", str(ws.baseline),
+                     "--out", str(ws.out), "--defects", str(defects)])
+        slug = vg.Fixture(BIN, "x86_64").slug
+        kept = [json.loads(line) for line in (defects / f"{slug}.verify.jsonl").read_text().splitlines()]
+        self.assertEqual([(r["address"], sorted(k for k in r if k in vg.TIERS)) for r in kept],
+                         [("0x401000", ["concrete"]), ("0x401100", ["ground_truth"])])
+        self.assertTrue((defects / f"{slug}.meta.json").exists())
+        self.assertFalse((defects / f"{vg.Fixture(OTHER, 'x86_64').slug}.meta.json").exists())
+        # sentry_defects.py, which reads them, sends one event per new divergence.
+        import sentry_defects as sd
+        ledger = sd.parse_verify(defects / f"{slug}.verify.jsonl", sd.RunContext.from_env({
+            "GITHUB_EVENT_NAME": "push", "GITHUB_REPOSITORY": "fission-systems/Fission",
+            "GITHUB_SHA": "0" * 39 + "1", "GITHUB_RUN_ID": "1", "GITHUB_REF": "refs/heads/main",
+            "GITHUB_REF_TYPE": "branch", "GITHUB_REF_NAME": "main"}), BIN, "x86_64")
+        self.assertEqual(sorted(d.repro_id for d in ledger.defects),
+                         [f"fixture:{BIN}@0x401000", f"fixture:{BIN}@0x401100"])
+
     def test_a_listed_divergence_passes(self):
         ws = Workspace(self)
         ws.baseline.write_text(f"{BIN} 0x401000 ground_truth #1 known\n")

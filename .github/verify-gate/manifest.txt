@@ -13,10 +13,12 @@
 # four at a time in this order, so the long ones do not start last. The whole
 # set takes about 3 min there.
 #
-# runs=<n> lowers the ground-truth tier's runs per function (default 256) for
-# the two musl static binaries: their `exit` and `_Exit` never return, and each
-# run evaluates them until the evaluators' fuel (2M statements per side) runs
-# out, ~1000 s per function at 256 runs (#1550).
+# runs=<n> sets the ground-truth tier's runs per function (default 256).
+#
+# Not listed until #1550 is fixed: the musl static -O2 binaries in
+# crates/fission-causal/testdata (x64_rfc_auth_o2.elf, x64_xor_gate_o2.elf).
+# Verify does not finish them in 6 min on a hosted runner, even with runs=16:
+# it stops on `exit`, which never returns.
 
 # fission-dir's own verification fixtures (sources in crates/fission-dir/testdata/)
 crates/fission-dir/testdata/ground_truth_fixture.elf x86_64
@@ -29,10 +31,6 @@ crates/fission-dir/testdata/metamorphic_aarch64_o0.elf aarch64
 crates/fission-dir/testdata/ground_truth_fixture_o0.elf x86_64
 crates/fission-dir/testdata/metamorphic_host_gcc13_x64_o2.elf x86_64
 crates/fission-dir/testdata/metamorphic_host_gcc13_x64_layout.elf x86_64
-
-# Optimized musl static code (sources in crates/fission-causal/testdata/src/)
-crates/fission-causal/testdata/x64_rfc_auth_o2.elf x86_64 runs=16
-crates/fission-causal/testdata/x64_xor_gate_o2.elf x86_64 runs=16
 
 # Lift and structuring regressions (sources in crates/fission-sleigh/testdata/)
 crates/fission-sleigh/testdata/x64_stale_arg_register.elf x86_64

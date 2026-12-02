@@ -54,6 +54,8 @@ jobs:
         with:
           shared-key: fission-lint-${{ runner.os }}
           cache-on-failure: true
+          # Main only; pull requests and merge candidates restore main's entry.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Check Rust formatting
         run: cargo fmt --all --check

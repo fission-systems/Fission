@@ -144,14 +144,16 @@ jobs:
           retention-days: 14
 
   fixtures:
-    if: inputs.suite == 'loader' || inputs.suite == 'decompiler'
+    # `loader` and `decompiler` run on Linux with the run's shared CLI;
+    # `loader-macos` builds its own and so does not wait for that build.
+    if: inputs.suite == 'loader' || inputs.suite == 'loader-macos' || inputs.suite == 'decompiler'
     name: Binary fixtures (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON(inputs.suite == 'loader' && '["ubuntu-latest","macos-latest"]' || '["ubuntu-latest"]') }}
+        os: ${{ fromJSON(inputs.suite == 'loader-macos' && '["macos-latest"]' || '["ubuntu-latest"]') }}
     env:
       FISSION_BENCHMARK_NO_CACHE: "1"
       # Optimized code with the checks a debug build has: integer overflow and
@@ -247,7 +249,7 @@ jobs:
           python3 scripts/ci/verify_gate.py run --cli "$RUNNER_TEMP/cli/fission_cli" --out verify-results
       - name: Compare with the baseline
         if: ${{ !cancelled() }}
-        run: python3 scripts/ci/verify_gate.py check --out verify-results
+        run: python3 scripts/ci/verify_gate.py check --out verify-results --defects verify-defects
       - name: Keep the results
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -257,12 +259,13 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
       # The defect-evidence- prefix is what the Sentry defect reporter reads
-      # (`*.verify.jsonl` + `.meta.json`, sentry_defects.py).
-      - name: Keep the results for the defect reporter
+      # (`*.verify.jsonl` + `.meta.json`, sentry_defects.py). Only new
+      # divergences: the baselined ones are tracked already.
+      - name: Keep new divergences for the defect reporter
         if: ${{ failure() && github.event_name != 'pull_request' }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: defect-evidence-verify-gate
-          path: verify-results
+          path: verify-defects
           if-no-files-found: ignore
           retention-days: 14

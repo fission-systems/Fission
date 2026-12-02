@@ -276,9 +276,38 @@ def cmd_check(args: argparse.Namespace) -> int:
         status = 1
     if status == 0:
         report.append(f"No new divergence; all {len(baseline)} baseline entries reproduce.")
+    if args.defects:
+        write_defects(args.out, args.defects, set(new))
     print("\n".join(report))
     write_summary(report)
     return status
+
+
+def write_defects(out: Path, defects: Path, new: set[tuple[str, str, str]]) -> None:
+    """Copy only the records of new divergences, without their baselined tiers.
+
+    The Sentry defect reporter sends every `diverged` tier it reads; handing it
+    the whole run would re-send every known divergence on each failure.
+    """
+    defects.mkdir(parents=True, exist_ok=True)
+    binaries = {binary for binary, _, _ in new}
+    for meta_path in sorted(out.glob("*.meta.json")):
+        meta = json.loads(meta_path.read_text())
+        if meta["binary"] not in binaries:
+            continue
+        jsonl = meta_path.with_name(meta_path.name[: -len(".meta.json")] + ".verify.jsonl")
+        kept = []
+        for line in jsonl.read_text().splitlines():
+            try:
+                record = json.loads(line)
+            except ValueError:
+                continue
+            address = record.get("address")
+            tiers = [t for t in TIERS if (meta["binary"], address, t) in new]
+            if tiers:
+                kept.append(json.dumps({k: v for k, v in record.items() if k not in TIERS or k in tiers}))
+        (defects / jsonl.name).write_text("".join(line + "\n" for line in kept))
+        (defects / meta_path.name).write_text(meta_path.read_text())
 
 
 def cmd_baseline(args: argparse.Namespace) -> int:
@@ -341,6 +370,8 @@ def main(argv: list[str] | None = None) -> int:
     check.add_argument("--manifest", type=Path, default=gate_dir / "manifest.txt")
     check.add_argument("--baseline", type=Path, default=gate_dir / "baseline.txt")
     check.add_argument("--out", type=Path, required=True)
+    check.add_argument("--defects", type=Path,
+                       help="write the records of new divergences here, for the Sentry defect reporter")
     check.set_defaults(func=cmd_check)
 
     base = sub.add_parser("baseline")

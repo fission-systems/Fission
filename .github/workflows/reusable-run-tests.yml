@@ -142,6 +142,15 @@ jobs:
           # cache entry and discarding the loser's artifacts.
           shared-key: fission-test-${{ runner.os }}-${{ inputs.profile }}${{ matrix.lane == 'extras' && '-extras' || '' }}
           cache-on-failure: true
+          # Saved from main only (pushes and the scheduled Heavy runs). On
+          # 2026-12-02 the repository cache was at 12-14 GB of 10 GB and a new
+          # entry was evicted within 40 min: 15 of 41 main merges in 30 h
+          # changed Cargo.lock, and each new lock hash made every pull request
+          # and merge-queue entry save its own 0.36-0.73 GB copy, which only it
+          # could read (a merge-queue ref is deleted after the merge). Pull
+          # requests restore main's newest entry by prefix; sccache still
+          # shares compiled crates across refs.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Install cargo-nextest
         # The extras lane runs nextest only through feature_suite.sh: the
