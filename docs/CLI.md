@@ -16,6 +16,8 @@ Run `fission_cli --help` for the installed command list and
 | Follow references and recognize functions | `xrefs`, `callgraph`, `identify`, `similar` |
 | Look up types, addresses and APIs | `types`, `whatis`, `api` |
 | Run and verify behavior | `debug`, `sandbox`, `call`, `verify` |
+| Record runtime evidence | `evidence` |
+| Experimental | `quotient` |
 | Save decisions and write a patched copy | `db`, `patch` |
 | Automate and inspect the installation | `inventory`, `script`, `resources`, `languages`, `schema`, `skill` |
 
@@ -361,6 +363,32 @@ when the function could not be hashed (too short, an unsupported operand
 shape, or a failed decode) -- the two causes of "no match" are different.
 
 ---
+
+## Script Command
+
+`script` runs a [Rhai](https://rhai.rs) script against one binary. A script
+reads the loaded inventory through `binary` (`path`, `format`, `image_base`,
+`entry_point`, `is_64bit`, `functions`, `imports`, `exports`, `sections`,
+`strings`, `read_bytes`) and records findings with `emit`, which `--json`
+prints as a list.
+
+```bash
+fission_cli script check --script scan.rhai
+fission_cli script run app.exe --script scan.rhai --json
+fission_cli script run app.elf --script trace.rhai --emulator --json
+```
+
+Without `--emulator` a script only reads the file. With it the binary is
+launched in the emulator, never natively, and the script also gets `machine`:
+breakpoints (`bp`, `rm_bp`), watchpoints (`watch`, `unwatch`), `resume`,
+`step`, `step_over`, `step_out`, registers (`pc`, `reg`, `regs`, `set_reg`),
+memory (`read`, `read_string`, `write`), `disasm`, `events` and `output`.
+`--emulator` needs a build with the default `debugger` feature.
+`--timeout-ms` bounds the wall-clock time; `--emulator` raises the default.
+
+Scripts cannot decompile or query xrefs; run those commands and feed their
+JSON to the script instead. `crates/fission-script/examples/list_imports.rhai`
+is a small example.
 
 ## Debug Command
 

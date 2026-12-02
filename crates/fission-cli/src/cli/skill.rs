@@ -51,19 +51,63 @@ mod tests {
         }
         let mut invocations = Vec::new();
         for line in lines {
-            let Some(at) = line.find("fission_cli") else {
+            let words = shell_words(&line);
+            // The command word is `fission_cli` or a path ending in it, not
+            // a flag's value (`--cli target/release/fission_cli`).
+            let Some(at) = words.iter().enumerate().position(|(i, word)| {
+                let word = word.trim_start_matches("$(");
+                let base = word.rsplit('/').next().unwrap_or(word);
+                matches!(base, "fission_cli" | "fission_cli.exe")
+                    && (i == 0 || !words[i - 1].starts_with('-'))
+            }) else {
                 continue;
             };
             let mut tokens = Vec::new();
-            for token in line[at + "fission_cli".len()..].split_whitespace() {
-                if matches!(token, "|" | ">" | ">>" | "&&" | "||" | ";") || token.starts_with('#') {
+            for token in &words[at + 1..] {
+                if matches!(token.as_str(), "|" | ">" | ">>" | "&&" | "||" | ";")
+                    || token.starts_with('#')
+                {
                     break;
                 }
-                tokens.push(token.to_string());
+                tokens.push(token.clone());
             }
             invocations.push(tokens);
         }
         invocations
+    }
+
+    /// Split a line into words the way a shell would for these examples:
+    /// whitespace separates, and single or double quotes keep a word together
+    /// (`--command 'modules --json'` is one value, not a `--json` flag).
+    fn shell_words(line: &str) -> Vec<String> {
+        let mut words = Vec::new();
+        let mut word = String::new();
+        let mut quote: Option<char> = None;
+        let mut in_word = false;
+        for c in line.chars() {
+            match quote {
+                Some(q) if c == q => quote = None,
+                Some(_) => word.push(c),
+                None if c == '\'' || c == '"' => {
+                    quote = Some(c);
+                    in_word = true;
+                }
+                None if c.is_whitespace() => {
+                    if in_word {
+                        words.push(std::mem::take(&mut word));
+                        in_word = false;
+                    }
+                }
+                None => {
+                    word.push(c);
+                    in_word = true;
+                }
+            }
+        }
+        if in_word {
+            words.push(word);
+        }
+        words
     }
 
     fn long_flags(command: &clap::Command) -> HashSet<String> {
@@ -73,21 +117,18 @@ mod tests {
             .collect()
     }
 
-    /// Every `fission_cli ...` line in the guide parses against the real clap tree:
-    /// the subcommand exists, a nested subcommand exists, and each `--flag` belongs
-    /// to a command on that path (or is global).
-    #[test]
-    fn every_command_and_flag_in_the_guide_exists() {
+    /// Every `fission_cli ...` line in `markdown` checked against the real clap
+    /// tree: the subcommand exists, a nested subcommand exists, and each
+    /// `--flag` belongs to a command on that path (or is global). Returns one
+    /// message per problem. A line whose first word is a file (`app.exe`) is
+    /// the deprecated flat form and is not checked.
+    fn invocation_errors(doc: &str, markdown: &str) -> (usize, Vec<String>) {
         let mut root = crate::cli::args::command_tree();
         root.build();
-        let invocations = cli_invocations(SKILL_MD);
-        assert!(
-            invocations.len() >= 20,
-            "the guide should show many invocations, parsed only {}",
-            invocations.len()
-        );
-
-        for tokens in invocations {
+        let invocations = cli_invocations(markdown);
+        let count = invocations.len();
+        let mut errors = Vec::new();
+        'line: for tokens in invocations {
             let shown = tokens.join(" ");
             let mut allowed = long_flags(&root);
             let mut current = root.clone();
@@ -107,11 +148,13 @@ mod tests {
                 }
                 if let Some(flag) = token.strip_prefix("--") {
                     let name = flag.split('=').next().unwrap_or(flag);
-                    assert!(
-                        allowed.contains(name),
-                        "`--{name}` is not a flag of `{}` (guide line: fission_cli {shown})",
-                        current.get_name()
-                    );
+                    if !allowed.contains(name) {
+                        errors.push(format!(
+                            "{doc}: `--{name}` is not a flag of `{}` (fission_cli {shown})",
+                            current.get_name()
+                        ));
+                        continue 'line;
+                    }
                     // `--contract v1`: the value is not a subcommand. Only flags
                     // written without `=` can leave a value to skip.
                     value_expected = !flag.contains('=')
@@ -133,12 +176,84 @@ mod tests {
                     allowed.extend(long_flags(&sub));
                     current = sub;
                 } else if current.has_subcommands() && current.get_name() == "fission_cli" {
-                    panic!(
-                        "`{token}` is not a fission_cli subcommand (guide line: fission_cli {shown})"
-                    );
+                    if token.contains('.') || token.starts_with('<') {
+                        continue 'line;
+                    }
+                    errors.push(format!(
+                        "{doc}: `{token}` is not a fission_cli subcommand (fission_cli {shown})"
+                    ));
+                    continue 'line;
                 }
             }
         }
+        (count, errors)
+    }
+
+    #[test]
+    fn every_command_and_flag_in_the_guide_exists() {
+        let (count, errors) = invocation_errors("skills/fission/SKILL.md", SKILL_MD);
+        assert!(
+            count >= 20,
+            "the guide should show many invocations, parsed only {count}"
+        );
+        assert!(errors.is_empty(), "{}", errors.join("\n"));
+    }
+
+    /// The same check over every user-facing document that shows commands,
+    /// so a removed or renamed command or flag cannot stay documented.
+    #[test]
+    fn every_command_and_flag_in_the_user_docs_exists() {
+        const DOCS: &[(&str, &str)] = &[
+            ("README.md", include_str!("../../../../README.md")),
+            ("README.ko.md", include_str!("../../../../README.ko.md")),
+            ("README.ja.md", include_str!("../../../../README.ja.md")),
+            (
+                "README.zh-CN.md",
+                include_str!("../../../../README.zh-CN.md"),
+            ),
+            ("docs/CLI.md", include_str!("../../../../docs/CLI.md")),
+            (
+                "docs/EVALUATION.md",
+                include_str!("../../../../docs/EVALUATION.md"),
+            ),
+            (
+                "docs/CRACKME_WORKFLOW.md",
+                include_str!("../../../../docs/CRACKME_WORKFLOW.md"),
+            ),
+            (
+                "docs/VERIFY_REPLAY.md",
+                include_str!("../../../../docs/VERIFY_REPLAY.md"),
+            ),
+            (
+                "crates/fission-cli/AGENTS.md",
+                include_str!("../../AGENTS.md"),
+            ),
+        ];
+        let mut total = 0;
+        let mut errors = Vec::new();
+        for (name, text) in DOCS {
+            let (count, found) = invocation_errors(name, text);
+            total += count;
+            errors.extend(found);
+        }
+        assert!(total >= 100, "parsed only {total} invocations");
+        assert!(errors.is_empty(), "{}", errors.join("\n"));
+    }
+
+    /// The checker reports a missing command and a missing flag, and skips
+    /// the deprecated flat form.
+    #[test]
+    fn the_doc_checker_catches_what_it_should() {
+        let md = "```sh\nfission_cli nosuch a.out\nfission_cli info a.out --nosuchflag\n\
+                  fission_cli app.exe --info\nfission_cli --language x86:LE:64:default disasm b --addr 0x0\n\
+                  $ ./target/release/fission_cli debug session ./t --command 'regs --json' --json\n\
+                  python3 run.py --cli target/release/fission_cli --binary x\n\
+                  cli=${FISSION_CLI:-./target/release/fission_cli}\n```\n";
+        let (count, errors) = invocation_errors("t", md);
+        assert_eq!(count, 5, "{errors:?}");
+        assert_eq!(errors.len(), 2, "{errors:?}");
+        assert!(errors[0].contains("`nosuch`"), "{errors:?}");
+        assert!(errors[1].contains("--nosuchflag"), "{errors:?}");
     }
 
     #[test]
