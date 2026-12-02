@@ -1220,6 +1220,7 @@ dependencies = [
  "fission-midend-structuring",
  "fission-pcode-ir",
  "fission-signatures",
+ "fission-sleigh",
  "indexmap",
  "insta",
  "metrics",

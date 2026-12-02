@@ -29,3 +29,6 @@ indexmap = "2"
 
 [dev-dependencies]
 insta = { version = "1.47", features = ["yaml"] }
+# Lifts JVM bytecode with the existing spec, as the baseline the typed
+# stack elaboration (#1239) is compared against. Tests only.
+fission-sleigh = { path = "../fission-sleigh" }
