@@ -57,7 +57,7 @@
     },
     {
       "type": "object",
-      "description": "Session or execution response emitted by `debug` action subcommands.",
+      "description": "Session or execution response emitted by `debug` action subcommands. Intentionally untyped: it only excludes the capability-report shape, so validating against it checks nothing about the session fields.",
       "not": {
         "required": ["schema_version", "backend", "host", "availability", "operations"]
       },

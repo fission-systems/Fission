@@ -8,6 +8,7 @@
 use super::CONTRACT_ID;
 use super::ERROR_CODES;
 use super::schema::{contract_commands, has_payload_schema, payload_schema_id};
+use crate::cli::args::ignored_flags::{IgnoredFlag, ignored_flags_for};
 use crate::cli::args::{CANONICAL_SUBCOMMANDS, canonical_clap_command};
 use crate::cli::build_identity::build_identity;
 use anyhow::{Result, bail};
@@ -26,366 +27,212 @@ pub const CAPABILITY_TOPICS: &[&str] = &[
     "schemas",
 ];
 
-#[derive(Clone, Copy)]
-struct IgnoredFlagSpec {
-    flag: &'static str,
-    scope: &'static str,
-    reason: &'static str,
-}
-
+/// What clap cannot express about a command. The summary, arguments and flags
+/// come from the live clap definition; the ignored-flag list from the table
+/// the runtime warnings also read (`args::ignored_flags`).
 #[derive(Clone, Copy)]
 struct CommandSemantics {
     name: &'static str,
     category: &'static str,
-    summary: &'static str,
+    /// What running the command can do beyond printing: `read` the binary or
+    /// resources, `execute` the binary's code (emulated, or under the native
+    /// debugger), `write` a file or the analysis database.
+    effects: &'static [&'static str],
     feature_gate: Option<&'static str>,
-    ignored_flags: &'static [IgnoredFlagSpec],
 }
-
-const IGNORED_ONE_SHOT_DECOMP_FLAGS: &[IgnoredFlagSpec] = &[
-    IgnoredFlagSpec {
-        flag: "--compiler-id",
-        scope: "command",
-        reason: "accepted for compatibility and emitted with a stderr warning; ignored during analysis",
-    },
-    IgnoredFlagSpec {
-        flag: "--profile",
-        scope: "command",
-        reason: "accepted for compatibility and emitted with a stderr warning; echoed only in metadata",
-    },
-    IgnoredFlagSpec {
-        flag: "--format",
-        scope: "command",
-        reason: "accepted for compatibility and emitted with a stderr warning; ignored during analysis",
-    },
-    IgnoredFlagSpec {
-        flag: "--engine",
-        scope: "command",
-        reason: "accepted for compatibility and emitted with a stderr warning; only the native engine runs",
-    },
-];
-
-const IGNORED_RAW_LOAD_FLAGS: &[IgnoredFlagSpec] = &[
-    IgnoredFlagSpec {
-        flag: "--base",
-        scope: "global_inherited",
-        reason: "only one-shot analysis commands map raw images with `--base`",
-    },
-    IgnoredFlagSpec {
-        flag: "--entry",
-        scope: "global_inherited",
-        reason: "only one-shot analysis commands seed a raw entry point with `--entry`",
-    },
-];
-
-const IGNORED_NON_ONESHOT_WITH_DB: &[IgnoredFlagSpec] = &[
-    IgnoredFlagSpec {
-        flag: "--language",
-        scope: "global_inherited",
-        reason: "global flag accepted by clap but ignored by this command",
-    },
-    IgnoredFlagSpec {
-        flag: "--arch",
-        scope: "global_inherited",
-        reason: "global flag accepted by clap but ignored by this command",
-    },
-    IgnoredFlagSpec {
-        flag: "--db",
-        scope: "global_inherited",
-        reason: "global flag accepted by clap but ignored by this command",
-    },
-    IgnoredFlagSpec {
-        flag: "--no-db",
-        scope: "global_inherited",
-        reason: "global flag accepted by clap but ignored by this command",
-    },
-    IgnoredFlagSpec {
-        flag: "--base",
-        scope: "global_inherited",
-        reason: "only one-shot analysis commands map raw images with `--base`",
-    },
-    IgnoredFlagSpec {
-        flag: "--entry",
-        scope: "global_inherited",
-        reason: "only one-shot analysis commands seed a raw entry point with `--entry`",
-    },
-];
-
-const IGNORED_DB_COMMAND_FLAGS: &[IgnoredFlagSpec] = &[
-    IgnoredFlagSpec {
-        flag: "--language",
-        scope: "global_inherited",
-        reason: "global flag accepted by clap but ignored by `db`",
-    },
-    IgnoredFlagSpec {
-        flag: "--arch",
-        scope: "global_inherited",
-        reason: "global flag accepted by clap but ignored by `db`",
-    },
-    IgnoredFlagSpec {
-        flag: "--no-db",
-        scope: "global_inherited",
-        reason: "global flag accepted by clap but ignored by `db`",
-    },
-    IgnoredFlagSpec {
-        flag: "--base",
-        scope: "global_inherited",
-        reason: "only one-shot analysis commands map raw images with `--base`",
-    },
-    IgnoredFlagSpec {
-        flag: "--entry",
-        scope: "global_inherited",
-        reason: "only one-shot analysis commands seed a raw entry point with `--entry`",
-    },
-];
-
-const IGNORED_DEBUG_COMMAND_FLAGS: &[IgnoredFlagSpec] = &[
-    IgnoredFlagSpec {
-        flag: "--db",
-        scope: "global_inherited",
-        reason: "accepted by clap but ignored by non-session `debug` subcommands",
-    },
-    IgnoredFlagSpec {
-        flag: "--no-db",
-        scope: "global_inherited",
-        reason: "accepted by clap but ignored by non-session `debug` subcommands",
-    },
-    IgnoredFlagSpec {
-        flag: "--base",
-        scope: "global_inherited",
-        reason: "only one-shot analysis commands map raw images with `--base`",
-    },
-    IgnoredFlagSpec {
-        flag: "--entry",
-        scope: "global_inherited",
-        reason: "only one-shot analysis commands seed a raw entry point with `--entry`",
-    },
-];
 
 const COMMAND_SEMANTICS: &[CommandSemantics] = &[
     CommandSemantics {
         name: "info",
         category: "analysis",
-        summary: "Inspect binary format, architecture, entrypoints, imports, exports, and sections.",
+        effects: &["read"],
         feature_gate: None,
-        ignored_flags: &[],
     },
     CommandSemantics {
         name: "list",
         category: "analysis",
-        summary: "Discover and list functions with addresses, sizes, and calling-convention hints.",
+        effects: &["read"],
         feature_gate: None,
-        ignored_flags: &[],
     },
     CommandSemantics {
         name: "disasm",
         category: "disassembly",
-        summary: "Disassemble a function or address window using native SLEIGH decoding.",
+        effects: &["read"],
         feature_gate: None,
-        ignored_flags: &[],
     },
     CommandSemantics {
         name: "raw-pcode",
         category: "disassembly",
-        summary: "Emit unoptimized lifted p-code operations for an instruction window or function.",
+        effects: &["read"],
         feature_gate: None,
-        ignored_flags: &[],
     },
     CommandSemantics {
         name: "pcode-stages",
         category: "decompilation",
-        summary: "Inspect NIR/HIR IR stages for a function across structuring and optimization passes.",
+        effects: &["read"],
         feature_gate: None,
-        ignored_flags: &[],
     },
     CommandSemantics {
         name: "nir-stats",
         category: "decompilation",
-        summary: "Report structured NIR build metrics (`NirBuildStats`) for one or more functions.",
+        effects: &["read"],
         feature_gate: None,
-        ignored_flags: &[],
     },
     CommandSemantics {
         name: "pcode-topology",
         category: "decompilation",
-        summary: "Inspect control-flow topology and dominator structure for a lifted function.",
+        effects: &["read"],
         feature_gate: None,
-        ignored_flags: &[],
     },
     CommandSemantics {
         name: "decomp",
         category: "decompilation",
-        summary: "Decompile one or more functions into pseudocode, AST metrics, or buildable projects.",
+        effects: &["read"],
         feature_gate: None,
-        ignored_flags: IGNORED_ONE_SHOT_DECOMP_FLAGS,
     },
     CommandSemantics {
         name: "strings",
         category: "analysis",
-        summary: "Extract ASCII/UTF strings and optional cross-reference context from a binary.",
+        effects: &["read"],
         feature_gate: None,
-        ignored_flags: &[],
     },
     CommandSemantics {
         name: "hex",
         category: "analysis",
-        summary: "Dump raw bytes from a file offset or virtual address.",
+        effects: &["read"],
         feature_gate: None,
-        ignored_flags: &[],
     },
     CommandSemantics {
         name: "search",
         category: "analysis",
-        summary: "Search for strings, byte patterns, or constant values inside a binary.",
+        effects: &["read"],
         feature_gate: None,
-        ignored_flags: &[],
     },
     CommandSemantics {
         name: "patch",
         category: "analysis",
-        summary: "Inspect or apply deterministic byte/instruction patches to a target binary.",
+        effects: &["read", "write"],
         feature_gate: None,
-        ignored_flags: &[],
     },
     CommandSemantics {
         name: "xrefs",
         category: "analysis",
-        summary: "Compute and query typed code, data, string, and relocation cross-references.",
+        effects: &["read"],
         feature_gate: None,
-        ignored_flags: &[],
     },
     CommandSemantics {
         name: "callgraph",
         category: "analysis",
-        summary: "Build the whole-binary or function-rooted call graph with call-site counts.",
+        effects: &["read"],
         feature_gate: None,
-        ignored_flags: &[],
     },
     CommandSemantics {
         name: "identify",
         category: "analysis",
-        summary: "Identify compiler, packer, runtime signatures, and language hints on a binary.",
+        effects: &["read"],
         feature_gate: None,
-        ignored_flags: &[],
     },
     CommandSemantics {
         name: "similar",
         category: "analysis",
-        summary: "Compare functions across binaries or within a binary for structural similarity.",
+        effects: &["read"],
         feature_gate: None,
-        ignored_flags: &[],
     },
     CommandSemantics {
         name: "inventory",
         category: "analysis",
-        summary: "Emit operator-level function fact and candidate scan inventories.",
+        effects: &["read"],
         feature_gate: None,
-        ignored_flags: IGNORED_ONE_SHOT_DECOMP_FLAGS,
     },
     CommandSemantics {
         name: "resources",
         category: "resources",
-        summary: "Inspect resolved signatures, FID databases, DiE corpora, and resource roots.",
+        effects: &["read"],
         feature_gate: None,
-        ignored_flags: IGNORED_RAW_LOAD_FLAGS,
     },
     CommandSemantics {
         name: "script",
         category: "scripting",
-        summary: "Typecheck or execute Python-syntax analysis scripts inside the Fission runtime.",
+        effects: &["read", "execute"],
         feature_gate: None,
-        ignored_flags: IGNORED_NON_ONESHOT_WITH_DB,
     },
     CommandSemantics {
         name: "sandbox",
         category: "debugging",
-        summary: "Execute a binary inside the dynamic tracing sandbox to observe syscalls and behavior.",
+        effects: &["read", "execute", "write"],
         feature_gate: None,
-        ignored_flags: IGNORED_NON_ONESHOT_WITH_DB,
     },
     CommandSemantics {
         name: "verify",
         category: "verification",
-        summary: "Verify decompiled pseudocode against native/symbolic/ground-truth execution tiers.",
+        effects: &["read", "execute"],
         feature_gate: None,
-        ignored_flags: IGNORED_NON_ONESHOT_WITH_DB,
     },
     CommandSemantics {
         name: "debug",
         category: "debugging",
-        summary: "Inspect emulator/debugger capabilities and drive debugging or emulation sessions.",
+        effects: &["read", "execute"],
         feature_gate: Some("debugger"),
-        ignored_flags: IGNORED_DEBUG_COMMAND_FLAGS,
     },
     CommandSemantics {
         name: "db",
         category: "project",
-        summary: "Read and mutate the per-binary persistent analysis database (names, notes, types).",
+        effects: &["read", "write"],
         feature_gate: None,
-        ignored_flags: IGNORED_DB_COMMAND_FLAGS,
     },
     CommandSemantics {
         name: "schema",
         category: "contract",
-        summary: "Inspect the CLI v1 JSON contract, error registry, payload schemas, and capabilities.",
+        effects: &[],
         feature_gate: None,
-        ignored_flags: IGNORED_RAW_LOAD_FLAGS,
     },
     CommandSemantics {
         name: "skill",
         category: "knowledge",
-        summary: "Print the built-in agent workflow guide (`SKILL.md`).",
+        effects: &[],
         feature_gate: None,
-        ignored_flags: IGNORED_RAW_LOAD_FLAGS,
     },
     CommandSemantics {
         name: "languages",
         category: "resources",
-        summary: "Audit and list SLEIGH processor/language definitions available to this build.",
+        effects: &["read"],
         feature_gate: None,
-        ignored_flags: IGNORED_RAW_LOAD_FLAGS,
     },
     CommandSemantics {
         name: "call",
-        category: "analysis",
-        summary: "Inspect call-site signatures and argument recovery for specific call targets.",
+        category: "debugging",
+        effects: &["read", "execute"],
         feature_gate: None,
-        ignored_flags: IGNORED_NON_ONESHOT_WITH_DB,
     },
     CommandSemantics {
         name: "quotient",
         category: "verification",
-        summary: "Run behavioral quotient analysis over lifted functions and test vectors.",
+        effects: &["read", "execute"],
         feature_gate: None,
-        ignored_flags: IGNORED_NON_ONESHOT_WITH_DB,
     },
     CommandSemantics {
         name: "evidence",
-        category: "analysis",
-        summary: "Inspect provenance, confidence, and supporting facts for analysis conclusions.",
+        category: "project",
+        effects: &["read", "write"],
         feature_gate: None,
-        ignored_flags: IGNORED_NON_ONESHOT_WITH_DB,
     },
     CommandSemantics {
         name: "types",
         category: "knowledge",
-        summary: "Inspect bundled/recovered type definitions and struct layouts.",
+        effects: &["read"],
         feature_gate: None,
-        ignored_flags: &[],
     },
     CommandSemantics {
         name: "whatis",
         category: "analysis",
-        summary: "Identify what lives at a virtual address or file offset (function, section, symbol, data).",
+        effects: &["read"],
         feature_gate: None,
-        ignored_flags: &[],
     },
     CommandSemantics {
         name: "api",
         category: "knowledge",
-        summary: "Search bundled Windows/POSIX API prototypes and signature databases.",
+        effects: &["read"],
         feature_gate: None,
-        ignored_flags: &[],
     },
 ];
 
@@ -595,31 +442,28 @@ fn command_surface_json(root: &Command, command_filter: Option<&str>) -> Value {
     })
 }
 
+fn ignored_flag_json(entry: &IgnoredFlag) -> Value {
+    json!({
+        "flag": entry.flag,
+        "scope": entry.scope,
+        "status": "ignored_with_warning",
+        "reason": entry.reason,
+    })
+}
+
 fn ignored_flags_json(command_filter: Option<&str>) -> Value {
     let entries: Vec<Value> = CANONICAL_SUBCOMMANDS
         .iter()
         .copied()
         .filter(|name| command_filter.is_none_or(|target| target == *name))
         .filter_map(|name| {
-            let semantics = find_semantics(name)?;
-            if semantics.ignored_flags.is_empty() {
+            let ignored = ignored_flags_for(name);
+            if ignored.is_empty() {
                 return None;
             }
-            let flags: Vec<Value> = semantics
-                .ignored_flags
-                .iter()
-                .map(|entry| {
-                    json!({
-                        "flag": entry.flag,
-                        "scope": entry.scope,
-                        "status": "ignored_with_warning",
-                        "reason": entry.reason,
-                    })
-                })
-                .collect();
             Some(json!({
                 "command": name,
-                "flags": flags,
+                "flags": ignored.iter().map(ignored_flag_json).collect::<Vec<_>>(),
             }))
         })
         .collect();
@@ -629,9 +473,8 @@ fn ignored_flags_json(command_filter: Option<&str>) -> Value {
 
 fn describe_command(cmd: &Command, name: &str) -> Value {
     let semantics = find_semantics(name);
-    let ignored_set: BTreeSet<&'static str> = semantics
-        .map(|s| s.ignored_flags.iter().map(|f| f.flag).collect())
-        .unwrap_or_default();
+    let ignored = ignored_flags_for(name);
+    let ignored_set: BTreeSet<&'static str> = ignored.iter().map(|f| f.flag).collect();
 
     let mut positionals = Vec::new();
     let mut supported_flags = Vec::new();
@@ -675,32 +518,25 @@ fn describe_command(cmd: &Command, name: &str) -> Value {
 
     let in_contract = !matches!(name, "schema" | "skill");
     let feature_gate = semantics.and_then(|s| s.feature_gate);
+    // Clap's own help marks a command experimental; read it from there so the
+    // catalog cannot call it supported.
+    let experimental = cmd
+        .get_about()
+        .is_some_and(|about| about.to_string().contains("(experimental)"));
     let support_status = match feature_gate {
         Some(feat) if !feature_enabled(feat) => "disabled_by_feature",
         _ if name == "debug" => "conditional",
+        _ if experimental => "experimental",
         _ => "supported",
     };
 
-    let ignored_list: Vec<Value> = semantics
-        .map(|s| {
-            s.ignored_flags
-                .iter()
-                .map(|entry| {
-                    json!({
-                        "flag": entry.flag,
-                        "scope": entry.scope,
-                        "status": "ignored_with_warning",
-                        "reason": entry.reason,
-                    })
-                })
-                .collect()
-        })
-        .unwrap_or_default();
+    let ignored_list: Vec<Value> = ignored.iter().map(ignored_flag_json).collect();
 
     json!({
         "name": name,
         "category": semantics.map(|s| s.category).unwrap_or("other"),
-        "summary": semantics.map(|s| s.summary).unwrap_or_default(),
+        "summary": cmd.get_about().map(|about| about.to_string()).unwrap_or_default(),
+        "effects": semantics.map(|s| s.effects).unwrap_or_default(),
         "support_status": support_status,
         "feature_gate": feature_gate,
         "in_v1_contract": in_contract,
@@ -907,5 +743,127 @@ mod tests {
         let err = effective_capabilities_json(Some("nonexistent_topic"), None)
             .expect_err("unknown topic must error");
         assert!(err.to_string().contains("nonexistent_topic"));
+    }
+
+    /// A summary the catalog writes by hand can drift from, or contradict, what
+    /// `--help` says; it is read from clap, and this keeps it that way.
+    #[test]
+    fn catalog_summaries_are_clap_about() {
+        let root = canonical_clap_command();
+        let doc = effective_capabilities_json(Some("command_surface"), None).expect("catalog");
+        let commands = doc["command_surface"]["commands"]
+            .as_array()
+            .expect("commands");
+        assert_eq!(commands.len(), CANONICAL_SUBCOMMANDS.len());
+        for entry in commands {
+            let name = entry["name"].as_str().expect("name");
+            let about = root
+                .get_subcommands()
+                .find(|sub| sub.get_name() == name)
+                .and_then(|sub| sub.get_about())
+                .unwrap_or_else(|| panic!("`{name}` has no clap about"))
+                .to_string();
+            assert!(!about.is_empty(), "`{name}` about is empty");
+            assert_eq!(entry["summary"].as_str(), Some(about.as_str()), "{name}");
+        }
+    }
+
+    #[test]
+    fn effects_and_support_status_match_what_the_commands_do() {
+        let doc = effective_capabilities_json(Some("command_surface"), None).expect("catalog");
+        let by_name = |name: &str| {
+            doc["command_surface"]["commands"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|c| c["name"] == name)
+                .unwrap_or_else(|| panic!("no `{name}`"))
+                .clone()
+        };
+        let effects = |name: &str| -> Vec<String> {
+            by_name(name)["effects"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|v| v.as_str().unwrap().to_string())
+                .collect()
+        };
+        // `call` runs the function in the emulator; it does not inspect signatures.
+        assert!(effects("call").contains(&"execute".to_string()));
+        assert!(effects("quotient").contains(&"execute".to_string()));
+        assert!(effects("patch").contains(&"write".to_string()));
+        assert!(effects("db").contains(&"write".to_string()));
+        assert!(!effects("decomp").contains(&"execute".to_string()));
+        // clap marks `quotient` experimental; the catalog must not say supported.
+        assert_eq!(by_name("quotient")["support_status"], "experimental");
+        assert_eq!(by_name("decomp")["support_status"], "supported");
+        // Every effect is one of the three the contract names.
+        for name in CANONICAL_SUBCOMMANDS {
+            for effect in effects(name) {
+                assert!(
+                    ["read", "execute", "write"].contains(&effect.as_str()),
+                    "`{name}` has unknown effect `{effect}`"
+                );
+            }
+        }
+    }
+
+    /// The catalog's ignored-flag list and the warnings the parser prints read
+    /// one table; this parses a real command line per subcommand, passing every
+    /// flag that could be ignored, and checks they name the same flags.
+    #[test]
+    fn catalog_ignored_flags_match_runtime_warnings() {
+        use crate::cli::args::runtime_ignored_flags_for_test;
+
+        let globals = [
+            "--language",
+            "x86:LE:64:default",
+            "--arch",
+            "x86_64",
+            "--member",
+            "m",
+            "--db",
+            "p.db",
+            "--no-db",
+            "--base",
+            "0x1000",
+            "--entry",
+            "0x1000",
+        ];
+        let local = [
+            "--compiler-id",
+            "gcc",
+            "--profile",
+            "p",
+            "--format",
+            "f",
+            "--engine",
+            "e",
+        ];
+        let doc = effective_capabilities_json(Some("ignored_flags"), None).expect("catalog");
+        let catalog_for = |name: &str| -> BTreeSet<String> {
+            doc["ignored_flags"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|e| e["command"] == name)
+                .flat_map(|e| e["flags"].as_array().unwrap().iter())
+                .map(|f| f["flag"].as_str().unwrap().to_string())
+                .collect()
+        };
+        for &name in CANONICAL_SUBCOMMANDS {
+            let own: &[&str] = match name {
+                "decomp" => &local,
+                // `inventory` subcommands parse only `--compiler-id` and `--profile`.
+                "inventory" => &local[..4],
+                _ => &[],
+            };
+            let runtime = runtime_ignored_flags_for_test(name, &globals, own);
+            assert_eq!(
+                runtime,
+                catalog_for(name),
+                "`{name}`: runtime warnings and catalog disagree"
+            );
+        }
     }
 }
