@@ -1,8 +1,8 @@
-//! Stable printer snapshots for regression (see `insta` / `cargo insta review`).
+//! Stable printer snapshots for regression. Expected text is inline: when a
+//! printer change is intended, update the string in the same commit.
 
 use super::*;
 use indexmap::IndexMap;
-use insta::assert_snapshot;
 
 #[test]
 fn snapshot_print_hir_function_minimal() {
@@ -34,7 +34,10 @@ fn snapshot_print_hir_function_minimal() {
         callee_observed_max_arity: IndexMap::new(),
         callee_summaries: Default::default(),
     };
-    assert_snapshot!(print_hir_function(&func));
+    assert_eq!(
+        print_hir_function(&func).trim_end(),
+        "int f_snapshot(void)\n{\n    return 0;\n}"
+    );
 }
 
 #[test]

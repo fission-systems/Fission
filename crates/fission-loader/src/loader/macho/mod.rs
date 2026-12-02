@@ -1724,6 +1724,10 @@ pub fn universal_slice_range(bytes: &[u8], arch: &str) -> Option<std::ops::Range
 /// recognised one means the answer depends on that. This still cannot know
 /// which architecture the operator wants -- `info` reports what was chosen so
 /// the choice is at least visible, and `--arch` overrides it.
+pub fn default_universal_slice_range(bytes: &[u8]) -> Option<std::ops::Range<usize>> {
+    select_fat_slice(bytes)
+}
+
 fn select_fat_slice(bytes: &[u8]) -> Option<std::ops::Range<usize>> {
     let slices = universal_slices(bytes);
     if slices.is_empty() {

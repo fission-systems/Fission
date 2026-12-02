@@ -3824,3 +3824,53 @@ fn preview_branchind_default_is_the_range_guard_exit_not_the_next_block() {
         other => panic!("expected switch terminator, got {other:?}"),
     }
 }
+
+fn single_return_function() -> PcodeFunction {
+    PcodeFunction {
+        blocks: vec![PcodeBasicBlock {
+            index: 0,
+            start_address: 0x401000,
+            successors: vec![],
+            ops: vec![PcodeOp {
+                seq_num: 0,
+                opcode: PcodeOpcode::Return,
+                address: 0x401000,
+                output: None,
+                inputs: vec![cst(0, 4), cst(7, 4)],
+                asm_mnemonic: None,
+            }],
+        }],
+    }
+}
+
+/// A cancelled cooperative scope must make the NIR build fail closed instead of
+/// publishing a rendering; the same function under a live scope renders
+/// exactly as it does with no scope at all (cancellation never changes output
+/// unless it fires).
+#[test]
+fn cancelled_scope_fails_closed_and_live_scope_matches_unscoped_output() {
+    let func = single_return_function();
+    let options = preview_options_x86();
+
+    let unscoped = render_mlil_preview(&func, "x86_ret", 0x401000, &options).expect("unscoped");
+
+    let live = fission_core::CancellationToken::new();
+    let scoped = fission_core::cancellation::with_cancellation_scope(live, || {
+        render_mlil_preview(&func, "x86_ret", 0x401000, &options)
+    })
+    .expect("live scope");
+    assert_eq!(scoped, unscoped);
+
+    let cancelled = fission_core::CancellationToken::new();
+    cancelled.cancel();
+    let result = fission_core::cancellation::with_cancellation_scope(cancelled, || {
+        render_mlil_preview(&func, "x86_ret", 0x401000, &options)
+    });
+    assert!(
+        matches!(
+            result,
+            Err(MlilPreviewError::UnsupportedPattern("cancelled"))
+        ),
+        "{result:?}"
+    );
+}

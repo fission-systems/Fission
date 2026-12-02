@@ -1,0 +1,22 @@
+{
+  "cmd": [
+    "disasm",
+    "{{BIN}}",
+    "--addr",
+    "0x1001590"
+  ],
+  "contract": false,
+  "expect": [
+    {
+      "exit": 0
+    },
+    {
+      "stdout": "contains",
+      "value": "0x000001001631"
+    }
+  ],
+  "repeat": 2,
+  "schema": "fission-repipe/probe/v1",
+  "target": "frame_parser",
+  "timeout_s": 120
+}

@@ -174,7 +174,14 @@ jobs:
           prefix="$(mktemp -d)/prefix"
           (cd "$(mktemp -d)" && FISSION_PREFIX="${prefix}" \
             FISSION_ARCHIVE="${GITHUB_WORKSPACE}/dist/fission-${{ matrix.target }}.tar.gz" \
-            sh "${GITHUB_WORKSPACE}/install.sh")
+            sh "${GITHUB_WORKSPACE}/install.sh" --require-checksum)
+          (cd "$(mktemp -d)" && env -u FISSION_ROOT -u FISSION_RESOURCE_ROOT "${prefix}/bin/fission_cli" \
+            resources status --json | python3 -c '
+          import json, sys
+          data = json.load(sys.stdin)
+          assert data["resource_manifest"]["state"] == "match", data
+          assert data["resources"]["signatures_base"], data
+          ')
           (cd "$(mktemp -d)" && env -u FISSION_ROOT "${prefix}/bin/fission_cli" \
             decomp "${GITHUB_WORKSPACE}/crates/fission-sleigh/testdata/a64_csel_select.so" --all \
             | grep -q "Function:")
@@ -197,9 +204,142 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  # .deb and .rpm repackage the Linux archives (same bytes) under /usr, where
+  # the binary finds /usr/share/fission as `exe_parent/../share/fission`.
+  # Each is installed and smoked on its own architecture in a distribution
+  # container: Debian 12 (the glibc 2.35 floor's oldest Debian) and Fedora.
+  linux-packages:
+    name: Linux packages (${{ matrix.target }})
+    needs: [build-packages]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+            deb: fission-cli_amd64.deb
+            rpm: fission-cli.x86_64.rpm
+          - os: ubuntu-22.04-arm
+            target: aarch64-unknown-linux-gnu
+            deb: fission-cli_arm64.deb
+            rpm: fission-cli.aarch64.rpm
+    env:
+      # Multi-arch manifest digests, so each runner pulls its own architecture.
+      DEBIAN_IMAGE: debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
+      FEDORA_IMAGE: fedora:43@sha256:f01112b9a1f1d0504ad962d9adfa401425033f8ab067e0a821904ebdde5b8ca5
+      FIXTURE: /src/crates/fission-sleigh/testdata/a64_csel_select.so
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ inputs.source_sha }}
+          persist-credentials: false
+          sparse-checkout: |
+            scripts/release
+            crates/fission-sleigh/testdata
+          sparse-checkout-cone-mode: false
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: dist-${{ matrix.target }}
+          path: archive
+
+      - name: Build .deb and .rpm
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y rpm
+          bash scripts/release/build_linux_packages.sh "${RELEASE_TAG}" \
+            "archive/fission-${{ matrix.target }}.tar.gz" dist
+
+      - name: .deb install smoke (Debian 12)
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker run --rm -e FISSION_BUILD_TAG -v "$PWD:/src:ro" -v "$PWD/dist:/dist:ro" \
+            "$DEBIAN_IMAGE" sh -ec '
+              apt-get update
+              apt-get install -y /dist/${{ matrix.deb }}
+              sh /src/scripts/release/smoke_installed.sh /usr/bin/fission_cli "$0" /usr/share/fission
+              apt-get remove -y fission-cli
+              test ! -e /usr/share/fission
+            ' "$FIXTURE"
+
+      - name: .rpm install smoke (Fedora)
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker run --rm -e FISSION_BUILD_TAG -v "$PWD:/src:ro" -v "$PWD/dist:/dist:ro" \
+            "$FEDORA_IMAGE" sh -ec '
+              dnf install -y /dist/${{ matrix.rpm }}
+              sh /src/scripts/release/smoke_installed.sh /usr/bin/fission_cli "$0" /usr/share/fission
+              dnf remove -y fission-cli
+              test ! -e /usr/share/fission
+            ' "$FIXTURE"
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: dist-pkg-${{ matrix.target }}
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
+
+  # The AUR `fission-cli-bin` PKGBUILD (and its .SRCINFO), attached to the
+  # release for whoever maintains the AUR package to push; Fission holds no
+  # AUR credential. Built with makepkg and installed with pacman from the
+  # archive this run produced, then smoked.
+  aur:
+    name: AUR PKGBUILD
+    needs: [build-packages]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      ARCH_IMAGE: archlinux:base-devel@sha256:25f10772416c8021a1a6bbdc2598c76b71645cc405335b52c02d13bdf37059a3
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ inputs.source_sha }}
+          persist-credentials: false
+          sparse-checkout: |
+            scripts/release
+            crates/fission-sleigh/testdata
+          sparse-checkout-cone-mode: false
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: dist-x86_64-unknown-linux-gnu
+          path: dist
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: dist-aarch64-unknown-linux-gnu
+          path: dist
+
+      - name: Render, build, install and smoke the PKGBUILD
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 scripts/release/render_aur_pkgbuild.py "${RELEASE_TAG}" dist > dist/fission-cli-bin.PKGBUILD
+          python3 scripts/release/render_aur_pkgbuild.py "${RELEASE_TAG}" dist \
+            --base-url file:///dist > dist/PKGBUILD.local
+          docker run --rm -e FISSION_BUILD_TAG -v "$PWD:/src:ro" -v "$PWD/dist:/dist" \
+            "$ARCH_IMAGE" bash /src/scripts/release/smoke_aur_in_container.sh
+          mkdir aur
+          mv dist/fission-cli-bin.PKGBUILD dist/fission-cli-bin.SRCINFO aur/
+          grep -q "pkgver = " aur/fission-cli-bin.SRCINFO
+          (cd aur && for f in fission-cli-bin.PKGBUILD fission-cli-bin.SRCINFO; do sha256sum "$f" > "$f.sha256"; done)
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: dist-aur
+          path: aur/
+          if-no-files-found: error
+          retention-days: 7
+
   resources-and-formula:
     name: Resource bundle & Homebrew formula
-    needs: [build-packages]
+    needs: [build-packages, linux-packages, aur]
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -263,6 +403,12 @@ jobs:
             fission-resources.tar.gz
             fission-cli.rb
             fission_cli-x86_64-unknown-linux-gnu
+            fission-cli_amd64.deb
+            fission-cli_arm64.deb
+            fission-cli.x86_64.rpm
+            fission-cli.aarch64.rpm
+            fission-cli-bin.PKGBUILD
+            fission-cli-bin.SRCINFO
           )
           cd dist
           for asset in "${targets[@]}"; do
