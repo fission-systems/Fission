@@ -88,7 +88,7 @@ pub fn try_lower_switch(
         };
         let mut case_body = std::rc::Rc::unwrap_or_clone(case_body);
         max_skip = max_skip.max(skip_to).max(case_idx + 1);
-        let expected_label = block_label(host.block_start_address(case_idx));
+        let expected_label = block_label(host.block_target_key(case_idx));
         if !matches!(
             case_body.first(),
             Some(PreHirStmt::Label(l)) if l == &expected_label
@@ -107,7 +107,7 @@ pub fn try_lower_switch(
         return Ok(None);
     };
     let mut default_body = std::rc::Rc::unwrap_or_clone(default_body);
-    let expected_default_label = block_label(host.block_start_address(parsed.default_idx));
+    let expected_default_label = block_label(host.block_target_key(parsed.default_idx));
     if !matches!(
         default_body.first(),
         Some(PreHirStmt::Label(l)) if l == &expected_default_label
@@ -314,7 +314,7 @@ fn compare_block_work_goes_unread(
 ///
 /// The caller has to know the block writes registers and temporaries only;
 /// a name stands for the whole of what was written only then.
-fn assignments_go_unread(
+pub(crate) fn assignments_go_unread(
     host: &mut impl StructuringHost,
     block: usize,
     stmts: &[PreHirStmt],
@@ -464,7 +464,7 @@ pub(crate) fn switch_owns_what_it_skips(
                 .is_some_and(|preds| preds.is_empty())
                 || host.dom_tree().dominates(idx, block)
         },
-        &|block| block_label(host.block_start_address(block)),
+        &|block| block_label(host.block_target_key(block)),
         stmt,
     );
     if !owned && structuring_diag_enabled() {
@@ -586,7 +586,7 @@ pub fn try_lower_direct_dispatcher_switch(
         };
         let mut case_body = std::rc::Rc::unwrap_or_clone(case_body);
         max_skip = max_skip.max(skip_to).max(case_idx + 1);
-        let expected_label = block_label(host.block_start_address(case_idx));
+        let expected_label = block_label(host.block_target_key(case_idx));
         if !matches!(
             case_body.first(),
             Some(PreHirStmt::Label(l)) if l == &expected_label
@@ -615,7 +615,7 @@ pub fn try_lower_direct_dispatcher_switch(
             return Ok(None);
         };
         let mut default_body = std::rc::Rc::unwrap_or_clone(default_body);
-        let expected_default_label = block_label(host.block_start_address(default_idx));
+        let expected_default_label = block_label(host.block_target_key(default_idx));
         if !matches!(
             default_body.first(),
             Some(PreHirStmt::Label(l)) if l == &expected_default_label
@@ -1510,5 +1510,623 @@ mod tests {
         assert!(!compare_chain_switch_candidate_values(&[(1, 3)], 4));
         assert!(!compare_chain_switch_candidate_values(&[(1, 3), (2, 3)], 3));
         assert!(compare_chain_switch_candidate_values(&[(1, 3), (2, 4)], 5));
+    }
+
+    struct MockVirtualCloneSwitchHost {
+        successors: Vec<Vec<usize>>,
+        predecessors: Vec<Vec<usize>>,
+        cfg_facts: crate::cfg_analysis::CfgFactCache,
+        dom_tree: crate::cfg_analysis::DomTree,
+        fas_virtual_edges: Vec<(usize, usize)>,
+        irreducible_edges: HashSet<(usize, usize)>,
+        virtual_block_map: Vec<usize>,
+        loop_bodies: Vec<crate::loop_analysis::LoopBody>,
+        follow_blocks: Vec<Option<usize>>,
+        active_switch_targets: HashSet<usize>,
+        options: fission_midend_core::ir::MlilPreviewOptions,
+        work_counter: std::rc::Rc<std::cell::Cell<u64>>,
+        resource_usage: std::rc::Rc<fission_midend_core::ir::ResourceUsage>,
+        start_addrs: Vec<u64>,
+        target_keys: Vec<u64>,
+        stmts: Vec<Vec<PreHirStmt>>,
+        terminators: Vec<LoweredTerminator>,
+    }
+
+    impl MockVirtualCloneSwitchHost {
+        fn new(
+            start_addrs: Vec<u64>,
+            target_keys: Vec<u64>,
+            successors: Vec<Vec<usize>>,
+            stmts: Vec<Vec<PreHirStmt>>,
+            terminators: Vec<LoweredTerminator>,
+        ) -> Self {
+            let mut predecessors = vec![Vec::new(); successors.len()];
+            for (u, succs) in successors.iter().enumerate() {
+                for &v in succs {
+                    predecessors[v].push(u);
+                }
+            }
+            let cfg_facts = crate::cfg_analysis::CfgFactCache::analyze(&successors, &predecessors);
+            let dom_tree = cfg_facts.dominators().clone();
+            let n = successors.len();
+            Self {
+                successors,
+                predecessors,
+                cfg_facts,
+                dom_tree,
+                fas_virtual_edges: Vec::new(),
+                irreducible_edges: HashSet::default(),
+                virtual_block_map: (0..n).collect(),
+                loop_bodies: Vec::new(),
+                follow_blocks: vec![None; n],
+                active_switch_targets: HashSet::default(),
+                options: fission_midend_core::ir::MlilPreviewOptions::default(),
+                work_counter: std::rc::Rc::new(std::cell::Cell::new(0)),
+                resource_usage: std::rc::Rc::new(Default::default()),
+                start_addrs,
+                target_keys,
+                stmts,
+                terminators,
+            }
+        }
+    }
+
+    impl StructuringHost for MockVirtualCloneSwitchHost {
+        fn successors(&self) -> &[Vec<usize>] {
+            &self.successors
+        }
+        fn predecessors(&self) -> &[Vec<usize>] {
+            &self.predecessors
+        }
+        fn successors_mut(&mut self) -> &mut Vec<Vec<usize>> {
+            &mut self.successors
+        }
+        fn predecessors_mut(&mut self) -> &mut Vec<Vec<usize>> {
+            &mut self.predecessors
+        }
+        fn block_count(&self) -> usize {
+            self.successors.len()
+        }
+        fn cfg_facts(&self) -> &crate::cfg_analysis::CfgFactCache {
+            &self.cfg_facts
+        }
+        fn cfg_facts_mut(&mut self) -> &mut crate::cfg_analysis::CfgFactCache {
+            &mut self.cfg_facts
+        }
+        fn refresh_cfg_fact_cache(&mut self) {
+            self.cfg_facts =
+                crate::cfg_analysis::CfgFactCache::analyze(&self.successors, &self.predecessors);
+        }
+        fn dom_tree(&self) -> &crate::cfg_analysis::DomTree {
+            &self.dom_tree
+        }
+        fn set_dom_tree(&mut self, tree: crate::cfg_analysis::DomTree) {
+            self.dom_tree = tree;
+        }
+        fn fas_virtual_edges(&self) -> &[(usize, usize)] {
+            &self.fas_virtual_edges
+        }
+        fn fas_virtual_edges_mut(&mut self) -> &mut Vec<(usize, usize)> {
+            &mut self.fas_virtual_edges
+        }
+        fn irreducible_edges(&self) -> &HashSet<(usize, usize)> {
+            &self.irreducible_edges
+        }
+        fn irreducible_edges_mut(&mut self) -> &mut HashSet<(usize, usize)> {
+            &mut self.irreducible_edges
+        }
+        fn virtual_block_map(&self) -> &[usize] {
+            &self.virtual_block_map
+        }
+        fn loop_bodies(&self) -> &[crate::loop_analysis::LoopBody] {
+            &self.loop_bodies
+        }
+        fn set_loop_bodies(&mut self, bodies: Vec<crate::loop_analysis::LoopBody>) {
+            self.loop_bodies = bodies;
+        }
+        fn follow_blocks(&self) -> &[Option<usize>] {
+            &self.follow_blocks
+        }
+        fn set_follow_blocks(&mut self, blocks: Vec<Option<usize>>) {
+            self.follow_blocks = blocks;
+        }
+        fn active_switch_targets(&self) -> &HashSet<usize> {
+            &self.active_switch_targets
+        }
+        fn active_switch_targets_mut(&mut self) -> &mut HashSet<usize> {
+            &mut self.active_switch_targets
+        }
+        fn options(&self) -> &fission_midend_core::ir::MlilPreviewOptions {
+            &self.options
+        }
+        fn function_entry_address(&self) -> u64 {
+            self.start_addrs[0]
+        }
+        fn current_function_name(&self) -> Option<&str> {
+            Some("switch_clone_test")
+        }
+        fn structuring_start(&self) -> Option<std::time::Instant> {
+            None
+        }
+        fn set_structuring_start(&mut self, _t: Option<std::time::Instant>) {}
+        fn reset_sese_region_proof_budget(&mut self) {}
+        fn structuring_total_work_counter(&self) -> std::rc::Rc<std::cell::Cell<u64>> {
+            self.work_counter.clone()
+        }
+        fn resource_usage(&self) -> std::rc::Rc<fission_midend_core::ir::ResourceUsage> {
+            self.resource_usage.clone()
+        }
+        fn reset_structuring_total_work_counter(&mut self) {}
+        fn block_target_key(&self, idx: usize) -> u64 {
+            self.target_keys[idx]
+        }
+        fn block_start_address(&self, idx: usize) -> u64 {
+            self.start_addrs[idx]
+        }
+        fn find_block_index_by_address(&self, address: u64) -> Option<usize> {
+            self.target_keys.iter().position(|&k| k == address)
+        }
+        fn next_block_address(&self, idx: usize) -> Option<u64> {
+            self.start_addrs.get(idx + 1).copied()
+        }
+        fn fallthrough_index(&self, idx: usize) -> Option<usize> {
+            (idx + 1 < self.start_addrs.len()).then_some(idx + 1)
+        }
+        fn pcode_block_idx(&self, idx: usize) -> usize {
+            idx
+        }
+        fn lower_block_stmts(
+            &mut self,
+            block_idx: usize,
+        ) -> Result<Vec<PreHirStmt>, MlilPreviewError> {
+            Ok(self.stmts[block_idx].clone())
+        }
+        fn lower_block_terminator(
+            &mut self,
+            block_idx: usize,
+        ) -> Result<LoweredTerminator, MlilPreviewError> {
+            Ok(self.terminators[block_idx].clone())
+        }
+        fn lower_isolated<T, F>(&mut self, lower: F) -> Result<Option<T>, MlilPreviewError>
+        where
+            Self: Sized,
+            F: FnOnce(&mut Self) -> Result<Option<T>, MlilPreviewError>,
+        {
+            lower(self)
+        }
+        fn lower_observed<T, F>(&mut self, lower: F) -> Result<T, MlilPreviewError>
+        where
+            Self: Sized,
+            F: FnOnce(&mut Self) -> Result<T, MlilPreviewError>,
+        {
+            lower(self)
+        }
+        fn lower_virtual_exit_if_else_isolated(
+            &mut self,
+            _: usize,
+            _: crate::conditionals::VirtualExitIfElsePlan,
+            _: crate::host::StructuredChildMap,
+            _: crate::host::StructuredChildMap,
+        ) -> Result<Option<(PreHirStmt, usize)>, MlilPreviewError> {
+            Ok(None)
+        }
+        fn lower_rotated_while_isolated(
+            &mut self,
+            _: usize,
+            _: usize,
+        ) -> Result<Option<(PreHirStmt, usize)>, MlilPreviewError> {
+            Ok(None)
+        }
+        fn lower_return_join_expr_for_predecessor(
+            &mut self,
+            _: usize,
+            _: usize,
+        ) -> Result<Option<PreHirExpr>, MlilPreviewError> {
+            Ok(None)
+        }
+        fn lower_linear_body(
+            &mut self,
+            start_idx: usize,
+            _exit: LinearExit,
+        ) -> Result<Option<(std::rc::Rc<Vec<PreHirStmt>>, usize)>, MlilPreviewError> {
+            let mut body = self.stmts[start_idx].clone();
+            body.push(PreHirStmt::Return(Some(PreHirExpr::Const(
+                start_idx as i64,
+                NirType::Int {
+                    bits: 32,
+                    signed: true,
+                },
+            ))));
+            Ok(Some((std::rc::Rc::new(body), start_idx + 1)))
+        }
+        fn lower_linear_body_with_budget(
+            &mut self,
+            start_idx: usize,
+            exit: LinearExit,
+            _budget: Option<&mut crate::linear_types::IfLoweringBudget>,
+        ) -> Result<Option<(std::rc::Rc<Vec<PreHirStmt>>, usize)>, MlilPreviewError> {
+            self.lower_linear_body(start_idx, exit)
+        }
+        fn linear_exit(&mut self, _idx: usize) -> Result<Option<LinearExit>, MlilPreviewError> {
+            Ok(Some(LinearExit::Return))
+        }
+        fn linear_exit_with_budget(
+            &mut self,
+            idx: usize,
+            _budget: Option<&mut crate::linear_types::IfLoweringBudget>,
+        ) -> Result<Option<LinearExit>, MlilPreviewError> {
+            self.linear_exit(idx)
+        }
+        fn shared_linear_exit(
+            &mut self,
+            _: usize,
+            _: usize,
+        ) -> Result<Option<LinearExit>, MlilPreviewError> {
+            Ok(Some(LinearExit::Return))
+        }
+        fn has_linear_body_cache(&self, _: usize, _: LinearExit) -> bool {
+            false
+        }
+        fn linear_body_cache_get(
+            &self,
+            _: &crate::linear_types::LinearBodyCacheKey,
+        ) -> Option<crate::linear_types::LinearBodyCachedOutcome> {
+            None
+        }
+        fn linear_body_cache_insert(
+            &mut self,
+            _: crate::linear_types::LinearBodyCacheKey,
+            _: crate::linear_types::LinearBodyCachedOutcome,
+        ) {
+        }
+        fn linear_body_active_insert(
+            &mut self,
+            _: crate::linear_types::LinearBodyCacheKey,
+        ) -> bool {
+            true
+        }
+        fn linear_body_active_remove(&mut self, _: &crate::linear_types::LinearBodyCacheKey) {}
+        fn conditional_tail_active_insert(
+            &mut self,
+            _: crate::linear_types::ConditionalTailKey,
+        ) -> bool {
+            true
+        }
+        fn conditional_tail_active_remove(&mut self, _: &crate::linear_types::ConditionalTailKey) {}
+        fn linear_exit_cache_get(&self, _: usize) -> Option<Option<LinearExit>> {
+            None
+        }
+        fn linear_exit_cache_insert(&mut self, _: usize, _: Option<LinearExit>) {}
+        fn can_inline_linear_successor(&self, _: usize, _: usize, _: &HashSet<usize>) -> bool {
+            false
+        }
+        fn can_inline_linear_successor_for_region(
+            &self,
+            _: usize,
+            _: usize,
+            _: &HashSet<usize>,
+            _: LinearExit,
+        ) -> bool {
+            false
+        }
+        fn is_trivial_forwarding_block(&self, _: usize, _: usize) -> bool {
+            false
+        }
+        fn is_trivial_linear_tail(&self, _: usize) -> bool {
+            false
+        }
+        fn forwarding_block_defines_return_tail_live_in(&self, _: usize, _: usize) -> bool {
+            false
+        }
+        fn record_conditional_tail_mismatch_subtype(
+            &mut self,
+            _: crate::linear_types::ConditionalTailMismatchSubtype,
+        ) {
+        }
+        fn record_conditional_tail_mismatch_sample(
+            &self,
+            _: usize,
+            _: Option<usize>,
+            _: Option<usize>,
+            _: LinearExit,
+            _: crate::linear_types::ConditionalTailMismatchSubtype,
+            _: &str,
+        ) {
+        }
+        fn bump_rule_block_if_no_exit(&mut self) {}
+        fn shared_exit_for_indices(
+            &mut self,
+            _indices: &[usize],
+        ) -> Result<Option<LinearExit>, MlilPreviewError> {
+            Ok(Some(LinearExit::Return))
+        }
+        fn collect_jump_targets(&mut self) -> Result<HashSet<u64>, MlilPreviewError> {
+            Ok(HashSet::default())
+        }
+        fn lsda_landing_pad_labels(&self) -> HashSet<String> {
+            HashSet::default()
+        }
+        fn accept_structured_region(&mut self, _: usize, _: usize, _: &HashSet<u64>) -> bool {
+            true
+        }
+        fn record_extra_absorbed_member(&mut self, _: usize) {}
+        fn take_extra_absorbed_members(&mut self) -> Vec<usize> {
+            Vec::new()
+        }
+        fn sese_region_proof_budget_exceeded(&self) -> bool {
+            false
+        }
+        fn region_has_external_entry(&self, _: &HashSet<usize>, _: usize) -> bool {
+            false
+        }
+        fn block_writes_nothing(&self, _: usize) -> bool {
+            false
+        }
+        fn block_only_computes(&self, _: usize) -> bool {
+            true
+        }
+        fn head_has_only_discardable_pure_ops(&self, _: usize) -> bool {
+            true
+        }
+        fn cached_terminator_branch_targets(&self, _: usize) -> Option<Vec<u64>> {
+            None
+        }
+        fn lower_linear_body_for_region_recovery_detailed(
+            &mut self,
+            _: usize,
+            _: LinearExit,
+            _: Option<&mut crate::linear_types::IfLoweringBudget>,
+        ) -> Result<crate::linear_types::LinearBodyLoweringOutcome, MlilPreviewError> {
+            unimplemented!()
+        }
+        fn record_region_body_lowering_reject_reason(
+            &mut self,
+            _: crate::linear_types::LinearBodyRejectReason,
+        ) {
+        }
+        fn bump_region_linearize_rejected_irreducible_cfg(&mut self) {}
+        fn bump_region_linearize_rejected_non_structuring_failure(&mut self) {}
+        fn bump_region_linearize_rejected_no_exit(&mut self) {}
+        fn bump_region_linearize_rejected_body_lowering_failed(&mut self) {}
+        fn bump_region_linearize_rejected_non_advancing(&mut self) {}
+        fn bump_region_linearize_structuring(&mut self) {}
+        fn bump_region_proof_candidate(&mut self) {}
+        fn bump_region_proof_completed(&mut self) {}
+        fn record_region_candidate(&mut self, _: &crate::regions::RegionProof) {}
+        fn record_selected_region(&mut self, _: &crate::graph::StructureNode) {}
+        fn bump_guarded_tail_candidate(&mut self) {}
+        fn bump_promotion_candidate(&mut self) {}
+        fn bump_promotion_rejected_by_shape(&mut self) {}
+        fn bump_promotion_rejected_by_gate(&mut self) {}
+        fn bump_region_emit_ready_failed(&mut self) {}
+        fn bump_fas_virtual_goto(&mut self) {}
+        fn bump_select_bad_edge(&mut self) {}
+        fn bump_condition_fold_and(&mut self, _: usize) {}
+        fn bump_condition_fold_or(&mut self, _: usize) {}
+        fn bump_condition_fold_rejected_side_effect(&mut self) {}
+        fn track_loop_control_rewrite_stats(&mut self, _: usize, _: usize, _: usize) {}
+        fn bump_loop_control_explicit_reducer(&mut self) {}
+        fn bump_loop_while_subgraph_lowered(&mut self) {}
+        fn enter_loop_lowering(&mut self, _: usize) -> bool {
+            true
+        }
+        fn leave_loop_lowering(&mut self, _: usize) {}
+        fn bump_loop_multi_tail_dowhile_lowered(&mut self) {}
+        fn bump_loop_for_lowered(&mut self) {}
+        fn bump_loop_multi_exit_break(&mut self) {}
+        fn bump_switch_fallthrough_detected(&mut self, _: usize) {}
+        fn bump_switch_emit_ready_failed(&mut self) {}
+        fn bump_proof_payload_direct_emit(&mut self) {}
+        fn bump_sese_child_localized_linear(&mut self) {}
+        fn invalidate_terminator_cache(&mut self, _: usize) {}
+        fn emit_ready_trace_enabled(&self) -> bool {
+            false
+        }
+        fn emit_ready_trace(&self, _: &str) {}
+        fn guarded_tail_trace_enabled(&self) -> bool {
+            false
+        }
+        fn log_try_lower_if_reject(&self, _: usize, _: &str) {}
+        fn try_build_guarded_tail_trial(
+            &mut self,
+            _: &[PreHirStmt],
+            _: usize,
+            _: &crate::HashMap<String, usize>,
+        ) -> Option<
+            Result<
+                crate::guarded_tail::types::GuardedTailTrial,
+                crate::guarded_tail::types::GuardedTailWitnessRejection,
+            >,
+        > {
+            None
+        }
+        fn verify_guarded_tail_trial(
+            &mut self,
+            _: &[PreHirStmt],
+            _: usize,
+            _: &crate::guarded_tail::types::GuardedTailTrial,
+        ) -> crate::guarded_tail::types::GuardedTailVerification {
+            unimplemented!()
+        }
+        fn build_guarded_tail_execution_plan(
+            &mut self,
+            _: &[PreHirStmt],
+            _: usize,
+            _: &crate::guarded_tail::types::GuardedTailTrial,
+            _: &crate::guarded_tail::types::GuardedTailVerification,
+        ) -> Result<
+            crate::guarded_tail::types::GuardedTailExecutionPlan,
+            crate::guarded_tail::types::GuardedTailExecutionRejection,
+        > {
+            unimplemented!()
+        }
+        fn execute_guarded_tail_plan(
+            &mut self,
+            _: &mut Vec<PreHirStmt>,
+            _: usize,
+            _: crate::guarded_tail::types::GuardedTailTrial,
+            _: crate::guarded_tail::types::GuardedTailExecutionPlan,
+            _: PreHirExpr,
+        ) {
+        }
+        fn discover_guarded_tail_candidates_in_body(&mut self, _: &[PreHirStmt]) {}
+        fn mark_promotion_shape_rejection(
+            &mut self,
+            _: crate::guarded_tail::types::PromotionShapeRejection,
+        ) {
+        }
+        fn mark_promotion_gate_rejection(
+            &mut self,
+            _: crate::guarded_tail::types::PromotionGateRejection,
+        ) {
+        }
+        fn mark_guarded_tail_execution_rejection(
+            &mut self,
+            _: crate::guarded_tail::types::GuardedTailExecutionRejection,
+        ) {
+        }
+        fn mark_guarded_tail_canonicalization_failure(
+            &mut self,
+            _: crate::guarded_tail::types::GuardedTailCanonicalizationFailure,
+        ) {
+        }
+        fn mark_alias_nonlocal_external_before(&mut self) {}
+        fn mark_alias_nonlocal_from_external_sites(&mut self, _: usize, _: usize, _: usize) {}
+        fn resolve_terminal_join_target(
+            &mut self,
+            _: &[PreHirStmt],
+            _: usize,
+            _: &str,
+            _: &crate::HashMap<String, usize>,
+        ) -> Option<(String, usize)> {
+            None
+        }
+        fn mark_noncanonical_layout_rejection(&mut self) {}
+        fn record_guarded_tail_blockgraph_proof(
+            &mut self,
+            _: usize,
+            _: &crate::guarded_tail::types::RegionShapeWitness,
+            _: crate::regions::BlockGraphLegalityReason,
+        ) {
+        }
+        fn guarded_tail_function_address(&self) -> u64 {
+            self.start_addrs[0]
+        }
+        fn guarded_tail_trace_emit_snapshot(&self, _: &str, _: &[PreHirStmt], _: usize) {}
+        fn bump_structuring_counter(
+            &mut self,
+            _: crate::guarded_tail::bodies::StructuringCounter,
+            _: usize,
+        ) {
+        }
+        fn alloc_temp_binding(
+            &mut self,
+            _: NirType,
+            _: Option<fission_midend_core::ir::NirBindingOrigin>,
+        ) -> String {
+            "tmp".to_string()
+        }
+        fn find_earliest_owned_join_label_with_diag(
+            &mut self,
+            _: &[PreHirStmt],
+            _: usize,
+            _: usize,
+            _: &crate::HashMap<String, usize>,
+            _: bool,
+        ) -> Option<(String, usize)> {
+            None
+        }
+        fn suffix_call_uses_preview_unsafe_callee(&self, _: &PreHirStmt) -> Option<String> {
+            None
+        }
+        fn trace_suffix_unknown_call_provenance(&self, _: usize, _: &PreHirStmt) {}
+        fn call_effect_summary_for_target(
+            &self,
+            _: &str,
+        ) -> Option<fission_midend_core::ir::NirCallEffectSummary> {
+            None
+        }
+        fn suffix_call_provenance_facts(
+            &self,
+            _: &str,
+            _: Option<u64>,
+        ) -> crate::guarded_tail::suffix_window::SuffixCallProvenanceFacts {
+            Default::default()
+        }
+        fn note_unsupported_terminator_emit(&mut self, _: u64) {}
+        fn switch_recovery_cfg_admitted(&self, _: usize) -> bool {
+            false
+        }
+        fn has_same_start_address_peer(&self, _: usize) -> bool {
+            false
+        }
+        fn emit_unsupported_control_surface(
+            &mut self,
+            _: fission_midend_core::ir::UnsupportedControlEvidence,
+            _: Option<PreHirExpr>,
+        ) -> PreHirStmt {
+            PreHirStmt::Return(None)
+        }
+    }
+
+    #[test]
+    fn direct_switch_and_ownership_use_block_target_key_on_virtual_clones() {
+        let start_addrs = vec![0x1000, 0x2000, 0x2000, 0x3000];
+        let clone1_key = 0x8001_0000_0000_2000u64;
+        let clone2_key = 0x8002_0000_0000_2000u64;
+        let default_key = 0x8001_0000_0000_3000u64;
+        let target_keys = vec![0x1000, clone1_key, clone2_key, default_key];
+        let mut host = MockVirtualCloneSwitchHost::new(
+            start_addrs,
+            target_keys,
+            vec![vec![1, 2, 3], Vec::new(), Vec::new(), Vec::new()],
+            vec![Vec::new(), Vec::new(), Vec::new(), Vec::new()],
+            Vec::new(),
+        );
+        let proof = build_compare_chain_proof(&host, 0, &var("sel"), &[(0, 1), (1, 2)], 3);
+        host.terminators = vec![
+            LoweredTerminator::Switch {
+                expr: var("sel"),
+                targets: vec![clone1_key, clone2_key],
+                default_target: Some(default_key),
+                min_val: 0,
+                proof: Some(proof),
+            },
+            LoweredTerminator::Return(None),
+            LoweredTerminator::Return(None),
+            LoweredTerminator::Return(None),
+        ];
+        let (stmt, skip_to) = try_lower_direct_dispatcher_switch(&mut host, 0)
+            .expect("switch lowering")
+            .expect("expected Switch");
+        assert_eq!(skip_to, 4);
+        let PreHirStmt::Switch { cases, default, .. } = &stmt else {
+            panic!("expected Switch: {stmt:?}");
+        };
+        assert_eq!(
+            cases[0].body.first(),
+            Some(&PreHirStmt::Label(block_label(clone1_key)))
+        );
+        assert_eq!(
+            cases[1].body.first(),
+            Some(&PreHirStmt::Label(block_label(clone2_key)))
+        );
+        assert_eq!(
+            default.first(),
+            Some(&PreHirStmt::Label(block_label(default_key)))
+        );
+
+        // Ownership check: a Goto to clone2's target_key label is only accepted when
+        // defined with that target_key label, and rejected if only start_address label were defined.
+        let unowned_clone_stmt =
+            switch_whose_cases_are(vec![vec![PreHirStmt::Goto(block_label(clone2_key))]]);
+        assert!(
+            !switch_owns_what_it_skips(&host, 0, 4, &unowned_clone_stmt),
+            "unresolved Goto to virtual clone target_key label must reject ownership"
+        );
+        assert!(
+            switch_owns_what_it_skips(&host, 0, 4, &stmt),
+            "Switch defining virtual clone target_key labels owns its skipped range"
+        );
     }
 }
