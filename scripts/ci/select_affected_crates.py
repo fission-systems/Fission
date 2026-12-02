@@ -111,11 +111,26 @@ def affected_packages(
     return selected
 
 
+# Splitting nextest over two Linux jobs pays only where the tests, not their
+# compilation, take the time. In 25 Fast Gate core jobs (2026-12-01/02) every
+# run whose tests took 290-513 s selected fission-cli with at least 7 other
+# packages (its CLI, quotient and fission-dir integration suites); every set
+# without fission-cli ran its tests in 18-32 s, where a second job only
+# compiles the same tests again.
+PARTITION_MIN_PACKAGES = 8
+
+
+def test_partitions(selected: set[str]) -> int:
+    """Number of nextest partitions for the selected packages (1 or 2)."""
+    return 2 if "fission-cli" in selected and len(selected) >= PARTITION_MIN_PACKAGES else 1
+
+
 def main() -> int:
     changed_paths = sys.stdin.read().splitlines()
     selected = affected_packages(changed_paths)
     ordered = sorted(selected)
     print(f"crates={','.join(ordered)}")
+    print(f"test_partitions={test_partitions(selected)}")
     print(f"run_cli_smoke={'true' if 'fission-cli' in selected else 'false'}")
     print(
         "run_interactive_runtime_tests="

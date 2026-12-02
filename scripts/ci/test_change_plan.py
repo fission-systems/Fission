@@ -28,7 +28,8 @@ class ChangePlanTests(unittest.TestCase):
             self.assertTrue(jobs[job], job)
 
     def test_premerge_definition_changes_run_every_premerge_lane(self):
-        lanes = ("run_platform_debugger", "run_solver_diff", "run_loader_fixtures", "run_decomp_corpus")
+        lanes = ("run_platform_debugger", "run_solver_diff", "run_loader_fixtures", "run_decomp_corpus",
+                 "run_verify_gate", "run_release_cli")
         for path in (".github/workflows/reusable-premerge.yml", "scripts/ci/decompiler_smoke.py",
                      "scripts/macos/sign-debugger.sh"):
             _, jobs = plan([path], "pull_request")
@@ -56,6 +57,32 @@ class ChangePlanTests(unittest.TestCase):
             self.assertFalse(plan([path], "push")[1]["run_native_diff"], path)
         for path in ("crates/fission-emulator/src/os/linux/mod.rs", "crates/fission-pcode/src/lib.rs"):
             self.assertFalse(plan([path], "pull_request")[1]["run_native_diff"], path)
+
+    def test_verify_gate_runs_before_merge_for_what_verify_exercises(self):
+        for path in ("crates/fission-pcode/src/lib.rs", "crates/fission-dir/src/lib.rs",
+                     "crates/fission-emulator/src/os/linux/mod.rs", "crates/fission-solver/src/lib.rs",
+                     "crates/fission-cli/src/main.rs", ".github/verify-gate/baseline.txt",
+                     ".github/verify-gate/manifest.txt", "scripts/ci/verify_gate.py",
+                     ".github/actions/setup-z3/action.yml", "Cargo.lock"):
+            for event in ("pull_request", "merge_group"):
+                jobs = plan([path], event)[1]
+                self.assertTrue(jobs["run_verify_gate"], (path, event))
+                self.assertTrue(jobs["run_release_cli"], (path, event))
+            self.assertFalse(plan([path], "push")[1]["run_verify_gate"], path)
+        for path in ("crates/fission-dynamic/src/lib.rs", "docs/index.md", "scripts/quality/x.py"):
+            self.assertFalse(plan([path], "pull_request")[1]["run_verify_gate"], path)
+
+    def test_the_shared_cli_is_built_for_every_consumer_and_on_main_rust_pushes(self):
+        for path in ("crates/fission-loader/src/lib.rs", "crates/fission-sleigh/src/lib.rs",
+                     "crates/fission-dir/src/lib.rs"):
+            jobs = plan([path], "pull_request")[1]
+            consumers = jobs["run_loader_fixtures"] or jobs["run_decomp_corpus"] or jobs["run_verify_gate"]
+            self.assertTrue(consumers, path)
+            self.assertTrue(jobs["run_release_cli"], path)
+        # Main: only to save the Rust cache pull requests restore.
+        self.assertTrue(plan(["crates/fission-pcode/src/lib.rs"], "push")[1]["run_release_cli"])
+        self.assertFalse(plan(["docs/index.md"], "push")[1]["run_release_cli"])
+        self.assertFalse(plan(["crates/fission-dynamic/src/lib.rs"], "pull_request")[1]["run_release_cli"])
 
     def test_sweep_changes_run_the_sweep_smoke_before_merge(self):
         for path in (".github/workflows/freshbench-sweep.yml", "scripts/ci/freshbench_sweep.py",

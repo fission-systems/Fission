@@ -21,19 +21,137 @@
               "category": "string",
               "checked": "number",
               "detail": "string",
-              "reason": "string"
+              "proved": "bool",
+              "reason": "string",
+              "sample_status": "string",
+              "samples": {
+                "object": {
+                  "agreed": "number",
+                  "asymmetric_error_reasons": {
+                    "object": {}
+                  },
+                  "asymmetric_errors": "number",
+                  "comparable": "number",
+                  "divergent": "number",
+                  "requested": "number",
+                  "symmetric_error_reasons": {
+                    "object": {}
+                  },
+                  "symmetric_errors": "number"
+                }
+              }
             }
           },
           "ground_truth": {
             "object": {
+              "assumptions": {
+                "array": {
+                  "object": {
+                    "description": "string",
+                    "kind": "string"
+                  }
+                }
+              },
               "category": "string",
               "checked": "number",
+              "denominators": {
+                "object": {
+                  "abi_violation_runs": "number",
+                  "agreed_runs": "number",
+                  "asymmetric_fault_runs": "number",
+                  "attempted_runs": "number",
+                  "checked_runs": "number",
+                  "consistency_error": "null",
+                  "diverged_runs": "number",
+                  "native_admissible_runs": "number",
+                  "planned_runs": "number",
+                  "prehir_skipped_runs": "number",
+                  "skipped_emulator_errors": "number",
+                  "skipped_interpreter_errors": "number",
+                  "suspect_runs": "number",
+                  "synthetic_model_runs": "number",
+                  "unjustified_frame_runs": "number",
+                  "unknown_runs": "number"
+                }
+              },
               "detail": "string",
-              "reason": "string"
+              "native_admissible_divergences": "number",
+              "reason": "string",
+              "synthetic_divergences": "number",
+              "unresolved_effects": {
+                "array": "empty"
+              }
             }
           },
           "symbolic": {
             "object": {
+              "assurance": {
+                "object": {
+                  "assumptions": {
+                    "array": "empty"
+                  },
+                  "band": "string",
+                  "evidence_strength": "string",
+                  "obligations": {
+                    "object": {
+                      "all_required_discharged": "bool",
+                      "domain_non_vacuity": {
+                        "object": {
+                          "status": "string"
+                        }
+                      },
+                      "hir": {
+                        "object": {
+                          "complete_exit_modeling": {
+                            "object": {
+                              "status": "string"
+                            }
+                          },
+                          "leaf_reachability": "null",
+                          "path_coverage": {
+                            "object": {
+                              "status": "string"
+                            }
+                          },
+                          "path_exclusivity": {
+                            "object": {
+                              "status": "string"
+                            }
+                          },
+                          "return_leaves": "number",
+                          "unreachable_leaves": "null"
+                        }
+                      },
+                      "prehir": {
+                        "object": {
+                          "complete_exit_modeling": {
+                            "object": {
+                              "status": "string"
+                            }
+                          },
+                          "leaf_reachability": "null",
+                          "path_coverage": {
+                            "object": {
+                              "status": "string"
+                            }
+                          },
+                          "path_exclusivity": {
+                            "object": {
+                              "status": "string"
+                            }
+                          },
+                          "return_leaves": "number",
+                          "unreachable_leaves": "null"
+                        }
+                      }
+                    }
+                  },
+                  "unresolved_effects": {
+                    "array": "empty"
+                  },
+                  "verdict": "string"
+                }
+              },
               "category": "string",
               "detail": "string",
               "proved": "bool",
