@@ -38,6 +38,10 @@ pub const MAX_JIT_BULK_BYTES: usize = crate::jit::compiler::MAX_JIT_STACK_BUFFER
 /// Maximum operand count accepted by `jit_call_other`.
 pub const MAX_JIT_CALLOTHER_ARGS: usize = crate::jit::compiler::MAX_JIT_CALLOTHER_ARGS;
 
+/// Maximum per-byte shadow propagation span tracked across a single varnode.
+/// Widths above this cap record an explicit truncation in [`EmulatorMetrics`].
+pub(crate) const MAX_SHADOW_BYTES: usize = 64;
+
 /// Execute a JIT FFI callback body inside `catch_unwind` so a Rust panic can
 /// never unwind across `extern "C"` JIT frames. On panic, marks `emu` halted
 /// when `emu_ptr` is non-null and returns `default`.
@@ -131,16 +135,13 @@ pub unsafe extern "C" fn jit_read_space(
     })
 }
 
-/// # Safety
-///
-/// See the module-level [callback contract](self#callback-contract).
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn jit_write_space(
+fn jit_write_space_inner(
     emu_ptr: *mut Emulator,
     space_id: u64,
     offset: u64,
     size: u64,
     val: u64,
+    clear_shadow: bool,
 ) {
     if emu_ptr.is_null() {
         return;
@@ -152,12 +153,8 @@ pub unsafe extern "C" fn jit_write_space(
         if size == 0 {
             return;
         }
-        let mut v = val;
-        let mut bytes = Vec::with_capacity(size);
-        for _ in 0..size {
-            bytes.push((v & 0xFF) as u8);
-            v >>= 8;
-        }
+        let bytes = val.to_le_bytes();
+        let data = &bytes[..size];
 
         let smc_pages = if emu.state.spaces_layout.is_ram(space_id) {
             emu.state.page_map.exec_pages_in_range(offset, size)
@@ -165,11 +162,16 @@ pub unsafe extern "C" fn jit_write_space(
             Vec::new()
         };
 
-        if let Err(error) = emu.state.write_space(space_id, offset, &bytes) {
+        let write_result = if clear_shadow {
+            emu.state.write_space(space_id, offset, data)
+        } else {
+            emu.state.write_space_concrete_only(space_id, offset, data)
+        };
+        if let Err(error) = write_result {
             emu.record_memory_fault("write", space_id, offset, size, error);
             return;
         }
-        if emu.observe.mem && emu.state.spaces_layout.is_ram(space_id) {
+        if clear_shadow && emu.observe.mem && emu.state.spaces_layout.is_ram(space_id) {
             emu.notify_mem(offset, size as u32, true, val);
         }
 
@@ -177,6 +179,36 @@ pub unsafe extern "C" fn jit_write_space(
             emu.jit_cache.invalidate_page(page_align_down(page));
         }
     });
+}
+
+/// # Safety
+///
+/// See the module-level [callback contract](self#callback-contract).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn jit_write_space(
+    emu_ptr: *mut Emulator,
+    space_id: u64,
+    offset: u64,
+    size: u64,
+    val: u64,
+) {
+    jit_write_space_inner(emu_ptr, space_id, offset, size, val, true);
+}
+
+/// Flush cached unique-space SSA bytes into `MachineState` without clearing
+/// shadow metadata previously propagated onto those unique varnodes.
+/// # Safety
+///
+/// See the module-level [callback contract](self#callback-contract).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn jit_flush_unique_space(
+    emu_ptr: *mut Emulator,
+    space_id: u64,
+    offset: u64,
+    size: u64,
+    val: u64,
+) {
+    jit_write_space_inner(emu_ptr, space_id, offset, size, val, false);
 }
 
 // ── Wide (>8B) bulk I/O via host buffer ──────────────────────────────────────
@@ -244,6 +276,138 @@ pub unsafe extern "C" fn jit_wide_op(emu_ptr: *mut Emulator, index: u64) -> u64 
         emu.apply_taint_to_op(&op, None);
         if !handled {
             tracing::warn!("jit_wide_op: {:?} was not handled", op.opcode);
+        }
+        0
+    })
+}
+
+/// Execute a `COPY` or `CAST` op atomically with pre-write shadow snapshotting.
+///
+/// Snapshots source shadow before concrete writeback (which clears destination
+/// shadow bytes), performs bounded bulk read/write with SMC invalidation, and
+/// applies per-byte symbolic or set-based taint provenance onto the destination.
+///
+/// Returns `1` on invalid buffer size or memory fault (stopping the TB).
+/// # Safety
+///
+/// See the module-level [callback contract](self#callback-contract).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn jit_wide_copy_with_shadow(emu_ptr: *mut Emulator, index: u64) -> u64 {
+    if emu_ptr.is_null() {
+        return 1;
+    }
+    guard_callback_unwind(emu_ptr, 1, || {
+        // SAFETY: Non-null `emu_ptr` points to the active `Emulator`.
+        let emu = unsafe { &mut *emu_ptr };
+        let Some(op) = emu.wide_ops.get(index as usize).cloned() else {
+            tracing::error!("jit_wide_copy_with_shadow: no op at index {index}");
+            return 1;
+        };
+        let Some(out) = op.output.as_ref().filter(|o| !o.is_constant) else {
+            return 0;
+        };
+        let Some(src) = op.inputs.first() else {
+            return 0;
+        };
+
+        let out_len = out.size as usize;
+        let src_len = src.size as usize;
+        let copy_len = out_len.max(src_len);
+        if copy_len > MAX_JIT_BULK_BYTES {
+            emu.record_memory_fault(
+                "wide copy",
+                out.space_id,
+                out.offset,
+                copy_len,
+                anyhow::anyhow!(
+                    "wide copy size {copy_len} exceeds bounded JIT buffer ({MAX_JIT_BULK_BYTES})"
+                ),
+            );
+            return 1;
+        }
+        if out_len == 0 {
+            return 0;
+        }
+
+        // Snapshot source shadow before the concrete write clears overlapping destination bytes.
+        let shadow_mode = emu.shadow_mode();
+        let taint_snap = match shadow_mode {
+            crate::observe::ShadowMode::Taint => {
+                if out_len > MAX_SHADOW_BYTES || (!src.is_constant && src_len > MAX_SHADOW_BYTES) {
+                    emu.metrics.note_shadow_width_truncation();
+                }
+                emu.snapshot_taint_op(&op, None)
+            }
+            crate::observe::ShadowMode::Symbolic | crate::observe::ShadowMode::Off => None,
+        };
+        let sym_snap: Option<Vec<Option<u32>>> = match shadow_mode {
+            crate::observe::ShadowMode::Symbolic if !src.is_constant => {
+                let n = src_len.min(MAX_SHADOW_BYTES);
+                Some(
+                    (0..n)
+                        .map(|i| {
+                            emu.state
+                                .get_shadow_memory(src.space_id, src.offset + i as u64)
+                        })
+                        .collect(),
+                )
+            }
+            _ => None,
+        };
+
+        let mut buf = vec![0u8; copy_len];
+        if src.is_constant {
+            let val_bytes = (src.constant_val as u64).to_le_bytes();
+            let const_len = if src_len == 0 { 8 } else { src_len.min(8) }.min(out_len);
+            buf[..const_len].copy_from_slice(&val_bytes[..const_len]);
+        } else if src_len > 0 {
+            match emu.state.read_space(src.space_id, src.offset, src_len) {
+                Ok(bytes) => buf[..bytes.len()].copy_from_slice(&bytes),
+                Err(error) => {
+                    emu.record_memory_fault("wide read", src.space_id, src.offset, src_len, error);
+                    return 1;
+                }
+            }
+        }
+
+        let smc_pages = if emu.state.spaces_layout.is_ram(out.space_id) {
+            emu.state.page_map.exec_pages_in_range(out.offset, out_len)
+        } else {
+            Vec::new()
+        };
+
+        if let Err(error) = emu
+            .state
+            .write_space(out.space_id, out.offset, &buf[..out_len])
+        {
+            emu.record_memory_fault("wide write", out.space_id, out.offset, out_len, error);
+            return 1;
+        }
+        if emu.observe.mem && emu.state.spaces_layout.is_ram(out.space_id) && out_len <= 8 {
+            let mut le = [0u8; 8];
+            le[..out_len].copy_from_slice(&buf[..out_len]);
+            emu.notify_mem(out.offset, out.size, true, u64::from_le_bytes(le));
+        }
+        for page in smc_pages {
+            emu.jit_cache.invalidate_page(page_align_down(page));
+        }
+
+        match shadow_mode {
+            crate::observe::ShadowMode::Taint => {
+                emu.apply_taint_to_op_with_snapshot(&op, None, taint_snap.as_ref());
+            }
+            crate::observe::ShadowMode::Symbolic => {
+                apply_shadow_copy_from_snapshot(
+                    emu,
+                    out.space_id,
+                    out.offset,
+                    u64::from(out.size),
+                    sym_snap.as_deref(),
+                    u64::from(src.size),
+                    false,
+                );
+            }
+            crate::observe::ShadowMode::Off => {}
         }
         0
     })
@@ -734,6 +898,54 @@ pub unsafe extern "C" fn jit_host_reg_base(emu_ptr: *mut Emulator) -> u64 {
 
 // ── Shadow / taint propagation (concolic) ────────────────────────────────────
 
+/// Apply per-byte shadow propagation from a pre-write source snapshot onto `dst`.
+///
+/// Used identically by both the compiled JIT path and the interpreter so copy,
+/// cast, width-extension, overlap, and constant-clearing contracts agree.
+pub(crate) fn apply_shadow_copy_from_snapshot(
+    emu: &mut Emulator,
+    dst_sp: u64,
+    dst_off: u64,
+    dst_sz: u64,
+    src_snapshot: Option<&[Option<u32>]>,
+    src_sz: u64,
+    extend_high: bool,
+) {
+    if dst_sp == 0 {
+        return;
+    }
+    if (dst_sz as usize) > MAX_SHADOW_BYTES
+        || (src_snapshot.is_some() && (src_sz as usize) > MAX_SHADOW_BYTES)
+    {
+        emu.metrics.note_shadow_width_truncation();
+    }
+    let n = (dst_sz as usize).min(MAX_SHADOW_BYTES);
+    match src_snapshot {
+        None => {
+            for i in 0..n {
+                emu.state.clear_shadow_memory(dst_sp, dst_off + i as u64);
+            }
+        }
+        Some(snap) => {
+            let first = snap.first().copied().flatten();
+            let src_limit = (src_sz as usize).min(n);
+            for i in 0..n {
+                let node = if i < src_limit {
+                    snap.get(i).copied().flatten().or(first)
+                } else if extend_high {
+                    first
+                } else {
+                    None
+                };
+                match node {
+                    Some(id) => emu.state.set_shadow_memory(dst_sp, dst_off + i as u64, id),
+                    None => emu.state.clear_shadow_memory(dst_sp, dst_off + i as u64),
+                }
+            }
+        }
+    }
+}
+
 /// Copy shadow from `src` varnode to `dst` (COPY). Clears dst if src is concrete.
 /// # Safety
 ///
@@ -752,25 +964,16 @@ pub unsafe extern "C" fn jit_shadow_copy(
     }
     // SAFETY: Non-null `emu_ptr` points to the active `Emulator`.
     let emu = unsafe { &mut *emu_ptr };
-    let n = (dst_sz as usize).min(64) as u64;
+    let n = (dst_sz as usize).min(MAX_SHADOW_BYTES);
     // Taint is per byte: byte `i` of the copy is byte `i` of the source. A
     // byte of the source with no node of its own takes byte 0's, as LOAD does.
     // Read every source byte before writing any, since the two can overlap.
-    let nodes: Vec<_> = if src_sp == 0 {
-        Vec::new()
-    } else {
-        let first = emu.state.get_shadow_memory(src_sp, src_off);
+    let snap: Option<Vec<Option<u32>>> = (src_sp != 0).then(|| {
         (0..n)
-            .map(|i| emu.state.get_shadow_memory(src_sp, src_off + i).or(first))
+            .map(|i| emu.state.get_shadow_memory(src_sp, src_off + i as u64))
             .collect()
-    };
-    for i in 0..n {
-        if let Some(id) = nodes.get(i as usize).copied().flatten() {
-            emu.state.set_shadow_memory(dst_sp, dst_off + i, id);
-        } else {
-            emu.state.clear_shadow_memory(dst_sp, dst_off + i);
-        }
-    }
+    });
+    apply_shadow_copy_from_snapshot(emu, dst_sp, dst_off, dst_sz, snap.as_deref(), dst_sz, false);
 }
 
 /// After LOAD: propagate memory-value and tainted-address provenance to dst.

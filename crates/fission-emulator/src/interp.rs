@@ -227,6 +227,16 @@ impl Emulator {
             }
 
             self.apply_taint_to_op_with_snapshot(op, control_mem, taint_snapshot.as_ref());
+            if matches!(self.shadow_mode, crate::observe::ShadowMode::Taint)
+                && matches!(op.opcode, PcodeOpcode::Copy | PcodeOpcode::Cast)
+                && (op.output.as_ref().is_some_and(|o| {
+                    !o.is_constant && o.size as usize > crate::jit::callbacks::MAX_SHADOW_BYTES
+                }) || op.inputs.first().is_some_and(|s| {
+                    !s.is_constant && s.size as usize > crate::jit::callbacks::MAX_SHADOW_BYTES
+                }))
+            {
+                self.metrics.note_shadow_width_truncation();
+            }
             if let Some(snapshot) = &symbolic_snapshot {
                 self.apply_symbolic_shadow_to_op(op, snapshot);
             }
@@ -450,9 +460,36 @@ impl Emulator {
         snapshot: &SymbolicOpSnapshot,
     ) {
         use crate::jit::callbacks::{
-            SymBinOpKind, SymUnOpKind, jit_shadow_binop, jit_shadow_copy, jit_shadow_load,
-            jit_shadow_store, jit_shadow_unop,
+            SymBinOpKind, SymUnOpKind, apply_shadow_copy_from_snapshot, jit_shadow_binop,
+            jit_shadow_load, jit_shadow_store, jit_shadow_unop,
         };
+
+        // Copy / Cast / IntZExt / IntSExt already captured per-byte input shadows in
+        // `snapshot`; apply directly from the snapshot before the in-place restore loop
+        // so overlaps, >64B truncations, and defined input widths match JIT identically.
+        if matches!(
+            op.opcode,
+            PcodeOpcode::Copy | PcodeOpcode::Cast | PcodeOpcode::IntZExt | PcodeOpcode::IntSExt
+        ) {
+            if let Some(out) = op.output.as_ref().filter(|o| !o.is_constant)
+                && let Some(in0) = op.inputs.first()
+            {
+                let extend_high = matches!(op.opcode, PcodeOpcode::IntZExt | PcodeOpcode::IntSExt);
+                let src_snap = (!in0.is_constant)
+                    .then(|| snapshot.shadows.first().map(Vec::as_slice))
+                    .flatten();
+                apply_shadow_copy_from_snapshot(
+                    self,
+                    out.space_id,
+                    out.offset,
+                    u64::from(out.size),
+                    src_snap,
+                    u64::from(in0.size),
+                    extend_high,
+                );
+            }
+            return;
+        }
 
         if let Some(out) = op.output.as_ref().filter(|o| !o.is_constant) {
             let out_end = out.offset + u64::from(out.size);
@@ -475,25 +512,6 @@ impl Emulator {
         let value = |k: usize| snapshot.values.get(k).copied().unwrap_or(0);
         let emu_ptr = self as *mut Emulator;
         match op.opcode {
-            PcodeOpcode::Copy | PcodeOpcode::IntZExt | PcodeOpcode::IntSExt => {
-                if let Some(out) = &op.output {
-                    if !out.is_constant && !op.inputs.is_empty() {
-                        let in0 = &op.inputs[0];
-                        // SAFETY: `self` is a live `Emulator`, not otherwise borrowed across
-                        // the call; argument buffers are live locals sized by their length.
-                        unsafe {
-                            jit_shadow_copy(
-                                emu_ptr,
-                                out.space_id,
-                                out.offset,
-                                out.size as u64,
-                                if in0.is_constant { 0 } else { in0.space_id },
-                                if in0.is_constant { 0 } else { in0.offset },
-                            )
-                        };
-                    }
-                }
-            }
             PcodeOpcode::Load => {
                 if let Some(out) = &op.output {
                     if !out.is_constant && op.inputs.len() >= 2 {
