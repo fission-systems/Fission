@@ -768,12 +768,12 @@ name = "fission-causal"
 version = "0.5.0"
 dependencies = [
  "anyhow",
- "blake3",
  "fission-emulator",
  "fission-loader",
  "fission-pcode-ir",
  "fission-sleigh",
  "fission-solver",
+ "fission-util",
  "libc",
  "serde",
  "serde_json",
@@ -939,7 +939,7 @@ dependencies = [
 name = "fission-evidence"
 version = "0.5.0"
 dependencies = [
- "blake3",
+ "fission-util",
  "serde",
  "serde_json",
  "thiserror",
@@ -950,11 +950,11 @@ name = "fission-loader"
 version = "0.5.0"
 dependencies = [
  "anyhow",
- "blake3",
  "cpp_demangle",
  "crc32fast",
  "fission-core",
  "fission-signatures",
+ "fission-util",
  "gimli 0.32.3",
  "memmap2 0.9.11",
  "msvc-demangler",
@@ -1065,8 +1065,8 @@ dependencies = [
 name = "fission-project"
 version = "0.5.0"
 dependencies = [
- "blake3",
  "fission-loader",
+ "fission-util",
  "serde",
  "serde_json",
  "tempfile",
@@ -1182,6 +1182,7 @@ dependencies = [
 name = "fission-util"
 version = "0.5.0"
 dependencies = [
+ "blake3",
  "libc",
  "windows-sys 0.61.2",
 ]

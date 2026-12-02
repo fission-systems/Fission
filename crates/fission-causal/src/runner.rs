@@ -538,7 +538,7 @@ fn end_label(end: &EndState) -> String {
 
 /// What a run left behind that every engine must agree on.
 fn engine_digest(run: &Run, end: &EndState) -> String {
-    let mut hasher = blake3::Hasher::new();
+    let mut hasher = fission_util::blake3::Hasher::new();
     hasher.update(end_label(end).as_bytes());
     hasher.update(&run.stdout());
     hasher.finalize().to_hex().to_string()
@@ -1830,7 +1830,7 @@ pub fn run_case(case: &Case<'_>, config: &Config) -> Result<CaseReport> {
 
     // Reproducibility: the recording and two fresh JIT replays.
     let recorded_digest = {
-        let mut hasher = blake3::Hasher::new();
+        let mut hasher = fission_util::blake3::Hasher::new();
         hasher.update(end_label(&recorded.end).as_bytes());
         hasher.update(&recorded.stdout);
         hasher.finalize().to_hex().to_string()

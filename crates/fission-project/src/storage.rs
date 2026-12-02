@@ -311,7 +311,7 @@ fn stamp_from_file(file: &mut File) -> std::io::Result<(ProjectRevision, Vec<u8>
     let meta = file.metadata()?;
     let mut bytes = Vec::with_capacity(usize::try_from(meta.len()).unwrap_or(0));
     file.read_to_end(&mut bytes)?;
-    let digest = *blake3::hash(&bytes).as_bytes();
+    let digest = *fission_util::blake3::hash(&bytes).as_bytes();
     let revision =
         ProjectRevision::present(digest, bytes.len() as u64, Some(FileIdentity::of(&meta)));
     Ok((revision, bytes))
@@ -597,7 +597,7 @@ fn inspect_lock_file(lock_path: &Path) -> Result<Option<InspectedLock>, ProjectE
     };
     let truncated = bytes.len() > MAX_LOCK_INSPECT_BYTES;
     let slice = &bytes[..bytes.len().min(MAX_LOCK_INSPECT_BYTES)];
-    let digest = blake3::hash(slice).to_hex().to_string();
+    let digest = fission_util::blake3::hash(slice).to_hex().to_string();
     let raw = String::from_utf8_lossy(slice).into_owned();
     let mut identity = parse_lock_identity(raw);
     if truncated {
@@ -1021,7 +1021,7 @@ impl ProjectLock {
                 source,
             })?;
         text.push('\n');
-        let digest = *blake3::hash(text.as_bytes()).as_bytes();
+        let digest = *fission_util::blake3::hash(text.as_bytes()).as_bytes();
         let len = text.len() as u64;
 
         #[cfg(test)]
