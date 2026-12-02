@@ -9,7 +9,7 @@
 use super::passes::def_use::OpRef;
 use super::passes::{
     CommonSubexpressionEliminator, CopyPropagator, DeadCodeEliminator, DefUseTracker,
-    LoopHeaderTempCoalescer, SubvariableFlowOptimizer,
+    LoopHeaderTempCoalescer, ReturnRegisterLiveness, SubvariableFlowOptimizer,
 };
 use super::rules::OptimizationRules;
 use crate::pcode::{IntrinsicRegistry, IntrinsicScope, PcodeFunction, PcodeOpcode};
@@ -56,6 +56,7 @@ pub struct PcodeOptimizer {
     /// Version-scoped userop contracts consulted by dead-code elimination. `None` keeps every
     /// `CallOther` a conservative barrier.
     intrinsics: Option<(IntrinsicRegistry, IntrinsicScope)>,
+    return_registers: ReturnRegisterLiveness,
 }
 
 impl PcodeOptimizer {
@@ -71,6 +72,7 @@ impl PcodeOptimizer {
             loop_header_temp_coalescer: LoopHeaderTempCoalescer::new(),
             subvariable_flow: SubvariableFlowOptimizer::new(),
             intrinsics: None,
+            return_registers: ReturnRegisterLiveness::ExplicitOnly,
         }
     }
 
@@ -85,6 +87,17 @@ impl PcodeOptimizer {
         self
     }
 
+    /// Supply the ABI register byte ranges implicitly read at a machine return.
+    /// With an unresolved ABI, retain register definitions in functions with a return.
+    #[must_use]
+    pub fn with_implicit_register_live_outs(mut self, registers: Option<Vec<(u64, u32)>>) -> Self {
+        self.return_registers = match registers {
+            Some(registers) => ReturnRegisterLiveness::Abi(registers),
+            None => ReturnRegisterLiveness::UnknownAbi,
+        };
+        self
+    }
+
     /// Optimize a Pcode function (may run multiple passes)
     pub fn optimize(&mut self, func: &mut PcodeFunction) -> usize {
         func.validate()
@@ -92,16 +105,29 @@ impl PcodeOptimizer {
 
         let mut total_changes = 0;
         let max_passes = 10;
+        let return_registers =
+            if !matches!(self.return_registers, ReturnRegisterLiveness::ExplicitOnly)
+                && func
+                    .blocks
+                    .iter()
+                    .flat_map(|block| &block.ops)
+                    .any(|op| op.opcode == PcodeOpcode::Return)
+            {
+                &self.return_registers
+            } else {
+                &ReturnRegisterLiveness::ExplicitOnly
+            };
 
         for pass in 0..max_passes {
             self.modified = false;
 
             // Build def-use chains and compute NZ masks
-            self.def_use_tracker.build(func);
+            self.def_use_tracker
+                .build_with_return_live_outs(func, return_registers);
 
             // Pass 1: Constant folding & algebraic simplification
             if self.config.enable_constant_folding || self.config.enable_algebraic_simplification {
-                self.optimize_arithmetic(func);
+                self.modified |= self.optimize_arithmetic(func);
             }
 
             // Pass 2: Single-use COPY/CAST propagation
@@ -132,12 +158,13 @@ impl PcodeOptimizer {
 
             // Pass 5: Identity operation removal
             if self.config.enable_identity_removal {
-                self.remove_identity_ops(func);
+                Self::remove_identity_ops(func, &mut self.modified);
             }
 
             // Pass 6: Subvariable Flow Filtering
             if self.config.enable_subvariable_flow {
-                self.def_use_tracker.build(func);
+                self.def_use_tracker
+                    .build_with_return_live_outs(func, return_registers);
                 if self.subvariable_flow.eliminate(func, &self.def_use_tracker) {
                     self.modified = true;
                 }
@@ -145,12 +172,13 @@ impl PcodeOptimizer {
 
             // Pass 7: Dead code elimination
             if self.config.enable_dead_code_elimination {
-                self.dead_code_eliminator.eliminate_with_intrinsics(
+                self.dead_code_eliminator.eliminate_with_context(
                     func,
                     &mut self.modified,
                     self.intrinsics
                         .as_ref()
                         .map(|(registry, scope)| (registry, scope)),
+                    return_registers,
                 );
             }
 
@@ -173,7 +201,7 @@ impl PcodeOptimizer {
     }
 
     /// Optimize arithmetic operations
-    fn optimize_arithmetic(&mut self, func: &mut PcodeFunction) {
+    fn optimize_arithmetic(&self, func: &mut PcodeFunction) -> bool {
         let mut modifications = Vec::new();
 
         for (block_idx, block) in func.blocks.iter().enumerate() {
@@ -190,16 +218,15 @@ impl PcodeOptimizer {
             }
         }
 
-        if !modifications.is_empty() {
-            self.modified = true;
-            for (block_idx, op_idx, new_op) in modifications {
-                func.blocks[block_idx].ops[op_idx] = new_op;
-            }
+        let modified = !modifications.is_empty();
+        for (block_idx, op_idx, new_op) in modifications {
+            func.blocks[block_idx].ops[op_idx] = new_op;
         }
+        modified
     }
 
     /// Remove identity operations (COPY x -> x, etc.)
-    fn remove_identity_ops(&mut self, func: &mut PcodeFunction) {
+    fn remove_identity_ops(func: &mut PcodeFunction, modified: &mut bool) {
         for block in &mut func.blocks {
             let original_len = block.ops.len();
 
@@ -216,7 +243,7 @@ impl PcodeOptimizer {
             });
 
             if block.ops.len() < original_len {
-                self.modified = true;
+                *modified = true;
             }
         }
     }

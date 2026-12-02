@@ -72,6 +72,7 @@ pub fn apply_resolved_proto_to_options(options: &mut NirRenderOptions, proto: &R
     options.cspec_extrapop = proto.extrapop;
     options.cspec_return_offset = proto.return_offset;
     options.cspec_float_return_offset = proto.float_return_offset;
+    options.cspec_return_live_outs = proto.return_live_outs.clone();
 }
 
 /// Load `.cspec` for `options.calling_convention` and populate cspec override fields.
@@ -172,6 +173,7 @@ mod tests {
             ..Default::default()
         };
         let proto = ResolvedPrototype {
+            return_live_outs: None,
             name: "__stdcall".to_string(),
             int_param_offsets: Vec::new(),
             float_param_offsets: Vec::new(),

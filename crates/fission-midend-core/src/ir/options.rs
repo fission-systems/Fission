@@ -267,6 +267,11 @@ pub struct NirRenderOptions {
     #[serde(default, skip)]
     pub cspec_float_return_offset: Option<u64>,
 
+    /// ABI register byte ranges live at return. Sent to the NIR worker for
+    /// raw p-code optimization. An unresolved ABI uses conservative liveness.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cspec_return_live_outs: Option<Vec<(u64, u32)>>,
+
     /// Ghidra `.cspec`/`.pspec` return-target (link register) offset when resolved.
     #[serde(default, skip)]
     pub cspec_return_target: Option<(u64, u32)>,
@@ -805,6 +810,7 @@ impl NirRenderOptions {
             sla_register_map: None,
             cspec_return_offset: None,
             cspec_float_return_offset: None,
+            cspec_return_live_outs: None,
             cspec_return_target: None,
             cspec_alloca_probe_targets: Vec::new(),
             pspec_programcounter: None,

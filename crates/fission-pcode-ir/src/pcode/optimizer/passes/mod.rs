@@ -10,8 +10,32 @@ mod subvariable_flow;
 use crate::pcode::{PcodeBasicBlock, PcodeFunction, PcodeOp, PcodeOpcode, Varnode};
 use crate::space::{
     REGISTER_SPACE_ID, RUST_SLEIGH_ALT_REGISTER_SPACE_ID, RUST_SLEIGH_REGISTER_SPACE_ID,
-    RUST_SLEIGH_UNIQUE_SPACE_ID, UNIQUE_SPACE_ID,
+    RUST_SLEIGH_UNIQUE_SPACE_ID, UNIQUE_SPACE_ID, is_register_space_id,
 };
+
+pub(super) enum ReturnRegisterLiveness {
+    ExplicitOnly,
+    Abi(Vec<(u64, u32)>),
+    UnknownAbi,
+}
+
+impl ReturnRegisterLiveness {
+    fn overlaps(&self, space: u64, offset: u64, size: u32) -> bool {
+        if !is_register_space_id(space) {
+            return false;
+        }
+        match self {
+            Self::ExplicitOnly => false,
+            Self::Abi(registers) => {
+                let end = offset.saturating_add(u64::from(size));
+                registers.iter().any(|&(start, width)| {
+                    width != 0 && start < end && start.saturating_add(u64::from(width)) > offset
+                })
+            }
+            Self::UnknownAbi => true,
+        }
+    }
+}
 
 /// The address space holding this function's p-code temporaries, or `None`
 /// when the function shows no evidence of either numbering.

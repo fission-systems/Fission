@@ -464,8 +464,14 @@ pub(crate) fn render_nir_request(
             &request.pcode_json,
         );
     }
-    let mut pcode = PcodeFunction::from_json(&request.pcode_json)
+    // Isolation requests serialize native IR. Rescue requests may use the
+    // legacy p-code JSON representation instead.
+    let mut pcode: PcodeFunction = serde_json::from_str(&request.pcode_json)
+        .or_else(|_| PcodeFunction::from_json(&request.pcode_json))
         .map_err(|e| format!("mlil-preview pcode parse failed: {e}"))?;
+    pcode
+        .validate()
+        .map_err(|e| format!("mlil-preview invalid pcode: {e}"))?;
     nir_diag_stage(request.address, "parse_pcode_done", parse_start);
     if std::env::var_os("FISSION_PREVIEW_DEBUG").is_some() {
         let mut debug_dump = String::new();
@@ -518,7 +524,8 @@ pub(crate) fn render_nir_request(
         &pcode,
         request.language_id.as_deref(),
         &production_intrinsic_capabilities(),
-    );
+    )
+    .with_implicit_register_live_outs(request.options.cspec_return_live_outs.clone());
     let optimize_start = Instant::now();
     let optimize_result = optimize_pcode_with_backup(&mut pcode, |fn_ir| {
         optimizer.optimize(fn_ir);
@@ -703,6 +710,59 @@ mod tests {
         BinaryLoadSpec, CompilerSpecId, GhidraLanguageId, LanguageCompilerSpecPair,
     };
     use fission_loader::loader::types::{DataBuffer, LoadedBinaryBuilder};
+
+    #[test]
+    fn nir_request_preserves_implicit_return_register() {
+        let language = "x86:LE:64:default";
+        let entry = 0x1000;
+        // mov eax, 5; ret
+        let pcode = fission_sleigh::runtime::RuntimeSleighFrontend::new_for_language(language)
+            .expect("load x86-64 SLEIGH")
+            .lift_raw_pcode_function(&[0xb8, 5, 0, 0, 0, 0xc3], entry)
+            .expect("lift return fixture");
+        let binary = LoadedBinaryBuilder::new("return_fixture".into(), DataBuffer::Heap(vec![]))
+            .format("ELF")
+            .is_64bit(true)
+            .load_spec(BinaryLoadSpec {
+                format: "ELF".into(),
+                image_base: entry,
+                pair: LanguageCompilerSpecPair {
+                    language_id: GhidraLanguageId(language.into()),
+                    compiler_spec_id: CompilerSpecId("gcc".into()),
+                },
+                preferred: true,
+                source: "test".into(),
+            })
+            .build()
+            .expect("build ELF fixture metadata");
+        let mut options = nir_options_with_recovery(&binary, false, false);
+        options.pe_x64_only = false;
+        assert!(
+            options.cspec_return_live_outs.is_some(),
+            "resolve ABI return storage"
+        );
+        let raw = fission_pcode::render_nir(&pcode, "constant_result", entry, &options)
+            .expect("render raw p-code");
+        assert!(raw.contains("return 5;"), "{raw}");
+
+        let mut request = make_nir_request(
+            &serde_json::to_string(&pcode).expect("serialize lifted p-code"),
+            entry,
+            "constant_result",
+            options,
+            NirTypeContext::default(),
+        );
+        request.language_id = Some(language.into());
+        let json = serde_json::to_string(&request).expect("serialize worker request");
+        let request: NirWorkerRequest =
+            serde_json::from_str(&json).expect("deserialize worker request");
+        assert!(
+            request.options.cspec_return_live_outs.is_some(),
+            "preserve ABI storage on the wire"
+        );
+        let (code, _, _) = render_nir_request(&request).expect("render optimized p-code");
+        assert!(code.contains("return 5;"), "{code}");
+    }
 
     #[test]
     fn render_nir_from_pcode_with_decomp_context_enforces_timeout() {

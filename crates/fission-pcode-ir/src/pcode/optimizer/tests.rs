@@ -2099,6 +2099,61 @@ fn ret(seq: u32, value: Varnode) -> PcodeOp {
     }
 }
 
+#[test]
+fn implicit_return_register_consumes_bits_unused_by_local_reads() {
+    let ret_register = Varnode {
+        space_id: crate::space::RUST_SLEIGH_REGISTER_SPACE_ID,
+        ..cse_vn(0, 4)
+    };
+    let low_bit = cse_vn(0x100, 4);
+    let input = Varnode {
+        offset: 0x20,
+        ..ret_register.clone()
+    };
+    let condition = PcodeOp {
+        seq_num: 2,
+        opcode: PcodeOpcode::CBranch,
+        address: 0x1002,
+        output: None,
+        inputs: vec![Varnode::constant(0x1003, 8), low_bit.clone()],
+        asm_mnemonic: None,
+    };
+    let mut func = PcodeFunction {
+        blocks: vec![crate::pcode::PcodeBasicBlock {
+            index: 0,
+            start_address: 0x1000,
+            successors: vec![],
+            ops: vec![
+                cse_op(
+                    0,
+                    PcodeOpcode::IntAnd,
+                    ret_register.clone(),
+                    vec![input, Varnode::constant(0x100, 4)],
+                ),
+                cse_op(
+                    1,
+                    PcodeOpcode::IntAnd,
+                    low_bit,
+                    vec![ret_register.clone(), Varnode::constant(1, 4)],
+                ),
+                condition,
+                ret(3, Varnode::constant(0x2000, 8)),
+            ],
+        }],
+    };
+
+    PcodeOptimizer::new(PcodeOptimizerConfig::default())
+        .with_implicit_register_live_outs(Some(vec![(0, 8)]))
+        .optimize(&mut func);
+    assert!(
+        func.blocks[0].ops.iter().any(|op| {
+            op.output.as_ref() == Some(&ret_register) && op.opcode == PcodeOpcode::IntAnd
+        }),
+        "the caller can observe bit 8: {:?}",
+        func.blocks[0].ops
+    );
+}
+
 /// A function input is read but never written, so nothing is known about its
 /// bits. The mask was seeded as "all bits zero", and `x & 0xff` was rewritten
 /// to `x`.

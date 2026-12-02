@@ -5,6 +5,7 @@
 //! - Computing non-zero masks (NZMask) for values
 //! - Enabling advanced optimizations like CSE
 
+use super::ReturnRegisterLiveness;
 use crate::pcode::{PcodeFunction, PcodeOp, PcodeOpcode, Varnode, truncate_to_varnode_width};
 use std::collections::HashMap;
 
@@ -120,6 +121,14 @@ impl DefUseTracker {
 
     /// Build def-use chains for a function
     pub fn build(&mut self, func: &PcodeFunction) {
+        self.build_with_return_live_outs(func, &ReturnRegisterLiveness::ExplicitOnly);
+    }
+
+    pub(in crate::pcode::optimizer) fn build_with_return_live_outs(
+        &mut self,
+        func: &PcodeFunction,
+        return_registers: &ReturnRegisterLiveness,
+    ) {
         self.def_use.clear();
         self.def_counts.clear();
         self.nz_untracked.clear();
@@ -176,7 +185,7 @@ impl DefUseTracker {
         self.compute_nz_masks(func);
 
         // Pass 4: Compute consume masks
-        self.compute_consume_masks(func);
+        self.compute_consume_masks(func, return_registers);
     }
 
     /// Get def-use info for a varnode
@@ -417,7 +426,11 @@ impl DefUseTracker {
     }
 
     /// Compute consume masks (which bits are actually used)
-    fn compute_consume_masks(&mut self, func: &PcodeFunction) {
+    fn compute_consume_masks(
+        &mut self,
+        func: &PcodeFunction,
+        return_registers: &ReturnRegisterLiveness,
+    ) {
         // Initialize all consume masks to 0 (not consumed)
         // Except for return values or side-effect operations which we assume consume everything
         // For now, we'll start with 0 and propagate from "sinks"
@@ -445,11 +458,12 @@ impl DefUseTracker {
 
         // Initialize:
         // - If a varnode is an output of an op, set consume to 0.
-        // - Varnodes that overlap a sub/super-register or distinct alias in the
-        //   same space are seeded as fully consumed so backward bit-liveness and
-        //   dead-bit elimination do not drop partially-read writes.
+        // - Overlapping storage and ABI return live-outs are seeded as fully
+        //   consumed to preserve writes with partially-read or implicit uses.
         for (id, info) in &mut self.def_use {
-            info.consume_mask = if self.overlapping_storage.contains(id) {
+            info.consume_mask = if self.overlapping_storage.contains(id)
+                || return_registers.overlaps(id.space_id, id.offset, id.size)
+            {
                 truncate_to_varnode_width(u64::MAX, id.size)
             } else {
                 0

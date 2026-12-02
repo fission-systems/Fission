@@ -3,6 +3,7 @@
 //! Removes operations whose outputs are never used, except for operations
 //! with side effects (stores, calls, returns, branches).
 
+use super::ReturnRegisterLiveness;
 use crate::pcode::{
     CheckedIntrinsicOutcome, IntrinsicRegistry, IntrinsicScope, PcodeFunction, PcodeOpcode, Varnode,
 };
@@ -51,6 +52,21 @@ impl DeadCodeEliminator {
         modified: &mut bool,
         intrinsics: Option<(&IntrinsicRegistry, &IntrinsicScope)>,
     ) {
+        self.eliminate_with_context(
+            func,
+            modified,
+            intrinsics,
+            &ReturnRegisterLiveness::ExplicitOnly,
+        );
+    }
+
+    pub(in crate::pcode::optimizer) fn eliminate_with_context(
+        &self,
+        func: &mut PcodeFunction,
+        modified: &mut bool,
+        intrinsics: Option<(&IntrinsicRegistry, &IntrinsicScope)>,
+        return_registers: &ReturnRegisterLiveness,
+    ) {
         // Record half-open `[start, end)` byte intervals per address space so
         // reading a sub-register or super-register preserves the overlapping def.
         let mut used_ranges_by_space: HashMap<u64, Vec<(u64, u64)>> = HashMap::new();
@@ -84,6 +100,12 @@ impl DeadCodeEliminator {
             *ranges = merged;
         }
 
+        let output_is_live = |out: &Varnode| {
+            !out.is_constant
+                && (return_registers.overlaps(out.space_id, out.offset, out.size)
+                    || is_varnode_used(&used_ranges_by_space, out))
+        };
+
         // Remove operations with unused outputs
         for block in &mut func.blocks {
             let original_len = block.ops.len();
@@ -97,7 +119,7 @@ impl DeadCodeEliminator {
                         )
                     });
                     if eliminable && let Some(out) = &op.output {
-                        return is_varnode_used(&used_ranges_by_space, out);
+                        return output_is_live(out);
                     }
                     true
                 }
@@ -111,7 +133,7 @@ impl DeadCodeEliminator {
                 | PcodeOpcode::BranchInd => true,
                 _ => {
                     if let Some(out) = &op.output {
-                        is_varnode_used(&used_ranges_by_space, out)
+                        output_is_live(out)
                     } else {
                         true
                     }
