@@ -950,6 +950,21 @@ impl SsaAvailability {
         holders
     }
 
+    /// Is `op` an operation after which no register or temporary can be
+    /// assumed to hold what it held before (a call or a user op)?
+    pub(in crate::midend) fn is_barrier(op: &PcodeOp) -> bool {
+        Model::is_barrier(op)
+    }
+
+    /// May a value in `storage_space` ever be held, under this function's
+    /// address-space numbering? `false` for RAM-like spaces.
+    pub(in crate::midend) fn tracks_value(&self, value: SsaValueId) -> bool {
+        self.model
+            .value_storage
+            .get(value.0 as usize)
+            .is_some_and(|&storage| self.model.storage_trackable[storage as usize])
+    }
+
     /// Does `block` contain an instruction-local branch?
     pub(in crate::midend) fn is_opaque(&self, block: usize) -> bool {
         self.model.opaque.get(block).copied().unwrap_or(true)
