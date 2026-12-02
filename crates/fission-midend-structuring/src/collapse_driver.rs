@@ -487,13 +487,24 @@ pub(crate) fn node_statements(
         return Ok(Some(body.clone()));
     }
     let block = node.entry_block;
+    if host
+        .fas_virtual_edges()
+        .iter()
+        .any(|&(from, to)| from == block && !host.successors()[block].contains(&to))
+    {
+        return Ok(None);
+    }
     let terminal = host.successors()[block].is_empty();
     let mut stmts = host.lower_block_stmts(block)?;
     match host.lower_block_terminator(block)? {
         // No edge carries a return, so it has to become a statement here.
         LoweredTerminator::Return(expr) if terminal => stmts.push(PreHirStmt::Return(expr)),
-        // Running off the end of the function places nothing.
-        LoweredTerminator::Fallthrough(_) if terminal => {}
+        // Running off the end of the function places nothing; an internal
+        // fallthrough target on a successor-less block lost its CFG edge and
+        // must not be dropped silently.
+        LoweredTerminator::Fallthrough(None) if terminal => {}
+        LoweredTerminator::Fallthrough(Some(target))
+            if terminal && host.find_block_index_by_address(target).is_none() => {}
         // Outgoing control flow: the graph edge expresses it and the shape
         // that claimed this node places it. A branch is re-derived by
         // `condition_towards` at the shape that owns the condition.

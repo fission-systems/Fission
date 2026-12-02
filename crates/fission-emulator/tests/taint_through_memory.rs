@@ -1,6 +1,9 @@
-//! Taint through memory, the same in both engines.
+//! Taint through memory: stores through tainted pointers and to absolute
+//! addresses keep both their concrete value and their data taint.
 //!
-//! Two defects CSIC found (PR #1106), each in one engine:
+//! Two defects CSIC found (PR #1106), one in each of the two engines the
+//! emulator had then (the Cranelift JIT has since been removed; the p-code
+//! interpreter is the only engine, and both shapes are pinned on it):
 //!
 //! 1. **The interpreter panicked on a store through a tainted pointer.** The
 //!    evaluator kept a symbolic-execution path of its own that read every
@@ -12,7 +15,8 @@
 //!    not a `STORE`. The JIT held that in a variable and wrote it at block
 //!    exit -- a concrete write, which clears the shadow the op had just set.
 //!    The deferral was a concrete bug too: a load through a pointer to the
-//!    same bytes later in the block read the old value.
+//!    same bytes later in the block read the old value. Any block-level
+//!    deferral of RAM-varnode writes would reintroduce the same shape.
 //!
 //! The programs run after the fixture's `read(0, rsp, 1)` of one stdin byte
 //! (`'A'`), so `[rsp]` is the taint source. Built from this repository's own
@@ -32,7 +36,7 @@ use fission_sleigh::runtime::RuntimeSleighFrontend;
 /// A page the programs below address absolutely.
 const SCRATCH: u64 = 0x1000_0000;
 
-fn build(code: &[u8], interpret: bool) -> Emulator {
+fn build(code: &[u8]) -> Emulator {
     let path =
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata/x64_concolic_branch_sys.elf");
     let mut bytes = std::fs::read(&path).expect("read fixture");
@@ -43,7 +47,8 @@ fn build(code: &[u8], interpret: bool) -> Emulator {
         bytes[field..field + 8].copy_from_slice(&(old + code.len() as u64).to_le_bytes());
     }
     let binary =
-        LoadedBinary::from_bytes(bytes, format!("{}-taint-engines", path.display())).unwrap();
+        LoadedBinary::from_bytes(bytes, format!("{}-taint-through-memory", path.display()))
+            .unwrap();
     let mut state = MachineState::new();
     let info = fission_emulator::os::linux::loader::load_elf(&mut state, &binary).expect("elf");
     let load_spec = binary.load_spec().expect("spec").clone();
@@ -57,7 +62,6 @@ fn build(code: &[u8], interpret: bool) -> Emulator {
     let mut emu = Emulator::new(state, binary, sleigh, arch, Box::new(LinuxEnv::new()))
         .expect("emulator")
         .with_max_inst(Some(4096));
-    emu.force_interpreter = interpret;
     emu.apply_linux_image(info).expect("image");
     emu.seed_stdin(b"A");
     emu.set_shadow_mode(ShadowMode::Taint);
@@ -70,8 +74,8 @@ fn build(code: &[u8], interpret: bool) -> Emulator {
 /// Per byte from `addr`: the concrete value and the data-taint labels.
 type Bytes = Vec<(u8, Vec<String>)>;
 
-fn run(code: &[u8], interpret: bool, at: impl Fn(&mut Emulator) -> u64, len: u64) -> Bytes {
-    let mut emu = build(code, interpret);
+fn run(code: &[u8], at: impl Fn(&mut Emulator) -> u64, len: u64) -> Bytes {
+    let mut emu = build(code);
     emu.run().expect("run");
     let addr = at(&mut emu);
     let ram = emu.state.ram_space();
@@ -86,28 +90,21 @@ fn run(code: &[u8], interpret: bool, at: impl Fn(&mut Emulator) -> u64, len: u64
         .collect()
 }
 
-fn both(code: &[u8], at: impl Fn(&mut Emulator) -> u64 + Copy, len: u64) -> Bytes {
-    let interpreted = run(code, true, at, len);
-    let jitted = run(code, false, at, len);
-    assert_eq!(jitted, interpreted, "the engines disagree");
-    jitted
-}
-
 fn read() -> Vec<String> {
     vec!["read".to_string()]
 }
 
 /// `movzx eax, [rsp]; and eax, 3; mov byte [rsp+rax+8], 0x41`: the stored
 /// value is a constant and the *pointer* carries the input. The address
-/// dependence is data provenance in both engines' taint layer.
+/// dependence is data provenance in the taint layer.
 #[test]
-fn a_store_through_a_tainted_pointer_agrees_in_both_engines() {
+fn a_store_through_a_tainted_pointer_taints_the_chosen_byte() {
     let code = [
         0x0F, 0xB6, 0x04, 0x24, // movzx eax, byte ptr [rsp]
         0x83, 0xE0, 0x03, // and eax, 3              ; 'A' & 3 = 1
         0xC6, 0x44, 0x04, 0x08, 0x41, // mov byte ptr [rsp+rax+8], 0x41
     ];
-    let bytes = both(&code, |emu| emu.read_register_u64("RSP").unwrap() + 8, 4);
+    let bytes = run(&code, |emu| emu.read_register_u64("RSP").unwrap() + 8, 4);
     assert_eq!(bytes[1], (0x41, read()), "the byte the pointer chose");
     assert_eq!(bytes[0].1, Vec::<String>::new());
     assert_eq!(bytes[2].1, Vec::<String>::new());
@@ -116,14 +113,14 @@ fn a_store_through_a_tainted_pointer_agrees_in_both_engines() {
 /// The same with the stored value tainted too: the pointer-and-value path,
 /// where the interpreter's panic was.
 #[test]
-fn a_tainted_store_through_a_tainted_pointer_agrees_in_both_engines() {
+fn a_tainted_store_through_a_tainted_pointer_does_not_panic() {
     let code = [
         0x0F, 0xB6, 0x04, 0x24, // movzx eax, byte ptr [rsp]
         0x89, 0xC1, // mov ecx, eax
         0x83, 0xE0, 0x03, // and eax, 3              ; 'A' & 3 = 1
         0x88, 0x4C, 0x04, 0x08, // mov byte ptr [rsp+rax+8], cl
     ];
-    let bytes = both(&code, |emu| emu.read_register_u64("RSP").unwrap() + 8, 4);
+    let bytes = run(&code, |emu| emu.read_register_u64("RSP").unwrap() + 8, 4);
     assert_eq!(bytes[1], (0x41, read()), "the byte the pointer chose");
     assert_eq!(bytes[0].1, Vec::<String>::new());
     assert_eq!(bytes[2].1, Vec::<String>::new());
@@ -132,7 +129,7 @@ fn a_tainted_store_through_a_tainted_pointer_agrees_in_both_engines() {
 /// `mov [abs], eax` with a tainted `eax`, then a load of the same bytes
 /// through a register in the same block, stored next to it.
 #[test]
-fn an_absolute_store_keeps_its_value_and_taint_in_both_engines() {
+fn an_absolute_store_keeps_its_value_and_taint() {
     let code = [
         0x0F, 0xB6, 0x04, 0x24, // movzx eax, byte ptr [rsp]
         0xEB, 0x00, // jmp +0: what follows is one block
@@ -141,11 +138,16 @@ fn an_absolute_store_keeps_its_value_and_taint_in_both_engines() {
         0x8B, 0x0B, // mov ecx, [rbx]
         0x89, 0x4B, 0x04, // mov [rbx+4], ecx
     ];
-    let bytes = both(&code, |_| SCRATCH, 8);
+    let bytes = run(&code, |_| SCRATCH, 8);
     assert_eq!(bytes[0], (0x41, read()), "the absolute store");
     assert_eq!(
         bytes[4],
         (0x41, read()),
         "the load of it, through a pointer, in the same block"
     );
+    // `movzx` zero-extended the byte, so both 4-byte copies read 0x41 then
+    // zeroes -- a deferred or dropped write would leave the scratch page's 0s
+    // or stale bytes at offset 4.
+    let values: Vec<u8> = bytes.iter().map(|(value, _)| *value).collect();
+    assert_eq!(values, [0x41, 0, 0, 0, 0x41, 0, 0, 0]);
 }

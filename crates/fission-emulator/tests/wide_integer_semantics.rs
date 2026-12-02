@@ -1,6 +1,6 @@
 //! 128-bit integer p-code, executed rather than truncated.
 //!
-//! Both engines took the low eight bytes of a varnode wider than that. For
+//! The evaluator used to take the low eight bytes of a varnode wider than that. For
 //! `pxor xmm0, xmm0` that leaves the top half of the register holding whatever
 //! was there before. For x86-64's `div r64` it is worse and much less exotic:
 //! the dividend is the 128-bit `RDX:RAX`, so dropping the top half makes every
@@ -706,7 +706,7 @@ fn wide_zext_sext_piece_subpiece_and_bitwise_on_32_and_64_byte_varnodes() {
 const X64_CODE: u64 = 0x5000_0000;
 const X64_DATA: u64 = 0x5001_0000;
 
-fn x64_machine(code: &[u8], count: u64, interpret: bool) -> Emulator {
+fn x64_machine(code: &[u8], count: u64) -> Emulator {
     let path =
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata/x64_static_printf_malloc.elf");
     let binary = LoadedBinary::from_file(&path).expect("load");
@@ -723,7 +723,6 @@ fn x64_machine(code: &[u8], count: u64, interpret: bool) -> Emulator {
     let mut emu = Emulator::new(state, binary, sleigh, arch, Box::new(LinuxEnv::new()))
         .expect("emulator")
         .with_max_inst(Some(count));
-    emu.force_interpreter = interpret;
     emu.apply_linux_image(info).expect("image");
 
     emu.state
@@ -768,7 +767,7 @@ fn read_xmm(emu: &mut Emulator, name: &str) -> u128 {
 }
 
 #[test]
-fn x86_64_palignr_matches_native_across_engines_and_counts() {
+fn x86_64_palignr_matches_native_across_counts() {
     let xmm0_in = 0x79c2326d_8d229d8f_8927b2e1_8790dcdf_u128;
     let xmm1_in = 0x00000000_0000003f_ffffffff_ffffffb8_u128;
 
@@ -784,37 +783,31 @@ fn x86_64_palignr_matches_native_across_engines_and_counts() {
 
     for (imm8, expected) in cases {
         let code = [0x66, 0x0f, 0x3a, 0x0f, 0xc1, imm8];
-        for interpret in [false, true] {
-            let engine = if interpret { "interpreter" } else { "JIT" };
-            let mut emu = x64_machine(&code, 1, interpret);
-            write_xmm(&mut emu, "XMM0", xmm0_in);
-            write_xmm(&mut emu, "XMM1", xmm1_in);
-            emu.run().expect("run");
-            assert_eq!(emu.inst_count, 1, "{engine}: imm8={imm8}");
-            assert_eq!(
-                read_xmm(&mut emu, "XMM0"),
-                expected,
-                "{engine}: palignr xmm0, xmm1, {imm8}"
-            );
-        }
+        let mut emu = x64_machine(&code, 1);
+        write_xmm(&mut emu, "XMM0", xmm0_in);
+        write_xmm(&mut emu, "XMM1", xmm1_in);
+        emu.run().expect("run");
+        assert_eq!(emu.inst_count, 1, "imm8={imm8}");
+        assert_eq!(
+            read_xmm(&mut emu, "XMM0"),
+            expected,
+            "palignr xmm0, xmm1, {imm8}"
+        );
     }
 
     // Memory operand form: palignr xmm0, [rdi], 5 (66 0f 3a 0f 07 05)
     let mem_code = [0x66, 0x0f, 0x3a, 0x0f, 0x07, 0x05];
-    for interpret in [false, true] {
-        let engine = if interpret { "interpreter" } else { "JIT" };
-        let mut emu = x64_machine(&mem_code, 1, interpret);
-        write_xmm(&mut emu, "XMM0", xmm0_in);
-        emu.write_register_u64("RDI", X64_DATA).unwrap();
-        let ram = emu.state.ram_space();
-        emu.state
-            .write_space(ram, X64_DATA, &xmm1_in.to_le_bytes())
-            .unwrap();
-        emu.run().expect("run");
-        assert_eq!(
-            read_xmm(&mut emu, "XMM0"),
-            0xe18790dc_df000000_00000000_3fffffff_u128,
-            "{engine}: palignr xmm0, [rdi], 5"
-        );
-    }
+    let mut emu = x64_machine(&mem_code, 1);
+    write_xmm(&mut emu, "XMM0", xmm0_in);
+    emu.write_register_u64("RDI", X64_DATA).unwrap();
+    let ram = emu.state.ram_space();
+    emu.state
+        .write_space(ram, X64_DATA, &xmm1_in.to_le_bytes())
+        .unwrap();
+    emu.run().expect("run");
+    assert_eq!(
+        read_xmm(&mut emu, "XMM0"),
+        0xe18790dc_df000000_00000000_3fffffff_u128,
+        "palignr xmm0, [rdi], 5"
+    );
 }

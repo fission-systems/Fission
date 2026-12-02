@@ -7,7 +7,7 @@
 //! Responsibilities:
 //! - track mapped virtual regions and per-page protections
 //! - gate access checks for R/W/X
-//! - surface executable-page writes for SMC (JIT cache invalidation)
+//! - surface executable-page writes for SMC (block cache invalidation)
 
 use serde::{Deserialize, Serialize};
 
@@ -265,7 +265,7 @@ impl PageMap {
     /// Page span is computed from the **original** half-open range, not from
     /// `align_down(start) + len`. Using the latter drops the trailing page when
     /// `start` is unaligned (e.g. ELF `.bss` at `0x…7D00` with size spanning
-    /// into the next page) — silent `jit_write_space` failures then corrupt
+    /// into the next page) — silent write failures there then corrupt
     /// musl mallocng globals (`brk_cur`, size-class counters, locks).
     pub fn map_region(&mut self, start: u64, len: u64, mut page_prot: u8, anon: bool) {
         if len == 0 {

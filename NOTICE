@@ -35,14 +35,6 @@ Licensed under the MIT License.
   that directory.
 
 ------------------------------------------------------------------------------
-Cranelift (Bytecode Alliance)
-Licensed under the Apache License, Version 2.0 with LLVM exception.
-
-  crates/fission-emulator depends on the cranelift-* crates from crates.io.
-  The vendored copy under vendor/cranelift-0.133.1/ is reference-only and is
-  not linked into any build.
-
-------------------------------------------------------------------------------
 Reference-only trees
 
   vendor/ contains third-party sources kept for reading and comparison only.

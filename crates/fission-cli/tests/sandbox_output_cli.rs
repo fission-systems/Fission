@@ -72,7 +72,7 @@ fn sandbox_json_retains_guard_failure_verdict_and_diagnostic() {
 
 #[test]
 fn sandbox_metrics_file_matches_protocol_output() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = fission_util::tempdir::tempdir().unwrap();
     let path = dir.path().join("metrics.json");
     let output = run(
         "x64_dyn_puts.elf",

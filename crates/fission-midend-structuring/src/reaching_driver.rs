@@ -48,7 +48,8 @@ use crate::reaching_emit::{
     Branch, emit_acyclic_region, inline_single_use_guards, materialize_branch_conditions,
 };
 use fission_midend_core::ir::{MlilPreviewError, NirType};
-use fission_midend_prehir::PreHirStmt;
+use fission_midend_prehir::util::negate_expr;
+use fission_midend_prehir::{PreHirExpr, PreHirStmt};
 
 /// Why a region could not be described by reaching conditions.
 ///
@@ -776,6 +777,7 @@ struct VirtualGotoFact {
     source: NodeId,
     target: NodeId,
     label: String,
+    cond: Option<PreHirExpr>,
 }
 
 fn apply_virtual_goto_facts(
@@ -786,7 +788,15 @@ fn apply_virtual_goto_facts(
         let Some(source) = bodies.get_mut(&fact.source) else {
             return false;
         };
-        source.push(PreHirStmt::Goto(fact.label.clone()));
+        let transfer = match &fact.cond {
+            Some(cond) => PreHirStmt::If {
+                cond: cond.clone(),
+                then_body: std::rc::Rc::new(vec![PreHirStmt::Goto(fact.label.clone())]),
+                else_body: std::rc::Rc::new(Vec::new()),
+            },
+            None => PreHirStmt::Goto(fact.label.clone()),
+        };
+        source.push(transfer);
 
         let Some(target) = bodies.get_mut(&fact.target) else {
             return false;
@@ -851,8 +861,23 @@ pub fn virtual_gotos_absent_without_lowering(host: &mut impl StructuringHost) ->
     )
 }
 
+fn resolve_virtual_target<H: StructuringHost>(
+    host: &H,
+    graph: &CollapseGraph,
+    target_block: usize,
+) -> Option<(NodeId, String)> {
+    let target_node = graph.live_nodes().find(|&n| {
+        graph
+            .node(n)
+            .is_some_and(|x| x.members.contains(target_block))
+    })?;
+    let label = crate::helpers::block_label(host.block_target_key(target_block));
+    Some((target_node, label))
+}
+
 /// The transfers [`materialize_virtual_gotos`] places on `graph`: blocks left
-/// with no successor whose terminator is a `goto` into this function.
+/// with removed CFG edges whose terminator targets another block in this
+/// function (`Goto`, virtualized `Fallthrough`, or virtualized `Cond` arm).
 ///
 /// `terminator` supplies a block's lowered terminator. When it answers
 /// `Ok(None)` for a block that needs one, the facts cannot be known and the
@@ -869,31 +894,122 @@ fn collect_virtual_goto_facts<H: StructuringHost>(
             continue;
         }
         let block = node.entry_block;
-        if !host.successors()[block].is_empty() {
+        let succs = host.successors()[block].clone();
+        let virtual_targets: Vec<usize> = host
+            .fas_virtual_edges()
+            .iter()
+            .filter(|&&(from, to)| from == block && !succs.contains(&to))
+            .map(|&(_, to)| to)
+            .collect();
+        if !succs.is_empty() && virtual_targets.is_empty() {
             continue;
         }
         let Some(lowered) = terminator(host, block)? else {
             return Ok(None);
         };
-        let LoweredTerminator::Goto(target) = lowered else {
-            continue;
-        };
-        let Some(target_block) = host.find_block_index_by_address(target) else {
-            continue;
-        };
-        let Some(target_node) = graph.live_nodes().find(|&n| {
-            graph
-                .node(n)
-                .is_some_and(|x| x.members.contains(target_block))
-        }) else {
-            continue;
-        };
-        let label = crate::helpers::block_label(host.block_target_key(target_block));
-        facts.push(VirtualGotoFact {
-            source: id,
-            target: target_node,
-            label,
-        });
+        match lowered {
+            LoweredTerminator::Goto(target) if succs.is_empty() => {
+                let Some(target_block) = host.find_block_index_by_address(target) else {
+                    continue;
+                };
+                let Some((target_node, label)) = resolve_virtual_target(host, graph, target_block)
+                else {
+                    continue;
+                };
+                facts.push(VirtualGotoFact {
+                    source: id,
+                    target: target_node,
+                    label,
+                    cond: None,
+                });
+            }
+            LoweredTerminator::Fallthrough(Some(target)) if succs.is_empty() => {
+                let Some(target_block) = host
+                    .find_block_index_by_address(target)
+                    .filter(|tb| virtual_targets.contains(tb))
+                else {
+                    continue;
+                };
+                let Some((target_node, label)) = resolve_virtual_target(host, graph, target_block)
+                else {
+                    continue;
+                };
+                facts.push(VirtualGotoFact {
+                    source: id,
+                    target: target_node,
+                    label,
+                    cond: None,
+                });
+            }
+            LoweredTerminator::Cond {
+                cond,
+                true_target,
+                false_target,
+            } if !virtual_targets.is_empty() => {
+                let true_virtual = host
+                    .find_block_index_by_address(true_target)
+                    .filter(|tb| virtual_targets.contains(tb));
+                let false_virtual = false_target
+                    .and_then(|t| host.find_block_index_by_address(t))
+                    .filter(|fb| virtual_targets.contains(fb));
+                match (true_virtual, false_virtual) {
+                    (Some(tb), Some(fb)) if tb == fb => {
+                        if let Some((target_node, label)) = resolve_virtual_target(host, graph, tb)
+                        {
+                            facts.push(VirtualGotoFact {
+                                source: id,
+                                target: target_node,
+                                label,
+                                cond: None,
+                            });
+                        }
+                    }
+                    (Some(tb), Some(fb)) => {
+                        if let (Some((t_node, t_label)), Some((f_node, f_label))) = (
+                            resolve_virtual_target(host, graph, tb),
+                            resolve_virtual_target(host, graph, fb),
+                        ) {
+                            facts.push(VirtualGotoFact {
+                                source: id,
+                                target: t_node,
+                                label: t_label,
+                                cond: Some(cond),
+                            });
+                            facts.push(VirtualGotoFact {
+                                source: id,
+                                target: f_node,
+                                label: f_label,
+                                cond: None,
+                            });
+                        }
+                    }
+                    (Some(tb), None) => {
+                        if let Some((target_node, label)) = resolve_virtual_target(host, graph, tb)
+                        {
+                            facts.push(VirtualGotoFact {
+                                source: id,
+                                target: target_node,
+                                label,
+                                cond: Some(cond),
+                            });
+                        }
+                    }
+                    (None, Some(fb)) => {
+                        if let Some((target_node, label)) = resolve_virtual_target(host, graph, fb)
+                        {
+                            facts.push(VirtualGotoFact {
+                                source: id,
+                                target: target_node,
+                                label,
+                                cond: Some(negate_expr(cond)),
+                            });
+                        }
+                    }
+                    (None, None) => {}
+                }
+            }
+            _ => {}
+        }
     }
     Ok(Some(facts))
 }
@@ -1584,11 +1700,13 @@ mod tests {
                 source: 0,
                 target: 1,
                 label: "L1".to_string(),
+                cond: None,
             },
             VirtualGotoFact {
                 source: 1,
                 target: 2,
                 label: "L2".to_string(),
+                cond: None,
             },
         ];
 
@@ -1625,11 +1743,13 @@ mod tests {
                 source: 0,
                 target: 2,
                 label: "join".to_string(),
+                cond: None,
             },
             VirtualGotoFact {
                 source: 1,
                 target: 2,
                 label: "join".to_string(),
+                cond: None,
             },
         ];
 

@@ -21,7 +21,7 @@ fn sample_project(name: &str) -> Project {
 
 #[test]
 fn successful_commit_reports_expected_platform_durability_level() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = fission_util::tempdir::tempdir().unwrap();
     let path = dir.path().join("sample.bin.fission.json");
 
     let initial = sample_project("entry_fn");
@@ -55,7 +55,7 @@ fn successful_commit_reports_expected_platform_durability_level() {
 
 #[test]
 fn crashed_writer_recovery_protects_unknown_and_active_locks_and_recovers_valid_state() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = fission_util::tempdir::tempdir().unwrap();
     let path = dir.path().join("sample.bin.fission.json");
     let unrelated = dir.path().join("other.fission.json");
     std::fs::write(&unrelated, b"keep-me").unwrap();
@@ -172,7 +172,7 @@ fn crashed_writer_recovery_protects_unknown_and_active_locks_and_recovers_valid_
 
 #[test]
 fn recovery_inspection_bounds_temp_file_enumeration() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = fission_util::tempdir::tempdir().unwrap();
     let path = dir.path().join("bounded.fission.json");
     sample_project("v1").create_if_absent(&path).unwrap();
 

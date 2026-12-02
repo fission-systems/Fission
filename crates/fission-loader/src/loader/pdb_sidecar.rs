@@ -1215,7 +1215,7 @@ mod tests {
         const LF_POINTER: u16 = 0x1002;
 
         let testdata = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata");
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = fission_util::tempdir::tempdir().expect("tempdir");
         let exe = dir.path().join("x64_pdb_method_test.exe");
         std::fs::copy(testdata.join("x64_pdb_method_test.exe"), &exe).expect("copy exe");
         let mut pdb = std::fs::read(testdata.join("x64_pdb_method_test.pdb")).expect("read pdb");

@@ -89,7 +89,7 @@ dump the image and analyse that dump as a derived image.
 - **Opt-in only.** A dedicated flag (`--unpack=emulate`) or a separate
   `unpack --emulate` command. It is never the default and never automatic on
   a `suspected` verdict.
-- **Emulator only.** It goes through the JIT emulator's existing loaders
+- **Emulator only.** It goes through the emulator's existing loaders
   (`os::linux::loader`, `os::windows::loader`) and HLE. There is no native
   execution path, no host syscall passthrough, and no fallback to running
   the file.

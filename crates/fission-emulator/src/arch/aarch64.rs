@@ -29,7 +29,7 @@ pub(crate) fn data_cache_zero(emu: &mut Emulator, address: u64) {
     }
 
     for page in executable_pages {
-        emu.jit_cache.invalidate_page(page);
+        emu.block_cache.invalidate_page(page);
     }
     if emu.observe.mem {
         emu.notify_mem(base, size as u32, true, 0);

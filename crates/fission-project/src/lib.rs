@@ -1096,7 +1096,7 @@ mod tests {
         let mut project = Project::for_binary(&b);
         project.set_name(0x401230, "parse_header");
 
-        let dir = tempfile::tempdir().expect("temp dir");
+        let dir = fission_util::tempdir::tempdir().expect("temp dir");
         let path = dir.path().join("sample.bin.fission.json");
         project.create_if_absent(&path).expect("write");
 
@@ -1131,14 +1131,14 @@ mod tests {
     /// A binary nobody has looked at is the ordinary case, not an error.
     #[test]
     fn a_missing_project_is_not_a_failure() {
-        let dir = tempfile::tempdir().expect("temp dir");
+        let dir = fission_util::tempdir::tempdir().expect("temp dir");
         let missing = dir.path().join("never-analysed.fission.json");
         assert!(Project::read(&missing).expect("not an error").is_none());
     }
 
     #[test]
     fn a_project_from_a_newer_fission_is_refused_rather_than_misread() {
-        let dir = tempfile::tempdir().expect("temp dir");
+        let dir = fission_util::tempdir::tempdir().expect("temp dir");
         let path = dir.path().join("future.fission.json");
         std::fs::write(
             &path,

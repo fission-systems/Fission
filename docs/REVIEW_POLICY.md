@@ -65,7 +65,7 @@ this repository did exactly that:
 | `risk:breaking` | CLI/JSON contract, schema and flags: what an agent consuming the old shape now sees. Schema check and changelog line. |
 | `area:solver`, `area:verify` | Soundness of SAT/UNSAT/Equivalent and search endings; z3 differential where one exists. |
 | `area:midend`, `area:sleigh` | Owner per AGENTS.md (no printer/CLI repair), ISA-agnostic rule, targeted test, real-binary before/after when quality is claimed. |
-| `area:emulator`, `area:dynamic` | JIT/interpreter differential at the same boundary; OS process control on the platforms CI cannot run. |
+| `area:emulator`, `area:dynamic` | Interpreter-vs-native differential (`native_differential`) and golden values at the same boundary; OS process control on the platforms CI cannot run. |
 | `area:loader`, `area:static`, `area:analysis-db`, `area:decompiler` | Facts at the canonical owner, no parallel fact maps; determinism of anything feeding snapshots. |
 | `area:cli`, `area:plugin` | Contract tests and manual `info`/`list`/`decomp` smoke. |
 | `area:ci`, `area:qa` | The gate can fail: show it red on a planted defect. Running cost does not exceed what it saves. |

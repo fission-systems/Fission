@@ -39,7 +39,6 @@ fn load(name: &str) -> LoadedBinary {
 
 struct Options {
     args: Vec<String>,
-    interpret: bool,
     max_inst: Option<u64>,
     transfer_limit: Option<usize>,
 }
@@ -48,7 +47,6 @@ impl Options {
     fn args(args: &[&str]) -> Self {
         Self {
             args: args.iter().map(|a| a.to_string()).collect(),
-            interpret: false,
             max_inst: None,
             transfer_limit: None,
         }
@@ -80,7 +78,6 @@ fn capture(name: &str, options: Options) -> (RuntimeTrace, Option<u32>) {
         .expect("emulator")
         .with_max_inst(options.max_inst);
     emulator.apply_linux_image(info).expect("image");
-    emulator.force_interpreter = options.interpret;
     let recorder = options
         .transfer_limit
         .map_or_else(IndirectRecorder::default, IndirectRecorder::with_limit);
@@ -236,7 +233,7 @@ fn replay_and_reimport_are_deterministic() {
         let parsed = RuntimeTrace::from_json(&first.to_json().unwrap()).unwrap();
         assert_eq!(parsed, first);
 
-        let directory = tempfile::tempdir().unwrap();
+        let directory = fission_util::tempdir::tempdir().unwrap();
         let file = directory.path().join("evidence.json");
         let mut ledger = store::load_or_empty(&file).unwrap();
         assert_eq!(import(fixture, &parsed, &mut ledger), (2, 0));
@@ -257,17 +254,6 @@ fn replay_and_reimport_are_deterministic() {
 }
 
 #[test]
-fn the_interpreter_and_the_jit_record_the_same_trace() {
-    for (fixture, ..) in FIXTURES {
-        let (compiled, _) = capture(fixture, Options::args(&["other"]));
-        let mut options = Options::args(&["other"]);
-        options.interpret = true;
-        let (interpreted, _) = capture(fixture, options);
-        assert_eq!(compiled, interpreted, "{fixture}");
-    }
-}
-
-#[test]
 fn a_trace_of_another_image_is_refused_whole() {
     let (trace, _) = capture(FIXTURES[0].0, Options::args(&[]));
 
@@ -276,7 +262,7 @@ fn a_trace_of_another_image_is_refused_whole() {
     let mut bytes = std::fs::read(path(FIXTURES[0].0)).unwrap();
     let last = bytes.len() - 1;
     bytes[last] ^= 1;
-    let directory = tempfile::tempdir().unwrap();
+    let directory = fission_util::tempdir::tempdir().unwrap();
     let patched_path = directory.path().join("patched.elf");
     std::fs::write(&patched_path, bytes).unwrap();
     let patched = LoadedBinary::from_file(&patched_path).unwrap();

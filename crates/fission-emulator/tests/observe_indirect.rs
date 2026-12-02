@@ -1,5 +1,5 @@
-//! The indirect-transfer hook: both engines report the same calls and jumps,
-//! and a run nobody asks is compiled without it.
+//! The indirect-transfer hook: every indirect call and jump is reported with
+//! its target, and only to a run that asked.
 //!
 //! `indirect_dispatch.c` is repository-owned and only ever run in this
 //! emulator. `argc` selects which of two functions both dispatchers reach.
@@ -32,7 +32,7 @@ impl Observer for Transfers {
     }
 }
 
-fn run(fixture: &str, args: &[&str], interpret: bool) -> (LoadedBinary, Vec<IndirectTransfer>) {
+fn run(fixture: &str, args: &[&str]) -> (LoadedBinary, Vec<IndirectTransfer>) {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("testdata")
         .join(fixture);
@@ -64,7 +64,6 @@ fn run(fixture: &str, args: &[&str], interpret: bool) -> (LoadedBinary, Vec<Indi
     )
     .expect("emulator");
     emu.apply_linux_image(info).expect("image");
-    emu.force_interpreter = interpret;
     emu.add_observer(Box::new(Transfers::default()));
     assert!(emu.observe_mask().indirect);
     assert!(!emu.observe_mask().insn && !emu.observe_mask().block);
@@ -80,45 +79,43 @@ fn run(fixture: &str, args: &[&str], interpret: bool) -> (LoadedBinary, Vec<Indi
 }
 
 #[test]
-fn both_engines_report_each_indirect_call_and_jump_with_its_target() {
+fn each_indirect_call_and_jump_is_reported_with_its_target() {
     for fixture in ["indirect_dispatch_x64.elf", "indirect_dispatch_aarch64.elf"] {
         for (args, reached) in [(&[][..], "op_increment"), (&["x"][..], "op_triple")] {
-            for interpret in [false, true] {
-                let (binary, transfers) = run(fixture, args, interpret);
-                let at = |name: &str| {
-                    binary
-                        .functions
-                        .iter()
-                        .find(|f| f.name == name)
-                        .expect("symbol")
-                        .address
-                };
-                let context = format!("{fixture} {args:?} interpret={interpret}");
-                // Returns are indirect too and must not be reported.
-                let kinds: Vec<_> = transfers.iter().map(|t| t.kind).collect();
-                assert_eq!(kinds, [IndirectKind::Call, IndirectKind::Jump], "{context}");
-                for (transfer, from) in transfers.iter().zip(["dispatch_call", "dispatch_jump"]) {
-                    assert_eq!(transfer.target, at(reached), "{context}");
-                    assert!(
-                        transfer.site > at(from) && transfer.site < at(from) + 64,
-                        "{context}: site 0x{:x} is not in {from}",
-                        transfer.site
-                    );
-                    assert_eq!(
-                        binary.view_bytes(transfer.site, transfer.site_bytes.len()),
-                        Some(transfer.site_bytes.as_slice()),
-                        "{context}"
-                    );
-                    assert!(!transfer.site_bytes.is_empty(), "{context}");
-                    let seen = transfer.target_bytes.len();
-                    assert!(seen > 0, "{context}");
-                    let on_disk = binary.view_bytes(transfer.target, seen).expect("code");
-                    assert_eq!(
-                        on_disk,
-                        &transfer.target_bytes[..on_disk.len()],
-                        "{context}"
-                    );
-                }
+            let (binary, transfers) = run(fixture, args);
+            let at = |name: &str| {
+                binary
+                    .functions
+                    .iter()
+                    .find(|f| f.name == name)
+                    .expect("symbol")
+                    .address
+            };
+            let context = format!("{fixture} {args:?}");
+            // Returns are indirect too and must not be reported.
+            let kinds: Vec<_> = transfers.iter().map(|t| t.kind).collect();
+            assert_eq!(kinds, [IndirectKind::Call, IndirectKind::Jump], "{context}");
+            for (transfer, from) in transfers.iter().zip(["dispatch_call", "dispatch_jump"]) {
+                assert_eq!(transfer.target, at(reached), "{context}");
+                assert!(
+                    transfer.site > at(from) && transfer.site < at(from) + 64,
+                    "{context}: site 0x{:x} is not in {from}",
+                    transfer.site
+                );
+                assert_eq!(
+                    binary.view_bytes(transfer.site, transfer.site_bytes.len()),
+                    Some(transfer.site_bytes.as_slice()),
+                    "{context}"
+                );
+                assert!(!transfer.site_bytes.is_empty(), "{context}");
+                let seen = transfer.target_bytes.len();
+                assert!(seen > 0, "{context}");
+                let on_disk = binary.view_bytes(transfer.target, seen).expect("code");
+                assert_eq!(
+                    on_disk,
+                    &transfer.target_bytes[..on_disk.len()],
+                    "{context}"
+                );
             }
         }
     }
