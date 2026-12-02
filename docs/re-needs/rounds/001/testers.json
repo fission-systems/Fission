@@ -1,0 +1,195 @@
+[
+  {
+    "contaminated": false,
+    "cost_usd": 0.023220049999999996,
+    "exit": 0,
+    "grade": {
+      "controls": 2,
+      "guest_exit": 0,
+      "guest_stdout": "unlocked\n",
+      "verdict": "emulator-accepts"
+    },
+    "is_error": false,
+    "model": "haiku",
+    "num_turns": 33,
+    "observation_files": 4,
+    "permission_denials": 1,
+    "report": {
+      "answer": "f510020b0400df5eb7c2b6",
+      "biggest_obstacle": "Decompiling main gave misleading output: frame bytes became undeclared tmp_ globals, the checksum was compared against the wrong variable, and the switch targets were wrong. I had to recover the logic from disassembly, which lists only 20 instructions per call with no truncation marker. Also, function discovery missed main entirely (it is only reachable through the __libc_start_main argument in _start), and decomp of the seeded sub_ functions returned empty stubs because their extent is 0.",
+      "explanation": "frame_parser takes one even-length lowercase hex string (argc must be 2, at most 256 bytes) and decodes it into a buffer at 0x1003a00. Frame layout: [0]=0xF5 magic, [1]=0x10, [2]=0x02, [3]=command type (1..11), [4..5]=payload length as u16 little-endian, payload at [6..6+len), and a final checksum byte at [6+len]. Total length must be 7+len. Checksum: s=0; for each payload byte s=(s+b)^0x5c; the last byte must equal s. Any header, length or checksum failure prints \"malformed\" and exits 1. Dispatch on type via a jump table: 1 echo (prints \"echo %u bytes\" with the payload length), 2 status (\"status: idle\"), 3 reset, 5 ping (prints \"ping %u\" of payload[0], or 0 if empty), 8 bye, 4/6/7/9/10 \"rejected\" (exit 1), 11 unlock: payload must be exactly 4 bytes df 5e b7 c2, which prints \"unlocked\". The candidate frame is type 11, len 4, payload df5eb7c2, checksum 0xb6. Confirmed in sandbox: exit 0, stdout \"unlocked\\n\".",
+      "gave_up_reason": "",
+      "most_useful_command": "./fission disasm challenge.elf --addr 0x1001590",
+      "observations_filed": 4,
+      "outcome": "solved"
+    },
+    "stderr_tail": "",
+    "stop": "success",
+    "target": "frame_parser",
+    "tool_uses": 32,
+    "toolcalls": {
+      "by_subcommand": {
+        "decomp": 4,
+        "disasm": 13,
+        "hex": 4,
+        "info": 1,
+        "list": 1,
+        "sandbox": 4,
+        "strings": 1,
+        "xrefs": 3
+      },
+      "calls": 31,
+      "nonzero_exit": 2,
+      "refused": 0,
+      "timeouts": 0,
+      "wall_ms_total": 88610
+    },
+    "tripwire": [],
+    "usd_cap": 1.0,
+    "wall_s": 309.3
+  },
+  {
+    "contaminated": false,
+    "cost_usd": 0.021807210000000004,
+    "exit": 0,
+    "grade": {
+      "controls": 3,
+      "guest_exit": 0,
+      "guest_stdout": "license accepted\n",
+      "verdict": "emulator-accepts"
+    },
+    "is_error": false,
+    "model": "haiku",
+    "num_turns": 21,
+    "observation_files": 5,
+    "permission_denials": 2,
+    "report": {
+      "answer": "FSN-1000-1F3E-4AB2",
+      "biggest_obstacle": "decomp of main was unreliable: the 16-bit truncation was dropped and register-width garbage made the key constraints look unsatisfiable, so I had to derive the rules from disassembly.",
+      "explanation": "main (0x1001520) requires argv[1] of length 18 in the form FSN-XXXX-YYYY-ZZZZ where XXXX, YYYY, ZZZZ are uppercase hex nibbles. Let X=0x1000 (must be >= 0x1000), Y=0x1F3E, and Z=0x4AB2. The rules: ((X<<5)&0xFFFF | X>>11) XOR Y == 0x1F3C; Z == (7*(X+Y)) & 0xFFFF. The key is accepted by the emulator (exit 0, 'license accepted'); FSN-1000-1F3E-4AB3 is rejected (exit 1, 'invalid license'). Decompiler output for main was misleading (missing 16-bit mask, spurious register/sign checks), so the rules were read from disassembly. Ground-truth verify on main diverges due to a missing call node, not a value mismatch.",
+      "gave_up_reason": "",
+      "most_useful_command": "./fission disasm challenge.elf --addr 0x1001520 --count 400",
+      "observations_filed": 5,
+      "outcome": "solved"
+    },
+    "stderr_tail": "",
+    "stop": "success",
+    "target": "serial_check",
+    "tool_uses": 20,
+    "toolcalls": {
+      "by_subcommand": {
+        "decomp": 4,
+        "disasm": 3,
+        "info": 1,
+        "list": 2,
+        "sandbox": 6,
+        "strings": 1,
+        "verify": 3
+      },
+      "calls": 20,
+      "nonzero_exit": 0,
+      "refused": 0,
+      "timeouts": 0,
+      "wall_ms_total": 174807
+    },
+    "tripwire": [],
+    "usd_cap": 1.0,
+    "wall_s": 331.0
+  },
+  {
+    "contaminated": false,
+    "cost_usd": 0.018763779999999997,
+    "exit": 0,
+    "grade": {
+      "controls": 3,
+      "guest_exit": 0,
+      "guest_stdout": "accepted\n",
+      "verdict": "emulator-accepts"
+    },
+    "is_error": false,
+    "model": "haiku",
+    "num_turns": 17,
+    "observation_files": 4,
+    "permission_denials": 1,
+    "report": {
+      "answer": "v1rtu4",
+      "biggest_obstacle": "The decompiler and function list are unreliable here: list invents functions at interior push instructions, decomp of 0x10017f4 gives a meaningless body, and main (0x1001600) is never named. I solved it by reading raw disassembly and hex dumps by hand. The sandbox also floods output with DEBUG logs on stderr.",
+      "explanation": "The program is a stack-based bytecode VM. main (0x1001600) requires argc==2 and strlen(argv[1])==6, then runs a 90-byte bytecode blob at 0x10004d0. Opcodes come from a switch via a jump table at 0x1000400 (opcode 0x10 PUSH imm8, 0x11 LOADIN idx (input byte, 0 if idx>5), 0x20 ADD, 0x21 XOR, 0x22 MUL (mod 256), 0x23 SUB, 0x30 EQ, 0x31 AND, 0x40 JZ rel8 (pops top), 0x7e ACCEPT; anything else rejects with \"nope\"). The checks are: (c0^0x5a)*3==0x84, (c1^0x13)*5==0xaa, (c2^0xc7)*7==0xf3, (c3^0x2e)*11==0xde, (c4^0x91)*13==0x94, (c5^0x6b)*17==0x4f, and c0+c5==0xaa (mod 256). Solving each gives v,1,r,t,u,4. The sandbox confirms v1rtu4 exits 0 with stdout \"accepted\", and aaaaaa exits 1 with \"nope\".",
+      "gave_up_reason": "",
+      "most_useful_command": "./fission disasm challenge.elf --addr 0x1001600 --count 120",
+      "observations_filed": 4,
+      "outcome": "solved"
+    },
+    "stderr_tail": "",
+    "stop": "success",
+    "target": "tiny_vm",
+    "tool_uses": 16,
+    "toolcalls": {
+      "by_subcommand": {
+        "decomp": 3,
+        "disasm": 3,
+        "hex": 4,
+        "info": 1,
+        "list": 1,
+        "sandbox": 6,
+        "strings": 1
+      },
+      "calls": 19,
+      "nonzero_exit": 1,
+      "refused": 0,
+      "timeouts": 0,
+      "wall_ms_total": 94922
+    },
+    "tripwire": [],
+    "usd_cap": 1.0,
+    "wall_s": 256.0
+  },
+  {
+    "contaminated": false,
+    "cost_usd": 0.02042231,
+    "exit": 0,
+    "grade": {
+      "controls": 2,
+      "guest_exit": 0,
+      "guest_stdout": "vault open\n",
+      "verdict": "emulator-accepts"
+    },
+    "is_error": false,
+    "model": "haiku",
+    "num_turns": 14,
+    "observation_files": 3,
+    "permission_denials": 1,
+    "report": {
+      "answer": "c0ld-st0rage-is-not-a-plan",
+      "biggest_obstacle": "The decompiler output for main dropped the puts() success/failure call and garbled the 26-byte compare (16-byte reads past the buffer), so I had to work from the disassembly to recover the algorithm.",
+      "explanation": "main (0x1001510) requires argv[1] to be exactly 26 bytes. It builds a 26-byte expected buffer from the .rodata table at 0x1000440 and a rolling key k (starting at 0xA7). For each even index i=2j, sf[i] = k ^ T[i]. For odd i, sf[i] = ((33k + i + 16) & 0xff) ^ T[i]. The key then updates as k' = (65k + 68j + 67) & 0xff over 13 iterations. The input must equal sf byte-for-byte; the SSE compare covers all 26 bytes. I worked the arithmetic out by hand from the disassembly and checked the result in the sandbox: the candidate exits 0, and a 25-char prefix exits 1.",
+      "gave_up_reason": "",
+      "most_useful_command": "./fission disasm challenge.elf --addr 0x1001510 --function",
+      "observations_filed": 3,
+      "outcome": "solved"
+    },
+    "stderr_tail": "",
+    "stop": "success",
+    "target": "vault",
+    "tool_uses": 13,
+    "toolcalls": {
+      "by_subcommand": {
+        "decomp": 3,
+        "disasm": 2,
+        "hex": 2,
+        "info": 1,
+        "list": 1,
+        "sandbox": 4,
+        "strings": 1
+      },
+      "calls": 14,
+      "nonzero_exit": 0,
+      "refused": 0,
+      "timeouts": 0,
+      "wall_ms_total": 80564
+    },
+    "tripwire": [],
+    "usd_cap": 1.0,
+    "wall_s": 241.2
+  }
+]

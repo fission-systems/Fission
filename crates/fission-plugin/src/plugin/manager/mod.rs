@@ -642,7 +642,7 @@ mod foreign_allocation_tests {
     fn the_host_does_not_free_an_instance_a_library_allocated() {
         let mut manager = PluginManager::new();
         // Any library handle will do: the plugin counts as library-made.
-        let library = libloading::Library::from(libloading::os::unix::Library::this());
+        let library = crate::dylib::DynamicLibrary::this().expect("open self");
         manager.plugins.insert(
             "probe".to_string(),
             LoadedPlugin {
@@ -689,7 +689,7 @@ mod foreign_allocation_tests {
         let before_frees = FREES_OF_PROBE.load(Ordering::SeqCst);
         let before_calls = DESTROY_CALLS.load(Ordering::SeqCst);
         let mut manager = PluginManager::new();
-        let library = libloading::Library::from(libloading::os::unix::Library::this());
+        let library = crate::dylib::DynamicLibrary::this().expect("open self");
         manager.plugins.insert(
             "probe2".to_string(),
             LoadedPlugin {

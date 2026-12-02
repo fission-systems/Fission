@@ -1,7 +1,7 @@
 import unittest
 from pathlib import Path
 
-from select_affected_crates import CORE_FALLBACK, affected_packages
+from select_affected_crates import CORE_FALLBACK, PARTITION_MIN_PACKAGES, affected_packages, test_partitions
 
 ROOT = Path("/repo")
 
@@ -46,8 +46,22 @@ class AffectedPackagesTests(unittest.TestCase):
         self.assertEqual(select(".cargo/config.toml"), everything)
         self.assertEqual(select("crates/new-crate/src/lib.rs"), everything)
 
+    def test_ci_steps_preflight_mirrors_select_xtask(self):
+        for path in (".github/workflows/reusable-run-tests.yml", ".github/workflows/ci.yml",
+                     "scripts/ci/test_crates.sh"):
+            self.assertEqual(select(path), CORE_FALLBACK | {"xtask"}, path)
+        self.assertEqual(select("crates/leaf/src/lib.rs", "scripts/ci/x.py"), {"leaf", "mid", "top", "xtask"})
+        self.assertEqual(select(".github/workflows/fuzz.yml"), CORE_FALLBACK)
+
     def test_non_rust_paths_fall_back_to_the_core_floor(self):
-        self.assertEqual(select("docs/x.md", "scripts/ci/clippy.sh"), CORE_FALLBACK)
+        self.assertEqual(select("docs/x.md", "wiki/y.md"), CORE_FALLBACK)
+
+    def test_only_large_cli_sets_split_their_tests(self):
+        others = {f"crate-{n}" for n in range(PARTITION_MIN_PACKAGES - 1)}
+        self.assertEqual(test_partitions(others | {"fission-cli"}), 2)
+        self.assertEqual(test_partitions(set(list(others)[:-1]) | {"fission-cli"}), 1)
+        self.assertEqual(test_partitions(others | {"fission-pcode"}), 1)
+        self.assertEqual(test_partitions({"fission-cli"}), 1)
 
 
 if __name__ == "__main__":
