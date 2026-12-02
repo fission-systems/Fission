@@ -59,8 +59,8 @@ impl DynamicLibrary {
         unsafe { sys::open(path) }.map(|handle| Self { handle })
     }
 
-    /// A handle to the running program itself (for tests).
-    #[cfg(unix)]
+    /// A handle to the running program itself (tests only).
+    #[cfg(all(unix, test))]
     pub fn this() -> Result<Self, DylibError> {
         unsafe { sys::open_self() }.map(|handle| Self { handle })
     }
@@ -122,6 +122,7 @@ mod sys {
         NonNull::new(handle).ok_or_else(|| last_error("dlopen"))
     }
 
+    #[cfg(test)]
     pub unsafe fn open_self() -> Result<NonNull<c_void>, DylibError> {
         let _guard = DLERROR.lock().unwrap_or_else(|e| e.into_inner());
         let handle = unsafe { libc::dlopen(std::ptr::null(), libc::RTLD_LAZY | libc::RTLD_LOCAL) };
