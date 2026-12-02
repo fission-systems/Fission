@@ -39,6 +39,12 @@ pub enum KnownUnsupportedLoaderFamily {
     GdtLoader,
     XmlLoader,
     DecompileDebugXmlLoader,
+    /// A JVM `.class` file: shares `0xCAFEBABE` with a universal Mach-O.
+    JavaLoader,
+    /// An Android DEX file.
+    DexLoader,
+    /// A WebAssembly module (no SLEIGH processor to lift it with).
+    WebAssemblyLoader,
 }
 
 impl KnownUnsupportedLoaderFamily {
@@ -56,6 +62,9 @@ impl KnownUnsupportedLoaderFamily {
             Self::GdtLoader => "GdtLoader",
             Self::XmlLoader => "XmlLoader",
             Self::DecompileDebugXmlLoader => "DecompileDebugXmlLoader",
+            Self::JavaLoader => "JavaLoader",
+            Self::DexLoader => "DexLoader",
+            Self::WebAssemblyLoader => "WebAssemblyLoader",
         }
     }
 }
@@ -162,6 +171,13 @@ impl LoaderPipeline {
         if coff::CoffLoader::looks_like_coff_object(bytes) {
             return Ok(LoaderRoute::Executable(DetectedFormat::Coff));
         }
+        // Before Mach-O: a class file begins with the universal magic too, and
+        // was refused as `Not a Mach-O binary (magic: cafebabe)`.
+        if looks_like_java_class(bytes) {
+            return Ok(LoaderRoute::KnownUnsupported(
+                KnownUnsupportedLoaderFamily::JavaLoader,
+            ));
+        }
         if looks_like_macho(bytes) {
             return Ok(LoaderRoute::Executable(DetectedFormat::MachO));
         }
@@ -227,7 +243,34 @@ fn looks_like_macho(bytes: &[u8]) -> bool {
     )
 }
 
+/// `0xCAFEBABE`, then the class-file version where a universal header has its
+/// architecture count. A count of 45 or more (JDK 1.1's major version is 45)
+/// holding no slice the file can contain is a class file, not a fat binary.
+fn looks_like_java_class(bytes: &[u8]) -> bool {
+    const FIRST_CLASS_MAJOR_VERSION: u16 = 45;
+    bytes.len() >= 10
+        && bytes.starts_with(&[0xca, 0xfe, 0xba, 0xbe])
+        && u16::from_be_bytes([bytes[6], bytes[7]]) >= FIRST_CLASS_MAJOR_VERSION
+        && super::macho::universal_slices(bytes).is_empty()
+}
+
 fn known_unsupported_loader_family(bytes: &[u8]) -> Option<KnownUnsupportedLoaderFamily> {
+    // `\0asm`, then a module's 32-bit version 1, or a component's 16-bit
+    // version and 16-bit layer 1 (the component model's preamble).
+    if bytes.len() >= 8
+        && bytes.starts_with(b"\0asm")
+        && (bytes[4..8] == 1u32.to_le_bytes() || bytes[6..8] == 1u16.to_le_bytes())
+    {
+        return Some(KnownUnsupportedLoaderFamily::WebAssemblyLoader);
+    }
+    // `dex\n` + three version digits + NUL.
+    if bytes.len() >= 8
+        && bytes.starts_with(b"dex\n")
+        && bytes[4..7].iter().all(u8::is_ascii_digit)
+        && bytes[7] == 0
+    {
+        return Some(KnownUnsupportedLoaderFamily::DexLoader);
+    }
     if looks_like_gzf(bytes) {
         return Some(KnownUnsupportedLoaderFamily::GzfLoader);
     }
@@ -273,6 +316,34 @@ mod tests {
             LoaderPipeline::route(&bytes).unwrap(),
             LoaderRoute::Executable(DetectedFormat::Pe)
         );
+    }
+
+    #[test]
+    fn class_dex_and_wasm_files_are_named_not_misread() {
+        // Java 17 class file: minor 0, major 61.
+        let class = [0xca, 0xfe, 0xba, 0xbe, 0, 0, 0, 61, 0, 0x1d, 0x0a];
+        let err = LoaderPipeline::detect(&class).expect_err("class files do not load");
+        assert!(
+            format!("{err}").contains("UnsupportedLoaderFamily(JavaLoader)"),
+            "{err}"
+        );
+
+        let wasm = *b"\0asm\x01\0\0\0\x01\x04";
+        let err = LoaderPipeline::detect(&wasm).expect_err("wasm does not load");
+        assert!(format!("{err}").contains("UnsupportedLoaderFamily(WebAssemblyLoader)"));
+        // A component (version 0x0d, layer 1) as `wasm-tools` writes them.
+        let component = *b"\0asm\x0d\0\x01\0\x00\x0a";
+        let err = LoaderPipeline::detect(&component).expect_err("components do not load");
+        assert!(format!("{err}").contains("UnsupportedLoaderFamily(WebAssemblyLoader)"));
+
+        let dex = *b"dex\n035\0\0\0\0\0";
+        let err = LoaderPipeline::detect(&dex).expect_err("dex does not load");
+        assert!(format!("{err}").contains("UnsupportedLoaderFamily(DexLoader)"));
+
+        // A universal header with a plausible architecture count still routes
+        // to Mach-O, whatever its slices turn out to hold.
+        let fat = [0xca, 0xfe, 0xba, 0xbe, 0, 0, 0, 2, 0, 0, 0, 0];
+        assert_eq!(LoaderPipeline::detect(&fat).unwrap(), DetectedFormat::MachO);
     }
 
     #[test]
