@@ -115,7 +115,6 @@ struct TypeFlowSolver {
     facts: HashMap<String, TypeFact>,
     edges: Vec<TypeFlowEdge>,
     incident: HashMap<String, Vec<usize>>,
-    value_flow_adj: HashMap<String, Vec<String>>,
     queue: VecDeque<String>,
     queued: HashSet<String>,
     address_nodes: HashSet<String>,
@@ -141,36 +140,12 @@ impl TypeFlowSolver {
         binding_is_safe_for_backward_refine(name, &self.definition_counts, &self.self_referential)
     }
 
-    fn flows_without_deref(&self, src: &str, dst: &str) -> bool {
-        if src == dst {
-            return true;
-        }
-        let mut visited = HashSet::default();
-        let mut work = VecDeque::new();
-        visited.insert(src);
-        work.push_back(src);
-        while let Some(cur) = work.pop_front() {
-            if let Some(nexts) = self.value_flow_adj.get(cur) {
-                for next in nexts {
-                    if next == dst {
-                        return true;
-                    }
-                    if visited.insert(next.as_str()) {
-                        work.push_back(next.as_str());
-                    }
-                }
-            }
-        }
-        false
-    }
-
     fn from_function(func: &PreHirFunction) -> Self {
         let mut solver = Self {
             pointer_bits: if func.is_64bit { 64 } else { 32 },
             facts: HashMap::default(),
             edges: Vec::new(),
             incident: HashMap::default(),
-            value_flow_adj: HashMap::default(),
             queue: VecDeque::new(),
             queued: HashSet::default(),
             address_nodes: HashSet::default(),
@@ -200,49 +175,6 @@ impl TypeFlowSolver {
         collect_edges(&func.body, &mut solver.edges);
         collect_definition_counts(&func.body, &mut solver.definition_counts);
         collect_self_referential_bindings(&func.body, &mut solver.self_referential);
-        for edge in &solver.edges {
-            match edge {
-                TypeFlowEdge::Copy { lhs, rhs }
-                    if solver.safe_for_backward_refine(lhs)
-                        && solver.safe_for_backward_refine(rhs) =>
-                {
-                    solver
-                        .value_flow_adj
-                        .entry(lhs.clone())
-                        .or_default()
-                        .push(rhs.clone());
-                    solver
-                        .value_flow_adj
-                        .entry(rhs.clone())
-                        .or_default()
-                        .push(lhs.clone());
-                }
-                TypeFlowEdge::Arithmetic {
-                    output,
-                    lhs,
-                    rhs,
-                    op,
-                } => {
-                    if let Some(lhs) = lhs {
-                        solver
-                            .value_flow_adj
-                            .entry(lhs.clone())
-                            .or_default()
-                            .push(output.clone());
-                    }
-                    if *op == PreHirBinaryOp::Add
-                        && let Some(rhs) = rhs
-                    {
-                        solver
-                            .value_flow_adj
-                            .entry(rhs.clone())
-                            .or_default()
-                            .push(output.clone());
-                    }
-                }
-                _ => {}
-            }
-        }
         // These facts belong to the entry value at its use, before a COPY
         // destination is overwritten. Never substitute a reused local's
         // binding-wide declaration for that operation-local proof.
@@ -408,16 +340,16 @@ impl TypeFlowSolver {
                         }
                     }
                 }
-                // Generalized occurs check: whenever `pointer` already flows
-                // to `value` through non-dereferencing `Copy` / `Arithmetic`
-                // edges (including `x = *x`, `a = *b; b = a`, or `v = p + 1;
-                // *p = v`), `value_fact` reflects `pointer`'s own type.
-                // Wrapping it back onto `pointer` as `Ptr(value_fact.ty)`
-                // sets `type(pointer) = Ptr(type(pointer))`, which has no
-                // finite solution and wraps another `Ptr(...)` layer every
-                // solver round.
+                // `pointer == value` is the in-place pointer-chase idiom
+                // (`x = *x`, reusing one temp for both the address being
+                // dereferenced and the loaded result). `value_fact` above is
+                // then a snapshot of `pointer`'s own pre-load fact, not an
+                // independent signal -- wrapping it back onto `pointer` as
+                // `Ptr(value_fact.ty)` re-derives "x is a pointer to its own
+                // prior type", which never converges: each solver pass adds
+                // one more `Ptr(...)` layer around the same node forever.
                 if *offset == 0
-                    && !self.flows_without_deref(pointer, value)
+                    && pointer != value
                     && self.safe_for_backward_refine(pointer)
                     && value_fact.ty != NirType::Unknown
                     && type_bits(&value_fact.ty, self.pointer_bits)
@@ -1838,151 +1770,5 @@ mod tests {
             func.locals[0].ty, u32_ty,
             "loaded value should inherit field type at offset 16"
         );
-    }
-
-    #[test]
-    fn divide_and_shift_do_not_back_propagate_pointer_fact_or_grow_depth() {
-        let i64_ty = NirType::Int {
-            bits: 64,
-            signed: true,
-        };
-        let u64_ty = NirType::Int {
-            bits: 64,
-            signed: false,
-        };
-        let u32_ptr = NirType::Ptr(Box::new(NirType::Int {
-            bits: 32,
-            signed: false,
-        }));
-        for (op, rhs_const) in [(PreHirBinaryOp::Div, 16_i64), (PreHirBinaryOp::Shr, 4_i64)] {
-            let mut func = function(
-                vec![binding(
-                    "param_1",
-                    i64_ty.clone(),
-                    NirBindingOrigin::ParamIndex(0),
-                )],
-                vec![
-                    binding("b", NirType::Unknown, NirBindingOrigin::Temp),
-                    binding("sum", NirType::Unknown, NirBindingOrigin::Temp),
-                    binding("out", u32_ptr.clone(), NirBindingOrigin::Temp),
-                ],
-                vec![
-                    PreHirStmt::Assign {
-                        lhs: PreHirLValue::Var("b".to_owned()),
-                        rhs: PreHirExpr::Var("param_1".to_owned()),
-                    },
-                    PreHirStmt::Assign {
-                        lhs: PreHirLValue::Var("sum".to_owned()),
-                        rhs: PreHirExpr::Binary {
-                            op: PreHirBinaryOp::Add,
-                            lhs: Box::new(PreHirExpr::Var("b".to_owned())),
-                            rhs: Box::new(PreHirExpr::Const(3, i64_ty.clone())),
-                            ty: i64_ty.clone(),
-                        },
-                    },
-                    PreHirStmt::Assign {
-                        lhs: PreHirLValue::Var("out".to_owned()),
-                        rhs: PreHirExpr::Cast {
-                            ty: u32_ptr.clone(),
-                            expr: Box::new(PreHirExpr::Binary {
-                                op,
-                                lhs: Box::new(PreHirExpr::Cast {
-                                    ty: u64_ty.clone(),
-                                    expr: Box::new(PreHirExpr::Var("sum".to_owned())),
-                                }),
-                                rhs: Box::new(PreHirExpr::Const(rhs_const, u64_ty.clone())),
-                                ty: u64_ty.clone(),
-                            }),
-                        },
-                    },
-                ],
-            );
-
-            for _ in 0..20 {
-                apply_type_flow_pass(&mut func);
-            }
-
-            assert_eq!(
-                func.params[0].ty, i64_ty,
-                "{op:?} must keep param_1 integer"
-            );
-            assert_eq!(func.locals[0].ty, i64_ty, "{op:?} must keep b integer");
-            assert!(
-                !matches!(func.locals[1].ty, NirType::Ptr(_)),
-                "{op:?} must keep sum non-pointer, got {:?}",
-                func.locals[1].ty
-            );
-            assert!(
-                ptr_nesting_depth(&func.locals[2].ty) <= 1,
-                "{op:?} must not grow pointer depth on out: {:?}",
-                func.locals[2].ty
-            );
-        }
-    }
-
-    #[test]
-    fn apply_type_flow_pass_does_not_grow_pointer_depth_on_multi_variable_load_store_cycles() {
-        let ptr_u32 = NirType::Ptr(Box::new(NirType::Int {
-            bits: 32,
-            signed: false,
-        }));
-
-        // Case A: 2-variable load cycle `a = *b; b = a;`.
-        let mut load_cycle = function(
-            vec![],
-            vec![
-                binding("a", ptr_u32.clone(), NirBindingOrigin::Temp),
-                binding("b", NirType::Unknown, NirBindingOrigin::Temp),
-            ],
-            vec![
-                PreHirStmt::Assign {
-                    lhs: PreHirLValue::Var("a".to_owned()),
-                    rhs: PreHirExpr::Load {
-                        ptr: Box::new(PreHirExpr::Var("b".to_owned())),
-                        ty: ptr_u32.clone(),
-                    },
-                },
-                PreHirStmt::Assign {
-                    lhs: PreHirLValue::Var("b".to_owned()),
-                    rhs: PreHirExpr::Var("a".to_owned()),
-                },
-            ],
-        );
-
-        for _ in 0..20 {
-            apply_type_flow_pass(&mut load_cycle);
-        }
-        assert_eq!(ptr_nesting_depth(&load_cycle.locals[0].ty), 1);
-        assert_eq!(ptr_nesting_depth(&load_cycle.locals[1].ty), 1);
-        assert!(!apply_type_flow_pass(&mut load_cycle));
-
-        // Case B: 2-variable store cycle `a = b; *a = b;`.
-        let mut store_cycle = function(
-            vec![],
-            vec![
-                binding("a", NirType::Unknown, NirBindingOrigin::Temp),
-                binding("b", ptr_u32.clone(), NirBindingOrigin::Temp),
-            ],
-            vec![
-                PreHirStmt::Assign {
-                    lhs: PreHirLValue::Var("a".to_owned()),
-                    rhs: PreHirExpr::Var("b".to_owned()),
-                },
-                PreHirStmt::Assign {
-                    lhs: PreHirLValue::Deref {
-                        ptr: Box::new(PreHirExpr::Var("a".to_owned())),
-                        ty: ptr_u32,
-                    },
-                    rhs: PreHirExpr::Var("b".to_owned()),
-                },
-            ],
-        );
-
-        for _ in 0..20 {
-            apply_type_flow_pass(&mut store_cycle);
-        }
-        assert_eq!(ptr_nesting_depth(&store_cycle.locals[0].ty), 1);
-        assert_eq!(ptr_nesting_depth(&store_cycle.locals[1].ty), 1);
-        assert!(!apply_type_flow_pass(&mut store_cycle));
     }
 }

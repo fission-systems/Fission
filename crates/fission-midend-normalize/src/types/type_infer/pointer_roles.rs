@@ -835,6 +835,40 @@ fn collect_strong_scalar_param_roots_stmts(
     }
 }
 
+/// Variables whose *value* feeds a shift/divide operand.
+///
+/// A variable that only forms the address of a `Load`/field/index operand is
+/// dereferenced, not shifted: `((T *)p)->f / 64` shifts the loaded field and
+/// says nothing about `p` being a scalar. Descending into those address
+/// positions would let a scalar-role root override direct dereference
+/// evidence and shrink the pointee recovered from observed field offsets.
+fn collect_scalar_operand_vars(expr: &PreHirExpr, out: &mut HashSet<String>) {
+    match expr {
+        PreHirExpr::Load { .. }
+        | PreHirExpr::FieldAccess { .. }
+        | PreHirExpr::Index { .. }
+        | PreHirExpr::AggregateCopy { .. } => {}
+        PreHirExpr::Cast { expr, .. } | PreHirExpr::Unary { expr, .. } => {
+            collect_scalar_operand_vars(expr, out)
+        }
+        PreHirExpr::Binary { lhs, rhs, .. } => {
+            collect_scalar_operand_vars(lhs, out);
+            collect_scalar_operand_vars(rhs, out);
+        }
+        PreHirExpr::Select {
+            cond,
+            then_expr,
+            else_expr,
+            ..
+        } => {
+            collect_scalar_operand_vars(cond, out);
+            collect_scalar_operand_vars(then_expr, out);
+            collect_scalar_operand_vars(else_expr, out);
+        }
+        other => collect_expr_vars(other, out),
+    }
+}
+
 fn is_pointer_difference(expr: &PreHirExpr, binding_types: &HashMap<String, NirType>) -> bool {
     let mut cur = expr;
     while let PreHirExpr::Cast {
@@ -882,10 +916,10 @@ fn collect_strong_scalar_param_roots_expr(
                 if !expr_has_first_def_pointer_type(lhs, dependencies)
                     && !is_pointer_difference(lhs, binding_types)
                 {
-                    collect_expr_vars(lhs, &mut names);
+                    collect_scalar_operand_vars(lhs, &mut names);
                 }
                 if !expr_has_first_def_pointer_type(rhs, dependencies) {
-                    collect_expr_vars(rhs, &mut names);
+                    collect_scalar_operand_vars(rhs, &mut names);
                 }
                 let mut roots = HashSet::default();
                 extend_first_def_param_roots(names, dependencies, params, &mut roots);
@@ -2088,6 +2122,128 @@ fn scalar_role_op(op: PreHirBinaryOp) -> bool {
     )
 }
 
+fn offset_temp_base(expr: &PreHirExpr) -> Option<&str> {
+    match expr {
+        PreHirExpr::Cast { expr, .. } => offset_temp_base(expr),
+        PreHirExpr::Binary {
+            op: PreHirBinaryOp::Add | PreHirBinaryOp::Sub,
+            lhs,
+            rhs,
+            ..
+        } if matches!(rhs.as_ref(), PreHirExpr::Const(_, _)) => match lhs.as_ref() {
+            PreHirExpr::Var(name) => Some(name),
+            PreHirExpr::Cast { .. } => offset_temp_base(lhs),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// `(temp, cursor)` pairs for `temp = (T *)(cursor +/- k)` where `cursor` is
+/// itself advanced by a constant step (`cursor = cursor +/- k`): the walking
+/// cursor shape. A base without that step (an index, a one-shot offset) says
+/// nothing about being a pointer and is not returned.
+pub(crate) fn collect_offset_temp_bases(stmts: &[PreHirStmt], out: &mut Vec<(String, String)>) {
+    let mut raw = Vec::new();
+    collect_offset_temp_bases_raw(stmts, &mut raw);
+    if raw.is_empty() {
+        return;
+    }
+    let mut stepped = HashSet::default();
+    collect_constant_stepped_names(stmts, &mut stepped);
+    out.extend(raw.into_iter().filter(|(_, base)| stepped.contains(base)));
+}
+
+fn collect_constant_stepped_names(stmts: &[PreHirStmt], out: &mut HashSet<String>) {
+    for stmt in stmts {
+        match stmt {
+            PreHirStmt::Assign {
+                lhs: PreHirLValue::Var(name),
+                rhs,
+            } => {
+                if offset_temp_base(rhs) == Some(name.as_str()) {
+                    out.insert(name.clone());
+                }
+            }
+            PreHirStmt::Block(body)
+            | PreHirStmt::While { body, .. }
+            | PreHirStmt::DoWhile { body, .. } => collect_constant_stepped_names(body, out),
+            PreHirStmt::If {
+                then_body,
+                else_body,
+                ..
+            } => {
+                collect_constant_stepped_names(then_body, out);
+                collect_constant_stepped_names(else_body, out);
+            }
+            PreHirStmt::For {
+                init, update, body, ..
+            } => {
+                if let Some(init) = init {
+                    collect_constant_stepped_names(std::slice::from_ref(init.as_ref()), out);
+                }
+                if let Some(update) = update {
+                    collect_constant_stepped_names(std::slice::from_ref(update.as_ref()), out);
+                }
+                collect_constant_stepped_names(body, out);
+            }
+            PreHirStmt::Switch { cases, default, .. } => {
+                for case in cases {
+                    collect_constant_stepped_names(&case.body, out);
+                }
+                collect_constant_stepped_names(default, out);
+            }
+            _ => {}
+        }
+    }
+}
+
+fn collect_offset_temp_bases_raw(stmts: &[PreHirStmt], out: &mut Vec<(String, String)>) {
+    for stmt in stmts {
+        match stmt {
+            PreHirStmt::Assign {
+                lhs: PreHirLValue::Var(temp),
+                rhs,
+            } => {
+                if let Some(base) = offset_temp_base(rhs)
+                    && base != temp
+                {
+                    out.push((temp.clone(), base.to_owned()));
+                }
+            }
+            PreHirStmt::Block(body)
+            | PreHirStmt::While { body, .. }
+            | PreHirStmt::DoWhile { body, .. } => collect_offset_temp_bases_raw(body, out),
+            PreHirStmt::If {
+                then_body,
+                else_body,
+                ..
+            } => {
+                collect_offset_temp_bases_raw(then_body, out);
+                collect_offset_temp_bases_raw(else_body, out);
+            }
+            PreHirStmt::For {
+                init, update, body, ..
+            } => {
+                if let Some(init) = init {
+                    collect_offset_temp_bases_raw(std::slice::from_ref(init.as_ref()), out);
+                }
+                if let Some(update) = update {
+                    collect_offset_temp_bases_raw(std::slice::from_ref(update.as_ref()), out);
+                }
+                collect_offset_temp_bases_raw(body, out);
+            }
+            PreHirStmt::Switch { cases, default, .. } => {
+                for case in cases {
+                    collect_offset_temp_bases_raw(&case.body, out);
+                }
+                collect_offset_temp_bases_raw(default, out);
+            }
+            _ => {}
+        }
+    }
+}
+
 fn collect_binding_use_roles_stmts(
     stmts: &[PreHirStmt],
     roles: &mut HashMap<String, BindingUseRole>,
@@ -2438,5 +2594,225 @@ mod tests {
         super::apply_type_inference_pass(&mut func);
         assert_eq!(func.params[0].ty, u32_ptr);
         assert_eq!(func.params[1].ty, u32_ptr);
+    }
+    /// `((T *)p)->f / 64`: the divide scales the *loaded field*, so a root that
+    /// only appears in the load address must keep its dereference evidence.
+    #[test]
+    fn divide_of_loaded_field_keeps_dereferenced_param_a_pointer() {
+        let i64_ty = NirType::Int {
+            bits: 64,
+            signed: true,
+        };
+        let u32_ty = NirType::Int {
+            bits: 32,
+            signed: false,
+        };
+        let u32_ptr = NirType::Ptr(Box::new(u32_ty.clone()));
+        let field = |offset: i64| PreHirExpr::Load {
+            ptr: Box::new(PreHirExpr::Cast {
+                ty: u32_ptr.clone(),
+                expr: Box::new(PreHirExpr::Binary {
+                    op: PreHirBinaryOp::Add,
+                    lhs: Box::new(PreHirExpr::Var("param_1".to_owned())),
+                    rhs: Box::new(PreHirExpr::Const(offset, i64_ty.clone())),
+                    ty: i64_ty.clone(),
+                }),
+            }),
+            ty: u32_ty.clone(),
+        };
+        let mut func = PreHirFunction {
+            name: "div_of_loaded_field".to_owned(),
+            params: vec![binding(
+                "param_1",
+                i64_ty.clone(),
+                NirBindingOrigin::ParamIndex(0),
+            )],
+            locals: vec![
+                binding("a", NirType::Unknown, NirBindingOrigin::Temp),
+                binding("b", NirType::Unknown, NirBindingOrigin::Temp),
+            ],
+            body: vec![
+                PreHirStmt::Assign {
+                    lhs: PreHirLValue::Var("a".to_owned()),
+                    rhs: PreHirExpr::Binary {
+                        op: PreHirBinaryOp::Div,
+                        lhs: Box::new(field(32)),
+                        rhs: Box::new(PreHirExpr::Const(64, u32_ty.clone())),
+                        ty: u32_ty.clone(),
+                    },
+                },
+                PreHirStmt::Assign {
+                    lhs: PreHirLValue::Var("b".to_owned()),
+                    rhs: field(24),
+                },
+            ],
+            is_64bit: true,
+            ..Default::default()
+        };
+
+        super::apply_type_inference_pass(&mut func);
+        assert!(
+            matches!(func.params[0].ty, NirType::Ptr(_)),
+            "a param only dereferenced under a divide must stay a pointer: {:?}",
+            func.params[0].ty
+        );
+    }
+
+    /// `t = (u8 *)(r - 1); *t = c; r = r - 1`: a walking cursor whose only
+    /// dereference goes through the offset temporary is a pointer, even when
+    /// the same register is also subtracted as an integer length.
+    #[test]
+    fn dereferenced_stepped_cursor_stays_a_pointer_despite_integer_uses() {
+        let u64_ty = NirType::Int {
+            bits: 64,
+            signed: false,
+        };
+        let u8_ty = NirType::Int {
+            bits: 8,
+            signed: false,
+        };
+        let u8_ptr = NirType::Ptr(Box::new(u8_ty.clone()));
+        let step = |name: &str| PreHirStmt::Assign {
+            lhs: PreHirLValue::Var(name.to_owned()),
+            rhs: PreHirExpr::Binary {
+                op: PreHirBinaryOp::Sub,
+                lhs: Box::new(PreHirExpr::Var("cur".to_owned())),
+                rhs: Box::new(PreHirExpr::Const(1, u64_ty.clone())),
+                ty: u64_ty.clone(),
+            },
+        };
+        let mut func = PreHirFunction {
+            name: "stepped_cursor".to_owned(),
+            params: vec![],
+            locals: vec![
+                binding("cur", u64_ty.clone(), NirBindingOrigin::Temp),
+                binding("end", u64_ty.clone(), NirBindingOrigin::Temp),
+                binding("t", NirType::Unknown, NirBindingOrigin::Temp),
+                binding("len", NirType::Unknown, NirBindingOrigin::Temp),
+                binding("misalign", NirType::Unknown, NirBindingOrigin::Temp),
+            ],
+            body: vec![
+                PreHirStmt::Assign {
+                    lhs: PreHirLValue::Var("cur".to_owned()),
+                    rhs: PreHirExpr::Const(4096, u64_ty.clone()),
+                },
+                PreHirStmt::Assign {
+                    lhs: PreHirLValue::Var("end".to_owned()),
+                    rhs: PreHirExpr::Const(4100, u64_ty.clone()),
+                },
+                step("t"),
+                PreHirStmt::Assign {
+                    lhs: PreHirLValue::Deref {
+                        ptr: Box::new(PreHirExpr::Cast {
+                            ty: u8_ptr.clone(),
+                            expr: Box::new(PreHirExpr::Var("t".to_owned())),
+                        }),
+                        ty: u8_ty.clone(),
+                    },
+                    rhs: PreHirExpr::Const(48, u8_ty.clone()),
+                },
+                step("cur"),
+                PreHirStmt::Assign {
+                    lhs: PreHirLValue::Var("len".to_owned()),
+                    rhs: PreHirExpr::Binary {
+                        op: PreHirBinaryOp::Sub,
+                        lhs: Box::new(PreHirExpr::Var("end".to_owned())),
+                        rhs: Box::new(PreHirExpr::Var("cur".to_owned())),
+                        ty: u64_ty.clone(),
+                    },
+                },
+                PreHirStmt::Assign {
+                    lhs: PreHirLValue::Var("misalign".to_owned()),
+                    rhs: PreHirExpr::Binary {
+                        op: PreHirBinaryOp::And,
+                        lhs: Box::new(PreHirExpr::Var("cur".to_owned())),
+                        rhs: Box::new(PreHirExpr::Const(7, u64_ty.clone())),
+                        ty: u64_ty.clone(),
+                    },
+                },
+            ],
+            is_64bit: true,
+            ..Default::default()
+        };
+
+        // Two rounds of the def-driven and use-driven passes, as the
+        // type-signature fixed point runs them.
+        for _ in 0..2 {
+            super::apply_type_inference_pass(&mut func);
+            crate::types::apply_use_driven_type_infer_pass(&mut func);
+        }
+        assert!(
+            matches!(func.locals[0].ty, NirType::Ptr(_)),
+            "dereferenced, constant-stepped cursor must stay a pointer: {:?}",
+            func.locals[0].ty
+        );
+    }
+    /// Negative control: the same offset temporary over a base that is never
+    /// stepped (an index used once) gives no pointer evidence for the base.
+    #[test]
+    fn dereferenced_offset_temp_over_unstepped_base_is_not_a_cursor() {
+        let u64_ty = NirType::Int {
+            bits: 64,
+            signed: false,
+        };
+        let u8_ty = NirType::Int {
+            bits: 8,
+            signed: false,
+        };
+        let mut func = PreHirFunction {
+            name: "unstepped_base".to_owned(),
+            params: vec![],
+            locals: vec![
+                binding("idx", u64_ty.clone(), NirBindingOrigin::Temp),
+                binding("t", NirType::Unknown, NirBindingOrigin::Temp),
+                binding("m", NirType::Unknown, NirBindingOrigin::Temp),
+            ],
+            body: vec![
+                PreHirStmt::Assign {
+                    lhs: PreHirLValue::Var("idx".to_owned()),
+                    rhs: PreHirExpr::Const(4096, u64_ty.clone()),
+                },
+                PreHirStmt::Assign {
+                    lhs: PreHirLValue::Var("t".to_owned()),
+                    rhs: PreHirExpr::Binary {
+                        op: PreHirBinaryOp::Sub,
+                        lhs: Box::new(PreHirExpr::Var("idx".to_owned())),
+                        rhs: Box::new(PreHirExpr::Const(1, u64_ty.clone())),
+                        ty: u64_ty.clone(),
+                    },
+                },
+                PreHirStmt::Assign {
+                    lhs: PreHirLValue::Deref {
+                        ptr: Box::new(PreHirExpr::Cast {
+                            ty: NirType::Ptr(Box::new(u8_ty.clone())),
+                            expr: Box::new(PreHirExpr::Var("t".to_owned())),
+                        }),
+                        ty: u8_ty.clone(),
+                    },
+                    rhs: PreHirExpr::Const(48, u8_ty),
+                },
+                PreHirStmt::Assign {
+                    lhs: PreHirLValue::Var("m".to_owned()),
+                    rhs: PreHirExpr::Binary {
+                        op: PreHirBinaryOp::And,
+                        lhs: Box::new(PreHirExpr::Var("idx".to_owned())),
+                        rhs: Box::new(PreHirExpr::Const(7, u64_ty.clone())),
+                        ty: u64_ty.clone(),
+                    },
+                },
+            ],
+            is_64bit: true,
+            ..Default::default()
+        };
+
+        for _ in 0..2 {
+            super::apply_type_inference_pass(&mut func);
+            crate::types::apply_use_driven_type_infer_pass(&mut func);
+        }
+        assert!(
+            !matches!(func.locals[0].ty, NirType::Ptr(_)),
+            "an unstepped base must not become a pointer: {:?}",
+            func.locals[0].ty
+        );
     }
 }
