@@ -20,6 +20,7 @@ memmap2 = "0.9"
 sha2 = "0.10"
 zstd = "0.14"
 tracing = "0.1"
-quick-xml = "0.41"
 
 [dev-dependencies]
+# Differential test only; dropped in this PR's last commit.
+quick-xml = "0.41"
