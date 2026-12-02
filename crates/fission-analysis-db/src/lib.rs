@@ -710,6 +710,45 @@ pub struct RelocationRecord {
     pub provenance: Provenance,
 }
 
+/// Linear scan cutoff below which sequential sorted-interval scanning beats
+/// augmented-tree stack traversal.
+const SMALL_INTERVAL_SCAN_THRESHOLD: usize = 32;
+
+/// Selectivity counters recorded by an interval-index query.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct IntervalQueryStats {
+    /// Number of interval/tree nodes inspected during the query.
+    pub nodes_visited: usize,
+    /// Number of intervals matching the query predicate.
+    pub matched_intervals: usize,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum IntervalQuery {
+    Point(u64),
+    Overlap { start: u64, end: u64 },
+}
+
+impl IntervalQuery {
+    const fn lower(self) -> u64 {
+        match self {
+            Self::Point(address) => address,
+            Self::Overlap { start, .. } => start,
+        }
+    }
+
+    const fn past_upper(self, start: u64) -> bool {
+        match self {
+            Self::Point(address) => start > address,
+            Self::Overlap { end, .. } => start >= end,
+        }
+    }
+
+    const fn is_empty(self) -> bool {
+        matches!(self, Self::Overlap { start, end } if start >= end)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct AddressInterval {
     start: u64,
@@ -717,35 +756,126 @@ struct AddressInterval {
     index: usize,
 }
 
+/// Implicit midpoint-partitioned augmented binary interval tree stored flat
+/// over `intervals` sorted by `(start, end, index)`. `subtree_max_end[mid]`
+/// stores the maximum `end` of the subtree `intervals[lo..hi)`, giving
+/// $O(k + \log N)$ point and overlap queries with zero extra per-entry memory
+/// beyond the sorted intervals themselves.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct AddressIntervalIndex {
     intervals: Vec<AddressInterval>,
-    prefix_max_end: Vec<u64>,
+    subtree_max_end: Vec<u64>,
+    /// Zero-sized valid intervals `(start == end)` stored as `(start, index)`,
+    /// ignored by point queries (`start <= addr < end`) but checked in O(log Z + k)
+    /// for open-interior range overlap (`query_start < start < query_end`) to
+    /// match linear `memory_blocks_overlapping` semantics without scanning.
+    zero_sized: Vec<(u64, usize)>,
+}
+
+fn fill_subtree_max_end(
+    intervals: &[AddressInterval],
+    subtree_max_end: &mut [u64],
+    lo: usize,
+    hi: usize,
+) -> u64 {
+    if lo >= hi {
+        return 0;
+    }
+    let mid = lo + (hi - lo) / 2;
+    let left_max = fill_subtree_max_end(intervals, subtree_max_end, lo, mid);
+    let right_max = fill_subtree_max_end(intervals, subtree_max_end, mid + 1, hi);
+    let max_end = intervals[mid].end.max(left_max).max(right_max);
+    subtree_max_end[mid] = max_end;
+    max_end
 }
 
 impl AddressIntervalIndex {
     fn from_items<T>(items: &[T], mut range: impl FnMut(&T) -> Option<(u64, u64)>) -> Self {
-        let mut intervals = items
-            .iter()
-            .enumerate()
-            .filter_map(|(index, item)| {
-                let (start, end) = range(item)?;
-                (start < end).then_some(AddressInterval { start, end, index })
-            })
-            .collect::<Vec<_>>();
-        intervals.sort_unstable_by_key(|interval| (interval.start, interval.end, interval.index));
-
-        let mut prefix_max_end = Vec::with_capacity(intervals.len());
-        let mut max_end = 0;
-        for interval in &intervals {
-            max_end = max_end.max(interval.end);
-            prefix_max_end.push(max_end);
+        let mut intervals = Vec::new();
+        let mut zero_sized = Vec::new();
+        for (index, item) in items.iter().enumerate() {
+            let Some((start, end)) = range(item) else {
+                continue;
+            };
+            if start < end {
+                intervals.push(AddressInterval { start, end, index });
+            } else if start == end {
+                zero_sized.push((start, index));
+            }
         }
+        intervals.sort_unstable_by_key(|interval| (interval.start, interval.end, interval.index));
+        zero_sized.sort_unstable();
+
+        let mut subtree_max_end = vec![0u64; intervals.len()];
+        fill_subtree_max_end(&intervals, &mut subtree_max_end, 0, intervals.len());
 
         Self {
             intervals,
-            prefix_max_end,
+            subtree_max_end,
+            zero_sized,
         }
+    }
+
+    fn visit_matching(
+        &self,
+        query: IntervalQuery,
+        mut visit: impl FnMut(usize) -> bool,
+    ) -> IntervalQueryStats {
+        let mut stats = IntervalQueryStats::default();
+        if self.intervals.is_empty() || query.is_empty() {
+            return stats;
+        }
+        let query_lower = query.lower();
+
+        if self.intervals.len() <= SMALL_INTERVAL_SCAN_THRESHOLD {
+            for interval in &self.intervals {
+                stats.nodes_visited += 1;
+                if query.past_upper(interval.start) {
+                    break;
+                }
+                if query_lower < interval.end {
+                    stats.matched_intervals += 1;
+                    if !visit(interval.index) {
+                        break;
+                    }
+                }
+            }
+            return stats;
+        }
+
+        // Depth is bounded by ceil(log2(len + 1)) <= 64 on 64-bit platforms.
+        let mut stack = [(0usize, 0usize); 64];
+        let mut sp = 1usize;
+        stack[0] = (0, self.intervals.len());
+
+        while sp > 0 {
+            sp -= 1;
+            let (lo, hi) = stack[sp];
+            let mid = lo + (hi - lo) / 2;
+            stats.nodes_visited += 1;
+            if self.subtree_max_end[mid] <= query_lower {
+                continue;
+            }
+            let interval = self.intervals[mid];
+            if !query.past_upper(interval.start) {
+                if query_lower < interval.end {
+                    stats.matched_intervals += 1;
+                    if !visit(interval.index) {
+                        break;
+                    }
+                }
+                if mid + 1 < hi {
+                    stack[sp] = (mid + 1, hi);
+                    sp += 1;
+                }
+            }
+            if lo < mid {
+                stack[sp] = (lo, mid);
+                sp += 1;
+            }
+        }
+
+        stats
     }
 
     fn find_best(
@@ -753,66 +883,54 @@ impl AddressIntervalIndex {
         address: u64,
         mut is_better: impl FnMut(usize, Option<usize>) -> bool,
     ) -> Option<usize> {
-        let mut cursor = self
-            .intervals
-            .partition_point(|interval| interval.start <= address);
         let mut best = None;
-
-        while cursor > 0 {
-            if self.prefix_max_end[cursor - 1] <= address {
-                break;
+        self.visit_matching(IntervalQuery::Point(address), |candidate| {
+            if is_better(candidate, best) {
+                best = Some(candidate);
             }
-            cursor -= 1;
-            let interval = self.intervals[cursor];
-            if address < interval.end && is_better(interval.index, best) {
-                best = Some(interval.index);
-            }
-        }
-
+            true
+        });
         best
     }
 
     fn any_containing(&self, address: u64, mut predicate: impl FnMut(usize) -> bool) -> bool {
-        let mut cursor = self
-            .intervals
-            .partition_point(|interval| interval.start <= address);
-
-        while cursor > 0 {
-            if self.prefix_max_end[cursor - 1] <= address {
-                break;
+        let mut found = false;
+        self.visit_matching(IntervalQuery::Point(address), |candidate| {
+            if predicate(candidate) {
+                found = true;
+                return false;
             }
-            cursor -= 1;
-            let interval = self.intervals[cursor];
-            if address < interval.end && predicate(interval.index) {
-                return true;
-            }
-        }
-
-        false
+            true
+        });
+        found
     }
 
-    /// Count intervals containing `address`. Binary-searches to the last
-    /// interval starting at or before `address`, then walks backwards until
-    /// the prefix-max end proves nothing earlier can contain it. This is
-    /// O(log N + k) only when few earlier intervals are scanned; with
-    /// deeply nested intervals the backward walk can visit O(N) entries.
     fn count_containing(&self, address: u64) -> usize {
-        let mut cursor = self
-            .intervals
-            .partition_point(|interval| interval.start <= address);
-        let mut count = 0usize;
+        self.visit_matching(IntervalQuery::Point(address), |_| true)
+            .matched_intervals
+    }
 
-        while cursor > 0 {
-            if self.prefix_max_end[cursor - 1] <= address {
-                break;
-            }
-            cursor -= 1;
-            if address < self.intervals[cursor].end {
-                count += 1;
-            }
+    fn overlapping_indices(&self, start: u64, end: u64) -> Vec<usize> {
+        let mut indices = Vec::new();
+        self.visit_matching(IntervalQuery::Overlap { start, end }, |index| {
+            indices.push(index);
+            true
+        });
+        if start < end && !self.zero_sized.is_empty() {
+            let lo = self.zero_sized.partition_point(|&(s, _)| s <= start);
+            let hi = self.zero_sized.partition_point(|&(s, _)| s < end);
+            indices.extend(self.zero_sized[lo..hi].iter().map(|&(_, index)| index));
         }
+        indices.sort_unstable();
+        indices
+    }
 
-        count
+    fn point_query_stats(&self, address: u64) -> IntervalQueryStats {
+        self.visit_matching(IntervalQuery::Point(address), |_| true)
+    }
+
+    fn overlap_query_stats(&self, start: u64, end: u64) -> IntervalQueryStats {
+        self.visit_matching(IntervalQuery::Overlap { start, end }, |_| true)
     }
 }
 
@@ -2070,14 +2188,25 @@ impl ProgramSnapshot {
         start: u64,
         end: u64,
     ) -> impl Iterator<Item = &MemoryBlock> {
-        self.memory_blocks.iter().filter(move |block| {
-            start < end
-                && block.start < end
-                && block
-                    .start
-                    .checked_add(block.size)
-                    .is_some_and(|block_end| start < block_end)
-        })
+        self.memory_block_intervals
+            .overlapping_indices(start, end)
+            .into_iter()
+            .map(move |index| &self.memory_blocks[index])
+    }
+
+    /// Measure tree selectivity for a function point query at `address`.
+    pub fn function_point_query_stats(&self, address: u64) -> IntervalQueryStats {
+        self.function_intervals.point_query_stats(address)
+    }
+
+    /// Measure tree selectivity for a memory-block point query at `address`.
+    pub fn memory_block_point_query_stats(&self, address: u64) -> IntervalQueryStats {
+        self.memory_block_intervals.point_query_stats(address)
+    }
+
+    /// Measure tree selectivity for a memory-block overlap query over `[start, end)`.
+    pub fn memory_block_overlap_query_stats(&self, start: u64, end: u64) -> IntervalQueryStats {
+        self.memory_block_intervals.overlap_query_stats(start, end)
     }
 
     pub fn fact_inventory(&self) -> FactInventory {
@@ -2791,6 +2920,46 @@ mod tests {
                 ..
             }
         )));
+    }
+
+    #[test]
+    fn non_dense_foreign_keys_still_resolve_valid_refs_and_catch_dangling_ones() {
+        let mut snapshot = ProgramSnapshot::try_from_loaded_binary(&fixture(false)).expect("valid");
+        snapshot.memory_blocks[0].id = MemoryBlockId(10);
+        snapshot.functions[0].memory_block = Some(MemoryBlockId(10));
+        if snapshot.functions.len() > 1 {
+            snapshot.functions[1].memory_block = Some(MemoryBlockId(99));
+        }
+
+        let report = snapshot.integrity_report();
+        assert!(report.issues.iter().any(|issue| matches!(
+            issue,
+            SnapshotIntegrityIssue::InvalidTableId {
+                table: SnapshotTable::MemoryBlocks,
+                index: 0,
+                actual: 10,
+            }
+        )));
+        assert!(!report.issues.iter().any(|issue| matches!(
+            issue,
+            SnapshotIntegrityIssue::DanglingReference {
+                table: SnapshotTable::Functions,
+                index: 0,
+                ..
+            }
+        )));
+        if snapshot.functions.len() > 1 {
+            assert!(report.issues.iter().any(|issue| matches!(
+                issue,
+                SnapshotIntegrityIssue::DanglingReference {
+                    table: SnapshotTable::Functions,
+                    index: 1,
+                    field,
+                    target_table: SnapshotTable::MemoryBlocks,
+                    target_id: 99,
+                } if field == "memory_block"
+            )));
+        }
     }
 
     #[test]
