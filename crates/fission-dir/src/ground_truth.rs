@@ -1145,7 +1145,8 @@ fn run_ground_truth_suite(
         };
 
         let hir_r = eval_tree_side(harness, false);
-        let interp_used_synthetic = !interp_synthetic_reads.borrow().is_empty();
+        // `interp_synthetic_reads` is shared with the PreHIR evaluation below,
+        // so `interp_used_synthetic` is read only after PreHIR has run.
 
         let hir_term = match &hir_r {
             Ok(run) if run.ended_in_no_return => TerminationKind::NoReturnCall(
@@ -1309,6 +1310,7 @@ fn run_ground_truth_suite(
                         continue;
                     }
                     let prehir_r = eval_tree_side(harness, true);
+                    let interp_used_synthetic = !interp_synthetic_reads.borrow().is_empty();
                     if hir_r.is_ok() && prehir_r.is_err() {
                         denominators.prehir_skipped_runs += 1;
                     }
@@ -1533,6 +1535,8 @@ fn run_ground_truth_suite(
         }
 
         let prehir_r = eval_tree_side(harness, true);
+        // Either evaluator may have read synthetic memory.
+        let interp_used_synthetic = !interp_synthetic_reads.borrow().is_empty();
         if hir_r.is_ok() && prehir_r.is_err() {
             denominators.prehir_skipped_runs += 1;
         }

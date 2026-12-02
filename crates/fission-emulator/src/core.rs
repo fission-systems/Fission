@@ -3693,8 +3693,7 @@ pub enum RunOutcome {
 mod tests {
     use super::*;
 
-    #[test]
-    fn allowed_code_pcs_halts_before_executing_stray_pc() {
+    fn fixture_emulator() -> Emulator {
         let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("testdata/x64_static_printf_malloc.elf");
         let binary = LoadedBinary::from_file(&path).expect("load test ELF");
@@ -3724,6 +3723,64 @@ mod tests {
         .expect("emu")
         .with_max_inst(Some(1000));
         emu.apply_linux_image(info).expect("image");
+        emu
+    }
+
+    /// Counts translation-block entries, so a test can tell how far a run got.
+    struct BlockCounter(Arc<std::sync::atomic::AtomicUsize>);
+
+    impl crate::observe::Observer for BlockCounter {
+        fn interest(&self) -> crate::observe::ObserveMask {
+            crate::observe::ObserveMask::block()
+        }
+        fn on_block(&mut self, _pc: u64) {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+    }
+
+    /// Reachable only through `notify_block`: blocks already compiled and
+    /// chained to each other never return to the run loop, so the loop-top
+    /// check cannot see a stray block entered by chaining. The first stray
+    /// block entry must stop the chain (`halt_requested` ends chaining).
+    #[test]
+    fn allowed_code_pcs_stops_a_chained_run_at_the_first_stray_block() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let mut emu = fixture_emulator().with_max_inst(Some(5000));
+        let entry = emu.pc;
+        let blocks = Arc::new(AtomicUsize::new(0));
+        emu.add_observer(Box::new(BlockCounter(Arc::clone(&blocks))));
+
+        // Prime the cache with no allowlist so the blocks chain.
+        let primed = emu.run_until_pc(0).expect("unrestricted run");
+        let unrestricted_blocks = blocks.swap(0, Ordering::Relaxed);
+        assert!(
+            unrestricted_blocks > 4,
+            "fixture must chain several blocks ({primed:?}, {unrestricted_blocks})"
+        );
+
+        emu.pc = entry;
+        emu.inst_count = 0;
+        emu.halt_requested = false;
+        emu.exit_code = None;
+        emu.exit_signal = None;
+        emu.set_allowed_code_pcs(Some(Arc::new(std::collections::BTreeSet::from([entry]))));
+        let outcome = emu.run_until_pc(0).expect("restricted run");
+        assert_eq!(outcome, RunOutcome::Halted);
+        // The entry block, then at most the first stray block (its entry is
+        // what `notify_block` reports before it halts the chain).
+        let restricted_blocks = blocks.load(Ordering::Relaxed);
+        assert!(
+            restricted_blocks <= 2,
+            "chaining must stop at the first stray block, entered {restricted_blocks} blocks"
+        );
+    }
+
+    #[test]
+    fn allowed_code_pcs_halts_before_executing_stray_pc() {
+        let mut emu = fixture_emulator();
 
         let stray_pc = 0x1u64;
         let allowed = Arc::new(std::collections::BTreeSet::from([emu.pc]));

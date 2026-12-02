@@ -1290,6 +1290,16 @@ impl EmulatorHarness {
                     return Err(err);
                 }
             };
+            // Stray-PC defence has three layers: the emulator's allowlist
+            // (`set_allowed_code_pcs`: run-loop check, covered by
+            // `allowed_code_pcs_halts_before_executing_stray_pc`, and
+            // `notify_block`, covered by
+            // `allowed_code_pcs_stops_a_chained_run_at_the_first_stray_block`),
+            // then the two checks below. The allowlist is armed by this very
+            // function from the same `instructions` set, so the two checks
+            // below can only fire if the emulator-side layers are bypassed;
+            // no test can reach them independently. They are kept as
+            // defensive redundancy, not as the primary mechanism.
             let stray = {
                 let guard = self.observer_state.lock().expect("harness observer");
                 guard.as_ref().and_then(|run| run.stray)
@@ -1490,6 +1500,12 @@ impl EmulatorHarness {
     fn restore_baseline(&mut self) {
         self.emu.state = self.baseline_state.clone();
         self.emu.pc = self.baseline_pc;
+        // The cache is kept across calls so repeated runs stay hot, but a run
+        // that wrote to an executable page invalidated blocks and may have
+        // compiled new ones from the patched bytes. Restoring the image
+        // reverts the bytes, not those blocks, so drop the blocks on every
+        // page the run wrote to (and only those: the rest stay hot).
+        self.emu.jit_cache.drop_blocks_on_written_pages();
         // The instruction budget is per call. The count lives on the
         // emulator, not in the restored state, so without this every call
         // spent what the earlier ones left and a batch ran out partway.
@@ -1574,6 +1590,7 @@ mod tests {
         EmulatorHarness, EscapedFramePointer, FrameExclusionJustification, FrameExclusionSpec,
         MAX_AUDIT_SAMPLES, ObservedCall, call_frame_sp, collect_escaped_frame_pointers,
         encode_word, justify_frame_exclusion, link_reg_call_frame_sp, read_pointer,
+        read_written_spans,
     };
     use fission_emulator::arch::Endianness;
     use std::collections::BTreeMap;
@@ -1583,6 +1600,31 @@ mod tests {
     /// + n * ptr` (SysV/cdecl have `shadow == 0`, Win64 has 32).
     fn arg_slot(new_sp: u64, ptr: u64, shadow: u64, n: u64) -> u64 {
         new_sp + ptr + shadow + n * ptr
+    }
+
+    /// A run of written bytes that crosses into a page the guest cannot read
+    /// must still report the bytes on the readable side: the span is split at
+    /// the page boundary so one unreadable page does not drop its neighbour.
+    #[test]
+    fn written_span_crossing_into_an_unreadable_page_keeps_the_readable_part() {
+        use fission_emulator::pcode::page_map::prot;
+        use fission_emulator::pcode::state::MachineState;
+        use std::collections::BTreeSet;
+
+        let mut state = MachineState::new();
+        let ram = state.ram_space();
+        state.page_map.map_region(0x10000, 0x1000, prot::RW, true);
+        state
+            .write_space(ram, 0x10ff8, &[0xaa; 8])
+            .expect("write the mapped page");
+        state.enforce_page_faults = true;
+
+        let written: BTreeSet<u64> = (0x10ff8..0x11008).collect();
+        let (all, observable) = read_written_spans(&mut state, ram, &written, &written);
+        let readable: Vec<u64> = (0x10ff8..0x11000).collect();
+        assert_eq!(all.keys().copied().collect::<Vec<_>>(), readable);
+        assert_eq!(observable.len(), readable.len());
+        assert!(all.values().all(|b| *b == 0xaa));
     }
 
     #[test]
