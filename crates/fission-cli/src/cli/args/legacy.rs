@@ -230,6 +230,7 @@ pub fn normalize_legacy(cli: LegacyCliArgs) -> ParsedOneShotArgs {
         // default beside the binary like everything else.
         analysis_db: None,
         no_analysis_db: false,
+        no_unpack: false,
         strings_xrefs: false,
         strings_context: false,
         strings_contains: None,

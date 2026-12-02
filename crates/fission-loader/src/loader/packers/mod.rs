@@ -65,3 +65,14 @@ pub fn unpack_static(packed: &[u8]) -> Result<Option<DerivedImage>, upx::UpxErro
     };
     Ok(Some(DerivedImage { bytes, provenance }))
 }
+
+impl crate::loader::LoadedBinary {
+    /// Load an image derived by [`unpack_static`]. `path` names the packed
+    /// input on disk; the returned binary records where its bytes came from
+    /// in `unpacked_from`, so no surface mistakes them for the file.
+    pub fn from_derived_image(derived: DerivedImage, path: String) -> crate::prelude::Result<Self> {
+        let mut binary = Self::from_bytes(derived.bytes, path)?;
+        binary.unpacked_from = Some(derived.provenance);
+        Ok(binary)
+    }
+}

@@ -46,14 +46,17 @@ pub mod method {
 pub mod format {
     pub const WIN32_PE: u8 = 9;
     pub const LINUX_ELF_I386: u8 = 12;
+    pub const WINCE_ARM: u8 = 21;
     pub const LINUX_ELF64_AMD64: u8 = 22;
     pub const LINUX_ELF32_ARM_LE: u8 = 23;
     pub const MACH_I386: u8 = 29;
-    pub const MACH_AMD64: u8 = 33;
+    pub const MACH_ARM: u8 = 32;
+    pub const DYLIB_I386: u8 = 33;
+    pub const MACH_AMD64: u8 = 34;
+    pub const DYLIB_AMD64: u8 = 35;
     pub const WIN64_PE_AMD64: u8 = 36;
-    pub const LINUX_ELF64_ARM64: u8 = 37;
-    pub const MACH_ARM64: u8 = 38;
-    pub const WIN32_PE_ARM: u8 = 21;
+    pub const MACH_ARM64: u8 = 37;
+    pub const LINUX_ELF64_ARM64: u8 = 42;
     pub const WIN64_PE_ARM64: u8 = 43;
 }
 
@@ -95,7 +98,7 @@ impl PackHeader {
         let version = h[4];
         // Header versions below 10 use a shorter layout no current UPX
         // writes; big-endian formats (id >= 128) are out of scope.
-        if !(10..=14).contains(&version) || h[5] >= 128 {
+        if !(10..=20).contains(&version) || h[5] >= 128 {
             return None;
         }
         let sum: u32 = h[4..PACK_HEADER_SIZE - 1]
@@ -135,7 +138,7 @@ impl PackHeader {
         match self.format {
             format::WIN32_PE => "win32/pe",
             format::WIN64_PE_AMD64 => "win64/pe",
-            format::WIN32_PE_ARM => "arm/pe",
+            format::WINCE_ARM => "wince/arm",
             format::WIN64_PE_ARM64 => "arm64/pe",
             format::LINUX_ELF_I386 => "linux/i386",
             format::LINUX_ELF64_AMD64 => "linux/amd64",
@@ -144,6 +147,9 @@ impl PackHeader {
             format::MACH_I386 => "macos/i386",
             format::MACH_AMD64 => "macos/amd64",
             format::MACH_ARM64 => "macos/arm64",
+            format::MACH_ARM => "macos/arm",
+            format::DYLIB_I386 => "macos-dylib/i386",
+            format::DYLIB_AMD64 => "macos-dylib/amd64",
             _ => "other",
         }
     }

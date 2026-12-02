@@ -31,6 +31,7 @@ fn binary() -> BinaryMetadata {
         abi: None,
         language_id: None,
         compiler_spec_id: None,
+        packing: None,
     }
 }
 

@@ -51,6 +51,24 @@ pub(super) fn print_binary_info(
         if binary.declared_entry_point().is_none() {
             payload["entry_declared"] = serde_json::json!(false);
         }
+        // Present only when there is something to say, so a plain binary's
+        // shape is unchanged: the packing fact when a packer was detected or
+        // suspected, and the origin when these bytes were unpacked from the
+        // file rather than read from it.
+        if let Some(report) = binary
+            .packing
+            .as_ref()
+            .filter(|r| r.verdict != fission_loader::loader::packers::PackingVerdict::NotPacked)
+        {
+            payload["packing"] = serde_json::to_value(report).map_err(|e| {
+                io::Error::new(io::ErrorKind::Other, format!("packing JSON failed: {e}"))
+            })?;
+        }
+        if let Some(origin) = &binary.unpacked_from {
+            payload["unpacked_from"] = serde_json::to_value(origin).map_err(|e| {
+                io::Error::new(io::ErrorKind::Other, format!("unpack JSON failed: {e}"))
+            })?;
+        }
         if include_detections {
             let dr = detector::detect(binary);
             let detections: Vec<Value> = dr
@@ -124,6 +142,39 @@ pub(super) fn print_binary_info(
             .unwrap_or_else(|| "unknown".to_string());
 
         writeln!(stdout, "║ Arch:       {} ║", fit(&arch_display, 46))?;
+
+        // Which bytes everything below describes: the file, or the program
+        // Fission unpacked from it.
+        if let Some(origin) = &binary.unpacked_from {
+            writeln!(
+                stdout,
+                "║ Image:      {} ║",
+                fit(
+                    &format!(
+                        "unpacked from {} {} ({} -> {} bytes)",
+                        origin.packer, origin.method, origin.packed_size, origin.derived_size
+                    ),
+                    46
+                )
+            )?;
+        } else if let Some(report) = binary
+            .packing
+            .as_ref()
+            .filter(|r| r.verdict != fission_loader::loader::packers::PackingVerdict::NotPacked)
+        {
+            let what = report.packer.as_ref().map_or_else(
+                || "unknown packer".to_string(),
+                |p| match &p.method {
+                    Some(m) => format!("{} {m}", p.name),
+                    None => p.name.clone(),
+                },
+            );
+            writeln!(
+                stdout,
+                "║ Packed:     {} ║",
+                fit(&format!("{:?}: {what} (packed bytes)", report.verdict), 46)
+            )?;
+        }
 
         // Which architectures the file carries, and which one everything
         // below is about. A universal binary silently analysed as whichever

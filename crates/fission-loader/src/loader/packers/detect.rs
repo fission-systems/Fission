@@ -76,7 +76,8 @@ pub enum UnpackSupport {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct SectionEntropyFact {
     pub section: String,
-    pub entropy: f32,
+    /// Bits per byte, rounded to two decimals.
+    pub entropy: f64,
     pub executable: bool,
 }
 
@@ -192,7 +193,7 @@ pub fn detect_packing(binary: &LoadedBinary) -> PackingReport {
 
     let section_entropy = section_entropy(binary);
     for fact in &section_entropy {
-        if fact.executable && fact.entropy >= HIGH_ENTROPY_THRESHOLD {
+        if fact.executable && fact.entropy >= f64::from(HIGH_ENTROPY_THRESHOLD) {
             signals.push(PackingSignal {
                 kind: PackingSignalKind::HighEntropySection,
                 location: fact.section.clone(),
@@ -298,7 +299,7 @@ fn section_entropy(binary: &LoadedBinary) -> Vec<SectionEntropyFact> {
         budget -= bytes.len();
         out.push(SectionEntropyFact {
             section: sec.name.clone(),
-            entropy: (shannon_entropy(bytes) * 100.0).round() / 100.0,
+            entropy: (f64::from(shannon_entropy(bytes)) * 100.0).round() / 100.0,
             executable: sec.is_executable,
         });
     }
@@ -361,4 +362,226 @@ fn tiny_import_table(binary: &LoadedBinary) -> Option<PackingSignal> {
             names.join(", ")
         ),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::loader::packers::upx::header::{format, method, synth_header};
+    use crate::loader::{DataBuffer, LoadedBinaryBuilder, SectionInfo};
+
+    fn section(name: &str, va: u64, off: u64, size: u64, x: bool, w: bool) -> SectionInfo {
+        SectionInfo {
+            name: name.to_string(),
+            virtual_address: va,
+            virtual_size: size,
+            file_offset: off,
+            file_size: size,
+            is_executable: x,
+            is_readable: true,
+            is_writable: w,
+        }
+    }
+
+    /// Code-like low-entropy bytes: a short instruction pattern repeated.
+    fn code_bytes(n: usize) -> Vec<u8> {
+        [0x55u8, 0x48, 0x89, 0xe5, 0x31, 0xc0, 0x5d, 0xc3]
+            .iter()
+            .copied()
+            .cycle()
+            .take(n)
+            .collect()
+    }
+
+    /// Uniform bytes (entropy 8.0) from a full-period LCG.
+    fn random_bytes(n: usize) -> Vec<u8> {
+        let mut x: u32 = 1;
+        (0..n)
+            .map(|_| {
+                x = x.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+                (x >> 16) as u8
+            })
+            .collect()
+    }
+
+    struct Img {
+        data: Vec<u8>,
+        format: &'static str,
+        entry: u64,
+        sections: Vec<SectionInfo>,
+        imports: Vec<(u64, &'static str)>,
+    }
+
+    impl Img {
+        /// A plain image: one 4 KiB `.text` with code bytes, entry inside it.
+        fn plain(format: &'static str) -> Self {
+            Self {
+                data: code_bytes(0x1000),
+                format,
+                entry: 0x1010,
+                sections: vec![section(".text", 0x1000, 0, 0x1000, true, false)],
+                imports: Vec::new(),
+            }
+        }
+        fn report(self) -> PackingReport {
+            let mut b = LoadedBinaryBuilder::new("t".to_string(), DataBuffer::Heap(self.data))
+                .format(self.format)
+                .entry_point(self.entry);
+            for s in self.sections {
+                b = b.add_section(s);
+            }
+            for (a, n) in self.imports {
+                b = b.add_iat_symbol(a, n.to_string());
+            }
+            detect_packing(&b.build().expect("build"))
+        }
+    }
+
+    fn kinds(r: &PackingReport) -> Vec<PackingSignalKind> {
+        let mut k: Vec<_> = r.signals.iter().map(|s| s.kind).collect();
+        k.dedup();
+        k
+    }
+
+    #[test]
+    fn plain_image_has_no_signals() {
+        let r = Img::plain("ELF64").report();
+        assert!(r.signals.is_empty(), "{r:?}");
+        assert_eq!(r.verdict, PackingVerdict::NotPacked);
+    }
+
+    #[test]
+    fn packer_section_name_signal() {
+        let mut img = Img::plain("PE64");
+        img.sections
+            .push(section("UPX0", 0x2000, 0x1000, 0, false, false));
+        let r = img.report();
+        assert_eq!(kinds(&r), vec![PackingSignalKind::PackerSectionName]);
+        assert_eq!(
+            r.verdict,
+            PackingVerdict::NotPacked,
+            "one weak signal is not enough"
+        );
+        // A name that merely contains a packer name is not one.
+        let mut img = Img::plain("PE64");
+        img.sections
+            .push(section(".upx0data", 0x2000, 0x1000, 0, false, false));
+        assert!(img.report().signals.is_empty());
+    }
+
+    #[test]
+    fn writable_executable_signal() {
+        let mut img = Img::plain("ELF64");
+        img.sections[0].is_writable = true;
+        assert_eq!(
+            kinds(&img.report()),
+            vec![PackingSignalKind::WritableExecutableSection]
+        );
+    }
+
+    #[test]
+    fn high_entropy_signal_only_for_executable_sections() {
+        let mut img = Img::plain("ELF64");
+        img.data = random_bytes(0x1000);
+        let r = img.report();
+        assert_eq!(kinds(&r), vec![PackingSignalKind::HighEntropySection]);
+        assert!(r.section_entropy[0].entropy >= f64::from(HIGH_ENTROPY_THRESHOLD));
+
+        // The same bytes in a data section are recorded but not a signal.
+        let mut img = Img::plain("ELF64");
+        img.data = random_bytes(0x1000);
+        img.sections[0].is_executable = false;
+        img.entry = 0;
+        let r = img.report();
+        assert!(r.signals.is_empty(), "{r:?}");
+        assert_eq!(r.section_entropy.len(), 1);
+    }
+
+    #[test]
+    fn entry_outside_code_signal() {
+        let mut img = Img::plain("ELF64");
+        img.data = code_bytes(0x2000);
+        img.sections
+            .push(section(".stub", 0x2000, 0x1000, 0x1000, true, false));
+        img.entry = 0x2004;
+        assert_eq!(
+            kinds(&img.report()),
+            vec![PackingSignalKind::EntryOutsideCodeSection]
+        );
+        let mut img = Img::plain("ELF64");
+        img.entry = 0x9000;
+        assert_eq!(
+            kinds(&img.report()),
+            vec![PackingSignalKind::EntryOutsideCodeSection]
+        );
+    }
+
+    #[test]
+    fn tiny_import_table_signal_needs_runtime_resolution() {
+        let mut img = Img::plain("PE32");
+        img.imports = vec![
+            (0x3000, "KERNEL32.DLL!LoadLibraryA"),
+            (0x3004, "KERNEL32.DLL!GetProcAddress"),
+            (0x3008, "KERNEL32.DLL!VirtualProtect"),
+        ];
+        assert_eq!(
+            kinds(&img.report()),
+            vec![PackingSignalKind::TinyImportTable]
+        );
+
+        // Few imports without GetProcAddress: an ordinary small program.
+        let mut img = Img::plain("PE32");
+        img.imports = vec![(0x3000, "KERNEL32.DLL!ExitProcess")];
+        assert!(img.report().signals.is_empty());
+
+        // ELF has no import-table signal.
+        let mut img = Img::plain("ELF64");
+        img.imports = vec![(0x3000, "GetProcAddress")];
+        assert!(img.report().signals.is_empty());
+    }
+
+    #[test]
+    fn stub_signature_signal_needs_a_valid_header() {
+        let mut img = Img::plain("ELF64");
+        let h = synth_header(
+            [14, format::LINUX_ELF64_AMD64, method::NRV2E_LE32, 9],
+            [1, 1, 0x4000, 0x1000, 0x4000],
+            [0, 0, 0],
+        );
+        img.data[0x800..0x800 + h.len()].copy_from_slice(&h);
+        let r = img.report();
+        assert_eq!(kinds(&r), vec![PackingSignalKind::StubSignature]);
+        assert_eq!(r.verdict, PackingVerdict::Packed);
+        let p = r.packer.expect("packer");
+        assert_eq!(p.name, "UPX");
+        assert_eq!(p.method.as_deref(), Some("nrv2e"));
+        assert_eq!(p.unpack_support, UnpackSupport::Static);
+
+        // A Mach-O UPX header is recognised but has no static unpacker.
+        let mut img = Img::plain("Mach-O");
+        let h = synth_header(
+            [13, format::MACH_AMD64, method::LZMA, 9],
+            [1, 1, 0x4000, 0x1000, 0x4000],
+            [0, 0, 0],
+        );
+        img.data[0x800..0x800 + h.len()].copy_from_slice(&h);
+        let p = img.report().packer.expect("packer");
+        assert_eq!(p.unpack_support, UnpackSupport::Unsupported);
+    }
+
+    #[test]
+    fn two_weak_signals_make_a_suspected_verdict_with_family() {
+        let mut img = Img::plain("PE32");
+        img.data = random_bytes(0x2000);
+        img.sections = vec![
+            section(".text", 0x1000, 0, 0x1000, true, false),
+            section(".aspack", 0x2000, 0x1000, 0x1000, true, true),
+        ];
+        img.entry = 0x2000;
+        let r = img.report();
+        assert_eq!(r.verdict, PackingVerdict::Suspected, "{r:?}");
+        let p = r.packer.expect("family from section name");
+        assert_eq!(p.name, "ASPack");
+        assert_eq!(p.unpack_support, UnpackSupport::Unsupported);
+    }
 }

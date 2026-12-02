@@ -461,6 +461,16 @@ struct CliArgs {
     #[arg(long = "no-db", global = true)]
     no_analysis_db: bool,
 
+    /// Analyse a packed file's own bytes instead of the image unpacked from it.
+    ///
+    /// When the file carries a packer Fission can undo statically (UPX on
+    /// ELF and PE), commands analyse the original program rebuilt from it;
+    /// nothing is executed and the file on disk is never changed. `info`
+    /// reports which image was analysed. This flag turns that off, so the
+    /// unpacking stub itself is what gets listed and decompiled.
+    #[arg(long = "no-unpack", global = true)]
+    no_unpack: bool,
+
     /// Machine-contract mode: one JSON envelope on stdout, typed exit codes.
     ///
     /// Only `v1` exists. Requires the command's own `--json`. Also read from
@@ -1583,6 +1593,7 @@ where
         let raw_entry = cli.raw_entry;
         let analysis_db = cli.analysis_db.clone();
         let no_analysis_db = cli.no_analysis_db;
+        let no_unpack = cli.no_unpack;
         let invocation = normalize_canonical(cli);
         let invocation = match invocation {
             ParsedInvocation::OneShot(mut parsed) => {
@@ -1592,6 +1603,7 @@ where
                 parsed.args.raw_entry = raw_entry;
                 parsed.args.analysis_db = analysis_db.clone();
                 parsed.args.no_analysis_db = no_analysis_db;
+                parsed.args.no_unpack = no_unpack;
                 ParsedInvocation::OneShot(parsed)
             }
             ParsedInvocation::Db(mut db) => {

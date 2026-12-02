@@ -286,6 +286,18 @@ fn warn_if_packed_or_protected(binary: &LoadedBinary) {
         "[!] WARNING: binary appears packed/protected ({}) -- decompiled output may be unreliable until unpacked. Run `fission_cli info --detections` for the full list.",
         names.join(", ")
     );
+    let statically_unpackable = binary
+        .packing
+        .as_ref()
+        .and_then(|r| r.packer.as_ref())
+        .is_some_and(|p| {
+            p.unpack_support == fission_loader::loader::packers::UnpackSupport::Static
+        });
+    if statically_unpackable && binary.unpacked_from.is_none() {
+        eprintln!(
+            "[!] Fission can unpack this file statically; without --no-unpack it analyses the original program."
+        );
+    }
 }
 
 /// Entry point for one-shot CLI mode
@@ -1210,6 +1222,46 @@ fn execute_command(cli: &OneShotArgs) -> Result<()> {
         cli.raw_entry.is_none() || cli.raw_base.is_some(),
         "--entry only applies to a raw image; give --base too"
     );
+
+    // A file carrying a packer Fission can undo statically is analysed as the
+    // program it carries, not as its unpacking stub. Nothing is executed and
+    // the file on disk is never written: the rebuilt image lives in memory,
+    // and the loaded binary records where it came from. `patch` edits the
+    // file's own bytes, so it always sees them as they are.
+    let mut unpacked_from = None;
+    let binary_data = if cli.raw_base.is_none() && !cli.no_unpack && cli.patch.is_none() {
+        match fission_loader::loader::packers::unpack_static(&binary_data) {
+            Ok(Some(derived)) => {
+                let origin = &derived.provenance;
+                eprintln!(
+                    "[*] `{}` is packed with {} ({}); analysing the original image rebuilt \
+                     from it statically ({} -> {} bytes). The file is unchanged; \
+                     --no-unpack analyses the packed bytes instead.",
+                    cli.binary.display(),
+                    origin.packer,
+                    origin.method,
+                    origin.packed_size,
+                    origin.derived_size
+                );
+                for note in &origin.limitations {
+                    eprintln!("[*] unpack: {note}");
+                }
+                unpacked_from = Some(derived.provenance);
+                derived.bytes
+            }
+            Ok(None) => binary_data,
+            Err(err) => {
+                eprintln!(
+                    "[!] `{}` has a UPX header but could not be unpacked statically ({err}); \
+                     analysing the packed bytes.",
+                    cli.binary.display()
+                );
+                binary_data
+            }
+        }
+    } else {
+        binary_data
+    };
     let mut binary = match cli.raw_base {
         Some(base) => load_raw_image(
             binary_data.clone(),
@@ -1253,6 +1305,8 @@ fn execute_command(cli: &OneShotArgs) -> Result<()> {
             })?
         }
     };
+
+    binary.unpacked_from = unpacked_from;
 
     // A raw image and a format that took the language at load time already
     // carry it, with their own provenance; relabelling would overwrite that.
