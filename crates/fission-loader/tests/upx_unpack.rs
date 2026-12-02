@@ -196,3 +196,42 @@ fn pe_unpacks_to_original_code_entry_and_imports() {
         }
     }
 }
+
+/// A real UPX PE (valid header, checksums and Adler-32) whose stored section
+/// table puts a section past the decompressed image. Found by review
+/// fuzzing; it used to panic in release builds.
+#[test]
+fn crafted_pe_with_out_of_image_section_is_rejected_not_panicking() {
+    let packed = read("pe32_section_va.crafted.upx.exe");
+    let err = unpack_static(&packed).expect_err("must not unpack");
+    assert!(err.to_string().contains("outside"), "{err}");
+    // Loading the packed bytes still works; only the unpack is refused.
+    let binary = LoadedBinary::from_bytes(packed, "crafted".into()).unwrap();
+    assert_eq!(binary.packing.unwrap().verdict, PackingVerdict::Packed);
+}
+
+/// `p_blocksize` and `b_info.sz_unc` are file-controlled. A block claiming
+/// far more than the declared original size must be refused before any
+/// decompression, not decoded into gigabytes.
+#[test]
+fn elf_block_larger_than_the_original_is_refused_quickly() {
+    let mut packed = read("elf64_static.nrv2b.upx");
+    let trailer = packed.len() - 4;
+    let overlay = u32::from_le_bytes(packed[trailer..].try_into().unwrap()) as usize;
+    // p_info is at overlay_offset; p_blocksize at +8; first b_info at +12.
+    packed[overlay + 8..overlay + 12].copy_from_slice(&u32::MAX.to_le_bytes());
+    let b_info = overlay + 12;
+    packed[b_info..b_info + 4].copy_from_slice(&0x6000_0000u32.to_le_bytes());
+    let started = std::time::Instant::now();
+    let err = unpack_static(&packed).expect_err("bomb must be refused");
+    assert!(err.to_string().contains("unpacked bytes"), "{err}");
+    assert!(started.elapsed() < std::time::Duration::from_secs(2));
+}
+
+#[test]
+fn size_ceiling_scales_with_the_input_within_bounds() {
+    use fission_loader::loader::packers::upx::max_unpacked_size;
+    assert_eq!(max_unpacked_size(16 * 1024), 64 << 20);
+    assert_eq!(max_unpacked_size(2 << 20), 128 << 20);
+    assert_eq!(max_unpacked_size(usize::MAX), 1 << 30);
+}

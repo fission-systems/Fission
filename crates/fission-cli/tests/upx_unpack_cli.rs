@@ -73,3 +73,53 @@ fn input_file_is_not_modified() {
     let _ = info_json("elf32_static.nrv2e.upx", &[]);
     assert_eq!(std::fs::read(&path).unwrap(), before);
 }
+
+/// `db` and the one-shot commands read the same image: an address `info`
+/// reports for the unpacked program can be named, and the name shows up in
+/// `list` and `decomp` afterwards (the project is keyed by the same hash).
+#[test]
+fn db_names_an_address_of_the_unpacked_program() {
+    let dir = std::env::temp_dir().join(format!("fission-upx-db-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let copy = dir.join("packed.upx");
+    let src = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
+        .join(FIXTURES)
+        .join("elf64_static.lzma.upx");
+    std::fs::copy(&src, &copy).unwrap();
+    let copy_str = copy.to_str().unwrap();
+
+    let out = run(&["info", copy_str, "--json", "--no-db"]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let info: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert!(info.get("unpacked_from").is_some());
+    let entry = info["entry"].as_str().unwrap().to_string();
+
+    let out = run(&["db", copy_str, "name", &entry, "unpacked_entry"]);
+    assert!(
+        out.status.success(),
+        "db refused an address of the unpacked program: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    let out = run(&["list", copy_str]);
+    let listing = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(listing.contains("unpacked_entry"), "{listing}");
+
+    let out = run(&["decomp", copy_str, "--addr", &entry]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(String::from_utf8_lossy(&out.stdout).contains("unpacked_entry"));
+    let _ = std::fs::remove_dir_all(&dir);
+}

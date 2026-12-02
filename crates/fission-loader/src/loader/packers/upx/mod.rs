@@ -109,6 +109,15 @@ fn decompress_lzma(src: &[u8], u_len: usize) -> Result<Vec<u8>, UpxError> {
     Ok(lzma::decompress_raw(stream, props, u_len)?)
 }
 
+/// Largest original image Fission will rebuild from a `packed_len`-byte
+/// input. UPX ratios on real executables are single digits; 64x leaves wide
+/// room for zero-filled data while keeping a crafted header from turning a
+/// few kilobytes into gigabytes. Never below 64 MiB, never above 1 GiB.
+#[must_use]
+pub fn max_unpacked_size(packed_len: usize) -> usize {
+    packed_len.saturating_mul(64).clamp(64 << 20, 1 << 30)
+}
+
 /// Adler-32 as UPX records it for compressed and uncompressed data.
 #[must_use]
 pub fn adler32(data: &[u8], seed: u32) -> u32 {

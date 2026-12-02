@@ -21,8 +21,6 @@ use super::{UpxError, adler32, decompress, filter, malformed};
 const PT_LOAD: u32 = 1;
 const PT_DYNAMIC: u32 = 2;
 const B_INFO_SIZE: usize = 12;
-/// Refuse to allocate more than this for a rebuilt file.
-const MAX_ORIGINAL_SIZE: usize = 1 << 30;
 /// UPX's own unpacker re-synchronises on a gap block within this distance.
 const RESYNC_WINDOW: usize = 32;
 
@@ -118,11 +116,20 @@ struct Reader<'a> {
     pos: usize,
     u_adler: u32,
     c_adler: u32,
+    /// Size of the original file: no single block may unpack to more.
+    filesize: u64,
+    /// Bytes still allowed across all blocks. A well-formed stream unpacks
+    /// exactly `filesize` bytes; overlapping segments may repeat some, so
+    /// twice that is the ceiling before the input is treated as a bomb.
+    budget: u64,
 }
 
 impl Reader<'_> {
     /// Read the next block and return its unfiltered contents.
     fn next_block(&mut self, max_unc: u64) -> Result<Vec<u8>, UpxError> {
+        // `max_unc` comes from file-controlled fields (p_blocksize, p_filesz);
+        // the declared original size and the running budget bound it.
+        let max_unc = max_unc.min(self.filesize).min(self.budget);
         let bi = read_b_info(self.packed, self.pos)
             .ok_or_else(|| malformed(format!("b_info at {:#x} is truncated", self.pos)))?;
         let data_at = self.pos + B_INFO_SIZE;
@@ -148,6 +155,7 @@ impl Reader<'_> {
         self.c_adler = adler32(payload, self.c_adler);
         self.u_adler = adler32(&out, self.u_adler);
         self.pos = data_at + sz_cpr;
+        self.budget -= out.len() as u64;
         Ok(out)
     }
 
@@ -209,7 +217,15 @@ pub fn unpack(packed: &[u8], found: &LocatedHeader) -> Result<(Vec<u8>, Vec<Stri
     let filesize = rd32(packed, p_info + 4).ok_or_else(|| malformed("p_info truncated"))? as usize;
     let blocksize =
         u64::from(rd32(packed, p_info + 8).ok_or_else(|| malformed("p_info truncated"))?);
-    if filesize == 0 || filesize > MAX_ORIGINAL_SIZE || filesize != found.header.u_len as usize {
+    let ceiling = super::max_unpacked_size(packed.len());
+    if filesize > ceiling {
+        return Err(malformed(format!(
+            "declared original size {filesize} exceeds the {ceiling}-byte ceiling for a \
+             {}-byte input",
+            packed.len()
+        )));
+    }
+    if filesize == 0 || filesize != found.header.u_len as usize {
         return Err(malformed(format!(
             "p_info file size {filesize} disagrees with pack header {}",
             found.header.u_len
@@ -221,6 +237,8 @@ pub fn unpack(packed: &[u8], found: &LocatedHeader) -> Result<(Vec<u8>, Vec<Stri
         pos: p_info + 12,
         u_adler: 1,
         c_adler: 1,
+        filesize: filesize as u64,
+        budget: 2 * filesize as u64,
     };
 
     // The header block holds the original Ehdr + Phdrs. Peek at it, then

@@ -10,6 +10,7 @@ pub mod oneshot;
 pub mod output;
 pub mod resources;
 pub mod skill;
+pub(crate) mod unpack;
 
 mod args;
 

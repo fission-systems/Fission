@@ -918,7 +918,7 @@ fn run_rhai(
 ) -> Result<Value> {
     let source = std::fs::read_to_string(script_path)
         .with_context(|| format!("read the script at {script_path}"))?;
-    let binary = fission_loader::loader::LoadedBinary::from_file(binary_path)
+    let binary = crate::cli::unpack::load_analysed(std::path::Path::new(binary_path))
         .with_context(|| format!("re-read {binary_path} for the script's view of it"))?;
 
     let placeholder: Box<dyn ExecutionBackend> =

@@ -435,8 +435,7 @@ fn run_verify(args: crate::cli::args::VerifyArgs) -> Result<()> {
     logging_options.level = if batch { "error" } else { "warn" }.to_string();
     fission_core::logging::init_with_options(logging_options);
 
-    let binary = LoadedBinary::from_file(&args.binary)
-        .with_context(|| format!("failed to read binary at {}", args.binary.display()))?;
+    let binary = crate::cli::unpack::load_analysed(&args.binary)?;
     let facts =
         fission_static::analysis::decomp::facts::FactStore::from_binary_without_signature_matches(
             &binary,
@@ -1421,40 +1420,12 @@ fn execute_command(cli: &OneShotArgs) -> Result<()> {
     // the file on disk is never written: the rebuilt image lives in memory,
     // and the loaded binary records where it came from. `patch` edits the
     // file's own bytes, so it always sees them as they are.
-    let mut unpacked_from = None;
-    let binary_data = if cli.raw_base.is_none() && !cli.no_unpack && cli.patch.is_none() {
-        match fission_loader::loader::packers::unpack_static(&binary_data) {
-            Ok(Some(derived)) => {
-                let origin = &derived.provenance;
-                eprintln!(
-                    "[*] `{}` is packed with {} ({}); analysing the original image rebuilt \
-                     from it statically ({} -> {} bytes). The file is unchanged; \
-                     --no-unpack analyses the packed bytes instead.",
-                    cli.binary.display(),
-                    origin.packer,
-                    origin.method,
-                    origin.packed_size,
-                    origin.derived_size
-                );
-                for note in &origin.limitations {
-                    eprintln!("[*] unpack: {note}");
-                }
-                unpacked_from = Some(derived.provenance);
-                derived.bytes
-            }
-            Ok(None) => binary_data,
-            Err(err) => {
-                eprintln!(
-                    "[!] `{}` has a UPX header but could not be unpacked statically ({err}); \
-                     analysing the packed bytes.",
-                    cli.binary.display()
-                );
-                binary_data
-            }
-        }
-    } else {
-        binary_data
-    };
+    let (binary_data, unpacked_from) =
+        if cli.raw_base.is_none() && !cli.no_unpack && cli.patch.is_none() {
+            crate::cli::unpack::unpack_for_analysis(binary_data, &cli.binary)
+        } else {
+            (binary_data, None)
+        };
     let mut binary = match cli.raw_base {
         Some(base) => load_raw_image(
             binary_data.clone(),

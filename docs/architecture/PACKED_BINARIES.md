@@ -44,8 +44,26 @@ pure Rust with no new dependency; LZMA is a bounded in-tree decoder.
   unrestored item is listed in `UnpackProvenance::limitations`.
 - **The CLI** unpacks by default before loading, prints which image it is
   analysing, records `unpacked_from` (`info --json` shows it), and takes
-  `--no-unpack` to analyse the packed bytes instead. `patch` never unpacks.
-  The input file is never written.
+  `--no-unpack` to analyse the packed bytes instead. The input file is never
+  written.
+
+Which image each command sees:
+
+| commands | image |
+|---|---|
+| one-shot (`info`, `list`, `decomp`, `disasm`, ...), `db`, `call`, `verify`, `quotient`, `evidence`, `script`, a debug session's script view | the unpacked image (`--no-unpack`: the file) |
+| `patch` | the file: it edits the file's own bytes |
+| `sandbox`, `debug` (execution) | the file as it is on disk; the stub restores the original layout in memory before reaching the program, so addresses agree with the static commands |
+
+All the static commands share one loader (`fission-cli`'s `cli/unpack.rs`),
+so the analysis database is keyed by the same image hash everywhere.
+
+Hostile inputs: header checksums prove nothing (anyone can write valid
+ones), so every size and offset read from the file or from decompressed
+data is bounds-checked. The rebuilt image may not exceed
+`upx::max_unpacked_size(input)` (64x the input, at least 64 MiB, at most
+1 GiB), and no ELF block may unpack to more than the declared original
+size.
 
 Not yet supported, each detected and reported as
 `unpack_support: unsupported`:

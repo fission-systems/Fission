@@ -32,7 +32,6 @@ const REL_HIGH: u16 = 1;
 const REL_LOW: u16 = 2;
 const REL_HIGHLOW: u16 = 3;
 const REL_DIR64: u16 = 10;
-const MAX_IMAGE: usize = 1 << 30;
 
 fn rd16(b: &[u8], at: usize) -> Option<u16> {
     Some(u16::from_le_bytes(b.get(at..at + 2)?.try_into().ok()?))
@@ -202,7 +201,6 @@ pub fn unpack(packed: &[u8], found: &LocatedHeader) -> Result<(Vec<u8>, Vec<Stri
     if p.sections.len() < 2 {
         return Err(malformed("packed PE has fewer than two sections"));
     }
-    let rvamin = p.sections[0].va;
 
     // Decompress and check both Adler-32 values UPX recorded. For PE the
     // uncompressed checksum covers the still-filtered bytes.
@@ -216,10 +214,15 @@ pub fn unpack(packed: &[u8], found: &LocatedHeader) -> Result<(Vec<u8>, Vec<Stri
             actual: adler32(blob, 1),
         });
     }
-    if h.u_len as usize > MAX_IMAGE {
-        return Err(malformed("declared image size too large"));
+    let ceiling = super::max_unpacked_size(packed.len());
+    if h.u_len as usize > ceiling {
+        return Err(malformed(format!(
+            "declared image size {} exceeds the {ceiling}-byte ceiling for a {}-byte input",
+            h.u_len,
+            packed.len()
+        )));
     }
-    let mut obuf = decompress(h.method, blob, h.u_len as usize)?;
+    let obuf = decompress(h.method, blob, h.u_len as usize)?;
     let actual = adler32(&obuf, 1);
     if actual != h.u_adler {
         return Err(UpxError::ChecksumMismatch {
@@ -227,7 +230,19 @@ pub fn unpack(packed: &[u8], found: &LocatedHeader) -> Result<(Vec<u8>, Vec<Stri
             actual,
         });
     }
+    rebuild(packed, &p, h, obuf)
+}
 
+/// Rebuild a PE from the decompressed buffer. Everything in `obuf` is
+/// treated as untrusted: the checksums only prove the packer wrote it, and a
+/// hand-made file can carry valid checksums over any contents.
+fn rebuild(
+    packed: &[u8],
+    p: &Packed<'_>,
+    h: &super::header::PackHeader,
+    mut obuf: Vec<u8>,
+) -> Result<(Vec<u8>, Vec<String>), UpxError> {
+    let rvamin = p.sections[0].va;
     // Extra info: original header + section table, then optional fields.
     let xi = rd32(&obuf, obuf.len().saturating_sub(4))
         .ok_or_else(|| malformed("decompressed image too short"))? as usize;
@@ -361,8 +376,10 @@ pub fn unpack(packed: &[u8], found: &LocatedHeader) -> Result<(Vec<u8>, Vec<Stri
                 .max((u64::from(s.raw_ptr) + align_up(u64::from(s.raw_size), file_align)) as usize);
         }
     }
-    if end > MAX_IMAGE {
-        return Err(malformed("rebuilt file too large"));
+    if end > super::max_unpacked_size(packed.len()) {
+        return Err(malformed(format!(
+            "section table places raw data up to {end:#x}, past the size ceiling"
+        )));
     }
     let mut out = vec![0u8; end];
     out[..p.e_lfanew].copy_from_slice(&packed[..p.e_lfanew]);
@@ -384,9 +401,18 @@ pub fn unpack(packed: &[u8], found: &LocatedHeader) -> Result<(Vec<u8>, Vec<Stri
         }
         let len = align_up(u64::from(s.raw_size), file_align) as usize;
         let src = at(s.va)?;
+        if src >= image_len {
+            return Err(malformed(format!(
+                "section at RVA {:#x} lies outside the decompressed image",
+                s.va
+            )));
+        }
         let dst = s.raw_ptr as usize;
-        let avail = image_len.saturating_sub(src).min(len);
-        out[dst..dst + avail].copy_from_slice(&obuf[src..src + avail]);
+        let avail = (image_len - src).min(len);
+        let dst_slot = out
+            .get_mut(dst..dst + avail)
+            .ok_or_else(|| malformed("section raw data outside the rebuilt file"))?;
+        dst_slot.copy_from_slice(&obuf[src..src + avail]);
     }
 
     let packed_last = p
@@ -516,7 +542,10 @@ fn rebuild_imports(
                 .ok_or_else(|| malformed("DLL name outside image"))?
                 .copy_from_slice(&[rec.name.as_slice(), &[0]].concat());
         }
-        let first_thunk = rec.iat_off + rvamin;
+        let first_thunk = rec
+            .iat_off
+            .checked_add(rvamin)
+            .ok_or_else(|| malformed("import IAT offset overflows"))?;
         wr32(obuf, d + 16, first_thunk)?;
         let mut slot = at(u64::from(first_thunk))?;
         for e in &rec.entries {
@@ -678,6 +707,84 @@ fn rebuild_relocs(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Decompressed buffers of the repo's PE fixtures, plus what `rebuild`
+    /// needs alongside them.
+    fn fixture_obufs() -> Vec<(String, Vec<u8>, Vec<u8>)> {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/upx");
+        let mut out = Vec::new();
+        for name in ["pe32.nrv2e.upx.exe", "pe64.lzma.upx.exe"] {
+            let packed = std::fs::read(dir.join(name)).unwrap();
+            let found = super::super::locate_pack_header(&packed).unwrap();
+            let h = found.header;
+            let at = found.offset + super::super::header::PACK_HEADER_SIZE;
+            let blob = &packed[at..at + h.c_len as usize];
+            let obuf = decompress(h.method, blob, h.u_len as usize).unwrap();
+            out.push((name.to_string(), packed, obuf));
+        }
+        out
+    }
+
+    /// `rebuild` trusts nothing in the decompressed buffer: a file can carry
+    /// valid checksums over any contents. Overwrite words in the stored
+    /// header, section table and import/relocation data with hostile values
+    /// and require an `Ok` or a typed error, never a panic.
+    #[test]
+    fn rebuild_never_panics_on_hostile_extra_info() {
+        let hostile: [u32; 8] = [
+            0,
+            1,
+            0x7fff_ffff,
+            0x8000_0000,
+            0xffff_ffff,
+            0xffff_f000,
+            0x0010_0000,
+            0x0000_1001,
+        ];
+        let mut state: u64 = 0x9e37_79b9_7f4a_7c15;
+        let mut next = move || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        for (name, packed, obuf) in fixture_obufs() {
+            let p = Packed::parse(&packed).unwrap();
+            let h = super::super::locate_pack_header(&packed).unwrap().header;
+            let xi = rd32(&obuf, obuf.len() - 4).unwrap() as usize;
+            // Baseline: the untouched buffer rebuilds.
+            assert!(rebuild(&packed, &p, &h, obuf.clone()).is_ok(), "{name}");
+            // Mutate the extra info (header copy, section table, offsets)
+            // and everything between the image and it (import list, relocs).
+            let lo = xi.saturating_sub(0x400);
+            let span = obuf.len() - 4 - lo;
+            for round in 0..1500 {
+                let mut buf = obuf.clone();
+                for _ in 0..1 + (round % 3) {
+                    let at = lo + (next() as usize % span.saturating_sub(4).max(1)) & !3;
+                    let v = hostile[next() as usize % hostile.len()];
+                    buf[at..at + 4].copy_from_slice(&v.to_le_bytes());
+                }
+                let _ = rebuild(&packed, &p, &h, buf);
+            }
+        }
+    }
+
+    #[test]
+    fn section_outside_the_image_is_an_error() {
+        for (name, packed, mut obuf) in fixture_obufs() {
+            let p = Packed::parse(&packed).unwrap();
+            let h = super::super::locate_pack_header(&packed).unwrap().header;
+            let xi = rd32(&obuf, obuf.len() - 4).unwrap() as usize;
+            let shape = HeaderShape::of(&obuf[xi..]).unwrap();
+            let size = shape.dirs + 8 * p.shape.ndirs;
+            // First stored section header: VirtualAddress at +12.
+            let va_at = xi + size + 12;
+            obuf[va_at..va_at + 4].copy_from_slice(&0x7000_0000u32.to_le_bytes());
+            let err = rebuild(&packed, &p, &h, obuf).unwrap_err();
+            assert!(matches!(err, UpxError::Malformed(_)), "{name}: {err}");
+        }
+    }
 
     #[test]
     fn relocation_stream_decodes_short_long_and_escape_deltas() {

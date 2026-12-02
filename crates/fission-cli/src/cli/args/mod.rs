@@ -1643,6 +1643,7 @@ where
         let analysis_db = cli.analysis_db.clone();
         let no_analysis_db = cli.no_analysis_db;
         let no_unpack = cli.no_unpack;
+        crate::cli::unpack::set_no_unpack(no_unpack);
         let invocation = normalize_canonical(cli);
         let invocation = match invocation {
             ParsedInvocation::OneShot(mut parsed) => {
