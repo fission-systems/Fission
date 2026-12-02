@@ -141,6 +141,36 @@ pub(in crate::loader) fn ensure_image_base_is_mappable(image_base: u64) -> Resul
     Ok(())
 }
 
+/// The native machine of a .NET ReadyToRun image built for a host other than
+/// Windows.
+///
+/// `crossgen2` writes such an image's `Machine` as the native machine XOR a
+/// per-OS constant, so the Windows loader refuses to map it (the runtime maps
+/// it itself). The code in it is ordinary native code for the machine the XOR
+/// undoes: `0xFD1D` is x86-64 for Linux. Only an image with a CLR header
+/// (data directory 14) can carry the override, and a candidate counts only if
+/// `accept` knows a language for it.
+fn ready_to_run_native_machine<T>(
+    pe_file: &RawPeFile,
+    accept: impl Fn(u16) -> Option<T>,
+) -> Option<T> {
+    /// `IMAGE_FILE_MACHINE_*_OVERRIDE` for Apple, FreeBSD, Linux, NetBSD, SunOS.
+    const OS_OVERRIDES: [u16; 5] = [0x4644, 0xADC4, 0x7B79, 0x1993, 0x1992];
+    const CLR_RUNTIME_HEADER: usize = 14;
+    let has_clr_header = match &pe_file.optional_header {
+        PeOptionalHeader::Pe32(opt) | PeOptionalHeader::Pe32Plus(opt) => opt
+            .data_directories
+            .get(CLR_RUNTIME_HEADER)
+            .is_some_and(|dir| dir.virtual_address != 0 && dir.size != 0),
+    };
+    if !has_clr_header {
+        return None;
+    }
+    OS_OVERRIDES
+        .iter()
+        .find_map(|over| accept(pe_file.file_header.machine ^ over))
+}
+
 impl PeLoader {
     pub fn parse(data: DataBuffer, path: String) -> Result<LoadedBinary> {
         let main_started = std::time::Instant::now();
@@ -171,8 +201,13 @@ impl PeLoader {
 
         let spec_started = std::time::Instant::now();
         let (architecture, load_spec) =
-            select_pe_load_spec(pe_file.file_header.machine, is_64bit, image_base)
-                .map_err(|e| err!(loader, "{}", e))?;
+            match select_pe_load_spec(pe_file.file_header.machine, is_64bit, image_base) {
+                Ok(selected) => selected,
+                Err(error) => ready_to_run_native_machine(&pe_file, |machine| {
+                    select_pe_load_spec(machine, is_64bit, image_base).ok()
+                })
+                .ok_or_else(|| err!(loader, "{}", error))?,
+            };
         tracing::debug!(
             "[PE Profiler] select_pe_load_spec took: {:?}",
             spec_started.elapsed()
@@ -219,11 +254,13 @@ impl PeLoader {
                 .unwrap_or((0, 0)),
         };
 
+        let mut export_forwarders = Vec::new();
         if export_dir_rva != 0 {
-            if let Ok(mut exports) =
+            if let Ok((mut exports, forwarders)) =
                 loader.parse_exports(export_dir_rva, export_dir_size, image_base)
             {
                 functions_info.append(&mut exports);
+                export_forwarders = forwarders;
             }
         }
         tracing::debug!(
@@ -538,6 +575,7 @@ impl PeLoader {
             .add_iat_symbols(iat_symbols)
             .add_global_symbols(global_symbols)
             .add_loader_symbols(loader_symbols)
+            .add_loader_symbols(export_forwarders)
             .add_inferred_types(header_types)
             .add_relocations(relocations)
             .add_relocation_symbols(relocation_symbols)
@@ -894,17 +932,24 @@ impl<'a> PeLoaderImpl<'a> {
         None
     }
 
-    /// Every code export of the image, named or by ordinal.
+    /// Every export of the image, named or by ordinal: code exports as
+    /// functions, forwarders as loader symbols.
     ///
     /// `dir_size` is the export data directory's size: an address-table entry
     /// that points back *inside* the directory is a forwarder (a string naming
     /// `OTHERDLL.Function`), not code, and is not a function of this image.
+    /// It is still an export -- `kernel32` answers for hundreds of names this
+    /// way -- so it is kept as an [`LoaderSymbolKind::ExportForwarder`] at the
+    /// address of that string.
     fn parse_exports(
         &self,
         dir_rva: u32,
         dir_size: u32,
         image_base: u64,
-    ) -> Result<Vec<crate::loader::types::FunctionInfo>> {
+    ) -> Result<(
+        Vec<crate::loader::types::FunctionInfo>,
+        Vec<crate::loader::types::LoaderSymbolInfo>,
+    )> {
         // Table sizes come from the file; bound what one directory can claim.
         const MAX_EXPORTS: u32 = 65_536;
 
@@ -921,7 +966,7 @@ impl<'a> PeLoaderImpl<'a> {
             0
         };
         if funcs_offset == 0 {
-            return Ok(Vec::new());
+            return Ok((Vec::new(), Vec::new()));
         }
         let is_forwarder = |rva: u32| {
             dir_size != 0
@@ -930,6 +975,15 @@ impl<'a> PeLoaderImpl<'a> {
         };
 
         let mut functions = Vec::new();
+        let mut forwarders = Vec::new();
+        let mut push_forwarder = |name: String, func_rva: u32| {
+            forwarders.push(crate::loader::types::LoaderSymbolInfo {
+                address: image_base + u64::from(func_rva),
+                name,
+                kind: crate::loader::types::LoaderSymbolKind::ExportForwarder,
+                origin: "pe-export-table".to_string(),
+            });
+        };
         // Indices (into the address table) that a name points at.
         let mut named = std::collections::HashSet::new();
         let mut push_export = |this: &Self, name: String, func_rva: u32| {
@@ -995,7 +1049,11 @@ impl<'a> PeLoaderImpl<'a> {
                     let func_rva = self
                         .read_u32(funcs_offset + u64::from(func_idx) * 4)
                         .unwrap_or(0);
-                    if func_rva == 0 || is_forwarder(func_rva) {
+                    if func_rva == 0 {
+                        continue;
+                    }
+                    if is_forwarder(func_rva) {
+                        push_forwarder(name, func_rva);
                         continue;
                     }
                     push_export(self, name, func_rva);
@@ -1012,14 +1070,18 @@ impl<'a> PeLoaderImpl<'a> {
             let func_rva = self
                 .read_u32(funcs_offset + u64::from(func_idx) * 4)
                 .unwrap_or(0);
-            if func_rva == 0 || is_forwarder(func_rva) {
+            if func_rva == 0 {
                 continue;
             }
             let ordinal = export_dir.ordinal_base.wrapping_add(func_idx);
+            if is_forwarder(func_rva) {
+                push_forwarder(format!("Ordinal_{ordinal}"), func_rva);
+                continue;
+            }
             push_export(self, format!("Ordinal_{ordinal}"), func_rva);
         }
 
-        Ok(functions)
+        Ok((functions, forwarders))
     }
 
     fn parse_imports(
@@ -1685,6 +1747,7 @@ fn debug_directory_kind_name(ty: u32) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::loader::types::LoaderSymbolKind;
 
     #[test]
     fn test_parse_synthetic_pe() {
@@ -1931,9 +1994,59 @@ mod tests {
         loader
             .parse_exports(0x1000, 0x100, 0x1_4000_0000)
             .expect("parse exports")
+            .0
             .into_iter()
             .map(|function| (function.name, function.address))
             .collect()
+    }
+
+    #[test]
+    fn forwarders_are_kept_as_export_symbols_not_functions() {
+        // Index 0: named code. Index 1: named forwarder. Index 2: a forwarder
+        // with no name (ordinal 7). Both forwarder RVAs lie inside the
+        // directory (0x1000..0x1100).
+        let (mut data, sections) = export_fixture(
+            5,
+            &[0x2000, 0x10a0, 0x10b0],
+            &[("Named", 0), ("Forwarded", 1)],
+        );
+        data[0x2a0..0x2a0 + 14].copy_from_slice(b"OTHER.HeapFree");
+        data[0x2b0..0x2b0 + 8].copy_from_slice(b"OTHER.#9");
+        let loader = PeLoaderImpl {
+            data: &data,
+            sections: &sections,
+            is_64bit: true,
+            language_id: "x86:LE:64:default".to_string(),
+        };
+        let (functions, forwarders) = loader
+            .parse_exports(0x1000, 0x100, 0x1_4000_0000)
+            .expect("parse exports");
+        assert_eq!(
+            functions
+                .iter()
+                .map(|f| f.name.as_str())
+                .collect::<Vec<_>>(),
+            ["Named"]
+        );
+        let forwarders: Vec<_> = forwarders
+            .iter()
+            .map(|s| (s.name.as_str(), s.address, s.kind))
+            .collect();
+        assert_eq!(
+            forwarders,
+            [
+                (
+                    "Forwarded",
+                    0x1_4000_10a0,
+                    LoaderSymbolKind::ExportForwarder
+                ),
+                (
+                    "Ordinal_7",
+                    0x1_4000_10b0,
+                    LoaderSymbolKind::ExportForwarder
+                ),
+            ]
+        );
     }
 
     #[test]

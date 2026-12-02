@@ -1,5 +1,5 @@
 use crate::engine::NirEngineMode;
-use fission_midend_core::ir::ResourceLimits;
+use fission_midend_core::ir::{OutputLanguage, ResourceLimits};
 
 #[derive(Debug, Clone)]
 pub struct RustSleighDecompileConfig {
@@ -23,6 +23,8 @@ pub struct RustSleighDecompileConfig {
     /// Deterministic work limits for the render pipeline; copied into the
     /// render options, so they travel with the call.
     pub resource_limits: ResourceLimits,
+    /// Syntax of the printed surface; copied into the render options.
+    pub output_language: OutputLanguage,
 }
 
 impl RustSleighDecompileConfig {
@@ -49,6 +51,7 @@ impl RustSleighDecompileConfig {
             subprocess_isolation: std::env::var_os("FISSION_DECOMP_SUBPROCESS_ISOLATION")
                 .is_some_and(|v| !v.is_empty() && v != "0"),
             resource_limits: ResourceLimits::DEFAULT,
+            output_language: OutputLanguage::C,
         }
     }
 }

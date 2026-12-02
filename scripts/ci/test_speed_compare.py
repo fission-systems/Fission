@@ -89,6 +89,7 @@ class SpeedCompareTests(unittest.TestCase):
         # runner's speed, which made counts (and output) differ run to run.
         def run(command, **kwargs):
             run.command = command
+            kwargs["stdout"].write(b"[]")
             Path(next(a for a in command if a.startswith("--cachegrind-out-file=")).split("=", 1)[1]).write_text(
                 "summary: 1234\n")
 
@@ -96,6 +97,31 @@ class SpeedCompareTests(unittest.TestCase):
             self.assertEqual(speed_compare.instructions(Path("cli"), Path("bin"), Path("res")), 1234)
         i = run.command.index("--timeout-ms")
         self.assertEqual(run.command[i + 1], "0")
+
+
+    def test_a_run_with_a_failed_function_is_refused(self):
+        # The count of a run that timed out is the work done before it did.
+        failed = b'[{"address": "0x10"}, {"address": "0x227c", "error": "preview_timeout: x"}]'
+        with self.assertRaisesRegex(RuntimeError, "0x227c.*preview_timeout"):
+            speed_compare.require_complete(failed, Path("grainex"))
+
+    def test_a_complete_run_is_accepted(self):
+        speed_compare.require_complete(b'[{"address": "0x10"}, {"address": "0x20"}]', Path("grainex"))
+
+    def test_the_measurement_runs_one_worker_without_a_timeout(self):
+        seen = {}
+
+        def fake_run(command, **kwargs):
+            seen["command"], seen["env"] = command, kwargs["env"]
+            kwargs["stdout"].write(b"[]")
+            out = next(a for a in command if a.startswith("--cachegrind-out-file=")).split("=", 1)[1]
+            Path(out).write_text("summary: 42\n")
+
+        with patch.object(speed_compare.subprocess, "run", side_effect=fake_run):
+            self.assertEqual(speed_compare.instructions(Path("cli"), Path("bin"), Path("res")), 42)
+        self.assertEqual(seen["env"]["FISSION_RUST_DECOMP_WORKERS"], "1")
+        command = seen["command"]
+        self.assertEqual(command[command.index("--timeout-ms") + 1], "0")
 
 
 if __name__ == "__main__":

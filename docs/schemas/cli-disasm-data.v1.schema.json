@@ -1,0 +1,71 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://fission.sh/schemas/cli-disasm-data.v1.schema.json",
+  "title": "fission_cli disasm data (v1)",
+  "description": "Typed `data` payload emitted by `fission_cli disasm --json` and `fission_cli --contract v1 disasm`.",
+  "oneOf": [
+    {
+      "type": "object",
+      "description": "Function-scoped disassembly.",
+      "required": ["function", "instructions"],
+      "properties": {
+        "function": {
+          "type": "object",
+          "required": ["address", "name", "size"],
+          "properties": {
+            "address": { "type": "string" },
+            "name": { "type": "string" },
+            "size": { "type": "string" }
+          },
+          "additionalProperties": true
+        },
+        "instructions": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["address", "bytes", "instruction"],
+            "properties": {
+              "address": { "type": "string" },
+              "bytes": { "type": "string" },
+              "instruction": { "type": "string" },
+              "source": {
+                "type": ["object", "null"],
+                "properties": {
+                  "file": { "type": "string" },
+                  "line": { "type": "integer", "minimum": 0 }
+                },
+                "additionalProperties": true
+              },
+              "refers_to": {}
+            },
+            "additionalProperties": true
+          }
+        }
+      },
+      "additionalProperties": true
+    },
+    {
+      "type": "array",
+      "description": "Address-window disassembly.",
+      "items": {
+        "type": "object",
+        "required": ["address", "bytes", "instruction"],
+        "properties": {
+          "address": { "type": "string" },
+          "bytes": { "type": "string" },
+          "instruction": { "type": "string" },
+          "source": {
+            "type": ["object", "null"],
+            "properties": {
+              "file": { "type": "string" },
+              "line": { "type": "integer", "minimum": 0 }
+            },
+            "additionalProperties": true
+          },
+          "refers_to": {}
+        },
+        "additionalProperties": true
+      }
+    }
+  ]
+}

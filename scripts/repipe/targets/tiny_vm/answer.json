@@ -1,0 +1,11 @@
+{
+  "accepts": [
+    "v1rtu4"
+  ],
+  "rejects": [
+    "v1rtuX",
+    "aaaaaa",
+    ""
+  ],
+  "success_text": "accepted"
+}

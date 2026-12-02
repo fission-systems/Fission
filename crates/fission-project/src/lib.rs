@@ -47,7 +47,7 @@
 //! is equal only for byte-identical files, so a stale commit that is accepted
 //! never discards state. See `docs/CLI.md` ("Storage and compatibility").
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use fission_loader::loader::LoadedBinary;
@@ -58,9 +58,10 @@ mod storage;
 pub use history::{DecisionChange, EditHistory, Revision};
 pub use storage::{
     AbandonedTempFile, CommitDurability, CommitPrecondition, CommitReceipt, InspectedLock,
-    LockIdentity, LockLiveness, MAX_INSPECTED_TEMP_FILES, MAX_LOCK_INSPECT_BYTES, ProjectLock,
-    ProjectRevision, ProjectStateStatus, RecoveryCleanupReport, RecoveryInspection,
-    StaleLockConfirmation, inspect_recovery, recover_abandoned_temps, remove_stale_lock,
+    LockIdentity, LockLiveness, MAX_INSPECTED_TEMP_FILES, MAX_LOCK_INSPECT_BYTES,
+    MAX_PROJECT_BYTES, ProjectLock, ProjectRevision, ProjectStateStatus, RecoveryCleanupReport,
+    RecoveryInspection, StaleLockConfirmation, inspect_recovery, recover_abandoned_temps,
+    remove_stale_lock,
 };
 
 /// The schema this crate writes. Bumped when a change would make an older
@@ -93,16 +94,36 @@ mod hex_keys {
         D: Deserializer<'de>,
         V: Deserialize<'de>,
     {
+        struct AddressMapVisitor<V>(std::marker::PhantomData<V>);
+
+        impl<'de, V: Deserialize<'de>> serde::de::Visitor<'de> for AddressMapVisitor<V> {
+            type Value = BTreeMap<u64, V>;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("a map keyed by unique hex or decimal addresses")
+            }
+
+            fn visit_map<A>(self, mut access: A) -> Result<Self::Value, A::Error>
+            where
+                A: serde::de::MapAccess<'de>,
+            {
+                let mut out = BTreeMap::new();
+                while let Some((key, value)) = access.next_entry::<String, V>()? {
+                    let address = super::parse_address(&key)
+                        .ok_or_else(|| A::Error::custom(format!("{key:?} is not an address")))?;
+                    if out.insert(address, value).is_some() {
+                        return Err(A::Error::custom(format!(
+                            "duplicate address key {key:?} (0x{address:x})"
+                        )));
+                    }
+                }
+                Ok(out)
+            }
+        }
+
         // Decimal is accepted too, because an earlier version of this file
         // wrote it and a reader that rejects its own history is a bad reader.
-        let raw = BTreeMap::<String, V>::deserialize(deserializer)?;
-        raw.into_iter()
-            .map(|(key, value)| {
-                let address = super::parse_address(&key)
-                    .ok_or_else(|| D::Error::custom(format!("{key:?} is not an address")))?;
-                Ok((address, value))
-            })
-            .collect()
+        deserializer.deserialize_map(AddressMapVisitor(std::marker::PhantomData))
     }
 }
 
@@ -217,6 +238,86 @@ pub enum ProjectError {
     },
     #[error("project recovery refused for {path}: {reason}")]
     RecoveryRefused { path: PathBuf, reason: String },
+    #[error("project file {path} exceeds maximum allowed size of {max_bytes} bytes")]
+    TooLarge { path: PathBuf, max_bytes: u64 },
+    #[error("invalid project data{}: {reason}", path.as_ref().map(|p| format!(" at {}", p.display())).unwrap_or_default())]
+    Validation {
+        path: Option<PathBuf>,
+        reason: String,
+    },
+}
+
+/// Resource and complexity bounds enforced when loading or applying a [`Project`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProjectLimits {
+    pub max_file_bytes: u64,
+    pub max_json_depth: usize,
+    pub max_names: usize,
+    pub max_comments: usize,
+    pub max_signatures: usize,
+    pub max_breakpoints: usize,
+    pub max_watchpoints: usize,
+    pub max_history_revisions: usize,
+    pub max_changes_per_revision: usize,
+    pub max_params_per_signature: usize,
+    pub max_string_bytes: usize,
+}
+
+impl Default for ProjectLimits {
+    fn default() -> Self {
+        Self {
+            max_file_bytes: MAX_PROJECT_BYTES,
+            max_json_depth: 64,
+            max_names: 100_000,
+            max_comments: 100_000,
+            max_signatures: 100_000,
+            max_breakpoints: 10_000,
+            max_watchpoints: 10_000,
+            max_history_revisions: 10_000,
+            max_changes_per_revision: 10_000,
+            max_params_per_signature: 128,
+            max_string_bytes: 64 * 1024,
+        }
+    }
+}
+
+fn check_json_nesting_depth(
+    bytes: &[u8],
+    max_depth: usize,
+    path: &Path,
+) -> Result<(), ProjectError> {
+    let mut depth: usize = 0;
+    let mut in_string = false;
+    let mut escaped = false;
+    for &b in bytes {
+        if in_string {
+            if escaped {
+                escaped = false;
+            } else if b == b'\\' {
+                escaped = true;
+            } else if b == b'"' {
+                in_string = false;
+            }
+            continue;
+        }
+        match b {
+            b'"' => in_string = true,
+            b'{' | b'[' => {
+                depth += 1;
+                if depth > max_depth {
+                    return Err(ProjectError::Validation {
+                        path: Some(path.to_path_buf()),
+                        reason: format!("JSON nesting depth exceeds limit {max_depth}"),
+                    });
+                }
+            }
+            b'}' | b']' => {
+                depth = depth.saturating_sub(1);
+            }
+            _ => {}
+        }
+    }
+    Ok(())
 }
 
 /// A function signature somebody chose.
@@ -368,6 +469,279 @@ impl Project {
         PathBuf::from(name)
     }
 
+    /// Bring state written by older versions into the shape the validator
+    /// requires, without changing any decision.
+    ///
+    /// Older writers could store a repeated breakpoint address (the history
+    /// tests keep such a state reversible) and an unbounded history. Neither
+    /// is a decision, so reading tolerates both: breakpoint lists, including
+    /// those inside history entries, keep their first occurrence of each
+    /// address in order, and history is trimmed to `limits` the same way a
+    /// new edit trims it. New duplicates are never written: `add_breakpoint`
+    /// refuses them and validation runs before every commit.
+    fn normalize_legacy(&mut self, limits: &ProjectLimits) {
+        fn dedupe(list: &mut Vec<u64>) {
+            let mut seen = BTreeSet::new();
+            list.retain(|addr| seen.insert(*addr));
+        }
+        dedupe(&mut self.breakpoints);
+        for rev in &mut self.history.revisions {
+            for change in &mut rev.changes {
+                if let DecisionChange::Breakpoints { before, after } = change {
+                    dedupe(before);
+                    dedupe(after);
+                }
+            }
+        }
+        if self.history.validate().is_ok() {
+            self.history.trim_to(limits.max_history_revisions);
+        }
+    }
+
+    /// Validates structural and budget invariants against `limits` without modifying `self`.
+    pub fn validate_with_limits(&self, limits: &ProjectLimits) -> Result<(), ProjectError> {
+        let invalid = |reason: String| ProjectError::Validation { path: None, reason };
+        if self.schema_version == 0 {
+            return Err(invalid("schema_version must be >= 1".to_string()));
+        }
+        if self.schema_version > SCHEMA_VERSION {
+            return Err(ProjectError::NewerSchema {
+                found: self.schema_version,
+                known: SCHEMA_VERSION,
+            });
+        }
+        if self.binary_hash.trim().is_empty() {
+            return Err(invalid("binary_hash must not be empty".to_string()));
+        }
+        if self.binary_hash.len() > limits.max_string_bytes {
+            return Err(invalid("binary_hash exceeds max_string_bytes".to_string()));
+        }
+        if self.binary_path.len() > limits.max_string_bytes {
+            return Err(invalid("binary_path exceeds max_string_bytes".to_string()));
+        }
+        if self.names.len() > limits.max_names {
+            return Err(invalid(format!(
+                "names count {} exceeds limit {}",
+                self.names.len(),
+                limits.max_names
+            )));
+        }
+        for name in self.names.values() {
+            if name.len() > limits.max_string_bytes {
+                return Err(invalid(
+                    "function name exceeds max_string_bytes".to_string(),
+                ));
+            }
+        }
+        if self.comments.len() > limits.max_comments {
+            return Err(invalid(format!(
+                "comments count {} exceeds limit {}",
+                self.comments.len(),
+                limits.max_comments
+            )));
+        }
+        for comment in self.comments.values() {
+            if comment.text.len() > limits.max_string_bytes {
+                return Err(invalid("comment text exceeds max_string_bytes".to_string()));
+            }
+        }
+        if self.signatures.len() > limits.max_signatures {
+            return Err(invalid(format!(
+                "signatures count {} exceeds limit {}",
+                self.signatures.len(),
+                limits.max_signatures
+            )));
+        }
+        for sig in self.signatures.values() {
+            Self::validate_signature(sig, limits)?;
+        }
+        Self::validate_breakpoints(&self.breakpoints, limits)?;
+        Self::validate_watchpoints(&self.watchpoints, limits)?;
+
+        if self.history.revisions.len() > limits.max_history_revisions {
+            return Err(invalid(format!(
+                "history revision count {} exceeds limit {}",
+                self.history.revisions.len(),
+                limits.max_history_revisions
+            )));
+        }
+        for rev in &self.history.revisions {
+            if rev.changes.len() > limits.max_changes_per_revision {
+                return Err(invalid(format!(
+                    "revision {} change count {} exceeds limit {}",
+                    rev.id,
+                    rev.changes.len(),
+                    limits.max_changes_per_revision
+                )));
+            }
+            for change in &rev.changes {
+                match change {
+                    DecisionChange::Name { before, after, .. } => {
+                        for s in before.iter().chain(after.iter()) {
+                            if s.len() > limits.max_string_bytes {
+                                return Err(invalid(
+                                    "history name exceeds max_string_bytes".to_string(),
+                                ));
+                            }
+                        }
+                    }
+                    DecisionChange::Comment { before, after, .. } => {
+                        for c in before.iter().chain(after.iter()) {
+                            if c.text.len() > limits.max_string_bytes {
+                                return Err(invalid(
+                                    "history comment exceeds max_string_bytes".to_string(),
+                                ));
+                            }
+                        }
+                    }
+                    DecisionChange::Signature { before, after, .. } => {
+                        for sig in before.iter().chain(after.iter()) {
+                            Self::validate_signature(sig, limits)?;
+                        }
+                    }
+                    DecisionChange::Breakpoints { before, after } => {
+                        Self::validate_breakpoints(before, limits)?;
+                        Self::validate_breakpoints(after, limits)?;
+                    }
+                    DecisionChange::Watchpoints { before, after } => {
+                        Self::validate_watchpoints(before, limits)?;
+                        Self::validate_watchpoints(after, limits)?;
+                    }
+                }
+            }
+        }
+        self.history.validate()?;
+        Ok(())
+    }
+
+    fn validate_signature(sig: &Signature, limits: &ProjectLimits) -> Result<(), ProjectError> {
+        let invalid = |reason: String| ProjectError::Validation { path: None, reason };
+        if let Some(ret) = &sig.returns
+            && ret.len() > limits.max_string_bytes
+        {
+            return Err(invalid(
+                "signature return type exceeds max_string_bytes".to_string(),
+            ));
+        }
+        if sig.params.len() > limits.max_params_per_signature {
+            return Err(invalid(format!(
+                "signature params {} exceeds limit {}",
+                sig.params.len(),
+                limits.max_params_per_signature
+            )));
+        }
+        for param in &sig.params {
+            if param.type_name.len() > limits.max_string_bytes
+                || param.name.len() > limits.max_string_bytes
+            {
+                return Err(invalid(
+                    "signature parameter exceeds max_string_bytes".to_string(),
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    fn validate_breakpoints(list: &[u64], limits: &ProjectLimits) -> Result<(), ProjectError> {
+        if list.len() > limits.max_breakpoints {
+            return Err(ProjectError::Validation {
+                path: None,
+                reason: format!(
+                    "breakpoints count {} exceeds limit {}",
+                    list.len(),
+                    limits.max_breakpoints
+                ),
+            });
+        }
+        let mut seen = BTreeSet::new();
+        for &addr in list {
+            if !seen.insert(addr) {
+                return Err(ProjectError::Validation {
+                    path: None,
+                    reason: format!("duplicate breakpoint address 0x{addr:x}"),
+                });
+            }
+        }
+        Ok(())
+    }
+
+    fn validate_watchpoints(list: &[Watch], limits: &ProjectLimits) -> Result<(), ProjectError> {
+        if list.len() > limits.max_watchpoints {
+            return Err(ProjectError::Validation {
+                path: None,
+                reason: format!(
+                    "watchpoints count {} exceeds limit {}",
+                    list.len(),
+                    limits.max_watchpoints
+                ),
+            });
+        }
+        let mut seen = BTreeSet::new();
+        for watch in list {
+            if !seen.insert(watch.address) {
+                return Err(ProjectError::Validation {
+                    path: None,
+                    reason: format!("duplicate watchpoint address 0x{:x}", watch.address),
+                });
+            }
+            if watch.size == 0 {
+                return Err(ProjectError::Validation {
+                    path: None,
+                    reason: format!("watchpoint at 0x{:x} has size 0", watch.address),
+                });
+            }
+            if watch.address.checked_add(watch.size).is_none() {
+                return Err(ProjectError::Validation {
+                    path: None,
+                    reason: format!(
+                        "watchpoint at 0x{:x} with size {} overflows u64 address space",
+                        watch.address, watch.size
+                    ),
+                });
+            }
+            if !watch.on_read && !watch.on_write {
+                return Err(ProjectError::Validation {
+                    path: None,
+                    reason: format!(
+                        "watchpoint at 0x{:x} enables neither on_read nor on_write",
+                        watch.address
+                    ),
+                });
+            }
+        }
+        Ok(())
+    }
+
+    /// Read a project and its opaque persisted [`ProjectRevision`] token under explicit limits.
+    pub fn read_with_revision_and_limits(
+        path: &Path,
+        limits: &ProjectLimits,
+    ) -> Result<(Option<Self>, ProjectRevision), ProjectError> {
+        let Some((bytes, revision)) =
+            storage::read_persisted_bytes_and_revision_bounded(path, limits.max_file_bytes)?
+        else {
+            return Ok((None, ProjectRevision::absent()));
+        };
+        check_json_nesting_depth(&bytes, limits.max_json_depth, path)?;
+        let project: Self =
+            serde_json::from_slice(&bytes).map_err(|source| ProjectError::Parse {
+                path: path.to_path_buf(),
+                source,
+            })?;
+        let mut project = project;
+        project.normalize_legacy(limits);
+        project
+            .validate_with_limits(limits)
+            .map_err(|err| match err {
+                ProjectError::Validation { path: None, reason } => ProjectError::Validation {
+                    path: Some(path.to_path_buf()),
+                    reason,
+                },
+                other => other,
+            })?;
+        Ok((Some(project), revision))
+    }
+
     /// Read a project and its opaque persisted [`ProjectRevision`] token, or
     /// `(None, ProjectRevision::absent())` if there is no file there.
     ///
@@ -376,22 +750,7 @@ impl Project {
     pub fn read_with_revision(
         path: &Path,
     ) -> Result<(Option<Self>, ProjectRevision), ProjectError> {
-        let Some((bytes, revision)) = storage::read_persisted_bytes_and_revision(path)? else {
-            return Ok((None, ProjectRevision::absent()));
-        };
-        let project: Self =
-            serde_json::from_slice(&bytes).map_err(|source| ProjectError::Parse {
-                path: path.to_path_buf(),
-                source,
-            })?;
-        if project.schema_version > SCHEMA_VERSION {
-            return Err(ProjectError::NewerSchema {
-                found: project.schema_version,
-                known: SCHEMA_VERSION,
-            });
-        }
-        project.history.validate()?;
-        Ok((Some(project), revision))
+        Self::read_with_revision_and_limits(path, &ProjectLimits::default())
     }
 
     /// Read a project, or `Ok(None)` if there is no file there.
@@ -506,6 +865,7 @@ impl Project {
     /// file would rename whatever happened to live at those addresses, and
     /// the result would look like analysis.
     pub fn apply(&self, binary: &mut LoadedBinary) -> Result<ProjectApplyReport, ProjectError> {
+        self.validate_with_limits(&ProjectLimits::default())?;
         if !self.matches(binary) {
             return Err(ProjectError::WrongBinary {
                 expected: self.binary_hash.clone(),

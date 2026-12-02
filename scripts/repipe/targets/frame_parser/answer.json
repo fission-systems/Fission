@@ -1,0 +1,10 @@
+{
+  "accepts": [
+    "f510020b0400df5eb7c2b6"
+  ],
+  "rejects": [
+    "f510020b0400df5eb7c2b7",
+    "f5100202000000"
+  ],
+  "success_text": "unlocked"
+}
