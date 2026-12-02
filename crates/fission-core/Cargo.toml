@@ -26,6 +26,4 @@ tracing-appender = "0.2"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt", "json"] }
 
 [dev-dependencies]
-# Differential test only; dropped in this PR's last commit.
-toml = "1.1"
 tempfile = "3"

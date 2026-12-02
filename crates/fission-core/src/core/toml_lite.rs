@@ -1027,11 +1027,12 @@ raw \n'''
         assert_eq!(v["t"]["b"], "x\ny");
     }
 
-    /// Differential against the `toml` crate this module replaces.
+    /// Known answers frozen from the `toml` crate this module replaced:
+    /// its value trees for these documents (compared here as JSON) and its
+    /// rejections. The replacing PR ran the live differential in CI first.
     #[test]
-    fn matches_toml_crate() {
+    fn known_answers_frozen_from_the_toml_crate() {
         let docs = [
-            include_str!("../../../../fission.toml"),
             "a = 1\n[t]\nb = 'x'\n[t.u]\nc = [true, false]\n",
             "[[p]]\nn = 1\n[[p]]\nn = 2\n[p.q]\nr = \"s\"\n",
             "x.y.z = 1\nx.y.w = 2\nx.v = 'u'\n",
@@ -1046,11 +1047,25 @@ raw \n'''
             "q2 = ''''a'''' \nr2 = \"\"\"\"\"a\"\"\"\"\"\n",
             "i = { }\nj = {a.b = 1, a.c = 2}\n",
         ];
-        for doc in docs {
-            let ours = json(doc);
-            let theirs: serde_json::Value =
-                toml::from_str(doc).unwrap_or_else(|e| panic!("toml rejected {doc:?}: {e}"));
-            assert_eq!(ours, theirs, "{doc:?}");
+        let expected = [
+            r#"{"a":1,"t":{"b":"x","u":{"c":[true,false]}}}"#,
+            r#"{"p":[{"n":1},{"n":2,"q":{"r":"s"}}]}"#,
+            r#"{"x":{"v":"u","y":{"w":2,"z":1}}}"#,
+            r#"{"s":"a b"}"#,
+            r#"{"e":"\b\t\n\f\r\"\\A"}"#,
+            r#"{"n":[[1,2],["a"],[],[{"a":1}]]}"#,
+            r#"{"big":9223372036854775807,"small":-9223372036854775808}"#,
+            r#"{"f":[10000000000.0,1e-10,3.1415,-0.0,5e+22,1000.0001]}"#,
+            r#"{"spaced":{"table":{"k":1}}}"#,
+            r#"{"":"empty key"}"#,
+            r#"{"q":"a''b","r":"a\"\"b"}"#,
+            r#"{"q2":"'a'","r2":"\"\"a\"\""}"#,
+            r#"{"i":{},"j":{"a":{"b":1,"c":2}}}"#,
+        ];
+        assert_eq!(docs.len(), expected.len());
+        for (doc, want) in docs.iter().zip(expected) {
+            let want: serde_json::Value = serde_json::from_str(want).expect("expected JSON");
+            assert_eq!(json(doc), want, "{doc:?}");
         }
         let bad = [
             "a = 1\na = 2",
@@ -1067,20 +1082,15 @@ raw \n'''
             "a = { b = 1 }\n[a.c]",
         ];
         for doc in bad {
-            assert!(parse(doc).is_err(), "ours accepted {doc:?}");
-            assert!(
-                toml::from_str::<serde_json::Value>(doc).is_err(),
-                "toml accepted {doc:?}"
-            );
+            assert!(parse(doc).is_err(), "accepted {doc:?}");
         }
     }
 
-    /// The checked-in `fission.toml` loads to the same config either way.
+    /// The checked-in `fission.toml` loads.
     #[test]
-    fn repository_config_parses_the_same() {
+    fn repository_config_parses() {
         let text = include_str!("../../../../fission.toml");
-        let ours: crate::core::toml_config::TomlConfig = from_str(text).expect("ours");
-        let theirs: crate::core::toml_config::TomlConfig = toml::from_str(text).expect("toml");
-        assert_eq!(format!("{ours:?}"), format!("{theirs:?}"));
+        let config: crate::core::toml_config::TomlConfig = from_str(text).expect("fission.toml");
+        assert_eq!(config.decompiler.timeout_ms, 30000);
     }
 }
