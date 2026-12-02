@@ -317,6 +317,34 @@ impl Emulator {
                 None
             };
 
+            // Memory named directly by a varnode -- a RIP-relative or absolute
+            // address SLEIGH folded into a constant, so `mov byte [g], 1` is a
+            // COPY into RAM, never a STORE. The JIT reported every access of
+            // eight bytes or less from its space callbacks, whichever op made
+            // it; reporting only LOAD/STORE here hid those writes from
+            // `verify`'s harness, which then saw the machine leave a global
+            // untouched. Reads are reported now, with the values the op is
+            // about to read; the write after the op.
+            let direct_mem = if self.observe.mem
+                && !matches!(op.opcode, PcodeOpcode::Load | PcodeOpcode::Store)
+            {
+                let ram = self.state.ram_space();
+                let direct = |vn: &Varnode| !vn.is_constant && vn.space_id == ram && vn.size <= 8;
+                // A branch or call names its target by a RAM varnode; that is
+                // an address, not an access.
+                let skip = usize::from(matches!(
+                    op.opcode,
+                    PcodeOpcode::Branch | PcodeOpcode::CBranch | PcodeOpcode::Call
+                ));
+                for vn in op.inputs.iter().skip(skip).filter(|vn| direct(vn)) {
+                    let value = self.varnode_value(vn);
+                    self.notify_mem(vn.offset, vn.size, false, value);
+                }
+                op.output.as_ref().filter(|out| direct(out))
+            } else {
+                None
+            };
+
             let control_mem = if matches!(self.shadow_mode, crate::observe::ShadowMode::Taint)
                 && matches!(op.opcode, PcodeOpcode::Load | PcodeOpcode::Store)
                 && op.inputs.len() >= 2
@@ -374,6 +402,10 @@ impl Emulator {
                     op.output.as_ref().map_or(0, |o| self.varnode_value(o))
                 };
                 self.notify_mem(addr, size, write, value);
+            }
+            if let Some(out) = direct_mem {
+                let value = self.varnode_value(out);
+                self.notify_mem(out.offset, out.size, true, value);
             }
 
             self.apply_taint_to_op_with_snapshot(op, control_mem, taint_snapshot.as_ref());
