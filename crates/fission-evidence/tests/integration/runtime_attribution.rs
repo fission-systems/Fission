@@ -1,5 +1,6 @@
 //! ADR 0020 fixtures: ASLR, remapping and modified code.
 
+#[path = "../common/mod.rs"]
 mod common;
 
 use common::{Image, at, plain};

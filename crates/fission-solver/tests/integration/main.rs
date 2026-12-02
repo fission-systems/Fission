@@ -1,0 +1,55 @@
+//! The crate's integration tests, one module per former test binary.
+//!
+//! Every `tests/*.rs` file used to be its own test binary, each linked
+//! against the whole dependency graph. Linking them one by one was most of a
+//! test build's time and disk (docs/BUILD_PERFORMANCE.md). A test's name is
+//! now `<file>::<test>` in the binary `integration`; nextest still runs each
+//! test in a process of its own.
+//!
+//! Kept as binaries of their own: `differential_z3`.
+//! Each is run by name (`--test`), installs a global allocator, or changes
+//! the process environment in a way other tests must not share.
+//!
+//! A new file here must be declared below; `every_file_is_a_module` fails
+//! when one is not, so a test cannot be silently left out.
+
+mod array_sort_contract;
+mod assertion_store_consistency;
+mod bit_width_contract;
+mod conflict_budget;
+mod dag_lowering_bounds;
+mod dag_lowering_review_fixes;
+mod folding_agrees_with_lowering;
+mod fp_const_folding_semantics;
+mod issue_regressions;
+mod oracle_scope_identity;
+mod sat_core_bruteforce;
+mod sat_refutation_proof;
+mod solver_queries;
+mod sort_identity_validation;
+mod soundness_probe;
+mod theory_lemma_regressions;
+mod validation_budget_follows_lowering_budget;
+
+#[test]
+fn every_file_is_a_module() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/integration");
+    let declared = include_str!("main.rs");
+    let mut missing = Vec::new();
+    for entry in std::fs::read_dir(&dir).expect("read tests/integration") {
+        let path = entry.expect("directory entry").path();
+        let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        if path.extension().is_some_and(|e| e == "rs")
+            && stem != "main"
+            && !declared.contains(&format!("\nmod {stem};\n"))
+        {
+            missing.push(stem.to_string());
+        }
+    }
+    assert!(
+        missing.is_empty(),
+        "tests/integration files not declared in main.rs: {missing:?}"
+    );
+}
