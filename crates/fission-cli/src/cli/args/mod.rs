@@ -1924,6 +1924,9 @@ fn normalize_canonical(cli: CliArgs) -> ParsedInvocation {
                     args.include_nonuser_functions = decomp.include_nonuser_functions;
                     args.profile = decomp.profile;
                     args.layer = decomp.layer;
+                    // clap's value_parser admits only the names `parse` knows.
+                    args.output_language =
+                        fission_decompiler::OutputLanguage::parse(&decomp.lang).unwrap_or_default();
                     args.prehir = decomp.prehir;
                     args.engine = decomp.engine;
                     args.compiler_id = decomp.compiler_id;

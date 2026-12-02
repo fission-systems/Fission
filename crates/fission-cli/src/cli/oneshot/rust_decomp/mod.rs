@@ -74,9 +74,11 @@ fn render_with_rust_sleigh(
     timeout_ms: Option<u64>,
     resource_limits: fission_decompiler::midend_core::ir::ResourceLimits,
     want_prehir: bool,
+    output_language: fission_decompiler::OutputLanguage,
 ) -> Result<RustSleighRender, FissionError> {
     let mut config = fission_decompiler::RustSleighDecompileConfig::cli_defaults();
     config.resource_limits = resource_limits;
+    config.output_language = output_language;
     // `0` means "no timeout" (the flag's help, and the worker layer, which
     // filters it out). The renderer reads `Some(0)` as a deadline that has
     // already passed, so it must not see it.
@@ -414,6 +416,7 @@ pub(crate) fn render_one_function_inner(
         config.timeout_ms,
         config.resource_limits,
         config.prehir,
+        config.output_language,
     ) {
         Ok(rendered) => {
             if let Err(reason) = fission_core::cancellation::check_current_cancellation() {
@@ -470,6 +473,7 @@ pub(crate) fn render_one_function_inner(
                     globals: rendered.globals,
                     frame: rendered.frame,
                     declared_callees: rendered.declared_callees,
+                    code_language: config.output_language,
                 },
             };
 
@@ -621,6 +625,24 @@ fn run_with_functions(
             "warning: --layer is deprecated and ignored; there is a single output surface (HIR)"
         );
     }
+    // A language this build cannot print, or one the project assembler cannot
+    // merge, is refused before any function is decompiled: printing C under
+    // another language's name would be worse than no output.
+    if !fission_decompiler::output_language_available(cli.output_language) {
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            fission_decompiler::UnsupportedOutputLanguage(cli.output_language).to_string(),
+        ));
+    }
+    if cli.project && cli.output_language != fission_decompiler::OutputLanguage::C {
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            format!(
+                "--project assembles a C translation unit; it cannot be combined with --lang {}",
+                cli.output_language.as_str()
+            ),
+        ));
+    }
     let config = RenderConfig {
         benchmark: cli.benchmark,
         ghidra_compat: cli.ghidra_compat,
@@ -631,6 +653,7 @@ fn run_with_functions(
         timeout_ms: workers::resolve_render_timeout_ms(cli.timeout_ms),
         resource_limits: workers::resolve_resource_limits(&cli.work_limits),
         prehir: cli.prehir,
+        output_language: cli.output_language,
     };
     let stack_size_bytes = workers::resolve_decomp_stack_size_bytes();
     let available_parallelism = std::thread::available_parallelism()
@@ -908,6 +931,7 @@ mod project_call_arity_tests {
             None,
             Default::default(),
             false,
+            Default::default(),
         )
         .expect("synthetic callee decompiles with the seeded facts");
         let signature = rendered
@@ -954,9 +978,16 @@ mod project_call_arity_tests {
         let entry = binary
             .function_at_exact(0x1020)
             .expect("synthetic C entry exists");
-        let rendered_entry =
-            super::render_with_rust_sleigh(&binary, &facts, entry, None, Default::default(), false)
-                .expect("entry decompiles with the recovered runtime prototype");
+        let rendered_entry = super::render_with_rust_sleigh(
+            &binary,
+            &facts,
+            entry,
+            None,
+            Default::default(),
+            false,
+            Default::default(),
+        )
+        .expect("entry decompiles with the recovered runtime prototype");
         let signature = rendered_entry
             .code
             .lines()
@@ -976,6 +1007,7 @@ mod project_call_arity_tests {
             None,
             Default::default(),
             false,
+            Default::default(),
         )
         .expect("startup call site decompiles");
         assert!(
