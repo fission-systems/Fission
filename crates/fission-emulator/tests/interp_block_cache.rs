@@ -1,9 +1,9 @@
 //! The interpreter's decoded-block cache.
 //!
 //! The interpreter used to decode and lift every block each time it ran it.
-//! It now keeps the lifted block, as the JIT keeps the compiled one, so it
-//! has to drop that block on the same events: a guest store into the page
-//! the block came from above all.
+//! It now keeps the lifted block, so it has to drop that block whenever the
+//! bytes it was decoded from can change: a guest store into the page the
+//! block came from above all.
 
 use std::path::PathBuf;
 
@@ -46,7 +46,7 @@ const SELF_MODIFYING: &[u8] = &[
 /// `add eax, 1; sub ecx, 1; jmp 0`: one block, run over and over.
 const LOOP: &[u8] = &[0x83, 0xC0, 0x01, 0x83, 0xE9, 0x01, 0xEB, 0xF8];
 
-fn emulator(code: &[u8], max_inst: u64, interpret: bool) -> Emulator {
+fn emulator(code: &[u8], max_inst: u64) -> Emulator {
     // Only here to give the frontend a load spec to resolve x86-64 from.
     let path =
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata/x64_static_printf_malloc.elf");
@@ -73,7 +73,6 @@ fn emulator(code: &[u8], max_inst: u64, interpret: bool) -> Emulator {
     let mut emu = Emulator::new(state, binary, sleigh, arch, Box::new(BareMetalEnv::new()))
         .expect("emulator")
         .with_max_inst(Some(max_inst));
-    emu.force_interpreter = interpret;
     emu.pc = CODE_BASE;
     emu.write_register_u64("RCX", 0).unwrap();
     emu.write_register_u64("RSP", STACK_TOP - 0x2000).unwrap();
@@ -82,32 +81,34 @@ fn emulator(code: &[u8], max_inst: u64, interpret: bool) -> Emulator {
 
 #[test]
 fn a_store_into_a_cached_block_is_seen_the_next_time_it_runs() {
-    for interpret in [true, false] {
-        // Far more instructions than the program needs, so the last ones
-        // spin on `jmp 18` and every block before that runs from the cache,
-        // not from the budget tail (which decodes afresh).
-        let mut emu = emulator(SELF_MODIFYING, 10_000, interpret);
-        let _ = emu.run();
-        assert_eq!(
-            emu.read_register_u64("RCX").unwrap(),
-            1,
-            "the loop ran once (interpreter={interpret})"
-        );
-        assert_eq!(
-            emu.read_register_u64("RAX").unwrap() & 0xFFFF_FFFF,
-            2,
-            "the second pass ran the patched `mov eax, 2` (interpreter={interpret})"
-        );
-    }
+    // Far more instructions than the program needs, so the last ones
+    // spin on `jmp 18` and every block before that runs from the cache,
+    // not from the budget tail (which decodes afresh).
+    let mut emu = emulator(SELF_MODIFYING, 10_000);
+    let _ = emu.run();
+    assert_eq!(
+        emu.read_register_u64("RCX").unwrap(),
+        1,
+        "the loop ran once"
+    );
+    assert_eq!(
+        emu.read_register_u64("RAX").unwrap() & 0xFFFF_FFFF,
+        2,
+        "the second pass ran the patched `mov eax, 2`"
+    );
+    // The block at 00 went through the cache at all -- it is there again,
+    // decoded from the patched bytes -- so the 2 above is the store being
+    // seen, not a block that was never cached.
+    assert!(emu.block_cache.contains(CODE_BASE), "block 00 is cached");
+    assert!(emu.metrics.tbs_cache_hits > 0, "the cache was used");
 }
 
 #[test]
-fn the_interpreter_decodes_a_hot_block_once() {
-    let mut emu = emulator(LOOP, 30_000, true);
+fn a_hot_block_is_decoded_once() {
+    let mut emu = emulator(LOOP, 30_000);
     emu.write_register_u64("RCX", 1_000_000).unwrap();
     let _ = emu.run();
     assert_eq!(emu.inst_count, 30_000);
-    assert_eq!(emu.metrics.tbs_compiled, 0, "nothing was compiled");
     // 10,000 passes through one three-instruction block: all but the first
     // (and the budget's last few, which run a slice) come from the cache.
     assert!(

@@ -19,7 +19,7 @@ use fission_sleigh::runtime::RuntimeSleighFrontend;
 const CODE: u64 = 0x5000_0000;
 const DATA: u64 = 0x5001_0000;
 
-fn x64_machine(code: &[u8], count: u64, interpret: bool) -> Emulator {
+fn x64_machine(code: &[u8], count: u64) -> Emulator {
     let path =
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata/x64_static_printf_malloc.elf");
     let binary = LoadedBinary::from_file(&path).expect("load");
@@ -36,7 +36,6 @@ fn x64_machine(code: &[u8], count: u64, interpret: bool) -> Emulator {
     let mut emu = Emulator::new(state, binary, sleigh, arch, Box::new(LinuxEnv::new()))
         .expect("emulator")
         .with_max_inst(Some(count));
-    emu.force_interpreter = interpret;
     emu.apply_linux_image(info).expect("image");
 
     emu.state.page_map.map_region(CODE, 0x1000, prot::RX, true);
@@ -51,7 +50,7 @@ fn x64_machine(code: &[u8], count: u64, interpret: bool) -> Emulator {
     emu
 }
 
-fn aarch64_machine(code: &[u8], count: u64, interpret: bool) -> Emulator {
+fn aarch64_machine(code: &[u8], count: u64) -> Emulator {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata/aarch64_control_flow.elf");
     let binary = LoadedBinary::from_file(&path).expect("load");
     let mut state = MachineState::new();
@@ -67,7 +66,6 @@ fn aarch64_machine(code: &[u8], count: u64, interpret: bool) -> Emulator {
     let mut emu = Emulator::new(state, binary, sleigh, arch, Box::new(LinuxEnv::new()))
         .expect("emulator")
         .with_max_inst(Some(count));
-    emu.force_interpreter = interpret;
     emu.apply_linux_image(info).expect("image");
 
     emu.state.page_map.map_region(CODE, 0x1000, prot::RX, true);
@@ -113,7 +111,7 @@ fn find_userop_id(map: &BTreeMap<u32, String>, name: &str) -> u32 {
 }
 
 #[test]
-fn aarch64_narrow_and_aliased_neon_views_zero_upper_q_bits_in_both_engines() {
+fn aarch64_narrow_and_aliased_neon_views_zero_upper_q_bits() {
     // 0: ext v0.8b, v0.8b, v0.8b, #3     -> 0x2E00_1800  (64-bit Q=0 self-alias, imm4=3: [14:11]=3)
     // 1: umaxp v1.4h, v1.4h, v2.4h       -> 0x2E62_A421  (64-bit pairwise self-alias Rd=Rn=v1, Rm=v2)
     // 2: rev32 v3.8b, v3.8b              -> 0x2E20_0863  (64-bit rev32 self-alias Rd=Rn=v3)
@@ -175,54 +173,44 @@ fn aarch64_narrow_and_aliased_neon_views_zero_upper_q_bits_in_both_engines() {
         q_inputs[10][i * 4..(i + 1) * 4].copy_from_slice(&val.to_le_bytes());
     }
 
-    let mut jit_results = Vec::new();
-    for interpret in [false, true] {
-        let mut emu = aarch64_machine(&code, words.len() as u64, interpret);
-        for (idx, bytes) in q_inputs.iter().enumerate() {
-            write_reg(&mut emu, &format!("q{idx}"), bytes);
-        }
-        emu.run().expect("run aarch64 neon contract sequence");
-
-        let q0 = read_reg(&mut emu, "q0", 16);
-        assert_eq!(q0, vec![4, 5, 6, 7, 8, 1, 2, 3, 0, 0, 0, 0, 0, 0, 0, 0]);
-
-        let q1 = read_reg(&mut emu, "q1", 16);
-        let mut exp_q1 = [0u8; 16];
-        exp_q1[0..8].copy_from_slice(
-            &[40u16, 30, 55, 100]
-                .into_iter()
-                .flat_map(u16::to_le_bytes)
-                .collect::<Vec<_>>(),
-        );
-        assert_eq!(q1, exp_q1);
-
-        let q3 = read_reg(&mut emu, "q3", 16);
-        assert_eq!(q3, vec![4, 3, 2, 1, 8, 7, 6, 5, 0, 0, 0, 0, 0, 0, 0, 0]);
-
-        let q4 = read_reg(&mut emu, "q4", 16);
-        let mut exp_q4 = [0u8; 16];
-        exp_q4[0..4].copy_from_slice(&3.5f32.to_le_bytes());
-        assert_eq!(q4, exp_q4);
-
-        let q6 = read_reg(&mut emu, "q6", 16);
-        let mut exp_q6 = [0u8; 16];
-        exp_q6[0..2].copy_from_slice(&360u16.to_le_bytes());
-        assert_eq!(q6, exp_q6);
-
-        let q8 = read_reg(&mut emu, "q8", 16);
-        let exp_q8: Vec<u8> = [i16::MIN, i16::MAX, -100, 100, 1, -2, i16::MAX, i16::MIN]
-            .into_iter()
-            .flat_map(i16::to_le_bytes)
-            .collect();
-        assert_eq!(q8, exp_q8);
-
-        let snapshot = vec![q0, q1, q3, q4, q6, q8];
-        if !interpret {
-            jit_results = snapshot;
-        } else {
-            assert_eq!(snapshot, jit_results, "JIT vs interpreter mismatch");
-        }
+    let mut emu = aarch64_machine(&code, words.len() as u64);
+    for (idx, bytes) in q_inputs.iter().enumerate() {
+        write_reg(&mut emu, &format!("q{idx}"), bytes);
     }
+    emu.run().expect("run aarch64 neon contract sequence");
+
+    let q0 = read_reg(&mut emu, "q0", 16);
+    assert_eq!(q0, vec![4, 5, 6, 7, 8, 1, 2, 3, 0, 0, 0, 0, 0, 0, 0, 0]);
+
+    let q1 = read_reg(&mut emu, "q1", 16);
+    let mut exp_q1 = [0u8; 16];
+    exp_q1[0..8].copy_from_slice(
+        &[40u16, 30, 55, 100]
+            .into_iter()
+            .flat_map(u16::to_le_bytes)
+            .collect::<Vec<_>>(),
+    );
+    assert_eq!(q1, exp_q1);
+
+    let q3 = read_reg(&mut emu, "q3", 16);
+    assert_eq!(q3, vec![4, 3, 2, 1, 8, 7, 6, 5, 0, 0, 0, 0, 0, 0, 0, 0]);
+
+    let q4 = read_reg(&mut emu, "q4", 16);
+    let mut exp_q4 = [0u8; 16];
+    exp_q4[0..4].copy_from_slice(&3.5f32.to_le_bytes());
+    assert_eq!(q4, exp_q4);
+
+    let q6 = read_reg(&mut emu, "q6", 16);
+    let mut exp_q6 = [0u8; 16];
+    exp_q6[0..2].copy_from_slice(&360u16.to_le_bytes());
+    assert_eq!(q6, exp_q6);
+
+    let q8 = read_reg(&mut emu, "q8", 16);
+    let exp_q8: Vec<u8> = [i16::MIN, i16::MAX, -100, 100, 1, -2, i16::MAX, i16::MIN]
+        .into_iter()
+        .flat_map(i16::to_le_bytes)
+        .collect();
+    assert_eq!(q8, exp_q8);
 }
 
 #[cfg(target_arch = "aarch64")]
@@ -248,17 +236,15 @@ fn aarch64_native_host_matches_full_128bit_neon_views() {
     }
 
     let ext_code = 0x2E00_1800u32.to_le_bytes();
-    for interpret in [false, true] {
-        let mut emu = aarch64_machine(&ext_code, 1, interpret);
-        write_reg(&mut emu, "q0", &in_ext);
-        emu.run().expect("run ext");
-        let got = read_reg(&mut emu, "q0", 16);
-        assert_eq!(
-            got.as_slice(),
-            &native_ext_out,
-            "native AArch64 host disagrees on full 128b q0 (interpret={interpret})"
-        );
-    }
+    let mut emu = aarch64_machine(&ext_code, 1);
+    write_reg(&mut emu, "q0", &in_ext);
+    emu.run().expect("run ext");
+    let got = read_reg(&mut emu, "q0", 16);
+    assert_eq!(
+        got.as_slice(),
+        &native_ext_out,
+        "native AArch64 host disagrees on full 128b q0"
+    );
 
     // Native part1 + part2 narrowing with pre-poisoned q0
     let mut in_v0 = [0xFFu8; 16];
@@ -294,19 +280,17 @@ fn aarch64_native_host_matches_full_128bit_neon_views() {
     // sqxtn v0.4h, v1.4s = 0x0E61_4820; sqxtn2 v0.8h, v2.4s = 0x4E61_4840
     xtn_code.extend_from_slice(&0x0E61_4820u32.to_le_bytes());
     xtn_code.extend_from_slice(&0x4E61_4840u32.to_le_bytes());
-    for interpret in [false, true] {
-        let mut emu = aarch64_machine(&xtn_code, 2, interpret);
-        write_reg(&mut emu, "q0", &in_v0);
-        write_reg(&mut emu, "q1", &in_v1);
-        write_reg(&mut emu, "q2", &in_v2);
-        emu.run().expect("run sqxtn+sqxtn2");
-        let got = read_reg(&mut emu, "q0", 16);
-        assert_eq!(
-            got.as_slice(),
-            &native_xtn_out,
-            "native AArch64 host disagrees on sqxtn/sqxtn2 (interpret={interpret})"
-        );
-    }
+    let mut emu = aarch64_machine(&xtn_code, 2);
+    write_reg(&mut emu, "q0", &in_v0);
+    write_reg(&mut emu, "q1", &in_v1);
+    write_reg(&mut emu, "q2", &in_v2);
+    emu.run().expect("run sqxtn+sqxtn2");
+    let got = read_reg(&mut emu, "q0", 16);
+    assert_eq!(
+        got.as_slice(),
+        &native_xtn_out,
+        "native AArch64 host disagrees on sqxtn/sqxtn2"
+    );
 }
 
 #[test]
@@ -320,104 +304,102 @@ fn x86_64_legacy_sse_preserves_enclosing_ymm_and_scalar_upper_lanes() {
         0x00, 0xD2, 0x66, 0x0F, 0x3A, 0x0E, 0xDC, 0x55,
     ];
 
-    for interpret in [false, true] {
-        let mut emu = x64_machine(&code, 4, interpret);
-        let has_ymm0 = lookup_reg(&emu, "YMM0").is_some();
+    let mut emu = x64_machine(&code, 4);
+    let has_ymm0 = lookup_reg(&emu, "YMM0").is_some();
 
-        let mut ymm0 = [0xA5u8; 32];
-        ymm0[0..8].copy_from_slice(&(-1.25f64).to_le_bytes());
-        ymm0[8..16].copy_from_slice(&0x1122_3344_5566_7788u64.to_le_bytes());
+    let mut ymm0 = [0xA5u8; 32];
+    ymm0[0..8].copy_from_slice(&(-1.25f64).to_le_bytes());
+    ymm0[8..16].copy_from_slice(&0x1122_3344_5566_7788u64.to_le_bytes());
 
-        let mut ymm1 = [0x5Au8; 32];
-        ymm1[0..4].copy_from_slice(&1.25f32.to_le_bytes());
-        ymm1[4..16].copy_from_slice(&[0xCC; 12]);
+    let mut ymm1 = [0x5Au8; 32];
+    ymm1[0..4].copy_from_slice(&1.25f32.to_le_bytes());
+    ymm1[4..16].copy_from_slice(&[0xCC; 12]);
 
-        let mut xmm2 = [0u8; 16];
-        for i in 0..16 {
-            xmm2[i] = ((15 - i) as u8) & 0x0F;
-        }
-        let mut xmm3 = [0x11u8; 16];
-        let mut xmm4 = [0x22u8; 16];
-        xmm3[0..2].copy_from_slice(&0x1111u16.to_le_bytes());
-        xmm4[0..2].copy_from_slice(&0x2222u16.to_le_bytes());
+    let mut xmm2 = [0u8; 16];
+    for i in 0..16 {
+        xmm2[i] = ((15 - i) as u8) & 0x0F;
+    }
+    let mut xmm3 = [0x11u8; 16];
+    let mut xmm4 = [0x22u8; 16];
+    xmm3[0..2].copy_from_slice(&0x1111u16.to_le_bytes());
+    xmm4[0..2].copy_from_slice(&0x2222u16.to_le_bytes());
 
-        if has_ymm0 {
-            write_reg(&mut emu, "YMM0", &ymm0);
-            write_reg(&mut emu, "YMM1", &ymm1);
-        } else {
-            write_reg(&mut emu, "XMM0", &ymm0[..16]);
-            write_reg(&mut emu, "XMM1", &ymm1[..16]);
-        }
-        write_reg(&mut emu, "XMM2", &xmm2);
-        write_reg(&mut emu, "XMM3", &xmm3);
-        write_reg(&mut emu, "XMM4", &xmm4);
+    if has_ymm0 {
+        write_reg(&mut emu, "YMM0", &ymm0);
+        write_reg(&mut emu, "YMM1", &ymm1);
+    } else {
+        write_reg(&mut emu, "XMM0", &ymm0[..16]);
+        write_reg(&mut emu, "XMM1", &ymm1[..16]);
+    }
+    write_reg(&mut emu, "XMM2", &xmm2);
+    write_reg(&mut emu, "XMM3", &xmm3);
+    write_reg(&mut emu, "XMM4", &xmm4);
 
-        emu.run().expect("run x86 legacy sse sequence");
+    emu.run().expect("run x86 legacy sse sequence");
 
-        let out_xmm0 = read_reg(&mut emu, "XMM0", 16);
-        assert_eq!(&out_xmm0[0..8], &(-2.0f64).to_le_bytes());
+    let out_xmm0 = read_reg(&mut emu, "XMM0", 16);
+    assert_eq!(&out_xmm0[0..8], &(-2.0f64).to_le_bytes());
+    assert_eq!(
+        &out_xmm0[8..16],
+        &0x1122_3344_5566_7788u64.to_le_bytes(),
+        "roundsd corrupted XMM0[127:64]"
+    );
+
+    let out_xmm1 = read_reg(&mut emu, "XMM1", 16);
+    assert_eq!(&out_xmm1[0..4], &2.0f32.to_le_bytes());
+    assert_eq!(
+        &out_xmm1[4..16],
+        &[0xCC; 12],
+        "roundss corrupted XMM1[127:32]"
+    );
+
+    let out_xmm2 = read_reg(&mut emu, "XMM2", 16);
+    let expected_xmm2: Vec<u8> = (0..16).map(|i| xmm2[(xmm2[i] & 0x0F) as usize]).collect();
+    assert_eq!(out_xmm2, expected_xmm2);
+
+    if has_ymm0 {
+        let out_ymm0 = read_reg(&mut emu, "YMM0", 32);
+        let out_ymm1 = read_reg(&mut emu, "YMM1", 32);
         assert_eq!(
-            &out_xmm0[8..16],
-            &0x1122_3344_5566_7788u64.to_le_bytes(),
-            "roundsd corrupted XMM0[127:64]"
+            &out_ymm0[16..32],
+            &[0xA5u8; 16],
+            "legacy roundsd must preserve YMM0[255:128]"
+        );
+        assert_eq!(
+            &out_ymm1[16..32],
+            &[0x5Au8; 16],
+            "legacy roundss must preserve YMM1[255:128]"
         );
 
-        let out_xmm1 = read_reg(&mut emu, "XMM1", 16);
-        assert_eq!(&out_xmm1[0..4], &2.0f32.to_le_bytes());
-        assert_eq!(
-            &out_xmm1[4..16],
-            &[0xCC; 12],
-            "roundss corrupted XMM1[127:32]"
-        );
-
-        let out_xmm2 = read_reg(&mut emu, "XMM2", 16);
-        let expected_xmm2: Vec<u8> = (0..16).map(|i| xmm2[(xmm2[i] & 0x0F) as usize]).collect();
-        assert_eq!(out_xmm2, expected_xmm2);
-
-        if has_ymm0 {
-            let out_ymm0 = read_reg(&mut emu, "YMM0", 32);
-            let out_ymm1 = read_reg(&mut emu, "YMM1", 32);
-            assert_eq!(
-                &out_ymm0[16..32],
-                &[0xA5u8; 16],
-                "legacy roundsd must preserve YMM0[255:128]"
-            );
-            assert_eq!(
-                &out_ymm1[16..32],
-                &[0x5Au8; 16],
-                "legacy roundss must preserve YMM1[255:128]"
-            );
-
-            // Contrast with VEX-128 ZeroUpperTo { full_reg_bytes: 32 } through apply_vector_write.
-            let (sp, off, _) = lookup_reg(&emu, "XMM0").unwrap();
-            let xmm0_vn = Varnode {
-                space_id: sp,
-                offset: off,
-                size: 16,
-                is_constant: false,
-                constant_val: 0,
-            };
-            let slot = VectorRegisterBank::resolve_enclosing_slot(&emu, &xmm0_vn, VectorIsa::X86)
-                .expect("x86 slot");
-            assert!(slot.full_bytes >= 32);
-            let audit = apply_vector_write(
-                &mut emu,
-                &xmm0_vn,
-                &[0x33u8; 16],
-                VectorIsa::X86,
-                UpperBitsPolicy::ZeroUpperTo { full_reg_bytes: 32 },
-            )
-            .expect("vex128 zero-upper");
-            assert_eq!(audit.zeroed_upper_bytes, 16);
-            assert_eq!(&read_reg(&mut emu, "YMM0", 32)[16..32], &[0u8; 16]);
-        }
+        // Contrast with VEX-128 ZeroUpperTo { full_reg_bytes: 32 } through apply_vector_write.
+        let (sp, off, _) = lookup_reg(&emu, "XMM0").unwrap();
+        let xmm0_vn = Varnode {
+            space_id: sp,
+            offset: off,
+            size: 16,
+            is_constant: false,
+            constant_val: 0,
+        };
+        let slot = VectorRegisterBank::resolve_enclosing_slot(&emu, &xmm0_vn, VectorIsa::X86)
+            .expect("x86 slot");
+        assert!(slot.full_bytes >= 32);
+        let audit = apply_vector_write(
+            &mut emu,
+            &xmm0_vn,
+            &[0x33u8; 16],
+            VectorIsa::X86,
+            UpperBitsPolicy::ZeroUpperTo { full_reg_bytes: 32 },
+        )
+        .expect("vex128 zero-upper");
+        assert_eq!(audit.zeroed_upper_bytes, 16);
+        assert_eq!(&read_reg(&mut emu, "YMM0", 32)[16..32], &[0u8; 16]);
     }
 }
 
 #[test]
 fn vector_contract_rejects_unsupported_widths_endianness_and_unknown_policies() {
     // 1. x86 unmodeled widths (32B AVX2 pblendw, 6B odd paddsb, 24B divps) must return false.
-    let mut emu = x64_machine(&[], 1, true);
+    let mut emu = x64_machine(&[], 1);
     let reg_space = emu.state.register_space();
     let base_off = lookup_reg(&emu, "XMM0").unwrap().1;
 
@@ -493,7 +475,7 @@ fn vector_contract_rejects_unsupported_widths_endianness_and_unknown_policies() 
     assert!(describe_vector_op("NEON_ext", 16).is_some());
 
     // 3. AArch64 unmodeled 32B width for NEON_umaxp returns false, AND big-endian refuses.
-    let mut arm_emu = aarch64_machine(&[], 1, true);
+    let mut arm_emu = aarch64_machine(&[], 1);
     let arm_reg_space = arm_emu.state.register_space();
     let q0_off = lookup_reg(&arm_emu, "q0").unwrap().1;
     let umaxp_id = find_userop_id(&arm_emu.userop_map, "NEON_umaxp");

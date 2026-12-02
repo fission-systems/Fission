@@ -39,7 +39,6 @@ fn load(name: &str) -> LoadedBinary {
 
 struct Options {
     args: Vec<String>,
-    interpret: bool,
     max_inst: Option<u64>,
     transfer_limit: Option<usize>,
 }
@@ -48,7 +47,6 @@ impl Options {
     fn args(args: &[&str]) -> Self {
         Self {
             args: args.iter().map(|a| a.to_string()).collect(),
-            interpret: false,
             max_inst: None,
             transfer_limit: None,
         }
@@ -80,7 +78,6 @@ fn capture(name: &str, options: Options) -> (RuntimeTrace, Option<u32>) {
         .expect("emulator")
         .with_max_inst(options.max_inst);
     emulator.apply_linux_image(info).expect("image");
-    emulator.force_interpreter = options.interpret;
     let recorder = options
         .transfer_limit
         .map_or_else(IndirectRecorder::default, IndirectRecorder::with_limit);
@@ -253,17 +250,6 @@ fn replay_and_reimport_are_deterministic() {
             1,
             "no temporary file is left behind"
         );
-    }
-}
-
-#[test]
-fn the_interpreter_and_the_jit_record_the_same_trace() {
-    for (fixture, ..) in FIXTURES {
-        let (compiled, _) = capture(fixture, Options::args(&["other"]));
-        let mut options = Options::args(&["other"]);
-        options.interpret = true;
-        let (interpreted, _) = capture(fixture, options);
-        assert_eq!(compiled, interpreted, "{fixture}");
     }
 }
 

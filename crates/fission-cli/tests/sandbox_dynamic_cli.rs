@@ -173,10 +173,11 @@ fn a_missing_host_loader_is_an_error_not_a_fallback() {
     );
 }
 
-/// The interpreter compiles no translation blocks; the JIT does.
+/// `--interp` is still accepted -- there is only the interpreter now -- and
+/// changes nothing about the run.
 #[test]
-fn interp_runs_without_the_jit() {
-    let jit = report(&["sandbox", CONCOLIC, "--stdin-mock", "A", "--json"]);
+fn interp_is_accepted_and_changes_nothing() {
+    let plain = report(&["sandbox", CONCOLIC, "--stdin-mock", "A", "--json"]);
     let interp = report(&[
         "sandbox",
         CONCOLIC,
@@ -185,12 +186,13 @@ fn interp_runs_without_the_jit() {
         "--interp",
         "--json",
     ]);
-    assert!(
-        jit["metrics"]["tbs_compiled"].as_u64().unwrap() > 0,
-        "{jit}"
+    assert_eq!(plain["exit_code"], 0, "{plain}");
+    assert_eq!(plain["exit_code"], interp["exit_code"]);
+    assert_eq!(
+        plain["metrics"]["instructions"], interp["metrics"]["instructions"],
+        "{plain}\n{interp}"
     );
-    assert_eq!(interp["metrics"]["tbs_compiled"], 0, "{interp}");
-    assert_eq!(interp["exit_code"], 0);
+    assert_eq!(plain["metrics"]["tbs_compiled"], 0, "nothing is compiled");
 }
 
 /// `jmp $` never ends on its own; the wall-clock limit ends it.

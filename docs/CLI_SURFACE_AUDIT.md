@@ -126,7 +126,7 @@ Production reads only (test-only variables omitted).
 |---|---|---|
 | `FISSION_RESOURCE_ROOT`, `FISSION_SIGNATURE_PATH` | `--resource-root`, `--signature-path` | — |
 | `FISSION_CONTRACT` | `--contract` | — |
-| `FISSION_EMU_INTERP`, `FISSION_ENABLE_DYNLINK`, `FISSION_LAZY_BIND`, `FISSION_LD_SO`, `FISSION_LIB_PATH` | `sandbox --interp/--dynlink/--lazy-bind/--ld-so/--lib-path` | — |
+| `FISSION_ENABLE_DYNLINK`, `FISSION_LAZY_BIND`, `FISSION_LD_SO`, `FISSION_LIB_PATH` | `sandbox --dynlink/--lazy-bind/--ld-so/--lib-path` | — |
 | `FISSION_CONFIG` | none | keep env: process-wide, like `--resource-root`'s env form; document it |
 | `FISSION_LOG_LEVEL`, `FISSION_LOG_FILE`, `RUST_LOG` | none | keep env; document |
 | `FISSION_RUST_DECOMP_WORKERS` | none | **flag candidate** (`decomp --all --jobs N`): affects only throughput, output is order-stable |

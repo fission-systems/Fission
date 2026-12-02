@@ -15,15 +15,6 @@ use fission_sleigh::runtime::RuntimeSleighFrontend;
 
 use crate::contract::{CONTRACT_VERSION, EnvSource, Location, ReplayFingerprint};
 
-/// Which execution engine a replay uses.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Engine {
-    /// Cranelift blocks; the production path.
-    Jit,
-    /// The p-code interpreter (single-stepping always uses it).
-    Interpreter,
-}
-
 /// One guest syscall as the OS layer named it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SyscallEvent {
@@ -93,9 +84,6 @@ impl Run {
             return Ok(true);
         }
         let saved = self.emu.max_inst;
-        // Only the interpreter retires exactly the requested number of
-        // instructions; a JIT block can overrun `max_inst` by one.
-        let engine = std::mem::replace(&mut self.emu.force_interpreter, true);
         self.emu.max_inst = Some(step);
         // A breakpoint set for a sink stops the run early; positioning
         // goes on through it.
@@ -108,7 +96,6 @@ impl Run {
             }
         };
         self.emu.max_inst = saved;
-        self.emu.force_interpreter = engine;
         result
     }
 
@@ -186,7 +173,7 @@ impl Program {
             pc_register: String::new(),
             sp_register: String::new(),
         };
-        let run = program.fresh(Engine::Jit)?;
+        let run = program.fresh()?;
         let mut registers: Vec<(u64, u32, String)> = run
             .emu
             .register_map
@@ -204,13 +191,13 @@ impl Program {
     }
 
     /// A new emulator at the initial state, with the input stream seeded.
-    pub fn fresh(&self, engine: Engine) -> Result<Run> {
-        self.fresh_with_input(engine, &self.input)
+    pub fn fresh(&self) -> Result<Run> {
+        self.fresh_with_input(&self.input)
     }
 
     /// [`Self::fresh`] with another input stream: the same binary, image
     /// and environment, a different standard input.
-    pub fn fresh_with_input(&self, engine: Engine, input: &[u8]) -> Result<Run> {
+    pub fn fresh_with_input(&self, input: &[u8]) -> Result<Run> {
         let arch = ArchInfo::from_language_id(&self.language, Some(&self.binary))
             .map_err(|e| anyhow!("no arch info for {}: {e}", self.language))?;
         let mut emu = Emulator::new(
@@ -220,7 +207,6 @@ impl Program {
             arch,
             Box::new(LinuxEnv::new()),
         )?;
-        emu.force_interpreter = engine == Engine::Interpreter;
         emu.apply_linux_image(self.image.clone())?;
         emu.seed_stdin(input);
         emu.set_host_stdout_echo(false);
@@ -242,8 +228,7 @@ impl Program {
             envp: self.args.envp.clone(),
             initial_state_blake3: self.initial_state_blake3.clone(),
             environment_sources,
-            engine: "fission-emulator: JIT for replays, interpreter for the recorded trace"
-                .to_string(),
+            engine: "fission-emulator: p-code interpreter".to_string(),
         }
     }
 

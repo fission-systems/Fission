@@ -9,13 +9,14 @@ use std::collections::BTreeMap;
 pub struct EmulatorMetrics {
     /// Guest instructions retired (same as `Emulator::inst_count` at end of run).
     pub instructions: u64,
-    /// Translation blocks compiled.
+    /// Always 0: blocks were compiled by a JIT the emulator no longer has.
+    /// Kept so the v1 JSON report keeps its shape.
     pub tbs_compiled: u64,
-    /// JIT cache hits (entry into already-compiled TB).
+    /// Block cache hits: a block run without decoding it again.
     pub tbs_cache_hits: u64,
-    /// Hard-chain transfers (when chain table had a host target).
+    /// Always 0 (JIT block chaining); kept for the v1 JSON report.
     pub hard_chains: u64,
-    /// Soft-chain transfers.
+    /// Always 0 (JIT block chaining); kept for the v1 JSON report.
     pub soft_chains: u64,
     /// CallOther dispatches by userop name.
     pub userops: BTreeMap<String, u64>,
@@ -25,7 +26,7 @@ pub struct EmulatorMetrics {
     /// `syscalls` remains keyed by the emulator's canonical x86-64 table.
     #[serde(default)]
     pub guest_syscalls: BTreeMap<u64, u64>,
-    /// Unimplemented P-Code opcodes observed at compile time (no-op lowered).
+    /// P-code opcodes the evaluator met and does not implement (run as no-ops).
     pub unimplemented_opcodes: BTreeMap<String, u64>,
     /// Missing libc / Win32 HLE procedures (name → count). Fake-success returns 0.
     #[serde(default)]
@@ -136,12 +137,9 @@ impl EmulatorMetrics {
             .collect::<Vec<_>>()
             .join(", ");
         format!(
-            "inst={} tbs_compiled={} cache_hits={} hard_chain={} soft_chain={} decode_err={} mem_fault={} unimplemented=[{}] hle_miss={} unk_sys={} exit={:?}",
+            "inst={} cache_hits={} decode_err={} mem_fault={} unimplemented=[{}] hle_miss={} unk_sys={} exit={:?}",
             self.instructions,
-            self.tbs_compiled,
             self.tbs_cache_hits,
-            self.hard_chains,
-            self.soft_chains,
             self.decode_errors,
             self.memory_faults,
             top,
@@ -220,87 +218,6 @@ impl EmulatorMetrics {
         self.check_hle_budget(max_hle_misses, max_unknown_syscalls)?;
         Ok(())
     }
-}
-
-/// Opcodes the JIT currently lowers (for coverage reports).
-pub fn jit_supported_opcodes() -> &'static [PcodeOpcode] {
-    use PcodeOpcode::*;
-    &[
-        Copy,
-        Load,
-        Store,
-        Branch,
-        CBranch,
-        BranchInd,
-        Call,
-        CallInd,
-        CallOther,
-        Return,
-        IntEqual,
-        IntNotEqual,
-        IntSLess,
-        IntSLessEqual,
-        IntLess,
-        IntLessEqual,
-        IntZExt,
-        IntSExt,
-        IntAdd,
-        IntSub,
-        IntCarry,
-        IntSCarry,
-        IntSBorrow,
-        Int2Comp,
-        IntNegate,
-        IntXor,
-        IntAnd,
-        IntOr,
-        IntLeft,
-        IntRight,
-        IntSRight,
-        IntMult,
-        IntDiv,
-        IntSDiv,
-        IntRem,
-        IntSRem,
-        BoolNegate,
-        BoolXor,
-        BoolAnd,
-        BoolOr,
-        FloatEqual,
-        FloatNotEqual,
-        FloatLess,
-        FloatLessEqual,
-        FloatNan,
-        FloatAdd,
-        FloatDiv,
-        FloatMult,
-        FloatSub,
-        FloatNeg,
-        FloatAbs,
-        FloatSqrt,
-        FloatInt2Float,
-        FloatFloat2Float,
-        FloatTrunc,
-        FloatCeil,
-        FloatFloor,
-        FloatRound,
-        MultiEqual,
-        Indirect,
-        Piece,
-        SubPiece,
-        Cast,
-        PtrAdd,
-        PtrSub,
-        SegmentOp,
-        PopCount,
-        LzCount,
-        Extract,
-        Insert,
-    ]
-}
-
-pub fn is_jit_supported(op: PcodeOpcode) -> bool {
-    jit_supported_opcodes().contains(&op)
 }
 
 /// Budget evaluation embedded in a sandbox metrics JSON report.

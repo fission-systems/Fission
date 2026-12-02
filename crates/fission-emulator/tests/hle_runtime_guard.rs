@@ -1,4 +1,4 @@
-//! JIT execution of the supported HLE runtime guard and its failure path.
+//! Execution of the supported HLE runtime guard and its failure path.
 use fission_emulator::os::linux::{DynlinkMode, ProcessArgs, loader};
 use fission_emulator::{MachineState, arch::ArchInfo, core::Emulator, os::LinuxEnv};
 use fission_loader::loader::LoadedBinary;
@@ -38,13 +38,13 @@ fn run(arg: &str) -> Emulator {
 }
 
 #[test]
-fn jit_preserves_guard_and_main_verdict() {
+fn the_guard_preserves_the_main_verdict() {
     let emu = run("normal");
     assert_eq!(emu.exit_code, Some(7));
 }
 
 #[test]
-fn jit_guard_corruption_cannot_resume_after_failure() {
+fn guard_corruption_cannot_resume_after_failure() {
     let emu = run("!");
     assert_eq!(emu.exit_code, Some(134));
 }

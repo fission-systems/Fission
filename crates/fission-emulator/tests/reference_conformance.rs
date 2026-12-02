@@ -1,5 +1,5 @@
 //! Small, deterministic execution cases with expected results independent of
-//! the Fission engines.
+//! the Fission p-code interpreter.
 //!
 //! Reference sources pinned by this matrix:
 //! - Ghidra 12.0.4 P-code execution and operation behavior under
@@ -9,13 +9,13 @@
 //! - QEMU 11.0.2 x86 TCG behavior in `vendor/qemu-11.0.2/target/i386/tcg/`.
 //!
 //! The tests use Fission-owned safe fixtures and fixed expected states. They
-//! do not execute or depend on the vendored tools. The P-code evaluator and
-//! JIT are both checked against those fixed expectations; the test-only
-//! interpreter call does not change runtime engine selection.
+//! do not execute or depend on the vendored tools. The P-code interpreter is
+//! checked against those fixed expectations, both one instruction at a time
+//! through `interpret_translation_block` and over a whole fixture run.
 
+use fission_emulator::block::GuestInsn;
 use fission_emulator::core::Emulator;
 use fission_emulator::interp::InterpExit;
-use fission_emulator::jit::compiler::{GuestInsn, JitCompiler};
 use fission_emulator::os::LinuxEnv;
 use fission_emulator::pcode::state::MachineState;
 use fission_loader::loader::LoadedBinary;
@@ -26,7 +26,6 @@ use std::path::PathBuf;
 const TEST_PC: u64 = 0x1000;
 const TEST_LEN: u32 = 4;
 const REGISTER_SPACE: u64 = 4;
-const UNIQUE_SPACE: u64 = 2;
 
 fn make_emulator() -> Emulator {
     make_emulator_from("x64_static_printf_malloc.elf")
@@ -106,32 +105,6 @@ fn instruction(ops: Vec<PcodeOp>) -> GuestInsn {
     }
 }
 
-fn run_jit(emu: &mut Emulator, insn: &GuestInsn, check_memory_faults: bool) -> u64 {
-    let mut compiler = JitCompiler::new().expect("Cranelift backend");
-    let func = compiler
-        .compile_translation_block(
-            std::slice::from_ref(insn),
-            REGISTER_SPACE,
-            UNIQUE_SPACE,
-            check_memory_faults,
-            &mut Vec::new(),
-        )
-        .expect("compile P-code block");
-    assert!(
-        compiler.unimplemented_ops.is_empty(),
-        "reference case contains unsupported JIT ops: {:?}",
-        compiler.unimplemented_ops
-    );
-    let run: extern "C" fn(*mut Emulator) -> u64 = unsafe { std::mem::transmute(func) };
-    let next_pc = run(emu as *mut Emulator);
-    assert!(
-        compiler.unimplemented_ops.is_empty(),
-        "reference case encountered unsupported JIT ops: {:?}",
-        compiler.unimplemented_ops
-    );
-    next_pc
-}
-
 fn run_interpreter(emu: &mut Emulator, insn: &GuestInsn) -> InterpExit {
     emu.interpret_translation_block(std::slice::from_ref(insn))
         .expect("interpret P-code block")
@@ -155,7 +128,7 @@ fn fallthrough_pc(exit: InterpExit) -> u64 {
 }
 
 #[test]
-fn pcode_integer_boundaries_match_fixed_results_in_both_engines() {
+fn pcode_integer_boundaries_match_fixed_results() {
     // Expected values follow the P-code bit-vector definitions. These rows
     // cover sign extension, shifts at the operand width, signed division,
     // signed comparison, and carry/overflow outputs.
@@ -192,7 +165,7 @@ fn pcode_integer_boundaries_match_fixed_results_in_both_engines() {
         ),
         // A one-byte shift-count value of 0x80 is 128, not zero or 0 modulo
         // the host word size. These catch both 7-bit masking and host-masked
-        // JIT shift counts.
+        // shift counts.
         op(
             PcodeOpcode::IntLeft,
             Some(reg(0x190, 1)),
@@ -230,13 +203,10 @@ fn pcode_integer_boundaries_match_fixed_results_in_both_engines() {
         ),
     ]);
 
-    let mut jit = make_emulator();
-    let jit_pc = run_jit(&mut jit, &insn, false);
     let mut interpreted = make_emulator();
     let interp_pc = fallthrough_pc(run_interpreter(&mut interpreted, &insn));
 
-    assert_eq!(jit_pc, TEST_PC + u64::from(TEST_LEN));
-    assert_eq!(interp_pc, jit_pc);
+    assert_eq!(interp_pc, TEST_PC + u64::from(TEST_LEN));
     for (offset, size, expected) in [
         (0x0F0, 4, 0x5566_7788),           // COPY truncates to the output width
         (0x100, 8, 0xFFFF_FFFF_FFFF_FF80), // sext i8(-128) -> i64
@@ -252,10 +222,10 @@ fn pcode_integer_boundaries_match_fixed_results_in_both_engines() {
         (0x150, 1, 1),                     // u8(255) + u8(1) carries
         (0x160, 1, 1),                     // i8(127) + i8(1) overflows
     ] {
-        assert_eq!(read_value(&mut jit, REGISTER_SPACE, offset, size), expected);
         assert_eq!(
             read_value(&mut interpreted, REGISTER_SPACE, offset, size),
-            expected
+            expected,
+            "register offset {offset:#x}"
         );
     }
 }
@@ -272,12 +242,9 @@ fn absolute_conditional_branch_has_the_expected_target_and_fallthrough() {
             op(PcodeOpcode::Copy, Some(reg(0, 8)), vec![imm(0xBAD, 8)]),
         ]);
 
-        let mut jit = make_emulator();
-        assert_eq!(run_jit(&mut jit, &insn, false), expected_pc);
         let mut interpreted = make_emulator();
         let interp_pc = fallthrough_pc(run_interpreter(&mut interpreted, &insn));
         assert_eq!(interp_pc, expected_pc);
-        assert_eq!(read_value(&mut jit, REGISTER_SPACE, 0, 8), expected_r0);
         assert_eq!(
             read_value(&mut interpreted, REGISTER_SPACE, 0, 8),
             expected_r0
@@ -286,60 +253,29 @@ fn absolute_conditional_branch_has_the_expected_target_and_fallthrough() {
 }
 
 #[test]
-fn partial_width_store_preserves_adjacent_memory_bytes_in_both_engines() {
-    let mut jit = make_emulator();
+fn partial_width_store_preserves_adjacent_memory_bytes() {
     let mut interpreted = make_emulator();
-    let jit_ram = jit.state.ram_space();
-    let interp_ram = interpreted.state.ram_space();
-    let jit_addr = jit.read_stack_pointer() - 0x40;
-    let interp_addr = interpreted.read_stack_pointer() - 0x40;
+    let ram = interpreted.state.ram_space();
+    let addr = interpreted.read_stack_pointer() - 0x40;
     let initial = [0x11, 0x22, 0x33, 0x44];
-    jit.state
-        .write_space(jit_ram, jit_addr, &initial)
-        .expect("seed JIT stack bytes");
     interpreted
         .state
-        .write_space(interp_ram, interp_addr, &initial)
-        .expect("seed interpreter stack bytes");
+        .write_space(ram, addr, &initial)
+        .expect("seed stack bytes");
 
     let insn = instruction(vec![op(
         PcodeOpcode::Store,
         None,
-        vec![
-            imm(jit_ram as i64, 4),
-            imm(jit_addr as i64, 8),
-            imm(0xBEEF, 2),
-        ],
-    )]);
-    let interp_insn = instruction(vec![op(
-        PcodeOpcode::Store,
-        None,
-        vec![
-            imm(interp_ram as i64, 4),
-            imm(interp_addr as i64, 8),
-            imm(0xBEEF, 2),
-        ],
+        vec![imm(ram as i64, 4), imm(addr as i64, 8), imm(0xBEEF, 2)],
     )]);
 
     assert_eq!(
-        run_jit(&mut jit, &insn, true),
+        fallthrough_pc(run_interpreter(&mut interpreted, &insn)),
         TEST_PC + u64::from(TEST_LEN)
     );
     assert_eq!(
-        fallthrough_pc(run_interpreter(&mut interpreted, &interp_insn)),
-        TEST_PC + u64::from(TEST_LEN)
-    );
-    let expected = [0xEF, 0xBE, 0x33, 0x44];
-    assert_eq!(
-        jit.state.read_space(jit_ram, jit_addr, 4).unwrap(),
-        expected
-    );
-    assert_eq!(
-        interpreted
-            .state
-            .read_space(interp_ram, interp_addr, 4)
-            .unwrap(),
-        expected
+        interpreted.state.read_space(ram, addr, 4).unwrap(),
+        [0xEF, 0xBE, 0x33, 0x44]
     );
 }
 
@@ -348,27 +284,24 @@ fn x86_64_fixture_matches_its_expected_branch_and_memory_results() {
     // This repository-owned freestanding fixture reads one byte, compares it
     // with 'A', and exits 0 for 'A' or 1 otherwise. The expected status,
     // RDI value, and byte at the guest stack pointer are independent of the
-    // P-code evaluator and JIT implementations. Unicorn's x86 test_x86.py and
+    // P-code interpreter implementation. Unicorn's x86 test_x86.py and
     // QEMU 11.0.2's target/i386/tcg/translate.c are the pinned ISA references.
     for (input, expected_status) in [(b'A', 0), (b'B', 1)] {
-        for force_interpreter in [false, true] {
-            let mut emu = make_emulator_from("x64_concolic_branch_sys.elf");
-            emu.force_interpreter = force_interpreter;
-            emu.max_inst = Some(1_000);
-            emu.seed_stdin(&[input]);
-            emu.run().expect("run safe conformance fixture");
+        let mut emu = make_emulator_from("x64_concolic_branch_sys.elf");
+        emu.max_inst = Some(1_000);
+        emu.seed_stdin(&[input]);
+        emu.run().expect("run safe conformance fixture");
 
-            assert_eq!(emu.exit_code, Some(expected_status));
-            assert_eq!(
-                emu.read_register_u64("RDI").unwrap(),
-                u64::from(expected_status)
-            );
-            let stack_pointer = emu.read_stack_pointer();
-            let ram = emu.state.ram_space();
-            assert_eq!(
-                emu.state.read_space(ram, stack_pointer, 1).unwrap(),
-                [input]
-            );
-        }
+        assert_eq!(emu.exit_code, Some(expected_status));
+        assert_eq!(
+            emu.read_register_u64("RDI").unwrap(),
+            u64::from(expected_status)
+        );
+        let stack_pointer = emu.read_stack_pointer();
+        let ram = emu.state.ram_space();
+        assert_eq!(
+            emu.state.read_space(ram, stack_pointer, 1).unwrap(),
+            [input]
+        );
     }
 }

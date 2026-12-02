@@ -323,7 +323,7 @@ fn blocked_and_resumed_futex_and_exit_preserve_task_correlated_outcomes() {
 }
 
 #[test]
-fn hle_supported_calls_and_hle_misses_are_distinguished_on_run_and_jit_traps() {
+fn hle_supported_calls_and_hle_misses_are_distinguished() {
     // 1. Supported dynamic AArch64 `puts` via HLE trap -> Succeeded / ModeledGuest.
     let mut a64_emu = load_linux_emulator("aarch64_dyn_import.elf");
     a64_emu.add_observer(Box::new(BehaviorLog::new()));

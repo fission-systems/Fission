@@ -2,8 +2,8 @@
 //!
 //! SLEIGH folds a RIP-relative or absolute address into a constant, so
 //! `mov byte [rip+d], 1` lifts to a COPY into a RAM varnode, never a STORE.
-//! The JIT reported such accesses from its space callbacks; the interpreter
-//! reported only LOAD and STORE, and `verify`'s harness, which learns what
+//! The interpreter once reported only LOAD and STORE (the JIT reported every
+//! access from its space callbacks), and `verify`'s harness, which learns what
 //! the machine wrote from these events, then saw it leave a global untouched
 //! (three false divergences on the musl -O2 verify-gate fixtures).
 
@@ -53,7 +53,7 @@ impl Observer for MemLog {
     }
 }
 
-fn run(interpret: bool) -> Vec<(u64, u32, bool, u64)> {
+fn run() -> Vec<(u64, u32, bool, u64)> {
     // Only here to resolve an x86-64 frontend; none of its code runs.
     let path =
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata/x64_static_printf_malloc.elf");
@@ -81,7 +81,6 @@ fn run(interpret: bool) -> Vec<(u64, u32, bool, u64)> {
     let mut emu = Emulator::new(state, binary, sleigh, arch, Box::new(BareMetalEnv::new()))
         .expect("emulator")
         .with_max_inst(Some(100));
-    emu.force_interpreter = interpret;
     emu.pc = CODE;
     emu.write_register_u64("RSP", STACK_TOP - 0x2000).unwrap();
     emu.add_observer(Box::new(MemLog::default()));
@@ -97,15 +96,13 @@ fn run(interpret: bool) -> Vec<(u64, u32, bool, u64)> {
 
 #[test]
 fn a_constant_address_write_and_read_are_both_reported() {
-    for interpret in [true, false] {
-        let log = run(interpret);
-        assert!(
-            log.contains(&(DATA, 1, true, 1)),
-            "the write of 1 to the global was not reported (interpreter={interpret}): {log:x?}"
-        );
-        assert!(
-            log.contains(&(DATA, 1, false, 1)),
-            "the read back of the global was not reported (interpreter={interpret}): {log:x?}"
-        );
-    }
+    let log = run();
+    assert!(
+        log.contains(&(DATA, 1, true, 1)),
+        "the write of 1 to the global was not reported: {log:x?}"
+    );
+    assert!(
+        log.contains(&(DATA, 1, false, 1)),
+        "the read back of the global was not reported: {log:x?}"
+    );
 }

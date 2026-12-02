@@ -109,25 +109,6 @@ fn smoke_concolic_gate_stops_on_tainted_branch() {
     );
 }
 
-/// With force_interpreter enabled, interpreter must also stop on tainted CBranch and populate sym_events.
-#[test]
-fn smoke_concolic_gate_stops_on_tainted_branch_interpreter() {
-    let mut emu = load_emu(b"A", true).unwrap_or_else(|e| panic!("{e:#}"));
-    emu.force_interpreter = true;
-    emu.run().unwrap_or_else(|e| panic!("run: {e:#}"));
-    assert!(
-        emu.sym_stop_requested || !emu.sym_events.is_empty(),
-        "expected interpreter gate stop or events; metrics={}",
-        emu.metrics.summary_line()
-    );
-    assert!(
-        !emu.sym_events.is_empty(),
-        "expected at least one SymBranch under interpreter; metrics={}",
-        emu.metrics.summary_line()
-    );
-}
-
-/// Verify DirectedSearch discovers target even if in deadended (immediate exit) or via breakpoint.
 #[test]
 fn smoke_directed_search_finds_target() {
     use fission_emulator::sym::SimulationManager;

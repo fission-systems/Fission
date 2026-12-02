@@ -185,11 +185,15 @@ fn selecting_the_stack_already_selected_changes_nothing() {
 
 #[test]
 fn an_architecture_with_no_isa_mode_is_left_alone() {
-    // `setISAMode` flushes every compiled block when the mode changes, so it
+    // `setISAMode` flushes every cached block when the mode changes, so it
     // must be inert where there is no mode to change -- x86 has no
     // `ISAModeSwitch` register and no `TMode` context field.
     let mut emu = emulator();
-    let before = emu.metrics.tbs_compiled;
+    let before = emu.block_cache.epoch();
     assert!(answer_processor_userop(&mut emu, "setISAMode", &[]));
-    assert_eq!(emu.metrics.tbs_compiled, before);
+    assert_eq!(
+        emu.block_cache.epoch(),
+        before,
+        "the block cache was flushed"
+    );
 }

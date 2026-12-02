@@ -7,7 +7,7 @@
 //! Responsibilities:
 //! - track mapped virtual regions and per-page protections
 //! - gate access checks for R/W/X
-//! - surface executable-page writes for SMC (JIT cache invalidation)
+//! - surface executable-page writes for SMC (block cache invalidation)
 
 use serde::{Deserialize, Serialize};
 
