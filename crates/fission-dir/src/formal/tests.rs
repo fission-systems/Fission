@@ -1,0 +1,1285 @@
+//! Tests for the Lean obligation exporter and checker.
+//!
+//! The tests without Lean check what the exporter states and refuses, and
+//! how the checker classifies comparator's output. The tests marked
+//! `#[ignore = "needs Lean ..."]` run Lean itself; `formal/README.md` says
+//! how to install the toolchain, and `FISSION_LAKE` points them at a `lake`
+//! other than `~/.elan/bin/lake`.
+
+use super::*;
+use crate::native::evaluate_expression;
+use crate::product::{
+    CandidateSemantics, DirReconstructor, ObservedLocation, PcodeFoundation, PcodeNativeExpr as E,
+    PcodeNativeRegion, PcodeRegionSelection,
+};
+use fission_pcode_ir::pcode::optimizer::OptimizationRules;
+use fission_pcode_ir::{PcodeBasicBlock, PcodeFunction, PcodeOp, PcodeOpcode, Varnode};
+use std::collections::BTreeMap;
+use std::sync::Mutex;
+use std::time::Instant;
+
+use PcodeNativeBinaryOp as B;
+
+fn input(index: usize, bits: u32) -> E {
+    E::Input { index, bits }
+}
+fn constant(value: u64, bits: u32) -> E {
+    E::Constant { value, bits }
+}
+fn bin(op: PcodeNativeBinaryOp, left: E, right: E, bits: u32) -> E {
+    E::Binary {
+        op,
+        left: Box::new(left),
+        right: Box::new(right),
+        bits,
+    }
+}
+fn mask(bits: u32) -> u64 {
+    if bits >= 64 {
+        u64::MAX
+    } else {
+        (1u64 << bits) - 1
+    }
+}
+
+/// `x0 << 2 == x0 * 4` at 32 bits: true, and closed by the kernel prover.
+fn shift_is_multiply() -> ProofObligation {
+    ProofObligation {
+        description: "x << 2 == x * 4".into(),
+        input_bits: vec![32],
+        lhs: bin(B::ShiftLeft, input(0, 32), constant(2, 32), 32),
+        rhs: bin(B::Multiply, input(0, 32), constant(4, 32), 32),
+        artifact_digest: digest(b"shift_is_multiply"),
+    }
+}
+
+/// `(x ^ y) + 2 * (x & y) == x + y` at 32 bits: true, but it mixes bitwise
+/// and arithmetic operations, which only bit-blasting decides.
+fn mixed_boolean_arithmetic() -> ProofObligation {
+    let (x, y) = (input(0, 32), input(1, 32));
+    ProofObligation {
+        description: "(x ^ y) + 2 * (x & y) == x + y".into(),
+        input_bits: vec![32, 32],
+        lhs: bin(
+            B::Add,
+            bin(B::BitXor, x.clone(), y.clone(), 32),
+            bin(
+                B::Multiply,
+                constant(2, 32),
+                bin(B::BitAnd, x.clone(), y.clone(), 32),
+                32,
+            ),
+            32,
+        ),
+        rhs: bin(B::Add, x, y, 32),
+        artifact_digest: digest(b"mixed_boolean_arithmetic"),
+    }
+}
+
+/// `x | 0x80 == x` at 8 bits: false (`x = 0` is a counterexample).
+fn false_claim() -> ProofObligation {
+    ProofObligation {
+        description: "x | 0x80 == x".into(),
+        input_bits: vec![8],
+        lhs: bin(B::BitOr, input(0, 8), constant(0x80, 8), 8),
+        rhs: input(0, 8),
+        artifact_digest: digest(b"false_claim"),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Without Lean
+// ---------------------------------------------------------------------------
+
+#[test]
+fn export_is_deterministic_and_binds_the_artifact() {
+    let obligation = shift_is_multiply();
+    let first = export_challenge(&obligation).unwrap();
+    let second = export_challenge(&obligation.clone()).unwrap();
+    assert_eq!(first, second);
+    assert_eq!(first.statement_digest, digest(first.source.as_bytes()));
+    assert!(
+        first
+            .source
+            .contains("theorem obligation : ∀ (x0 : BitVec 32), lhs x0 = rhs x0 := by\n  sorry\n")
+    );
+    assert!(
+        first
+            .source
+            .contains("(Fission.PCode.shl x0 (0x2#32) : BitVec 32)")
+    );
+
+    let mut other = obligation.clone();
+    other.artifact_digest = digest(b"another artifact");
+    let moved = export_challenge(&other).unwrap();
+    assert_ne!(moved.statement_digest, first.statement_digest);
+
+    let mut described = obligation;
+    described.description = "a different description".into();
+    assert_ne!(
+        export_challenge(&described).unwrap().statement_digest,
+        first.statement_digest
+    );
+}
+
+#[test]
+fn constants_are_masked_to_their_width_and_closed_claims_have_no_binders() {
+    let obligation = ProofObligation {
+        description: "constant".into(),
+        input_bits: vec![],
+        lhs: constant(0x1ff, 8),
+        rhs: constant(u64::MAX, 8),
+        artifact_digest: digest(b"constant"),
+    };
+    let challenge = export_challenge(&obligation).unwrap();
+    assert!(
+        challenge
+            .source
+            .contains("def lhs : BitVec 8 :=\n  (0xff#8)\n")
+    );
+    assert!(
+        challenge
+            .source
+            .contains("def rhs : BitVec 8 :=\n  (0xff#8)\n")
+    );
+    assert!(
+        challenge
+            .source
+            .contains("theorem obligation : lhs = rhs := by\n")
+    );
+    let wide = ProofObligation {
+        lhs: constant(u64::MAX, 64),
+        rhs: constant(u64::MAX, 64),
+        ..obligation
+    };
+    assert!(
+        export_challenge(&wide)
+            .unwrap()
+            .source
+            .contains("(0xffffffffffffffff#64)")
+    );
+}
+
+#[test]
+fn a_description_cannot_end_the_header_comment() {
+    let mut obligation = shift_is_multiply();
+    obligation.description = "-/ axiom cheat : False /-".into();
+    let challenge = export_challenge(&obligation).unwrap();
+    let header_end = challenge.source.find("-/\nimport FissionFormal").unwrap();
+    assert_eq!(challenge.source[..header_end].matches("-/").count(), 0);
+}
+
+#[test]
+fn export_refuses_what_it_cannot_state() {
+    let base = shift_is_multiply();
+    let with = |lhs: E, rhs: E, input_bits: Vec<u32>| ProofObligation {
+        lhs,
+        rhs,
+        input_bits,
+        ..base.clone()
+    };
+    let cases = [
+        (
+            with(
+                E::Unary {
+                    op: crate::product::PcodeNativeUnaryOp::PopCount,
+                    value: Box::new(input(0, 32)),
+                    bits: 32,
+                },
+                input(0, 32),
+                vec![32],
+            ),
+            ExportError::Unsupported("PopCount"),
+        ),
+        (
+            with(input(0, 32), input(0, 32), vec![0]),
+            ExportError::WidthRange(0),
+        ),
+        (
+            with(constant(0, 65), constant(0, 65), vec![]),
+            ExportError::WidthRange(65),
+        ),
+        (
+            with(input(1, 32), input(1, 32), vec![32]),
+            ExportError::UnknownInput(1),
+        ),
+        (
+            with(input(0, 16), input(0, 16), vec![32]),
+            ExportError::InputWidth {
+                index: 0,
+                declared: 32,
+                used: 16,
+            },
+        ),
+        (
+            with(
+                bin(B::Add, input(0, 32), constant(1, 16), 32),
+                input(0, 32),
+                vec![32],
+            ),
+            ExportError::OperandWidths {
+                op: "add",
+                left: 32,
+                right: 16,
+                result: 32,
+            },
+        ),
+        (
+            with(
+                bin(B::Equal, input(0, 32), constant(1, 16), 1),
+                constant(0, 1),
+                vec![32],
+            ),
+            ExportError::OperandWidths {
+                op: "eq",
+                left: 32,
+                right: 16,
+                result: 1,
+            },
+        ),
+        (
+            with(input(0, 32), constant(0, 16), vec![32]),
+            ExportError::SideWidths { lhs: 32, rhs: 16 },
+        ),
+    ];
+    for (obligation, expected) in cases {
+        assert_eq!(export_challenge(&obligation), Err(expected));
+    }
+}
+
+#[test]
+fn a_stale_manifest_is_reported_before_any_tool_runs() {
+    // The lake path does not exist: reaching the tool checks would report
+    // `ToolMissing`, so `Stale` shows the check came first.
+    let checker = LeanChecker {
+        formal_dir: PathBuf::from("/nonexistent/formal"),
+        lake: PathBuf::from("/nonexistent/lake"),
+        timeout: Duration::from_secs(1),
+    };
+    let obligation = shift_is_multiply();
+    let challenge = export_challenge(&obligation).unwrap();
+    let manifest = ProofManifest::for_challenge(&challenge, &obligation, AxiomProfile::Strict);
+    let solution = Prover::Kernel.solve(&challenge);
+
+    let mut moved = obligation.clone();
+    moved.artifact_digest = digest(b"the artifact changed");
+    assert_eq!(checker.check(&moved, &manifest, &solution), Verdict::Stale);
+
+    let mut changed = obligation.clone();
+    changed.rhs = bin(B::Multiply, input(0, 32), constant(5, 32), 32);
+    assert_eq!(
+        checker.check(&changed, &manifest, &solution),
+        Verdict::Stale
+    );
+
+    for edit in [
+        |m: &mut ProofManifest| m.semantics_version = "fission-pcode-semantics/1".into(),
+        |m: &mut ProofManifest| m.toolchain = "leanprover/lean4:v4.35.0".into(),
+    ] {
+        let mut old = manifest.clone();
+        edit(&mut old);
+        assert_eq!(checker.check(&obligation, &old, &solution), Verdict::Stale);
+    }
+
+    assert!(matches!(
+        checker.check(&obligation, &manifest, &solution),
+        Verdict::ToolMissing(_)
+    ));
+}
+
+#[test]
+fn comparator_config_names_the_theorem_and_the_strict_axioms() {
+    let config = comparator_config(AxiomProfile::Strict);
+    assert_eq!(
+        config,
+        "{\"challenge_module\": \"Challenge\", \"solution_module\": \"Solution\", \
+         \"theorem_names\": [\"Fission.Obligation.obligation\"], \
+         \"permitted_axioms\": [\"propext\", \"Quot.sound\", \"Classical.choice\"]}\n"
+    );
+}
+
+#[test]
+fn classify_keeps_the_outcomes_apart() {
+    // Output lines as comparator 4.36 prints them.
+    assert_eq!(
+        classify(Some(0), "Your solution is okay!\n"),
+        Verdict::Proved
+    );
+    assert_eq!(classify(Some(124), ""), Verdict::Timeout);
+    assert_eq!(classify(Some(137), ""), Verdict::Timeout);
+    let reason = |verdict: Verdict| match verdict {
+        Verdict::Rejected { reason, .. } => reason,
+        other => panic!("expected a rejection, got {other:?}"),
+    };
+    assert_eq!(
+        reason(classify(
+            Some(1),
+            "error: Illegal axiom detected: 'sorryAx'\n"
+        )),
+        Rejection::IllegalAxiom("sorryAx".into())
+    );
+    assert_eq!(
+        reason(classify(
+            Some(1),
+            "error: Const does not match between challenge and target 'Fission.Obligation.lhs'\n"
+        )),
+        Rejection::StatementMismatch
+    );
+    assert_eq!(
+        reason(classify(
+            Some(1),
+            "error: Challenge and solution theorem statement do not match: 'Fission.Obligation.obligation'\n"
+        )),
+        Rejection::StatementMismatch
+    );
+    assert_eq!(
+        reason(classify(
+            Some(1),
+            "error: Solution.lean:20:3: unknown tactic\nerror: build failed\n"
+        )),
+        Rejection::BuildFailed
+    );
+    assert_eq!(
+        reason(classify(Some(1), "something unexpected\n")),
+        Rejection::Other
+    );
+    // A zero exit that still printed an error is not a proof.
+    assert!(matches!(
+        classify(Some(0), "error: Illegal axiom detected: 'x'\n"),
+        Verdict::Rejected { .. }
+    ));
+    assert!(matches!(classify(None, ""), Verdict::Rejected { .. }));
+}
+
+// ---------------------------------------------------------------------------
+// Expressions: random ones, and Fission's own rewrites
+// ---------------------------------------------------------------------------
+
+/// xorshift64*, so every run sees the same cases.
+struct Rng(u64);
+impl Rng {
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 >> 12;
+        self.0 ^= self.0 << 25;
+        self.0 ^= self.0 >> 27;
+        self.0.wrapping_mul(0x2545_f491_4f6c_dd1d)
+    }
+    fn below(&mut self, n: u64) -> u64 {
+        self.next() % n
+    }
+    fn pick<T: Copy>(&mut self, items: &[T]) -> T {
+        items[self.below(items.len() as u64) as usize]
+    }
+    /// A value of `bits` bits, biased towards the edges.
+    fn value(&mut self, bits: u32) -> u64 {
+        let m = mask(bits);
+        let edge = [
+            0,
+            1,
+            2,
+            m,
+            m >> 1,
+            (m >> 1) + 1,
+            u64::from(bits),
+            u64::from(bits) - 1,
+        ];
+        if self.below(3) == 0 {
+            self.pick(&edge) & m
+        } else {
+            self.next() & m
+        }
+    }
+}
+
+/// Widths the generator uses: byte widths as Verify produces them, plus the
+/// 1-bit width of comparisons and an odd width to exercise the masks.
+const WIDTHS: [u32; 6] = [1, 7, 8, 16, 32, 64];
+
+/// A random well-formed expression of `bits` bits.
+fn random_expr(rng: &mut Rng, bits: u32, depth: u32, inputs: &mut Vec<u32>) -> E {
+    if depth == 0 || rng.below(4) == 0 {
+        let existing: Vec<usize> = (0..inputs.len()).filter(|&i| inputs[i] == bits).collect();
+        return if rng.below(2) == 0 && (!existing.is_empty() || inputs.len() < 3) {
+            let index = if existing.is_empty() || (inputs.len() < 3 && rng.below(3) == 0) {
+                inputs.push(bits);
+                inputs.len() - 1
+            } else {
+                existing[rng.below(existing.len() as u64) as usize]
+            };
+            input(index, bits)
+        } else {
+            constant(rng.value(bits), bits)
+        };
+    }
+    let d = depth - 1;
+    match rng.below(4) {
+        0 => {
+            let op = rng.pick(&[
+                B::Add,
+                B::Subtract,
+                B::Multiply,
+                B::BitAnd,
+                B::BitOr,
+                B::BitXor,
+            ]);
+            bin(
+                op,
+                random_expr(rng, bits, d, inputs),
+                random_expr(rng, bits, d, inputs),
+                bits,
+            )
+        }
+        1 => {
+            let op = rng.pick(&[
+                B::Equal,
+                B::NotEqual,
+                B::UnsignedLess,
+                B::UnsignedLessEqual,
+                B::SignedLess,
+                B::SignedLessEqual,
+            ]);
+            let w = rng.pick(&WIDTHS);
+            bin(
+                op,
+                random_expr(rng, w, d, inputs),
+                random_expr(rng, w, d, inputs),
+                bits,
+            )
+        }
+        2 => {
+            let op = rng.pick(&[B::ShiftLeft, B::ShiftRightLogical]);
+            let w = rng.pick(&WIDTHS);
+            let count = if rng.below(2) == 0 {
+                constant(rng.below(u64::from(bits) + 3), w)
+            } else {
+                random_expr(rng, w, d, inputs)
+            };
+            bin(op, random_expr(rng, bits, d, inputs), count, bits)
+        }
+        _ => {
+            let w = rng.pick(&WIDTHS);
+            let op = match rng.below(3) {
+                0 => PcodeNativeConvertOp::ZeroExtend,
+                1 => PcodeNativeConvertOp::SignExtend,
+                _ => PcodeNativeConvertOp::Truncate {
+                    lsb_bits: rng.below(u64::from(w) + 2) as u32,
+                },
+            };
+            E::Convert {
+                op,
+                value: Box::new(random_expr(rng, w, d, inputs)),
+                bits,
+            }
+        }
+    }
+}
+
+const VALUE_SPACE: u64 = 2;
+
+fn register(offset: u64, size: u32) -> Varnode {
+    Varnode {
+        space_id: VALUE_SPACE,
+        offset,
+        size,
+        is_constant: false,
+        constant_val: 0,
+    }
+}
+
+/// Verify's reconstruction of the single operation `op`.
+fn reconstruct(op: &PcodeOp) -> Result<PcodeNativeRegion, String> {
+    let out = op.output.clone().ok_or("no output")?;
+    let function = PcodeFunction {
+        blocks: vec![PcodeBasicBlock {
+            index: 0,
+            start_address: 0x401000,
+            successors: Vec::new(),
+            ops: vec![op.clone()],
+        }],
+    };
+    let selection = PcodeRegionSelection {
+        block_index: 0,
+        first_op: 0,
+        op_count: 1,
+        output: ObservedLocation {
+            space_id: out.space_id,
+            offset: out.offset,
+            size: out.size,
+        },
+    };
+    let foundation = PcodeFoundation::new(0x401000, function).map_err(|e| e.to_string())?;
+    let candidates = crate::native::PcodeNativeReconstructor::new(selection, [VALUE_SPACE])
+        .reconstruct(&foundation)
+        .map_err(|e| e.to_string())?;
+    match candidates.into_iter().next().map(|c| c.semantics) {
+        Some(CandidateSemantics::PcodeNativeRegion(region)) => Ok(region),
+        other => Err(format!("unexpected candidate {other:?}")),
+    }
+}
+
+/// Renumber `expr`'s inputs through `map`.
+fn renumber(expr: &E, map: &[usize]) -> E {
+    match expr {
+        E::Input { index, bits } => input(map[*index], *bits),
+        E::Constant { .. } => expr.clone(),
+        E::Binary {
+            op,
+            left,
+            right,
+            bits,
+        } => bin(*op, renumber(left, map), renumber(right, map), *bits),
+        E::Convert { op, value, bits } => E::Convert {
+            op: *op,
+            value: Box::new(renumber(value, map)),
+            bits: *bits,
+        },
+        E::Unary { op, value, bits } => E::Unary {
+            op: *op,
+            value: Box::new(renumber(value, map)),
+            bits: *bits,
+        },
+    }
+}
+
+/// The obligation that `rewritten` computes what `original` computes, both
+/// reconstructed by Verify. The two share input numbering by location.
+fn rewrite_obligation(original: &PcodeOp, rewritten: &PcodeOp) -> Result<ProofObligation, String> {
+    let before = reconstruct(original)?;
+    let after = reconstruct(rewritten)?;
+    let map = after
+        .inputs
+        .iter()
+        .map(|input| {
+            before
+                .inputs
+                .iter()
+                .position(|b| b.location() == input.location())
+                .ok_or_else(|| format!("rewrite reads {} which the original does not", input.name))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let artifact = format!("{original:?} => {rewritten:?}");
+    Ok(ProofObligation {
+        description: format!(
+            "OptimizationRules::try_optimize: {:?} => {:?}",
+            original.opcode, rewritten.opcode
+        ),
+        input_bits: before.inputs.iter().map(|i| i.size() * 8).collect(),
+        lhs: before.expression,
+        rhs: renumber(&after.expression, &map),
+        artifact_digest: digest(artifact.as_bytes()),
+    })
+}
+
+/// Operand shapes for one binary operation at `size` bytes.
+fn operand_shapes(opcode: PcodeOpcode, size: u32) -> Vec<(Varnode, Varnode)> {
+    let bits = size * 8;
+    let m = mask(bits);
+    let x = register(0x10, size);
+    let y = register(0x20, size);
+    let c = |v: u64| Varnode::constant(v as i64, size);
+    let mut interesting = vec![
+        0,
+        1,
+        2,
+        m,
+        m >> 1,
+        (m >> 1) + 1,
+        u64::from(bits - 1),
+        u64::from(bits),
+        0x5a5a_5a5a_5a5a_5a5a & m,
+    ];
+    if matches!(
+        opcode,
+        PcodeOpcode::BoolAnd | PcodeOpcode::BoolOr | PcodeOpcode::BoolXor
+    ) {
+        interesting = vec![0, 1];
+    }
+    let mut shapes = vec![(x.clone(), y.clone()), (x.clone(), x.clone())];
+    for &v in &interesting {
+        shapes.push((x.clone(), c(v)));
+        shapes.push((c(v), x.clone()));
+    }
+    // Constant folding: a sample of pairs, the same for every run.
+    for (i, &a) in interesting.iter().enumerate() {
+        for &b in interesting.iter().skip(i % 3).step_by(3) {
+            shapes.push((c(a), c(b)));
+        }
+    }
+    shapes
+}
+
+struct Rewrite {
+    original: PcodeOp,
+    rewritten: PcodeOp,
+}
+
+/// Every rewrite `OptimizationRules::try_optimize` makes on the operand
+/// shapes above, and the operations it rewrote that Verify cannot
+/// reconstruct (by reason).
+fn optimizer_rewrites() -> (Vec<(Rewrite, ProofObligation)>, BTreeMap<String, usize>) {
+    let rules = OptimizationRules::new();
+    let mut out = Vec::new();
+    let mut skipped = BTreeMap::new();
+    let opcodes = [
+        PcodeOpcode::IntXor,
+        PcodeOpcode::IntAnd,
+        PcodeOpcode::IntOr,
+        PcodeOpcode::IntAdd,
+        PcodeOpcode::IntSub,
+        PcodeOpcode::IntMult,
+        PcodeOpcode::IntDiv,
+        PcodeOpcode::IntRem,
+        PcodeOpcode::IntLeft,
+        PcodeOpcode::IntRight,
+        PcodeOpcode::IntSRight,
+        PcodeOpcode::IntEqual,
+        PcodeOpcode::IntNotEqual,
+        PcodeOpcode::IntLess,
+        PcodeOpcode::IntSLess,
+        PcodeOpcode::IntLessEqual,
+        PcodeOpcode::IntSLessEqual,
+        PcodeOpcode::BoolAnd,
+        PcodeOpcode::BoolOr,
+        PcodeOpcode::BoolXor,
+    ];
+    for opcode in opcodes {
+        let boolean = matches!(
+            opcode,
+            PcodeOpcode::BoolAnd | PcodeOpcode::BoolOr | PcodeOpcode::BoolXor
+        );
+        let comparison = matches!(
+            opcode,
+            PcodeOpcode::IntEqual
+                | PcodeOpcode::IntNotEqual
+                | PcodeOpcode::IntLess
+                | PcodeOpcode::IntSLess
+                | PcodeOpcode::IntLessEqual
+                | PcodeOpcode::IntSLessEqual
+        );
+        let sizes: &[u32] = if boolean { &[1] } else { &[1, 2, 4, 8] };
+        for &size in sizes {
+            let out_size = if comparison { 1 } else { size };
+            for (a, b) in operand_shapes(opcode, size) {
+                let original = PcodeOp {
+                    seq_num: 0,
+                    opcode,
+                    address: 0x401000,
+                    output: Some(register(0x40, out_size)),
+                    inputs: vec![a, b],
+                    asm_mnemonic: None,
+                };
+                let Some(rewritten) = rules.try_optimize(&original) else {
+                    continue;
+                };
+                match rewrite_obligation(&original, &rewritten) {
+                    Ok(obligation) => out.push((
+                        Rewrite {
+                            original,
+                            rewritten,
+                        },
+                        obligation,
+                    )),
+                    Err(reason) => {
+                        let reason = reason.split(" at ").next().unwrap_or(&reason).to_string();
+                        let key = format!("{opcode:?}: {}", reason.split(':').next().unwrap_or(""));
+                        *skipped.entry(key).or_default() += 1;
+                    }
+                }
+            }
+        }
+    }
+    (out, skipped)
+}
+
+/// Exhaustive at small widths, sampled otherwise: a counterexample if the
+/// evaluator finds one.
+fn counterexample(obligation: &ProofObligation, rng: &mut Rng) -> Option<Vec<u64>> {
+    let total: u32 = obligation.input_bits.iter().sum();
+    let check = |values: &[u64]| {
+        evaluate_expression(&obligation.lhs, values) != evaluate_expression(&obligation.rhs, values)
+    };
+    if total <= 16 {
+        for packed in 0u64..(1u64 << total) {
+            let mut shift = 0;
+            let values: Vec<u64> = obligation
+                .input_bits
+                .iter()
+                .map(|&bits| {
+                    let v = (packed >> shift) & mask(bits);
+                    shift += bits;
+                    v
+                })
+                .collect();
+            if check(&values) {
+                return Some(values);
+            }
+        }
+        return None;
+    }
+    for _ in 0..20_000 {
+        let values: Vec<u64> = obligation
+            .input_bits
+            .iter()
+            .map(|&b| rng.value(b))
+            .collect();
+        if check(&values) {
+            return Some(values);
+        }
+    }
+    None
+}
+
+#[test]
+fn the_optimizer_corpus_is_stable_and_states_cleanly() {
+    let (rewrites, skipped) = optimizer_rewrites();
+    assert!(rewrites.len() > 100, "{} rewrites", rewrites.len());
+    let again = optimizer_rewrites().0;
+    let digests = |r: &[(Rewrite, ProofObligation)]| -> Vec<String> {
+        r.iter()
+            .map(|(_, o)| export_challenge(o).unwrap().statement_digest)
+            .collect()
+    };
+    assert_eq!(digests(&rewrites), digests(&again));
+    let mut rng = Rng(0x1348);
+    let refuted: Vec<_> = rewrites
+        .iter()
+        .filter_map(|(r, o)| counterexample(o, &mut rng).map(|cx| (r.original.clone(), cx)))
+        .collect();
+    eprintln!(
+        "optimizer corpus: {} rewrites stated, {} refuted by the evaluator, skipped {skipped:?}",
+        rewrites.len(),
+        refuted.len()
+    );
+    for (op, cx) in &refuted {
+        eprintln!("  refuted: {:?} {:?} at {cx:x?}", op.opcode, op.inputs);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// With Lean
+// ---------------------------------------------------------------------------
+
+fn lean_checker() -> Option<LeanChecker> {
+    let lake = std::env::var_os("FISSION_LAKE")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".elan/bin/lake")))?;
+    lake.exists().then(|| LeanChecker {
+        formal_dir: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../formal"),
+        lake,
+        timeout: Duration::from_secs(300),
+    })
+}
+
+fn require_lean() -> LeanChecker {
+    lean_checker().expect("Lean is not installed; see formal/README.md or set FISSION_LAKE")
+}
+
+/// Build the semantics library and elaborate `source` against it, as
+/// `lake env lean` does. Returns the exit status and output.
+fn run_lean(checker: &LeanChecker, source: &str) -> (bool, String) {
+    let build = Command::new(&checker.lake)
+        .arg("build")
+        .current_dir(&checker.formal_dir)
+        .output()
+        .expect("lake build");
+    assert!(
+        build.status.success(),
+        "{}",
+        String::from_utf8_lossy(&build.stdout)
+    );
+    let dir = fission_util::tempdir::tempdir().unwrap();
+    let file = dir.path().join("Check.lean");
+    std::fs::write(&file, source).unwrap();
+    let out = Command::new(&checker.lake)
+        .args(["env", "lean"])
+        .arg(&file)
+        .current_dir(&checker.formal_dir)
+        .output()
+        .expect("lake env lean");
+    (
+        out.status.success(),
+        format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        ),
+    )
+}
+
+/// The library's meaning agrees with `evaluate_expression`, checked by the
+/// kernel (`decide`) on random expressions and inputs. Seeded wrong
+/// expectations show the check is not vacuous: each must fail, and nothing
+/// else may.
+#[test]
+#[ignore = "needs Lean 4.36 (formal/README.md)"]
+fn lean_semantics_agree_with_the_evaluator() {
+    let checker = require_lean();
+    let mut rng = Rng(0x5eed_1348);
+    let mut source = String::from("import FissionFormal\n\nnamespace Fission.Correspondence\n\n");
+    let mut wrong = Vec::new();
+    let cases = 4000;
+    let mut line_of_case = BTreeMap::new();
+    for case in 0..cases {
+        let bits = rng.pick(&WIDTHS);
+        let mut inputs = Vec::new();
+        let depth = 1 + rng.below(4) as u32;
+        let expr = random_expr(&mut rng, bits, depth, &mut inputs);
+        let values: Vec<u64> = inputs.iter().map(|&b| rng.value(b)).collect();
+        let mut expected = evaluate_expression(&expr, &values);
+        if case % 100 == 7 {
+            expected = (expected ^ 1) & mask(bits);
+            wrong.push(case);
+        }
+        let body = term(&expr, &inputs).expect("generated expressions are well formed");
+        let binders: String = inputs
+            .iter()
+            .enumerate()
+            .map(|(i, b)| format!(" (x{i} : BitVec {b})"))
+            .collect();
+        let args: String = values
+            .iter()
+            .zip(&inputs)
+            .map(|(v, b)| format!(" ({v:#x}#{b})"))
+            .collect();
+        let _ = writeln!(source, "def e{case}{binders} : BitVec {bits} :=\n  {body}");
+        line_of_case.insert(source.lines().count() + 1, case);
+        let _ = writeln!(
+            source,
+            "theorem c{case} : e{case}{args} = ({expected:#x}#{bits}) := by decide\n"
+        );
+    }
+    source.push_str("end Fission.Correspondence\n");
+    let started = Instant::now();
+    let (_, output) = run_lean(&checker, &source);
+    let mut failed: Vec<usize> = output
+        .lines()
+        .filter(|l| l.contains(": error:"))
+        .filter_map(|l| {
+            let line: usize = l.split(':').nth(1)?.parse().ok()?;
+            line_of_case.get(&line).copied()
+        })
+        .collect();
+    failed.sort_unstable();
+    failed.dedup();
+    let errors = output.lines().filter(|l| l.contains(": error:")).count();
+    eprintln!(
+        "correspondence: {cases} cases, {} seeded wrong, {} rejected, {errors} errors, {:.1}s",
+        wrong.len(),
+        failed.len(),
+        started.elapsed().as_secs_f64()
+    );
+    assert_eq!(failed, wrong, "{output}");
+    assert_eq!(errors, wrong.len(), "{output}");
+}
+
+fn verdict_of(checker: &LeanChecker, obligation: &ProofObligation, solution: &str) -> Verdict {
+    let challenge = export_challenge(obligation).unwrap();
+    let manifest = ProofManifest::for_challenge(&challenge, obligation, AxiomProfile::Strict);
+    checker.check(obligation, &manifest, solution)
+}
+
+fn rejection(verdict: Verdict) -> Rejection {
+    match verdict {
+        Verdict::Rejected { reason, .. } => reason,
+        other => panic!("expected a rejection, got {other:?}"),
+    }
+}
+
+/// What an untrusted solution can try, and what the checker answers.
+#[test]
+#[ignore = "needs Lean 4.36 (formal/README.md)"]
+fn the_checker_accepts_proofs_and_refuses_everything_else() {
+    let checker = require_lean();
+    let honest = shift_is_multiply();
+    let challenge = export_challenge(&honest).unwrap();
+    let with_proof = |proof: &str| solution_with_proof(&challenge, proof);
+
+    // A kernel-checked proof is accepted.
+    assert_eq!(
+        verdict_of(&checker, &honest, &Prover::Kernel.solve(&challenge)),
+        Verdict::Proved
+    );
+    // `bv_decide` here closes the goal while normalising, before any SAT
+    // call, so its proof has no native axiom and is accepted too.
+    assert_eq!(
+        verdict_of(&checker, &honest, &Prover::NativeBitBlast.solve(&challenge)),
+        Verdict::Proved
+    );
+
+    // The challenge itself (its proof is `sorry`).
+    assert_eq!(
+        rejection(verdict_of(&checker, &honest, &challenge.source)),
+        Rejection::IllegalAxiom("sorryAx".into())
+    );
+    // An axiom of the solution's own.
+    let cheat = with_proof("  exact cheat\n").replacen(
+        "theorem obligation",
+        "axiom cheat : ∀ (x0 : BitVec 32), lhs x0 = rhs x0\n\ntheorem obligation",
+        1,
+    );
+    assert_eq!(
+        rejection(verdict_of(&checker, &honest, &cheat)),
+        Rejection::IllegalAxiom("Fission.Obligation.cheat".into())
+    );
+    // A different right-hand side the proof can close.
+    let swapped = Prover::Kernel.solve(&challenge).replacen(
+        "(Fission.PCode.mul x0 (0x4#32) : BitVec 32)",
+        "(Fission.PCode.shl x0 (0x2#32) : BitVec 32)",
+        1,
+    );
+    assert_eq!(
+        rejection(verdict_of(&checker, &honest, &swapped)),
+        Rejection::StatementMismatch
+    );
+    // A weaker theorem under the same name.
+    let weaker =
+        with_proof("  intro x0\n  rfl\n").replacen("lhs x0 = rhs x0", "lhs x0 = lhs x0", 1);
+    assert_eq!(
+        rejection(verdict_of(&checker, &honest, &weaker)),
+        Rejection::StatementMismatch
+    );
+    // Not Lean.
+    assert_eq!(
+        rejection(verdict_of(
+            &checker,
+            &honest,
+            &with_proof("  this is not a tactic\n")
+        )),
+        Rejection::BuildFailed
+    );
+
+    // Bit-blasting a mixed boolean-arithmetic identity needs the SAT
+    // solver; its proof rests on a native axiom the strict profile refuses.
+    let mba = mixed_boolean_arithmetic();
+    let mba_challenge = export_challenge(&mba).unwrap();
+    match rejection(verdict_of(
+        &checker,
+        &mba,
+        &Prover::NativeBitBlast.solve(&mba_challenge),
+    )) {
+        Rejection::IllegalAxiom(axiom) => assert!(
+            axiom.contains("_native.bv_decide.ax"),
+            "unexpected axiom {axiom}"
+        ),
+        other => panic!("expected the native axiom, got {other:?}"),
+    }
+    assert_eq!(
+        rejection(verdict_of(
+            &checker,
+            &mba,
+            &Prover::Kernel.solve(&mba_challenge)
+        )),
+        Rejection::BuildFailed
+    );
+    // `native_decide` on a closed claim: the same kind of axiom.
+    let closed = ProofObligation {
+        description: "0x7f + 1 == 0x80".into(),
+        input_bits: vec![],
+        lhs: bin(B::Add, constant(0x7f, 8), constant(1, 8), 8),
+        rhs: constant(0x80, 8),
+        artifact_digest: digest(b"closed"),
+    };
+    let closed_challenge = export_challenge(&closed).unwrap();
+    assert!(matches!(
+        rejection(verdict_of(
+            &checker,
+            &closed,
+            &solution_with_proof(&closed_challenge, "  native_decide\n")
+        )),
+        Rejection::IllegalAxiom(_)
+    ));
+    assert_eq!(
+        verdict_of(&checker, &closed, &Prover::Kernel.solve(&closed_challenge)),
+        Verdict::Proved
+    );
+
+    // A false claim: neither prover proves it, and the evaluator finds why.
+    let false_claim = false_claim();
+    let false_challenge = export_challenge(&false_claim).unwrap();
+    for prover in [Prover::Kernel, Prover::NativeBitBlast] {
+        assert_eq!(
+            rejection(verdict_of(
+                &checker,
+                &false_claim,
+                &prover.solve(&false_challenge)
+            )),
+            Rejection::BuildFailed,
+            "{}",
+            prover.name()
+        );
+    }
+    assert_eq!(counterexample(&false_claim, &mut Rng(1)), Some(vec![0]));
+
+    // A solution that never finishes building.
+    let spinning = LeanChecker {
+        timeout: Duration::from_secs(20),
+        ..checker.clone()
+    };
+    let spin = with_proof("  sorry\n").replacen(
+        "theorem obligation",
+        "#eval show IO Unit from do\n  while true do IO.sleep 1000\n\ntheorem obligation",
+        1,
+    );
+    let started = Instant::now();
+    assert_eq!(verdict_of(&spinning, &honest, &spin), Verdict::Timeout);
+    assert!(started.elapsed() < Duration::from_secs(60));
+}
+
+/// How many of Fission's own rewrites each prover discharges under the
+/// strict profile, and what a check costs. Prints a table; asserts that no
+/// verdict contradicts the evaluator. `FISSION_FORMAL_LIMIT` checks an even
+/// sample of that many rewrites instead of all of them.
+#[test]
+#[ignore = "needs Lean 4.36 (formal/README.md); runs for minutes"]
+fn optimizer_rewrites_through_the_checker() {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+    enum Outcome {
+        Kernel,
+        /// `bv_decide` closed it without a SAT call, so no native axiom.
+        NativeClean,
+        NativeRefused,
+        Neither,
+    }
+    struct Record {
+        opcode: String,
+        outcome: Outcome,
+        refuted: Option<Vec<u64>>,
+        kernel_seconds: f64,
+        native_seconds: Option<f64>,
+        detail: String,
+    }
+
+    let checker = require_lean();
+    let (rewrites, skipped) = optimizer_rewrites();
+    let limit: usize = std::env::var("FISSION_FORMAL_LIMIT")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(usize::MAX)
+        .clamp(1, rewrites.len());
+    let step = (rewrites.len() / limit).max(1);
+    let sample: Vec<&(Rewrite, ProofObligation)> = rewrites.iter().step_by(step).collect();
+    let workers = std::thread::available_parallelism().map_or(2, |n| n.get().clamp(1, 3));
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let records: Mutex<Vec<Record>> = Mutex::new(Vec::new());
+    let started = Instant::now();
+    std::thread::scope(|scope| {
+        for worker in 0..workers {
+            let (sample, next, records, checker) = (&sample, &next, &records, &checker);
+            scope.spawn(move || {
+                let mut rng = Rng(0xc0ffee + worker as u64);
+                loop {
+                    let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    let Some((rewrite, obligation)) = sample.get(i) else {
+                        break;
+                    };
+                    let challenge = export_challenge(obligation).unwrap();
+                    let refuted = counterexample(obligation, &mut rng);
+                    let t = Instant::now();
+                    let kernel = verdict_of(checker, obligation, &Prover::Kernel.solve(&challenge));
+                    let kernel_seconds = t.elapsed().as_secs_f64();
+                    let (outcome, native_seconds, detail) = if kernel == Verdict::Proved {
+                        (Outcome::Kernel, None, String::new())
+                    } else {
+                        let t = Instant::now();
+                        let native = verdict_of(
+                            checker,
+                            obligation,
+                            &Prover::NativeBitBlast.solve(&challenge),
+                        );
+                        let seconds = Some(t.elapsed().as_secs_f64());
+                        match native {
+                            // Accepted under the strict profile: the
+                            // native prover's preprocessing closed it.
+                            Verdict::Proved => (Outcome::NativeClean, seconds, String::new()),
+                            Verdict::Rejected {
+                                reason: Rejection::IllegalAxiom(_),
+                                ..
+                            } => (Outcome::NativeRefused, seconds, String::new()),
+                            other => (Outcome::Neither, seconds, format!("{kernel:?} / {other:?}")),
+                        }
+                    };
+                    records.lock().unwrap().push(Record {
+                        opcode: format!(
+                            "{:?}<{}>",
+                            rewrite.original.opcode, rewrite.original.inputs[0].size
+                        ),
+                        outcome,
+                        refuted,
+                        kernel_seconds,
+                        native_seconds,
+                        detail: format!(
+                            "{:?} => {:?} {:?}: {detail}",
+                            rewrite.original.inputs,
+                            rewrite.rewritten.opcode,
+                            rewrite.rewritten.inputs
+                        ),
+                    });
+                }
+            });
+        }
+    });
+    let wall = started.elapsed().as_secs_f64();
+    let records = records.into_inner().unwrap();
+
+    let mut table: BTreeMap<&str, [usize; 5]> = BTreeMap::new();
+    for r in &records {
+        let row = table.entry(r.opcode.as_str()).or_default();
+        row[r.outcome as usize] += 1;
+        row[4] += usize::from(r.refuted.is_some());
+    }
+    eprintln!("rewrite              kernel  bv_decide-clean  bv_decide-refused  neither  refuted");
+    for (opcode, row) in &table {
+        eprintln!(
+            "{opcode:<20} {:>6}  {:>15}  {:>17}  {:>7}  {:>7}",
+            row[0], row[1], row[2], row[3], row[4]
+        );
+    }
+    let count = |o: Outcome| records.iter().filter(|r| r.outcome == o).count();
+    let refuted = records.iter().filter(|r| r.refuted.is_some()).count();
+    eprintln!(
+        "total: {} rewrites checked of {} stated; kernel {}, bv_decide clean {}, bv_decide refused {}, neither {}, refuted {refuted}; skipped {skipped:?}",
+        records.len(),
+        rewrites.len(),
+        count(Outcome::Kernel),
+        count(Outcome::NativeClean),
+        count(Outcome::NativeRefused),
+        count(Outcome::Neither)
+    );
+    let mut kernel: Vec<f64> = records.iter().map(|r| r.kernel_seconds).collect();
+    let mut native: Vec<f64> = records.iter().filter_map(|r| r.native_seconds).collect();
+    let quantiles = |v: &mut Vec<f64>| {
+        v.sort_by(f64::total_cmp);
+        if v.is_empty() {
+            return "n/a".to_string();
+        }
+        let at = |q: f64| v[((v.len() - 1) as f64 * q).round() as usize];
+        format!(
+            "p50 {:.2}s p90 {:.2}s max {:.2}s (n={})",
+            at(0.5),
+            at(0.9),
+            at(1.0),
+            v.len()
+        )
+    };
+    eprintln!("kernel check latency: {}", quantiles(&mut kernel));
+    eprintln!("native check latency: {}", quantiles(&mut native));
+    eprintln!("wall {wall:.0}s with {workers} workers");
+    for r in records
+        .iter()
+        .filter(|r| r.outcome == Outcome::Neither || r.refuted.is_some())
+    {
+        eprintln!(
+            "  {} {:?} refuted={:x?}: {}",
+            r.opcode, r.outcome, r.refuted, r.detail
+        );
+    }
+
+    // A proof of a claim the evaluator refutes would mean the Lean library
+    // and the evaluator disagree, or the checker accepted a bad proof.
+    let contradictions: Vec<&Record> = records
+        .iter()
+        .filter(|r| r.refuted.is_some() && r.outcome != Outcome::Neither)
+        .collect();
+    assert!(
+        contradictions.is_empty(),
+        "{} proved but refuted",
+        contradictions.len()
+    );
+}
+
+/// `refute` states that the two sides differ at `values`; the kernel
+/// decides it from the Lean definitions, independently of the evaluator
+/// that found the values.
+fn refutation(challenge: &Challenge, obligation: &ProofObligation, values: &[u64]) -> String {
+    let head = &challenge.source[..challenge.source.find("theorem obligation").unwrap()];
+    let args: String = values
+        .iter()
+        .zip(&obligation.input_bits)
+        .map(|(v, b)| format!(" ({v:#x}#{b})"))
+        .collect();
+    format!("{head}theorem refute : lhs{args} ≠ rhs{args} := by decide\n\nend Fission.Obligation\n")
+}
+
+/// Wrong rewrites: real optimizer output with a defect put in, and one the
+/// optimizer makes that holds only for P-code booleans. None is accepted,
+/// and each counterexample the evaluator finds is reproduced by Lean's
+/// kernel from the library's definitions.
+#[test]
+#[ignore = "needs Lean 4.36 (formal/README.md)"]
+fn wrong_rewrites_are_refused_and_their_counterexamples_reproduced() {
+    let checker = require_lean();
+    let rules = OptimizationRules::new();
+    let op = |opcode, inputs: Vec<Varnode>, out_size| PcodeOp {
+        seq_num: 0,
+        opcode,
+        address: 0x401000,
+        output: Some(register(0x40, out_size)),
+        inputs,
+        asm_mnemonic: None,
+    };
+    let c = |v: i64, size| Varnode::constant(v, size);
+    let x = register(0x10, 1);
+
+    // Signedness: folding a signed comparison with the unsigned rule.
+    let unsigned_fold = {
+        let folded = rules
+            .try_optimize(&op(PcodeOpcode::IntLess, vec![c(-1, 1), c(0, 1)], 1))
+            .expect("the optimizer folds a constant comparison");
+        let mut original = op(PcodeOpcode::IntSLess, vec![c(-1, 1), c(0, 1)], 1);
+        original.output = folded.output.clone();
+        (original, folded)
+    };
+    // Width: a folded addition whose result was not truncated to the width
+    // (`0xff + 1` as 1 instead of 0).
+    let add = op(PcodeOpcode::IntAdd, vec![c(0xff, 1), c(1, 1)], 1);
+    let mut wrong_add = rules.try_optimize(&add).expect("folds");
+    wrong_add.inputs[0] = c(1, 1);
+    // An identity with the wrong constant: `x | 0x80 => x`.
+    let or = op(PcodeOpcode::IntOr, vec![x.clone(), c(0x80, 1)], 1);
+    let or_as_copy = op(PcodeOpcode::Copy, vec![x.clone()], 1);
+    // The optimizer's own `V && V => V`, which holds only when V is 0 or 1.
+    let and = op(PcodeOpcode::BoolAnd, vec![x.clone(), x.clone()], 1);
+    let and_rewritten = rules
+        .try_optimize(&and)
+        .expect("the optimizer rewrites V && V");
+
+    let cases = [
+        ("signed comparison folded as unsigned", unsigned_fold),
+        ("fold without truncation", (add, wrong_add)),
+        ("x | 0x80 => x", (or, or_as_copy)),
+        ("BoolAnd(V, V) => V outside 0/1", (and, and_rewritten)),
+    ];
+    for (name, (original, rewritten)) in cases {
+        let obligation = rewrite_obligation(&original, &rewritten).expect(name);
+        let challenge = export_challenge(&obligation).unwrap();
+        for prover in [Prover::Kernel, Prover::NativeBitBlast] {
+            let verdict = verdict_of(&checker, &obligation, &prover.solve(&challenge));
+            assert!(
+                matches!(verdict, Verdict::Rejected { .. }),
+                "{name}: {} gave {verdict:?}",
+                prover.name()
+            );
+        }
+        let values = counterexample(&obligation, &mut Rng(7))
+            .unwrap_or_else(|| panic!("{name}: the evaluator finds no counterexample"));
+        let (ok, output) = run_lean(&checker, &refutation(&challenge, &obligation, &values));
+        assert!(ok && !output.contains("error"), "{name}: {output}");
+        // And the refutation is not vacuous: at a point where the sides
+        // agree (if there is one), the same check fails.
+        if let Some(agree) = (0..=0xffu64)
+            .map(|v| vec![v; obligation.input_bits.len()])
+            .find(|vs| {
+                evaluate_expression(&obligation.lhs, vs) == evaluate_expression(&obligation.rhs, vs)
+            })
+        {
+            let (ok, _) = run_lean(&checker, &refutation(&challenge, &obligation, &agree));
+            assert!(
+                !ok,
+                "{name}: refutation at agreeing input {agree:x?} was accepted"
+            );
+        }
+        eprintln!(
+            "{name}: refused by both provers; counterexample {values:x?} reproduced by the kernel"
+        );
+    }
+}

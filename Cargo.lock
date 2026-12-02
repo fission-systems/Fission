@@ -648,6 +648,7 @@ dependencies = [
  "fission-sleigh",
  "fission-solver",
  "fission-static",
+ "fission-util",
  "rustc-hash",
  "serde_json",
  "thiserror",

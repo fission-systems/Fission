@@ -1,0 +1,48 @@
+# `formal/`: Lean semantics for Verify's proof obligations
+
+Research prototype for #1348. Nothing in the product builds or reads this
+directory; ordinary `cargo` builds and the CLI do not need Lean.
+
+- `FissionFormal/PCode.lean` gives a meaning to each node of `fission-dir`'s
+  `PcodeNativeExpr`, the pure fixed-width fragment Verify reconstructs from
+  P-code. It is written to agree with `evaluate_expression`
+  (`crates/fission-dir/src/native.rs`); the agreement is tested, not proved.
+- `crates/fission-dir/src/formal.rs` states a claim about two such
+  expressions as a Lean *challenge* and checks a proof of it with
+  `lake comparator`.
+
+Design, trust boundary and measurements:
+[`docs/proposals/2026-12-02-lean-proof-obligations-m0.md`](../docs/proposals/2026-12-02-lean-proof-obligations-m0.md).
+
+## Toolchain
+
+The toolchain is pinned in `lean-toolchain` (`leanprover/lean4:v4.36.0`).
+Checking also needs `bwrap` (bubblewrap) and GNU `timeout`; comparator
+builds the untrusted proof inside a bubblewrap sandbox.
+
+```bash
+curl -sSf https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain none
+```
+
+```bash
+cd formal && ~/.elan/bin/lake build
+```
+
+Where `release.lean-lang.org` is unreachable, download
+`lean-4.36.0-linux.tar.zst` from the GitHub release `v4.36.0` of
+`leanprover/lean4`, unpack it, and register it with
+`elan toolchain link leanprover/lean4:v4.36.0 <unpacked dir>`.
+
+## Tests
+
+The Lean-backed tests are `#[ignore]`d so that a machine without Lean is
+unaffected. Run them explicitly; `FISSION_LAKE` selects a `lake` other than
+`~/.elan/bin/lake`.
+
+```bash
+cargo test -p fission-dir --lib formal:: -- --include-ignored --nocapture
+```
+
+`optimizer_rewrites_through_the_checker` checks every rewrite of the corpus
+(about 1,600, twenty minutes on four cores); `FISSION_FORMAL_LIMIT=50` checks
+an even sample instead.
