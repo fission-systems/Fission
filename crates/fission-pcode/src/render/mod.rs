@@ -64,8 +64,8 @@ pub(crate) use pipeline::render_layered_pseudocode;
 pub(crate) use pipeline::{recover_global_symbol_accesses, render_hir_function_with_global_decls};
 pub(crate) use presentation::apply_hir_presentation;
 pub use printer::{
-    INFERRED_PROTOTYPE_MARKER, print_inferred_extern, print_unknown_arity_extern,
-    render_contracted_wrapper_summary,
+    INFERRED_PROTOTYPE_MARKER, aggregate_type_name, is_aggregate_type_name, print_inferred_extern,
+    print_unknown_arity_extern, render_contracted_wrapper_summary,
 };
 pub(crate) use printer::{
     print_expr, print_hir_function, print_hir_function_with_global_names,

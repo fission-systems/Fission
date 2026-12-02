@@ -10,15 +10,17 @@ use super::layer::{PrintProfile, RecoveredLineMapping};
 use super::presentation::apply_hir_presentation_with_globals;
 use super::printer::has_unknown_arity_declaration;
 use super::printer::{
-    call_argument_type, print_inferred_extern, print_unknown_arity_extern,
-    surface_type_definition_source,
+    aggregate_type_name, call_argument_type, is_aggregate_type_name, print_inferred_extern,
+    print_unknown_arity_extern, surface_type_definition_source,
 };
 use super::{
     HirExpr, HirFunction, HirLValue, HirStmt, MlilPreviewOptions, NirBinding, NirBindingOrigin,
     NirFunctionType, NirType, expr_type, print_hir_function, print_hir_function_with_global_names,
     print_hir_function_with_profile, print_type,
 };
-use fission_midend_core::ir::{NirCallPrototypeSummary, NirTypeContext, sanitize_c_identifier};
+use fission_midend_core::ir::{
+    NirCallPrototypeSummary, NirTypeContext, StructField, sanitize_c_identifier,
+};
 use fission_signatures::{
     ApiSignature, SIGNATURE_RESOURCES, canonical_variadic_runtime_symbol,
     is_known_variadic_runtime_symbol, runtime_api_parameter_surface_type,
@@ -789,7 +791,7 @@ mod layered_tests {
         };
 
         let rendered = render_hir_function_with_global_decls(&func, &MlilPreviewOptions::default());
-        assert!(rendered.contains("typedef fission_agg8 tm;"), "{rendered}");
+        assert!(rendered.contains("typedef struct s8 tm;"), "{rendered}");
         assert!(
             rendered.contains("undefined first;\n    undefined second;"),
             "{rendered}"
@@ -842,7 +844,7 @@ mod layered_tests {
         };
 
         let rendered = render_hir_function_with_global_decls(&func, &MlilPreviewOptions::default());
-        assert!(rendered.contains("typedef fission_agg8 tm;"), "{rendered}");
+        assert!(rendered.contains("typedef struct s8 tm;"), "{rendered}");
         assert!(!rendered.contains("typedef int tm;"), "{rendered}");
     }
 
@@ -911,7 +913,7 @@ pub(crate) fn render_hir_function_with_provenance(
         printable.body.clear();
         printable.locals.clear();
     }
-    let decls = collect_referenced_global_decls(&printable, options);
+    let mut decls = collect_referenced_global_decls(&printable, options);
     // Address-spelled globals could have acquired a rescue Temp binding in an
     // older/alternate lowering path. Once the mapped address and a referenced
     // global declaration prove the storage class, do not print a shadowing
@@ -920,6 +922,7 @@ pub(crate) fn render_hir_function_with_provenance(
         .locals
         .retain(|binding| !decls.contains_key(&binding.name));
     let aggregate_typedefs = collect_referenced_aggregate_typedefs(&printable, decls.values());
+    adopt_function_aggregate_layouts(&mut printable, &mut decls, &aggregate_typedefs);
     // A call to a name this unit does not define needs a declaration for the
     // result to compile as a project rather than as one loose function.
     let undefined_types = collect_undefined_surface_types(&printable, options);
@@ -950,8 +953,9 @@ pub(crate) fn render_hir_function_with_provenance(
     if include_stdio {
         rendered.push_str("#include <stdio.h>\n");
     }
-    for (size, fields) in aggregate_typedefs {
-        rendered.push_str(&render_aggregate_typedef(size, &fields));
+    for (size, layout) in &aggregate_typedefs {
+        rendered.push_str(&render_aggregate_typedef(*size, &layout.fields));
+        rendered.push_str(&render_copied_aggregate_alias(*size, layout));
     }
     for (name, ty) in decls {
         rendered.push_str(&format!(
@@ -1000,7 +1004,7 @@ pub(crate) fn render_hir_function_with_provenance(
 /// The printer keeps a `surface_type_name` only when the recovered type can
 /// define it (see `surface_type_definition_source`), so every name reaching
 /// here has an exact definition available: `typedef unsigned long long HWND;`,
-/// `typedef fission_agg16 *LPRECT;`. Emitting them makes the unit compile
+/// `typedef struct s16 *LPRECT;`. Emitting them makes the unit compile
 /// without the name meaning anything the recovered type did not already say --
 /// same width, same stride, same arithmetic. Names the aggregate typedefs or C
 /// itself already provide are left alone.
@@ -1034,7 +1038,7 @@ fn collect_undefined_surface_types(
             continue;
         };
         // Anything the prelude or an aggregate typedef already provides.
-        if base.starts_with("fission_agg") || KNOWN_C_TYPE_NAMES.contains(&base) {
+        if is_aggregate_type_name(base) || KNOWN_C_TYPE_NAMES.contains(&base) {
             continue;
         }
         if options.function_type_aliases.contains_key(base) {
@@ -1482,14 +1486,218 @@ fn render_called_extern(
     print_inferred_extern(&return_type, target, &params)
 }
 
+/// One recovered aggregate size in a function: the fields every reference
+/// contributed, and whether a whole-object copy (`AggregateCopy`) names it.
+#[derive(Debug, Default, Clone)]
+struct AggregateLayout {
+    fields: BTreeMap<u32, (String, NirType)>,
+    copied: bool,
+}
+
+/// size -> layout. A function has one layout per aggregate size: every
+/// reference of that size contributes its fields to it.
+type AggregateLayouts = BTreeMap<u32, AggregateLayout>;
+
+/// Give every field-less aggregate the function's merged layout of its size.
+///
+/// The declarations below define one type per aggregate size, merging the
+/// fields of every reference. A reference that recovered no fields of its own
+/// is still that one type, so it has to be spelled the same: `struct s84`,
+/// not `undefined84`. Without this, two spellings would name one object and an
+/// assignment between them would stop type-checking. Types only: no
+/// expression, statement or effect changes.
+fn adopt_function_aggregate_layouts(
+    hir: &mut HirFunction,
+    global_decls: &mut BTreeMap<String, NirType>,
+    layouts: &AggregateLayouts,
+) {
+    if !layouts.values().any(|layout| !layout.fields.is_empty()) {
+        return;
+    }
+    adopt_aggregate_layout_in_type(&mut hir.return_type, layouts);
+    for binding in hir.params.iter_mut().chain(hir.locals.iter_mut()) {
+        adopt_aggregate_layout_in_type(&mut binding.ty, layouts);
+        if let Some(initializer) = binding.initializer.as_mut() {
+            adopt_aggregate_layout_in_expr(initializer, layouts);
+        }
+    }
+    for ty in global_decls.values_mut() {
+        adopt_aggregate_layout_in_type(ty, layouts);
+    }
+    adopt_aggregate_layout_in_stmts(&mut hir.body, layouts);
+}
+
+fn adopt_aggregate_layout_in_type(ty: &mut NirType, layouts: &AggregateLayouts) {
+    match ty {
+        NirType::Ptr(inner) => adopt_aggregate_layout_in_type(inner, layouts),
+        NirType::Aggregate { size, fields } if fields.is_empty() => {
+            if let Some(layout) = layouts.get(size) {
+                fields.extend(
+                    layout
+                        .fields
+                        .iter()
+                        .map(|(offset, (name, field_ty))| StructField {
+                            offset: *offset,
+                            ty: field_ty.clone(),
+                            name: name.clone(),
+                        }),
+                );
+            }
+        }
+        NirType::Aggregate { .. }
+        | NirType::Unknown
+        | NirType::Bool
+        | NirType::Int { .. }
+        | NirType::Float { .. } => {}
+    }
+}
+
+fn adopt_aggregate_layout_in_stmts(stmts: &mut [HirStmt], layouts: &AggregateLayouts) {
+    for stmt in stmts {
+        adopt_aggregate_layout_in_stmt(stmt, layouts);
+    }
+}
+
+fn adopt_aggregate_layout_in_stmt(stmt: &mut HirStmt, layouts: &AggregateLayouts) {
+    match stmt {
+        HirStmt::Assign { lhs, rhs } => {
+            adopt_aggregate_layout_in_lvalue(lhs, layouts);
+            adopt_aggregate_layout_in_expr(rhs, layouts);
+        }
+        HirStmt::Expr(expr)
+        | HirStmt::VaStart { va_list: expr, .. }
+        | HirStmt::Return(Some(expr)) => adopt_aggregate_layout_in_expr(expr, layouts),
+        HirStmt::Block(body) => adopt_aggregate_layout_in_stmts(body, layouts),
+        HirStmt::While { cond, body } | HirStmt::DoWhile { cond, body } => {
+            adopt_aggregate_layout_in_expr(cond, layouts);
+            adopt_aggregate_layout_in_stmts(body, layouts);
+        }
+        HirStmt::If {
+            cond,
+            then_body,
+            else_body,
+        } => {
+            adopt_aggregate_layout_in_expr(cond, layouts);
+            adopt_aggregate_layout_in_stmts(then_body, layouts);
+            adopt_aggregate_layout_in_stmts(else_body, layouts);
+        }
+        HirStmt::For {
+            init,
+            cond,
+            update,
+            body,
+        } => {
+            if let Some(init) = init {
+                adopt_aggregate_layout_in_stmt(init, layouts);
+            }
+            if let Some(cond) = cond {
+                adopt_aggregate_layout_in_expr(cond, layouts);
+            }
+            if let Some(update) = update {
+                adopt_aggregate_layout_in_stmt(update, layouts);
+            }
+            adopt_aggregate_layout_in_stmts(body, layouts);
+        }
+        HirStmt::Switch {
+            expr,
+            cases,
+            default,
+        } => {
+            adopt_aggregate_layout_in_expr(expr, layouts);
+            for case in cases {
+                adopt_aggregate_layout_in_stmts(&mut case.body, layouts);
+            }
+            adopt_aggregate_layout_in_stmts(default, layouts);
+        }
+        HirStmt::Label(_)
+        | HirStmt::Goto(_)
+        | HirStmt::Return(None)
+        | HirStmt::Break
+        | HirStmt::Continue => {}
+    }
+}
+
+fn adopt_aggregate_layout_in_lvalue(lhs: &mut HirLValue, layouts: &AggregateLayouts) {
+    match lhs {
+        HirLValue::Var(_) => {}
+        HirLValue::Deref { ptr, ty } => {
+            adopt_aggregate_layout_in_type(ty, layouts);
+            adopt_aggregate_layout_in_expr(ptr, layouts);
+        }
+        HirLValue::Index {
+            base,
+            index,
+            elem_ty,
+        } => {
+            adopt_aggregate_layout_in_type(elem_ty, layouts);
+            adopt_aggregate_layout_in_expr(base, layouts);
+            adopt_aggregate_layout_in_expr(index, layouts);
+        }
+        HirLValue::FieldAccess { base, ty, .. } => {
+            adopt_aggregate_layout_in_type(ty, layouts);
+            adopt_aggregate_layout_in_expr(base, layouts);
+        }
+    }
+}
+
+fn adopt_aggregate_layout_in_expr(expr: &mut HirExpr, layouts: &AggregateLayouts) {
+    match expr {
+        HirExpr::Var(_) | HirExpr::AddressOfGlobal(_) | HirExpr::AddressOfLocal(_) => {}
+        HirExpr::Const(_, ty) => adopt_aggregate_layout_in_type(ty, layouts),
+        HirExpr::Cast { ty, expr }
+        | HirExpr::Unary { ty, expr, .. }
+        | HirExpr::Load { ty, ptr: expr } => {
+            adopt_aggregate_layout_in_type(ty, layouts);
+            adopt_aggregate_layout_in_expr(expr, layouts);
+        }
+        HirExpr::Binary { lhs, rhs, ty, .. } => {
+            adopt_aggregate_layout_in_type(ty, layouts);
+            adopt_aggregate_layout_in_expr(lhs, layouts);
+            adopt_aggregate_layout_in_expr(rhs, layouts);
+        }
+        HirExpr::Call { args, ty, .. } => {
+            adopt_aggregate_layout_in_type(ty, layouts);
+            for arg in args {
+                adopt_aggregate_layout_in_expr(arg, layouts);
+            }
+        }
+        HirExpr::PtrOffset { base, .. } => adopt_aggregate_layout_in_expr(base, layouts),
+        HirExpr::Index {
+            base,
+            index,
+            elem_ty,
+        } => {
+            adopt_aggregate_layout_in_type(elem_ty, layouts);
+            adopt_aggregate_layout_in_expr(base, layouts);
+            adopt_aggregate_layout_in_expr(index, layouts);
+        }
+        HirExpr::AggregateCopy { src, .. } => adopt_aggregate_layout_in_expr(src, layouts),
+        HirExpr::Select {
+            cond,
+            then_expr,
+            else_expr,
+            ty,
+        } => {
+            adopt_aggregate_layout_in_type(ty, layouts);
+            adopt_aggregate_layout_in_expr(cond, layouts);
+            adopt_aggregate_layout_in_expr(then_expr, layouts);
+            adopt_aggregate_layout_in_expr(else_expr, layouts);
+        }
+        HirExpr::FieldAccess { base, ty, .. } => {
+            adopt_aggregate_layout_in_type(ty, layouts);
+            adopt_aggregate_layout_in_expr(base, layouts);
+        }
+    }
+}
+
 /// size → (offset → (field_name, field_ty)). Fields are merged across all
 /// references so `Index`/`FieldAccess` recovery can emit named members that
 /// compile (not just `unsigned char bytes[N]` placeholders).
 fn collect_referenced_aggregate_typedefs<'a>(
     hir: &'a HirFunction,
     global_decl_types: impl IntoIterator<Item = &'a NirType>,
-) -> BTreeMap<u32, BTreeMap<u32, (String, NirType)>> {
-    let mut aggs: BTreeMap<u32, BTreeMap<u32, (String, NirType)>> = BTreeMap::new();
+) -> AggregateLayouts {
+    let mut aggs: AggregateLayouts = BTreeMap::new();
     collect_aggregate_typedefs_from_type(&hir.return_type, &mut aggs);
     for binding in hir.params.iter().chain(hir.locals.iter()) {
         collect_aggregate_typedefs_from_type(&binding.ty, &mut aggs);
@@ -1509,22 +1717,20 @@ fn collect_referenced_aggregate_typedefs<'a>(
 }
 
 fn merge_aggregate_fields(
-    aggs: &mut BTreeMap<u32, BTreeMap<u32, (String, NirType)>>,
+    aggs: &mut AggregateLayouts,
     size: u32,
     fields: &[(u32, String, NirType)],
 ) {
     let entry = aggs.entry(size).or_default();
     for (offset, name, ty) in fields {
         entry
+            .fields
             .entry(*offset)
             .or_insert_with(|| (name.clone(), ty.clone()));
     }
 }
 
-fn collect_aggregate_typedefs_from_type(
-    ty: &NirType,
-    aggs: &mut BTreeMap<u32, BTreeMap<u32, (String, NirType)>>,
-) {
+fn collect_aggregate_typedefs_from_type(ty: &NirType, aggs: &mut AggregateLayouts) {
     match ty {
         NirType::Ptr(inner) => collect_aggregate_typedefs_from_type(inner, aggs),
         NirType::Aggregate { size, fields } => {
@@ -1538,19 +1744,13 @@ fn collect_aggregate_typedefs_from_type(
     }
 }
 
-fn collect_aggregate_typedefs_from_stmts(
-    stmts: &[HirStmt],
-    aggs: &mut BTreeMap<u32, BTreeMap<u32, (String, NirType)>>,
-) {
+fn collect_aggregate_typedefs_from_stmts(stmts: &[HirStmt], aggs: &mut AggregateLayouts) {
     for stmt in stmts {
         collect_aggregate_typedefs_from_stmt(stmt, aggs);
     }
 }
 
-fn collect_aggregate_typedefs_from_stmt(
-    stmt: &HirStmt,
-    aggs: &mut BTreeMap<u32, BTreeMap<u32, (String, NirType)>>,
-) {
+fn collect_aggregate_typedefs_from_stmt(stmt: &HirStmt, aggs: &mut AggregateLayouts) {
     match stmt {
         HirStmt::Assign { lhs, rhs } => {
             collect_aggregate_typedefs_from_lvalue(lhs, aggs);
@@ -1611,10 +1811,7 @@ fn collect_aggregate_typedefs_from_stmt(
     }
 }
 
-fn collect_aggregate_typedefs_from_lvalue(
-    lhs: &HirLValue,
-    aggs: &mut BTreeMap<u32, BTreeMap<u32, (String, NirType)>>,
-) {
+fn collect_aggregate_typedefs_from_lvalue(lhs: &HirLValue, aggs: &mut AggregateLayouts) {
     match lhs {
         HirLValue::Var(_) => {}
         HirLValue::Deref { ptr, ty } => {
@@ -1643,10 +1840,7 @@ fn collect_aggregate_typedefs_from_lvalue(
     }
 }
 
-fn collect_aggregate_typedefs_from_expr(
-    expr: &HirExpr,
-    aggs: &mut BTreeMap<u32, BTreeMap<u32, (String, NirType)>>,
-) {
+fn collect_aggregate_typedefs_from_expr(expr: &HirExpr, aggs: &mut AggregateLayouts) {
     match expr {
         HirExpr::Var(_)
         | HirExpr::AddressOfGlobal(_)
@@ -1680,7 +1874,7 @@ fn collect_aggregate_typedefs_from_expr(
             collect_aggregate_typedefs_from_expr(index, aggs);
         }
         HirExpr::AggregateCopy { src, size } => {
-            merge_aggregate_fields(aggs, *size, &[]);
+            aggs.entry(*size).or_default().copied = true;
             collect_aggregate_typedefs_from_expr(src, aggs);
         }
         HirExpr::Select {
@@ -1714,7 +1908,7 @@ fn collect_field_access_into_aggregate(
     field_name: &str,
     offset: u32,
     field_ty: &NirType,
-    aggs: &mut BTreeMap<u32, BTreeMap<u32, (String, NirType)>>,
+    aggs: &mut AggregateLayouts,
 ) {
     let size = match base {
         HirExpr::Index {
@@ -1755,11 +1949,11 @@ fn nir_type_byte_size(ty: &NirType) -> Option<u32> {
     }
 }
 
-/// Whether a member of `field_ty` would make `fission_agg{size}` contain itself.
+/// Whether a member of `field_ty` would make `struct s{size}` contain itself.
 ///
 /// Aggregates are named by their byte size, so a field whose own type is an
 /// aggregate of the same size is spelled with the name of the struct being
-/// defined -- `struct fission_agg16 { fission_agg16 field_0; }`. That type has
+/// defined -- `struct s16 { struct s16 field_0; }`. That type has
 /// no finite size and no compiler accepts it, which takes the whole
 /// translation unit with it.
 fn field_would_be_self_referential(size: u32, field_ty: &NirType) -> bool {
@@ -1774,17 +1968,7 @@ fn render_aggregate_typedef(size: u32, fields: &BTreeMap<u32, (String, NirType)>
         .collect();
     let fields = &fields;
     if fields.is_empty() {
-        if size == 16 {
-            // The empty aggregate is only an opaque 16-byte storage fallback,
-            // not a recovered C struct. A scalar bit-vector keeps integer
-            // p-code operators well-typed while the attributes preserve the
-            // byte alignment and aliasing expected of opaque memory storage.
-            return "typedef unsigned __int128 fission_agg16 __attribute__((aligned(1), may_alias));\n"
-                .to_string();
-        }
-        return format!(
-            "typedef struct fission_agg{size} {{ unsigned char bytes[{size}]; }} fission_agg{size};\n"
-        );
+        return render_size_only_aggregate(size);
     }
     let mut members = String::new();
     let mut cursor = 0u32;
@@ -1830,7 +2014,44 @@ fn render_aggregate_typedef(size: u32, fields: &BTreeMap<u32, (String, NirType)>
             size - cursor
         ));
     }
-    format!("typedef struct fission_agg{size} {{\n{members}}} fission_agg{size};\n")
+    format!("{} {{\n{members}}};\n", aggregate_type_name(size, true))
+}
+
+/// The definition of `undefinedN`: `size` bytes of which nothing but the size
+/// was recovered.
+///
+/// `undefined1`..`undefined8` are the prelude's unsigned integers of that
+/// width, and a scalar of the right width is all a size-only aggregate says,
+/// so they need no definition here. Sixteen bytes stay a scalar bit-vector too
+/// (`unsigned __int128`), which keeps integer p-code operators on them
+/// well-typed; the attributes keep the byte alignment and aliasing of opaque
+/// memory. Any other size is a byte buffer wrapped in a struct, so that it can
+/// still be assigned and copied as one value.
+fn render_size_only_aggregate(size: u32) -> String {
+    let name = aggregate_type_name(size, false);
+    match size {
+        1 | 2 | 4 | 8 => String::new(),
+        16 => format!("typedef unsigned __int128 {name} __attribute__((aligned(1), may_alias));\n"),
+        _ => format!("typedef struct {name} {{ unsigned char bytes[{size}]; }} {name};\n"),
+    }
+}
+
+/// `typedef struct sN undefinedN;` when a whole-object copy names a size the
+/// function also recovered fields for.
+///
+/// A copy carries only its size, so it is spelled `*(undefinedN *)`. Here
+/// that size is the same object as `struct sN`, as it always was when both
+/// were one size-named type; the alias keeps them one type. The prelude
+/// widths 1, 2, 4 and 8 already name integers and cannot be redefined.
+fn render_copied_aggregate_alias(size: u32, layout: &AggregateLayout) -> String {
+    if !layout.copied || layout.fields.is_empty() || matches!(size, 1 | 2 | 4 | 8) {
+        return String::new();
+    }
+    format!(
+        "typedef {} {};\n",
+        aggregate_type_name(size, true),
+        aggregate_type_name(size, false)
+    )
 }
 
 /// The names in a function that denote file-scope storage, as presentation
@@ -2993,11 +3214,11 @@ mod global_decl_tests {
 
         assert!(
             rendered.starts_with(
-                "typedef unsigned __int128 fission_agg16 __attribute__((aligned(1), may_alias));\n\n"
+                "typedef unsigned __int128 undefined16 __attribute__((aligned(1), may_alias));\n\n"
             ),
             "{rendered}"
         );
-        assert!(rendered.contains("fission_agg16 * param_1"), "{rendered}");
+        assert!(rendered.contains("undefined16 * param_1"), "{rendered}");
     }
 
     /// A field recovered below the aggregate's base carries a wrapped `u32`
@@ -3093,6 +3314,250 @@ mod global_decl_tests {
         );
     }
 
+    fn aggregate_test_binding(name: &str, ty: NirType, origin: NirBindingOrigin) -> NirBinding {
+        NirBinding {
+            name: name.to_string(),
+            ty,
+            surface_type_name: None,
+            origin: Some(origin),
+            initializer: None,
+        }
+    }
+
+    fn fielded_aggregate(size: u32) -> NirType {
+        use crate::midend::StructField;
+        NirType::Aggregate {
+            size,
+            fields: vec![StructField {
+                offset: 8,
+                name: "field_8".to_string(),
+                ty: NirType::Int {
+                    bits: 64,
+                    signed: false,
+                },
+            }],
+        }
+    }
+
+    fn fieldless_aggregate(size: u32) -> NirType {
+        NirType::Aggregate {
+            size,
+            fields: Vec::new(),
+        }
+    }
+
+    /// Two references to one 24-byte object, one of which recovered no
+    /// fields, are one type in the declarations; they must be one spelling in
+    /// the code too, or `q = p` assigns between two pointer types.
+    #[test]
+    fn fieldless_reference_takes_the_recovered_struct_of_its_size() {
+        let hir = HirFunction {
+            name: "same_object".to_string(),
+            params: vec![aggregate_test_binding(
+                "p",
+                NirType::Ptr(Box::new(fielded_aggregate(24))),
+                NirBindingOrigin::ParamIndex(0),
+            )],
+            locals: vec![aggregate_test_binding(
+                "q",
+                NirType::Ptr(Box::new(fieldless_aggregate(24))),
+                NirBindingOrigin::StackOffset(-8),
+            )],
+            return_type: NirType::Unknown,
+            body: vec![
+                HirStmt::Assign {
+                    lhs: HirLValue::Var("q".to_string()),
+                    rhs: HirExpr::Var("p".to_string()),
+                },
+                HirStmt::Return(None),
+            ],
+            ..HirFunction::default()
+        };
+        let rendered =
+            render_hir_function_with_global_decls(&hir, &preview_options_with_global("unused"));
+
+        assert!(
+            rendered.starts_with(concat!(
+                "struct s24 {\n",
+                "    unsigned char _pad_0[8];\n",
+                "    unsigned long long field_8;\n",
+                "    unsigned char _pad_16[8];\n",
+                "};\n"
+            )),
+            "{rendered}"
+        );
+        assert!(rendered.contains("struct s24 * p"), "{rendered}");
+        assert!(rendered.contains("struct s24 * q"), "{rendered}");
+        assert!(!rendered.contains("undefined24"), "{rendered}");
+        assert!(!rendered.contains("fission_agg"), "{rendered}");
+    }
+
+    /// A whole-object copy carries only its size. When that size is a struct
+    /// the function recovered, the copy's spelling is made the same type.
+    #[test]
+    fn copy_of_a_recovered_struct_size_aliases_the_struct() {
+        let hir = HirFunction {
+            name: "copies".to_string(),
+            params: vec![
+                aggregate_test_binding(
+                    "dst",
+                    NirType::Ptr(Box::new(fielded_aggregate(24))),
+                    NirBindingOrigin::ParamIndex(0),
+                ),
+                aggregate_test_binding(
+                    "src",
+                    NirType::Ptr(Box::new(fielded_aggregate(24))),
+                    NirBindingOrigin::ParamIndex(1),
+                ),
+            ],
+            return_type: NirType::Unknown,
+            body: vec![
+                HirStmt::Assign {
+                    lhs: HirLValue::Deref {
+                        ptr: Box::new(HirExpr::Var("dst".to_string())),
+                        ty: fieldless_aggregate(24),
+                    },
+                    rhs: HirExpr::AggregateCopy {
+                        src: Box::new(HirExpr::Var("src".to_string())),
+                        size: 24,
+                    },
+                },
+                HirStmt::Return(None),
+            ],
+            ..HirFunction::default()
+        };
+        let rendered =
+            render_hir_function_with_global_decls(&hir, &preview_options_with_global("unused"));
+
+        let definition = rendered.find("struct s24 {").expect("struct definition");
+        let alias = rendered
+            .find("typedef struct s24 undefined24;\n")
+            .expect("copy alias");
+        assert!(definition < alias, "{rendered}");
+        assert!(rendered.contains("*(undefined24 *)(src)"), "{rendered}");
+        assert!(
+            !rendered.contains("unsigned char bytes[24]"),
+            "the copy is the recovered struct, not a second byte buffer:\n{rendered}"
+        );
+    }
+
+    /// Only the size is known: the declaration says so and nothing more.
+    #[test]
+    fn size_only_aggregates_are_declared_as_undefined_bytes() {
+        let hir = HirFunction {
+            name: "frame_user".to_string(),
+            locals: vec![
+                aggregate_test_binding(
+                    "stack_frame",
+                    fieldless_aggregate(232),
+                    NirBindingOrigin::StackOffset(-232),
+                ),
+                aggregate_test_binding(
+                    "word",
+                    fieldless_aggregate(4),
+                    NirBindingOrigin::StackOffset(-240),
+                ),
+            ],
+            return_type: NirType::Unknown,
+            body: vec![HirStmt::Return(None)],
+            ..HirFunction::default()
+        };
+        let rendered =
+            render_hir_function_with_global_decls(&hir, &preview_options_with_global("unused"));
+
+        assert!(
+            rendered.contains(
+                "typedef struct undefined232 { unsigned char bytes[232]; } undefined232;\n"
+            ),
+            "{rendered}"
+        );
+        assert!(rendered.contains("undefined232 stack_frame;"), "{rendered}");
+        // Four bytes is the prelude's `undefined4`: no second definition.
+        assert!(
+            !rendered.contains("typedef struct undefined4"),
+            "{rendered}"
+        );
+        assert!(rendered.contains("undefined4 word;"), "{rendered}");
+        assert!(!rendered.contains("struct s232"), "{rendered}");
+    }
+
+    fn field_read_through_cast(param_ty: NirType) -> String {
+        let hir = HirFunction {
+            name: "reads_field".to_string(),
+            params: vec![aggregate_test_binding(
+                "p",
+                param_ty,
+                NirBindingOrigin::ParamIndex(0),
+            )],
+            return_type: NirType::Int {
+                bits: 64,
+                signed: false,
+            },
+            body: vec![HirStmt::Return(Some(HirExpr::FieldAccess {
+                base: Box::new(HirExpr::Cast {
+                    ty: NirType::Ptr(Box::new(fielded_aggregate(24))),
+                    expr: Box::new(HirExpr::Var("p".to_string())),
+                }),
+                field_name: "field_8".to_string(),
+                offset: 8,
+                ty: NirType::Int {
+                    bits: 64,
+                    signed: false,
+                },
+            }))],
+            ..HirFunction::default()
+        };
+        // The shipped surface: the HIR profile, which elides identity casts.
+        render_hir_function_with_profile(
+            &hir,
+            &preview_options_with_global("unused"),
+            PrintProfile::Hir,
+        )
+    }
+
+    /// A field-less reference adopts the struct of its size, so the cast to
+    /// that struct becomes redundant and is elided; the bare name it leaves
+    /// needs no parentheses.
+    #[test]
+    fn elided_cast_to_the_declared_struct_leaves_a_bare_member_access() {
+        let rendered = field_read_through_cast(NirType::Ptr(Box::new(fieldless_aggregate(24))));
+        assert!(rendered.contains("struct s24 * p"), "{rendered}");
+        assert!(rendered.contains("return p->field_8;"), "{rendered}");
+        assert!(!rendered.contains("(p)->"), "{rendered}");
+    }
+
+    #[test]
+    fn cast_from_a_scalar_pointer_to_a_struct_keeps_its_parentheses() {
+        let rendered = field_read_through_cast(NirType::Ptr(Box::new(NirType::Int {
+            bits: 32,
+            signed: false,
+        })));
+        assert!(rendered.contains("uint * p"), "{rendered}");
+        assert!(
+            rendered.contains("((struct s24 *)p)->field_8"),
+            "{rendered}"
+        );
+    }
+
+    #[test]
+    fn aggregate_type_names_say_what_was_recovered() {
+        assert_eq!(aggregate_type_name(84, true), "struct s84");
+        assert_eq!(aggregate_type_name(84, false), "undefined84");
+        for name in ["struct s84", "s84", "undefined84", "struct  s8"] {
+            assert!(is_aggregate_type_name(name), "{name}");
+        }
+        for name in [
+            "s",
+            "struct sx",
+            "undefined",
+            "Node",
+            "size_t",
+            "s16_variant_2",
+        ] {
+            assert!(!is_aggregate_type_name(name), "{name}");
+        }
+    }
+
     #[test]
     fn render_hir_declares_opaque_pcodeop_stub_for_aggregate_return() {
         let hir = HirFunction {
@@ -3128,12 +3593,12 @@ mod global_decl_tests {
 
         assert!(
             rendered.starts_with(
-                "typedef unsigned __int128 fission_agg16 __attribute__((aligned(1), may_alias));\n"
+                "typedef unsigned __int128 undefined16 __attribute__((aligned(1), may_alias));\n"
             ),
             "{rendered}"
         );
         assert!(
-            rendered.contains("extern fission_agg16 __pcodeop_294(void);"),
+            rendered.contains("extern undefined16 __pcodeop_294(void);"),
             "{rendered}"
         );
         assert!(rendered.contains("xVar30 = __pcodeop_294();"), "{rendered}");
