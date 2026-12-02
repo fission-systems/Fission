@@ -72,6 +72,7 @@ pub use pipeline::{GlobalSymbolContext, NormalizeContext, NormalizeContextGuard}
 
 pub use types::apply_callsite_type_prop_pass;
 pub use types::is_known_api_signature;
+pub use types::{BindingTypeEvidence, binding_type_evidence};
 
 pub use analysis::defuse::constant_folding_pass;
 pub use cleanup::canonicalize_extension_binding_casts_over_variables;
