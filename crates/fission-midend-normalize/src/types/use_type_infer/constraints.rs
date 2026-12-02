@@ -12,6 +12,12 @@ pub(super) enum UseConstraint {
     /// Variable is the lhs of a logical right-shift (INT_RIGHT / SHR). Stronger than
     /// generic `Unsigned`: may demote a signed param so C `>>` stays logical.
     LogicalShiftUnsigned { bits: u32 },
+    /// The same fact, read through the builder's `(uintN)x` view of a shift
+    /// operand rather than from a bare `x`. A view is the builder's choice of
+    /// how to read the value, not something the source did to `x`, so any
+    /// signed use of the same binding (signed compare, sign test, `SAR`,
+    /// signed divide) takes precedence over it.
+    LogicalShiftViewUnsigned { bits: u32 },
     /// Variable is used in a context that requires exactly this type.
     Exact(NirType),
 }
@@ -119,7 +125,8 @@ pub(super) fn merge_constraint(
             true
         }
         (NirType::Unknown, UseConstraint::Unsigned { bits })
-        | (NirType::Unknown, UseConstraint::LogicalShiftUnsigned { bits }) => {
+        | (NirType::Unknown, UseConstraint::LogicalShiftUnsigned { bits })
+        | (NirType::Unknown, UseConstraint::LogicalShiftViewUnsigned { bits }) => {
             binding.ty = NirType::Int {
                 bits: *bits,
                 signed: false,
@@ -145,7 +152,8 @@ pub(super) fn merge_constraint(
                 signed: true,
                 bits: cur_bits,
             },
-            UseConstraint::LogicalShiftUnsigned { bits: new_bits },
+            UseConstraint::LogicalShiftUnsigned { bits: new_bits }
+            | UseConstraint::LogicalShiftViewUnsigned { bits: new_bits },
         ) if cur_bits == new_bits => {
             // Demote signed scalars → unsigned only for logical SHR (INT_RIGHT).
             // Generic `Unsigned` must not undo signed promotion from signed
