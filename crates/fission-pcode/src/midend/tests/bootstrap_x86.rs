@@ -3874,3 +3874,101 @@ fn cancelled_scope_fails_closed_and_live_scope_matches_unscoped_output() {
         "{result:?}"
     );
 }
+
+/// A void function whose every path ends in a call nothing reads the result
+/// of, with an earlier write of the return register on each path.
+/// Scalar SSA merges those two writes at the join -- in the runtime lifter's
+/// register space, while the return register is asked for in the ABI's -- but
+/// each is overwritten by the call, so no path defines the register at the
+/// `ret`. The merge is not a value to return.
+#[test]
+fn preview_unobserved_calls_on_every_path_make_a_void_join() {
+    let mut options = preview_options_win64();
+    options.calling_convention = CallingConvention::WindowsX64;
+    let runtime_reg = |offset, size| Varnode {
+        space_id: RUST_SLEIGH_REGISTER_SPACE_ID,
+        offset,
+        size,
+        is_constant: false,
+        constant_val: 0,
+    };
+    let release = || PcodeOp {
+        seq_num: 0,
+        opcode: PcodeOpcode::Call,
+        address: 0x140003008,
+        output: None,
+        inputs: vec![cst(0x140007000, 8)],
+        asm_mnemonic: Some("CALL release".to_string()),
+    };
+    let load_rax = |address| PcodeOp {
+        seq_num: 0,
+        opcode: PcodeOpcode::Copy,
+        address,
+        output: Some(runtime_reg(0x00, 8)),
+        inputs: vec![runtime_reg(0x38, 8)],
+        asm_mnemonic: Some("MOV RAX,RDI".to_string()),
+    };
+    let func = PcodeFunction {
+        blocks: vec![
+            PcodeBasicBlock {
+                index: 0,
+                start_address: 0x140003000,
+                successors: vec![2, 1],
+                ops: vec![
+                    load_rax(0x140003000),
+                    release(),
+                    PcodeOp {
+                        seq_num: 0,
+                        opcode: PcodeOpcode::IntEqual,
+                        address: 0x14000300d,
+                        output: Some(uniq(0x2000, 1)),
+                        inputs: vec![runtime_reg(0x30, 8), cst(255, 8)],
+                        asm_mnemonic: Some("CMP SIL,0xff".to_string()),
+                    },
+                    PcodeOp {
+                        seq_num: 0,
+                        opcode: PcodeOpcode::CBranch,
+                        address: 0x140003010,
+                        output: None,
+                        inputs: vec![cst(0x140003030, 8), uniq(0x2000, 1)],
+                        asm_mnemonic: Some("JNZ".to_string()),
+                    },
+                ],
+            },
+            PcodeBasicBlock {
+                index: 1,
+                start_address: 0x140003018,
+                successors: vec![2],
+                ops: vec![load_rax(0x140003018), release()],
+            },
+            PcodeBasicBlock {
+                index: 2,
+                start_address: 0x140003030,
+                successors: vec![],
+                ops: vec![
+                    PcodeOp {
+                        seq_num: 0,
+                        opcode: PcodeOpcode::Load,
+                        address: 0x140003030,
+                        output: Some(runtime_reg(0x288, 8)),
+                        inputs: vec![cst(3, 8), runtime_reg(0x20, 8)],
+                        asm_mnemonic: Some("RET".to_string()),
+                    },
+                    PcodeOp {
+                        seq_num: 1,
+                        opcode: PcodeOpcode::Return,
+                        address: 0x140003030,
+                        output: None,
+                        inputs: vec![cst(3, 8), runtime_reg(0x288, 8)],
+                        asm_mnemonic: Some("RET".to_string()),
+                    },
+                ],
+            },
+        ],
+    };
+    let code = render_mlil_preview(&func, "void_join_after_calls", 0x140003000, &options)
+        .expect("preview render");
+    assert!(code.contains("void void_join_after_calls("), "{code}");
+    assert!(!code.contains("return rax"), "{code}");
+    assert!(!code.contains("rax;"), "{code}");
+}
