@@ -112,6 +112,16 @@ ARCHIVES = [
     ("Windows x64", "fission-x86_64-pc-windows-msvc.zip"),
 ]
 
+# Release assets an install line in the notes names, besides the archives.
+# test_draft_notes.py keeps this in step with cd.yml's digest list.
+PACKAGES = [
+    ("Debian, Ubuntu (x86-64)", "fission-cli_amd64.deb"),
+    ("Debian, Ubuntu (arm64)", "fission-cli_arm64.deb"),
+    ("Fedora, openSUSE Tumbleweed (x86-64)", "fission-cli.x86_64.rpm"),
+    ("Fedora, openSUSE Tumbleweed (arm64)", "fission-cli.aarch64.rpm"),
+    ("Arch Linux (AUR `fission-cli-bin`)", "fission-cli-bin.PKGBUILD"),
+]
+
 NUMBER_WORDS = {3: "three", 4: "four", 5: "five", 6: "six", 7: "seven"}
 
 SEMVER_RE = re.compile(
@@ -239,6 +249,10 @@ def evidence_blocks(body: str) -> list[tuple[str, list[str]]]:
 
 def installing(tag: str, repo: str) -> list[str]:
     rows = "\n".join(f"| {platform} | `{name}` |" for platform, name in ARCHIVES)
+    package_rows = "\n".join(
+        ["| Distribution | Package |", "| --- | --- |"]
+        + [f"| {distro} | `{name}` |" for distro, name in PACKAGES]
+    )
     return f"""## Installing
 
 ```bash
@@ -248,6 +262,20 @@ brew install fission-systems/tap/fission-cli
 # Install script (macOS, Linux): installs into ~/.local and checks the SHA-256
 curl -fsSL https://raw.githubusercontent.com/{repo}/main/install.sh | sh
 ```
+
+**Linux packages** install under `/usr` (glibc 2.35 or newer: Debian 12,
+Ubuntu 22.04, Fedora 36, openSUSE Tumbleweed and later):
+
+```bash
+# Debian, Ubuntu (arm64: fission-cli_arm64.deb)
+curl -fsSLO https://github.com/{repo}/releases/download/{tag}/fission-cli_amd64.deb
+sudo apt install ./fission-cli_amd64.deb
+
+# Fedora (arm64: fission-cli.aarch64.rpm; openSUSE: zypper install <url>)
+sudo dnf install https://github.com/{repo}/releases/download/{tag}/fission-cli.x86_64.rpm
+```
+
+{package_rows}
 
 **Cargo** builds from source. The processor specifications and signatures come
 from this release:

@@ -50,6 +50,20 @@ Windows x64。解压到任意位置后运行 `bin/fission_cli`,它会自动找�
 `share/fission/`。在 Android 上无法自动找到,请传入
 `--resource-root <prefix>/share/fission`。
 
+**Linux 软件包**:v0.5.0 之后的发布会附带 x86-64 与 arm64 的 `.deb` 和 `.rpm`,
+安装到 `/usr` 下(需要 glibc 2.35 或更新:Debian 12、Ubuntu 22.04、Fedora 36、
+openSUSE Tumbleweed 及以后)。arm64 请使用 `fission-cli_arm64.deb` 或
+`fission-cli.aarch64.rpm`。
+
+```bash
+curl -fsSLO https://github.com/fission-systems/Fission/releases/latest/download/fission-cli_amd64.deb
+sudo apt install ./fission-cli_amd64.deb
+# 或
+sudo dnf install https://github.com/fission-systems/Fission/releases/latest/download/fission-cli.x86_64.rpm
+```
+
+其他分发渠道及其状态:[docs/DISTRIBUTION.md](docs/DISTRIBUTION.md)。
+
 **Cargo** 从源码构建。处理器规范和签名(约 100 MB)对 crates.io 来说太大,
 需要从对应版本的发布中下载:
 
