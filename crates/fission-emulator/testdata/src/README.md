@@ -100,10 +100,11 @@ zig cc -target x86_64-linux-musl -nostdlib -Wl,-e,_start -Wl,--build-id=none \
 
 All three run only inside Fission's emulator.
 
-## Engine differential fixtures
+## Golden-path fixtures
 
-`aarch64_control_flow.elf` and `x86_control_flow.exe` drive both engines in
-`tests/interp_differential.rs`; the program returns 27. `tests/ttd_travel.rs`
+`aarch64_control_flow.elf` and `x86_control_flow.exe` are run in
+`tests/interpreter_golden.rs`, which pins their instruction path; the program
+returns 27. `tests/ttd_travel.rs`
 also time-travels the AArch64 one. From `testdata/`:
 
 ```sh

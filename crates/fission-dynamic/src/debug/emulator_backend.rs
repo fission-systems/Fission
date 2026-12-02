@@ -3,6 +3,8 @@ use crate::debug::traits::ExecutionBackend;
 use crate::debug::types::{ProcessInfo, RegisterState};
 use fission_core::Result as FissionResult;
 use fission_emulator::core::{Emulator, InstructionShape, RunOutcome};
+use fission_ttd::RegisterValue;
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 /// The handle the debug layer uses for "the emulated process".
@@ -768,14 +770,26 @@ impl ExecutionBackend for EmulatorBackend {
         let Some(emu) = &mut self.emulator else {
             return Err(fission_core::err!(debug, "Emulator not running"));
         };
-        // Every name the caller supplied, and an error naming the first one
-        // this machine does not have -- writing the ones it recognises and
-        // dropping the rest would leave the caller believing all of it landed.
-        for (name, value) in regs.iter() {
-            emu.write_register_u64(name, value)
-                .map_err(|e| fission_core::err!(debug, "Cannot write {}: {}", name, e))?;
+        // Validate every entry (including wide vector registers, exact byte
+        // widths, overlapping aliases, and PC coherence) before mutating any
+        // machine state, so an invalid batch cannot leave partial writes or a
+        // stale TTD future behind.
+        let planned = plan_register_writes(emu, regs)?;
+        for write in planned.writes {
+            if let Err(err) = emu
+                .state
+                .write_space(write.space_id, write.offset, &write.bytes)
+            {
+                emu.ttd_discard_future();
+                return Err(fission_core::err!(
+                    debug,
+                    "Cannot write {}: {}",
+                    write.name,
+                    err
+                ));
+            }
         }
-        emu.pc = regs.pc;
+        emu.pc = planned.pc;
         emu.ttd_discard_future();
         Ok(())
     }
@@ -1008,6 +1022,235 @@ fn step_out_of_frame(emu: &mut Emulator) -> FissionResult<RunOutcome> {
         "step_out gave up after {} instructions without returning",
         MAX_STEPS
     ))
+}
+
+struct PlannedRegisterWrite {
+    name: String,
+    space_id: u64,
+    offset: u64,
+    bytes: Vec<u8>,
+}
+
+struct PlannedRegisterBatch {
+    writes: Vec<PlannedRegisterWrite>,
+    pc: u64,
+}
+
+fn resolve_register_slot(emu: &Emulator, name: &str) -> Option<(u64, u64, u32)> {
+    emu.register_map
+        .iter()
+        .find(|(known, _)| known.eq_ignore_ascii_case(name))
+        .map(|(_, &slot)| slot)
+}
+
+fn fits_unsigned_byte_width(val: u64, size: u32) -> bool {
+    size >= 8 || (val >> (size * 8)) == 0
+}
+
+fn encode_register_bytes(name: &str, value: &RegisterValue, size: u32) -> FissionResult<Vec<u8>> {
+    match value {
+        RegisterValue::Word(val) => {
+            if size > 8 {
+                return Err(fission_core::err!(
+                    debug,
+                    "Cannot write {}: register is {} bytes wide; pass exact bytes via RegisterState::set_bytes",
+                    name,
+                    size
+                ));
+            }
+            if !fits_unsigned_byte_width(*val, size) {
+                return Err(fission_core::err!(
+                    debug,
+                    "Cannot write {}: value 0x{:x} exceeds {}-byte width",
+                    name,
+                    val,
+                    size
+                ));
+            }
+            Ok(val.to_le_bytes()[..size as usize].to_vec())
+        }
+        RegisterValue::Wide(raw) => {
+            if raw.len() != size as usize {
+                return Err(fission_core::err!(
+                    debug,
+                    "Cannot write {}: expected {} bytes, got {} bytes",
+                    name,
+                    size,
+                    raw.len()
+                ));
+            }
+            Ok(raw.to_vec())
+        }
+    }
+}
+
+fn plan_register_writes(
+    emu: &Emulator,
+    regs: &RegisterState,
+) -> FissionResult<PlannedRegisterBatch> {
+    let pc_slot = resolve_register_slot(emu, emu.arch.pc_reg);
+    let pc_width = pc_slot
+        .map(|(_, _, size)| size)
+        .unwrap_or(u32::from(emu.arch.pointer_size));
+    if !fits_unsigned_byte_width(regs.pc, pc_width) {
+        return Err(fission_core::err!(
+            debug,
+            "Cannot write registers: pc 0x{:x} exceeds {}-byte width",
+            regs.pc,
+            pc_width
+        ));
+    }
+
+    let ram_space = emu.state.ram_space();
+    let mut planned_bytes: HashMap<(u64, u64), (u8, String)> = HashMap::new();
+    let mut writes = Vec::with_capacity(regs.len() + 1);
+
+    for (name, value) in regs.iter_all() {
+        let (space_id, offset, size) = resolve_register_slot(emu, name).ok_or_else(|| {
+            fission_core::err!(debug, "Cannot write {}: register not found", name)
+        })?;
+        if size == 0
+            || space_id == 0
+            || space_id == ram_space
+            || offset.checked_add(u64::from(size)).is_none()
+        {
+            return Err(fission_core::err!(
+                debug,
+                "Cannot write {}: invalid register slot (space={}, offset=0x{:x}, size={})",
+                name,
+                space_id,
+                offset,
+                size
+            ));
+        }
+
+        let bytes = encode_register_bytes(name, value, size)?;
+        for (i, &b) in bytes.iter().enumerate() {
+            let key = (space_id, offset + i as u64);
+            if let Some((existing_byte, existing_name)) = planned_bytes.get(&key) {
+                if *existing_byte != b {
+                    return Err(fission_core::err!(
+                        debug,
+                        "Cannot write {}: byte at offset 0x{:x} (0x{:02x}) conflicts with {} (0x{:02x})",
+                        name,
+                        key.1,
+                        b,
+                        existing_name,
+                        existing_byte
+                    ));
+                }
+            } else {
+                planned_bytes.insert(key, (b, name.to_string()));
+            }
+        }
+
+        writes.push(PlannedRegisterWrite {
+            name: name.to_string(),
+            space_id,
+            offset,
+            bytes,
+        });
+    }
+
+    let target_pc = reconcile_pc_write(
+        emu,
+        regs.pc,
+        pc_slot,
+        ram_space,
+        &planned_bytes,
+        &mut writes,
+    )?;
+    Ok(PlannedRegisterBatch {
+        writes,
+        pc: target_pc,
+    })
+}
+
+fn reconcile_pc_write(
+    emu: &Emulator,
+    requested_pc: u64,
+    pc_slot: Option<(u64, u64, u32)>,
+    ram_space: u64,
+    planned_bytes: &HashMap<(u64, u64), (u8, String)>,
+    writes: &mut Vec<PlannedRegisterWrite>,
+) -> FissionResult<u64> {
+    let Some((pc_space, pc_offset, pc_size)) = pc_slot else {
+        return Ok(requested_pc);
+    };
+    if !(1..=8).contains(&pc_size)
+        || pc_space == 0
+        || pc_space == ram_space
+        || pc_offset.checked_add(u64::from(pc_size)).is_none()
+    {
+        return Ok(requested_pc);
+    }
+
+    let pc_len = pc_size as usize;
+    let covered = (0..pc_len)
+        .filter(|&i| planned_bytes.contains_key(&(pc_space, pc_offset + i as u64)))
+        .count();
+
+    if covered == 0 {
+        writes.push(PlannedRegisterWrite {
+            name: emu.arch.pc_reg.to_string(),
+            space_id: pc_space,
+            offset: pc_offset,
+            bytes: requested_pc.to_le_bytes()[..pc_len].to_vec(),
+        });
+        return Ok(requested_pc);
+    }
+
+    if covered == pc_len {
+        let mut buf = [0u8; 8];
+        for (i, slot) in buf.iter_mut().enumerate().take(pc_len) {
+            *slot = planned_bytes[&(pc_space, pc_offset + i as u64)].0;
+        }
+        let named_pc = u64::from_le_bytes(buf);
+        if named_pc == requested_pc {
+            return Ok(requested_pc);
+        }
+        if requested_pc == emu.pc {
+            return Ok(named_pc);
+        }
+        if named_pc == emu.pc {
+            writes.push(PlannedRegisterWrite {
+                name: emu.arch.pc_reg.to_string(),
+                space_id: pc_space,
+                offset: pc_offset,
+                bytes: requested_pc.to_le_bytes()[..pc_len].to_vec(),
+            });
+            return Ok(requested_pc);
+        }
+        return Err(fission_core::err!(
+            debug,
+            "Cannot write registers: conflicting PC values (pc=0x{:x} vs {}=0x{:x})",
+            requested_pc,
+            emu.arch.pc_reg,
+            named_pc
+        ));
+    }
+
+    let pc_bytes = requested_pc.to_le_bytes();
+    for (i, &expected_byte) in pc_bytes.iter().enumerate().take(pc_len) {
+        if let Some((actual_byte, existing_name)) =
+            planned_bytes.get(&(pc_space, pc_offset + i as u64))
+            && *actual_byte != expected_byte
+        {
+            return Err(fission_core::err!(
+                debug,
+                "Cannot write registers: partial PC alias {} conflicts with RegisterState.pc (0x{:x})",
+                existing_name,
+                requested_pc
+            ));
+        }
+    }
+    writes.push(PlannedRegisterWrite {
+        name: emu.arch.pc_reg.to_string(),
+        space_id: pc_space,
+        offset: pc_offset,
+        bytes: pc_bytes[..pc_len].to_vec(),
+    });
+    Ok(requested_pc)
 }
 
 #[cfg(test)]

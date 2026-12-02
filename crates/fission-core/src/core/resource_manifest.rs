@@ -261,7 +261,7 @@ mod tests {
 
     #[test]
     fn a_bundle_without_a_manifest_is_missing() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = fission_util::tempdir::tempdir().unwrap();
         let ours = build(None, None);
         assert_eq!(manifest_status(None, &ours).state, ManifestState::Missing);
         let s = manifest_status(Some(dir.path()), &ours);

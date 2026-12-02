@@ -42,7 +42,7 @@
   {
     "name": "area:emulator",
     "color": "1d76db",
-    "description": "Guest execution and JIT"
+    "description": "Guest execution (p-code interpreter, OS HLE)"
   },
   {
     "name": "area:dynamic",

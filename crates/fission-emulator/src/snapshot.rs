@@ -535,7 +535,7 @@ impl EmulatorSnapshot {
         // The restored memory may hold different code at an address a cached
         // block was compiled from -- unpacked, patched, or simply another
         // moment of a self-modifying program.
-        emu.jit_cache.flush_all();
+        emu.block_cache.flush_all();
         emu.pc = self.pc;
         tracing::info!("Restored snapshot taken at PC=0x{:X}", self.trigger_addr);
         Ok(())

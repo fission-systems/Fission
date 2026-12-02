@@ -1329,7 +1329,7 @@ impl<'a> PreviewBuilder<'a> {
             // materializes first as Aggregate, then FLOAT_ADD/MULT on the low
             // dword reuses the same name via sla_hw_name fallback. Keep the
             // float lane type so the accumulator is `float`/`double`, not
-            // `fission_agg16` (which cannot `= 0` or `+= float` in the harness).
+            // the opaque 16-byte aggregate (which cannot `+= float` in the harness).
             if matches!(&ty, NirType::Float { .. })
                 && matches!(
                     &updated.ty,

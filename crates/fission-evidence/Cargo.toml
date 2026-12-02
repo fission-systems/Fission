@@ -1,6 +1,6 @@
 [package]
 name = "fission-evidence"
-version = "0.5.0"
+version = "0.6.0"
 edition = "2024"
 authors = ["Fission Dev Team"]
 description = "Image identity, code location, runtime mapping and evidence contracts shared by Fission analysis layers"

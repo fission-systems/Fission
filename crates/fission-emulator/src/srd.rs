@@ -19,7 +19,8 @@ use std::collections::BTreeMap;
 pub enum OwnerLayer {
     /// Decode/lift / ConstructTpl / inst_next issues.
     SleighLift,
-    /// Cranelift TB, relative BRANCH remap, fuse exits.
+    /// Block execution: relative BRANCH remap, fuse exits. (Named for the
+    /// JIT it once was; kept so recorded deltas still parse.)
     JitRuntime,
     /// Page map, mmap/brk/mprotect, silent store faults.
     PageMem,
@@ -274,20 +275,6 @@ impl SemanticReplayDelta {
             &left.metrics.memory_faults.to_string(),
             &right.metrics.memory_faults.to_string(),
             OwnerLayer::PageMem,
-        );
-        push_scalar(
-            &mut field_deltas,
-            "metrics.tbs_compiled",
-            &left.metrics.tbs_compiled.to_string(),
-            &right.metrics.tbs_compiled.to_string(),
-            OwnerLayer::JitRuntime,
-        );
-        push_scalar(
-            &mut field_deltas,
-            "metrics.hard_chains",
-            &left.metrics.hard_chains.to_string(),
-            &right.metrics.hard_chains.to_string(),
-            OwnerLayer::JitRuntime,
         );
 
         map_u64_delta(

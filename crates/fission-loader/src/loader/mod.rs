@@ -17,6 +17,7 @@ pub mod function_view;
 pub mod gcc_lsda;
 pub mod identity;
 pub mod macho;
+pub mod packers;
 pub mod pdb_registers;
 pub mod pdb_sidecar;
 pub mod pe;
@@ -87,6 +88,7 @@ impl LoadedBinary {
             &binary,
             identity::IdentityScanLimits::default(),
         ));
+        binary.packing = Some(packers::detect_packing(&binary));
         let format = binary.format.clone();
 
         if format.starts_with("PE") && binary.inner().pdb_debug_info.is_some() {

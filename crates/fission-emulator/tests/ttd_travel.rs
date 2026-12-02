@@ -11,10 +11,6 @@
 //! So this compares against the machine itself: run one emulator to step N and
 //! read its state; run another past N, seek back to N, and read the same
 //! state. They are the same run, so they must agree.
-//!
-//! Both are interpreted, because `max_inst` stops the interpreter at the
-//! instruction and the JIT at the end of its block -- a difference that would
-//! show up here as a disagreement about something other than time travel.
 
 use std::path::PathBuf;
 
@@ -63,7 +59,6 @@ fn build_at(path: &std::path::Path, max_inst: u64, ttd_interval: u64) -> Emulato
     if ttd_interval > 0 {
         emu = emu.with_ttd(ttd_interval);
     }
-    emu.force_interpreter = true;
     emu.apply_linux_image(info).expect("image");
     emu
 }
@@ -478,18 +473,17 @@ fn seeking_back_undoes_writes_to_all_writable_memory() {
     assert!(compared > 0, "no mapping was compared");
 }
 
-/// A snapshot interval that falls inside a compiled block is still due.
+/// A snapshot interval that falls inside a block is still due.
 ///
-/// `inst_count` advances once per guest instruction *inside* a JIT block, but
+/// `inst_count` advances once per guest instruction *inside* a block, but
 /// the snapshot check runs only between blocks, and asked whether the count is
 /// a multiple of the interval. A block that steps over a multiple left no
 /// snapshot, so with a few instructions per block most intervals were skipped
 /// and `ttd_seek` found nothing at or before the step it was asked for.
 #[test]
-fn jit_blocks_do_not_skip_snapshot_intervals() {
+fn blocks_do_not_skip_snapshot_intervals() {
     let interval = 4;
     let mut emu = build(400, interval);
-    emu.force_interpreter = false;
     let _ = emu.run();
 
     let executed = emu.inst_count;

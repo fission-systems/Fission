@@ -592,7 +592,7 @@ instruction; use `--coverage` for which code ran.
 
 | Flag | Effect |
 |---|---|
-| `--interp` | Run on the p-code interpreter instead of the JIT (`FISSION_EMU_INTERP`); the report's `tbs_compiled` is 0 |
+| `--interp` | Accepted and ignored: the p-code interpreter is the only engine (hidden from `--help`) |
 | `--timeout-ms N` | Stop after N ms of wall-clock time; the report's `metrics.exit_reason` is then `deadline` |
 | `--dynlink` | Linux ELF: map the guest's own `PT_INTERP` loader from the host (`FISSION_ENABLE_DYNLINK`) |
 | `--ld-so PATH` | The host loader for `--dynlink` (`FISSION_LD_SO`) |

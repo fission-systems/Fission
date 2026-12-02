@@ -310,7 +310,7 @@ mod tests {
         assert_eq!(project.schema_version, 2);
         assert_eq!(project.history.revisions()[0].changes.len(), 5);
         let saved = project.clone();
-        let dir = tempfile::tempdir().unwrap();
+        let dir = fission_util::tempdir::tempdir().unwrap();
         let path = dir.path().join("project.json");
         let rev0 = project.create_if_absent(&path).unwrap();
         let text = std::fs::read_to_string(&path).unwrap();
@@ -429,7 +429,7 @@ mod tests {
         let before = project.clone();
         project.set_name(8, "new");
         project.record_edit(&before).unwrap();
-        let dir = tempfile::tempdir().unwrap();
+        let dir = fission_util::tempdir::tempdir().unwrap();
         let path = dir.path().join("project.json");
         for (cursor, id, next_id) in [(2, 1, 2), (1, 0, 2), (1, 2, 2), (1, 1, 0)] {
             let mut invalid = project.clone();
@@ -467,7 +467,7 @@ mod tests {
         project.history.next_id = cap as u64 + 1;
         project.set_name(8, "seed");
 
-        let dir = tempfile::tempdir().unwrap();
+        let dir = fission_util::tempdir::tempdir().unwrap();
         let path = dir.path().join("project.json");
         let mut rev = project.create_if_absent(&path).unwrap();
         for i in 0..3 {
@@ -508,7 +508,7 @@ mod tests {
         }
         project.history.cursor = cap + 5;
         project.history.next_id = cap as u64 + 6;
-        let dir = tempfile::tempdir().unwrap();
+        let dir = fission_util::tempdir::tempdir().unwrap();
         let path = dir.path().join("old.json");
         std::fs::write(&path, serde_json::to_vec(&project).unwrap()).unwrap();
         let loaded = Project::read(&path).unwrap().unwrap();
@@ -530,7 +530,7 @@ mod tests {
             &project.history.revisions()[0].changes[0],
             DecisionChange::Breakpoints { before, .. } if before == &vec![3, 1, 3]
         ));
-        let dir = tempfile::tempdir().unwrap();
+        let dir = fission_util::tempdir::tempdir().unwrap();
         let path = dir.path().join("legacy.json");
         std::fs::write(&path, serde_json::to_vec(&project).unwrap()).unwrap();
         let mut loaded = Project::read(&path).unwrap().expect("legacy project reads");
@@ -548,7 +548,7 @@ mod tests {
         );
 
         // New duplicates are never written.
-        let dir2 = tempfile::tempdir().unwrap();
+        let dir2 = fission_util::tempdir::tempdir().unwrap();
         let out = dir2.path().join("out.json");
         assert!(live.write_unconditional(&out).is_err());
         assert!(!out.exists());
@@ -566,7 +566,7 @@ mod tests {
             on_read: false,
             on_write: false,
         });
-        let dir = tempfile::tempdir().unwrap();
+        let dir = fission_util::tempdir::tempdir().unwrap();
         let path = dir.path().join("project.json");
         assert!(project.create_if_absent(&path).is_err());
         assert!(!path.exists());

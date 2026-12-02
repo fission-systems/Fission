@@ -157,7 +157,7 @@ fn count_patch_temp_files(dir: &Path) -> usize {
 
 #[test]
 fn patch_preserves_original_binary_refuses_aliases_and_sets_private_mode() {
-    let dir = tempfile::tempdir().expect("tempdir");
+    let dir = fission_util::tempdir::tempdir().expect("tempdir");
     let input = dir.path().join("input.elf");
     let original_bytes = synthetic_elf64();
     std::fs::write(&input, &original_bytes).expect("write input");
@@ -266,7 +266,7 @@ fn patch_preserves_original_binary_refuses_aliases_and_sets_private_mode() {
 
 #[test]
 fn patch_no_clobber_refuses_existing_and_dangling_symlink_and_handles_concurrency() {
-    let dir = tempfile::tempdir().expect("tempdir");
+    let dir = fission_util::tempdir::tempdir().expect("tempdir");
     let input = dir.path().join("input.elf");
     let original_bytes = synthetic_elf64();
     std::fs::write(&input, &original_bytes).expect("write input");
@@ -400,7 +400,7 @@ fn patch_no_clobber_refuses_existing_and_dangling_symlink_and_handles_concurrenc
 
 #[test]
 fn strings_escapes_terminal_controls_in_human_mode_and_preserves_raw_json() {
-    let dir = tempfile::tempdir().expect("tempdir");
+    let dir = fission_util::tempdir::tempdir().expect("tempdir");
     let input = dir.path().join("strings.elf");
     std::fs::write(&input, synthetic_elf64()).expect("write input");
 
@@ -439,7 +439,7 @@ fn strings_escapes_terminal_controls_in_human_mode_and_preserves_raw_json() {
 
 #[test]
 fn db_escapes_terminal_controls_in_human_mode_and_preserves_raw_json() {
-    let dir = tempfile::tempdir().expect("tempdir");
+    let dir = fission_util::tempdir::tempdir().expect("tempdir");
     let input = dir.path().join("db_target.elf");
     let project = dir.path().join("db_target.fission");
     std::fs::write(&input, synthetic_elf64()).expect("write input");

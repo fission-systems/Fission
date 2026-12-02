@@ -712,7 +712,7 @@ pub fn exhaustive_inputs(
     let mut flipped = BTreeSet::new();
     let mut oracles = 0u64;
     let original = trace.observation.holds();
-    let mut replay = runner::Replayer::new(program, crate::machine::Engine::Jit, false)?;
+    let mut replay = runner::Replayer::new(program, false)?;
     let read_steps: BTreeSet<u64> = trace
         .steps
         .iter()

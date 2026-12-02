@@ -36,6 +36,7 @@ fn binary(language_id: Option<&str>, compiler_spec_id: Option<&str>) -> BinaryMe
         abi: Some("SystemV".into()),
         language_id: language_id.map(str::to_string),
         compiler_spec_id: compiler_spec_id.map(str::to_string),
+        packing: None,
     }
 }
 

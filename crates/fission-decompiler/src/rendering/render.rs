@@ -930,7 +930,7 @@ mod tests {
     fn crc32_dead_function(userop_id: u32) -> PcodeFunction {
         use fission_pcode::{PcodeBasicBlock, PcodeOp, PcodeOpcode, Varnode};
         let unique = |offset: u64, size: u32| Varnode {
-            space_id: 3,
+            space_id: 2,
             offset,
             size,
             is_constant: false,

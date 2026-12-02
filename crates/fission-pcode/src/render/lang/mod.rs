@@ -26,11 +26,17 @@
 //! (`scripts/check/owner_boundaries.sh`), and nothing here changes the tree.
 
 mod c;
+mod common;
+mod flatten;
+mod go;
+#[cfg(test)]
+mod go_tests;
+mod rust;
+#[cfg(test)]
+mod rust_tests;
 #[cfg(test)]
 mod tests;
-// The neutral walk is consumed by the Go and Rust emitters; until they land
-// only its tests use it.
-#[cfg_attr(not(test), allow(dead_code))]
+mod types;
 mod walk;
 
 use super::{HirFunction, MlilPreviewOptions, RecoveredLineMapping};
@@ -59,7 +65,10 @@ impl std::error::Error for UnsupportedOutputLanguage {}
 
 /// Whether this build can print `language`.
 pub fn output_language_available(language: OutputLanguage) -> bool {
-    matches!(language, OutputLanguage::C)
+    matches!(
+        language,
+        OutputLanguage::C | OutputLanguage::Go | OutputLanguage::Rust
+    )
 }
 
 /// Print the final surface tree in `options.output_language`.
@@ -75,6 +84,7 @@ pub(crate) fn render_final_surface(
 ) -> Result<(String, Vec<RecoveredLineMapping>), UnsupportedOutputLanguage> {
     match options.output_language {
         OutputLanguage::C => Ok(c::render(hir_tree, options, type_context, definitions)),
-        other => Err(UnsupportedOutputLanguage(other)),
+        OutputLanguage::Go => Ok((go::render(hir_tree, options), Vec::new())),
+        OutputLanguage::Rust => Ok((rust::render(hir_tree, options), Vec::new())),
     }
 }

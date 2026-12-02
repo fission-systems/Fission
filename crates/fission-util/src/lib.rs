@@ -9,3 +9,4 @@ pub mod dirs;
 pub mod hex;
 pub mod lru;
 pub mod sha256;
+pub mod tempdir;

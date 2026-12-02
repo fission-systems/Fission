@@ -1,7 +1,7 @@
 //! A guest memory fault is a signal to the guest, delivered precisely.
 //!
 //! It used to come back from the run as an emulator `Err` (CSIC, PR #1106),
-//! and only the JIT's error named the instruction. What the guest sees
+//! and the error did not always name the instruction. What the guest sees
 //! instead is what x86-64 Linux does, checked natively with a static musl
 //! build run under Docker (`linux/amd64`):
 //!
@@ -16,8 +16,8 @@
 //!   to an unmapped stack leaves `rsp` where it was;
 //! - with no handler, the process is killed by signal 11.
 //!
-//! Every program runs in both engines, which must agree. They are spliced into
-//! the emulator's own fixture after its `read` syscall, never a corpus binary.
+//! The programs are spliced into the emulator's own fixture after its `read`
+//! syscall, never a corpus binary.
 
 use std::path::PathBuf;
 
@@ -33,7 +33,7 @@ use fission_sleigh::runtime::RuntimeSleighFrontend;
 /// Where the spliced code lands: the fixture maps file offset 0 at 0x400000.
 const CODE: u64 = 0x40_0096;
 
-fn build(code: &[u8], interpret: bool) -> Emulator {
+fn build(code: &[u8]) -> Emulator {
     let path =
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata/x64_concolic_branch_sys.elf");
     let mut bytes = std::fs::read(&path).expect("read fixture");
@@ -56,7 +56,6 @@ fn build(code: &[u8], interpret: bool) -> Emulator {
     let mut emu = Emulator::new(state, binary, sleigh, arch, Box::new(LinuxEnv::new()))
         .expect("emulator")
         .with_max_inst(Some(4096));
-    emu.force_interpreter = interpret;
     emu.apply_linux_image(info).expect("image");
     emu.seed_stdin(b"A");
     emu
@@ -91,15 +90,11 @@ fn run(emu: &mut Emulator) -> End {
     }
 }
 
-fn both(code: &[u8], setup: impl Fn(&mut Emulator)) -> End {
-    let mut interpreted = build(code, true);
-    setup(&mut interpreted);
-    let interpreted = run(&mut interpreted);
-    let mut jitted = build(code, false);
-    setup(&mut jitted);
-    let jitted = run(&mut jitted);
-    assert_eq!(jitted, interpreted, "the engines disagree");
-    jitted
+/// Build the program, apply `setup`, and run it to its end.
+fn run_program(code: &[u8], setup: impl Fn(&mut Emulator)) -> End {
+    let mut emu = build(code);
+    setup(&mut emu);
+    run(&mut emu)
 }
 
 /// `movabs rax, M; xor ecx, ecx; mov [rcx+0x10], eax` with no handler.
@@ -111,7 +106,7 @@ fn an_unhandled_store_to_an_unmapped_page_kills_the_guest_with_sigsegv() {
         0x89, 0x41, 0x10, // mov [rcx+0x10], eax
     ];
     let store = CODE + 12;
-    let end = both(&code, |_| {});
+    let end = run_program(&code, |_| {});
     assert_eq!(end.outcome, "ProcessExited");
     assert_eq!(end.exit_signal, Some(sig::SIGSEGV));
     assert_eq!(end.exit_code, None, "killed by a signal, not exited");
@@ -137,14 +132,14 @@ fn a_faulting_push_does_not_retire() {
         0x50, // push rax
     ];
     let push = CODE + 10;
-    let end = both(&code, |_| {});
+    let end = run_program(&code, |_| {});
     assert_eq!(end.exit_signal, Some(sig::SIGSEGV));
     assert_eq!(end.pc, push);
     assert_eq!(end.rsp, 0x2000_0000, "rsp as it was before the push");
     let fault = end.fault.expect("fault");
     assert_eq!((fault.pc, fault.addr), (push, 0x1FFF_FFF8));
     // The push did not retire: one fewer than the instructions it started.
-    let mut counted = build(&code, true);
+    let mut counted = build(&code);
     counted.set_breakpoint(push);
     counted.resume().unwrap();
     assert_eq!(end.inst_count, counted.inst_count);
@@ -176,7 +171,7 @@ fn a_siginfo_handler_receives_the_fault() {
         0x0F, 0x05, // syscall
     ];
     let handler = CODE + 8;
-    let end = both(&code, |emu| {
+    let end = run_program(&code, |emu| {
         emu.signals
             .set_action(sig::SIGSEGV, SigAction::Handler(handler), SA_SIGINFO);
     });
@@ -191,7 +186,7 @@ fn a_siginfo_handler_receives_the_fault() {
 #[test]
 fn an_ignored_sigsegv_still_kills_on_a_fault() {
     let code = [0x31, 0xC9, 0x89, 0x41, 0x10]; // xor ecx, ecx; mov [rcx+0x10], eax
-    let end = both(&code, |emu| {
+    let end = run_program(&code, |emu| {
         emu.signals.set_action(sig::SIGSEGV, SigAction::Ignore, 0);
     });
     assert_eq!(end.exit_signal, Some(sig::SIGSEGV));

@@ -164,7 +164,8 @@ impl TomlConfig {
         let content =
             fs::read_to_string(path).map_err(|e| format!("Failed to read config file: {}", e))?;
 
-        toml::from_str(&content).map_err(|e| format!("Failed to parse TOML config: {}", e))
+        crate::core::toml_lite::from_str(&content)
+            .map_err(|e| format!("Failed to parse TOML config: {}", e))
     }
 
     /// Find and load configuration file from standard locations
@@ -315,7 +316,9 @@ level = "debug"
 [decompiler]
 timeout_ms = 60000
 "#;
-        let Ok(config): std::result::Result<TomlConfig, _> = toml::from_str(toml_str) else {
+        let Ok(config): std::result::Result<TomlConfig, _> =
+            crate::core::toml_lite::from_str(toml_str)
+        else {
             panic!("toml parse should succeed")
         };
         assert_eq!(config.logging.level, "debug");
@@ -338,7 +341,7 @@ gdt_dir = "/tmp/gdt"
 die_dir = "/tmp/die"
 patterns_dir = "/tmp/patterns"
 "#;
-        let toml_cfg: TomlConfig = toml::from_str(toml_str).expect("parse toml");
+        let toml_cfg: TomlConfig = crate::core::toml_lite::from_str(toml_str).expect("parse toml");
         let cfg: Config = toml_cfg.into();
         assert_eq!(cfg.decompiler.num_workers, 0);
         assert!(cfg.decompiler.effective_num_workers() >= 1);
@@ -380,7 +383,8 @@ timeout_ms = 60000
 structuring_total_work = 1000
 sese_region_proof_calls = 7
 "#;
-        let config: TomlConfig = toml::from_str(toml_str).expect("toml parse should succeed");
+        let config: TomlConfig =
+            crate::core::toml_lite::from_str(toml_str).expect("toml parse should succeed");
         let limits = config.decompiler.work_limits;
         assert_eq!(limits.structuring_total_work, Some(1000));
         assert_eq!(limits.sese_region_proof_calls, Some(7));
@@ -400,6 +404,6 @@ sese_region_proof_calls = 7
 [decompiler.work_limits]
 structuring_total_wrok = 1000
 "#;
-        assert!(toml::from_str::<TomlConfig>(toml_str).is_err());
+        assert!(crate::core::toml_lite::from_str::<TomlConfig>(toml_str).is_err());
     }
 }

@@ -288,6 +288,18 @@ fn warn_if_packed_or_protected(binary: &LoadedBinary) {
         "[!] WARNING: binary appears packed/protected ({}) -- decompiled output may be unreliable until unpacked. Run `fission_cli info --detections` for the full list.",
         names.join(", ")
     );
+    let statically_unpackable = binary
+        .packing
+        .as_ref()
+        .and_then(|r| r.packer.as_ref())
+        .is_some_and(|p| {
+            p.unpack_support == fission_loader::loader::packers::UnpackSupport::Static
+        });
+    if statically_unpackable && binary.unpacked_from.is_none() {
+        eprintln!(
+            "[!] Fission can unpack this file statically; without --no-unpack it analyses the original program."
+        );
+    }
 }
 
 /// Entry point for one-shot CLI mode
@@ -423,8 +435,7 @@ fn run_verify(args: crate::cli::args::VerifyArgs) -> Result<()> {
     logging_options.level = if batch { "error" } else { "warn" }.to_string();
     fission_core::logging::init_with_options(logging_options);
 
-    let binary = LoadedBinary::from_file(&args.binary)
-        .with_context(|| format!("failed to read binary at {}", args.binary.display()))?;
+    let binary = crate::cli::unpack::load_analysed(&args.binary)?;
     let facts =
         fission_static::analysis::decomp::facts::FactStore::from_binary_without_signature_matches(
             &binary,
@@ -1123,10 +1134,6 @@ fn run_sandbox(args: crate::cli::args::SandboxArgs) -> Result<()> {
 
     tracing::info!("Starting Emulator Execution Loop at PC=0x{:X}", emu.pc);
 
-    if args.interp {
-        emu.force_interpreter = true;
-    }
-
     let mut symbolic_report = None;
     if args.sym_explore {
         let mut sym_runner =
@@ -1405,6 +1412,18 @@ fn execute_command(cli: &OneShotArgs) -> Result<()> {
         cli.raw_entry.is_none() || cli.raw_base.is_some(),
         "--entry only applies to a raw image; give --base too"
     );
+
+    // A file carrying a packer Fission can undo statically is analysed as the
+    // program it carries, not as its unpacking stub. Nothing is executed and
+    // the file on disk is never written: the rebuilt image lives in memory,
+    // and the loaded binary records where it came from. `patch` edits the
+    // file's own bytes, so it always sees them as they are.
+    let (binary_data, unpacked_from) =
+        if cli.raw_base.is_none() && !cli.no_unpack && cli.patch.is_none() {
+            crate::cli::unpack::unpack_for_analysis(binary_data, &cli.binary)
+        } else {
+            (binary_data, None)
+        };
     let mut binary = match cli.raw_base {
         Some(base) => load_raw_image(
             binary_data.clone(),
@@ -1448,6 +1467,8 @@ fn execute_command(cli: &OneShotArgs) -> Result<()> {
             })?
         }
     };
+
+    binary.unpacked_from = unpacked_from;
 
     // A raw image and a format that took the language at load time already
     // carry it, with their own provenance; relabelling would overwrite that.

@@ -38,8 +38,7 @@ pub(super) fn write_indirect_trace(
 }
 
 fn load_binary(path: &Path) -> Result<LoadedBinary> {
-    LoadedBinary::from_file(path)
-        .with_context(|| format!("failed to read binary at {}", path.display()))
+    crate::cli::unpack::load_analysed(path)
 }
 
 pub(super) fn run(args: &EvidenceArgs) -> Result<()> {
