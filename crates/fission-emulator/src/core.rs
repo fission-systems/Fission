@@ -226,6 +226,10 @@ pub struct Emulator {
 
     /// Set by HLE/CallOther when guest requests process exit.
     pub halt_requested: bool,
+    /// Optional allowlist of decoded guest PCs for bounded single-function calls.
+    /// When set and non-empty, jumping or returning to a PC outside this set
+    /// stops execution before decoding/executing unmodeled memory.
+    allowed_code_pcs: Option<Arc<std::collections::BTreeSet<u64>>>,
     /// A Linux HLE requested a task switch. The JIT consumes this at its
     /// translation-block boundary so it cannot chain with the outgoing
     /// task's register values.
@@ -552,6 +556,7 @@ impl Emulator {
             breakpoints: std::collections::BTreeSet::new(),
             control_reconvergence_cache: std::collections::HashMap::new(),
             halt_requested: false,
+            allowed_code_pcs: None,
             task_switch_requested: false,
             magic_range,
             decode_context,
@@ -1585,6 +1590,11 @@ impl Emulator {
         }
     }
 
+    /// Set or clear the optional allowlist of guest code addresses permitted during a run.
+    pub fn set_allowed_code_pcs(&mut self, allowed: Option<Arc<std::collections::BTreeSet<u64>>>) {
+        self.allowed_code_pcs = allowed;
+    }
+
     pub(crate) fn notify_block(&mut self, pc: u64) {
         if self.pending_attempted_insn.is_some() {
             let faulted = self.memory_fault.is_some();
@@ -1601,6 +1611,12 @@ impl Emulator {
         self.active_block_revision = Some(rev);
         for o in &mut self.observers {
             o.on_block_revision(rev);
+        }
+        if let Some(allowed) = &self.allowed_code_pcs
+            && !allowed.is_empty()
+            && !allowed.contains(&pc)
+        {
+            self.halt_requested = true;
         }
     }
 
@@ -3343,6 +3359,13 @@ impl Emulator {
                     break RunOutcome::Returned;
                 }
             }
+            if let Some(allowed) = &self.allowed_code_pcs
+                && !allowed.is_empty()
+                && !allowed.contains(&self.pc)
+            {
+                self.halt_requested = true;
+                break RunOutcome::Halted;
+            }
             if self.halt_requested {
                 break RunOutcome::Halted;
             }
@@ -3664,4 +3687,53 @@ pub enum RunOutcome {
     /// A watched memory range was accessed. Details in
     /// [`Emulator::last_watch_hit`].
     HitWatchpoint(WatchHit),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn allowed_code_pcs_halts_before_executing_stray_pc() {
+        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("testdata/x64_static_printf_malloc.elf");
+        let binary = LoadedBinary::from_file(&path).expect("load test ELF");
+        let mut state = MachineState::new();
+        let info = crate::os::linux::loader::load_elf(&mut state, &binary).expect("ELF");
+        let load_spec = binary.load_spec().expect("load spec").clone();
+        let sleigh =
+            fission_sleigh::runtime::RuntimeSleighFrontend::new_candidate_frontends_for_load_spec(
+                &load_spec,
+            )
+            .expect("frontend")
+            .into_iter()
+            .next()
+            .expect("sleigh");
+        let arch = crate::arch::ArchInfo::from_language_id(
+            load_spec.pair.language_id.as_str(),
+            Some(&binary),
+        )
+        .expect("arch");
+        let mut emu = Emulator::new(
+            state,
+            binary,
+            sleigh,
+            arch,
+            Box::new(crate::os::LinuxEnv::new()),
+        )
+        .expect("emu")
+        .with_max_inst(Some(1000));
+        emu.apply_linux_image(info).expect("image");
+
+        let stray_pc = 0x1u64;
+        let allowed = Arc::new(std::collections::BTreeSet::from([emu.pc]));
+        emu.set_allowed_code_pcs(Some(allowed));
+        emu.pc = stray_pc;
+
+        let outcome = emu.run_until_pc(0).expect("run");
+        assert_eq!(outcome, RunOutcome::Halted);
+        assert_eq!(emu.inst_count, 0);
+        assert_eq!(emu.metrics.tbs_compiled, 0);
+        assert_eq!(emu.pc, stray_pc);
+    }
 }

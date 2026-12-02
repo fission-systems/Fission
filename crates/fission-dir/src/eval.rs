@@ -378,7 +378,7 @@ macro_rules! define_interp {
             /// Well above anything the corpus's own functions need -- the
             /// bodies that ground here run in the low thousands -- and low
             /// enough that a non-terminating one is noticed in milliseconds.
-            const STEP_FUEL: u64 = 2_000_000;
+            const STEP_FUEL: u64 = 200_000;
 
             impl Env<'_> {
                 /// The address of `name` when it is a global rather than a

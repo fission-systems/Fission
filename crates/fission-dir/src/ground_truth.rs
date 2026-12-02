@@ -1062,9 +1062,9 @@ fn run_ground_truth_suite(
 
         let interp_synthetic_reads = RefCell::new(Vec::<u64>::new());
         let initial_mem_map: HashMap<u64, u8> = image_slice.iter().copied().collect();
-        let (prehir_r, hir_r) = {
+        let eval_tree_side = |baseline_src: &EmulatorHarness, is_prehir: bool| {
             let backing = |addr: u64| -> Option<u8> {
-                if let Some(byte) = harness.baseline_byte(addr) {
+                if let Some(byte) = baseline_src.baseline_byte(addr) {
                     return Some(byte);
                 }
                 if let Some(&byte) = initial_mem_map.get(&addr) {
@@ -1100,40 +1100,52 @@ fn run_ground_truth_suite(
             let call_writes_ref: Option<&dyn Fn(usize, &[u64]) -> Vec<(u64, u8)>> = call_writes_fn
                 .as_ref()
                 .map(|f| f as &dyn Fn(usize, &[u64]) -> Vec<(u64, u8)>);
-            let world = World {
-                image: image_slice,
-                bound: &bound,
-                backing: Some(&backing),
-                globals: Some(&grounding.globals),
-                global_types: Some(&grounding.global_types),
-                call_return: call_return_ref,
-                no_return_sites: Some(&no_return_sites),
-                local_addresses: Some(&hir_locals),
-                call_writes: call_writes_ref,
-                undefined_frame: Some(&below_entry),
-            };
-            let prehir_r = match &prehir_locals {
-                Ok(locals) => run_prehir(
-                    &prehir.body,
-                    &prehir.params,
-                    &prehir.locals,
-                    &prehir_args,
+            if is_prehir {
+                match &prehir_locals {
+                    Ok(locals) => run_prehir(
+                        &prehir.body,
+                        &prehir.params,
+                        &prehir.locals,
+                        &prehir_args,
+                        &World {
+                            image: image_slice,
+                            bound: &bound,
+                            backing: Some(&backing),
+                            globals: Some(&grounding.globals),
+                            global_types: Some(&grounding.global_types),
+                            call_return: call_return_ref,
+                            no_return_sites: Some(&no_return_sites),
+                            local_addresses: Some(locals),
+                            call_writes: call_writes_ref,
+                            undefined_frame: Some(&below_entry),
+                        },
+                    ),
+                    Err(reason) => Err(anyhow::anyhow!("prehir: {reason}")),
+                }
+            } else {
+                run_hir(
+                    &hir.body,
+                    &hir.params,
+                    &hir.locals,
+                    &args,
                     &World {
-                        local_addresses: Some(locals),
-                        ..world
+                        image: image_slice,
+                        bound: &bound,
+                        backing: Some(&backing),
+                        globals: Some(&grounding.globals),
+                        global_types: Some(&grounding.global_types),
+                        call_return: call_return_ref,
+                        no_return_sites: Some(&no_return_sites),
+                        local_addresses: Some(&hir_locals),
+                        call_writes: call_writes_ref,
+                        undefined_frame: Some(&below_entry),
                     },
-                ),
-                Err(reason) => Err(anyhow::anyhow!("prehir: {reason}")),
-            };
-            (
-                prehir_r,
-                run_hir(&hir.body, &hir.params, &hir.locals, &args, &world),
-            )
+                )
+            }
         };
+
+        let hir_r = eval_tree_side(harness, false);
         let interp_used_synthetic = !interp_synthetic_reads.borrow().is_empty();
-        if hir_r.is_ok() && prehir_r.is_err() {
-            denominators.prehir_skipped_runs += 1;
-        }
 
         let hir_term = match &hir_r {
             Ok(run) if run.ended_in_no_return => TerminationKind::NoReturnCall(
@@ -1142,16 +1154,9 @@ fn run_ground_truth_suite(
             Ok(_) => TerminationKind::Returned,
             Err(err) => classify_interp_err(err),
         };
-        let prehir_term = Some(match &prehir_r {
-            Ok(run) if run.ended_in_no_return => TerminationKind::NoReturnCall(
-                run.calls.last().and_then(|c| c.site).unwrap_or_default(),
-            ),
-            Ok(_) => TerminationKind::Returned,
-            Err(err) => classify_interp_err(err),
-        });
 
         // Unsupported interpreter constructs cannot meaningfully compare against
-        // machine execution; record denominator & sample cleanly.
+        // machine execution; record denominator & sample cleanly without evaluating PreHIR or the emulator.
         if let TerminationKind::Unsupported(msg) = &hir_term {
             let detail_msg = format!("hir: {msg}");
             first_interpreter_error.get_or_insert_with(|| detail_msg.clone());
@@ -1181,11 +1186,54 @@ fn run_ground_truth_suite(
                         "skipped before run".to_string(),
                     ),
                     hir_termination: hir_term,
-                    prehir_termination: prehir_term,
+                    prehir_termination: None,
                     machine_return: None,
                     hir_return: None,
-                    prehir_return: prehir_r.as_ref().ok().and_then(|r| r.ret).map(norm),
+                    prehir_return: None,
                     detail: Some(detail_msg),
+                },
+            );
+            continue;
+        }
+
+        // If HIR hit the step budget, `unknown_termination_reason` classifies this
+        // run as `Unknown` regardless of machine outcome, so skip PreHIR and the emulator.
+        if !strict_native && hir_term == TerminationKind::HitBudget {
+            let msg = "the tree did not finish within the interpreter budget (machine=Skipped); a \
+                 budget is not a termination difference"
+                .to_string();
+            denominators.unknown_runs += 1;
+            first_unknown.get_or_insert_with(|| msg.clone());
+            push_witness_bounded(
+                &mut witnesses,
+                &mut non_error_samples,
+                ConcreteWitness {
+                    kind: WitnessKind::Unknown,
+                    initial_state: InitialStateIdentity {
+                        seed: seed_opt,
+                        run: run_opt,
+                        pointer_bits: slot_bits,
+                        raw_slots,
+                        admissibility: StateAdmissibility::Unknown,
+                        admissibility_reasons: vec![msg.clone()],
+                    },
+                    args,
+                    stub_summary: StubSummary {
+                        calls_intercepted: 0,
+                        call_sites: Vec::new(),
+                        clobbers_enabled: false,
+                    },
+                    frame_audit: None,
+                    memory_audit: None,
+                    machine_termination: TerminationKind::Unsupported(
+                        "skipped: hir hit budget".to_string(),
+                    ),
+                    hir_termination: hir_term,
+                    prehir_termination: None,
+                    machine_return: None,
+                    hir_return: None,
+                    prehir_return: None,
+                    detail: Some(msg),
                 },
             );
             continue;
@@ -1251,7 +1299,7 @@ fn run_ground_truth_suite(
                                 memory_audit: None,
                                 machine_termination: m_term,
                                 hir_termination: hir_term,
-                                prehir_termination: prehir_term,
+                                prehir_termination: None,
                                 machine_return: None,
                                 hir_return: None,
                                 prehir_return: None,
@@ -1260,6 +1308,17 @@ fn run_ground_truth_suite(
                         );
                         continue;
                     }
+                    let prehir_r = eval_tree_side(harness, true);
+                    if hir_r.is_ok() && prehir_r.is_err() {
+                        denominators.prehir_skipped_runs += 1;
+                    }
+                    let prehir_term = Some(match &prehir_r {
+                        Ok(run) if run.ended_in_no_return => TerminationKind::NoReturnCall(
+                            run.calls.last().and_then(|c| c.site).unwrap_or_default(),
+                        ),
+                        Ok(_) => TerminationKind::Returned,
+                        Err(err) => classify_interp_err(err),
+                    });
                     denominators.checked_runs += 1;
                     denominators.asymmetric_fault_runs += 1;
                     let detail = format!(
@@ -1335,10 +1394,10 @@ fn run_ground_truth_suite(
                         memory_audit: None,
                         machine_termination: m_term,
                         hir_termination: hir_term,
-                        prehir_termination: prehir_term,
+                        prehir_termination: None,
                         machine_return: None,
                         hir_return: hir_r.as_ref().ok().and_then(|r| r.ret).map(norm),
-                        prehir_return: prehir_r.as_ref().ok().and_then(|r| r.ret).map(norm),
+                        prehir_return: None,
                         detail: Some(msg),
                     },
                 );
@@ -1378,10 +1437,10 @@ fn run_ground_truth_suite(
                         memory_audit: Some(machine.memory_audit),
                         machine_termination: TerminationKind::LeftDecodedCode(*pc),
                         hir_termination: hir_term,
-                        prehir_termination: prehir_term,
+                        prehir_termination: None,
                         machine_return: None,
                         hir_return: hir_r.as_ref().ok().and_then(|r| r.ret).map(norm),
-                        prehir_return: prehir_r.as_ref().ok().and_then(|r| r.ret).map(norm),
+                        prehir_return: None,
                         detail: Some(msg),
                     },
                 );
@@ -1428,10 +1487,10 @@ fn run_ground_truth_suite(
                     memory_audit: Some(machine.memory_audit),
                     machine_termination: machine_term,
                     hir_termination: hir_term,
-                    prehir_termination: prehir_term,
+                    prehir_termination: None,
                     machine_return: None,
                     hir_return: hir_r.as_ref().ok().and_then(|r| r.ret).map(norm),
-                    prehir_return: prehir_r.as_ref().ok().and_then(|r| r.ret).map(norm),
+                    prehir_return: None,
                     detail: Some(msg),
                 },
             );
@@ -1463,15 +1522,27 @@ fn run_ground_truth_suite(
                     memory_audit: Some(machine.memory_audit),
                     machine_termination: machine_term,
                     hir_termination: hir_term,
-                    prehir_termination: prehir_term,
+                    prehir_termination: None,
                     machine_return: machine_ret.map(|raw| norm(raw as i64)),
                     hir_return: hir_r.as_ref().ok().and_then(|r| r.ret).map(norm),
-                    prehir_return: prehir_r.as_ref().ok().and_then(|r| r.ret).map(norm),
+                    prehir_return: None,
                     detail: Some(msg),
                 },
             );
             continue;
         }
+
+        let prehir_r = eval_tree_side(harness, true);
+        if hir_r.is_ok() && prehir_r.is_err() {
+            denominators.prehir_skipped_runs += 1;
+        }
+        let prehir_term = Some(match &prehir_r {
+            Ok(run) if run.ended_in_no_return => TerminationKind::NoReturnCall(
+                run.calls.last().and_then(|c| c.site).unwrap_or_default(),
+            ),
+            Ok(_) => TerminationKind::Returned,
+            Err(err) => classify_interp_err(err),
+        });
 
         // Handle non-normal machine termination (`ProcessExited`, `Fault`).
         if machine_term.is_trap_or_fault() {
