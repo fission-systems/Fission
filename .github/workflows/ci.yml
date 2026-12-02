@@ -53,10 +53,13 @@ jobs:
       run_native_diff: ${{ steps.filter.outputs.run_native_diff }}
       run_loader_fixtures: ${{ steps.filter.outputs.run_loader_fixtures }}
       run_decomp_corpus: ${{ steps.filter.outputs.run_decomp_corpus }}
+      run_verify_gate: ${{ steps.filter.outputs.run_verify_gate }}
+      run_release_cli: ${{ steps.filter.outputs.run_release_cli }}
       run_package_check: ${{ steps.filter.outputs.run_package_check }}
       run_sweep_smoke: ${{ steps.filter.outputs.run_sweep_smoke }}
       run_sccache_fallback: ${{ steps.filter.outputs.run_sccache_fallback }}
       test_crates: ${{ steps.impact.outputs.crates }}
+      test_partitions: ${{ steps.impact.outputs.test_partitions }}
       run_interactive_runtime_tests: ${{ steps.impact.outputs.run_interactive_runtime_tests }}
       run_script_emulator_tests: ${{ steps.impact.outputs.run_script_emulator_tests }}
       run_emulator_softfloat_check: ${{ steps.impact.outputs.run_emulator_softfloat_check }}
@@ -115,7 +118,10 @@ jobs:
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           toolchain: stable
+      # Main only; pull requests and merge candidates restore main's entry.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Run documentation examples and validate JSON schemas
         run: |
           set -euo pipefail
@@ -137,7 +143,10 @@ jobs:
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           toolchain: stable
+      # Main only; pull requests and merge candidates restore main's entry.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Run native, emulated, HIR and Python comparisons
         run: |
           set -euo pipefail
@@ -288,6 +297,8 @@ jobs:
       run_cli_alt_feature_checks: ${{ needs.changes.outputs.run_cli_alt_feature_checks == 'true' }}
       # Doctests and optional-feature suites run beside nextest, not after it.
       parallel_lanes: true
+      # 2 for large sets including fission-cli (select_affected_crates.py).
+      partitions: ${{ needs.changes.outputs.test_partitions == '2' && 2 || 1 }}
       evidence_name: linux
 
   # Native debugger tests are feature-gated and exercise OS process control.
@@ -350,19 +361,105 @@ jobs:
     with:
       suite: native-diff
 
+  # One Linux `fission_cli` per run for every job that only runs it: the
+  # fixture smokes and the verify gate used to compile the same release CLI
+  # in each job (5.5 min median each, fat LTO). quick-release is release
+  # without fat LTO: the same optimized code, built in a fraction of the time.
+  # It is not a shipping build; release artifacts and benchmark measurements
+  # still use [profile.release]. Overflow checks and debug assertions stay on,
+  # as in the fixture job before (a plain release build hid real overflows).
+  #
+  # The Rust cache is saved from main only. Pull requests and merge-queue
+  # entries restore main's entry; before, each pull request saved its own
+  # ~266 MB entry (11 of them, 2.9 GB, on 2026-12-02 with the repository
+  # cache at 10.6 of 10 GB), which nothing but that pull request could read.
+  # On main pushes the job runs for that reason alone.
+  release-cli:
+    name: Release CLI (Linux, shared)
+    needs: [changes]
+    if: needs.changes.outputs.run_release_cli == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      CARGO_PROFILE_QUICK_RELEASE_OVERFLOW_CHECKS: "true"
+      CARGO_PROFILE_QUICK_RELEASE_DEBUG_ASSERTIONS: "true"
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+      - name: Setup sccache
+        id: sccache
+        uses: ./.github/actions/setup-sccache
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          shared-key: release-cli-${{ runner.os }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Build fission_cli (quick-release, overflow checks)
+        run: cargo build --locked --profile quick-release -p fission-cli
+      - name: Keep the CLI for this run's jobs
+        if: github.event_name != 'push'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: fission-cli-linux-x64
+          path: target/quick-release/fission_cli
+          if-no-files-found: error
+          retention-days: 1
+          overwrite: true
+      # Seeds the z3 oracle cache in main's scope, where every pull request's
+      # solver lane can restore it (that lane never runs on main itself).
+      - name: Warm the z3 cache
+        if: github.event_name == 'push'
+        uses: ./.github/actions/setup-z3
+      - name: sccache stats
+        if: always() && steps.sccache.outputs.enabled == 'true'
+        run: sccache --show-stats || true
+
   loader-fixtures:
+    needs: [changes, release-cli]
+    if: >-
+      !cancelled()
+      && needs.changes.outputs.run_loader_fixtures == 'true'
+      && needs.release-cli.result == 'success'
+    uses: ./.github/workflows/reusable-premerge.yml
+    with:
+      suite: loader
+      cli_artifact: fission-cli-linux-x64
+
+  # Mach-O: builds its own CLI on macOS, so it does not wait for release-cli.
+  loader-fixtures-macos:
     needs: [changes]
     if: needs.changes.outputs.run_loader_fixtures == 'true'
     uses: ./.github/workflows/reusable-premerge.yml
     with:
-      suite: loader
+      suite: loader-macos
 
   decomp-corpus:
-    needs: [changes]
-    if: needs.changes.outputs.run_decomp_corpus == 'true'
+    needs: [changes, release-cli]
+    if: >-
+      !cancelled()
+      && needs.changes.outputs.run_decomp_corpus == 'true'
+      && needs.release-cli.result == 'success'
     uses: ./.github/workflows/reusable-premerge.yml
     with:
       suite: decompiler
+      cli_artifact: fission-cli-linux-x64
+
+  # Runs on pull requests and in the merge queue alike: see verify_gate.py
+  # and .github/verify-gate/manifest.txt for what it covers and costs.
+  verify-gate:
+    needs: [changes, release-cli]
+    if: >-
+      !cancelled()
+      && needs.changes.outputs.run_verify_gate == 'true'
+      && needs.release-cli.result == 'success'
+    uses: ./.github/workflows/reusable-premerge.yml
+    with:
+      suite: verify
+      cli_artifact: fission-cli-linux-x64
 
   package-check:
     name: Package candidate rehearsal
@@ -488,7 +585,7 @@ jobs:
   # replay mismatches of main pushes and merge candidates, as Sentry events.
   # Never runs for pull requests; see reusable-sentry-defects.yml.
   sentry-defects:
-    needs: [replay-checks, test-linux, test-linux-debugger, test-macos, native-diff]
+    needs: [replay-checks, test-linux, test-linux-debugger, test-macos, native-diff, verify-gate]
     if: >-
       always()
       && github.repository == 'fission-systems/Fission'
@@ -518,8 +615,11 @@ jobs:
         platform-debugger,
         solver-diff,
         native-diff,
+        release-cli,
         loader-fixtures,
+        loader-fixtures-macos,
         decomp-corpus,
+        verify-gate,
         package-check,
         sweep-smoke,
         sccache-fallback,
@@ -581,7 +681,10 @@ jobs:
           require_if "${{ needs.changes.outputs.run_solver_diff }}" "solver-diff" "${{ needs.solver-diff.result }}" || FAILED=1
           require_if "${{ needs.changes.outputs.run_native_diff }}" "native-diff" "${{ needs.native-diff.result }}" || FAILED=1
           require_if "${{ needs.changes.outputs.run_loader_fixtures }}" "loader-fixtures" "${{ needs.loader-fixtures.result }}" || FAILED=1
+          require_if "${{ needs.changes.outputs.run_loader_fixtures }}" "loader-fixtures-macos" "${{ needs.loader-fixtures-macos.result }}" || FAILED=1
           require_if "${{ needs.changes.outputs.run_decomp_corpus }}" "decomp-corpus" "${{ needs.decomp-corpus.result }}" || FAILED=1
+          require_if "${{ needs.changes.outputs.run_release_cli }}" "Release CLI (shared)" "${{ needs.release-cli.result }}" || FAILED=1
+          require_if "${{ needs.changes.outputs.run_verify_gate }}" "verify-gate" "${{ needs.verify-gate.result }}" || FAILED=1
           require_if "${{ needs.changes.outputs.run_package_check }}" "Package rehearsal" "${{ needs.package-check.result }}" || FAILED=1
           require_if "${{ needs.changes.outputs.run_sweep_smoke }}" "FreshBench sweep smoke" "${{ needs.sweep-smoke.result }}" || FAILED=1
           require_if "${{ needs.changes.outputs.run_sccache_fallback }}" "sccache outage fallback" "${{ needs.sccache-fallback.result }}" || FAILED=1
