@@ -17,6 +17,8 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
+use fission_decompiler::is_aggregate_type_name;
+
 /// The C types the renders name but C does not define.
 ///
 /// These spellings come from Ghidra's type model and are what the printer
@@ -136,11 +138,11 @@ pub(crate) fn assemble(renders: &[String]) -> ProjectAssembly {
                 extern_variants[index].1.push(decl);
                 continue;
             }
-            if let Some(name) = typedef_name(decl) {
+            if let Some(name) = declared_type_name(decl) {
                 if typedef_names.insert(name, decl).is_none() {
                     // Aggregate definitions come first: the library-named
                     // typedefs are written in terms of them.
-                    if name.starts_with("fission_agg") {
+                    if is_aggregate_declaration_name(name) {
                         aggregates.push(decl);
                     } else {
                         typedefs.push(decl);
@@ -264,7 +266,7 @@ pub(crate) fn assemble(renders: &[String]) -> ProjectAssembly {
 /// Keep same-sized aggregate layouts from different functions distinct.
 ///
 /// The per-function renderer names aggregates by byte size, so two unrelated
-/// 16-byte layouts both arrive as `fission_agg16`. Keeping the first typedef
+/// 16-byte layouts both arrive as `struct s16`. Keeping the first typedef
 /// while leaving later function bodies unchanged makes valid field accesses
 /// refer to members absent from the retained layout. Rename a conflicting
 /// aggregate and all of its C identifier references in that render. Repeat
@@ -290,7 +292,7 @@ fn disambiguate_conflicting_typedefs(renders: &[String]) -> Vec<String> {
             let mut added_rename = false;
 
             for declaration in &split.declarations {
-                let Some(name) = typedef_name(declaration) else {
+                let Some(name) = declared_type_name(declaration) else {
                     continue;
                 };
                 let Some(existing) = known_typedefs.get(name) else {
@@ -300,7 +302,7 @@ fn disambiguate_conflicting_typedefs(renders: &[String]) -> Vec<String> {
                     continue;
                 }
 
-                let is_aggregate = name.starts_with("fission_agg");
+                let is_aggregate = is_aggregate_declaration_name(name);
                 let depends_on_renamed_type =
                     declaration_references_renamed_name(declaration, &renames);
                 if (is_aggregate || depends_on_renamed_type) && !renames.contains_key(name) {
@@ -317,7 +319,7 @@ fn disambiguate_conflicting_typedefs(renders: &[String]) -> Vec<String> {
         };
 
         for declaration in split_render(&rewritten).declarations {
-            if let Some(name) = typedef_name(&declaration) {
+            if let Some(name) = declared_type_name(&declaration) {
                 known_typedefs
                     .entry(name.to_string())
                     .or_insert_with(|| declaration.clone());
@@ -969,6 +971,29 @@ fn typedef_name(decl: &str) -> Option<&str> {
     identifier_before(definition)
 }
 
+/// The type name a declaration defines: a typedef's name, or the tag of a
+/// `struct <tag> { ... };` definition (how recovered aggregates are declared).
+fn declared_type_name(decl: &str) -> Option<&str> {
+    typedef_name(decl).or_else(|| struct_definition_tag(decl))
+}
+
+/// A recovered aggregate's name, or a variant `disambiguate_conflicting_typedefs`
+/// made of one (`s16_variant_2`).
+fn is_aggregate_declaration_name(name: &str) -> bool {
+    let base = name.split_once("_variant_").map_or(name, |(base, _)| base);
+    is_aggregate_type_name(base)
+}
+
+/// The tag of a `struct <tag> { ... };` definition.
+fn struct_definition_tag(decl: &str) -> Option<&str> {
+    let code = declaration_code(decl);
+    let (head, _) = code.strip_prefix("struct ")?.split_once('{')?;
+    let tag = head.trim();
+    let is_identifier = tag.bytes().next().is_some_and(is_c_identifier_start)
+        && tag.bytes().all(is_c_identifier_continue);
+    (is_identifier && code.trim_end().ends_with("};")).then_some(tag)
+}
+
 /// The name a `<type> <name>;` data declaration declares.
 fn global_name(decl: &str) -> Option<&str> {
     identifier_before(declaration_code(decl).strip_suffix(';')?)
@@ -1156,33 +1181,39 @@ mod tests {
     fn unit_preserves_conflicting_aggregate_shapes_and_rewrites_their_uses() {
         let unit = assemble(&[
             concat!(
-                "typedef struct fission_agg16 {\n",
+                "struct s16 {\n",
                 "    unsigned int value;\n",
                 "    unsigned char _pad_4[4];\n",
                 "    unsigned long long next;\n",
-                "} fission_agg16;\n\n",
-                "typedef fission_agg16 Node;\n\n",
+                "};\n\n",
+                "typedef struct s16 Node;\n\n",
                 "int list_sum(const Node *head)\n{\n    return head->value;\n}\n"
             )
             .to_string(),
             concat!(
-                "typedef struct fission_agg16 {\n",
+                "struct s16 {\n",
                 "    uint field_0;\n",
                 "    unsigned char _pad_4[4];\n",
                 "    unsigned long long field_8;\n",
-                "} fission_agg16;\n\n",
-                "typedef fission_agg16 Node;\n\n",
+                "};\n\n",
+                "typedef struct s16 Node;\n\n",
                 "uint inspect(const Node *p)\n{\n    return p->field_8;\n}\n"
             )
             .to_string(),
         ])
         .code;
 
-        assert!(unit.contains("} fission_agg16;"), "{unit}");
-        assert!(unit.contains("} fission_agg16_variant_2;"), "{unit}");
-        assert!(unit.contains("typedef fission_agg16 Node;"), "{unit}");
         assert!(
-            unit.contains("typedef fission_agg16_variant_2 Node_variant_2;"),
+            unit.contains("struct s16 {\n    unsigned int value;"),
+            "{unit}"
+        );
+        assert!(
+            unit.contains("struct s16_variant_2 {\n    uint field_0;"),
+            "{unit}"
+        );
+        assert!(unit.contains("typedef struct s16 Node;"), "{unit}");
+        assert!(
+            unit.contains("typedef struct s16_variant_2 Node_variant_2;"),
             "{unit}"
         );
         assert!(
@@ -1190,89 +1221,116 @@ mod tests {
             "{unit}"
         );
         assert!(unit.contains("return p->field_8;"), "{unit}");
+        // Aggregate definitions precede the typedefs written in terms of them.
+        let definition = unit.find("struct s16_variant_2 {").expect("definition");
+        let alias = unit.find("typedef struct s16 Node;").expect("alias");
+        assert!(definition < alias, "{unit}");
     }
 
     #[test]
     fn unit_disambiguates_attribute_qualified_aggregate_typedefs() {
         let unit = assemble(&[
             concat!(
-                "typedef struct fission_agg16 {\n",
-                "    uint value;\n",
-                "    unsigned char _pad_4[4];\n",
-                "    unsigned long long next;\n",
-                "} fission_agg16;\n\n",
-                "void use_struct(fission_agg16 *p)\n{\n    return;\n}\n"
+                "typedef unsigned __int128 undefined16 __attribute__((aligned(1), may_alias));\n\n",
+                "undefined16 opaque_value(void)\n{\n    return 0;\n}\n"
             )
             .to_string(),
             concat!(
-                "typedef unsigned __int128 fission_agg16 __attribute__((aligned(1), may_alias));\n\n",
-                "fission_agg16 opaque_value(void)\n{\n    return 0;\n}\n"
+                "struct s16 {\n",
+                "    uint value;\n",
+                "    unsigned char _pad_4[4];\n",
+                "    unsigned long long next;\n",
+                "};\n",
+                "typedef struct s16 undefined16;\n\n",
+                "void copy_node(struct s16 *p, struct s16 *q)\n{\n",
+                "    *(undefined16 *)(p) = *(undefined16 *)(q);\n}\n"
             )
             .to_string(),
         ])
         .code;
 
-        assert!(unit.contains("} fission_agg16;"), "{unit}");
         assert!(
-            unit.contains("typedef unsigned __int128 fission_agg16_variant_2"),
+            unit.contains("typedef unsigned __int128 undefined16 __attribute__"),
             "{unit}"
         );
         assert!(
-            unit.contains("fission_agg16_variant_2 opaque_value(void)"),
+            unit.contains("typedef struct s16 undefined16_variant_2;"),
             "{unit}"
         );
+        assert!(
+            unit.contains("*(undefined16_variant_2 *)(p) = *(undefined16_variant_2 *)(q);"),
+            "{unit}"
+        );
+        let definition = unit.find("struct s16 {").expect("struct definition");
+        let alias = unit
+            .find("typedef struct s16 undefined16_variant_2;")
+            .expect("alias");
+        assert!(definition < alias, "{unit}");
     }
 
     #[test]
     fn unit_disambiguates_aggregate_typedefs_that_depend_on_a_renamed_shape() {
         let unit = assemble(&[
             concat!(
-                "typedef struct fission_agg8 { uint first; } fission_agg8;\n",
-                "typedef struct fission_agg16 {\n",
-                "    fission_agg8 *child;\n",
+                "struct s8 { uint first; };\n",
+                "struct s16 {\n",
+                "    struct s8 *child;\n",
                 "    uint count;\n",
-                "} fission_agg16;\n\n",
-                "uint first(fission_agg16 *p)\n{\n    return p->count;\n}\n"
+                "};\n\n",
+                "uint first(struct s16 *p)\n{\n    return p->count;\n}\n"
             )
             .to_string(),
             concat!(
-                "typedef struct fission_agg8 { uint second; } fission_agg8;\n",
-                "typedef struct fission_agg16 {\n",
-                "    fission_agg8 *child;\n",
+                "struct s8 { uint second; };\n",
+                "struct s16 {\n",
+                "    struct s8 *child;\n",
                 "    uint count;\n",
-                "} fission_agg16;\n\n",
-                "uint second(fission_agg16 *p)\n{\n    return p->count;\n}\n"
+                "};\n\n",
+                "uint second(struct s16 *p)\n{\n    return p->count;\n}\n"
             )
             .to_string(),
         ])
         .code;
 
-        assert!(unit.contains("} fission_agg8_variant_2;"), "{unit}");
-        assert!(unit.contains("} fission_agg16_variant_2;"), "{unit}");
-        assert!(unit.contains("fission_agg8_variant_2 *child;"), "{unit}");
         assert!(
-            unit.contains("uint second(fission_agg16_variant_2 *p)"),
+            unit.contains("struct s8_variant_2 { uint second; };"),
+            "{unit}"
+        );
+        assert!(unit.contains("struct s16_variant_2 {"), "{unit}");
+        assert!(unit.contains("struct s8_variant_2 *child;"), "{unit}");
+        assert!(
+            unit.contains("uint second(struct s16_variant_2 *p)"),
             "{unit}"
         );
     }
 
     #[test]
+    fn struct_definition_tag_reads_only_struct_definitions() {
+        assert_eq!(
+            struct_definition_tag("struct s16 {\n    uint field_0;\n};"),
+            Some("s16")
+        );
+        assert_eq!(declared_type_name("struct s8 { uint a; };"), Some("s8"));
+        assert_eq!(struct_definition_tag("struct s16 *global_ptr;"), None);
+        assert_eq!(struct_definition_tag("typedef struct s16 Node;"), None);
+        assert!(is_aggregate_declaration_name("s16_variant_3"));
+        assert!(is_aggregate_declaration_name("undefined24"));
+        assert!(!is_aggregate_declaration_name("Node_variant_2"));
+    }
+
+    #[test]
     fn typedef_renames_skip_comments_strings_and_extended_symbol_names() {
-        let replacements = HashMap::from([(
-            "fission_agg16".to_string(),
-            "fission_agg16_variant_2".to_string(),
-        )]);
+        let replacements = HashMap::from([("s16".to_string(), "s16_variant_2".to_string())]);
         let source = concat!(
-            "fission_agg16 *value;\n",
-            "const char *text = \"fission_agg16\"; // fission_agg16\n",
-            "void main·fission_agg16(void);\n"
+            "struct s16 *value;\n",
+            "const char *text = \"s16\"; // s16\n",
+            "void main·s16(void);\n"
         );
 
         let rewritten = replace_c_identifiers(source, &replacements);
-
-        assert!(rewritten.contains("fission_agg16_variant_2 *value;"));
-        assert!(rewritten.contains("\"fission_agg16\"; // fission_agg16"));
-        assert!(rewritten.contains("main·fission_agg16(void)"));
+        assert!(rewritten.contains("struct s16_variant_2 *value;"));
+        assert!(rewritten.contains("\"s16\"; // s16"));
+        assert!(rewritten.contains("main·s16(void)"));
     }
 
     #[test]
@@ -1293,19 +1351,19 @@ mod tests {
     #[test]
     fn unit_splits_a_multi_line_aggregate_typedef_from_the_body() {
         let unit = assemble(&[concat!(
-            "typedef struct fission_agg16 {\n",
+            "struct s16 {\n",
             "    unsigned int field_0;\n",
-            "} fission_agg16;\n",
+            "    unsigned char _pad_4[12];\n",
+            "};\n",
             "\n",
-            "void takes(fission_agg16 v)\n{\n    return;\n}\n"
+            "void takes(struct s16 v)\n{\n    return;\n}\n"
         )
         .to_string()]);
-        let prelude_end = unit
-            .code
-            .find("void takes(fission_agg16 v)\n{")
-            .expect("body");
+        let prelude_end = unit.code.find("void takes(struct s16 v)\n{").expect("body");
         assert!(
-            unit.code[..prelude_end].contains("} fission_agg16;"),
+            unit.code[..prelude_end].contains(
+                "struct s16 {\n    unsigned int field_0;\n    unsigned char _pad_4[12];\n};"
+            ),
             "{}",
             unit.code
         );
