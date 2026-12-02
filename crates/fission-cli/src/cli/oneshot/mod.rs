@@ -945,10 +945,8 @@ fn run_sandbox(args: crate::cli::args::SandboxArgs) -> Result<()> {
     }
 
     // Setup Ctrl+C handler
-    ctrlc::set_handler(move || {
-        fission_emulator::core::IS_INTERRUPTED.store(true, std::sync::atomic::Ordering::Relaxed);
-    })
-    .unwrap_or_else(|e| tracing::warn!("Failed to set Ctrl+C handler: {}", e));
+    crate::cli::interrupt::set_flag_on_interrupt(&fission_emulator::core::IS_INTERRUPTED)
+        .unwrap_or_else(|e| tracing::warn!("Failed to set Ctrl+C handler: {}", e));
 
     if let Some(trigger) = args.snapshot_at {
         tracing::info!("Configured snapshot trigger at 0x{:X}", trigger);

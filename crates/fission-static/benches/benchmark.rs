@@ -1,12 +1,15 @@
-//! Criterion benchmarks for static analysis hot paths.
+//! Benchmarks for static analysis hot paths (in-house harness: `support/harness.rs`).
 //!
 //! PE/binary loading benchmarks run only when **`FISSION_BENCH_PE_CORPUS`** is set to an existing
 //! directory that mirrors the layout under `benchmark/corpus/x86-64/window` (`small`/`medium`/`large`
 //! plus optional `commercial_binary`). Without it, those benches are skipped so the crate does not
 //! assume the repo `benchmark/` tree.
 
-use criterion::{BenchmarkId, Criterion, black_box, criterion_group, criterion_main};
+#[path = "support/harness.rs"]
+mod harness;
+
 use fission_pcode_ir::{PcodeBasicBlock, PcodeFunction, PcodeOp, PcodeOpcode, Varnode};
+use harness::{BenchmarkId, Criterion, black_box};
 use std::fs;
 use std::path::PathBuf;
 
@@ -221,9 +224,8 @@ fn binary_load_benchmark(c: &mut Criterion) {
     group.finish();
 }
 
-criterion_group!(
-    benches,
-    structuring_cfg_edges_benchmark,
-    binary_load_benchmark
-);
-criterion_main!(benches);
+fn main() {
+    let mut c = Criterion::from_args();
+    structuring_cfg_edges_benchmark(&mut c);
+    binary_load_benchmark(&mut c);
+}
