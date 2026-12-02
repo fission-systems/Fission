@@ -458,6 +458,7 @@ impl<'a> PreviewBuilder<'a> {
             lower_varnode_cache: Default::default(),
             structured_body: None,
             register_namer_cache: std::cell::OnceCell::new(),
+            block_redefinition_index: Default::default(),
             space_op_index: std::rc::Rc::new(super::materialize::SpaceOpIndex::build(
                 &pcode.blocks,
             )),

@@ -1,0 +1,145 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://fission.sh/schemas/cli-xrefs-data.v1.schema.json",
+  "title": "fission_cli xrefs data (v1)",
+  "description": "Typed `data` payload emitted by `fission_cli xrefs --json` and `fission_cli --contract v1 xrefs`.",
+  "type": "object",
+  "required": ["analysis", "refs", "summary"],
+  "properties": {
+    "analysis": {
+      "type": "object",
+      "required": ["layers"],
+      "properties": {
+        "layers": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "candidate_units",
+              "completed_units",
+              "layer",
+              "omitted_units",
+              "records_emitted",
+              "scope",
+              "status",
+              "unit"
+            ],
+            "properties": {
+              "candidate_units": { "type": "integer", "minimum": 0 },
+              "completed_units": { "type": "integer", "minimum": 0 },
+              "layer": { "type": "string" },
+              "omitted_units": { "type": "integer", "minimum": 0 },
+              "records_emitted": { "type": "integer", "minimum": 0 },
+              "scope": { "type": "string" },
+              "status": { "type": "string" },
+              "unit": { "type": "string" }
+            },
+            "additionalProperties": true
+          }
+        }
+      },
+      "additionalProperties": true
+    },
+    "refs": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "kind", "confidence", "evidence", "source", "target"],
+        "properties": {
+          "id": { "type": "integer", "minimum": 0 },
+          "kind": { "type": "string" },
+          "confidence": { "type": "string" },
+          "evidence": {
+            "type": "object",
+            "required": ["layer", "note"],
+            "properties": {
+              "layer": { "type": "string" },
+              "note": { "type": "string" },
+              "symbol_name": { "type": ["string", "null"] }
+            },
+            "additionalProperties": true
+          },
+          "source": {
+            "type": "object",
+            "required": ["address", "category"],
+            "properties": {
+              "address": { "type": "integer", "minimum": 0 },
+              "category": {
+                "type": "object",
+                "properties": {
+                  "data": {
+                    "type": "object",
+                    "required": ["section"],
+                    "properties": {
+                      "section": { "type": "string" }
+                    },
+                    "additionalProperties": true
+                  },
+                  "instruction": {
+                    "type": "object",
+                    "required": ["enclosing_function"],
+                    "properties": {
+                      "enclosing_function": { "type": ["integer", "null"], "minimum": 0 }
+                    },
+                    "additionalProperties": true
+                  },
+                  "loader_metadata": {
+                    "type": "object",
+                    "required": ["label"],
+                    "properties": {
+                      "label": { "type": "string" }
+                    },
+                    "additionalProperties": true
+                  }
+                },
+                "additionalProperties": true
+              }
+            },
+            "additionalProperties": true
+          },
+          "target": {
+            "type": "object",
+            "required": ["address"],
+            "properties": {
+              "address": { "type": ["integer", "null"], "minimum": 0 },
+              "symbol": { "type": ["string", "null"] }
+            },
+            "additionalProperties": true
+          }
+        },
+        "additionalProperties": true
+      }
+    },
+    "summary": {
+      "type": "object",
+      "required": [
+        "calls",
+        "data",
+        "exports",
+        "globals",
+        "imports",
+        "jumps",
+        "relocations",
+        "strings",
+        "total",
+        "by_kind",
+        "by_layer"
+      ],
+      "properties": {
+        "calls": { "type": "integer", "minimum": 0 },
+        "data": { "type": "integer", "minimum": 0 },
+        "exports": { "type": "integer", "minimum": 0 },
+        "globals": { "type": "integer", "minimum": 0 },
+        "imports": { "type": "integer", "minimum": 0 },
+        "jumps": { "type": "integer", "minimum": 0 },
+        "relocations": { "type": "integer", "minimum": 0 },
+        "strings": { "type": "integer", "minimum": 0 },
+        "total": { "type": "integer", "minimum": 0 },
+        "by_kind": { "type": "object" },
+        "by_layer": { "type": "object" }
+      },
+      "additionalProperties": true
+    }
+  },
+  "additionalProperties": true
+}

@@ -19,6 +19,17 @@ fn safe_shr_u64(value: u64, shift: u32) -> u64 {
     value.checked_shr(shift).unwrap_or(0)
 }
 
+/// Read a constant varnode's unsigned value at its declared byte width,
+/// saturating counts >= `u32::MAX` to `u32::MAX`. Returns `None` for
+/// non-constants or widths outside `1..=8` bytes.
+fn constant_u32_saturating(vn: &Varnode) -> Option<u32> {
+    if !vn.is_constant || vn.size == 0 || vn.size > 8 {
+        return None;
+    }
+    let raw = truncate_to_varnode_width(vn.constant_val as u64, vn.size);
+    Some(u32::try_from(raw).unwrap_or(u32::MAX))
+}
+
 /// Unique identifier for a varnode across all blocks
 #[derive(Debug, Clone, Hash, Eq, PartialEq)]
 pub struct VarnodeId {
@@ -327,6 +338,10 @@ impl DefUseTracker {
             .map(|v| v.size)
             .unwrap_or(DEFAULT_VARNODE_SIZE);
         let mask = self.size_mask(out_size);
+        // 64-bit masks cannot track values wider than 8 bytes cleanly.
+        if out_size == 0 || out_size > 8 {
+            return mask;
+        }
 
         match op.opcode {
             PcodeOpcode::Copy => {
@@ -357,54 +372,35 @@ impl DefUseTracker {
                 self.get_nz_mask(&op.inputs[0]) | self.get_nz_mask(&op.inputs[1])
             }
 
-            PcodeOpcode::IntLeft => {
+            PcodeOpcode::IntLeft | PcodeOpcode::IntRight | PcodeOpcode::IntSRight => {
                 if op.inputs.len() < 2 {
                     return mask;
                 }
-                let shift_amt = if op.inputs[1].is_constant {
-                    op.inputs[1].constant_val as u32
-                } else {
-                    return mask; // Unknown shift
-                };
-                safe_shl_u64(self.get_nz_mask(&op.inputs[0]), shift_amt) & mask
-            }
-
-            PcodeOpcode::IntRight => {
-                if op.inputs.len() < 2 {
-                    return mask;
-                }
-                let shift_amt = if op.inputs[1].is_constant {
-                    op.inputs[1].constant_val as u32
-                } else {
-                    return mask; // Unknown shift
-                };
-                safe_shr_u64(self.get_nz_mask(&op.inputs[0]), shift_amt)
-            }
-
-            // An arithmetic shift fills from the sign bit, not with zeros. If
-            // the input's sign bit can be set, so can every bit shifted in.
-            PcodeOpcode::IntSRight => {
-                if op.inputs.len() < 2 {
-                    return mask;
-                }
-                let shift_amt = if op.inputs[1].is_constant {
-                    op.inputs[1].constant_val as u32
-                } else {
-                    return mask; // Unknown shift
-                };
                 let in_size = op.inputs[0].size;
                 if in_size == 0 || in_size > 8 {
                     return mask;
                 }
+                let Some(shift_amt) = constant_u32_saturating(&op.inputs[1]) else {
+                    return mask;
+                };
                 let in_mask = self.size_mask(in_size);
                 let in_nz = self.get_nz_mask(&op.inputs[0]) & in_mask;
-                let logical = safe_shr_u64(in_nz, shift_amt);
-                let sign_bit = in_mask ^ (in_mask >> 1);
-                if in_nz & sign_bit == 0 {
-                    logical
-                } else {
-                    let fill = in_mask & !safe_shr_u64(in_mask, shift_amt);
-                    (logical | fill) & mask
+                match op.opcode {
+                    PcodeOpcode::IntLeft => safe_shl_u64(in_nz, shift_amt) & mask,
+                    PcodeOpcode::IntRight => safe_shr_u64(in_nz, shift_amt) & mask,
+                    // An arithmetic shift fills from the sign bit, not with zeros. If
+                    // the input's sign bit can be set, so can every bit shifted in.
+                    PcodeOpcode::IntSRight => {
+                        let logical = safe_shr_u64(in_nz, shift_amt);
+                        let sign_bit = in_mask ^ (in_mask >> 1);
+                        if in_nz & sign_bit == 0 {
+                            logical & mask
+                        } else {
+                            let fill = in_mask & !safe_shr_u64(in_mask, shift_amt);
+                            (logical | fill) & mask
+                        }
+                    }
+                    _ => mask,
                 }
             }
 
@@ -517,61 +513,47 @@ impl DefUseTracker {
                             }
                         }
 
-                        PcodeOpcode::IntLeft => {
-                            // A = B << C
-                            // Bits of B consumed = (Bits of A consumed) >> C
-                            // C is fully consumed (shift amount)
+                        PcodeOpcode::IntLeft | PcodeOpcode::IntRight | PcodeOpcode::IntSRight => {
                             if op.inputs.len() >= 2 {
-                                if op.inputs[1].is_constant {
-                                    let shift_amt = op.inputs[1].constant_val as u32;
-                                    if self.add_consume(
-                                        &op.inputs[0],
-                                        safe_shr_u64(input_consume_req, shift_amt),
-                                    ) {
-                                        changed = true;
-                                    }
-                                } else {
-                                    // Unknown shift, assume B is fully consumed
-                                    if self.add_consume(&op.inputs[0], u64::MAX) {
-                                        changed = true;
-                                    }
-                                }
-                                // Shift amount is fully consumed
-                                if self.add_consume(&op.inputs[1], u64::MAX) {
+                                let in_size = op.inputs[0].size;
+                                let out_size = op.output.as_ref().map(|v| v.size).unwrap_or(0);
+                                let consumed =
+                                    if in_size == 0 || in_size > 8 || out_size == 0 || out_size > 8
+                                    {
+                                        if input_consume_req == 0 { 0 } else { u64::MAX }
+                                    } else if let Some(shift_amt) =
+                                        constant_u32_saturating(&op.inputs[1])
+                                    {
+                                        let in_mask = self.size_mask(in_size);
+                                        let out_req = input_consume_req & self.size_mask(out_size);
+                                        match op.opcode {
+                                            PcodeOpcode::IntLeft => {
+                                                safe_shr_u64(out_req, shift_amt) & in_mask
+                                            }
+                                            PcodeOpcode::IntRight => {
+                                                safe_shl_u64(out_req, shift_amt) & in_mask
+                                            }
+                                            // The top `C` bits of A are copies of B's sign
+                                            // bit, so consuming any of them consumes it.
+                                            PcodeOpcode::IntSRight => {
+                                                let mut req =
+                                                    safe_shl_u64(out_req, shift_amt) & in_mask;
+                                                let fill =
+                                                    in_mask & !safe_shr_u64(in_mask, shift_amt);
+                                                if out_req & fill != 0 {
+                                                    req |= in_mask ^ (in_mask >> 1);
+                                                }
+                                                req
+                                            }
+                                            _ => u64::MAX,
+                                        }
+                                    } else {
+                                        u64::MAX
+                                    };
+                                if self.add_consume(&op.inputs[0], consumed) {
                                     changed = true;
                                 }
-                            }
-                        }
-
-                        PcodeOpcode::IntRight | PcodeOpcode::IntSRight => {
-                            // A = B >> C
-                            // Bits of B consumed = (Bits of A consumed) << C
-                            if op.inputs.len() >= 2 {
-                                if op.inputs[1].is_constant {
-                                    let shift_amt = op.inputs[1].constant_val as u32;
-                                    let mut consumed = safe_shl_u64(input_consume_req, shift_amt);
-                                    if op.opcode == PcodeOpcode::IntSRight {
-                                        // The top `C` bits of A are copies of B's sign
-                                        // bit, so consuming any of them consumes it.
-                                        let in_size = op.inputs[0].size;
-                                        if in_size == 0 || in_size > 8 {
-                                            consumed = u64::MAX;
-                                        } else {
-                                            let in_mask = self.size_mask(in_size);
-                                            let fill = in_mask & !safe_shr_u64(in_mask, shift_amt);
-                                            if input_consume_req & fill != 0 {
-                                                consumed |= in_mask ^ (in_mask >> 1);
-                                            }
-                                        }
-                                    }
-                                    if self.add_consume(&op.inputs[0], consumed) {
-                                        changed = true;
-                                    }
-                                } else {
-                                    if self.add_consume(&op.inputs[0], u64::MAX) {
-                                        changed = true;
-                                    }
-                                }
+                                // Shift amount is fully consumed
                                 if self.add_consume(&op.inputs[1], u64::MAX) {
                                     changed = true;
                                 }
@@ -588,16 +570,22 @@ impl DefUseTracker {
                                     .filter(|out| out.size > 0 && out.size <= 8)
                                     .map_or(u64::MAX, |out| self.size_mask(out.size));
                                 let out_req = input_consume_req & out_mask;
-                                let shifted_req = if !op.inputs[1].is_constant {
-                                    if out_req == 0 { 0 } else { u64::MAX }
-                                } else {
-                                    let offset = op.inputs[1].constant_val as u32;
-                                    // Map consumed bits of A to B at `[offset*8 .. (offset+size)*8)`.
-                                    // Slices starting at or past bit 64 cannot fit in a u64 mask.
-                                    match offset.checked_mul(8) {
-                                        Some(shift) if shift < 64 => out_req << shift,
-                                        _ if out_req == 0 => 0,
-                                        _ => u64::MAX,
+                                let shifted_req = match constant_u32_saturating(&op.inputs[1]) {
+                                    None => {
+                                        if out_req == 0 {
+                                            0
+                                        } else {
+                                            u64::MAX
+                                        }
+                                    }
+                                    Some(offset) => {
+                                        // Map consumed bits of A to B at `[offset*8 .. (offset+size)*8)`.
+                                        // Slices starting at or past bit 64 cannot fit in a u64 mask.
+                                        match offset.checked_mul(8) {
+                                            Some(shift) if shift < 64 => out_req << shift,
+                                            _ if out_req == 0 => 0,
+                                            _ => u64::MAX,
+                                        }
                                     }
                                 };
                                 if self.add_consume(&op.inputs[0], shifted_req) {

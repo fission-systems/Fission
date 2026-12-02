@@ -83,6 +83,9 @@ pub const MAX_INSPECTED_TEMP_FILES: usize = 256;
 /// Upper bound on lock file bytes read when inspecting recovery state.
 pub const MAX_LOCK_INSPECT_BYTES: usize = 4096;
 
+/// Default upper bound on persisted project JSON file bytes read into memory.
+pub const MAX_PROJECT_BYTES: u64 = 16 * 1024 * 1024;
+
 /// Points inside a commit where tests interleave an adversarial writer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CommitStage {
@@ -307,18 +310,44 @@ pub enum CommitPrecondition {
     Unconditional,
 }
 
-fn stamp_from_file(file: &mut File) -> std::io::Result<(ProjectRevision, Vec<u8>)> {
-    let meta = file.metadata()?;
+fn stamp_from_file_bounded(
+    file: &mut File,
+    path: &Path,
+    max_bytes: u64,
+) -> Result<(ProjectRevision, Vec<u8>), ProjectError> {
+    let meta = file.metadata().map_err(|source| ProjectError::Read {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    if meta.len() > max_bytes {
+        return Err(ProjectError::TooLarge {
+            path: path.to_path_buf(),
+            max_bytes,
+        });
+    }
     let mut bytes = Vec::with_capacity(usize::try_from(meta.len()).unwrap_or(0));
-    file.read_to_end(&mut bytes)?;
+    std::io::Read::by_ref(file)
+        .take(max_bytes.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .map_err(|source| ProjectError::Read {
+            path: path.to_path_buf(),
+            source,
+        })?;
+    let actual_len = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
+    if actual_len > max_bytes {
+        return Err(ProjectError::TooLarge {
+            path: path.to_path_buf(),
+            max_bytes,
+        });
+    }
     let digest = *fission_util::blake3::hash(&bytes).as_bytes();
-    let revision =
-        ProjectRevision::present(digest, bytes.len() as u64, Some(FileIdentity::of(&meta)));
+    let revision = ProjectRevision::present(digest, actual_len, Some(FileIdentity::of(&meta)));
     Ok((revision, bytes))
 }
 
-pub(crate) fn read_persisted_bytes_and_revision(
+pub(crate) fn read_persisted_bytes_and_revision_bounded(
     path: &Path,
+    max_bytes: u64,
 ) -> Result<Option<(Vec<u8>, ProjectRevision)>, ProjectError> {
     let mut file = match OpenOptions::new().read(true).open(path) {
         Ok(file) => file,
@@ -330,11 +359,14 @@ pub(crate) fn read_persisted_bytes_and_revision(
             });
         }
     };
-    let (revision, bytes) = stamp_from_file(&mut file).map_err(|source| ProjectError::Read {
-        path: path.to_path_buf(),
-        source,
-    })?;
+    let (revision, bytes) = stamp_from_file_bounded(&mut file, path, max_bytes)?;
     Ok(Some((bytes, revision)))
+}
+
+pub(crate) fn read_persisted_bytes_and_revision(
+    path: &Path,
+) -> Result<Option<(Vec<u8>, ProjectRevision)>, ProjectError> {
+    read_persisted_bytes_and_revision_bounded(path, MAX_PROJECT_BYTES)
 }
 
 pub(crate) fn read_persisted_revision(path: &Path) -> Result<ProjectRevision, ProjectError> {
@@ -991,6 +1023,10 @@ impl ProjectLock {
         precondition: CommitPrecondition,
     ) -> Result<CommitReceipt, ProjectError> {
         project.history.validate()?;
+        // Never persist what the reader would reject: a file the next read
+        // refuses is worse than a failed write, which still leaves the old
+        // project intact.
+        project.validate_with_limits(&crate::ProjectLimits::default())?;
         let fail = |source| ProjectError::Write {
             path: self.path.clone(),
             source,

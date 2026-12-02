@@ -4,13 +4,14 @@
 //! separately. Publishing a schema for an existing payload preserves its version.
 
 use super::CONTRACT_ID;
+use super::capabilities::{CAPABILITY_TOPICS, effective_capabilities_json};
 use super::errors::registry_json;
 use crate::cli::args::{CANONICAL_SUBCOMMANDS, SchemaArgs};
 use anyhow::{Result, bail};
 use serde_json::{Value, json};
 
 /// Commands the contract covers (everything except `schema` itself).
-fn contract_commands() -> Vec<&'static str> {
+pub(super) fn contract_commands() -> Vec<&'static str> {
     CANONICAL_SUBCOMMANDS
         .iter()
         .copied()
@@ -18,7 +19,15 @@ fn contract_commands() -> Vec<&'static str> {
         .collect()
 }
 
-fn payload_schema(command: &str) -> Option<Value> {
+pub(super) fn has_payload_schema(command: &str) -> bool {
+    payload_schema_text(command).is_some()
+}
+
+pub(super) fn payload_schema_id(command: &str) -> String {
+    format!("https://fission.sh/schemas/cli-{command}-data.v1.schema.json")
+}
+
+fn payload_schema_text(command: &str) -> Option<&'static str> {
     let text = match command {
         "info" => include_str!("../../../../../docs/schemas/cli-info-data.v1.schema.json"),
         "list" => include_str!("../../../../../docs/schemas/cli-list-data.v1.schema.json"),
@@ -26,8 +35,22 @@ fn payload_schema(command: &str) -> Option<Value> {
         "quotient" => {
             include_str!("../../../../../docs/schemas/cli-quotient-data.v1.schema.json")
         }
+        "xrefs" => include_str!("../../../../../docs/schemas/cli-xrefs-data.v1.schema.json"),
+        "strings" => include_str!("../../../../../docs/schemas/cli-strings-data.v1.schema.json"),
+        "disasm" => include_str!("../../../../../docs/schemas/cli-disasm-data.v1.schema.json"),
+        "callgraph" => {
+            include_str!("../../../../../docs/schemas/cli-callgraph-data.v1.schema.json")
+        }
+        "db" => include_str!("../../../../../docs/schemas/cli-db-data.v1.schema.json"),
+        "verify" => include_str!("../../../../../docs/schemas/cli-verify-data.v1.schema.json"),
+        "debug" => include_str!("../../../../../docs/schemas/cli-debug-data.v1.schema.json"),
         _ => return None,
     };
+    Some(text)
+}
+
+fn payload_schema(command: &str) -> Option<Value> {
+    let text = payload_schema_text(command)?;
     let mut value: Value =
         serde_json::from_str(text).expect("committed payload schema is valid JSON");
     value
@@ -133,7 +156,9 @@ fn commands_json() -> Value {
         "contract": CONTRACT_ID,
         "commands": contract_commands(),
         "note": "typed_data_commands lists the commands whose v1 data schemas are available",
-        "typed_data_commands": contract_commands().into_iter().filter(|name| payload_schema(name).is_some()).collect::<Vec<_>>()
+        "typed_data_commands": contract_commands().into_iter().filter(|name| has_payload_schema(name)).collect::<Vec<_>>(),
+        "capabilities_query": "fission_cli schema --capabilities [--topic <TOPIC>] [COMMAND]",
+        "topics": CAPABILITY_TOPICS,
     })
 }
 
@@ -148,6 +173,12 @@ pub fn run_schema(args: &SchemaArgs) -> Result<()> {
     }
     if args.error_codes {
         return print_json(&registry_json());
+    }
+    if args.capabilities {
+        return print_json(&effective_capabilities_json(
+            args.topic.as_deref(),
+            args.command.as_deref(),
+        )?);
     }
     match args.command.as_deref() {
         None => print_json(&envelope_schema(None)),
