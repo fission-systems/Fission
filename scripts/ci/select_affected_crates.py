@@ -28,6 +28,14 @@ WORKSPACE_WIDE_PATHS = {
 }
 
 
+# What xtask/src/preflight.rs mirrors: the Fast Gate workflows it reads and
+# the scripts its checks invoke.
+PREFLIGHT_MIRRORS = (
+    ".github/workflows/ci.yml", ".github/workflows/reusable-lint-format.yml",
+    ".github/workflows/reusable-run-tests.yml", "scripts/ci/",
+)
+
+
 def affected_packages(
     changed_paths: list[str], metadata: dict | None = None, root: Path = ROOT
 ) -> set[str]:
@@ -54,6 +62,13 @@ def affected_packages(
 
     owners: set[str] = set()
     full_workspace = False
+    # `cargo xtask preflight` replays these files' CI steps, and its tests
+    # fail when a step drifts from what it runs (#1541 added an env var to the
+    # nextest step; only the merge queue noticed). Added to, not instead of,
+    # whatever else the change selects.
+    preflight = "xtask" in packages and any(
+        path.strip().removeprefix("./").startswith(PREFLIGHT_MIRRORS) for path in changed_paths
+    )
 
     for raw_path in changed_paths:
         path = raw_path.strip().removeprefix("./")
@@ -108,7 +123,23 @@ def affected_packages(
         # core package floor. Unknown paths are handled by full_workspace.
         selected = CORE_FALLBACK & set(packages)
 
+    if preflight:
+        selected.add("xtask")
     return selected
+
+
+# Splitting nextest over two Linux jobs pays only where the tests, not their
+# compilation, take the time. In 25 Fast Gate core jobs (2026-12-01/02) every
+# run whose tests took 290-513 s selected fission-cli with at least 7 other
+# packages (its CLI, quotient and fission-dir integration suites); every set
+# without fission-cli ran its tests in 18-32 s, where a second job only
+# compiles the same tests again.
+PARTITION_MIN_PACKAGES = 8
+
+
+def test_partitions(selected: set[str]) -> int:
+    """Number of nextest partitions for the selected packages (1 or 2)."""
+    return 2 if "fission-cli" in selected and len(selected) >= PARTITION_MIN_PACKAGES else 1
 
 
 def main() -> int:
@@ -116,6 +147,7 @@ def main() -> int:
     selected = affected_packages(changed_paths)
     ordered = sorted(selected)
     print(f"crates={','.join(ordered)}")
+    print(f"test_partitions={test_partitions(selected)}")
     print(f"run_cli_smoke={'true' if 'fission-cli' in selected else 'false'}")
     print(
         "run_interactive_runtime_tests="

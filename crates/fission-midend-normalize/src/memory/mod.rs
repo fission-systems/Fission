@@ -1,6 +1,7 @@
 //! Memory slots, aggregate field recovery, and pointer-arithmetic recovery.
 
 mod aggregate_fields;
+mod alias;
 mod constant_ptr;
 mod heritage;
 mod partition;
@@ -12,6 +13,11 @@ mod union_resolve;
 
 pub use aggregate_fields::{
     apply_aggregate_alias_access_rewrite_pass, apply_aggregate_fields_pass,
+};
+pub use alias::{
+    AliasAnalysisContext, AliasAssumptions, AliasQueryStats, AliasResult, AliasRevisionMismatch,
+    ByteInterval, EscapeStatus, MemoryAccessDescriptor, MemoryAddressSpace, MemoryObjectId,
+    OffsetPrecision, ProvenanceEvidence,
 };
 pub use constant_ptr::apply_constant_ptr_recovery_pass;
 pub use heritage::apply_memory_heritage;

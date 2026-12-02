@@ -251,6 +251,22 @@ class ReleaseYmlTests(unittest.TestCase):
         built.discard("fission-resources.tar.gz")
         self.assertEqual(built, {archive for _, archive in draft_notes.ARCHIVES})
 
+    def test_package_rows_name_assets_the_release_attaches(self):
+        # A package line in the notes must download something cd.yml records,
+        # and every Linux package cd.yml records must have a line.
+        text = (HERE.parents[1] / ".github" / "workflows" / "cd.yml").read_text(encoding="utf-8")
+        block = re.search(r"targets=\(\n(.*?)\n\s*\)", text, re.DOTALL).group(1)
+        attached = set(block.split())
+        listed = {name for _, name in draft_notes.PACKAGES}
+        self.assertLessEqual(listed, attached)
+        packages = {name for name in attached if re.search(r"\.(deb|rpm)$|\.PKGBUILD$", name)}
+        self.assertEqual(packages, listed)
+        notes = "\n".join(draft_notes.installing("v9.9.9", "o/r"))
+        for name in listed:
+            self.assertIn(f"`{name}`", notes)
+        for command_asset in ("fission-cli_amd64.deb", "fission-cli.x86_64.rpm"):
+            self.assertIn(f"/o/r/releases/download/v9.9.9/{command_asset}", notes)
+
 
 if __name__ == "__main__":
     unittest.main()

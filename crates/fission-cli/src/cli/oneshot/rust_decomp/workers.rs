@@ -2035,6 +2035,7 @@ mod tests {
             timeout_ms: Some(0),
             resource_limits: Default::default(),
             prehir: false,
+            output_language: Default::default(),
         };
 
         // Zero workers: sequential fallback still returns all functions cleanly.
@@ -2094,6 +2095,7 @@ mod tests {
                 timeout_ms: Some(0),
                 resource_limits: Default::default(),
                 prehir: false,
+                output_language: Default::default(),
             }
         }
 
@@ -2165,6 +2167,7 @@ mod tests {
                         globals: Vec::new(),
                         frame: Vec::new(),
                         declared_callees: Vec::new(),
+                        code_language: Default::default(),
                     },
                 },
                 None,

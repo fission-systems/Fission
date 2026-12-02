@@ -502,6 +502,9 @@ pub fn plan(options: &Options, ci: &CiConfig, selection: &Selection, base: &str)
                 .env("FEATURES", "")
                 .env("RETRIES", &ci.retries)
                 .env("PROFILE", profile)
+                // Empty runs every test, as the unsplit CI core lane does;
+                // a split lane runs one `K/2` part per job.
+                .env("PARTITION", "")
                 .in_ci(TEST_WORKFLOW, "Run Tests (Specific Crates) [nextest]"),
         );
         checks.push(

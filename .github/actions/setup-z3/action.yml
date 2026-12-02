@@ -1,0 +1,81 @@
+name: Z3 oracle
+description: "Install the pinned z3 binary (a CI-only oracle, never a Rust dependency) and export FISSION_Z3"
+
+# z3 checks Fission's own solver (fission-solver's differential_z3 test). It is
+# an external binary the tests shell out to, not a crate: Fission never links it.
+#
+# Every solver run used to download the 51 MB release zip. The cache holds only
+# the 34 MB `z3` executable, keyed by version, OS and arch. Both hashes are
+# pinned, so neither a tampered cache entry nor a replaced release asset can
+# reach the test: the zip is checked before it is unpacked, and the binary is
+# checked after a restore as well as after a download. (A fork PR's cache entry
+# is scoped to its own merge ref and cannot reach main anyway; the hash makes
+# that not matter.) Z3 publishes no digests for 4.13.4, so the hashes were
+# taken from the release asset on 2026-12-02.
+#
+# Linux x86-64 only, the runner the solver lane uses.
+
+inputs:
+  dir:
+    description: "Directory the binary is placed in; the binary is <dir>/z3"
+    required: false
+    default: ${{ runner.temp }}/z3
+
+outputs:
+  path:
+    description: "Path of the verified z3 binary"
+    value: ${{ steps.check.outputs.path }}
+  cache-hit:
+    description: "'true' when the binary came from the cache"
+    value: ${{ steps.cache.outputs.cache-hit }}
+
+runs:
+  using: "composite"
+  steps:
+    - name: Refuse an unsupported runner
+      if: runner.os != 'Linux' || runner.arch != 'X64'
+      shell: bash
+      run: |
+        echo "::error::setup-z3 pins the Linux x86-64 build only (runner: $RUNNER_OS $RUNNER_ARCH)"
+        exit 1
+    - name: Restore z3
+      id: cache
+      uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+      with:
+        path: ${{ inputs.dir }}
+        key: z3-4.13.4-x64-glibc-2.35-${{ runner.os }}-${{ runner.arch }}-e0385660ab6f1314
+    - name: Download z3 4.13.4
+      if: steps.cache.outputs.cache-hit != 'true'
+      shell: bash
+      env:
+        DIR: ${{ inputs.dir }}
+      run: |
+        set -euo pipefail
+        archive=z3-4.13.4-x64-glibc-2.35
+        zip="$RUNNER_TEMP/$archive.zip"
+        curl --fail --location --retry 3 "https://github.com/Z3Prover/z3/releases/download/z3-4.13.4/${archive}.zip" -o "$zip"
+        echo "93f91f9c6f4a00a041c19fc7a74adc1f441c8244ce70d486e19abcd89c6a014b  $zip" | sha256sum --check --strict
+        unzip -q "$zip" "$archive/bin/z3" -d "$RUNNER_TEMP"
+        mkdir -p "$DIR"
+        mv "$RUNNER_TEMP/$archive/bin/z3" "$DIR/z3"
+        rm -rf "$zip" "${RUNNER_TEMP:?}/$archive"
+    - name: Check the binary
+      id: check
+      shell: bash
+      env:
+        DIR: ${{ inputs.dir }}
+      run: |
+        set -euo pipefail
+        binary="$DIR/z3"
+        echo "e0385660ab6f1314049376c6188e70ab91692cdca4680b7b1cb42cac258ea836  $binary" | sha256sum --check --strict
+        "$binary" -version | grep -F 'Z3 version 4.13.4'
+        echo "path=$binary" >> "$GITHUB_OUTPUT"
+        echo "FISSION_Z3=$binary" >> "$GITHUB_ENV"
+    # Saved only once the hash check passed, and only from main or a PR (a
+    # merge-queue ref is deleted after the merge; nothing could restore it).
+    - name: Save z3
+      if: steps.cache.outputs.cache-hit != 'true' && !startsWith(github.ref, 'refs/heads/gh-readonly-queue/')
+      uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+      with:
+        path: ${{ inputs.dir }}
+        key: z3-4.13.4-x64-glibc-2.35-${{ runner.os }}-${{ runner.arch }}-e0385660ab6f1314

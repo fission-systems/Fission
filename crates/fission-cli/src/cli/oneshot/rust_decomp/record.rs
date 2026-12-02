@@ -14,6 +14,8 @@ pub(crate) struct RenderConfig {
     pub resource_limits: fission_decompiler::midend_core::ir::ResourceLimits,
     /// Also capture/render PreHIR alongside NIR/HIR (`decomp --prehir`).
     pub prehir: bool,
+    /// Syntax the code is printed in (`decomp --lang`).
+    pub output_language: fission_decompiler::OutputLanguage,
 }
 
 pub(crate) struct CliRustDecompileRecord {
@@ -98,6 +100,8 @@ pub(crate) enum CliRustOutcome {
         frame: Vec<FrameSlot>,
         /// Callees the code calls through a declared, not recovered, prototype.
         declared_callees: Vec<String>,
+        /// The language `code` is written in.
+        code_language: fission_decompiler::OutputLanguage,
     },
     AssemblyFallback {
         fallback_code: String,

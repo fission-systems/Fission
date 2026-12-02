@@ -33,6 +33,7 @@ pub mod ordinals;
 pub mod provider;
 pub mod win_constants;
 pub mod win_types;
+mod xml_lite;
 
 mod database;
 mod msvc_sigs;

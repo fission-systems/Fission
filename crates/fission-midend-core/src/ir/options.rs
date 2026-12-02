@@ -1,6 +1,45 @@
 use super::*;
 use fission_loader::loader::types::LoaderSymbolKind;
 
+/// The language the final surface is printed in.
+///
+/// There is one output surface (ADR 0015): one structured tree, after HIR
+/// presentation. This selects only the syntax that tree is printed in; it
+/// changes no structuring, normalization or presentation decision, so the
+/// statements and their order are the same in every language. C is the
+/// default and the scored surface.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Hash, Default, serde::Serialize, serde::Deserialize,
+)]
+#[serde(rename_all = "lowercase")]
+pub enum OutputLanguage {
+    #[default]
+    C,
+    Go,
+    Rust,
+}
+
+impl OutputLanguage {
+    /// Every language, in the order the CLI lists them.
+    pub const ALL: [Self; 3] = [Self::C, Self::Go, Self::Rust];
+
+    /// The spelling the CLI flag and the JSON contract use.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::C => "c",
+            Self::Go => "go",
+            Self::Rust => "rust",
+        }
+    }
+
+    /// Inverse of [`Self::as_str`].
+    pub fn parse(name: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|language| language.as_str() == name)
+    }
+}
+
 /// What a structuring is being selected *for*.
 ///
 /// There is one output surface and one structuring per function, selected
@@ -127,6 +166,9 @@ pub struct NirRenderOptions {
     /// Which objective alternative structurings are judged against.
     #[serde(default)]
     pub selection_axis: SelectionAxis,
+    /// Syntax of the printed surface; see [`OutputLanguage`].
+    #[serde(default)]
+    pub output_language: OutputLanguage,
     /// Deterministic work limits; see [`ResourceLimits`].
     #[serde(default)]
     pub resource_limits: ResourceLimits,
@@ -773,6 +815,7 @@ impl NirRenderOptions {
             // passes, which is what makes the split per-layer rather than
             // per-process.
             selection_axis: SelectionAxis::from_env(),
+            output_language: OutputLanguage::C,
             resource_limits: ResourceLimits::default(),
         };
         // SLA register map seeding lives in `fission-pcode` (cspec / register model)

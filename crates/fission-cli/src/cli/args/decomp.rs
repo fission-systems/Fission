@@ -53,6 +53,13 @@ pub struct DecompArgs {
     #[arg(long, value_name = "PROFILE")]
     pub profile: Option<String>,
 
+    /// Language to print the code in: c (default), go or rust. Every
+    /// language prints the same structured tree, so statements and their
+    /// order are the same; only the syntax differs. JSON rows in a language
+    /// other than C carry `code_language`.
+    #[arg(long = "lang", value_name = "LANG", value_parser = ["c", "go", "rust"], default_value = "c")]
+    pub lang: String,
+
     /// Deprecated and ignored: there is a single output surface (HIR).
     #[arg(long = "layer", value_name = "LAYER", value_parser = ["nir", "hir", "both"], hide = true)]
     pub layer: Option<String>,

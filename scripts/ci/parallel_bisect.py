@@ -96,13 +96,15 @@ def probe_output(args) -> dict:
 def probe_speed(args) -> dict:
     entries = sorted(corpus.stripped(corpus.manifest(args.data)), key=lambda e: e["sha256"])
     caches = Path(tempfile.mkdtemp(prefix="bisect-sleigh-cache-"))
-    total, good = 0, 0
+    measured, good = [], []
     for entry in entries[: speed_compare.BINARIES]:
         binary = corpus.fetch(entry, args.data)
-        total += speed_compare.cost(args.cli, binary, args.repo / "utils", cache=caches / "measured")
+        measured.append((args.cli, binary, args.repo / "utils", caches / "measured"))
         if args.good_cli:
-            good += speed_compare.cost(args.good_cli, binary, args.good_repo / "utils", cache=caches / "good")
-    return {"instructions": total, **({"good_instructions": good} if args.good_cli else {})}
+            good.append((args.good_cli, binary, args.good_repo / "utils", caches / "good"))
+    counts = speed_compare.costs(measured + good, jobs=speed_compare.default_jobs())
+    total = sum(counts[: len(measured)])
+    return {"instructions": total, **({"good_instructions": sum(counts[len(measured):])} if args.good_cli else {})}
 
 
 def verdict(args) -> int:
