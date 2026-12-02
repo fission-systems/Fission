@@ -362,29 +362,51 @@ impl AliasAnalysisContext {
                 reverse_edges.entry(src).or_default().push(dst.clone());
             }
         }
-        let local_entries: Vec<(String, Option<NirBindingOrigin>)> = locals
-            .iter()
-            .map(|(name, info)| (name.clone(), info.origin))
-            .collect();
-        for (local_name, local_origin) in &local_entries {
-            if escaped_vars.contains(local_name.as_str()) {
-                continue;
-            }
-            if reaches_escaped_var(local_name, &reverse_edges, &escaped_vars) {
+        let local_names: Vec<String> = locals.keys().cloned().collect();
+        for local_name in &local_names {
+            if !escaped_vars.contains(local_name.as_str())
+                && reaches_escaped_var(local_name, &reverse_edges, &escaped_vars)
+            {
                 escaped_vars.insert(local_name.clone());
-                continue;
-            }
-            if let Some(NirBindingOrigin::StackOffset(off)) = local_origin {
-                let sibling_escaped = local_entries.iter().any(|(other_name, other_origin)| {
-                    other_name != local_name
-                        && *other_origin == Some(NirBindingOrigin::StackOffset(*off))
-                        && escaped_vars.contains(other_name.as_str())
-                });
-                if sibling_escaped {
-                    escaped_vars.insert(local_name.clone());
-                }
             }
         }
+        let frame_intervals: Vec<(String, Option<ByteInterval>)> = locals
+            .iter()
+            .filter_map(|(name, info)| {
+                let off = match info.origin {
+                    Some(
+                        NirBindingOrigin::StackOffset(off)
+                        | NirBindingOrigin::DerivedFromStackOffset(off)
+                        | NirBindingOrigin::HomeSlot(off),
+                    ) => off,
+                    _ => return None,
+                };
+                let interval = access_type_byte_size(&info.ty, pointer_bytes)
+                    .and_then(|w| ByteInterval::from_offset_width(i128::from(off), w))
+                    .filter(|iv| iv.is_non_empty());
+                Some((name.clone(), interval))
+            })
+            .collect();
+        let escaped_frame_locals: Vec<(String, Option<ByteInterval>)> = frame_intervals
+            .iter()
+            .filter(|(name, _)| escaped_vars.contains(name.as_str()))
+            .cloned()
+            .collect();
+        let overlapping_escaped: Vec<String> = frame_intervals
+            .iter()
+            .filter(|(name, _)| !escaped_vars.contains(name.as_str()))
+            .filter(|(name, iv)| {
+                escaped_frame_locals.iter().any(|(other_name, other_iv)| {
+                    other_name != name
+                        && match (iv, other_iv) {
+                            (Some(a), Some(b)) => a.overlaps(*b),
+                            _ => true,
+                        }
+                })
+            })
+            .map(|(name, _)| name.clone())
+            .collect();
+        escaped_vars.extend(overlapping_escaped);
 
         Self {
             revision,
@@ -404,6 +426,99 @@ impl AliasAnalysisContext {
 
     pub fn pointer_bytes(&self) -> u32 {
         self.pointer_bytes
+    }
+
+    /// Describe a direct read or write to the named storage slot of `name`, if `name`
+    /// resides in addressable frame/stack storage. Returns `None` for pure register
+    /// temps and non-address-taken parameters without frame backing.
+    pub fn describe_var_access(&self, name: &str) -> Option<MemoryAccessDescriptor> {
+        let (is_local, binding) = if let Some(local) = self.locals.get(name) {
+            (true, local)
+        } else if let Some(param) = self.params.get(name) {
+            (false, param)
+        } else {
+            return None;
+        };
+        let width_bytes = access_type_byte_size(&binding.ty, self.pointer_bytes);
+        let escape = self.local_escape_status(name);
+        match binding.origin {
+            Some(
+                origin @ (NirBindingOrigin::StackOffset(off)
+                | NirBindingOrigin::DerivedFromStackOffset(off)
+                | NirBindingOrigin::HomeSlot(off)),
+            ) => Some(self.build_symbolic_descriptor(
+                MemoryAddressSpace::StackFrame,
+                MemoryObjectId::StackFrame,
+                ProvenanceEvidence::BindingOrigin(origin),
+                i128::from(off),
+                0,
+                None,
+                width_bytes,
+                escape,
+                false,
+            )),
+            Some(origin @ NirBindingOrigin::OutgoingArgSlot(off)) => {
+                Some(self.build_symbolic_descriptor(
+                    MemoryAddressSpace::StackFrame,
+                    MemoryObjectId::OutgoingArgFrame,
+                    ProvenanceEvidence::BindingOrigin(origin),
+                    i128::from(off),
+                    0,
+                    None,
+                    width_bytes,
+                    escape,
+                    false,
+                ))
+            }
+            Some(origin @ NirBindingOrigin::ReturnScaffold) => {
+                Some(self.build_symbolic_descriptor(
+                    MemoryAddressSpace::StackFrame,
+                    MemoryObjectId::ReturnScaffold,
+                    ProvenanceEvidence::BindingOrigin(origin),
+                    0,
+                    0,
+                    None,
+                    width_bytes,
+                    escape,
+                    false,
+                ))
+            }
+            Some(origin @ NirBindingOrigin::VaRegion) => Some(self.build_symbolic_descriptor(
+                MemoryAddressSpace::StackFrame,
+                MemoryObjectId::VaRegion,
+                ProvenanceEvidence::BindingOrigin(origin),
+                0,
+                0,
+                None,
+                width_bytes,
+                escape,
+                false,
+            )),
+            Some(
+                NirBindingOrigin::Temp
+                | NirBindingOrigin::TempPreserved
+                | NirBindingOrigin::ParamIndex(_),
+            )
+            | None => {
+                if is_local && self.address_taken_vars.contains(name) {
+                    Some(self.build_symbolic_descriptor(
+                        MemoryAddressSpace::StackFrame,
+                        MemoryObjectId::LocalAllocation {
+                            binding_index: binding.index,
+                        },
+                        ProvenanceEvidence::AddressOfLocal,
+                        0,
+                        0,
+                        None,
+                        width_bytes,
+                        escape,
+                        false,
+                    ))
+                } else {
+                    None
+                }
+            }
+        }
     }
 
     pub fn describe_load(&self, ptr: &PreHirExpr, ty: &NirType) -> MemoryAccessDescriptor {
