@@ -951,14 +951,6 @@ impl NirPass for OrphanGotoRepairPass {
                         .structuring
                         .structuring_orphan_goto_localized_count += 1;
 
-                    let elapsed = ir
-                        .builder
-                        .structuring_start
-                        .map(|t| t.elapsed().as_secs_f64())
-                        .unwrap_or(0.0);
-                    metrics::histogram!("fission.structuring.total_ms").record(elapsed * 1000.0);
-                    metrics::counter!("fission.structuring.invocations_total").increment(1);
-
                     ir.set_structured_body(repaired);
                     return Ok(PassResult::Changed);
                 }
@@ -998,14 +990,6 @@ impl NirPass for OrphanGotoRepairPass {
                 ir.set_structured_body(fallback_result);
                 return Ok(PassResult::Changed);
             } else {
-                let elapsed = ir
-                    .builder
-                    .structuring_start
-                    .map(|t| t.elapsed().as_secs_f64())
-                    .unwrap_or(0.0);
-                metrics::histogram!("fission.structuring.total_ms").record(elapsed * 1000.0);
-                metrics::counter!("fission.structuring.invocations_total").increment(1);
-
                 return Ok(PassResult::NoChange);
             }
         } else {

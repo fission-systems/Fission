@@ -1574,6 +1574,9 @@ impl JitCompiler {
                 let pc = builder.ins().iconst(types::I64, insn.pc as i64);
                 let len = builder.ins().iconst(types::I32, i64::from(insn.len));
                 builder.ins().call(count_ref, &[emu_ptr, pc, len]);
+                if observe.insn {
+                    builder.ins().call(observe_insn_ref, &[emu_ptr, pc]);
+                }
             }
             let arg = BlockArg::from(default_next);
             builder.ins().jump(exit_block, &[arg]);

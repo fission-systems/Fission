@@ -312,6 +312,22 @@ pub enum AssumptionKind {
     Other,
 }
 
+impl AssumptionKind {
+    /// Stable lowercase identifier for serialization and telemetry projections.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::InputRange => "input_range",
+            Self::Memory => "memory",
+            Self::ExternalCall => "external_call",
+            Self::CallingConvention => "calling_convention",
+            Self::Environment => "environment",
+            Self::LoopBound => "loop_bound",
+            Self::Other => "other",
+        }
+    }
+}
+
 /// Resource bounds applied by concrete/symbolic validation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct ValidationBudget {
@@ -338,6 +354,23 @@ pub enum UnresolvedEffectKind {
     SolverTimeout,
     PathBudget,
     Other,
+}
+
+impl UnresolvedEffectKind {
+    /// Stable lowercase identifier for serialization and telemetry projections.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::ExternalCall => "external_call",
+            Self::IndirectControlFlow => "indirect_control_flow",
+            Self::MemoryAlias => "memory_alias",
+            Self::UnsupportedOpcode => "unsupported_opcode",
+            Self::Environment => "environment",
+            Self::SolverTimeout => "solver_timeout",
+            Self::PathBudget => "path_budget",
+            Self::Other => "other",
+        }
+    }
 }
 
 /// One input/state witness showing an observable difference.

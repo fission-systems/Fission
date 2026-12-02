@@ -61,6 +61,8 @@ pub struct OneShotArgs {
     pub search: Option<crate::cli::oneshot::SearchQuery>,
     pub patch: Option<crate::cli::oneshot::PatchRequest>,
     pub arch: Option<String>,
+    /// `--member`: which `ar` archive member to load.
+    pub member: Option<String>,
     pub hex_count: usize,
     pub decomp_limit: Option<usize>,
     pub include_nonuser_functions: bool,
@@ -184,6 +186,7 @@ impl Default for OneShotArgs {
             search: None,
             patch: None,
             arch: None,
+            member: None,
             hex_count: 256,
             ghidra_compat: false,
             no_warnings: false,

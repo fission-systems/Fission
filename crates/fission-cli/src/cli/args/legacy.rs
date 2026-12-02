@@ -240,6 +240,7 @@ pub fn normalize_legacy(cli: LegacyCliArgs) -> ParsedOneShotArgs {
         search: None,
         patch: None,
         arch: None,
+        member: None,
         hex_count: 256,
         ghidra_compat: cli.ghidra_compat,
         no_warnings: cli.no_warnings,
