@@ -208,7 +208,7 @@ impl TomlConfig {
         }
 
         // 3. User config directory
-        if let Some(config_dir) = dirs::config_dir() {
+        if let Some(config_dir) = fission_util::dirs::config_dir() {
             let user_config = config_dir.join("fission").join(CONFIG_FILENAME);
             if user_config.exists() {
                 return Some(user_config);

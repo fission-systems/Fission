@@ -15,14 +15,12 @@ anyhow = "1.0"
 thiserror = "2.0"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
-dirs = "6.0"
+fission-util = { path = "../fission-util" }
 tracing = "0.1"
-tracing-error = "0.2"
 rkyv = { version = "0.8", features = ["bytecheck"] }
 
 # File-based logging — not available on wasm32 (symlink crate is OS-only)
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-tracing-appender = "0.2"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt", "json"] }
 
 [dev-dependencies]
