@@ -1,6 +1,7 @@
 //! Common CLI argument parsing utilities
 
 mod decomp;
+pub(crate) mod ignored_flags;
 mod inventory;
 mod legacy;
 mod oneshot;
@@ -343,14 +344,20 @@ pub struct LanguagesArgs {
 /// `fission_cli schema`: describe the `--contract v1` envelope and error codes.
 #[derive(Args, Clone, Debug, Default, PartialEq, Eq)]
 pub struct SchemaArgs {
-    /// Command to describe (see `--list`); omit for the envelope schema
+    /// Command to describe (see `--list`); omit for the envelope schema or whole-CLI capabilities
     pub command: Option<String>,
     /// List the commands that have a contract schema
-    #[arg(long, conflicts_with_all = ["command", "error_codes"])]
+    #[arg(long, conflicts_with_all = ["command", "error_codes", "capabilities"])]
     pub list: bool,
     /// Print the registry of stable error codes and their exit-code kinds
-    #[arg(long = "error-codes", conflicts_with = "command")]
+    #[arg(long = "error-codes", conflicts_with_all = ["command", "capabilities"])]
     pub error_codes: bool,
+    /// Print the machine-readable effective capability catalog for this build
+    #[arg(long, conflicts_with_all = ["list", "error_codes"])]
+    pub capabilities: bool,
+    /// Restrict `--capabilities` output to a single topic (`command_surface`, `ignored_flags`, `resource_status`, `feature_gates`, `build_identity`, `schemas`)
+    #[arg(long, requires = "capabilities", value_name = "TOPIC")]
+    pub topic: Option<String>,
     /// Output in JSON format (accepted for consistency; `schema` always emits JSON)
     #[arg(short, long)]
     pub json: bool,
@@ -432,6 +439,16 @@ struct CliArgs {
     /// them: `x86_64`, `arm64`, `arm64e`, `i386`, `armv7`.
     #[arg(long = "arch", global = true, value_name = "ARCH")]
     arch: Option<String>,
+
+    /// Which member of an `ar` archive (`.a`, `.rlib`, `.lib`) to analyse
+    ///
+    /// An archive holds object files, and every command sees one of them.
+    /// `info` on the archive itself lists the members; without this, any
+    /// other command refuses the archive. A name that several members share
+    /// takes `NAME@N` for the N-th of them. In a universal archive the
+    /// member is taken from the `--arch` slice (or the preferred one).
+    #[arg(long = "member", global = true, value_name = "NAME")]
+    member: Option<String>,
 
     /// Load the file as a raw image (firmware, shellcode, a memory dump)
     /// mapped at this address, instead of parsing a container format.
@@ -535,7 +552,20 @@ enum CliCommand {
     Debug(DebugArgs),
     /// Sandbox (emulator) execution
     Sandbox(SandboxArgs),
-    /// Solver- and emulator-backed DIR/HIR correctness verification
+    /// Check the decompiled code against the machine code (emulator) and the solver
+    #[command(
+        long_about = "Check that a function's decompiled code computes what its machine code computes.
+
+Three tiers, each stronger and slower than the one before:
+  concrete      evaluate PreHIR and HIR on fixed boundary inputs and compare (no emulator, no solver; blind to a bug both share)
+  ground-truth  call the real machine code in the emulator with seeded inputs and compare its return value with both trees
+  symbolic      ask the solver to prove PreHIR and HIR equal for every input, or return a counterexample (loop-free functions only)
+
+Every non-equivalent result carries its inputs, so a divergence can be replayed with the same --seed. Under --json, `tiers.<tier>` holds the result as fields: counterexamples, sample counts, run denominators (`ground_truth.denominators`) and the symbolic assurance band (`symbolic.assurance.band`: proven, conditionally_proven, path_validated, trace_validated, unverified) with the assumptions it rests on. Batch lines (--all, --addresses-file) carry the same fields under each tier name.
+
+Nothing runs natively: the ground-truth tier executes in the emulator only.",
+        after_help = "Examples:\n  fission_cli verify ./a.out --addr 0x1139 --json\n  fission_cli verify ./a.out --addr 0x1139 --tier symbolic --return-mode bit-pattern --check-paths --json\n  fission_cli verify ./a.out --addr 0x1139 --tier ground-truth --runs 64 --seed 7 --json\n  fission_cli verify ./a.out --all --tier ground-truth > verify.jsonl\n  fission_cli verify ./a.out --addresses-file addrs.txt > verify.jsonl"
+    )]
     Verify(VerifyArgs),
     /// Describe the machine-readable CLI contract (envelope, error codes)
     #[command(
@@ -575,6 +605,18 @@ pub enum VerifyTierArg {
     Symbolic,
     /// All three tiers.
     All,
+}
+
+/// How the symbolic tier compares the two return values.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+pub enum VerifyReturnModeArg {
+    /// Compare mathematical integer values; a width or signedness
+    /// difference is allowed but recorded as an assumption.
+    LanguageValue,
+    /// Require the same width and signedness on both sides.
+    ExactScalar,
+    /// Require the same width and compare raw bits.
+    BitPattern,
 }
 
 /// The analysis database: what someone decided about a binary.
@@ -736,6 +778,20 @@ pub struct VerifyArgs {
     /// and memory.
     #[arg(long, default_value_t = fission_dir::DEFAULT_SEED)]
     pub seed: u64,
+
+    /// How the symbolic tier compares return values
+    #[arg(long, value_enum, default_value = "language-value")]
+    pub return_mode: VerifyReturnModeArg,
+
+    /// Symbolic tier: re-check with the solver that the lowered paths cover
+    /// every input exactly once, instead of trusting the lowering. Slower;
+    /// the result is in `tiers.symbolic.assurance.obligations`.
+    #[arg(long)]
+    pub check_paths: bool,
+
+    /// Symbolic tier: ask the solver whether each return path is reachable
+    #[arg(long)]
+    pub check_reachability: bool,
 
     /// Emit the result as JSON instead of human-readable text
     #[arg(long)]
@@ -1445,8 +1501,8 @@ struct ResourcesStatusArgs {
 
 #[derive(Args, Debug)]
 #[command(
-    long_about = "Compile-check or run embedded Rhai scripts with read-only access to loaded binary inventory.\n\nScripts receive `binary` (path, format, functions, imports, …) and may call `emit` to record structured findings.",
-    after_help = "Examples:\n  fission_cli script check --script scan.rhai\n  fission_cli script run app.exe --script scan.rhai --json"
+    long_about = "Compile-check or run embedded Rhai scripts against a loaded binary.\n\nScripts receive `binary` (path, format, functions, imports, …) and may call `emit` to record structured findings. Without `--emulator` a script only reads the file; with it the script also gets `machine`, the binary running in the emulator (never natively).",
+    after_help = "Examples:\n  fission_cli script check --script scan.rhai\n  fission_cli script run app.exe --script scan.rhai --json\n  fission_cli script run app.elf --script trace.rhai --emulator --json"
 )]
 struct ScriptArgs {
     #[command(subcommand)]
@@ -1532,7 +1588,6 @@ pub(crate) const CANONICAL_SUBCOMMANDS: &[&str] = &[
     "verify",
     "debug",
     "db",
-    "ai",
     "schema",
     "skill",
     "languages",
@@ -1543,6 +1598,10 @@ pub(crate) const CANONICAL_SUBCOMMANDS: &[&str] = &[
     "whatis",
     "api",
 ];
+
+pub(crate) fn canonical_clap_command() -> clap::Command {
+    <CliArgs as clap::CommandFactory>::command()
+}
 
 fn should_use_canonical_parser(argv: &[OsString]) -> bool {
     if argv.len() <= 1 {
@@ -1573,86 +1632,100 @@ where
     T: Into<OsString>,
 {
     let argv: Vec<OsString> = iter.into_iter().map(Into::into).collect();
-    if should_use_canonical_parser(&argv) {
-        let cli = CliArgs::parse_from(argv);
-        fission_core::resource_roots::set_cli_resource_bundle_root(cli.resource_root.clone());
-        fission_core::resource_roots::set_cli_signature_paths(cli.signature_path.clone());
-        let language_override = cli.language.clone();
-        let arch = cli.arch.clone();
-        let raw_base = cli.raw_base;
-        let raw_entry = cli.raw_entry;
-        let analysis_db = cli.analysis_db.clone();
-        let no_analysis_db = cli.no_analysis_db;
-        let invocation = normalize_canonical(cli);
-        let invocation = match invocation {
-            ParsedInvocation::OneShot(mut parsed) => {
-                parsed.args.language_override = language_override.clone();
-                parsed.args.arch = arch.clone();
-                parsed.args.raw_base = raw_base;
-                parsed.args.raw_entry = raw_entry;
-                parsed.args.analysis_db = analysis_db.clone();
-                parsed.args.no_analysis_db = no_analysis_db;
-                ParsedInvocation::OneShot(parsed)
-            }
-            ParsedInvocation::Db(mut db) => {
-                db.project_path = analysis_db.clone();
-                ParsedInvocation::Db(db)
-            }
-            // A session restores the breakpoints saved for its binary; the
-            // global `--db` / `--no-db` say from where, or not at all.
-            ParsedInvocation::Debug(mut debug) => {
-                if let crate::cli::args::DebugCommand::Session(session) = &mut debug.command {
-                    session.analysis_db = analysis_db.clone();
-                    session.no_analysis_db = no_analysis_db;
-                }
-                ParsedInvocation::Debug(debug)
-            }
-            other => other,
-        };
-        for warning in ignored_option_warnings(
-            &invocation,
-            language_override.as_deref(),
-            arch.as_deref(),
-            analysis_db.as_deref(),
-            no_analysis_db,
-        )
-        .into_iter()
-        .chain(raw_load_warnings(&invocation, raw_base, raw_entry))
-        {
-            eprintln!("{warning}");
-        }
-        invocation
+    let (invocation, warnings) = if should_use_canonical_parser(&argv) {
+        finish_canonical(CliArgs::parse_from(argv))
     } else {
         let invocation =
             ParsedInvocation::OneShot(normalize_legacy(LegacyCliArgs::parse_from(argv)));
-        for warning in ignored_option_warnings(&invocation, None, None, None, false) {
-            eprintln!("{warning}");
-        }
-        invocation
+        let warnings = ignored_flag_warnings(&invocation, &GlobalFlagUse::default());
+        (invocation, warnings)
+    };
+    for warning in warnings {
+        eprintln!("{warning}");
     }
+    invocation
+}
+
+/// Which global flags the command line carried.
+#[derive(Default)]
+struct GlobalFlagUse {
+    language: bool,
+    arch: bool,
+    member: bool,
+    db: bool,
+    no_db: bool,
+    base: bool,
+    entry: bool,
+}
+
+/// Primes the process-wide resource roots, normalizes the parse, and returns
+/// it with the warnings for every flag the chosen command ignores.
+fn finish_canonical(cli: CliArgs) -> (ParsedInvocation, Vec<String>) {
+    fission_core::resource_roots::set_cli_resource_bundle_root(cli.resource_root.clone());
+    fission_core::resource_roots::set_cli_signature_paths(cli.signature_path.clone());
+    let language_override = cli.language.clone();
+    let arch = cli.arch.clone();
+    let member = cli.member.clone();
+    let raw_base = cli.raw_base;
+    let raw_entry = cli.raw_entry;
+    let analysis_db = cli.analysis_db.clone();
+    let no_analysis_db = cli.no_analysis_db;
+    let used = GlobalFlagUse {
+        language: language_override.is_some(),
+        arch: arch.is_some(),
+        member: member.is_some(),
+        db: analysis_db.is_some(),
+        no_db: no_analysis_db,
+        base: raw_base.is_some(),
+        entry: raw_entry.is_some(),
+    };
+    let invocation = normalize_canonical(cli);
+    let invocation = match invocation {
+        ParsedInvocation::OneShot(mut parsed) => {
+            parsed.args.language_override = language_override;
+            parsed.args.arch = arch;
+            parsed.args.member = member;
+            parsed.args.raw_base = raw_base;
+            parsed.args.raw_entry = raw_entry;
+            parsed.args.analysis_db = analysis_db.clone();
+            parsed.args.no_analysis_db = no_analysis_db;
+            ParsedInvocation::OneShot(parsed)
+        }
+        ParsedInvocation::Db(mut db) => {
+            db.project_path = analysis_db.clone();
+            ParsedInvocation::Db(db)
+        }
+        // A session restores the breakpoints saved for its binary; the
+        // global `--db` / `--no-db` say from where, or not at all.
+        ParsedInvocation::Debug(mut debug) => {
+            if let crate::cli::args::DebugCommand::Session(session) = &mut debug.command {
+                session.analysis_db = analysis_db.clone();
+                session.no_analysis_db = no_analysis_db;
+            }
+            ParsedInvocation::Debug(debug)
+        }
+        other => other,
+    };
+    let warnings = ignored_flag_warnings(&invocation, &used);
+    (invocation, warnings)
 }
 
 /// Options the command line accepted but the chosen command cannot honor.
 ///
-/// `--language`, `--arch`, `--db` and `--no-db` are global, so clap takes them
-/// on every subcommand, but only the one-shot analysis commands (and `db`, for
-/// `--db`) act on them; `--compiler-id`, `--profile`, `--format` and
-/// `--engine` are parsed for `decomp` and `inventory` and read by nothing. Dropping them without a word makes a
-/// command appear to have run with the setting the caller asked for.
-fn ignored_option_warnings(
-    invocation: &ParsedInvocation,
-    language: Option<&str>,
-    arch: Option<&str>,
-    analysis_db: Option<&std::path::Path>,
-    no_analysis_db: bool,
-) -> Vec<String> {
-    let mut warnings = Vec::new();
-    let mut ignored = |flag: &str, command: &str| {
-        warnings.push(format!(
-            "warning: `{flag}` is accepted but ignored by `{command}`"
-        ));
-    };
-    match invocation {
+/// `--language`, `--arch`, `--member`, `--db` and `--no-db` are global, so clap
+/// takes them on every subcommand, but only the one-shot analysis commands
+/// (and `db`, for `--db`) act on them; `--base`/`--entry` load a raw image,
+/// which only the one-shot analysis commands do; `--compiler-id`, `--profile`,
+/// `--format` and `--engine` are parsed for `decomp` and `inventory` and read
+/// by nothing. Dropping them without a word makes a command appear to have run
+/// with the setting the caller asked for.
+///
+/// Which flags each command ignores is the table in `ignored_flags`, the same
+/// one `schema --capabilities` publishes; this only decides which were given.
+fn ignored_flag_warnings(invocation: &ParsedInvocation, used: &GlobalFlagUse) -> Vec<String> {
+    use crate::cli::args::ignored_flags::{ignored_flags_for, ignored_warning};
+    // (table key, name shown in the warning)
+    let (key, shown) = match invocation {
         ParsedInvocation::OneShot(parsed) => {
             let command = if parsed.args.emit_function_facts_inventory
                 || parsed.args.preview_candidate_inventory
@@ -1662,96 +1735,104 @@ fn ignored_option_warnings(
             } else {
                 "decomp"
             };
-            if parsed.args.compiler_id.is_some() {
-                ignored("--compiler-id", command);
-            }
-            // Every decompile runs the one configuration the CLI has; the
-            // value is only echoed back into the output's metadata.
-            if parsed.args.profile.is_some() {
-                ignored("--profile", command);
-            }
-            if parsed.args.format.is_some() {
-                ignored("--format", command);
-            }
-            if parsed.args.engine.is_some() {
-                ignored("--engine", command);
-            }
+            // The legacy flat parser takes all four for either, so both look
+            // up the `decomp` row; the canonical `inventory` subcommands only
+            // parse two of them, and only those two can be given there.
+            ("decomp", command)
         }
         ParsedInvocation::Debug(debug)
-            if !matches!(debug.command, crate::cli::args::DebugCommand::Session(_)) =>
+            if matches!(debug.command, crate::cli::args::DebugCommand::Session(_)) =>
         {
-            if no_analysis_db {
-                ignored("--no-db", "debug");
-            }
-            if analysis_db.is_some() {
-                ignored("--db", "debug");
-            }
+            ("debug session", "debug")
         }
-        ParsedInvocation::Script(_)
-        | ParsedInvocation::Sandbox(_)
-        | ParsedInvocation::Verify(_)
-        | ParsedInvocation::Call(_)
-        | ParsedInvocation::Quotient(_)
-        | ParsedInvocation::Evidence(_)
-        | ParsedInvocation::Db(_) => {
-            let command = match invocation {
-                ParsedInvocation::Script(_) => "script",
-                ParsedInvocation::Sandbox(_) => "sandbox",
-                ParsedInvocation::Verify(_) => "verify",
-                ParsedInvocation::Call(_) => "call",
-                ParsedInvocation::Quotient(_) => "quotient",
-                ParsedInvocation::Evidence(_) => "evidence",
-                _ => "db",
-            };
-            if language.is_some() {
-                ignored("--language", command);
-            }
-            if arch.is_some() {
-                ignored("--arch", command);
-            }
-            if no_analysis_db {
-                ignored("--no-db", command);
-            }
-            if analysis_db.is_some() && !matches!(invocation, ParsedInvocation::Db(_)) {
-                ignored("--db", command);
-            }
-        }
-        _ => {}
-    }
-    warnings
+        ParsedInvocation::Debug(_) => ("debug", "debug"),
+        ParsedInvocation::Script(_) => ("script", "script"),
+        ParsedInvocation::Sandbox(_) => ("sandbox", "sandbox"),
+        ParsedInvocation::Verify(_) => ("verify", "verify"),
+        ParsedInvocation::Db(_) => ("db", "db"),
+        ParsedInvocation::ResourcesStatus { .. } => ("resources", "resources"),
+        ParsedInvocation::Schema(_) => ("schema", "schema"),
+        ParsedInvocation::Skill => ("skill", "skill"),
+        ParsedInvocation::Languages(_) => ("languages", "languages"),
+        ParsedInvocation::Call(_) => ("call", "call"),
+        ParsedInvocation::Quotient(_) => ("quotient", "quotient"),
+        ParsedInvocation::Evidence(_) => ("evidence", "evidence"),
+        ParsedInvocation::Api(_) => ("api", "api"),
+    };
+    let local = match invocation {
+        ParsedInvocation::OneShot(parsed) => Some(&parsed.args),
+        _ => None,
+    };
+    let given = |flag: &str| match flag {
+        "--language" => used.language,
+        "--arch" => used.arch,
+        "--member" => used.member,
+        "--db" => used.db,
+        "--no-db" => used.no_db,
+        "--base" => used.base,
+        "--entry" => used.entry,
+        "--compiler-id" => local.is_some_and(|a| a.compiler_id.is_some()),
+        // Every decompile runs the one configuration the CLI has; the value
+        // is only echoed back into the output's metadata.
+        "--profile" => local.is_some_and(|a| a.profile.is_some()),
+        "--format" => local.is_some_and(|a| a.format.is_some()),
+        "--engine" => local.is_some_and(|a| a.engine.is_some()),
+        _ => false,
+    };
+    ignored_flags_for(key)
+        .iter()
+        .filter(|entry| given(entry.flag))
+        .map(|entry| ignored_warning(entry.flag, shown))
+        .collect()
 }
 
-/// `--base`/`--entry` load a raw image, which only the one-shot analysis
-/// commands do; everything else loads the file its own way.
-fn raw_load_warnings(
-    invocation: &ParsedInvocation,
-    raw_base: Option<u64>,
-    raw_entry: Option<u64>,
-) -> Vec<String> {
-    let command = match invocation {
-        ParsedInvocation::OneShot(_) => return Vec::new(),
-        ParsedInvocation::Script(_) => "script",
-        ParsedInvocation::Sandbox(_) => "sandbox",
-        ParsedInvocation::Verify(_) => "verify",
-        ParsedInvocation::Db(_) => "db",
-        ParsedInvocation::Debug(_) => "debug",
-        ParsedInvocation::ResourcesStatus { .. } => "resources",
-        ParsedInvocation::Schema(_) => "schema",
-        ParsedInvocation::Skill => "skill",
-        ParsedInvocation::Languages(_) => "languages",
-        ParsedInvocation::Call(_) => "call",
-        ParsedInvocation::Quotient(_) => "quotient",
-        ParsedInvocation::Evidence(_) => "evidence",
-        ParsedInvocation::Api(_) => "api",
-    };
-    [
-        ("--base", raw_base.is_some()),
-        ("--entry", raw_entry.is_some()),
-    ]
-    .into_iter()
-    .filter(|(_, given)| *given)
-    .map(|(flag, _)| format!("warning: `{flag}` is accepted but ignored by `{command}`"))
-    .collect()
+/// Test seam: parse `command` with the global `flags` before it and the
+/// command's own `local` flags after it, and return the flags the parser warns
+/// are ignored.
+#[cfg(test)]
+pub(crate) fn runtime_ignored_flags_for_test(
+    command: &str,
+    flags: &[&str],
+    local: &[&str],
+) -> std::collections::BTreeSet<String> {
+    // The smallest valid argument tail per command; the first that parses wins.
+    const TAILS: &[&[&str]] = &[
+        &[],
+        &["bin"],
+        &["bin", "--addr", "0x1000"],
+        &["bin", "show"],
+        &["bin", "--addr", "0x1000", "--nop", "1"],
+        &["status"],
+        &["check", "--script", "s.rhai"],
+        &[
+            "function-facts",
+            "bin",
+            "--output-jsonl",
+            "/dev/null",
+            "--summary-json",
+            "/dev/null",
+        ],
+        &["explain", "bin", "--addr", "0x1000", "--store", "s.json"],
+        &["strlen"],
+        &["capabilities"],
+    ];
+    for tail in TAILS {
+        let argv: Vec<&str> = ["fission_cli"]
+            .into_iter()
+            .chain(flags.iter().copied())
+            .chain([command])
+            .chain(tail.iter().copied())
+            .chain(local.iter().copied())
+            .collect();
+        if let Ok(cli) = <CliArgs as clap::Parser>::try_parse_from(&argv) {
+            let (_, warnings) = finish_canonical(cli);
+            return warnings
+                .iter()
+                .filter_map(|w| w.split('`').nth(1).map(str::to_string))
+                .collect();
+        }
+    }
+    panic!("no argument tail parses `{command}`");
 }
 
 fn normalize_canonical(cli: CliArgs) -> ParsedInvocation {
@@ -1869,6 +1950,9 @@ fn normalize_canonical(cli: CliArgs) -> ParsedInvocation {
                     args.include_nonuser_functions = decomp.include_nonuser_functions;
                     args.profile = decomp.profile;
                     args.layer = decomp.layer;
+                    // clap's value_parser admits only the names `parse` knows.
+                    args.output_language =
+                        fission_decompiler::OutputLanguage::parse(&decomp.lang).unwrap_or_default();
                     args.prehir = decomp.prehir;
                     args.engine = decomp.engine;
                     args.compiler_id = decomp.compiler_id;
@@ -2079,6 +2163,23 @@ pub use debug::{
 mod tests {
     use super::*;
     use clap::error::ErrorKind;
+
+    /// `CANONICAL_SUBCOMMANDS` routes argv to this parser and is what
+    /// `schema --list` advertises; it must name exactly the subcommands the
+    /// parser has, or a removed command stays advertised (as `ai` did).
+    #[test]
+    fn canonical_subcommands_match_the_parser() {
+        use clap::CommandFactory;
+        let parser: std::collections::BTreeSet<String> = CliArgs::command()
+            .get_subcommands()
+            .map(|c| c.get_name().to_string())
+            .collect();
+        let listed: std::collections::BTreeSet<String> = CANONICAL_SUBCOMMANDS
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        assert_eq!(listed, parser);
+    }
 
     fn parse_canonical(args: &[&str]) -> ParsedOneShotArgs {
         match parse_oneshot_args_from(args.iter().copied()) {

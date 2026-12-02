@@ -69,6 +69,22 @@ impl EditHistory {
     pub fn cursor(&self) -> usize {
         self.cursor
     }
+    /// Bound the stored revisions to `max` without breaking undo/redo.
+    ///
+    /// The oldest applied revisions are forgotten first (undo depth shrinks,
+    /// ids and `next_id` are untouched so ids are never reused); only if that
+    /// is not enough is the redo tail furthest from the cursor dropped.
+    pub(crate) fn trim_to(&mut self, max: usize) {
+        let excess = self.revisions.len().saturating_sub(max);
+        if excess == 0 {
+            return;
+        }
+        let from_front = excess.min(self.cursor);
+        self.revisions.drain(..from_front);
+        self.cursor -= from_front;
+        self.revisions.truncate(max);
+    }
+
     pub(crate) fn validate(&self) -> Result<(), ProjectError> {
         if self.cursor > self.revisions.len()
             || self.next_id == 0
@@ -160,6 +176,10 @@ impl Project {
         self.history.revisions.push(Revision { id, changes });
         self.history.cursor += 1;
         self.history.next_id = next_id;
+        // Keep what the writer can produce within what the reader accepts:
+        // history is bounded, with the oldest undo steps forgotten first.
+        self.history
+            .trim_to(ProjectLimits::default().max_history_revisions);
         self.schema_version = SCHEMA_VERSION;
         Ok(Some(id))
     }
@@ -425,5 +445,130 @@ mod tests {
             ));
             std::fs::remove_file(&path).unwrap();
         }
+    }
+
+    #[test]
+    fn a_project_with_more_than_the_history_cap_of_edits_stays_readable() {
+        let cap = ProjectLimits::default().max_history_revisions;
+        let mut project = empty();
+        // Seed `cap` revisions directly (cloning the whole project per edit
+        // would make the test quadratic), then push past the cap with real edits.
+        for id in 1..=cap as u64 {
+            project.history.revisions.push(Revision {
+                id,
+                changes: vec![DecisionChange::Name {
+                    address: 8,
+                    before: None,
+                    after: Some("seed".into()),
+                }],
+            });
+        }
+        project.history.cursor = cap;
+        project.history.next_id = cap as u64 + 1;
+        project.set_name(8, "seed");
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("project.json");
+        let mut rev = project.create_if_absent(&path).unwrap();
+        for i in 0..3 {
+            let (loaded, _) = Project::read_with_revision(&path).unwrap();
+            let (next, recorded, committed) = loaded
+                .unwrap()
+                .commit_edit(&path, &rev, |p| {
+                    p.set_name(8, &format!("edit{i}"));
+                    Ok(())
+                })
+                .unwrap();
+            assert_eq!(recorded, Some(cap as u64 + 1 + i));
+            assert_eq!(next.history.revisions().len(), cap, "history is bounded");
+            rev = committed;
+        }
+        let reread = Project::read(&path).unwrap().unwrap();
+        assert_eq!(reread.history.revisions().len(), cap);
+        assert_eq!(reread.history.cursor(), cap);
+        assert_eq!(reread.history.revisions()[0].id, 4, "oldest were forgotten");
+        // Undo semantics stay coherent: the newest edit still undoes.
+        let mut reread = reread;
+        assert_eq!(reread.undo().unwrap(), cap as u64 + 3);
+        assert_eq!(reread.names.get(&8).map(String::as_str), Some("edit1"));
+    }
+
+    #[test]
+    fn an_already_oversized_history_is_trimmed_on_read_not_rejected() {
+        let cap = ProjectLimits::default().max_history_revisions;
+        let mut project = empty();
+        for id in 1..=(cap as u64 + 5) {
+            project.history.revisions.push(Revision {
+                id,
+                changes: vec![DecisionChange::Breakpoints {
+                    before: vec![],
+                    after: vec![id],
+                }],
+            });
+        }
+        project.history.cursor = cap + 5;
+        project.history.next_id = cap as u64 + 6;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("old.json");
+        std::fs::write(&path, serde_json::to_vec(&project).unwrap()).unwrap();
+        let loaded = Project::read(&path).unwrap().unwrap();
+        assert_eq!(loaded.history.revisions().len(), cap);
+        assert_eq!(loaded.history.cursor(), cap);
+        assert_eq!(loaded.history.revisions()[0].id, 6);
+    }
+
+    #[test]
+    fn legacy_duplicate_breakpoints_in_state_and_history_are_readable() {
+        let mut project = empty();
+        project.set_name(0x401000, "legacy");
+        project.breakpoints = vec![3, 1, 3];
+        let before = project.clone();
+        project.remove_breakpoint(3);
+        project.record_edit(&before).unwrap();
+        // The history entry keeps the duplicate; the live list is [1] now.
+        assert!(matches!(
+            &project.history.revisions()[0].changes[0],
+            DecisionChange::Breakpoints { before, .. } if before == &vec![3, 1, 3]
+        ));
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("legacy.json");
+        std::fs::write(&path, serde_json::to_vec(&project).unwrap()).unwrap();
+        let mut loaded = Project::read(&path).unwrap().expect("legacy project reads");
+        assert_eq!(loaded.breakpoints, vec![1]);
+        loaded.undo().unwrap();
+        assert_eq!(loaded.breakpoints, vec![3, 1]);
+
+        // And a live duplicate list is deduplicated too.
+        let mut live = empty();
+        live.breakpoints = vec![3, 1, 3];
+        std::fs::write(&path, serde_json::to_vec(&live).unwrap()).unwrap();
+        assert_eq!(
+            Project::read(&path).unwrap().unwrap().breakpoints,
+            vec![3, 1]
+        );
+
+        // New duplicates are never written.
+        let dir2 = tempfile::tempdir().unwrap();
+        let out = dir2.path().join("out.json");
+        assert!(live.write_unconditional(&out).is_err());
+        assert!(!out.exists());
+        let mut fresh = empty();
+        assert!(fresh.add_breakpoint(3));
+        assert!(!fresh.add_breakpoint(3));
+    }
+
+    #[test]
+    fn a_watchpoint_with_no_trigger_is_never_written() {
+        let mut project = empty();
+        project.add_watchpoint(Watch {
+            address: 0x500000,
+            size: 4,
+            on_read: false,
+            on_write: false,
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("project.json");
+        assert!(project.create_if_absent(&path).is_err());
+        assert!(!path.exists());
     }
 }

@@ -36,6 +36,43 @@ pub struct RecoveredVariable {
     /// This describes the existing NIR type without consulting debug or source.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub type_shape: Option<RecoveredTypeShape>,
+    /// Whether this variable's assignments agree on a type, from every
+    /// definition rather than the first one met. Absent for a variable the
+    /// body never assigns (or when the analysis hit its bound).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub type_evidence: Option<RecoveredTypeEvidence>,
+}
+
+/// Definition-scoped type evidence for one variable (#1503).
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct RecoveredTypeEvidence {
+    /// Assignments to the variable in the decompiled body.
+    pub definitions: usize,
+    /// `exact`, `null_or_integer`, `mixed_pointee`, `mixed_signedness`,
+    /// `conflict` or `no_evidence`.
+    pub agreement: &'static str,
+    /// The type the assignments agree on, when they do.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub joined_type: Option<RecoveredTypeShape>,
+    /// Why they conflict: `pointer_integer`, `width`, `class` or `inherited`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub conflict: Option<&'static str>,
+}
+
+impl RecoveredTypeEvidence {
+    pub fn new(
+        definitions: usize,
+        agreement: &'static str,
+        joined_type: Option<&NirType>,
+        conflict: Option<&'static str>,
+    ) -> Self {
+        Self {
+            definitions,
+            agreement,
+            joined_type: joined_type.map(|ty| type_shape(ty, 0)),
+            conflict,
+        }
+    }
 }
 
 /// Known NIR storage shape. Aggregate fields are observations; unobserved
@@ -143,6 +180,7 @@ fn describe(
         arg_index,
         addresses: Vec::new(),
         type_shape: (!matches!(binding.ty, NirType::Unknown)).then(|| type_shape(&binding.ty, 0)),
+        type_evidence: None,
     }
 }
 
@@ -312,6 +350,29 @@ mod tests {
     }
 
     #[test]
+    fn type_evidence_serializes_only_what_it_knows() {
+        let conflict = RecoveredTypeEvidence::new(2, "conflict", None, Some("pointer_integer"));
+        let value = serde_json::to_value(conflict).unwrap();
+        assert_eq!(value["agreement"], "conflict");
+        assert_eq!(value["conflict"], "pointer_integer");
+        assert!(value.get("joined_type").is_none());
+
+        let exact = RecoveredTypeEvidence::new(
+            1,
+            "exact",
+            Some(&NirType::Int {
+                bits: 32,
+                signed: true,
+            }),
+            None,
+        );
+        let value = serde_json::to_value(exact).unwrap();
+        assert_eq!(value["joined_type"]["kind"], "int");
+        assert_eq!(value["joined_type"]["bits"], 32);
+        assert!(value.get("conflict").is_none());
+    }
+
+    #[test]
     fn omits_instruction_addresses_without_provenance() {
         let variable = RecoveredVariable {
             name: "local_value".to_string(),
@@ -322,6 +383,7 @@ mod tests {
             arg_index: None,
             addresses: Vec::new(),
             type_shape: None,
+            type_evidence: None,
         };
 
         assert!(

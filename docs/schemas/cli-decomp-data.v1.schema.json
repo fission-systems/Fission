@@ -51,6 +51,11 @@
           "code_prehir": {
             "type": "string"
           },
+          "code_language": {
+            "type": "string",
+            "enum": ["go", "rust"],
+            "description": "Language of `code` when `decomp --lang` selected one other than C. Absent means C."
+          },
           "variables": {
             "type": "array",
             "items": {
@@ -155,6 +160,11 @@
               },
               "code_prehir": {
                 "type": "string"
+              },
+              "code_language": {
+                "type": "string",
+                "enum": ["go", "rust"],
+                "description": "Language of `code` when `decomp --lang` selected one other than C. Absent means C."
               },
               "variables": {
                 "type": "array",

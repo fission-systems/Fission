@@ -38,6 +38,8 @@ pub struct OneShotArgs {
     pub profile: Option<String>,
     /// Deprecated and ignored: there is a single output surface (HIR).
     pub layer: Option<String>,
+    /// `decomp --lang`: the syntax the output surface is printed in.
+    pub output_language: fission_decompiler::OutputLanguage,
     /// Also capture/emit the pre-structuring snapshot carried by the typed
     /// render result (`decomp --prehir`).
     pub prehir: bool,
@@ -61,6 +63,8 @@ pub struct OneShotArgs {
     pub search: Option<crate::cli::oneshot::SearchQuery>,
     pub patch: Option<crate::cli::oneshot::PatchRequest>,
     pub arch: Option<String>,
+    /// `--member`: which `ar` archive member to load.
+    pub member: Option<String>,
     pub hex_count: usize,
     pub decomp_limit: Option<usize>,
     pub include_nonuser_functions: bool,
@@ -166,6 +170,7 @@ impl Default for OneShotArgs {
             compiler_id: None,
             profile: None,
             layer: None,
+            output_language: fission_decompiler::OutputLanguage::C,
             prehir: false,
             engine: None,
             output: None,
@@ -182,6 +187,7 @@ impl Default for OneShotArgs {
             search: None,
             patch: None,
             arch: None,
+            member: None,
             hex_count: 256,
             ghidra_compat: false,
             no_warnings: false,

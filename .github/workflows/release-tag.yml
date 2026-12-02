@@ -267,6 +267,80 @@ jobs:
   # Without the SENTRY_AUTH_TOKEN secret every step after the check is
   # skipped and the job still succeeds; it never gates or reorders the
   # release, which `publish` has already completed.
+  # ghcr.io/fission-systems/fission:<version> (and :latest for a final
+  # release), built from the archives `publish` just attached, for
+  # linux/amd64 and linux/arm64. The Dockerfile only copies files, so both
+  # platforms build here without emulation. Off until the maintainer sets the
+  # repository variable FISSION_PUBLISH_GHCR to 'true'; it never gates or
+  # reorders the release, which `publish` has already completed. Pushes with
+  # this workflow's own token (packages: write), no stored credential.
+  container-image:
+    name: Container image (ghcr.io)
+    needs: [verify-gates, publish]
+    if: >-
+      github.repository == 'fission-systems/Fission' &&
+      vars.FISSION_PUBLISH_GHCR == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+    env:
+      TAG: ${{ needs.verify-gates.outputs.tag }}
+      SHA: ${{ needs.verify-gates.outputs.sha }}
+      IMAGE: ghcr.io/fission-systems/fission
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ needs.verify-gates.outputs.sha }}
+          persist-credentials: false
+          sparse-checkout: |
+            scripts/release
+            packaging/container
+            crates/fission-sleigh/testdata
+          sparse-checkout-cone-mode: false
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: release-candidate-dist
+          path: dist
+
+      - name: Verify the candidate bytes
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SHA"
+          cd dist
+          jq -e --arg tag "$TAG" --arg sha "$SHA" '.tag == $tag and .sha == $sha' release.json
+          sha256sum -c SHA256SUMS
+
+      - name: Build and push
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          bash scripts/release/container_context.sh dist ctx amd64 arm64
+          version="${TAG#v}"
+          tags=(--tag "${IMAGE}:${version}")
+          if [[ "$TAG" != *-* ]]; then tags+=(--tag "${IMAGE}:latest"); fi
+          echo "${GH_TOKEN}" | docker login ghcr.io -u "${GITHUB_ACTOR}" --password-stdin
+          docker buildx create --use --name fission-release
+          docker buildx build --platform linux/amd64,linux/arm64 \
+            -f packaging/container/Dockerfile \
+            --label "org.opencontainers.image.version=${version}" \
+            --label "org.opencontainers.image.revision=${SHA}" \
+            "${tags[@]}" --push ctx
+
+      - name: Pull and smoke the pushed image
+        env:
+          FISSION_BUILD_TAG: ${{ needs.verify-gates.outputs.tag }}
+        run: |
+          set -euo pipefail
+          ref="${IMAGE}:${TAG#v}"
+          docker run --rm --pull always "${ref}" --version | grep -F "${TAG}"
+          docker run --rm -e FISSION_BUILD_TAG -v "$PWD:/src:ro" --entrypoint sh "${ref}" \
+            /src/scripts/release/smoke_installed.sh /usr/local/bin/fission_cli \
+            /src/crates/fission-sleigh/testdata/a64_csel_select.so /usr/local/share/fission
+
   sentry-release:
     name: Sentry release and commits
     needs: [verify-gates, publish]

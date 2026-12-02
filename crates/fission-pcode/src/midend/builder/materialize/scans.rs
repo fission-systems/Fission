@@ -150,6 +150,32 @@ impl<'a> PreviewBuilder<'a> {
         Self::first_output_redefinition_in_block_from(block, op_idx + 1, output)
     }
 
+    /// For every block of `pcode`, the op index
+    /// `first_output_redefinition_in_block_from(block, 0, output)` returns.
+    /// Callers that ask the same question of every block for one varnode
+    /// (once per predecessor of a merge) scan the function once per varnode.
+    pub(super) fn first_redefinition_per_block(
+        &self,
+        output: &Varnode,
+    ) -> std::rc::Rc<[Option<usize>]> {
+        let key = VarnodeKey::from(output);
+        if let Some(hit) = self.block_redefinition_index.borrow().get(&key) {
+            return std::rc::Rc::clone(hit);
+        }
+        let index: std::rc::Rc<[Option<usize>]> = self
+            .pcode
+            .blocks
+            .iter()
+            .map(|block| {
+                Self::first_output_redefinition_in_block_from(block, 0, output).map(|(idx, _)| idx)
+            })
+            .collect();
+        self.block_redefinition_index
+            .borrow_mut()
+            .insert(key, std::rc::Rc::clone(&index));
+        index
+    }
+
     pub(super) fn first_output_redefinition_in_block_from<'b>(
         block: &'b crate::pcode::PcodeBasicBlock,
         start_idx: usize,

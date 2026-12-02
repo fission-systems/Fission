@@ -9,6 +9,7 @@
 //! The address and the section come from the loader and cost nothing. The
 //! referring function costs a disassembly pass, so it is behind `--xrefs`.
 
+use crate::cli::output::escape_for_terminal;
 use fission_loader::loader::{LoadedBinary, SectionInfo};
 use std::io::{self, Write};
 
@@ -155,8 +156,8 @@ pub(super) fn print_strings(
             // is all there is and the column says so rather than inventing one.
             None => format!("@{:<9x}", found.file_offset),
         };
-        let section = found.section.as_deref().unwrap_or("-");
-        let referrers = if found.referrers.is_empty() {
+        let section = escape_for_terminal(found.section.as_deref().unwrap_or("-"));
+        let raw_referrers = if found.referrers.is_empty() {
             String::new()
         } else {
             let shown = found
@@ -172,7 +173,9 @@ pub(super) fn print_strings(
                 shown
             }
         };
-        let text = truncate_for_display(&found.text, 60);
+        let referrers = escape_for_terminal(&raw_referrers);
+        let escaped_text = escape_for_terminal(&found.text);
+        let text = truncate_for_display(&escaped_text, 60);
         if with_xrefs {
             writeln!(
                 stdout,
@@ -323,7 +326,8 @@ fn print_context(
             writeln!(
                 out,
                 "  function 0x{:x}  {}",
-                function.function.address, function.function.name
+                function.function.address,
+                escape_for_terminal(&function.function.name)
             )?;
             for (relation, edges) in [("callers", function.callers), ("callees", function.callees)]
             {
@@ -337,7 +341,13 @@ fn print_context(
                         .function_at_exact(edge.addr)
                         .map(|function| function.name.as_str())
                         .unwrap_or("-");
-                    writeln!(out, "      0x{:x}  {name}  x{}", edge.addr, edge.count)?;
+                    writeln!(
+                        out,
+                        "      0x{:x}  {}  x{}",
+                        edge.addr,
+                        escape_for_terminal(name),
+                        edge.count
+                    )?;
                 }
             }
         }
@@ -560,6 +570,25 @@ fn truncate_for_display(text: &str, max: usize) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn context_text_is_escaped_exactly_once() {
+        let (binary, data) = binary_with_header_and_rdata();
+        let strings = vec![FoundString {
+            file_offset: 0x200,
+            byte_length: 6,
+            text: "hello\n".to_string(),
+            address: None,
+            section: None,
+            executable: false,
+            referrers: Vec::new(),
+        }];
+        let mut out = Vec::new();
+        print_context(&mut out, &binary, &data, &strings, false).expect("print");
+        let out = String::from_utf8(out).expect("utf8");
+        assert!(out.contains("unmapped  \"hello\\n\""), "{out}");
+        assert!(!out.contains("\\\\n"), "{out}");
+    }
+
     #[test]
     fn truncation_never_splits_a_multi_byte_character() {
         // 56 ASCII bytes, then a two-byte character spanning bytes 56..58:

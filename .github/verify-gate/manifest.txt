@@ -1,0 +1,44 @@
+# Fixtures `scripts/ci/verify_gate.py` runs `fission_cli verify --all` over.
+#
+# One line per binary: <repository-relative path> <isa> [tier=<all|concrete|ground-truth|symbolic>]
+#
+# Only binaries checked into this repository, built from sources that are
+# checked in beside them: no corpus or third-party binary. The ground-truth
+# tier runs each function's machine code in Fission's emulator, a sandbox:
+# nothing here is executed on the runner. Every function the CLI discovers is
+# verified, so a change in function discovery shows up as functions added or
+# removed in the gate's counts.
+#
+# Listed slowest first (seconds on a hosted runner, 2026-12-02): the gate runs
+# four at a time in this order, so the long ones do not start last. The whole
+# set takes about 3 min there.
+#
+# runs=<n> sets the ground-truth tier's runs per function (default 256).
+#
+# Not listed until #1550 is fixed: the musl static -O2 binaries in
+# crates/fission-causal/testdata (x64_rfc_auth_o2.elf, x64_xor_gate_o2.elf).
+# Verify does not finish them in 6 min on a hosted runner, even with runs=16:
+# it stops on `exit`, which never returns.
+
+# fission-dir's own verification fixtures (sources in crates/fission-dir/testdata/)
+crates/fission-dir/testdata/ground_truth_fixture.elf x86_64
+crates/fission-dir/testdata/metamorphic_x64_layout.elf x86_64
+crates/fission-dir/testdata/metamorphic_x64_o2.elf x86_64
+crates/fission-dir/testdata/metamorphic_aarch64_layout.elf aarch64
+crates/fission-dir/testdata/metamorphic_aarch64_o2.elf aarch64
+crates/fission-dir/testdata/metamorphic_x64_o0.elf x86_64
+crates/fission-dir/testdata/metamorphic_aarch64_o0.elf aarch64
+crates/fission-dir/testdata/ground_truth_fixture_o0.elf x86_64
+crates/fission-dir/testdata/metamorphic_host_gcc13_x64_o2.elf x86_64
+crates/fission-dir/testdata/metamorphic_host_gcc13_x64_layout.elf x86_64
+
+# Lift and structuring regressions (sources in crates/fission-sleigh/testdata/)
+crates/fission-sleigh/testdata/x64_stale_arg_register.elf x86_64
+crates/fission-sleigh/testdata/a64_csel_select.so aarch64
+crates/fission-sleigh/testdata/x64_pie_relative_switch.elf x86_64
+crates/fission-sleigh/testdata/x64_dense_switch_300.so x86_64
+crates/fission-sleigh/testdata/riscv64_llvm_local_labels.elf riscv64
+
+# Indirect dispatch (sources in crates/fission-emulator/testdata/src/)
+crates/fission-emulator/testdata/indirect_dispatch_x64.elf x86_64
+crates/fission-emulator/testdata/indirect_dispatch_aarch64.elf aarch64

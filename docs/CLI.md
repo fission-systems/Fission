@@ -16,6 +16,8 @@ Run `fission_cli --help` for the installed command list and
 | Follow references and recognize functions | `xrefs`, `callgraph`, `identify`, `similar` |
 | Look up types, addresses and APIs | `types`, `whatis`, `api` |
 | Run and verify behavior | `debug`, `sandbox`, `call`, `verify` |
+| Record runtime evidence | `evidence` |
+| Experimental | `quotient` |
 | Save decisions and write a patched copy | `db`, `patch` |
 | Automate and inspect the installation | `inventory`, `script`, `resources`, `languages`, `schema`, `skill` |
 
@@ -362,6 +364,32 @@ shape, or a failed decode) -- the two causes of "no match" are different.
 
 ---
 
+## Script Command
+
+`script` runs a [Rhai](https://rhai.rs) script against one binary. A script
+reads the loaded inventory through `binary` (`path`, `format`, `image_base`,
+`entry_point`, `is_64bit`, `functions`, `imports`, `exports`, `sections`,
+`strings`, `read_bytes`) and records findings with `emit`, which `--json`
+prints as a list.
+
+```bash
+fission_cli script check --script scan.rhai
+fission_cli script run app.exe --script scan.rhai --json
+fission_cli script run app.elf --script trace.rhai --emulator --json
+```
+
+Without `--emulator` a script only reads the file. With it the binary is
+launched in the emulator, never natively, and the script also gets `machine`:
+breakpoints (`bp`, `rm_bp`), watchpoints (`watch`, `unwatch`), `resume`,
+`step`, `step_over`, `step_out`, registers (`pc`, `reg`, `regs`, `set_reg`),
+memory (`read`, `read_string`, `write`), `disasm`, `events` and `output`.
+`--emulator` needs a build with the default `debugger` feature.
+`--timeout-ms` bounds the wall-clock time; `--emulator` raises the default.
+
+Scripts cannot decompile or query xrefs; run those commands and feed their
+JSON to the script instead. `crates/fission-script/examples/list_imports.rhai`
+is a small example.
+
 ## Debug Command
 
 Query the selected backend before starting a debugger workflow:
@@ -667,6 +695,44 @@ carries each tier's result as fields: `checked` (inputs that agreed),
 Single-function JSON keeps each tier's original string and puts the fields
 under `tiers`; batch lines add them to the tier objects.
 
+How strong an answer is matters as much as the answer. Each tier's fields say
+what it rests on:
+
+- `ground_truth.denominators` accounts for every run: `planned_runs`,
+  `attempted_runs`, `checked_runs`, `agreed_runs`, `diverged_runs`,
+  `suspect_runs`, `asymmetric_fault_runs`, `unknown_runs` (with
+  `abi_violation_runs` and `unjustified_frame_runs` among them), runs skipped
+  because the interpreter or the emulator failed, and `consistency_error`
+  (`null` when every run sits in exactly one bucket). `agreed_runs` splits into
+  `native_admissible_runs` (a state the machine code could really be called
+  with) and `synthetic_model_runs`; `native_admissible_divergences` and
+  `synthetic_divergences` count the divergences the same way. `assumptions`
+  and `unresolved_effects` list `{kind, description}` pairs.
+- `symbolic.assurance` holds `band` (`proven`, `conditionally_proven`,
+  `path_validated`, `trace_validated`, `unverified`), `verdict`,
+  `evidence_strength`, `assumptions`, `unresolved_effects` and `obligations`:
+  for each side, whether the return paths cover every input
+  (`path_coverage`), never overlap (`path_exclusivity`) and model every exit
+  (`complete_exit_modeling`), each with a `status` of `discharged`,
+  `discharged_by_construction`, `failed`, `unknown` or `skipped_budget`.
+  `equivalent` with band `conditionally_proven` holds only under the listed
+  assumptions.
+
+Symbolic options:
+
+```sh
+fission_cli verify ./a.out --addr 0x1139 --tier symbolic --return-mode exact-scalar --json
+fission_cli verify ./a.out --addr 0x1139 --tier symbolic --check-paths --check-reachability --json
+```
+
+`--return-mode` chooses how return values are compared: `language-value`
+(default; integer values, a width or signedness difference recorded as an
+assumption), `exact-scalar` (same width and signedness required) or
+`bit-pattern` (same width, raw bits). By default the lowering's own path
+partition is trusted (`discharged_by_construction`); `--check-paths` has the
+solver re-check coverage and exclusivity, and `--check-reachability` asks
+whether each return path can be reached. Both cost solver time per path.
+
 ## Call Command
 
 `call` runs one function of the binary in the emulator with the arguments you
@@ -764,6 +830,34 @@ fission_cli decomp app.exe --all --limit 25
 ```
 
 ### Main options
+
+#### `--lang <c|go|rust>`
+
+Selects the language the code is printed in. The default is `c`, the scored
+output surface. `go` and `rust` print the **same** structured tree (ADR 0015):
+the statements, calls, loads and stores and their order are those of the C
+output; only the syntax differs, and where a construct does not exist in the
+target language it is spelled out (Go: explicit conversions, `?:` as `if`,
+`for` loops, `fallthrough`; Rust: `wrapping_*` arithmetic, labeled blocks and
+loops for `goto`, or a `loop { match state { ... } }` state machine when the
+jumps do not nest).
+
+This is syntax only. It does not recover Go or Rust *source* from Go or Rust
+binaries (goroutines, generics, traits and so on are out of scope).
+
+- JSON rows in another language carry `"code_language": "go"` or `"rust"`;
+  rows printed in C carry no such field, so default output is unchanged.
+- `line_mappings` are produced for C only.
+- Go output names the symbols it uses but does not define in
+  `//fission:extern` comments; it needs `import "unsafe"`. Rust output
+  declares them in an `unsafe extern "C"` block.
+- `--project` assembles a C translation unit and is refused with another
+  language.
+
+```bash
+fission_cli decomp app.exe --addr 0x140001000 --lang rust
+fission_cli decomp app.exe --all --lang go --json
+```
 
 #### `--profile <PROFILE>`
 

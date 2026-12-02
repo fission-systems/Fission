@@ -16,6 +16,7 @@ impl<'a> PreviewBuilder<'a> {
         // block, so one backward BFS from `pred_idx` answers all candidates
         // instead of re-running a forward BFS per candidate block.
         let mut distances_to_pred: Option<Vec<usize>> = None;
+        let redefinitions = self.first_redefinition_per_block(output);
         for candidate_idx in 0..self.pcode.blocks.len() {
             if candidate_idx == pred_idx {
                 continue;
@@ -23,11 +24,10 @@ impl<'a> PreviewBuilder<'a> {
             let Some(candidate_block) = self.pcode.blocks.get(candidate_idx) else {
                 continue;
             };
-            let Some((candidate_op_idx, candidate_op)) =
-                Self::first_output_redefinition_in_block_from(candidate_block, 0, output)
-            else {
+            let Some(candidate_op_idx) = redefinitions.get(candidate_idx).copied().flatten() else {
                 continue;
             };
+            let candidate_op = &candidate_block.ops[candidate_op_idx];
             let distances =
                 distances_to_pred.get_or_insert_with(|| self.forward_distances_to(pred_idx));
             let distance = distances.get(candidate_idx).copied().unwrap_or(usize::MAX);
@@ -2747,6 +2747,148 @@ mod tests {
     use super::super::test_support::*;
     use super::*;
     use std::collections::BTreeSet;
+
+    /// `best_prior_definition_for_missing_pred` as it was before the
+    /// per-varnode redefinition index: every op of every block, per call.
+    fn reference_best_prior_definition(
+        builder: &PreviewBuilder,
+        pred_idx: usize,
+        output: &Varnode,
+    ) -> Option<(usize, u64, usize, u32, bool, usize, String)> {
+        let mut best: Option<(usize, u64, usize, u32, bool, usize, String)> = None;
+        let distances = builder.forward_distances_to(pred_idx);
+        for (candidate_idx, candidate_block) in builder.pcode.blocks.iter().enumerate() {
+            if candidate_idx == pred_idx {
+                continue;
+            }
+            let Some((candidate_op_idx, candidate_op)) =
+                PreviewBuilder::first_output_redefinition_in_block_from(candidate_block, 0, output)
+            else {
+                continue;
+            };
+            let distance = distances.get(candidate_idx).copied().unwrap_or(usize::MAX);
+            if distance == usize::MAX {
+                continue;
+            }
+            let candidate = (
+                candidate_idx,
+                candidate_block.start_address,
+                candidate_op_idx,
+                candidate_op.seq_num,
+                builder.dom_tree.dominates(candidate_idx, pred_idx),
+                distance,
+                PreviewBuilder::format_incoming_value(candidate_op),
+            );
+            let replace = match &best {
+                None => true,
+                Some(current) => {
+                    (candidate.4 && !current.4)
+                        || (candidate.4 == current.4 && candidate.5 < current.5)
+                        || (candidate.4 == current.4
+                            && candidate.5 == current.5
+                            && candidate.1 < current.1)
+                }
+            };
+            if replace {
+                best = Some(candidate);
+            }
+        }
+        best
+    }
+
+    fn register(offset: u64, size: u32) -> Varnode {
+        Varnode {
+            space_id: RUST_SLEIGH_REGISTER_SPACE_ID,
+            offset,
+            size,
+            is_constant: false,
+            constant_val: 0,
+        }
+    }
+
+    /// The index answers exactly what the per-block scan answered, for every
+    /// predecessor and every varnode, on random CFGs whose blocks write
+    /// overlapping register widths (which kill each other) and same-register
+    /// zero extensions (which do not). Asked twice and from a fork, so cached
+    /// and shared entries are checked too.
+    #[test]
+    fn best_prior_definition_index_matches_the_full_scan_on_random_cfgs() {
+        let queries = [
+            register(0x0, 8),
+            register(0x0, 4),
+            register(0x4, 4),
+            register(0x8, 8),
+            varnode(0x10),
+        ];
+        let mut state = 0x2545_f491_4f6c_dd1du64;
+        let mut next = move || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        let mut found = 0usize;
+        for _ in 0..200 {
+            let count = 2 + (next() % 10) as usize;
+            let mut seq = 0u32;
+            let mut blocks = Vec::new();
+            for index in 0..count {
+                let mut ops = Vec::new();
+                for _ in 0..(next() % 4) {
+                    let target = queries[(next() % queries.len() as u64) as usize].clone();
+                    let op_kind = next() % 3;
+                    ops.push(match op_kind {
+                        0 => op(
+                            seq,
+                            PcodeOpcode::IntZExt,
+                            Some(target.clone()),
+                            vec![target],
+                        ),
+                        1 => op(
+                            seq,
+                            PcodeOpcode::Copy,
+                            Some(target),
+                            vec![constant(seq.into())],
+                        ),
+                        _ => op(
+                            seq,
+                            PcodeOpcode::IntAdd,
+                            Some(target),
+                            vec![register(0x8, 8), constant(1)],
+                        ),
+                    });
+                    seq += 1;
+                }
+                let mut block = block_at(0x1000 + 0x10 * index as u64, index as u32, ops);
+                for _ in 0..(1 + next() % 2) {
+                    let succ = (next() % count as u64) as u32;
+                    if succ != index as u32 && !block.successors.contains(&succ) {
+                        block.successors.push(succ);
+                    }
+                }
+                blocks.push(block);
+            }
+            let pcode = pcode_function(blocks);
+            let options = test_options();
+            let builder = PreviewBuilder::new(&pcode, &options, None);
+            let fork = builder.clone();
+            for pass in 0..2 {
+                let asker = if pass == 0 { &builder } else { &fork };
+                for pred_idx in 0..count {
+                    for output in &queries {
+                        let got = asker.best_prior_definition_for_missing_pred(pred_idx, output);
+                        assert_eq!(
+                            got,
+                            reference_best_prior_definition(&builder, pred_idx, output),
+                            "pred {pred_idx} output {output:?}"
+                        );
+                        found += usize::from(got.is_some() && pass == 0);
+                    }
+                }
+            }
+        }
+        assert!(found > 1_000, "only {found} prior definitions found");
+    }
 
     #[test]
     fn malformed_def_use_window_relation_marks_terminator_missing() {

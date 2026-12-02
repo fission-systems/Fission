@@ -140,6 +140,65 @@ pub struct IndirectTransfer {
     pub decode_context: Option<fission_sleigh::runtime::PackedContextOverride>,
 }
 
+/// Default upper bound on per-instruction / per-revision coverage records so
+/// long-running sandbox sessions stay bounded in memory while flagging truncation.
+pub const DEFAULT_COVERAGE_RECORD_LIMIT: usize = 100_000;
+
+/// Granularity / cost trade-off used by [`Coverage`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CoverageMode {
+    /// Default fast path: instruments block entries only (`ObserveMask::block()`).
+    /// Reports translated and entered-block upper bounds with an explicit note
+    /// that per-instruction retirement data is not collected in this mode.
+    #[default]
+    BlockEntry,
+    /// Opt-in exact instruction observation (`ObserveMask::block() | ObserveMask::insn()`).
+    /// Tracks translated, entered-block, attempted, retired, and faulted
+    /// instructions separately per [`CodeRevisionId`].
+    ExactInstruction,
+}
+
+/// Stable identity of a translated basic block version across retranslations
+/// and mapping-epoch changes at the same virtual address.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default, Serialize, Deserialize,
+)]
+pub struct CodeRevisionId {
+    pub entry_pc: u64,
+    pub mapping_epoch: u64,
+    pub translation_revision: u64,
+    pub code_hash: u64,
+}
+
+impl CodeRevisionId {
+    pub const fn untracked(entry_pc: u64, mapping_epoch: u64) -> Self {
+        Self {
+            entry_pc,
+            mapping_epoch,
+            translation_revision: 0,
+            code_hash: 0,
+        }
+    }
+}
+
+/// Translated shape and entry count retained per [`CodeRevisionId`] so later
+/// retranslations at the same address never overwrite earlier observations.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TranslatedBlockRecord {
+    pub revision: CodeRevisionId,
+    pub insns: Vec<(u64, u32)>,
+    pub block_entries: u64,
+}
+
+/// Per-instruction observation key qualified by [`CodeRevisionId`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct InsnRevisionKey {
+    pub pc: u64,
+    pub len: u32,
+    pub revision: CodeRevisionId,
+}
+
 /// One watcher of a run.
 ///
 /// Every method has a default, so an observer implements only the events it
@@ -158,9 +217,32 @@ pub trait Observer: Send {
     /// in order to interpret the cheap events that follow.
     fn on_translate(&mut self, _entry_pc: u64, _insns: &[(u64, u32)]) {}
 
+    /// Revision-qualified translation callback. Default delegates to [`Self::on_translate`].
+    fn on_translate_revision(&mut self, revision: CodeRevisionId, insns: &[(u64, u32)]) {
+        self.on_translate(revision.entry_pc, insns);
+    }
+
     fn on_block(&mut self, _pc: u64) {}
 
+    /// Revision-qualified block entry callback. Default delegates to [`Self::on_block`].
+    fn on_block_revision(&mut self, revision: CodeRevisionId) {
+        self.on_block(revision.entry_pc);
+    }
+
     fn on_insn(&mut self, _pc: u64) {}
+
+    /// Revision-qualified instruction-attempt callback emitted right before a
+    /// guest instruction begins executing. Default delegates to [`Self::on_insn`].
+    fn on_insn_attempt(&mut self, _revision: CodeRevisionId, pc: u64, _len: u32) {
+        self.on_insn(pc);
+    }
+
+    /// Emitted once a previously attempted guest instruction completes without
+    /// raising a synchronous architectural/memory fault.
+    fn on_insn_retire(&mut self, _revision: CodeRevisionId, _pc: u64, _len: u32) {}
+
+    /// Emitted when an attempted guest instruction faults instead of retiring.
+    fn on_insn_fault(&mut self, _revision: CodeRevisionId, _pc: u64, _len: u32) {}
 
     fn on_mem(&mut self, _addr: u64, _size: u32, _write: bool, _value: u64) {}
 
@@ -219,18 +301,46 @@ pub trait Observer: Send {
     fn as_any(&self) -> &dyn std::any::Any;
 }
 
-/// Which code actually ran.
+/// Observation of translated, entered-block, attempted, faulted, and retired code.
 ///
-/// Block granularity, so it needs no per-instruction callback: a translation
-/// block is straight-line by construction, and `on_translate` already said
-/// which instructions it holds. That makes coverage nearly free -- one call
-/// per block entry -- while still answering per-instruction questions.
-#[derive(Debug, Default)]
+/// In [`CoverageMode::BlockEntry`] (default), only block entries are
+/// instrumented so overhead stays near zero; per-instruction queries distinguish
+/// translated and entered-block upper bounds while leaving retired/attempted
+/// instruction sets unavailable (`None`). In [`CoverageMode::ExactInstruction`],
+/// instruction attempts, faults, and retirements are tracked per [`CodeRevisionId`]
+/// so an early exit, halt, or fault inside a block never attributes unexecuted
+/// tail instructions as retired, and retranslating the same VA preserves
+/// earlier code revisions.
+#[derive(Debug)]
 pub struct Coverage {
-    /// Block entry PC → times entered.
+    /// Legacy aggregate block entry PC → times entered.
     pub blocks: BTreeMap<u64, u64>,
-    /// Block entry PC → the instructions it covers, from translation.
+    /// Legacy latest translated block shape keyed by entry PC.
     pub block_insns: BTreeMap<u64, Vec<(u64, u32)>>,
+    /// Observation granularity mode (`BlockEntry` vs `ExactInstruction`).
+    pub mode: CoverageMode,
+    /// Per-revision translated shapes and entry counts (never overwritten on retranslation).
+    pub block_revisions: BTreeMap<CodeRevisionId, TranslatedBlockRecord>,
+    /// Per-(pc, revision) attempted instruction counts (`ExactInstruction` mode).
+    pub attempted_revisions: BTreeMap<InsnRevisionKey, u64>,
+    /// Per-(pc, revision) retired instruction counts (`ExactInstruction` mode).
+    pub retired_revisions: BTreeMap<InsnRevisionKey, u64>,
+    /// Per-(pc, revision) faulted (unretired) instruction counts (`ExactInstruction` mode).
+    pub faulted_revisions: BTreeMap<InsnRevisionKey, u64>,
+    /// Cap on distinct revision-keyed records retained across maps.
+    pub max_records: usize,
+    /// True once any map hits [`Self::max_records`] and new keys are omitted.
+    pub truncated: bool,
+    /// Count of distinct/new event insertions omitted due to [`Self::max_records`].
+    pub dropped_records: u64,
+    latest_revision_by_pc: HashMap<u64, CodeRevisionId>,
+    synthetic_revision_seq: u64,
+}
+
+impl Default for Coverage {
+    fn default() -> Self {
+        Self::with_mode(CoverageMode::BlockEntry)
+    }
 }
 
 impl Coverage {
@@ -238,26 +348,211 @@ impl Coverage {
         Self::default()
     }
 
-    /// Every guest instruction address that executed at least once.
-    pub fn executed_instructions(&self) -> Vec<u64> {
+    /// Construct an opt-in exact instruction observer distinguishing attempted,
+    /// faulted, and retired instructions per [`CodeRevisionId`].
+    pub fn exact() -> Self {
+        Self::with_mode(CoverageMode::ExactInstruction)
+    }
+
+    pub fn with_mode(mode: CoverageMode) -> Self {
+        Self {
+            blocks: BTreeMap::new(),
+            block_insns: BTreeMap::new(),
+            mode,
+            block_revisions: BTreeMap::new(),
+            attempted_revisions: BTreeMap::new(),
+            retired_revisions: BTreeMap::new(),
+            faulted_revisions: BTreeMap::new(),
+            max_records: DEFAULT_COVERAGE_RECORD_LIMIT,
+            truncated: false,
+            dropped_records: 0,
+            latest_revision_by_pc: HashMap::new(),
+            synthetic_revision_seq: 1,
+        }
+    }
+
+    pub fn with_limit(mut self, max_records: usize) -> Self {
+        self.max_records = max_records.max(1);
+        self
+    }
+
+    pub fn mode(&self) -> CoverageMode {
+        self.mode
+    }
+
+    pub fn retirement_data_available(&self) -> bool {
+        self.mode == CoverageMode::ExactInstruction
+    }
+
+    pub fn scope_note(&self) -> &'static str {
+        match self.mode {
+            CoverageMode::BlockEntry => {
+                "Block-entry coverage mode: counts whole translated blocks upon entry as a coarse upper bound; per-instruction retirement data is unavailable (early block fault/halt may overstate executed instructions). Absence of an observed event does not prove code is unreachable."
+            }
+            CoverageMode::ExactInstruction => {
+                "Exact instruction retirement mode: separates translated, entered-block, attempted, faulted, and retired instructions per code revision. Absence of an observed event does not prove code is unreachable."
+            }
+        }
+    }
+
+    fn total_stored_records(&self) -> usize {
+        self.block_revisions.len()
+            + self.attempted_revisions.len()
+            + self.retired_revisions.len()
+            + self.faulted_revisions.len()
+    }
+
+    fn can_insert_record(&mut self) -> bool {
+        if self.total_stored_records() < self.max_records {
+            true
+        } else {
+            self.truncated = true;
+            self.dropped_records = self.dropped_records.saturating_add(1);
+            false
+        }
+    }
+
+    /// All distinct `(pc, len, revision)` entries translated during the run.
+    pub fn translated_instructions(&self) -> Vec<InsnRevisionKey> {
+        let mut out = Vec::new();
+        for (rev, rec) in &self.block_revisions {
+            for &(pc, len) in &rec.insns {
+                out.push(InsnRevisionKey {
+                    pc,
+                    len,
+                    revision: *rev,
+                });
+            }
+        }
+        out.sort();
+        out.dedup();
+        out
+    }
+
+    /// All `(pc, len, revision)` entries belonging to translated blocks that were
+    /// entered at least once (coarse upper bound; preserves earlier revisions).
+    pub fn entered_block_instructions(&self) -> Vec<InsnRevisionKey> {
+        let mut out = Vec::new();
+        for (rev, rec) in &self.block_revisions {
+            if rec.block_entries > 0 {
+                for &(pc, len) in &rec.insns {
+                    out.push(InsnRevisionKey {
+                        pc,
+                        len,
+                        revision: *rev,
+                    });
+                }
+            }
+        }
+        out.sort();
+        out.dedup();
+        out
+    }
+
+    /// Distinct guest instruction VAs covered by entered blocks across revisions.
+    pub fn entered_block_instruction_pcs(&self) -> Vec<u64> {
         let mut out: Vec<u64> = self
-            .blocks
-            .keys()
-            .filter_map(|pc| self.block_insns.get(pc))
-            .flat_map(|insns| insns.iter().map(|(pc, _)| *pc))
+            .entered_block_instructions()
+            .into_iter()
+            .map(|k| k.pc)
             .collect();
         out.sort_unstable();
         out.dedup();
         out
     }
 
-    /// Bytes of code reached, counting each instruction once.
-    pub fn bytes_covered(&self) -> u64 {
+    /// Distinct bytes covered by entered blocks (counted once per unique VA unless
+    /// retranslated at a distinct instruction length; in single-revision runs
+    /// this equals the sum of instruction lengths in entered blocks).
+    pub fn entered_block_bytes(&self) -> u64 {
         let mut seen: BTreeMap<u64, u32> = BTreeMap::new();
-        for pc in self.blocks.keys() {
-            if let Some(insns) = self.block_insns.get(pc) {
-                for (ipc, len) in insns {
-                    seen.insert(*ipc, *len);
+        for key in self.entered_block_instructions() {
+            seen.insert(key.pc, key.len);
+        }
+        seen.values().map(|&l| u64::from(l)).sum()
+    }
+
+    /// Distinct `(pc, len, revision)` instructions that began execution (`ExactInstruction` mode).
+    pub fn attempted_instructions(&self) -> Option<Vec<InsnRevisionKey>> {
+        self.retirement_data_available()
+            .then(|| self.attempted_revisions.keys().copied().collect())
+    }
+
+    /// Distinct `(pc, len, revision)` instructions that retired cleanly (`ExactInstruction` mode).
+    pub fn retired_instructions(&self) -> Option<Vec<InsnRevisionKey>> {
+        self.retirement_data_available()
+            .then(|| self.retired_revisions.keys().copied().collect())
+    }
+
+    /// Distinct `(pc, len, revision)` instructions that faulted before retiring (`ExactInstruction` mode).
+    pub fn faulted_instructions(&self) -> Option<Vec<InsnRevisionKey>> {
+        self.retirement_data_available()
+            .then(|| self.faulted_revisions.keys().copied().collect())
+    }
+
+    /// Distinct guest bytes of retired instructions (`ExactInstruction` mode).
+    pub fn retired_bytes(&self) -> Option<u64> {
+        if !self.retirement_data_available() {
+            return None;
+        }
+        let mut seen: BTreeMap<u64, u32> = BTreeMap::new();
+        for key in self.retired_revisions.keys() {
+            seen.insert(key.pc, key.len);
+        }
+        Some(seen.values().map(|&l| u64::from(l)).sum())
+    }
+
+    /// Code revisions whose block entry executed at least once.
+    pub fn entered_code_revisions(&self) -> Vec<CodeRevisionId> {
+        self.block_revisions
+            .iter()
+            .filter_map(|(&rev, rec)| (rec.block_entries > 0).then_some(rev))
+            .collect()
+    }
+
+    /// Distinct guest instruction VAs observed as executed:
+    /// - In `ExactInstruction` mode: only **retired** instructions.
+    /// - In `BlockEntry` mode: entered-block upper bound across all entered
+    ///   revisions (honestly qualified via [`Self::retirement_data_available`] and
+    ///   [`Self::scope_note`]).
+    pub fn executed_instructions(&self) -> Vec<u64> {
+        if let Some(retired) = self.retired_instructions() {
+            let mut out: Vec<u64> = retired.into_iter().map(|k| k.pc).collect();
+            out.sort_unstable();
+            out.dedup();
+            return out;
+        }
+        let mut out = self.entered_block_instruction_pcs();
+        for (&pc, &entries) in &self.blocks {
+            if entries > 0
+                && self.latest_revision_by_pc.get(&pc).is_none()
+                && let Some(insns) = self.block_insns.get(&pc)
+            {
+                out.extend(insns.iter().map(|(ipc, _)| *ipc));
+            }
+        }
+        out.sort_unstable();
+        out.dedup();
+        out
+    }
+
+    /// Bytes covered: retired bytes in `ExactInstruction` mode, or entered-block
+    /// upper-bound bytes in `BlockEntry` mode.
+    pub fn bytes_covered(&self) -> u64 {
+        if let Some(bytes) = self.retired_bytes() {
+            return bytes;
+        }
+        let mut seen: BTreeMap<u64, u32> = BTreeMap::new();
+        for key in self.entered_block_instructions() {
+            seen.insert(key.pc, key.len);
+        }
+        for (&pc, &entries) in &self.blocks {
+            if entries > 0
+                && self.latest_revision_by_pc.get(&pc).is_none()
+                && let Some(insns) = self.block_insns.get(&pc)
+            {
+                for &(ipc, len) in insns {
+                    seen.insert(ipc, len);
                 }
             }
         }
@@ -267,15 +562,114 @@ impl Coverage {
 
 impl Observer for Coverage {
     fn interest(&self) -> ObserveMask {
-        ObserveMask::block()
+        match self.mode {
+            CoverageMode::BlockEntry => ObserveMask::block(),
+            CoverageMode::ExactInstruction => ObserveMask {
+                block: true,
+                insn: true,
+                ..ObserveMask::NONE
+            },
+        }
     }
 
     fn on_translate(&mut self, entry_pc: u64, insns: &[(u64, u32)]) {
-        self.block_insns.insert(entry_pc, insns.to_vec());
+        let rev_num = self.synthetic_revision_seq;
+        self.synthetic_revision_seq = self.synthetic_revision_seq.saturating_add(1);
+        let revision = CodeRevisionId {
+            entry_pc,
+            mapping_epoch: 0,
+            translation_revision: rev_num,
+            code_hash: 0,
+        };
+        self.on_translate_revision(revision, insns);
+    }
+
+    fn on_translate_revision(&mut self, revision: CodeRevisionId, insns: &[(u64, u32)]) {
+        self.block_insns.insert(revision.entry_pc, insns.to_vec());
+        self.latest_revision_by_pc
+            .insert(revision.entry_pc, revision);
+        if let Some(existing) = self.block_revisions.get_mut(&revision) {
+            if existing.insns.is_empty() && !insns.is_empty() {
+                existing.insns = insns.to_vec();
+            }
+            return;
+        }
+        if self.can_insert_record() {
+            self.block_revisions.insert(
+                revision,
+                TranslatedBlockRecord {
+                    revision,
+                    insns: insns.to_vec(),
+                    block_entries: 0,
+                },
+            );
+        }
     }
 
     fn on_block(&mut self, pc: u64) {
-        *self.blocks.entry(pc).or_insert(0) += 1;
+        let revision = self
+            .latest_revision_by_pc
+            .get(&pc)
+            .copied()
+            .unwrap_or_else(|| CodeRevisionId::untracked(pc, 0));
+        self.on_block_revision(revision);
+    }
+
+    fn on_block_revision(&mut self, revision: CodeRevisionId) {
+        *self.blocks.entry(revision.entry_pc).or_insert(0) += 1;
+        if let Some(rec) = self.block_revisions.get_mut(&revision) {
+            rec.block_entries = rec.block_entries.saturating_add(1);
+        } else if self.can_insert_record() {
+            let insns = self
+                .block_insns
+                .get(&revision.entry_pc)
+                .cloned()
+                .unwrap_or_default();
+            self.block_revisions.insert(
+                revision,
+                TranslatedBlockRecord {
+                    revision,
+                    insns,
+                    block_entries: 1,
+                },
+            );
+        }
+    }
+
+    fn on_insn_attempt(&mut self, revision: CodeRevisionId, pc: u64, len: u32) {
+        if !self.retirement_data_available() {
+            return;
+        }
+        let key = InsnRevisionKey { pc, len, revision };
+        if let Some(count) = self.attempted_revisions.get_mut(&key) {
+            *count = count.saturating_add(1);
+        } else if self.can_insert_record() {
+            self.attempted_revisions.insert(key, 1);
+        }
+    }
+
+    fn on_insn_retire(&mut self, revision: CodeRevisionId, pc: u64, len: u32) {
+        if !self.retirement_data_available() {
+            return;
+        }
+        let key = InsnRevisionKey { pc, len, revision };
+        if let Some(count) = self.retired_revisions.get_mut(&key) {
+            *count = count.saturating_add(1);
+        } else if self.can_insert_record() {
+            self.retired_revisions.insert(key, 1);
+        }
+    }
+
+    fn on_insn_fault(&mut self, revision: CodeRevisionId, pc: u64, len: u32) {
+        if !self.retirement_data_available() {
+            return;
+        }
+        let key = InsnRevisionKey { pc, len, revision };
+        if let Some(count) = self.faulted_revisions.get_mut(&key) {
+            *count = count.saturating_add(1);
+        } else if self.can_insert_record() {
+            self.faulted_revisions.insert(key, 1);
+        }
     }
 
     fn as_any(&self) -> &dyn std::any::Any {
