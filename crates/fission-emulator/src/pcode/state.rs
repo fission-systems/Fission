@@ -683,29 +683,9 @@ impl MachineState {
         }
     }
 
+    /// Write concrete bytes into `space_id`. A concrete write clears the
+    /// shadow of the bytes it overwrites.
     pub fn write_space(&mut self, space_id: u64, addr: u64, data: &[u8]) -> Result<()> {
-        self.write_space_inner(space_id, addr, data, true)
-    }
-
-    /// Write concrete bytes into `space_id` without clearing existing shadow
-    /// metadata. Used when flushing Cranelift unique-space SSA variables into
-    /// `MachineState` before a wide or bulk callback reads their concrete value.
-    pub fn write_space_concrete_only(
-        &mut self,
-        space_id: u64,
-        addr: u64,
-        data: &[u8],
-    ) -> Result<()> {
-        self.write_space_inner(space_id, addr, data, false)
-    }
-
-    fn write_space_inner(
-        &mut self,
-        space_id: u64,
-        addr: u64,
-        data: &[u8],
-        clear_shadow: bool,
-    ) -> Result<()> {
         if space_id == 0 {
             bail!("Attempted to write to const space");
         }
@@ -737,17 +717,15 @@ impl MachineState {
         let host_ok = is_reg && self.host_reg_in_range(addr, data.len());
         {
             let space = self.spaces.get_mut(&space_id).unwrap();
-            space.write_inner(addr, data, clear_shadow)?;
+            space.write(addr, data)?;
 
-            if clear_shadow {
-                // When writing concrete bytes, clear their shadow memory taint.
-                for i in 0..data.len() {
-                    let curr_addr = addr.wrapping_add(i as u64);
-                    let old_node = space.clear_shadow(curr_addr);
-                    if self.tracing_memory && old_node.is_some() {
-                        self.trace_shadow_writes
-                            .push((space_id, curr_addr, old_node, None));
-                    }
+            // When writing concrete bytes, clear their shadow memory taint.
+            for i in 0..data.len() {
+                let curr_addr = addr.wrapping_add(i as u64);
+                let old_node = space.clear_shadow(curr_addr);
+                if self.tracing_memory && old_node.is_some() {
+                    self.trace_shadow_writes
+                        .push((space_id, curr_addr, old_node, None));
                 }
             }
         }

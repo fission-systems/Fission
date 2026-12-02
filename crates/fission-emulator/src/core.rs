@@ -2192,8 +2192,10 @@ impl Emulator {
     /// does.
     ///
     /// The stop is *after* the access, at the end of the translation block
-    /// containing it -- blocks are cut after each memory access while a
-    /// watchpoint is armed, so that is the access's own instruction. The
+    /// containing it. While a watchpoint is armed, blocks are cut after each
+    /// LOAD or STORE, so for those that is the access's own instruction; an
+    /// access through a varnode naming memory directly (a folded RIP-relative
+    /// COPY) can stop up to the end of its block. The
     /// reported [`WatchHit`] carries the exact address, size, value and the
     /// program counter of the instruction that did it, which is the part that
     /// answers "who wrote this".

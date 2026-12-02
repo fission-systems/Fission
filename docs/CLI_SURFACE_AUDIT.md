@@ -134,7 +134,7 @@ Production reads only (test-only variables omitted).
 | `FISSION_SENTRY`, `SENTRY_*` | none | keep env: telemetry stays off unless set (`docs/TELEMETRY.md`) |
 | `FISSION_STRUCTURING_ENGINE`, `FISSION_SELECT_BY_NODE_ESTIMATE`, `FISSION_DREAM`, `FISSION_MATCH_FOLD`, `FISSION_REGION_IDENTIFIER`, `FISSION_COLLAPSE_LOOP`, `FISSION_ENABLE_*`, `FISSION_GOTO_WEIGHT`, `FISSION_DIAMOND_ALWAYS`, `FISSION_USE_COUNT_EXPLICIT`, `FISSION_EXPERIMENTAL_STRUCTURING_ORACLE*`, `FISSION_NIR_CONSERVATIVE_IRREDUCIBLE_FALLBACK` | none | keep env: developer kill switches and experiments that change output; a flag would make them part of the contract and a benchmark knob |
 | `FISSION_VERIFY_IR` | none | keep env: midend pass-validation level for developers (unrelated to `verify`) |
-| `FISSION_*_DIAG`, `FISSION_*_TRACE`, `FISSION_PREVIEW_*`, `FISSION_BUILD_DEBUG`, `FISSION_KEYDBG`, `FISSION_TY_MISMATCH`, `FISSION_JIT_DUMP_IR` | none | keep env: developer diagnostics |
+| `FISSION_*_DIAG`, `FISSION_*_TRACE`, `FISSION_PREVIEW_*`, `FISSION_BUILD_DEBUG`, `FISSION_KEYDBG`, `FISSION_TY_MISMATCH` | none | keep env: developer diagnostics |
 | `FISSION_DECOMP_SUBPROCESS_ISOLATION`, `FISSION_FORCE_IN_PROCESS`, `FISSION_NIR_WORKER`, `FISSION_PREVIEW_WORKER`, `FISSION_RUST_DECOMP_STACK_MB`, `FISSION_ROOT` | none | keep env: packaging and worker plumbing |
 | `FISSION_CONTRACT_CHILD`, `FISSION_WORKER_PARENT_PID` | — | internal IPC |
 
