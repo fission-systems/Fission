@@ -1,16 +1,18 @@
-"""Tests for the per-channel renderers (AUR, and the package asset names).
+"""Tests for the per-channel renderers (AUR, Scoop, winget).
 
 The channels' install smokes live in cd.yml; these pin what the rendered
 files download and how versions map, which the smokes cannot see (a dry run
 installs from local files, not from the release URL).
 """
 
+import json
 import re
 import tempfile
 import unittest
 from pathlib import Path
 
 import render_aur_pkgbuild
+import render_windows_manifests
 
 HERE = Path(__file__).resolve().parent
 CD = (HERE.parents[1] / ".github" / "workflows" / "cd.yml").read_text(encoding="utf-8")
@@ -61,6 +63,47 @@ class AurTests(unittest.TestCase):
         strip = lambda t: re.sub(r"::[^\"]+/", "::", t)  # noqa: E731
         self.assertEqual(strip(published), strip(local))
 
+
+
+class WindowsManifestTests(unittest.TestCase):
+    SHA = "ab" * 32
+
+    def test_scoop_installs_the_release_zip_and_shims_the_cli(self):
+        manifest = json.loads(render_windows_manifests.scoop("v1.2.3", "o/r", self.SHA, "https://x/dl"))
+        self.assertEqual(manifest["version"], "1.2.3")
+        url = manifest["architecture"]["64bit"]["url"]
+        self.assertIn(url.rsplit("/", 1)[1], ATTACHED)
+        self.assertEqual(manifest["architecture"]["64bit"]["hash"], self.SHA)
+        self.assertEqual(manifest["extract_dir"], "fission-x86_64-pc-windows-msvc")
+        self.assertEqual(manifest["bin"], "bin\\fission_cli.exe")
+        # Scoop's own autoupdate must find the same asset for a later tag.
+        auto = manifest["autoupdate"]["architecture"]["64bit"]["url"]
+        self.assertEqual(auto, "https://github.com/o/r/releases/download/v$version/" + url.rsplit("/", 1)[1])
+
+    def test_winget_manifests_agree_on_identity_and_point_at_the_zip(self):
+        files = render_windows_manifests.winget("v1.2.3-rc.1", "o/r", self.SHA, "https://x/dl")
+        self.assertEqual(
+            sorted(files),
+            sorted(f"FissionSystems.FissionCli{s}.yaml" for s in ("", ".installer", ".locale.en-US")),
+        )
+        for name, text in files.items():
+            self.assertIn("PackageIdentifier: FissionSystems.FissionCli\n", text, name)
+            self.assertIn("PackageVersion: 1.2.3-rc.1\n", text, name)
+            self.assertIn("ManifestVersion: 1.6.0\n", text, name)
+        installer = files["FissionSystems.FissionCli.installer.yaml"]
+        self.assertIn(f"InstallerSha256: {self.SHA.upper()}\n", installer)
+        self.assertIn("InstallerUrl: https://x/dl/fission-x86_64-pc-windows-msvc.zip\n", installer)
+        self.assertIn("RelativeFilePath: fission-x86_64-pc-windows-msvc\\bin\\fission_cli.exe\n", installer)
+
+    def test_every_rendered_windows_file_is_attached(self):
+        names = {"fission-cli.scoop.json"} | set(
+            render_windows_manifests.winget("v1.2.3", "o/r", self.SHA, "https://x/dl")
+        )
+        self.assertLessEqual(names, ATTACHED)
+
+    def test_a_tag_without_v_is_refused(self):
+        with self.assertRaises(SystemExit):
+            render_windows_manifests.version_of("1.2.3")
 
 if __name__ == "__main__":
     unittest.main()
