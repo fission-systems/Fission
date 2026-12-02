@@ -16,6 +16,7 @@ use super::lower::{self, LowerConfig};
 use fission_pcode_ir::{PcodeOp, PcodeOpcode, Varnode};
 use std::collections::HashMap;
 
+mod operators;
 mod toy;
 mod typing;
 mod x86;

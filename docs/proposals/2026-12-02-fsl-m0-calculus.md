@@ -199,7 +199,7 @@ each "no" is a refusal, not a silent drop.
 
 All in `cargo test -p fission-sleigh --lib fsl_m0`:
 
-* **Typing:** 30 ill-typed cases, one per rule, each rejected at an exact
+* **Typing:** 32 ill-typed cases, one per rule, each rejected at an exact
   span with the expected message, including an error that only exists in
   one instance (`x[15:8]` at `W = 8`) and one that only exists in another
   (`zext<W>` into 8 bits at `W = 16`); 5 syntax errors at the offending
@@ -229,6 +229,16 @@ All in `cargo test -p fission-sleigh --lib fsl_m0`:
   flags reading an operand after the write, NEG's overflow from the wrong
   builtin, the sign from the wrong bit). Each makes both the evaluator and
   the projection disagree with the processor, in 104 to 28,800 runs.
+* **Operators:** every operator at every width (`sext`, `>>s`, `>>`, `<<`,
+  the four orderings, extraction, and arithmetic on 1-bit values, which
+  neither spec uses), on immediates, 69,000 runs: the evaluator and the
+  projection both equal formulas written in plain Rust.
+* **Mutants:** 29 bugs injected by hand into the checker, evaluator,
+  decoder, projection and parser. 22 were caught at once; the other 7
+  showed gaps (`zext` narrowing by one bit, an encoding that prefixes
+  another, `sext` and `>>s` never exercised, 1-bit arithmetic never
+  projected), closed by the two typing cases and the operator test above,
+  after which all 29 are caught.
 * **Refusals:** a 4-bit register, an unaligned alias, a 4-bit `let`, and
   1-bit signed comparison, shift and overflow test are refused, while the
   evaluator still gives each a meaning.

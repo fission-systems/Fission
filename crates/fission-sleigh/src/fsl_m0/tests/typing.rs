@@ -102,6 +102,13 @@ const REJECTED: &[Case] = &[
         "cannot zero-extend a 16-bit value to 4 bits",
     ),
     (
+        "zext narrowing by one bit",
+        "op A() { L := trunc<8>(zext<15>(R)); }",
+        "zext<15>(R)",
+        0,
+        "cannot zero-extend a 16-bit value to 15 bits",
+    ),
+    (
         "widening trunc",
         "op A() { R := trunc<32>(L); }",
         "trunc<32>(L)",
@@ -210,6 +217,13 @@ const REJECTED: &[Case] = &[
         "ambiguous encodings",
         "op A() { } op B() { } encoding 0x01 => A(); encoding 0x01 => B();",
         "encoding 0x01 => B();",
+        0,
+        "ambiguous",
+    ),
+    (
+        "encoding prefixing another",
+        "op A() { } op B() { } encoding 0x01 => A(); encoding 0x01 0x02 => B();",
+        "encoding 0x01 0x02 => B();",
         0,
         "ambiguous",
     ),
