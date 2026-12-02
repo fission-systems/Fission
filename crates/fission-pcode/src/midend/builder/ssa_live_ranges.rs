@@ -1,0 +1,354 @@
+//! Hole-preserving live covers, call crossings and sub-register identity
+//! transfers over the scalar SSA (research prototype, #1448).
+//!
+//! # What this is
+//!
+//! Three read-only facts the issue asks for, computed next to the existing
+//! out-of-SSA machinery rather than inside it. It **changes no congruence
+//! class and no emission decision**: no pass calls it. See "Status".
+//!
+//! Per-value live covers are not recomputed here; they come from the same
+//! function the out-of-SSA facts use (`scalar_ssa_value_covers`), so there is
+//! one definition of liveness. What this module adds is what is done with
+//! them.
+//!
+//! * **Exact group covers.** The existing congruence classes keep one
+//!   interval per block: the hull of their members' intervals. A class whose
+//!   members are live at the top and at the bottom of a block therefore also
+//!   covers the dead stretch between them, and anything living there looks
+//!   like an interference. [`SsaLiveRanges::exact_group_cover`] keeps the
+//!   union as it is, holes included, and [`covers_interfere`] is exact on it:
+//!   two classes interfere iff some member of each is live at one position.
+//! * **Barrier crossings.** [`SsaLiveRanges::crossed_barriers`] lists the
+//!   calls and user ops inside a value's live range: defined before, still
+//!   needed after. A value used only *by* the call, or defined by it, does
+//!   not cross it.
+//! * **Identity transfers.** [`IdentityTransfer`] pairs an output piece with
+//!   the input piece it is a byte-for-byte copy of, for `COPY`, `CAST`,
+//!   `INT_ZEXT`, `INT_SEXT` and `SUBPIECE`, whatever the piece counts on the
+//!   two sides. Which physical bytes of a wider value are its low-order ones
+//!   depends on byte order, so that is an input.
+//!
+//! # Positions
+//!
+//! As in the existing covers: within a block, operation `k` reads at `2k + 1`
+//! and its outputs begin at `2k + 2`; phis and inputs begin at 0.
+//!
+//! # Status
+//!
+//! Analysis-only with no consumer, and **no decompiler-quality claim**:
+//! nothing here was measured on a corpus row. Whether admitting more
+//! registers or coalescing more pieces improves output is exactly what this
+//! does not show. The tests check the facts: liveness against a brute-force
+//! path search, identity transfers and barrier-free values against the
+//! concrete interpreter, and the existing hull covers and guard crossings
+//! against the exact ones.
+
+use fission_midend_core::ir::{
+    NirScalarSsa, SsaCoverBlock, SsaHighVariableId, SsaOpSite, SsaUseSite, SsaValueId,
+};
+use fission_pcode_ir::pcode::optimizer::passes::ByteOrder;
+use fission_pcode_ir::{PcodeFunction, PcodeOp, PcodeOpcode};
+
+use super::scalar_ssa::scalar_ssa_value_covers;
+use super::ssa_value_numbering::SsaAvailability;
+
+#[cfg(test)]
+mod tests;
+
+/// An output piece that is a byte-for-byte copy of an input piece.
+///
+/// Immediately after the operation at `site` executes, the storage of
+/// `output` holds the bytes the storage of `input` held immediately before.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::midend) struct IdentityTransfer {
+    pub site: SsaOpSite,
+    pub output: SsaValueId,
+    pub input: SsaValueId,
+}
+
+/// Position at which operation `op` reads its inputs.
+pub(in crate::midend) fn read_position(op: u32) -> u32 {
+    op.saturating_mul(2).saturating_add(1)
+}
+
+/// Position at which the outputs of operation `op` begin.
+pub(in crate::midend) fn definition_position(op: u32) -> u32 {
+    op.saturating_mul(2).saturating_add(2)
+}
+
+/// Do two covers share a position? Exact for covers normalised by
+/// [`normalise_cover`]; correct, if slower to scan, for any cover.
+pub(in crate::midend) fn covers_interfere(left: &[SsaCoverBlock], right: &[SsaCoverBlock]) -> bool {
+    left.iter().any(|a| {
+        right
+            .iter()
+            .any(|b| a.block == b.block && a.start < b.end_exclusive && b.start < a.end_exclusive)
+    })
+}
+
+/// Sort a set of intervals and merge the ones that overlap or touch. Unlike
+/// the per-class hull, intervals separated by a gap stay separate.
+pub(in crate::midend) fn normalise_cover(mut cover: Vec<SsaCoverBlock>) -> Vec<SsaCoverBlock> {
+    cover.retain(|interval| interval.start < interval.end_exclusive);
+    cover.sort_unstable();
+    let mut merged: Vec<SsaCoverBlock> = Vec::with_capacity(cover.len());
+    for interval in cover {
+        match merged.last_mut() {
+            Some(last) if last.block == interval.block && interval.start <= last.end_exclusive => {
+                last.end_exclusive = last.end_exclusive.max(interval.end_exclusive);
+            }
+            _ => merged.push(interval),
+        }
+    }
+    merged
+}
+
+/// Published result of one run.
+#[derive(Debug, Clone)]
+pub(in crate::midend) struct SsaLiveRanges {
+    /// Dense by `SsaValueId`: one interval per block the value is live in.
+    value_covers: Vec<Vec<SsaCoverBlock>>,
+    /// Dense by `SsaHighVariableId`: the union of the members' covers.
+    group_covers: Vec<Vec<SsaCoverBlock>>,
+    /// Dense by `SsaValueId`: barrier sites inside the live range, ascending.
+    crossings: Vec<Vec<SsaOpSite>>,
+    transfers: Vec<IdentityTransfer>,
+}
+
+impl SsaLiveRanges {
+    /// The live cover of `value`.
+    pub(in crate::midend) fn value_cover(&self, value: SsaValueId) -> &[SsaCoverBlock] {
+        self.value_covers
+            .get(value.0 as usize)
+            .map_or(&[], Vec::as_slice)
+    }
+
+    /// The union of the live covers of a congruence class's members, with
+    /// the gaps between them kept.
+    pub(in crate::midend) fn exact_group_cover(
+        &self,
+        class: SsaHighVariableId,
+    ) -> &[SsaCoverBlock] {
+        self.group_covers
+            .get(class.0 as usize)
+            .map_or(&[], Vec::as_slice)
+    }
+
+    /// Is some member of `left` live at a position where some member of
+    /// `right` is?
+    pub(in crate::midend) fn groups_interfere(
+        &self,
+        left: SsaHighVariableId,
+        right: SsaHighVariableId,
+    ) -> bool {
+        covers_interfere(self.exact_group_cover(left), self.exact_group_cover(right))
+    }
+
+    /// Are `left` and `right` live at a common position?
+    pub(in crate::midend) fn values_interfere(&self, left: SsaValueId, right: SsaValueId) -> bool {
+        covers_interfere(self.value_cover(left), self.value_cover(right))
+    }
+
+    /// The calls and user ops `value` is live across, in program order.
+    pub(in crate::midend) fn crossed_barriers(&self, value: SsaValueId) -> &[SsaOpSite] {
+        self.crossings
+            .get(value.0 as usize)
+            .map_or(&[], Vec::as_slice)
+    }
+
+    /// Byte-identical piece transfers, in program order.
+    pub(in crate::midend) fn identity_transfers(&self) -> &[IdentityTransfer] {
+        &self.transfers
+    }
+}
+
+/// Would the existing per-class hull covers report an interference between
+/// two congruence classes? The same test `build_out_of_ssa_facts` applies.
+pub(in crate::midend) fn hull_groups_interfere(
+    ssa: &NirScalarSsa,
+    left: SsaHighVariableId,
+    right: SsaHighVariableId,
+) -> bool {
+    match (
+        ssa.high_variables.get(left.0 as usize),
+        ssa.high_variables.get(right.0 as usize),
+    ) {
+        (Some(a), Some(b)) => covers_interfere(&a.cover, &b.cover),
+        _ => false,
+    }
+}
+
+/// Compute live-range facts for `ssa`, the scalar SSA of `pcode`, over the
+/// CFG the SSA was built on.
+///
+/// `None` when the entry block has a predecessor. The scalar SSA gives the
+/// entry block no phi for the edge from the caller, so in such a function a
+/// read in the entry block is bound to the function's input on every trip
+/// round the loop, and an input's cover stops at the entry block instead of
+/// going round with it. Covers built on that would be too short, and a cover
+/// that is too short hides interferences.
+pub(in crate::midend) fn compute_ssa_live_ranges(
+    pcode: &PcodeFunction,
+    ssa: &NirScalarSsa,
+    successors: &[Vec<usize>],
+    predecessors: &[Vec<usize>],
+    byte_order: ByteOrder,
+) -> Option<SsaLiveRanges> {
+    if predecessors.first().is_some_and(|entry| !entry.is_empty()) {
+        return None;
+    }
+    let value_covers = scalar_ssa_value_covers(pcode, ssa, successors, predecessors);
+
+    let group_covers = ssa
+        .high_variables
+        .iter()
+        .map(|class| {
+            normalise_cover(
+                class
+                    .members
+                    .iter()
+                    .flat_map(|member| value_covers[member.0 as usize].iter().copied())
+                    .collect(),
+            )
+        })
+        .collect();
+
+    // Barrier sites by block, in order.
+    let barriers: Vec<Vec<u32>> = pcode
+        .blocks
+        .iter()
+        .map(|block| {
+            block
+                .ops
+                .iter()
+                .enumerate()
+                .filter(|(_, op)| SsaAvailability::is_barrier(op))
+                .map(|(index, _)| index as u32)
+                .collect()
+        })
+        .collect();
+    let crossings = value_covers
+        .iter()
+        .map(|cover| {
+            let mut crossed = Vec::new();
+            for interval in cover {
+                for &op in barriers.get(interval.block as usize).into_iter().flatten() {
+                    // Defined before the barrier reads, still needed after it
+                    // has run.
+                    if interval.start <= read_position(op)
+                        && interval.end_exclusive > definition_position(op)
+                    {
+                        crossed.push(SsaOpSite {
+                            block: interval.block,
+                            op,
+                        });
+                    }
+                }
+            }
+            crossed.sort_unstable();
+            crossed.dedup();
+            crossed
+        })
+        .collect();
+
+    let mut transfers = Vec::new();
+    for (block_index, block) in pcode.blocks.iter().enumerate() {
+        for (op_index, op) in block.ops.iter().enumerate() {
+            let site = SsaOpSite {
+                block: block_index as u32,
+                op: op_index as u32,
+            };
+            identity_transfers_of(ssa, site, op, byte_order, &mut transfers);
+        }
+    }
+
+    Some(SsaLiveRanges {
+        value_covers,
+        group_covers,
+        crossings,
+        transfers,
+    })
+}
+
+/// For the operations that move bytes unchanged: the input offset the byte
+/// at output offset 0 corresponds to (negative when the output is wider at
+/// the low-offset end). `None` for everything else.
+///
+/// No window is needed on top of this. An output piece is only paired with
+/// an input piece of the same size at the corresponding offset, and input
+/// pieces lie inside the input, so a piece outside the copied bytes finds no
+/// partner.
+fn identity_shift(op: &PcodeOp, byte_order: ByteOrder) -> Option<i64> {
+    let output = op.output.as_ref()?;
+    let input = op.inputs.first()?;
+    if input.is_constant {
+        return None;
+    }
+    let (out_size, in_size) = (output.size, input.size);
+    match op.opcode {
+        PcodeOpcode::Copy | PcodeOpcode::Cast if op.inputs.len() == 1 && out_size == in_size => {
+            Some(0)
+        }
+        // The input is the low-order part of the output: its first bytes on
+        // a little-endian machine, its last on a big-endian one.
+        PcodeOpcode::IntZExt | PcodeOpcode::IntSExt
+            if op.inputs.len() == 1 && in_size < out_size =>
+        {
+            Some(match byte_order {
+                ByteOrder::Little => 0,
+                ByteOrder::Big => -i64::from(out_size - in_size),
+            })
+        }
+        // The output is `out_size` bytes of the input, starting `dropped`
+        // bytes above its least significant one.
+        PcodeOpcode::SubPiece if op.inputs.len() == 2 && op.inputs[1].is_constant => {
+            let dropped = u32::try_from(op.inputs[1].constant_val).ok()?;
+            if dropped.checked_add(out_size)? > in_size {
+                return None;
+            }
+            Some(match byte_order {
+                ByteOrder::Little => i64::from(dropped),
+                ByteOrder::Big => i64::from(in_size - dropped - out_size),
+            })
+        }
+        _ => None,
+    }
+}
+
+fn identity_transfers_of(
+    ssa: &NirScalarSsa,
+    site: SsaOpSite,
+    op: &PcodeOp,
+    byte_order: ByteOrder,
+    transfers: &mut Vec<IdentityTransfer>,
+) {
+    let Some(shift) = identity_shift(op, byte_order) else {
+        return;
+    };
+    let (Some(outputs), Some(inputs)) = (
+        ssa.operation_outputs.get(&site),
+        ssa.operation_inputs.get(&SsaUseSite {
+            block: site.block,
+            op: site.op,
+            input: 0,
+        }),
+    ) else {
+        return;
+    };
+    for output in outputs {
+        let size = ssa.values[output.value.0 as usize].storage.size;
+        let wanted = i64::from(output.byte_offset) + shift;
+        let source = inputs.iter().find(|input| {
+            i64::from(input.byte_offset) == wanted
+                && ssa.values[input.value.0 as usize].storage.size == size
+        });
+        if let Some(input) = source {
+            transfers.push(IdentityTransfer {
+                site,
+                output: output.value,
+                input: input.value,
+            });
+        }
+    }
+}

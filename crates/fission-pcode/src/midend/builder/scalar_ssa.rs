@@ -1866,6 +1866,36 @@ fn build_value_cover(
     collect_value_cover(value.definition, spans, block_end, predecessors, dominance)
 }
 
+/// The live cover of every SSA value, dense by `SsaValueId`, exactly as the
+/// out-of-SSA facts compute it before merging covers per congruence class.
+///
+/// Positions within a block are doubled so that reads and writes of one
+/// operation do not collide: operation `k` reads at `2k + 1` and its outputs
+/// begin at `2k + 2`; a phi or an input begins at 0; a value used by a
+/// successor's phi extends to the block's end, `2 * len + 3`.
+pub(super) fn scalar_ssa_value_covers(
+    pcode: &PcodeFunction,
+    ssa: &NirScalarSsa,
+    successors: &[Vec<usize>],
+    predecessors: &[Vec<usize>],
+) -> Vec<Vec<SsaCoverBlock>> {
+    let dominance = Dominance::analyze(successors, predecessors);
+    let uses = collect_value_uses(ssa);
+    (0..ssa.values.len())
+        .map(|index| {
+            let value = SsaValueId(index as u32);
+            build_value_cover(
+                pcode,
+                ssa,
+                value,
+                uses.get(&value).map_or(&[], Vec::as_slice),
+                predecessors,
+                &dominance,
+            )
+        })
+        .collect()
+}
+
 fn find_root(parents: &mut [usize], value: usize) -> usize {
     if parents[value] != value {
         parents[value] = find_root(parents, parents[value]);
