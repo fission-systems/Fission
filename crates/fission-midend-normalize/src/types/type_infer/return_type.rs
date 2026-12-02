@@ -1402,11 +1402,14 @@ fn rewrite_i32_compatible_constants_in_expr(expr: &mut PreHirExpr, narrowed_ty: 
         // The operands of `/ % >> < ==` carry the operation's numeric domain:
         // turning `(ulong)x / (ulong)y` into `(int)x / (int)y` makes an
         // unsigned divide signed. Only modular operators may be narrowed
-        // through; here only a direct constant whose value both types read
-        // the same is retyped, which changes neither the value nor the text.
+        // through; inside these operands only constants whose value both types
+        // read the same are retyped, which changes neither a value nor the
+        // text. They are retyped at any depth so that two operands built from
+        // the same value stay structurally equal: `x - 0u == 0u` beside
+        // `x - 0 < 0` would otherwise stop the flag-condition fold to `x <= 0`.
         PreHirExpr::Binary { op, lhs, rhs, .. } if op.reads_operand_domain() => {
-            retype_domain_neutral_constant(lhs, narrowed_ty)
-                | retype_domain_neutral_constant(rhs, narrowed_ty)
+            retype_domain_neutral_constants(lhs, narrowed_ty)
+                | retype_domain_neutral_constants(rhs, narrowed_ty)
         }
         PreHirExpr::Binary { lhs, rhs, .. } => {
             rewrite_i32_compatible_constants_in_expr(lhs, narrowed_ty)
@@ -1416,8 +1419,33 @@ fn rewrite_i32_compatible_constants_in_expr(expr: &mut PreHirExpr, narrowed_ty: 
     }
 }
 
-/// Retype an unsigned constant operand to `narrowed_ty` only when it is in
-/// `0..=i32::MAX`, where a signed and an unsigned reading agree.
+/// Retype every unsigned constant in `expr` to `narrowed_ty` when it is in
+/// `0..=i32::MAX`, where a signed and an unsigned reading agree. Casts,
+/// selects and operators keep their types: only constant nodes change.
+fn retype_domain_neutral_constants(expr: &mut PreHirExpr, narrowed_ty: &NirType) -> bool {
+    match expr {
+        PreHirExpr::Const(..) => retype_domain_neutral_constant(expr, narrowed_ty),
+        PreHirExpr::Select {
+            cond,
+            then_expr,
+            else_expr,
+            ..
+        } => {
+            retype_domain_neutral_constants(cond, narrowed_ty)
+                | retype_domain_neutral_constants(then_expr, narrowed_ty)
+                | retype_domain_neutral_constants(else_expr, narrowed_ty)
+        }
+        PreHirExpr::Cast { expr: inner, .. } | PreHirExpr::Unary { expr: inner, .. } => {
+            retype_domain_neutral_constants(inner, narrowed_ty)
+        }
+        PreHirExpr::Binary { lhs, rhs, .. } => {
+            retype_domain_neutral_constants(lhs, narrowed_ty)
+                | retype_domain_neutral_constants(rhs, narrowed_ty)
+        }
+        _ => false,
+    }
+}
+
 fn retype_domain_neutral_constant(expr: &mut PreHirExpr, narrowed_ty: &NirType) -> bool {
     let PreHirExpr::Const(value, ty) = expr else {
         return false;
