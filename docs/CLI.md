@@ -16,6 +16,8 @@ Run `fission_cli --help` for the installed command list and
 | Follow references and recognize functions | `xrefs`, `callgraph`, `identify`, `similar` |
 | Look up types, addresses and APIs | `types`, `whatis`, `api` |
 | Run and verify behavior | `debug`, `sandbox`, `call`, `verify` |
+| Record runtime evidence | `evidence` |
+| Experimental | `quotient` |
 | Save decisions and write a patched copy | `db`, `patch` |
 | Automate and inspect the installation | `inventory`, `script`, `resources`, `languages`, `schema`, `skill` |
 
@@ -79,6 +81,8 @@ fission_cli inventory <SUBCOMMAND> ...
 FID databases, Detect It Easy corpora, Win32 typeinfo JSON, pattern signatures, and related assets resolve through **`fission_core::PATHS`** (`PathConfig::detect` in [`crates/fission-core/src/core/path_config.rs`](https://github.com/fission-systems/Fission/blob/main/crates/fission-core/src/core/path_config.rs), with bundle-root probing in [`resource_roots.rs`](https://github.com/fission-systems/Fission/blob/main/crates/fission-core/src/core/resource_roots.rs)). In this repository the canonical checked-in tree remains **`utils/signatures`**; installs may ship the same layout under a bundle root such as **`{bundle}/signatures/`**.
 
 Every install channel uses one layout, `<prefix>/bin/fission_cli` beside `<prefix>/share/fission/{sleigh-specs,signatures,ghidra-data}`, which the binary finds as `exe_parent/../share/fission` with no configuration: Homebrew (`<cellar>/share/fission`), `install.sh` (`~/.local`), an unpacked release archive, and `cargo install` plus `fission-resources.tar.gz` unpacked into `~/.cargo/share/fission`.
+
+On Unix, `install.sh` stores immutable versioned generations under `<prefix>/lib/fission/releases/<generation>/` and flips `<prefix>/lib/fission/current` atomically after staging, archive safety checks, checksum/manifest checks, silent-downgrade guards (`--allow-downgrade` to override), and pre/post-activation health checks; already-running processes stay pinned to their generation while new invocations see `current`. Use `--rollback` to restore both the previous binary and resources, `--prune` to remove old generations beyond `--keep`, `--uninstall` to remove Fission-managed files while preserving custom files under `<prefix>/share/fission`, or `FISSION_ARCHIVE=<path>` (`--require-checksum` to fail without `.sha256`) for offline installation. Windows remains documented as manual extraction of the release `.zip` archive.
 
 ### Overrides
 
@@ -359,6 +363,32 @@ when the function could not be hashed (too short, an unsupported operand
 shape, or a failed decode) -- the two causes of "no match" are different.
 
 ---
+
+## Script Command
+
+`script` runs a [Rhai](https://rhai.rs) script against one binary. A script
+reads the loaded inventory through `binary` (`path`, `format`, `image_base`,
+`entry_point`, `is_64bit`, `functions`, `imports`, `exports`, `sections`,
+`strings`, `read_bytes`) and records findings with `emit`, which `--json`
+prints as a list.
+
+```bash
+fission_cli script check --script scan.rhai
+fission_cli script run app.exe --script scan.rhai --json
+fission_cli script run app.elf --script trace.rhai --emulator --json
+```
+
+Without `--emulator` a script only reads the file. With it the binary is
+launched in the emulator, never natively, and the script also gets `machine`:
+breakpoints (`bp`, `rm_bp`), watchpoints (`watch`, `unwatch`), `resume`,
+`step`, `step_over`, `step_out`, registers (`pc`, `reg`, `regs`, `set_reg`),
+memory (`read`, `read_string`, `write`), `disasm`, `events` and `output`.
+`--emulator` needs a build with the default `debugger` feature.
+`--timeout-ms` bounds the wall-clock time; `--emulator` raises the default.
+
+Scripts cannot decompile or query xrefs; run those commands and feed their
+JSON to the script instead. `crates/fission-script/examples/list_imports.rhai`
+is a small example.
 
 ## Debug Command
 

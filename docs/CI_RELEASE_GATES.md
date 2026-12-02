@@ -87,7 +87,9 @@ still serves later steps; it runs when the setup or `ci.yml` changes.
   label when pushed, counts instructions executed by its base and head CLIs
   after its Linux tests pass
   on six fixed FreshBench M1 binaries (valgrind cachegrind; wall time on shared
-  runners is too noisy) and flags +3% in its summary; nightly `speed.yml`
+  runners is too noisy; no per-function time limit, so the count does not
+  depend on the runner's speed, and the runs go four at a time) and flags +3%
+  in its summary; nightly `speed.yml`
   compares main with the last good night and fails at +3%. Dispatch it with
   `accept_baseline` to accept a slowdown that is worth it.
 - Decompiler changes: a PR that can move output gets an output diff on a
@@ -306,9 +308,36 @@ downloads one build: stripped and unstripped binaries, targets and the project's
 preprocessed sources. Binaries stay non-executable and are only decompiled;
 the grader reads the unstripped copies separately.
 
+Hugging Face meters anonymous `resolve` requests per client address (3000 per
+300 s, announced in the `RateLimit` response header), and a shard reads about
+3,200 files, 88% of them the architecture's preprocessed sources, identical for
+every build of that architecture. One `sources` job per architecture fetches
+them once and hands them to its shards as an artifact (about 30,000 requests a
+night instead of 153,000). What a shard still downloads waits out a 429 for the
+`Retry-After` or window reset the server gives, every thread together, for at
+most eight attempts per file. A file that cannot be fetched ends the step with an
+error annotation naming the URL and the status; the shard does not go on to a
+missing `meta.json`.
+
 The scorer is `freshbench` built from the same pinned commit. `sweep run`
 records the scorer id and refuses to compare runs scored differently. Move
 `FRESHBENCH_COMMIT`, `REVISION` and `MANIFEST_SHA256` together, never alone.
+Every job that scores installs it through `.github/actions/freshbench-scorer`,
+which caches the install by pinned commit and `rustc -vV`.
+
+Each shard starts from the `runs/score-cache.jsonl` its build left in the
+last sweep of the same branch (an artifact per build and scorer pin, kept 35
+days; not the Actions cache, which evicts it within hours; the smoke starts
+cold). `freshbench` keys every
+score by all of its inputs, the scorer's source hash included, so a cached
+score is the one the row would get again, and a night scores only the
+outputs that changed. Only a scheduled or dispatched run of
+`freshbench-sweep.yml` on the same branch and this repository's own code
+supplies the file (`score-cache-runs`); a pull request, a fork's `main`
+included, can upload an artifact by that name. The file only grows, by the
+rows re-scored each night, until a new scorer pin starts a new one.
+Shards start longest first (`SHARD_MINUTES` in
+`freshbench_sweep.py`, measured job times); a new build starts before them.
 
 `scripts/ci/freshbench_sweep.py report`:
 - reports each build and the total: rows, perfect count next to distance,

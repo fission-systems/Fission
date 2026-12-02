@@ -433,6 +433,16 @@ struct CliArgs {
     #[arg(long = "arch", global = true, value_name = "ARCH")]
     arch: Option<String>,
 
+    /// Which member of an `ar` archive (`.a`, `.rlib`, `.lib`) to analyse
+    ///
+    /// An archive holds object files, and every command sees one of them.
+    /// `info` on the archive itself lists the members; without this, any
+    /// other command refuses the archive. A name that several members share
+    /// takes `NAME@N` for the N-th of them. In a universal archive the
+    /// member is taken from the `--arch` slice (or the preferred one).
+    #[arg(long = "member", global = true, value_name = "NAME")]
+    member: Option<String>,
+
     /// Load the file as a raw image (firmware, shellcode, a memory dump)
     /// mapped at this address, instead of parsing a container format.
     ///
@@ -1445,8 +1455,8 @@ struct ResourcesStatusArgs {
 
 #[derive(Args, Debug)]
 #[command(
-    long_about = "Compile-check or run embedded Rhai scripts with read-only access to loaded binary inventory.\n\nScripts receive `binary` (path, format, functions, imports, …) and may call `emit` to record structured findings.",
-    after_help = "Examples:\n  fission_cli script check --script scan.rhai\n  fission_cli script run app.exe --script scan.rhai --json"
+    long_about = "Compile-check or run embedded Rhai scripts against a loaded binary.\n\nScripts receive `binary` (path, format, functions, imports, …) and may call `emit` to record structured findings. Without `--emulator` a script only reads the file; with it the script also gets `machine`, the binary running in the emulator (never natively).",
+    after_help = "Examples:\n  fission_cli script check --script scan.rhai\n  fission_cli script run app.exe --script scan.rhai --json\n  fission_cli script run app.elf --script trace.rhai --emulator --json"
 )]
 struct ScriptArgs {
     #[command(subcommand)]
@@ -1532,7 +1542,6 @@ pub(crate) const CANONICAL_SUBCOMMANDS: &[&str] = &[
     "verify",
     "debug",
     "db",
-    "ai",
     "schema",
     "skill",
     "languages",
@@ -1579,6 +1588,7 @@ where
         fission_core::resource_roots::set_cli_signature_paths(cli.signature_path.clone());
         let language_override = cli.language.clone();
         let arch = cli.arch.clone();
+        let member = cli.member.clone();
         let raw_base = cli.raw_base;
         let raw_entry = cli.raw_entry;
         let analysis_db = cli.analysis_db.clone();
@@ -1588,6 +1598,7 @@ where
             ParsedInvocation::OneShot(mut parsed) => {
                 parsed.args.language_override = language_override.clone();
                 parsed.args.arch = arch.clone();
+                parsed.args.member = member.clone();
                 parsed.args.raw_base = raw_base;
                 parsed.args.raw_entry = raw_entry;
                 parsed.args.analysis_db = analysis_db.clone();
@@ -1613,6 +1624,7 @@ where
             &invocation,
             language_override.as_deref(),
             arch.as_deref(),
+            member.as_deref(),
             analysis_db.as_deref(),
             no_analysis_db,
         )
@@ -1625,7 +1637,7 @@ where
     } else {
         let invocation =
             ParsedInvocation::OneShot(normalize_legacy(LegacyCliArgs::parse_from(argv)));
-        for warning in ignored_option_warnings(&invocation, None, None, None, false) {
+        for warning in ignored_option_warnings(&invocation, None, None, None, None, false) {
             eprintln!("{warning}");
         }
         invocation
@@ -1643,6 +1655,7 @@ fn ignored_option_warnings(
     invocation: &ParsedInvocation,
     language: Option<&str>,
     arch: Option<&str>,
+    member: Option<&str>,
     analysis_db: Option<&std::path::Path>,
     no_analysis_db: bool,
 ) -> Vec<String> {
@@ -1708,6 +1721,9 @@ fn ignored_option_warnings(
             }
             if arch.is_some() {
                 ignored("--arch", command);
+            }
+            if member.is_some() {
+                ignored("--member", command);
             }
             if no_analysis_db {
                 ignored("--no-db", command);
@@ -2079,6 +2095,23 @@ pub use debug::{
 mod tests {
     use super::*;
     use clap::error::ErrorKind;
+
+    /// `CANONICAL_SUBCOMMANDS` routes argv to this parser and is what
+    /// `schema --list` advertises; it must name exactly the subcommands the
+    /// parser has, or a removed command stays advertised (as `ai` did).
+    #[test]
+    fn canonical_subcommands_match_the_parser() {
+        use clap::CommandFactory;
+        let parser: std::collections::BTreeSet<String> = CliArgs::command()
+            .get_subcommands()
+            .map(|c| c.get_name().to_string())
+            .collect();
+        let listed: std::collections::BTreeSet<String> = CANONICAL_SUBCOMMANDS
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        assert_eq!(listed, parser);
+    }
 
     fn parse_canonical(args: &[&str]) -> ParsedOneShotArgs {
         match parse_oneshot_args_from(args.iter().copied()) {

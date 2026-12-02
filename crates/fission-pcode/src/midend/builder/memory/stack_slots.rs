@@ -2148,7 +2148,9 @@ impl<'a> PreviewBuilder<'a> {
     }
 
     fn binding_name_in_use(&self, name: &str) -> bool {
-        self.used_param_local_names.contains(name) || self.temps.contains_key(name)
+        self.used_param_local_names.contains(name)
+            || self.temps.contains_key(name)
+            || is_slot_param_name(name)
     }
 
     pub(in crate::midend::builder) fn rsp_local_display_offset(&self, offset: i64) -> i64 {
@@ -2381,5 +2383,60 @@ fn stack_slot_byte_size(ty: &NirType) -> Option<u32> {
         NirType::Ptr(_) => Some(8),
         NirType::Aggregate { size, .. } => Some(*size),
         NirType::Unknown => None,
+    }
+}
+
+/// Highest slot index whose `param_<n>` name a stack slot local must not take.
+/// Parameters are named lazily, so the arity is not known when a stack slot is
+/// named; a function with more than this many parameters is rare enough that a
+/// remaining overlap is reported by the HIR boundary check instead of
+/// renaming every hex-offset local (`param_18`, `param_20`, ...) that merely
+/// reads like a large slot number.
+const MAX_RESERVED_SLOT_PARAM_INDEX: u32 = 16;
+
+/// `param_<decimal>` is the name of an incoming parameter by slot index
+/// (`param_10` is the tenth). A stack slot local named from its hex offset
+/// (`rbp+0x10` -> `param_10`) can be created before the parameter that later
+/// takes the same name. They are different variables, so a stack slot local
+/// must not take a slot-indexed name a parameter can plausibly have.
+fn is_slot_param_name(name: &str) -> bool {
+    name.strip_prefix("param_")
+        .filter(|rest| !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit()))
+        .and_then(|rest| rest.parse::<u32>().ok())
+        .is_some_and(|n| (1..=MAX_RESERVED_SLOT_PARAM_INDEX).contains(&n))
+}
+
+#[cfg(test)]
+mod slot_param_name_tests {
+    use super::is_slot_param_name;
+
+    #[test]
+    fn only_decimal_param_names_are_slot_indexed() {
+        assert!(is_slot_param_name("param_10"));
+        assert!(is_slot_param_name("param_1"));
+        assert!(!is_slot_param_name("param_18"));
+        assert!(!is_slot_param_name("param_0"));
+        assert!(!is_slot_param_name("param_1c"));
+        assert!(!is_slot_param_name("param_10_3"));
+        assert!(!is_slot_param_name("param_"));
+        assert!(!is_slot_param_name("local_10"));
+    }
+
+    /// The builder, not just the helper: a stack slot local at hex offset
+    /// 0x10 (`rbp+0x10`, no parameter classification) must never be named
+    /// `param_10`, which is the tenth parameter's name. Without the
+    /// reservation both exist in one function and the body redeclares it.
+    #[test]
+    fn builder_never_names_a_slot_local_after_a_slot_indexed_param() {
+        use crate::midend::builder::*;
+        use crate::pcode::PcodeFunction;
+        let pcode = PcodeFunction { blocks: vec![] };
+        let options = NirRenderOptions::default();
+        let mut builder = PreviewBuilder::new(&pcode, &options, None);
+        let (name, _) = builder
+            .ensure_stack_slot_binding(StackBase::Rbp, 0x10, NirType::Unknown)
+            .expect("slot binding");
+        assert_ne!(name, "param_10", "slot local took a parameter's name");
+        assert!(name.starts_with("param_10_"), "unexpected name {name}");
     }
 }

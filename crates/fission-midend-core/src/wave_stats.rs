@@ -425,17 +425,6 @@ pub fn add_pass_metric(
     before_locals: usize,
     after_locals: usize,
 ) {
-    metrics::counter!("fission.normalize.pass.invocations_total", "pass" => name.to_string())
-        .increment(1);
-    metrics::histogram!("fission.normalize.pass.duration_ms", "pass" => name.to_string())
-        .record(elapsed_ms);
-    let changed_metric = if changed { "changed" } else { "unchanged" };
-    metrics::counter!(
-        "fission.normalize.pass.outcome_total",
-        "pass" => name.to_string(),
-        "outcome" => changed_metric
-    )
-    .increment(1);
     WAVE.with(|w| {
         let mut stats = w.borrow_mut();
         let agg = stats.pass_metrics.entry(name.to_string()).or_default();
@@ -447,4 +436,33 @@ pub fn add_pass_metric(
         agg.stmts_reduced += (before_stmts as isize) - (after_stmts as isize);
         agg.locals_reduced += (before_locals as isize) - (after_locals as isize);
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Per-pass timing and outcome live in `NirBuildStats::pass_metrics`, the
+    /// canonical telemetry contract; nothing else records them.
+    #[test]
+    fn pass_metrics_aggregate_per_pass_in_build_stats() {
+        reset_normalize_wave_stats();
+        add_pass_metric("p", 1.5, true, 10, 7, 4, 4);
+        add_pass_metric("p", 2.0, false, 7, 9, 4, 3);
+        add_pass_metric("q", 0.5, false, 1, 1, 0, 0);
+        let stats = take_normalize_wave_stats();
+
+        let p = &stats.pass_metrics["p"];
+        assert_eq!(p.total_invocations, 2);
+        assert_eq!(p.changed_count, 1);
+        assert!((p.total_time_ms - 3.5).abs() < 1e-9);
+        assert_eq!(p.stmts_reduced, 3 - 2);
+        assert_eq!(p.locals_reduced, 1);
+
+        let q = &stats.pass_metrics["q"];
+        assert_eq!((q.total_invocations, q.changed_count), (1, 0));
+
+        // Taking the stats resets them.
+        assert!(take_normalize_wave_stats().pass_metrics.is_empty());
+    }
 }
