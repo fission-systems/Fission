@@ -130,6 +130,8 @@ pub fn build_raw_hir(
         Some((pcode, options)) => (pcode, options),
         None => (pcode, options),
     };
+    let split = super::cfg::split_complex_instruction_local_cfg(pcode);
+    let pcode = split.as_ref().unwrap_or(pcode);
     super::builder::with_discarded_register_origins(|| {
         let mut builder = PreviewBuilder::new_with_binary(pcode, options, binary, type_context);
         builder.build_hir(name, address)
@@ -261,6 +263,8 @@ fn render_mlil_preview_with_binary_and_context_output(
         Some((pcode, options)) => (pcode, options),
         None => (pcode, &effective_options),
     };
+    let split = super::cfg::split_complex_instruction_local_cfg(pcode);
+    let pcode = split.as_ref().unwrap_or(pcode);
     let debug = RenderDebugFlags::from_env();
     let debug_log = |stage: &str| {
         if debug.preview_debug {

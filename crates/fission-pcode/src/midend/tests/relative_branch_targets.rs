@@ -612,3 +612,477 @@ fn instruction_local_select_through_a_temp_keeps_both_arms() {
     // No local is left that only one arm initialises.
     assert!(!code.contains("uVar"), "{code}");
 }
+
+#[test]
+fn aarch64_fmax_intra_instruction_nan_select_does_not_collapse_to_nan_branch() {
+    let rs_reg = |offset: u64, size: u32| Varnode {
+        space_id: RUST_SLEIGH_REGISTER_SPACE_ID,
+        offset,
+        size,
+        is_constant: false,
+        constant_val: 0,
+    };
+    let rs_uniq = |offset: u64, size: u32| Varnode {
+        space_id: RUST_SLEIGH_UNIQUE_SPACE_ID,
+        offset,
+        size,
+        is_constant: false,
+        constant_val: 0,
+    };
+    let mk = |seq_num: u32, address: u64, opcode, output: Option<Varnode>, inputs: Vec<Varnode>| {
+        PcodeOp {
+            seq_num,
+            opcode,
+            address,
+            output,
+            inputs,
+            asm_mnemonic: None,
+        }
+    };
+
+    let fa = rs_uniq(0x3d0a00, 8);
+    let fb = rs_uniq(0x3d0b00, 8);
+    let fq = rs_uniq(0x3d0c00, 8);
+    let fr = rs_uniq(0x3d0d00, 8);
+    let d0 = rs_reg(0x5000, 8);
+    let d1 = rs_reg(0x5020, 8);
+    let lr = rs_reg(0x40f0, 8);
+    let x0 = rs_reg(0x0, 8);
+
+    // Exact 40-op P-code pattern lifted by AArch64 `fmax d0, d0, d1; ret`.
+    let func = PcodeFunction {
+        blocks: vec![PcodeBasicBlock {
+            index: 0,
+            start_address: 0x1000,
+            successors: vec![],
+            ops: vec![
+                mk(
+                    0,
+                    0x1000,
+                    PcodeOpcode::Copy,
+                    Some(fa.clone()),
+                    vec![d0.clone()],
+                ),
+                mk(1, 0x1000, PcodeOpcode::Copy, Some(fb.clone()), vec![d1]),
+                mk(
+                    2,
+                    0x1000,
+                    PcodeOpcode::Copy,
+                    Some(fq.clone()),
+                    vec![cst(0x8000000000000, 8)],
+                ),
+                mk(
+                    3,
+                    0x1000,
+                    PcodeOpcode::Copy,
+                    Some(fr.clone()),
+                    vec![fb.clone()],
+                ),
+                mk(
+                    4,
+                    0x1000,
+                    PcodeOpcode::FloatNan,
+                    Some(rs_uniq(0x3d0e00, 1)),
+                    vec![fa.clone()],
+                ),
+                mk(
+                    5,
+                    0x1000,
+                    PcodeOpcode::FloatNan,
+                    Some(rs_uniq(0x3d0f00, 1)),
+                    vec![fb.clone()],
+                ),
+                mk(
+                    6,
+                    0x1000,
+                    PcodeOpcode::BoolOr,
+                    Some(rs_uniq(0x3d1000, 1)),
+                    vec![rs_uniq(0x3d0e00, 1), rs_uniq(0x3d0f00, 1)],
+                ),
+                mk(
+                    7,
+                    0x1000,
+                    PcodeOpcode::CBranch,
+                    None,
+                    vec![cst(0xa, 4), rs_uniq(0x3d1000, 1)],
+                ),
+                mk(
+                    8,
+                    0x1000,
+                    PcodeOpcode::FloatLess,
+                    Some(rs_uniq(0x3d1100, 1)),
+                    vec![fb.clone(), fa.clone()],
+                ),
+                mk(
+                    9,
+                    0x1000,
+                    PcodeOpcode::CBranch,
+                    None,
+                    vec![cst(0x6, 4), rs_uniq(0x3d1100, 1)],
+                ),
+                mk(
+                    10,
+                    0x1000,
+                    PcodeOpcode::Copy,
+                    Some(fr.clone()),
+                    vec![fb.clone()],
+                ),
+                mk(
+                    11,
+                    0x1000,
+                    PcodeOpcode::FloatNotEqual,
+                    Some(rs_uniq(0x3d1200, 1)),
+                    vec![fa.clone(), fb.clone()],
+                ),
+                mk(
+                    12,
+                    0x1000,
+                    PcodeOpcode::CBranch,
+                    None,
+                    vec![cst(0x16, 4), rs_uniq(0x3d1200, 1)],
+                ),
+                mk(
+                    13,
+                    0x1000,
+                    PcodeOpcode::IntAnd,
+                    Some(fr.clone()),
+                    vec![fa.clone(), fb.clone()],
+                ),
+                mk(14, 0x1000, PcodeOpcode::Branch, None, vec![cst(0x14, 4)]),
+                mk(
+                    15,
+                    0x1000,
+                    PcodeOpcode::Copy,
+                    Some(fr.clone()),
+                    vec![fa.clone()],
+                ),
+                mk(16, 0x1000, PcodeOpcode::Branch, None, vec![cst(0x12, 4)]),
+                // <fp_nan> at seq 17:
+                mk(
+                    17,
+                    0x1000,
+                    PcodeOpcode::Copy,
+                    Some(fr.clone()),
+                    vec![fa.clone()],
+                ),
+                mk(
+                    18,
+                    0x1000,
+                    PcodeOpcode::FloatNan,
+                    Some(rs_uniq(0x3d1400, 1)),
+                    vec![fa.clone()],
+                ),
+                mk(
+                    19,
+                    0x1000,
+                    PcodeOpcode::IntAnd,
+                    Some(rs_uniq(0x3d1500, 8)),
+                    vec![fa.clone(), fq.clone()],
+                ),
+                mk(
+                    20,
+                    0x1000,
+                    PcodeOpcode::IntEqual,
+                    Some(rs_uniq(0x3d1600, 1)),
+                    vec![rs_uniq(0x3d1500, 8), cst(0, 8)],
+                ),
+                mk(
+                    21,
+                    0x1000,
+                    PcodeOpcode::BoolAnd,
+                    Some(rs_uniq(0x3d1700, 1)),
+                    vec![rs_uniq(0x3d1400, 1), rs_uniq(0x3d1600, 1)],
+                ),
+                mk(
+                    22,
+                    0x1000,
+                    PcodeOpcode::CBranch,
+                    None,
+                    vec![cst(0xb, 4), rs_uniq(0x3d1700, 1)],
+                ),
+                mk(
+                    23,
+                    0x1000,
+                    PcodeOpcode::Copy,
+                    Some(fr.clone()),
+                    vec![fb.clone()],
+                ),
+                mk(
+                    24,
+                    0x1000,
+                    PcodeOpcode::FloatNan,
+                    Some(rs_uniq(0x3d1800, 1)),
+                    vec![fb.clone()],
+                ),
+                mk(
+                    25,
+                    0x1000,
+                    PcodeOpcode::IntAnd,
+                    Some(rs_uniq(0x3d1900, 8)),
+                    vec![fb.clone(), fq.clone()],
+                ),
+                mk(
+                    26,
+                    0x1000,
+                    PcodeOpcode::IntEqual,
+                    Some(rs_uniq(0x3d1a00, 1)),
+                    vec![rs_uniq(0x3d1900, 8), cst(0, 8)],
+                ),
+                mk(
+                    27,
+                    0x1000,
+                    PcodeOpcode::BoolAnd,
+                    Some(rs_uniq(0x3d1b00, 1)),
+                    vec![rs_uniq(0x3d1800, 1), rs_uniq(0x3d1a00, 1)],
+                ),
+                mk(
+                    28,
+                    0x1000,
+                    PcodeOpcode::CBranch,
+                    None,
+                    vec![cst(0x5, 4), rs_uniq(0x3d1b00, 1)],
+                ),
+                mk(
+                    29,
+                    0x1000,
+                    PcodeOpcode::Copy,
+                    Some(fr.clone()),
+                    vec![fa.clone()],
+                ),
+                mk(
+                    30,
+                    0x1000,
+                    PcodeOpcode::FloatNan,
+                    Some(rs_uniq(0x3d1c00, 1)),
+                    vec![fa],
+                ),
+                mk(
+                    31,
+                    0x1000,
+                    PcodeOpcode::CBranch,
+                    None,
+                    vec![cst(0x2, 4), rs_uniq(0x3d1c00, 1)],
+                ),
+                mk(32, 0x1000, PcodeOpcode::Copy, Some(fr.clone()), vec![fb]),
+                mk(
+                    33,
+                    0x1000,
+                    PcodeOpcode::IntOr,
+                    Some(fr.clone()),
+                    vec![fr.clone(), fq],
+                ),
+                // <fp_done> at seq 34:
+                mk(34, 0x1000, PcodeOpcode::Copy, Some(d0), vec![fr]),
+                mk(35, 0x1004, PcodeOpcode::Copy, Some(x0.clone()), vec![lr]),
+                mk(36, 0x1004, PcodeOpcode::Return, None, vec![x0]),
+            ],
+        }],
+    };
+
+    let code = render_mlil_preview(
+        &func,
+        "fmax_test",
+        0x1000,
+        &preview_options_for(CallingConvention::AArch64),
+    )
+    .expect("fmax should render");
+    eprintln!("fmax_test:\n{code}");
+    assert!(
+        code.contains("if") && (code.contains('<') || code.contains('>') || code.contains("!=")),
+        "expected conditional comparison arms preserved in fmax:\n{code}"
+    );
+    assert!(
+        !code
+            .trim_end()
+            .ends_with("return xVar15 | 2251799813685248;\n}"),
+        "fmax collapsed solely to NaN quiet arm:\n{code}"
+    );
+}
+
+#[test]
+fn aarch64_fmadd_and_fmsub_fpprocessnans3_do_not_collapse_to_default_nan() {
+    let rs_reg = |offset: u64, size: u32| Varnode {
+        space_id: RUST_SLEIGH_REGISTER_SPACE_ID,
+        offset,
+        size,
+        is_constant: false,
+        constant_val: 0,
+    };
+    let rs_uniq = |offset: u64, size: u32| Varnode {
+        space_id: RUST_SLEIGH_UNIQUE_SPACE_ID,
+        offset,
+        size,
+        is_constant: false,
+        constant_val: 0,
+    };
+    let mk = |seq_num: u32, address: u64, opcode, output: Option<Varnode>, inputs: Vec<Varnode>| {
+        PcodeOp {
+            seq_num,
+            opcode,
+            address,
+            output,
+            inputs,
+            asm_mnemonic: None,
+        }
+    };
+
+    for (name, negate_mul, default_nan_bits) in [
+        ("fmadd_test", false, 0x7ff8_0000_0000_0000_i64),
+        ("fmsub_test", true, 0x7ff8_0000_0000_0000_i64),
+    ] {
+        let fa = rs_uniq(0x3d0a00, 8);
+        let fb = rs_uniq(0x3d0b00, 8);
+        let fc = rs_uniq(0x3d0c00, 8);
+        let fr = rs_uniq(0x3d0d00, 8);
+        let prod = rs_uniq(0x3d0e00, 8);
+        let neg_prod = rs_uniq(0x3d0e80, 8);
+        let d0 = rs_reg(0x5000, 8);
+        let d1 = rs_reg(0x5020, 8);
+        let d2 = rs_reg(0x5040, 8);
+        let lr = rs_reg(0x40f0, 8);
+        let x0 = rs_reg(0x0, 8);
+
+        // FPProcessNaNs3 shape: if (nan(a) || nan(b)) goto <fp_nan>;
+        // fr = a * b + c (or c - a * b); goto <fp_done>;
+        // <fp_nan>: ... select default NaN; <fp_done>: d0 = fr; ret.
+        let mut ops = vec![
+            mk(
+                0,
+                0x1000,
+                PcodeOpcode::Copy,
+                Some(fa.clone()),
+                vec![d0.clone()],
+            ),
+            mk(1, 0x1000, PcodeOpcode::Copy, Some(fb.clone()), vec![d1]),
+            mk(2, 0x1000, PcodeOpcode::Copy, Some(fc.clone()), vec![d2]),
+            mk(
+                3,
+                0x1000,
+                PcodeOpcode::FloatNan,
+                Some(rs_uniq(0x3d1000, 1)),
+                vec![fa.clone()],
+            ),
+            mk(
+                4,
+                0x1000,
+                PcodeOpcode::FloatNan,
+                Some(rs_uniq(0x3d1100, 1)),
+                vec![fb.clone()],
+            ),
+            mk(
+                5,
+                0x1000,
+                PcodeOpcode::BoolOr,
+                Some(rs_uniq(0x3d1200, 1)),
+                vec![rs_uniq(0x3d1000, 1), rs_uniq(0x3d1100, 1)],
+            ),
+            mk(
+                6,
+                0x1000,
+                PcodeOpcode::CBranch,
+                None,
+                vec![cst(0x4, 4), rs_uniq(0x3d1200, 1)],
+            ),
+            mk(
+                7,
+                0x1000,
+                PcodeOpcode::FloatMult,
+                Some(prod.clone()),
+                vec![fa.clone(), fb],
+            ),
+        ];
+        if negate_mul {
+            ops.push(mk(
+                8,
+                0x1000,
+                PcodeOpcode::FloatNeg,
+                Some(neg_prod.clone()),
+                vec![prod],
+            ));
+            ops.push(mk(
+                9,
+                0x1000,
+                PcodeOpcode::FloatAdd,
+                Some(fr.clone()),
+                vec![fc, neg_prod],
+            ));
+        } else {
+            ops.push(mk(
+                8,
+                0x1000,
+                PcodeOpcode::Copy,
+                Some(neg_prod.clone()),
+                vec![prod],
+            ));
+            ops.push(mk(
+                9,
+                0x1000,
+                PcodeOpcode::FloatAdd,
+                Some(fr.clone()),
+                vec![neg_prod, fc],
+            ));
+        }
+        ops.extend([
+            mk(10, 0x1000, PcodeOpcode::Branch, None, vec![cst(0x5, 4)]),
+            // <fp_nan> at seq 11 (reachable only via seq 6 -> seq 11):
+            // 6 + 4 = 10 -> wait: fix relative offset: 6 + 5 = 11!
+            mk(
+                11,
+                0x1000,
+                PcodeOpcode::FloatNan,
+                Some(rs_uniq(0x3d1300, 1)),
+                vec![fa.clone()],
+            ),
+            mk(12, 0x1000, PcodeOpcode::Copy, Some(fr.clone()), vec![fa]),
+            mk(
+                13,
+                0x1000,
+                PcodeOpcode::CBranch,
+                None,
+                vec![cst(0x2, 4), rs_uniq(0x3d1300, 1)],
+            ),
+            mk(
+                14,
+                0x1000,
+                PcodeOpcode::Copy,
+                Some(fr.clone()),
+                vec![cst(default_nan_bits, 8)],
+            ),
+            // <fp_done> at seq 15:
+            mk(15, 0x1000, PcodeOpcode::Copy, Some(d0), vec![fr]),
+            mk(16, 0x1004, PcodeOpcode::Copy, Some(x0.clone()), vec![lr]),
+            mk(17, 0x1004, PcodeOpcode::Return, None, vec![x0]),
+        ]);
+        // Set seq 6 relative jump target to <fp_nan> at seq 11: 11 - 6 = 5.
+        ops[6].inputs[0] = cst(0x5, 4);
+
+        let func = PcodeFunction {
+            blocks: vec![PcodeBasicBlock {
+                index: 0,
+                start_address: 0x1000,
+                successors: vec![],
+                ops,
+            }],
+        };
+        let code = render_mlil_preview(
+            &func,
+            name,
+            0x1000,
+            &preview_options_for(CallingConvention::AArch64),
+        )
+        .unwrap_or_else(|e| panic!("{name} should render: {e}"));
+        eprintln!("{name}:\n{code}");
+        assert!(
+            code.contains('*') && code.contains('+'),
+            "expected {name} arithmetic expression preserved, got:\n{code}"
+        );
+        assert!(
+            code.contains("__isnan"),
+            "expected {name} NaN guard preserved, got:\n{code}"
+        );
+        assert!(
+            !code.contains(&format!("return {default_nan_bits};")),
+            "{name} collapsed solely to default NaN {default_nan_bits}:\n{code}"
+        );
+    }
+}
