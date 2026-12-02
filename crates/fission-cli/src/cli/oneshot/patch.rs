@@ -25,7 +25,8 @@ pub struct PatchRequest {
 }
 
 /// `loaded_bytes_are_the_file` is false when the loader decoded the file into
-/// a different image (Intel HEX, S-record). A patch writes the loaded bytes
+/// a different image (Intel HEX, S-record) or loaded one member of an `ar`
+/// archive. A patch writes the loaded bytes
 /// out as the new file, so it would hand back a flat image in place of the
 /// text format, and the offsets it reports would not be the file's.
 pub(super) fn run_patch(
@@ -41,7 +42,8 @@ pub(super) fn run_patch(
             io::ErrorKind::InvalidInput,
             format!(
                 "patch writes the loaded bytes back as the file, and this {} input was decoded \
-                 into a different image; patching it would not keep its format",
+                 into a different image or taken out of an archive; patching it would not keep \
+                 its format",
                 binary.format
             ),
         ))

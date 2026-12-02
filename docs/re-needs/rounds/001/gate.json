@@ -1,0 +1,1248 @@
+{
+  "build": {
+    "cli_sha256": "b4ca7840a6601f800c42aaedf101f047cddf7cc7eab005ccba6103b7f3d6ce8d",
+    "git_dirty": false,
+    "git_head": "b6c5a4a7474080f44f4c75c93b1157fa9bc500cf"
+  },
+  "counts": {
+    "admitted": 10,
+    "already-supported": 0,
+    "flaky": 0,
+    "not-reproducible": 1,
+    "overspecified": 5,
+    "unprobeable": 0,
+    "unrunnable": 0
+  },
+  "results": [
+    {
+      "acceptance_id": "542695a6bceb",
+      "category": "missing",
+      "evidence": "static",
+      "id": "r001-frame_parser-1",
+      "probe_id": "ce8a2a25cd94",
+      "probe_result": {
+        "clauses": [
+          [
+            {
+              "clause": {
+                "exit": 0
+              },
+              "detail": "exit=0",
+              "held": true
+            },
+            {
+              "clause": {
+                "stdout": "not_contains",
+                "value": "0x1001590"
+              },
+              "detail": "stdout_len=2052",
+              "held": false
+            }
+          ],
+          [
+            {
+              "clause": {
+                "exit": 0
+              },
+              "detail": "exit=0",
+              "held": true
+            },
+            {
+              "clause": {
+                "stdout": "not_contains",
+                "value": "0x1001590"
+              },
+              "detail": "stdout_len=2052",
+              "held": false
+            }
+          ]
+        ],
+        "exits": [
+          0,
+          0
+        ],
+        "flaky": false,
+        "passed": false,
+        "probe_id": "ce8a2a25cd94",
+        "walls_ms": [
+          152,
+          274
+        ]
+      },
+      "reason": "probe does not fire",
+      "split_predicate": false,
+      "target": "frame_parser",
+      "verdict": "not-reproducible"
+    },
+    {
+      "acceptance_id": "ea725686abb4",
+      "category": "wrong",
+      "evidence": "static",
+      "id": "r001-frame_parser-2",
+      "probe_id": "34a724ef7728",
+      "reason": "asserts auto-generated names: local_30",
+      "split_predicate": false,
+      "target": "frame_parser",
+      "verdict": "overspecified"
+    },
+    {
+      "acceptance_id": "994478d82247",
+      "category": "wrong",
+      "evidence": "static",
+      "id": "r001-frame_parser-3",
+      "probe_id": "3ce98272c661",
+      "reason": "asserts auto-generated names: tmp_1003a00",
+      "split_predicate": false,
+      "target": "frame_parser",
+      "verdict": "overspecified"
+    },
+    {
+      "acceptance_id": "90fe035df048",
+      "acceptance_result": {
+        "clauses": [
+          [
+            {
+              "clause": {
+                "exit": 0
+              },
+              "detail": "exit=0",
+              "held": true
+            },
+            {
+              "clause": {
+                "stdout": "contains",
+                "value": "0x000001001631"
+              },
+              "detail": "stdout_len=1417",
+              "held": false
+            }
+          ],
+          [
+            {
+              "clause": {
+                "exit": 0
+              },
+              "detail": "exit=0",
+              "held": true
+            },
+            {
+              "clause": {
+                "stdout": "contains",
+                "value": "0x000001001631"
+              },
+              "detail": "stdout_len=1417",
+              "held": false
+            }
+          ]
+        ],
+        "exits": [
+          0,
+          0
+        ],
+        "flaky": false,
+        "passed": false,
+        "probe_id": "90fe035df048",
+        "walls_ms": [
+          113,
+          70
+        ]
+      },
+      "category": "costly",
+      "evidence": "static",
+      "id": "r001-frame_parser-4",
+      "probe_id": "1d39545f8d3c",
+      "probe_result": {
+        "clauses": [
+          [
+            {
+              "clause": {
+                "exit": 0
+              },
+              "detail": "exit=0",
+              "held": true
+            },
+            {
+              "clause": {
+                "stdout": "not_contains",
+                "value": "0x000001001631"
+              },
+              "detail": "stdout_len=1417",
+              "held": true
+            }
+          ],
+          [
+            {
+              "clause": {
+                "exit": 0
+              },
+              "detail": "exit=0",
+              "held": true
+            },
+            {
+              "clause": {
+                "stdout": "not_contains",
+                "value": "0x000001001631"
+              },
+              "detail": "stdout_len=1417",
+              "held": true
+            }
+          ]
+        ],
+        "exits": [
+          0,
+          0
+        ],
+        "flaky": false,
+        "passed": true,
+        "probe_id": "1d39545f8d3c",
+        "walls_ms": [
+          66,
+          103
+        ]
+      },
+      "reason": "probe passes and acceptance fails",
+      "split_predicate": false,
+      "target": "frame_parser",
+      "verdict": "admitted"
+    },
+    {
+      "acceptance_id": "9c1b304d589a",
+      "acceptance_result": {
+        "clauses": [
+          [
+            {
+              "clause": {
+                "exit": 0
+              },
+              "detail": "exit=0",
+              "held": true
+            },
+            {
+              "clause": {
+                "stdout": "not_contains",
+                "value": "Diverged"
+              },
+              "detail": "stdout_len=1842",
+              "held": false
+            }
+          ],
+          [
+            {
+              "clause": {
+                "exit": 0
+              },
+              "detail": "exit=0",
+              "held": true
+            },
+            {
+              "clause": {
+                "stdout": "not_contains",
+                "value": "Diverged"
+              },
+              "detail": "stdout_len=1842",
+              "held": false
+            }
+          ]
+        ],
+        "exits": [
+          0,
+          0
+        ],
+        "flaky": false,
+        "passed": false,
+        "probe_id": "9c1b304d589a",
+        "walls_ms": [
+          7083,
+          8727
+        ]
+      },
+      "category": "wrong",
+      "evidence": "verifier",
+      "id": "r001-serial_check-1",
+      "probe_id": "22b56edf5df7",
+      "probe_result": {
+        "clauses": [
+          [
+            {
+              "clause": {
+                "exit": 0
+              },
+              "detail": "exit=0",
+              "held": true
+            },
+            {
+              "clause": {
+                "stdout": "contains",
+                "value": "(ushort)"
+              },
+              "detail": "stdout_len=71806",
+              "held": true
+            }
+          ],
+          [
+            {
+              "clause": {
+                "exit": 0
+              },
+              "detail": "exit=0",
+              "held": true
+            },
+            {
+              "clause": {
+                "stdout": "contains",
+                "value": "(ushort)"
+              },
+              "detail": "stdout_len=71767",
+              "held": true
+            }
+          ]
+        ],
+        "exits": [
+          0,
+          0
+        ],
+        "flaky": false,
+        "passed": true,
+        "probe_id": "22b56edf5df7",
+        "walls_ms": [
+          1119,
+          1790
+        ]
+      },
+      "reason": "probe passes and acceptance fails",
+      "split_predicate": true,
+      "target": "serial_check",
+      "verdict": "admitted"
+    },
+    {
+      "acceptance_id": "e70e886b0e60",
+      "acceptance_result": {
+        "clauses": [
+          [
+            {
+              "clause": {
+                "exit_in": [
+                  0,
+                  1
+                ]
+              },
+              "detail": "exit=0",
+              "held": true
+            },
+            {
+              "clause": {
+                "stdout": "not_contains",
+                "value": "missing from the tree"
+              },
+              "detail": "stdout_len=1842",
+              "held": false
+            }
+          ],
+          [
+            {
+              "clause": {
+                "exit_in": [
+                  0,
+                  1
+                ]
+              },
+              "detail": "exit=0",
+              "held": true
+            },
+            {
+              "clause": {
+                "stdout": "not_contains",
+                "value": "missing from the tree"
+              },
+              "detail": "stdout_len=1842",
+              "held": false
+            }
+          ]
+        ],
+        "exits": [
+          0,
+          0
+        ],
+        "flaky": false,
+        "passed": false,
+        "probe_id": "e70e886b0e60",
+        "walls_ms": [
+          6331,
+          11558
+        ]
+      },
+      "category": "wrong",
+      "evidence": "verifier",
+      "id": "r001-serial_check-2",
+      "probe_id": "18b38f0d4923",
+      "probe_result": {
+        "clauses": [
+          [
+            {
+              "clause": {
+                "exit_in": [
+                  0,
+                  1
+                ]
+              },
+              "detail": "exit=0",
+              "held": true
+            },
+            {
+              "clause": {
+                "stdout": "contains",
+                "value": "missing from the tree"
+              },
+              "detail": "stdout_len=1842",
+              "held": true
+            }
+          ],
+          [
+            {
+              "clause": {
+                "exit_in": [
+                  0,
+                  1
+                ]
+              },
+              "detail": "exit=0",
+              "held": true
+            },
+            {
+              "clause": {
+                "stdout": "contains",
+                "value": "missing from the tree"
+              },
+              "detail": "stdout_len=1842",
+              "held": true
+            }
+          ]
+        ],
+        "exits": [
+          0,
+          0
+        ],
+        "flaky": false,
+        "passed": true,
+        "probe_id": "18b38f0d4923",
+        "walls_ms": [
+          4661,
+          5097
+        ]
+      },
+      "reason": "probe passes and acceptance fails",
+      "split_predicate": false,
+      "target": "serial_check",
+      "verdict": "admitted"
+    },
+    {
+      "acceptance_id": "bf5a2d6ea086",
+      "acceptance_result": {
+        "clauses": [
+          [
+            {
+              "clause": {
+                "exit": 0
+              },
+              "detail": "exit=0",
+              "held": true
+            },
+            {
+              "clause": {
+                "stderr": "not_contains",
+                "value": "DEBUG"
+              },
+              "detail": "stderr_len=485400",
+              "held": false
+            }
+          ],
+          [
+            {
+              "clause": {
+                "exit": 0
+              },
+              "detail": "exit=0",
+              "held": true
+            },
+            {
+              "clause": {
+                "stderr": "not_contains",
+                "value": "DEBUG"
+              },
+              "detail": "stderr_len=485401",
+              "held": false
+            }
+          ]
+        ],
+        "exits": [
+          0,
+          0
+        ],
+        "flaky": false,
+        "passed": false,
+        "probe_id": "bf5a2d6ea086",
+        "walls_ms": [
+          19332,
+          17299
+        ]
+      },
+      "category": "costly",
+      "evidence": "emulator",
+      "id": "r001-serial_check-3",
+      "probe_id": "c614b3b721aa",
+      "probe_result": {
+        "clauses": [
+          [
+            {
+              "clause": {
+                "exit": 0
+              },
+              "detail": "exit=0",
+              "held": true
+            },
+            {
+              "clause": {
+                "stderr": "contains",
+                "value": "DEBUG"
+              },
+              "detail": "stderr_len=485396",
+              "held": true
+            }
+          ],
+          [
+            {
+              "clause": {
+                "exit": 0
+              },
+              "detail": "exit=0",
+              "held": true
+            },
+            {
+              "clause": {
+                "stderr": "contains",
+                "value": "DEBUG"
+              },
+              "detail": "stderr_len=485401",
+              "held": true
+            }
+          ]
+        ],
+        "exits": [
+          0,
+          0
+        ],
+        "flaky": false,
+        "passed": true,
+        "probe_id": "c614b3b721aa",
+        "walls_ms": [
+          17380,
+          15616
+        ]
+      },
+      "reason": "probe passes and acceptance fails",
+      "split_predicate": false,
+      "target": "serial_check",
+      "verdict": "admitted"
+    },
+    {
+      "acceptance_id": "9ad18b2435ed",
+      "category": "missing",
+      "evidence": "static",
+      "id": "r001-serial_check-4",
+      "probe_id": "7ae6dbda1b3f",
+      "reason": "asserts auto-generated names: sub_1001520",
+      "split_predicate": false,
+      "target": "serial_check",
+      "verdict": "overspecified"
+    },
+    {
+      "acceptance_id": "152284d78a14",
+      "acceptance_result": {
+        "clauses": [
+          [
+            {
+              "clause": {
+                "exit": 0
+              },
+              "detail": "exit=0",
+              "held": true
+            },
+            {
+              "clause": {
+                "stdout": "contains",
+                "value": "license accepted"
+              },
+              "detail": "stdout_len=2910",
+              "held": false
+            }
+          ],
+          [
+            {
+              "clause": {
+                "exit": 0
+              },
+              "detail": "exit=0",
+              "held": true
+            },
+            {
+              "clause": {
+                "stdout": "contains",
+                "value": "license accepted"
+              },
+              "detail": "stdout_len=2910",
+              "held": false
+            }
+          ]
+        ],
+        "exits": [
+          0,
+          0
+        ],
+        "flaky": false,
+        "passed": false,
+        "probe_id": "152284d78a14",
+        "walls_ms": [
+          20997,
+          22670
+        ]
+      },
+      "category": "confusing",
+      "evidence": "emulator",
+      "id": "r001-serial_check-5",
+      "probe_id": "04b59180132e",
+      "probe_result": {
+        "clauses": [
+          [
+            {
+              "clause": {
+                "exit": 0
+              },
+              "detail": "exit=0",
+              "held": true
+            },
+            {
+              "clause": {
+                "stdout": "contains",
+                "value": "guest_output"
+              },
+              "detail": "stdout_len=2910",
+              "held": true
+            }
+          ],
+          [
+            {
+              "clause": {
+                "exit": 0
+              },
+              "detail": "exit=0",
+              "held": true
+            },
+            {
+              "clause": {
+                "stdout": "contains",
+                "value": "guest_output"
+              },
+              "detail": "stdout_len=2910",
+              "held": true
+            }
+          ]
+        ],
+        "exits": [
+          0,
+          0
+        ],
+        "flaky": false,
+        "passed": true,
+        "probe_id": "04b59180132e",
+        "walls_ms": [
+          17148,
+          15190
+        ]
+      },
+      "reason": "probe passes and acceptance fails",
+      "split_predicate": false,
+      "target": "serial_check",
+      "verdict": "admitted"
+    },
+    {
+      "acceptance_id": "331849760046",
+      "category": "wrong",
+      "evidence": "static",
+      "id": "r001-tiny_vm-1",
+      "probe_id": "4656afb39a6d",
+      "reason": "asserts auto-generated names: sub_10017f4",
+      "split_predicate": false,
+      "target": "tiny_vm",
+      "verdict": "overspecified"
+    },
+    {
+      "acceptance_id": "aeb5d04ce0d0",
+      "acceptance_result": {
+        "clauses": [
+          [
+            {
+              "clause": {
+                "exit_in": [
+                  0,
+                  1
+                ]
+              },
+              "detail": "exit=0",
+              "held": true
+            },
+            {
+              "clause": {
+                "stdout": "not_contains",
+                "value": "return rax"
+              },
+              "detail": "stdout_len=33482",
+              "held": false
+            }
+          ],
+          [
+            {
+              "clause": {
+                "exit_in": [
+                  0,
+                  1
+                ]
+              },
+              "detail": "exit=0",
+              "held": true
+            },
+            {
+              "clause": {
+                "stdout": "not_contains",
+                "value": "return rax"
+              },
+              "detail": "stdout_len=33636",
+              "held": false
+            }
+          ]
+        ],
+        "exits": [
+          0,
+          0
+        ],
+        "flaky": false,
+        "passed": false,
+        "probe_id": "aeb5d04ce0d0",
+        "walls_ms": [
+          1374,
+          1067
+        ]
+      },
+      "category": "wrong",
+      "evidence": "static",
+      "id": "r001-tiny_vm-2",
+      "probe_id": "fa9ef69e40ce",
+      "probe_result": {
+        "clauses": [
+          [
+            {
+              "clause": {
+                "exit_in": [
+                  0,
+                  1
+                ]
+              },
+              "detail": "exit=0",
+              "held": true
+            },
+            {
+              "clause": {
+                "stdout": "contains",
+                "value": "return rax"
+              },
+              "detail": "stdout_len=33530",
+              "held": true
+            }
+          ],
+          [
+            {
+              "clause": {
+                "exit_in": [
+                  0,
+                  1
+                ]
+              },
+              "detail": "exit=0",
+              "held": true
+            },
+            {
+              "clause": {
+                "stdout": "contains",
+                "value": "return rax"
+              },
+              "detail": "stdout_len=33597",
+              "held": true
+            }
+          ]
+        ],
+        "exits": [
+          0,
+          0
+        ],
+        "flaky": false,
+        "passed": true,
+        "probe_id": "fa9ef69e40ce",
+        "walls_ms": [
+          1300,
+          986
+        ]
+      },
+      "reason": "probe passes and acceptance fails",
+      "split_predicate": false,
+      "target": "tiny_vm",
+      "verdict": "admitted"
+    },
+    {
+      "acceptance_id": "9ad18b2435ed",
+      "acceptance_result": {
+        "clauses": [
+          [
+            {
+              "clause": {
+                "exit": 0
+              },
+              "detail": "exit=0",
+              "held": true
+            },
+            {
+              "clause": {
+                "stdout": "contains",
+                "value": "\"main\""
+              },
+              "detail": "stdout_len=2052",
+              "held": false
+            }
+          ],
+          [
+            {
+              "clause": {
+                "exit": 0
+              },
+              "detail": "exit=0",
+              "held": true
+            },
+            {
+              "clause": {
+                "stdout": "contains",
+                "value": "\"main\""
+              },
+              "detail": "stdout_len=2052",
+              "held": false
+            }
+          ]
+        ],
+        "exits": [
+          0,
+          0
+        ],
+        "flaky": false,
+        "passed": false,
+        "probe_id": "9ad18b2435ed",
+        "walls_ms": [
+          647,
+          476
+        ]
+      },
+      "category": "missing",
+      "evidence": "static",
+      "id": "r001-tiny_vm-3",
+      "probe_id": "3ea47508bd6b",
+      "probe_result": {
+        "clauses": [
+          [
+            {
+              "clause": {
+                "exit": 0
+              },
+              "detail": "exit=0",
+              "held": true
+            },
+            {
+              "clause": {
+                "stdout": "not_contains",
+                "value": "\"main\""
+              },
+              "detail": "stdout_len=2052",
+              "held": true
+            }
+          ],
+          [
+            {
+              "clause": {
+                "exit": 0
+              },
+              "detail": "exit=0",
+              "held": true
+            },
+            {
+              "clause": {
+                "stdout": "not_contains",
+                "value": "\"main\""
+              },
+              "detail": "stdout_len=2052",
+              "held": true
+            }
+          ]
+        ],
+        "exits": [
+          0,
+          0
+        ],
+        "flaky": false,
+        "passed": true,
+        "probe_id": "3ea47508bd6b",
+        "walls_ms": [
+          710,
+          818
+        ]
+      },
+      "reason": "probe passes and acceptance fails",
+      "split_predicate": false,
+      "target": "tiny_vm",
+      "verdict": "admitted"
+    },
+    {
+      "acceptance_id": "04d5d13df81d",
+      "acceptance_result": {
+        "clauses": [
+          [
+            {
+              "clause": {
+                "exit": 0
+              },
+              "detail": "exit=0",
+              "held": true
+            },
+            {
+              "clause": {
+                "stderr": "not_contains",
+                "value": "DEBUG"
+              },
+              "detail": "stderr_len=230428",
+              "held": false
+            }
+          ],
+          [
+            {
+              "clause": {
+                "exit": 0
+              },
+              "detail": "exit=0",
+              "held": true
+            },
+            {
+              "clause": {
+                "stderr": "not_contains",
+                "value": "DEBUG"
+              },
+              "detail": "stderr_len=230428",
+              "held": false
+            }
+          ]
+        ],
+        "exits": [
+          0,
+          0
+        ],
+        "flaky": false,
+        "passed": false,
+        "probe_id": "04d5d13df81d",
+        "walls_ms": [
+          22007,
+          22603
+        ]
+      },
+      "category": "costly",
+      "evidence": "emulator",
+      "id": "r001-tiny_vm-4",
+      "probe_id": "2c89c621cc23",
+      "probe_result": {
+        "clauses": [
+          [
+            {
+              "clause": {
+                "exit": 0
+              },
+              "detail": "exit=0",
+              "held": true
+            },
+            {
+              "clause": {
+                "stderr": "contains",
+                "value": "DEBUG"
+              },
+              "detail": "stderr_len=230428",
+              "held": true
+            }
+          ],
+          [
+            {
+              "clause": {
+                "exit": 0
+              },
+              "detail": "exit=0",
+              "held": true
+            },
+            {
+              "clause": {
+                "stderr": "contains",
+                "value": "DEBUG"
+              },
+              "detail": "stderr_len=230438",
+              "held": true
+            }
+          ]
+        ],
+        "exits": [
+          0,
+          0
+        ],
+        "flaky": false,
+        "passed": true,
+        "probe_id": "2c89c621cc23",
+        "walls_ms": [
+          14689,
+          23457
+        ]
+      },
+      "reason": "probe passes and acceptance fails",
+      "split_predicate": false,
+      "target": "tiny_vm",
+      "verdict": "admitted"
+    },
+    {
+      "acceptance_id": "ae1905fd503c",
+      "acceptance_result": {
+        "clauses": [
+          [
+            {
+              "clause": {
+                "exit": 0
+              },
+              "detail": "exit=0",
+              "held": true
+            },
+            {
+              "clause": {
+                "stdout": "contains",
+                "value": "puts("
+              },
+              "detail": "stdout_len=2649",
+              "held": false
+            }
+          ],
+          [
+            {
+              "clause": {
+                "exit": 0
+              },
+              "detail": "exit=0",
+              "held": true
+            },
+            {
+              "clause": {
+                "stdout": "contains",
+                "value": "puts("
+              },
+              "detail": "stdout_len=2649",
+              "held": false
+            }
+          ]
+        ],
+        "exits": [
+          0,
+          0
+        ],
+        "flaky": false,
+        "passed": false,
+        "probe_id": "ae1905fd503c",
+        "walls_ms": [
+          1403,
+          1642
+        ]
+      },
+      "category": "wrong",
+      "evidence": "static",
+      "id": "r001-vault-1",
+      "probe_id": "a959d961876d",
+      "probe_result": {
+        "clauses": [
+          [
+            {
+              "clause": {
+                "exit": 0
+              },
+              "detail": "exit=0",
+              "held": true
+            },
+            {
+              "clause": {
+                "stdout": "contains",
+                "value": "strlen"
+              },
+              "detail": "stdout_len=2649",
+              "held": true
+            }
+          ],
+          [
+            {
+              "clause": {
+                "exit": 0
+              },
+              "detail": "exit=0",
+              "held": true
+            },
+            {
+              "clause": {
+                "stdout": "contains",
+                "value": "strlen"
+              },
+              "detail": "stdout_len=2649",
+              "held": true
+            }
+          ]
+        ],
+        "exits": [
+          0,
+          0
+        ],
+        "flaky": false,
+        "passed": true,
+        "probe_id": "a959d961876d",
+        "walls_ms": [
+          1786,
+          1667
+        ]
+      },
+      "reason": "probe passes and acceptance fails",
+      "split_predicate": false,
+      "target": "vault",
+      "verdict": "admitted"
+    },
+    {
+      "acceptance_id": "2df52706f923",
+      "category": "wrong",
+      "evidence": "static",
+      "id": "r001-vault-2",
+      "probe_id": "306f713eba5a",
+      "reason": "asserts auto-generated names: sub_1001664",
+      "split_predicate": false,
+      "target": "vault",
+      "verdict": "overspecified"
+    },
+    {
+      "acceptance_id": "b3eb094314e9",
+      "acceptance_result": {
+        "clauses": [
+          [
+            {
+              "clause": {
+                "exit": 0
+              },
+              "detail": "exit=0",
+              "held": true
+            },
+            {
+              "clause": {
+                "stdout": "not_contains",
+                "value": "16778304"
+              },
+              "detail": "stdout_len=2649",
+              "held": false
+            }
+          ],
+          [
+            {
+              "clause": {
+                "exit": 0
+              },
+              "detail": "exit=0",
+              "held": true
+            },
+            {
+              "clause": {
+                "stdout": "not_contains",
+                "value": "16778304"
+              },
+              "detail": "stdout_len=2649",
+              "held": false
+            }
+          ]
+        ],
+        "exits": [
+          0,
+          0
+        ],
+        "flaky": false,
+        "passed": false,
+        "probe_id": "b3eb094314e9",
+        "walls_ms": [
+          1833,
+          1768
+        ]
+      },
+      "category": "confusing",
+      "evidence": "static",
+      "id": "r001-vault-3",
+      "probe_id": "b5dd16701029",
+      "probe_result": {
+        "clauses": [
+          [
+            {
+              "clause": {
+                "exit": 0
+              },
+              "detail": "exit=0",
+              "held": true
+            },
+            {
+              "clause": {
+                "stdout": "contains",
+                "value": "16778304"
+              },
+              "detail": "stdout_len=2649",
+              "held": true
+            }
+          ],
+          [
+            {
+              "clause": {
+                "exit": 0
+              },
+              "detail": "exit=0",
+              "held": true
+            },
+            {
+              "clause": {
+                "stdout": "contains",
+                "value": "16778304"
+              },
+              "detail": "stdout_len=2649",
+              "held": true
+            }
+          ]
+        ],
+        "exits": [
+          0,
+          0
+        ],
+        "flaky": false,
+        "passed": true,
+        "probe_id": "b5dd16701029",
+        "walls_ms": [
+          1475,
+          2119
+        ]
+      },
+      "reason": "probe passes and acceptance fails",
+      "split_predicate": false,
+      "target": "vault",
+      "verdict": "admitted"
+    }
+  ],
+  "schema": "fission-repipe/gate/v1"
+}

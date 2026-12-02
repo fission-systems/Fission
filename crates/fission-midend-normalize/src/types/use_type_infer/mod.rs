@@ -128,6 +128,15 @@ pub fn apply_use_driven_type_infer_pass(func: &mut PreHirFunction) -> bool {
         for binding in func.locals.iter_mut().chain(func.params.iter_mut()) {
             if let Some(constraints_for) = constraints.get(&binding.name) {
                 for constraint in constraints_for {
+                    // A view-derived logical-shift fact yields to any signed
+                    // use of the same binding at that width.
+                    if let UseConstraint::LogicalShiftViewUnsigned { bits } = constraint
+                        && constraints_for.iter().any(|other| {
+                            matches!(other, UseConstraint::Signed { bits: signed } if signed == bits)
+                        })
+                    {
+                        continue;
+                    }
                     if should_skip_pointer_constraint_for_scalar_local(
                         binding,
                         constraint,

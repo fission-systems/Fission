@@ -39,7 +39,11 @@ jobs:
         with:
           toolchain: stable
 
+      # Saved from main only; pull requests and merge candidates restore main's
+      # entry (see ci.yml release-cli for why).
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Install MinGW-w64 (PE smoke fixture)
         run: |

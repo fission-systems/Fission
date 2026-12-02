@@ -23,12 +23,10 @@ fission-signatures = { path = "../fission-signatures" }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 tracing = "0.1"
-metrics = "0.24"
 rustc-hash = "2.1"
 indexmap = "2"
 
 [dev-dependencies]
-insta = { version = "1.47", features = ["yaml"] }
 # Lifts JVM bytecode with the existing spec, as the baseline the typed
 # stack elaboration (#1239) is compared against. Tests only.
 fission-sleigh = { path = "../fission-sleigh" }

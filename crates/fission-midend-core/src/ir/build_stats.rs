@@ -23,6 +23,10 @@ pub struct NirBuildStats {
     pub rendered_code_len: usize,
     #[serde(default)]
     pub invalid_pcode_shape_count: usize,
+    /// Structural IR violations found at stage boundaries that were reported
+    /// but did not fail the function (see `note_boundary_violations`).
+    #[serde(default)]
+    pub ir_invariant_violation_count: usize,
     #[serde(default)]
     pub validated_pcode_op_count: usize,
     #[serde(default)]

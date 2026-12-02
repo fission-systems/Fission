@@ -9,7 +9,9 @@
 #             flags, `mem`, `fault`, `panic`, `decode`), `*`, or a tag:
 #             `~nan` (every differing element, at the instruction's float width,
 #             is NaN on both sides: payloads differ), `~fp16` (the instruction
-#             does half-precision float arithmetic)
+#             does half-precision float arithmetic), `~mtetag` (an MTE tag
+#             instruction, ADDG/SUBG/LDG, whose register differs only in the
+#             allocation tag, bits 59:56)
 #   issue     the GitHub issue tracking the fix
 #
 # The gate fails on a divergence not covered here and on an entry that no
@@ -45,3 +47,11 @@ aarch64 FNMADD ~nan #1397 signalling NaN priority not modelled
 aarch64 FNMSUB ~nan #1397 signalling NaN priority not modelled
 aarch64 FMLAL* ~nan #1397 signalling NaN priority not modelled
 aarch64 FMLSL* ~nan #1397 signalling NaN priority not modelled
+# MTE: the lift keeps the allocation tag (the spec's ShowMemTag=0 form: a plain add,
+# and an empty LDG); the CPU recomputes it, or writes 0 where the process has not
+# enabled tag access. That depends on SCTLR_EL1.ATA0, GCR_EL1 and tag memory, which a
+# test input cannot set. The address bits are still compared. `@host`: a CPU without
+# MTE (Apple silicon) raises SIGILL, so only MTE hosts reproduce it.
+aarch64 ADDG ~mtetag #1474 allocation tag not modelled @host
+aarch64 SUBG ~mtetag #1474 allocation tag not modelled @host
+aarch64 LDG ~mtetag #1474 allocation tag not modelled @host

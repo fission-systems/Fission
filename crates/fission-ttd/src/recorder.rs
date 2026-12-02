@@ -233,26 +233,32 @@ impl TTDRecorder {
         self.snapshots.iter()
     }
 
+    /// Return the current recording status.
     pub fn status(&self) -> RecordingStatus {
         self.status
     }
 
+    /// Return whether the recorder is currently recording.
     pub fn is_recording(&self) -> bool {
         self.status == RecordingStatus::Recording
     }
 
+    /// Return the current step count.
     pub fn step_count(&self) -> u64 {
         self.current_step
     }
 
+    /// Return the number of recorded snapshots.
     pub fn snapshot_count(&self) -> usize {
         self.snapshots.len()
     }
 
+    /// Return the elapsed time since recording started, or `None` if there is no start time.
     pub fn duration(&self) -> Option<std::time::Duration> {
         self.start_time.map(|t| t.elapsed())
     }
 
+    /// Return snapshot statistics aggregated over the recorded snapshots.
     pub fn stats(&self) -> SnapshotStats {
         let count = self.snapshots.len() as u64;
         let memory_bytes: usize = self.snapshots.iter().map(|s| s.memory_usage()).sum();
@@ -291,6 +297,7 @@ impl TTDRecorder {
         dropped
     }
 
+    /// Clear all recorded snapshots and reset the recorder to its idle state.
     pub fn clear(&mut self) {
         self.snapshots.clear();
         self.snapshot_steps.clear();
