@@ -469,6 +469,35 @@ impl Project {
         PathBuf::from(name)
     }
 
+    /// Bring state written by older versions into the shape the validator
+    /// requires, without changing any decision.
+    ///
+    /// Older writers could store a repeated breakpoint address (the history
+    /// tests keep such a state reversible) and an unbounded history. Neither
+    /// is a decision, so reading tolerates both: breakpoint lists, including
+    /// those inside history entries, keep their first occurrence of each
+    /// address in order, and history is trimmed to `limits` the same way a
+    /// new edit trims it. New duplicates are never written: `add_breakpoint`
+    /// refuses them and validation runs before every commit.
+    fn normalize_legacy(&mut self, limits: &ProjectLimits) {
+        fn dedupe(list: &mut Vec<u64>) {
+            let mut seen = BTreeSet::new();
+            list.retain(|addr| seen.insert(*addr));
+        }
+        dedupe(&mut self.breakpoints);
+        for rev in &mut self.history.revisions {
+            for change in &mut rev.changes {
+                if let DecisionChange::Breakpoints { before, after } = change {
+                    dedupe(before);
+                    dedupe(after);
+                }
+            }
+        }
+        if self.history.validate().is_ok() {
+            self.history.trim_to(limits.max_history_revisions);
+        }
+    }
+
     /// Validates structural and budget invariants against `limits` without modifying `self`.
     pub fn validate_with_limits(&self, limits: &ProjectLimits) -> Result<(), ProjectError> {
         let invalid = |reason: String| ProjectError::Validation { path: None, reason };
@@ -699,6 +728,8 @@ impl Project {
                 path: path.to_path_buf(),
                 source,
             })?;
+        let mut project = project;
+        project.normalize_legacy(limits);
         project
             .validate_with_limits(limits)
             .map_err(|err| match err {

@@ -47,3 +47,15 @@ Serialized snapshots and `.fission.json` project files are treated as **untruste
 - `hex_keys::deserialize` rejects duplicate address keys, including mixed encodings of the same address (such as `"0x1000"` and `"4096"`).
 - `Project::validate_with_limits` checks `schema_version` (`1..=SCHEMA_VERSION`), non-empty `binary_hash`, collection/string length limits, breakpoint/watchpoint uniqueness, non-zero/non-overflowing watchpoint spans with at least one access trigger, and `EditHistory` revision/cursor ordering invariants.
 - `Project::apply` runs `validate_with_limits` before applying any name, signature, comment, breakpoint, or watchpoint to a `LoadedBinary`.
+
+## Encoding compatibility notes
+
+- Snapshot format v1 (`FSSN`) payloads are bincode 1.x **varint** (`bincode::options()`);
+  legacy unversioned snapshots written before the envelope are bincode 1.x **fixed-width**
+  (`bincode::serialize` defaults) and are decoded with `.with_fixint_encoding()`.
+  Replacing bincode later needs a format v2 or a byte-compatible encoder for both.
+- `SnapshotLimits::max_decoded_bytes` counts encoded input bytes, not memory; use the page
+  limits for memory bounds.
+- Project history is bounded to `ProjectLimits::max_history_revisions`: a new edit forgets the
+  oldest undo steps, and an older oversized file is trimmed on read. Legacy duplicate
+  breakpoint addresses are deduplicated on read; projects are validated before every write.

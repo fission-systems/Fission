@@ -83,7 +83,7 @@ fn rejects_deeply_nested_hostile_json_and_duplicate_address_keys() {
 fn rejects_invalid_schema_empty_hash_watchpoints_breakpoints_and_history() {
     let dir = tempfile::tempdir().expect("tempdir");
 
-    let cases: [(&str, &str); 7] = [
+    let cases: [(&str, &str); 6] = [
         (
             "schema_zero.fission.json",
             r#"{"schema_version": 0, "binary_hash": "abc"}"#,
@@ -92,10 +92,7 @@ fn rejects_invalid_schema_empty_hash_watchpoints_breakpoints_and_history() {
             "empty_hash.fission.json",
             r#"{"schema_version": 2, "binary_hash": "   "}"#,
         ),
-        (
-            "dup_bp.fission.json",
-            r#"{"schema_version": 2, "binary_hash": "abc", "breakpoints": ["0x1000", "4096"]}"#,
-        ),
+        // Duplicate breakpoints are legacy state, deduplicated on read (see history tests).
         (
             "dup_watch.fission.json",
             r#"{
@@ -198,4 +195,17 @@ fn invalid_project_refuses_apply_without_mutating_binary() {
     assert!(matches!(err, ProjectError::Validation { .. }));
     assert_eq!(binary.functions[0].name, "FUN_00401230");
     assert!(binary.inner().user_comments.is_empty());
+}
+
+#[test]
+fn duplicate_breakpoints_in_an_existing_project_are_deduplicated_on_read() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("dup_bp.fission.json");
+    std::fs::write(
+        &path,
+        r#"{"schema_version": 2, "binary_hash": "abc", "breakpoints": ["0x1000", "4096"]}"#,
+    )
+    .expect("write");
+    let project = Project::read(&path).expect("reads").expect("present");
+    assert_eq!(project.breakpoints, vec![0x1000]);
 }

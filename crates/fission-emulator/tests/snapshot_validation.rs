@@ -1,6 +1,5 @@
 //! Integration tests for emulator snapshot bounds, integrity, and atomic validation (#1174).
 
-use bincode::Options;
 use fission_emulator::MachineState;
 use fission_emulator::arch::ArchInfo;
 use fission_emulator::core::Emulator;
@@ -149,6 +148,21 @@ fn rejects_corrupted_checksum_truncated_trailing_bad_version_and_flags() {
     ));
 }
 
+/// A huge declared map length in a legacy payload must fail as a decode error, never
+/// panic with "capacity overflow" or allocate up front.
+#[test]
+fn rejects_huge_declared_map_length_in_legacy_payload() {
+    let mut legacy = Vec::new();
+    legacy.extend_from_slice(&(1u64 << 63).to_le_bytes());
+    let err = EmulatorSnapshot::from_bytes_with_limits(&legacy, &SnapshotLimits::default())
+        .err()
+        .expect("must reject");
+    assert!(
+        matches!(err, SnapshotValidationError::DecodeFailed(_)),
+        "{err:?}"
+    );
+}
+
 #[test]
 fn rejects_crafted_oom_bincode_length_and_respects_legacy_policy() {
     // Craft an unversioned bincode-looking buffer starting with huge u64 sequence length
@@ -171,7 +185,9 @@ fn rejects_crafted_oom_bincode_length_and_respects_legacy_policy() {
     // Valid legacy raw bincode works when allowed and fails when disallowed.
     let emu = make_emulator(&[0x90]);
     let snap = EmulatorSnapshot::capture(&emu, emu.pc);
-    let legacy_bytes = bincode::options().serialize(&snap).expect("raw serialize");
+    // Exactly what the pre-#1174 `save_to_disk` wrote: `bincode::serialize` with
+    // bincode 1.x defaults (fixed-width integers), not the varint `options()` encoding.
+    let legacy_bytes = bincode::serialize(&snap).expect("raw serialize");
     assert!(!legacy_bytes.starts_with(SNAPSHOT_MAGIC));
 
     EmulatorSnapshot::from_bytes_with_limits(&legacy_bytes, &SnapshotLimits::default())

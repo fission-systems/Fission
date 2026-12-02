@@ -46,6 +46,9 @@ static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SnapshotLimits {
     pub max_file_bytes: u64,
+    /// Bound on the encoded payload bytes bincode will consume. This counts input
+    /// bytes, not resident memory: a 1-byte `None` shadow entry expands to 8 bytes
+    /// in memory, so `max_total_page_bytes` and the page limits are the memory bounds.
     pub max_decoded_bytes: u64,
     pub max_spaces: usize,
     pub max_pages_per_space: usize,
@@ -134,7 +137,7 @@ struct SnapshotEnvelopeV1 {
     metadata: SnapshotMetadata,
 }
 
-/// Legacy raw bincode snapshot representation kept strictly bounded during decode.
+/// Legacy raw bincode snapshot (fixed-width integer encoding) representation kept strictly bounded during decode.
 #[derive(Deserialize)]
 struct RawSnapshotV0 {
     state: MachineState,
@@ -540,11 +543,14 @@ impl EmulatorSnapshot {
 
     /// Restores this snapshot into the given emulator instance.
     ///
-    /// Prefer [`Self::try_restore_into`] when handling untrusted or persisted snapshots.
-    pub fn restore_into(self, emu: &mut Emulator) {
-        if let Err(err) = self.try_restore_into(emu) {
-            panic!("refused to restore invalid snapshot: {err}");
-        }
+    /// The snapshot is validated against the default [`SnapshotLimits`] and the
+    /// target emulator first; on error the emulator is left untouched. This is
+    /// the same operation as [`Self::try_restore_into`].
+    pub fn restore_into(
+        self,
+        emu: &mut Emulator,
+    ) -> std::result::Result<(), SnapshotValidationError> {
+        self.try_restore_into(emu)
     }
 
     /// Encodes this snapshot into the versioned `FSSN` v1 envelope.
@@ -648,7 +654,10 @@ impl EmulatorSnapshot {
             if !limits.allow_legacy_unversioned {
                 return Err(SnapshotValidationError::LegacyDisallowed);
             }
+            // Pre-envelope `save_to_disk` used `bincode::serialize`, i.e. bincode 1.x
+            // *fixed-width* integers; the v1 payload above is varint. Do not unify them.
             let raw: RawSnapshotV0 = bincode::options()
+                .with_fixint_encoding()
                 .with_limit(limits.max_decoded_bytes)
                 .reject_trailing_bytes()
                 .deserialize(bytes)
@@ -821,6 +830,27 @@ fn sha256(data: &[u8]) -> [u8; 32] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn huge_declared_map_length_in_v1_payload_is_a_decode_error_not_a_panic() {
+        // varint marker 253 + u64 length 2^63 for the first map, then no entries.
+        let mut payload = vec![253u8];
+        payload.extend_from_slice(&(1u64 << 63).to_le_bytes());
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(SNAPSHOT_MAGIC);
+        bytes.extend_from_slice(&SNAPSHOT_FORMAT_VERSION.to_le_bytes());
+        bytes.extend_from_slice(&0u32.to_le_bytes());
+        bytes.extend_from_slice(&(payload.len() as u64).to_le_bytes());
+        bytes.extend_from_slice(&sha256(&payload));
+        bytes.extend_from_slice(&payload);
+        let err = EmulatorSnapshot::from_bytes_with_limits(&bytes, &SnapshotLimits::default())
+            .err()
+            .expect("must reject");
+        assert!(
+            matches!(err, SnapshotValidationError::DecodeFailed(_)),
+            "{err:?}"
+        );
+    }
 
     #[test]
     fn sha256_matches_nist_vectors() {

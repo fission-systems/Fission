@@ -231,6 +231,9 @@ pub fn run(args: DbArgs) -> Result<()> {
             if size == 0 {
                 bail!("a watchpoint needs at least one byte (--size)");
             }
+            if !read && no_write {
+                bail!("a watchpoint must trigger on something: use --read, or drop --no-write");
+            }
             let watch = fission_project::Watch {
                 address: addr,
                 size,

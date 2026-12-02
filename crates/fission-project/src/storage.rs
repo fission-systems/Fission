@@ -1023,6 +1023,10 @@ impl ProjectLock {
         precondition: CommitPrecondition,
     ) -> Result<CommitReceipt, ProjectError> {
         project.history.validate()?;
+        // Never persist what the reader would reject: a file the next read
+        // refuses is worse than a failed write, which still leaves the old
+        // project intact.
+        project.validate_with_limits(&crate::ProjectLimits::default())?;
         let fail = |source| ProjectError::Write {
             path: self.path.clone(),
             source,
