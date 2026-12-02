@@ -85,6 +85,23 @@ impl PcodeOptimizer {
         self
     }
 
+    /// Mark compiler-spec byte ranges in register space live on function exit.
+    #[must_use]
+    pub fn with_register_live_out_ranges(self, ranges: &[(u64, u32)]) -> Self {
+        self.with_live_out_varnodes(
+            ranges
+                .iter()
+                .map(|&(offset, size)| Varnode {
+                    space_id: crate::space::REGISTER_SPACE_ID,
+                    offset,
+                    size,
+                    is_constant: false,
+                    constant_val: 0,
+                })
+                .collect(),
+        )
+    }
+
     /// Let dead-code elimination consult `registry` for `CallOther` ops.
     ///
     /// The registry's own scope (language + `.sla` version) is the scope every op is checked
