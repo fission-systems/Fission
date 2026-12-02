@@ -1,15 +1,24 @@
 //! Dead code elimination for Pcode operations
 //!
-//! Removes operations whose outputs are never used, except for operations
-//! with side effects (stores, calls, returns, branches).
+//! Removes operations whose outputs are temporaries nothing reads, and keeps
+//! operations with side effects (stores, calls, returns, branches).
+//!
+//! "Nothing in the function reads it" makes a definition dead only for
+//! storage nothing outside the function can read: the function's unique
+//! space. A register is also read by the caller after `RETURN` (the return
+//! value, the stack pointer, callee-saved registers), by a callee at
+//! `CALL`/`CALLIND` (register arguments) and by the target of a tail branch.
+//! A raw lift names none of those reads -- its `RETURN` takes only the return
+//! address and its `CALL` only the target -- so deleting unread register
+//! writes turned x86-64 `mov eax, 5; ret` into `return;` and dropped the
+//! `mov edi, 5` before `call`. The optimizer has no calling-convention model
+//! to name those reads with, so register writes stay and the NIR builder,
+//! which already sees un-optimized lifts on the default path, decides what is
+//! dead.
 
-use super::function_unique_space_id;
+use super::{function_unique_space_id, is_temp_varnode};
 use crate::pcode::{
     CheckedIntrinsicOutcome, IntrinsicRegistry, IntrinsicScope, PcodeFunction, PcodeOpcode, Varnode,
-};
-use crate::space::{
-    REGISTER_SPACE_ID, RUST_SLEIGH_ALT_REGISTER_SPACE_ID, RUST_SLEIGH_REGISTER_SPACE_ID,
-    RUST_SLEIGH_UNIQUE_SPACE_ID, UNIQUE_SPACE_ID,
 };
 use std::collections::HashMap;
 
@@ -18,27 +27,18 @@ pub struct DeadCodeEliminator {
     // Can add configuration or statistics here later
 }
 
-/// Whether writing `out` is an observable memory effect (e.g., direct RAM write)
-/// rather than a local register or unique temporary definition.
+/// Whether a write to `out` can be read outside this function, so that no
+/// reader inside it does not make the write dead.
 ///
-/// Uses [`function_unique_space_id`] so space 3 is preserved as RAM under
-/// Rust-Sleigh numbering and space 0 (non-constant RAM) is preserved under
-/// legacy numbering; when numbering is ambiguous (`None`), writes are
-/// conservatively kept.
+/// Only temporaries of the function's unique space ([`function_unique_space_id`])
+/// are private to it: registers and RAM are observable (see the module docs).
+/// Space 3 is RAM under Rust-Sleigh numbering and unique under legacy
+/// numbering, so when the numbering is ambiguous (`None`) every write is kept.
 fn output_has_observable_effect(out: &Varnode, unique_space_id: Option<u64>) -> bool {
     if out.is_constant {
         return false;
     }
-    match unique_space_id {
-        Some(RUST_SLEIGH_UNIQUE_SPACE_ID) => !matches!(
-            out.space_id,
-            RUST_SLEIGH_UNIQUE_SPACE_ID
-                | RUST_SLEIGH_REGISTER_SPACE_ID
-                | RUST_SLEIGH_ALT_REGISTER_SPACE_ID
-        ),
-        Some(UNIQUE_SPACE_ID) => !matches!(out.space_id, UNIQUE_SPACE_ID | REGISTER_SPACE_ID),
-        _ => true,
-    }
+    unique_space_id.is_none_or(|unique| !is_temp_varnode(out, unique))
 }
 
 fn is_varnode_used(used_ranges_by_space: &HashMap<u64, Vec<(u64, u64)>>, out: &Varnode) -> bool {
@@ -114,7 +114,7 @@ impl DeadCodeEliminator {
 
         let unique_space_id = function_unique_space_id(func);
 
-        // Remove operations with unused outputs or preserve observable memory writes
+        // Remove unread temporaries; keep writes observable outside the function.
         for block in &mut func.blocks {
             let original_len = block.ops.len();
 
@@ -165,6 +165,10 @@ mod tests {
         ImplementationAvailability, IntrinsicDeclaration, IntrinsicEffects, IntrinsicIdentity,
         IntrinsicScope, IntrinsicSignature, IntrinsicValueKind, IntrinsicWidthConstraint,
         OperandDecl, PcodeBasicBlock, PcodeOp, SemanticProvenance,
+    };
+    use crate::space::{
+        REGISTER_SPACE_ID, RUST_SLEIGH_REGISTER_SPACE_ID, RUST_SLEIGH_UNIQUE_SPACE_ID,
+        UNIQUE_SPACE_ID,
     };
     use std::collections::BTreeMap;
 
