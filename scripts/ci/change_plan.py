@@ -25,6 +25,7 @@ DEBUGGER = (
 RELEASE = (
     ".github/workflows/cd.yml", ".github/workflows/release-",
     "scripts/release/", "install.sh", ".github/scripts/check_decomp_output.py", ".github/actions/setup-utils/",
+    "packaging/",
 )
 METADATA = {"deny.toml", "licenserc.yaml", ".github/dependabot.yml", ".github/licenserc.yaml"}
 # Files that change which advisories apply. Anything else leaves the advisory

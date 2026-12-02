@@ -204,9 +204,191 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  # The Scoop manifest (a bucket repository pulls it from the latest release
+  # with its own token, like the Homebrew tap) and the three winget manifests
+  # (for a PR to microsoft/winget-pkgs). Both install the zip as is; Scoop's
+  # shim and winget's portable link start bin\fission_cli.exe inside it.
+  # The smoke installs from a local server: Scoop for real, winget by its
+  # own `validate` plus the portable layout it creates (package directory
+  # and a symlink in Links), since `winget install --manifest` is not
+  # available on every runner image.
+  windows-manifests:
+    name: Scoop and winget manifests
+    needs: [build-packages]
+    runs-on: windows-latest
+    timeout-minutes: 40
+    env:
+      # ScoopInstaller/Install's install.ps1 at a fixed commit, digest-checked.
+      # It installs Scoop itself from Scoop's master branch.
+      SCOOP_INSTALLER_COMMIT: e983215f03f87e63e341337fe106fb5fc9c35bd1
+      SCOOP_INSTALLER_SHA256: 4d2e09ddc6deba5268dc8125f5234c16327cc3f39b104172e91fe3838ac9c639
+      FIXTURE: crates/fission-sleigh/testdata/a64_csel_select.so
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ inputs.source_sha }}
+          persist-credentials: false
+          sparse-checkout: |
+            scripts/release
+            crates/fission-sleigh/testdata
+          sparse-checkout-cone-mode: false
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: dist-x86_64-pc-windows-msvc
+          path: archive
+
+      - name: Render manifests
+        shell: bash
+        run: |
+          set -euo pipefail
+          python scripts/release/render_windows_manifests.py "${RELEASE_TAG}" archive dist
+          python scripts/release/render_windows_manifests.py "${RELEASE_TAG}" archive local \
+            --base-url http://127.0.0.1:8765
+          # Scoop names an app after its manifest's file name.
+          mv local/fission-cli.scoop.json local/fission-cli.json
+          mkdir winget-local
+          mv local/FissionSystems.FissionCli*.yaml winget-local/
+          (cd dist && for f in *; do sha256sum "$f" > "$f.sha256"; done)
+
+      - name: Serve the archive locally
+        shell: pwsh
+        run: |
+          Start-Process python -ArgumentList '-m', 'http.server', '8765', '--bind', '127.0.0.1', '--directory', 'archive' -WindowStyle Hidden
+          for ($i = 0; $i -lt 30; $i++) {
+            try { Invoke-WebRequest -UseBasicParsing -Method Head http://127.0.0.1:8765/fission-x86_64-pc-windows-msvc.zip | Out-Null; exit 0 } catch { Start-Sleep 1 }
+          }
+          throw 'local server did not start'
+
+      - name: Scoop install
+        shell: pwsh
+        run: |
+          $installer = Join-Path $env:RUNNER_TEMP 'install-scoop.ps1'
+          Invoke-WebRequest -UseBasicParsing -OutFile $installer `
+            "https://raw.githubusercontent.com/ScoopInstaller/Install/$env:SCOOP_INSTALLER_COMMIT/install.ps1"
+          if ((Get-FileHash $installer -Algorithm SHA256).Hash -ne $env:SCOOP_INSTALLER_SHA256.ToUpper()) {
+            throw 'install.ps1 digest mismatch'
+          }
+          & $installer -RunAsAdmin
+          $shims = Join-Path $env:USERPROFILE 'scoop\shims'
+          $env:PATH = "$shims;$env:PATH"
+          scoop install (Resolve-Path local\fission-cli.json)
+          if ($LASTEXITCODE -ne 0) { throw "scoop install failed ($LASTEXITCODE)" }
+          scoop list fission-cli
+          Add-Content $env:GITHUB_PATH $shims
+
+      - name: Scoop smoke
+        shell: bash
+        run: |
+          set -euo pipefail
+          home=$(cygpath -u "$USERPROFILE")
+          version=$(python -c 'import json; print(json.load(open("local/fission-cli.json"))["version"])')
+          sh scripts/release/smoke_installed.sh "$home/scoop/shims/fission_cli.exe" "$FIXTURE" \
+            "$home/scoop/apps/fission-cli/$version/share/fission"
+
+      - name: Scoop uninstall
+        shell: pwsh
+        run: |
+          scoop uninstall fission-cli
+          if ($LASTEXITCODE -ne 0) { throw "scoop uninstall failed ($LASTEXITCODE)" }
+          if (Test-Path (Join-Path $env:USERPROFILE 'scoop\apps\fission-cli')) { throw 'apps\fission-cli left behind' }
+
+      - name: winget validate and portable layout
+        shell: pwsh
+        run: |
+          if (Get-Command winget -ErrorAction SilentlyContinue) {
+            $check = Join-Path $env:RUNNER_TEMP 'winget-published'
+            New-Item -ItemType Directory -Force $check | Out-Null
+            Copy-Item dist\FissionSystems.FissionCli*.yaml $check
+            winget validate --manifest $check
+            if ($LASTEXITCODE -ne 0) { throw "winget validate failed ($LASTEXITCODE)" }
+          } else {
+            Write-Output '::notice title=winget::winget is not on this runner image; manifests checked by the layout smoke only.'
+          }
+          # What winget does for a zip with a portable nested installer:
+          # unpack into Packages\<id>, link Links\<alias>.exe to the file.
+          $pkg = Join-Path $env:RUNNER_TEMP 'WinGet\Packages\FissionSystems.FissionCli'
+          $links = Join-Path $env:RUNNER_TEMP 'WinGet\Links'
+          New-Item -ItemType Directory -Force $pkg, $links | Out-Null
+          Expand-Archive archive\fission-x86_64-pc-windows-msvc.zip -DestinationPath $pkg
+          $rel = (Select-String -Path dist\FissionSystems.FissionCli.installer.yaml -Pattern 'RelativeFilePath: (.+)$').Matches[0].Groups[1].Value
+          New-Item -ItemType SymbolicLink -Path (Join-Path $links 'fission_cli.exe') -Target (Join-Path $pkg $rel) | Out-Null
+          "WINGET_PKG=$pkg" | Add-Content $env:GITHUB_ENV
+          "WINGET_LINKS=$links" | Add-Content $env:GITHUB_ENV
+
+      - name: winget portable smoke
+        shell: bash
+        run: |
+          set -euo pipefail
+          sh scripts/release/smoke_installed.sh "$(cygpath -u "$WINGET_LINKS")/fission_cli.exe" "$FIXTURE" \
+            "$(cygpath -u "$WINGET_PKG")/fission-x86_64-pc-windows-msvc/share/fission"
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: dist-windows-manifests
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
+
+  # ghcr.io/fission-systems/fission, from the Linux archives with a COPY-only
+  # Dockerfile. Built and smoked here per architecture on its own runner;
+  # release-tag.yml pushes the multi-platform image only when the repository
+  # variable FISSION_PUBLISH_GHCR is 'true'.
+  container:
+    name: Container image (${{ matrix.arch }})
+    needs: [build-packages]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-22.04
+            arch: amd64
+            target: x86_64-unknown-linux-gnu
+          - os: ubuntu-22.04-arm
+            arch: arm64
+            target: aarch64-unknown-linux-gnu
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ inputs.source_sha }}
+          persist-credentials: false
+          sparse-checkout: |
+            scripts/release
+            packaging/container
+            crates/fission-sleigh/testdata
+          sparse-checkout-cone-mode: false
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: dist-${{ matrix.target }}
+          path: dist
+
+      - name: Build
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash scripts/release/container_context.sh dist ctx "${{ matrix.arch }}"
+          docker build --platform "linux/${{ matrix.arch }}" -f packaging/container/Dockerfile \
+            -t fission:dryrun ctx
+          docker image ls fission:dryrun
+
+      - name: Smoke
+        shell: bash
+        run: |
+          set -euo pipefail
+          # As a user runs it: the caller's files mounted read-only at /work.
+          docker run --rm -v "$PWD/crates/fission-sleigh/testdata:/work:ro" fission:dryrun \
+            decomp a64_csel_select.so --name sel_two | tee decomp.txt
+          grep -q "sel_two" decomp.txt
+          docker run --rm -e FISSION_BUILD_TAG -v "$PWD:/src:ro" --entrypoint sh fission:dryrun \
+            /src/scripts/release/smoke_installed.sh /usr/local/bin/fission_cli \
+            /src/crates/fission-sleigh/testdata/a64_csel_select.so /usr/local/share/fission
+
   resources-and-formula:
     name: Resource bundle & Homebrew formula
-    needs: [build-packages]
+    needs: [build-packages, windows-manifests, container]
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -270,6 +452,10 @@ jobs:
             fission-resources.tar.gz
             fission-cli.rb
             fission_cli-x86_64-unknown-linux-gnu
+            fission-cli.scoop.json
+            FissionSystems.FissionCli.yaml
+            FissionSystems.FissionCli.installer.yaml
+            FissionSystems.FissionCli.locale.en-US.yaml
           )
           cd dist
           for asset in "${targets[@]}"; do
