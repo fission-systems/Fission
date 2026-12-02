@@ -30,6 +30,18 @@ binaries in sha256 order (freshbench_corpus.py), LIMIT functions each (`decomp -
 decompile worker, no per-function timeout, and static. That bounds the cost: under valgrind one run of 40 functions took
 25-76 s, and start-up alone (load, SLEIGH frontend) is ~3.7e9 instructions,
 which stays in the count on purpose -- it is paid on every CLI call. Linux only.
+
+Each run has no per-function time limit (`--timeout-ms 0`). The default
+limit is 30 s of wall clock, which valgrind's slowdown turns into a cut-off
+for functions the native CLI finishes: they were abandoned at a point set by
+the runner's speed, and one binary's count moved between 25e9 and 40e9 on the
+same commit, with different output each time. Without the limit every run
+decompiles the same thing, and the count is the work the native CLI does.
+
+That also makes the runs independent of each other's speed, so default_jobs()
+of them run at once (4 on a 4-vCPU runner). Measured on one CLI standing in
+for both base and head: the step took ~16 min instead of ~42, and base and
+head differed by at most 0.9% on any binary (serial: up to 2.4%).
 """
 
 from __future__ import annotations
@@ -40,6 +52,7 @@ import os
 import subprocess
 import sys
 import tempfile
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 import freshbench_corpus as corpus
@@ -48,6 +61,20 @@ RUNS = 2
 BINARIES = 6
 LIMIT = 15
 THRESHOLD = 0.03
+# Peak RSS of one valgrind run was at most 3.05 GB (warm-ups, which compile
+# the SLEIGH frontend); a 4-vCPU runner has ~14.3 GiB available.
+RUN_MEMORY = 3.5 * 2**30
+
+
+def default_jobs() -> int:
+    """Runs at a time: one per CPU, as many as fit in available memory."""
+    cpus = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else os.cpu_count() or 1
+    try:
+        with open("/proc/meminfo") as meminfo:
+            available = next(int(line.split()[1]) * 1024 for line in meminfo if line.startswith("MemAvailable:"))
+    except (OSError, StopIteration, ValueError):
+        return 1
+    return max(1, min(cpus, int(available // RUN_MEMORY)))
 
 
 def instructions(cli: Path, binary: Path, resources: Path, cache: Path | None = None) -> int:
@@ -95,8 +122,27 @@ def require_complete(output: bytes, binary: Path) -> None:
 
 
 def cost(cli: Path, binary: Path, resources: Path, runs: int = RUNS, cache: Path | None = None) -> int:
-    instructions(cli, binary, resources, cache)  # warm-up, discarded
-    return min(instructions(cli, binary, resources, cache) for _ in range(runs))
+    return costs([(cli, binary, resources, cache)], runs=runs, jobs=1)[0]
+
+
+def costs(tasks: list[tuple], runs: int = RUNS, jobs: int = 1) -> list[int]:
+    """cost() of each (cli, binary, resources, cache) task, `jobs` valgrind runs at a time.
+
+    A task's measured runs start only after its own warm-up has finished, so
+    they find the SLEIGH frontend it compiled; the cache writes by rename, so
+    two warm-ups of one CLI and architecture can run side by side.
+    """
+    pool = ThreadPoolExecutor(max_workers=jobs)
+    try:
+        warm_ups = {pool.submit(instructions, *task): i for i, task in enumerate(tasks)}
+        measured: dict[int, list] = {}
+        for warm_up in as_completed(warm_ups):
+            warm_up.result()  # discarded; raises if the run failed
+            i = warm_ups[warm_up]
+            measured[i] = [pool.submit(instructions, *tasks[i]) for _ in range(runs)]
+        return [min(run.result() for run in measured[i]) for i in range(len(tasks))]
+    finally:
+        pool.shutdown(wait=True, cancel_futures=True)
 
 
 def compare(rows: list[dict], threshold: float = THRESHOLD) -> dict:
@@ -116,8 +162,9 @@ def markdown(report: dict, title: str) -> str:
     for r in report["rows"]:
         delta = (r["head"] - r["base"]) / r["base"] if r["base"] else 0.0
         lines.append(f"| `{r['binary']}` | {r['functions']} | {r['base']:,} | {r['head']:,} | {delta:+.2%} |")
-    lines += ["", "Instructions executed under valgrind cachegrind, one decompile worker, no per-function timeout, minimum of "
-              f"{RUNS} runs after a warm-up; identical runs differ by up to ~1.3%."]
+    lines += ["", "Instructions executed under valgrind cachegrind, one decompile worker per CLI, no per-function "
+              f"time limit, minimum of {RUNS} runs after a warm-up; independent measurements are bounded by CPU "
+              "and memory, and identical CLIs differ by up to ~0.9% per binary."]
     return "\n".join(lines) + "\n"
 
 
@@ -129,6 +176,7 @@ def main() -> int:
     parser.add_argument("--base-resources", type=Path)
     parser.add_argument("--head-resources", type=Path)
     parser.add_argument("--binaries", type=int, default=BINARIES)
+    parser.add_argument("--jobs", type=int, help="valgrind runs at a time (default: default_jobs())")
     parser.add_argument("--title", default="Decompile cost (instructions executed)")
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--fail-on-regression", action="store_true")
@@ -137,13 +185,16 @@ def main() -> int:
     head_resources = args.head_resources or corpus.REPO / "utils"
     base_resources = args.base_resources or head_resources
     caches = Path(tempfile.mkdtemp(prefix="speed-sleigh-cache-"))
-    rows = []
     entries = sorted(corpus.stripped(corpus.manifest(args.data)), key=lambda e: e["sha256"])[: args.binaries]
+    tasks = []
     for entry in entries:
         binary = corpus.fetch(entry, args.data)
-        row = {"binary": entry["path"], "functions": LIMIT,
-               "base": cost(args.base_cli, binary, base_resources, cache=caches / "base"),
-               "head": cost(args.head_cli, binary, head_resources, cache=caches / "head")}
+        tasks += [(args.base_cli, binary, base_resources, caches / "base"),
+                  (args.head_cli, binary, head_resources, caches / "head")]
+    counts = costs(tasks, jobs=args.jobs or default_jobs())
+    rows = []
+    for i, entry in enumerate(entries):
+        row = {"binary": entry["path"], "functions": LIMIT, "base": counts[2 * i], "head": counts[2 * i + 1]}
         rows.append(row)
         print(f"{row['binary']}: {row['base']:,} -> {row['head']:,}", flush=True)
     report = compare(rows)
