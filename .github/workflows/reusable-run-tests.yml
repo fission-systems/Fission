@@ -66,6 +66,14 @@ on:
         required: false
         default: false
         description: "Compile alternate CLI feature configurations when the CLI is affected"
+      partitions:
+        type: number
+        required: false
+        default: 1
+        description: >-
+          With parallel_lanes, split nextest over this many "core" jobs
+          (1 or 2; `--partition count:K/N`). The caller decides from the
+          selected packages (scripts/ci/select_affected_crates.py).
       evidence_name:
         type: string
         required: false
@@ -100,13 +108,20 @@ env:
 jobs:
   test:
     # The single-lane job keeps its historical name.
-    name: ${{ matrix.lane == 'all' && 'test' || format('test ({0})', matrix.lane) }}
+    name: ${{ matrix.lane == 'all' && 'test' || matrix.part && format('test ({0} {1}/2)', matrix.lane, matrix.part) || format('test ({0})', matrix.lane) }}
     runs-on: ${{ inputs.os }}
     timeout-minutes: ${{ inputs.timeout_minutes }}
     strategy:
       fail-fast: false
+      # With parallel lanes and partitions: 2, nextest's tests are split over
+      # two "core" jobs (`--partition count:K/2`). On 2026-12-01/02 the slow
+      # third of Linux core jobs (10-17 min, the Fast Gate's critical path)
+      # spent 290-513 s running tests against 216-416 s compiling them, and
+      # the run is CPU-bound (809 test-seconds in 209 s on 4 vCPUs), so a
+      # second runner halves the larger half. Each part compiles the same
+      # tests, which is why small sets stay in one job.
       matrix:
-        lane: ${{ fromJSON(inputs.parallel_lanes && '["core","extras"]' || '["all"]') }}
+        include: ${{ fromJSON(!inputs.parallel_lanes && '[{"lane":"all"}]' || inputs.partitions == 2 && '[{"lane":"core","part":1},{"lane":"core","part":2},{"lane":"extras"}]' || '[{"lane":"core"},{"lane":"extras"}]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -135,6 +150,15 @@ jobs:
           # cache entry and discarding the loser's artifacts.
           shared-key: fission-test-${{ runner.os }}-${{ inputs.profile }}${{ matrix.lane == 'extras' && '-extras' || '' }}
           cache-on-failure: true
+          # Saved from main only (pushes and the scheduled Heavy runs). On
+          # 2026-12-02 the repository cache was at 12-14 GB of 10 GB and a new
+          # entry was evicted within 40 min: 15 of 41 main merges in 30 h
+          # changed Cargo.lock, and each new lock hash made every pull request
+          # and merge-queue entry save its own 0.36-0.73 GB copy, which only it
+          # could read (a merge-queue ref is deleted after the merge). Pull
+          # requests restore main's newest entry by prefix; sccache still
+          # shares compiled crates across refs.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Install cargo-nextest
         # The extras lane runs nextest only through feature_suite.sh: the
@@ -177,6 +201,7 @@ jobs:
           FEATURES: ${{ inputs.features }}
           RETRIES: ${{ inputs.retries }}
           PROFILE: ${{ inputs.profile }}
+          PARTITION: ${{ matrix.part && format('{0}/2', matrix.part) || '' }}
         run: bash scripts/ci/test_crates.sh nextest
 
       # Doctests: nextest does not run doctests — run once with multi -p
@@ -272,7 +297,7 @@ jobs:
         if: ${{ always() && inputs.evidence_name != '' && matrix.lane != 'extras' && github.event_name != 'pull_request' }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: defect-evidence-junit-${{ inputs.evidence_name }}-${{ matrix.lane }}
+          name: defect-evidence-junit-${{ inputs.evidence_name }}-${{ matrix.lane }}${{ matrix.part && format('-{0}', matrix.part) || '' }}
           path: target/nextest/ci/*.xml
           if-no-files-found: ignore
           retention-days: 14
