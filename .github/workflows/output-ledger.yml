@@ -69,12 +69,9 @@ jobs:
           shared-key: fission-output-diff-${{ runner.os }}
       - name: Build the CLI
         run: cargo build --locked --release -p fission-cli
-      - name: Build the pinned scorer
-        run: |
-          set -euo pipefail
-          commit="$(python3 -c 'import sys; sys.path.insert(0, "scripts/ci"); import freshbench_corpus as c; print(c.FRESHBENCH_COMMIT)')"
-          cargo install --locked --git https://github.com/fission-systems/freshbench --rev "$commit" \
-            --root "$RUNNER_TEMP/freshbench-tool" freshbench
+      - uses: ./.github/actions/freshbench-scorer
+        with:
+          root: ${{ runner.temp }}/freshbench-tool
       - name: Install valgrind
         run: |
           set -euo pipefail

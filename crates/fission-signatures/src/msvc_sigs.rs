@@ -98,7 +98,7 @@ pub fn load_msvc_signatures(signatures: &mut Vec<FunctionSignature>) {
         let pattern = match try_crt_pattern_to_vec(&item.pattern, &item.mask) {
             Ok(p) => p,
             Err(e) => {
-                log::warn!("Skipping invalid CRT signature {}: {e}", item.name);
+                tracing::warn!("Skipping invalid CRT signature {}: {e}", item.name);
                 continue;
             }
         };

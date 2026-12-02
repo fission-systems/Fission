@@ -4,8 +4,11 @@
 //! can hold at a given address, enabling jump-table resolution, read/write xref refinement,
 //! and constant propagation without full decompilation.
 
+use fission_pcode_ir::block_cfg::{ReachableSccCondensation, compute_reachable_scc_condensation};
 use fission_pcode_ir::{PcodeFunction, PcodeOpcode, Varnode};
 use rustc_hash::{FxHashMap, FxHashSet, FxHasher};
+use std::cmp::Reverse;
+use std::collections::BinaryHeap;
 use std::hash::{Hash, Hasher};
 
 /// Represents the known possible states of a value during analysis.
@@ -215,6 +218,71 @@ fn hash_vsa_fact(fact: &VsaFact) -> u64 {
     hasher.finish()
 }
 
+/// Resource bounds enforced by [`ValueSetAnalyzer::analyze_with_budget`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VsaWorkBudget {
+    /// Maximum total basic-block transfers (`first_visits + repeat_transfers`).
+    pub max_block_transfers: usize,
+    /// Maximum repeat basic-block transfers inside cyclic SCCs.
+    pub max_repeat_transfers: usize,
+    /// Maximum outgoing CFG edge relaxations.
+    pub max_edge_relaxations: usize,
+}
+
+impl Default for VsaWorkBudget {
+    fn default() -> Self {
+        Self {
+            max_block_transfers: 100_000,
+            max_repeat_transfers: 10_000,
+            max_edge_relaxations: 250_000,
+        }
+    }
+}
+
+/// Reason why VSA terminated before reaching a fixed point across all reachable blocks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VsaIncompleteReason {
+    EmptyFunction,
+    BlockTransferBudgetExhausted,
+    RepeatTransferBudgetExhausted,
+    EdgeRelaxationBudgetExhausted,
+}
+
+/// Explicit completion outcome of [`ValueSetAnalyzer::analyze_with_budget`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VsaAnalysisStatus {
+    Converged,
+    Incomplete(VsaIncompleteReason),
+}
+
+impl VsaAnalysisStatus {
+    pub fn is_converged(&self) -> bool {
+        matches!(self, Self::Converged)
+    }
+}
+
+/// Deterministic work accounting for one [`ValueSetAnalyzer`] execution.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct VsaWorkStats {
+    pub total_blocks: usize,
+    pub reachable_blocks: usize,
+    pub reachable_edges: usize,
+    pub scc_count: usize,
+    pub cyclic_scc_count: usize,
+    pub first_visits: u64,
+    pub repeat_transfers: u64,
+    pub edge_relaxations: u64,
+    pub state_changes: u64,
+    pub ops_evaluated: u64,
+    pub estimated_memory_bytes: usize,
+}
+
+impl VsaWorkStats {
+    pub fn total_transfers(&self) -> u64 {
+        self.first_visits + self.repeat_transfers
+    }
+}
+
 /// Computes Value Set Analysis over a Pcode function.
 #[derive(Default)]
 pub struct ValueSetAnalyzer {
@@ -226,11 +294,25 @@ pub struct ValueSetAnalyzer {
     fact_index: FxHashMap<u64, FactBucket>,
     /// Instrumentation for total emissions, duplicates suppressed, and equality comparisons.
     fact_stats: VsaFactStats,
+    /// Work accounting for the most recent analysis run.
+    work_stats: VsaWorkStats,
+    /// Explicit convergence/incompleteness status for the most recent run.
+    last_status: Option<VsaAnalysisStatus>,
 }
 
 impl ValueSetAnalyzer {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Return work accounting recorded during the most recent analysis call.
+    pub fn work_stats(&self) -> VsaWorkStats {
+        self.work_stats
+    }
+
+    /// Return whether the most recent analysis converged or hit a limit.
+    pub fn last_status(&self) -> Option<VsaAnalysisStatus> {
+        self.last_status
     }
 
     /// Return extracted facts in deterministic insertion order.
@@ -372,60 +454,243 @@ impl ValueSetAnalyzer {
         xrefs
     }
 
-    /// Analyzes a single PcodeFunction and populates abstract states.
+    /// Analyzes a single PcodeFunction and populates abstract states using the default work budget.
     pub fn analyze(&mut self, function: &PcodeFunction) -> bool {
+        self.analyze_with_budget(function, VsaWorkBudget::default())
+            .is_converged()
+    }
+
+    /// Analyzes a single [`PcodeFunction`] by scheduling reachable SCCs in topological
+    /// condensation order and iterating cyclic SCCs with a deterministic intra-SCC RPO worklist.
+    ///
+    /// First-time block evaluations, repeat cyclic transfers, and edge relaxations are accounted
+    /// separately under `budget`, and incomplete runs are explicitly distinguished from fixed-point
+    /// convergence.
+    pub fn analyze_with_budget(
+        &mut self,
+        function: &PcodeFunction,
+        budget: VsaWorkBudget,
+    ) -> VsaAnalysisStatus {
+        self.block_states.clear();
+        self.work_stats = VsaWorkStats {
+            total_blocks: function.blocks.len(),
+            ..VsaWorkStats::default()
+        };
+
         if function.blocks.is_empty() {
-            return false;
+            let status = VsaAnalysisStatus::Incomplete(VsaIncompleteReason::EmptyFunction);
+            self.last_status = Some(status);
+            return status;
         }
 
-        let mut worklist: FxHashSet<usize> = FxHashSet::default();
-        worklist.insert(0);
+        let n = function.blocks.len();
+        let mut adj: Vec<Vec<usize>> = Vec::with_capacity(n);
+        let mut seen_succ = FxHashSet::default();
+        for block in &function.blocks {
+            seen_succ.clear();
+            let mut row = Vec::new();
+            for &succ in &block.successors {
+                let s = succ as usize;
+                if s < n && seen_succ.insert(s) {
+                    row.push(s);
+                }
+            }
+            adj.push(row);
+        }
+
+        let condensation = compute_reachable_scc_condensation(n, 0, &adj);
+        self.work_stats.reachable_blocks = condensation.reachable_nodes;
+        self.work_stats.reachable_edges = condensation.reachable_edges;
+        self.work_stats.scc_count = condensation.components.len();
+        self.work_stats.cyclic_scc_count = condensation
+            .components
+            .iter()
+            .filter(|comp| comp.is_cyclic)
+            .count();
+
         self.block_states.insert(0, ValueState::default());
+        let mut visited = vec![false; n];
+        let mut local_rpo = vec![0usize; n];
+        let mut scc_heap: BinaryHeap<Reverse<usize>> = BinaryHeap::new();
+        let mut in_worklist: Vec<bool> = Vec::new();
 
-        let mut iteration_count = 0;
+        for (comp_idx, component) in condensation.components.iter().enumerate() {
+            if !component.is_cyclic {
+                let Some(&block_idx) = component.nodes.first() else {
+                    continue;
+                };
+                if !self.block_states.contains_key(&block_idx) {
+                    continue;
+                }
+                if self.work_stats.total_transfers() >= budget.max_block_transfers as u64 {
+                    return self.finish_incomplete(
+                        VsaIncompleteReason::BlockTransferBudgetExhausted,
+                        &adj,
+                        &condensation,
+                        visited.len(),
+                        local_rpo.len(),
+                    );
+                }
+                visited[block_idx] = true;
+                self.work_stats.first_visits += 1;
 
-        while let Some(&block_idx) = worklist.iter().next() {
-            worklist.remove(&block_idx);
-            iteration_count += 1;
-            if iteration_count > 10000 {
-                // Failsafe
-                return false;
-            }
-
-            let Some(block) = function.blocks.get(block_idx) else {
+                if let Some(reason) =
+                    self.transfer_and_propagate(function, &adj, block_idx, budget, |_, _| {})
+                {
+                    return self.finish_incomplete(
+                        reason,
+                        &adj,
+                        &condensation,
+                        visited.len(),
+                        local_rpo.len(),
+                    );
+                }
                 continue;
-            };
-
-            let mut state = self
-                .block_states
-                .get(&block_idx)
-                .cloned()
-                .unwrap_or_default();
-
-            for op in &block.ops {
-                self.evaluate_op(&mut state, op);
             }
 
-            // Propagate to successors
-            for &succ_idx in &block.successors {
-                let succ_idx = succ_idx as usize;
-                if succ_idx < function.blocks.len() {
-                    if let Some(next_state) = self.block_states.get_mut(&succ_idx) {
-                        if next_state.merge(&state) {
-                            worklist.insert(succ_idx);
-                        }
-                    } else {
-                        self.block_states.insert(succ_idx, state.clone());
-                        worklist.insert(succ_idx);
+            let comp_len = component.nodes.len();
+            in_worklist.clear();
+            in_worklist.resize(comp_len, false);
+            scc_heap.clear();
+
+            for (rpo_idx, &node) in component.nodes.iter().enumerate() {
+                local_rpo[node] = rpo_idx;
+                if self.block_states.contains_key(&node) {
+                    in_worklist[rpo_idx] = true;
+                    scc_heap.push(Reverse(rpo_idx));
+                }
+            }
+
+            while let Some(Reverse(rpo_idx)) = scc_heap.pop() {
+                in_worklist[rpo_idx] = false;
+                let block_idx = component.nodes[rpo_idx];
+
+                if self.work_stats.total_transfers() >= budget.max_block_transfers as u64 {
+                    return self.finish_incomplete(
+                        VsaIncompleteReason::BlockTransferBudgetExhausted,
+                        &adj,
+                        &condensation,
+                        visited.len(),
+                        local_rpo.len(),
+                    );
+                }
+                if visited[block_idx] {
+                    if self.work_stats.repeat_transfers >= budget.max_repeat_transfers as u64 {
+                        return self.finish_incomplete(
+                            VsaIncompleteReason::RepeatTransferBudgetExhausted,
+                            &adj,
+                            &condensation,
+                            visited.len(),
+                            local_rpo.len(),
+                        );
                     }
+                    self.work_stats.repeat_transfers += 1;
+                } else {
+                    visited[block_idx] = true;
+                    self.work_stats.first_visits += 1;
+                }
+
+                if let Some(reason) = self.transfer_and_propagate(
+                    function,
+                    &adj,
+                    block_idx,
+                    budget,
+                    |succ_idx, changed| {
+                        if changed && condensation.component_of[succ_idx] == Some(comp_idx) {
+                            let succ_rpo = local_rpo[succ_idx];
+                            if !in_worklist[succ_rpo] {
+                                in_worklist[succ_rpo] = true;
+                                scc_heap.push(Reverse(succ_rpo));
+                            }
+                        }
+                    },
+                ) {
+                    return self.finish_incomplete(
+                        reason,
+                        &adj,
+                        &condensation,
+                        visited.len(),
+                        local_rpo.len(),
+                    );
                 }
             }
         }
 
-        true
+        self.work_stats.estimated_memory_bytes = estimate_analyzer_memory(
+            &self.block_states,
+            &adj,
+            &condensation,
+            visited.len(),
+            local_rpo.len(),
+        );
+        let status = VsaAnalysisStatus::Converged;
+        self.last_status = Some(status);
+        status
     }
 
-    fn evaluate_op(&mut self, state: &mut ValueState, op: &fission_pcode_ir::PcodeOp) {
+    fn finish_incomplete(
+        &mut self,
+        reason: VsaIncompleteReason,
+        adj: &[Vec<usize>],
+        condensation: &ReachableSccCondensation,
+        visited_len: usize,
+        local_rpo_len: usize,
+    ) -> VsaAnalysisStatus {
+        self.work_stats.estimated_memory_bytes = estimate_analyzer_memory(
+            &self.block_states,
+            adj,
+            condensation,
+            visited_len,
+            local_rpo_len,
+        );
+        let status = VsaAnalysisStatus::Incomplete(reason);
+        self.last_status = Some(status);
+        status
+    }
+
+    fn transfer_and_propagate(
+        &mut self,
+        function: &PcodeFunction,
+        adj: &[Vec<usize>],
+        block_idx: usize,
+        budget: VsaWorkBudget,
+        mut on_edge: impl FnMut(usize, bool),
+    ) -> Option<VsaIncompleteReason> {
+        let block = function.blocks.get(block_idx)?;
+        let mut state = self
+            .block_states
+            .get(&block_idx)
+            .cloned()
+            .unwrap_or_default();
+
+        self.work_stats.ops_evaluated += block.ops.len() as u64;
+        for op in &block.ops {
+            self.evaluate_op(&mut state, op);
+        }
+
+        for &succ_idx in &adj[block_idx] {
+            if self.work_stats.edge_relaxations >= budget.max_edge_relaxations as u64 {
+                return Some(VsaIncompleteReason::EdgeRelaxationBudgetExhausted);
+            }
+            self.work_stats.edge_relaxations += 1;
+
+            let changed = if let Some(next_state) = self.block_states.get_mut(&succ_idx) {
+                next_state.merge(&state)
+            } else {
+                self.block_states.insert(succ_idx, state.clone());
+                true
+            };
+            if changed {
+                self.work_stats.state_changes += 1;
+            }
+            on_edge(succ_idx, changed);
+        }
+
+        None
+    }
+
+    /// Evaluate a single P-code operation against `state`, recording any discovered VSA facts.
+    pub fn evaluate_op(&mut self, state: &mut ValueState, op: &fission_pcode_ir::PcodeOp) {
         match op.opcode {
             PcodeOpcode::Copy => {
                 if let (Some(out), Some(in0)) = (&op.output, op.inputs.first()) {
@@ -687,6 +952,42 @@ impl ValueSetAnalyzer {
             }
         }
     }
+}
+
+fn estimate_analyzer_memory(
+    block_states: &FxHashMap<usize, ValueState>,
+    adj: &[Vec<usize>],
+    condensation: &ReachableSccCondensation,
+    visited_len: usize,
+    local_rpo_len: usize,
+) -> usize {
+    let states_bytes = block_states.capacity()
+        * (std::mem::size_of::<usize>() + std::mem::size_of::<ValueState>())
+        + block_states
+            .values()
+            .map(|state| {
+                state.varnodes.capacity()
+                    * (std::mem::size_of::<VarnodeKey>() + std::mem::size_of::<AbstractValue>())
+                    + state
+                        .varnodes
+                        .values()
+                        .map(|val| match val {
+                            AbstractValue::Set(vals) => {
+                                vals.capacity() * std::mem::size_of::<u64>()
+                            }
+                            _ => 0,
+                        })
+                        .sum::<usize>()
+            })
+            .sum::<usize>();
+    let adj_bytes = adj.len() * std::mem::size_of::<Vec<usize>>()
+        + adj
+            .iter()
+            .map(|row| row.capacity() * std::mem::size_of::<usize>())
+            .sum::<usize>();
+    let scratch_bytes =
+        visited_len * std::mem::size_of::<bool>() + local_rpo_len * std::mem::size_of::<usize>();
+    states_bytes + adj_bytes + condensation.estimated_memory_bytes() + scratch_bytes
 }
 
 #[cfg(test)]

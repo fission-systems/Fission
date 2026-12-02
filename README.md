@@ -20,6 +20,13 @@ that (IR, type recovery, control-flow structuring, C output) in its own Rust
 code. Its only interface is the `fission_cli` command line, with a versioned
 JSON contract for agents and scripts; there is no GUI, by design.
 
+<p align="center">
+  <img src="docs/assets/demo/fission-demo.gif" alt="fission_cli on a small x86-64 Linux sample: info, list, decompiling a switch, a struct access and a loop, then the same call as JSON" width="900" />
+</p>
+
+A real, unedited run of the current CLI. The sample's source, build script and
+recording script are in [`docs/assets/demo/`](docs/assets/demo/).
+
 ## Install
 
 **Homebrew** (macOS, Linux):
@@ -43,6 +50,20 @@ Windows x64. Unpack one anywhere and run `bin/fission_cli`; it finds
 `share/fission/` next to itself. On Android it cannot, so pass
 `--resource-root <prefix>/share/fission`.
 
+**Linux packages**: releases after v0.5.0 attach a `.deb` and an `.rpm` for
+x86-64 and arm64 that install under `/usr` (glibc 2.35 or newer: Debian 12,
+Ubuntu 22.04, Fedora 36, openSUSE Tumbleweed and later). On arm64, use
+`fission-cli_arm64.deb` or `fission-cli.aarch64.rpm`.
+
+```bash
+curl -fsSLO https://github.com/fission-systems/Fission/releases/latest/download/fission-cli_amd64.deb
+sudo apt install ./fission-cli_amd64.deb
+# or
+sudo dnf install https://github.com/fission-systems/Fission/releases/latest/download/fission-cli.x86_64.rpm
+```
+
+Other channels and their status: [docs/DISTRIBUTION.md](docs/DISTRIBUTION.md).
+
 **Cargo** builds from source. The processor specifications and signatures
 (about 100 MB) are too large for crates.io and come from the matching release:
 
@@ -53,6 +74,20 @@ cargo install --locked --git https://github.com/fission-systems/Fission --tag "$
 mkdir -p ~/.cargo/share/fission
 curl -fsSL "https://github.com/fission-systems/Fission/releases/download/$TAG/fission-resources.tar.gz" \
   | tar -xz -C ~/.cargo/share/fission
+```
+
+**cargo binstall** downloads the release archive instead of compiling; the
+resources come from the same `fission-resources.tar.gz` step as above:
+
+```bash
+cargo binstall fission-cli --git https://github.com/fission-systems/Fission --bin fission_cli
+```
+
+**Nix** (flakes) builds from source and installs the resources with it:
+
+```bash
+nix run github:fission-systems/Fission -- --version
+nix profile install github:fission-systems/Fission
 ```
 
 `fission_cli resources status` shows where the binary found its resources.

@@ -8,8 +8,11 @@
 //! Reference-only: vendor Ghidra; reimplemented in Rust without dependency.
 
 use super::*;
-use crate::HashMap;
 use crate::HashSet;
+
+#[cfg(test)]
+#[path = "trace_dag_reference.rs"]
+mod reference;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TraceDagError {
@@ -69,7 +72,11 @@ pub struct TraceDag<'a> {
     /// SIMD group width (16 on x86-64, 8 on aarch64), and the same binary
     /// decompiled to different code on the two architectures.
     active_traces: Vec<usize>,
-    node_visit_counts: HashMap<usize, usize>,
+    /// Membership of `active_traces`, by trace id, so the per-trace "still
+    /// active?" test in the scan is not a linear search of the list.
+    is_active: Vec<bool>,
+    /// Times each node has been entered by a trace, by node (absent = 0).
+    node_visit_counts: Vec<usize>,
     /// Accumulated likely unstructured edges (from → to).
     likely_gotos: Vec<(usize, usize)>,
     /// Reused scratch buffer for the per-step active-trace scan in
@@ -78,8 +85,18 @@ pub struct TraceDag<'a> {
     active_list_scratch: Vec<usize>,
     /// `check_retirement` results for the current `push_branches` step, by
     /// branch point. Traces sharing a branch point ask the same question, and
-    /// nothing a step's scan reads changes before the scan stops.
-    retirement_scratch: HashMap<usize, Option<Option<usize>>>,
+    /// nothing a step's scan reads changes before the scan stops. An entry is
+    /// valid only when its stamp equals `retirement_step`.
+    retirement_scratch: Vec<(usize, Option<Option<usize>>)>,
+    retirement_step: usize,
+    /// `forward_successors` per node. It reads only the CFG and the dominator
+    /// tree, both borrowed immutably for the DAG's lifetime.
+    forward_cache: Vec<Option<Vec<usize>>>,
+    /// Per destination node, the number of forward predecessors `check_open`
+    /// waits for, for the start node in `open_expected_start`. It reads only
+    /// the CFG, the dominator tree and the start node.
+    open_expected: Vec<Option<usize>>,
+    open_expected_start: Option<usize>,
 }
 
 impl<'a> TraceDag<'a> {
@@ -95,10 +112,15 @@ impl<'a> TraceDag<'a> {
             branch_points: Vec::new(),
             traces: Vec::new(),
             active_traces: Vec::new(),
-            node_visit_counts: HashMap::default(),
+            is_active: Vec::new(),
+            node_visit_counts: Vec::new(),
             likely_gotos: Vec::new(),
             active_list_scratch: Vec::new(),
-            retirement_scratch: HashMap::default(),
+            retirement_scratch: Vec::new(),
+            retirement_step: 0,
+            forward_cache: Vec::new(),
+            open_expected: Vec::new(),
+            open_expected_start: None,
         }
     }
 
@@ -106,25 +128,55 @@ impl<'a> TraceDag<'a> {
         &self.likely_gotos
     }
 
-    fn forward_successors(&self, node: usize) -> Vec<usize> {
-        self.successors
-            .get(node)
-            .into_iter()
-            .flatten()
-            .copied()
-            .filter(|&succ| !self.dom_tree.dominates(succ, node))
-            .collect()
+    /// Successors of `node` that do not dominate it (the DAG's forward edges),
+    /// in CFG order.
+    fn forward_successors(&mut self, node: usize) -> &[usize] {
+        if node >= self.forward_cache.len() {
+            self.forward_cache.resize(node + 1, None);
+        }
+        let (successors, dom_tree) = (self.successors, self.dom_tree);
+        self.forward_cache[node].get_or_insert_with(|| {
+            successors
+                .get(node)
+                .into_iter()
+                .flatten()
+                .copied()
+                .filter(|&succ| !dom_tree.dominates(succ, node))
+                .collect()
+        })
+    }
+
+    fn visit_count(&self, node: usize) -> usize {
+        self.node_visit_counts.get(node).copied().unwrap_or(0)
+    }
+
+    fn record_visit(&mut self, node: usize) {
+        if node >= self.node_visit_counts.len() {
+            self.node_visit_counts.resize(node + 1, 0);
+        }
+        self.node_visit_counts[node] += 1;
+    }
+
+    fn trace_is_active(&self, trace_id: usize) -> bool {
+        self.is_active.get(trace_id).copied().unwrap_or(false)
     }
 
     fn activate(&mut self, trace_id: usize) {
-        if !self.active_traces.contains(&trace_id) {
+        if !self.trace_is_active(trace_id) {
+            if trace_id >= self.is_active.len() {
+                self.is_active.resize(trace_id + 1, false);
+            }
+            self.is_active[trace_id] = true;
             self.active_traces.push(trace_id);
         }
     }
 
     fn deactivate(&mut self, trace_id: usize) {
-        if let Some(pos) = self.active_traces.iter().position(|&t| t == trace_id) {
-            self.active_traces.remove(pos);
+        if self.trace_is_active(trace_id) {
+            self.is_active[trace_id] = false;
+            if let Some(pos) = self.active_traces.iter().position(|&t| t == trace_id) {
+                self.active_traces.remove(pos);
+            }
         }
     }
 
@@ -134,7 +186,7 @@ impl<'a> TraceDag<'a> {
             .unwrap_or(0);
         let bp_id = self.branch_points.len();
         let mut paths = Vec::new();
-        let forward_succs = self.forward_successors(destnode);
+        let forward_succs = self.forward_successors(destnode).to_vec();
 
         for (pathout, succ) in forward_succs.into_iter().enumerate() {
             let trace_id = self.traces.len();
@@ -149,7 +201,7 @@ impl<'a> TraceDag<'a> {
                 terminal: false,
             });
             self.activate(trace_id);
-            *self.node_visit_counts.entry(succ).or_insert(0) += 1;
+            self.record_visit(succ);
         }
 
         self.branch_points.push(BranchPoint {
@@ -190,14 +242,26 @@ impl<'a> TraceDag<'a> {
         Some(outblock)
     }
 
-    fn check_open(&self, trace_id: usize, start_idx: usize) -> bool {
+    fn check_open(&mut self, trace_id: usize, start_idx: usize) -> bool {
         let trace = &self.traces[trace_id];
         if trace.terminal {
             return false;
         }
         let dest = trace.destnode;
-        let visited = self.node_visit_counts.get(&dest).copied().unwrap_or(0);
+        let visited = self.visit_count(dest);
+        visited >= self.expected_visits(dest, start_idx)
+    }
 
+    /// Forward predecessors of `dest` that lie under `start_idx`: the visits
+    /// `dest` needs before a trace may enter it.
+    fn expected_visits(&mut self, dest: usize, start_idx: usize) -> usize {
+        if self.open_expected_start != Some(start_idx) {
+            self.open_expected.clear();
+            self.open_expected_start = Some(start_idx);
+        }
+        if let Some(Some(expected)) = self.open_expected.get(dest) {
+            return *expected;
+        }
         let mut expected = 0;
         for &pred in &self.predecessors[dest] {
             if self.dom_tree.dominates(dest, pred) {
@@ -207,8 +271,11 @@ impl<'a> TraceDag<'a> {
                 expected += 1;
             }
         }
-
-        visited >= expected
+        if dest >= self.open_expected.len() {
+            self.open_expected.resize(dest + 1, None);
+        }
+        self.open_expected[dest] = Some(expected);
+        expected
     }
 
     fn retire_branch(&mut self, bp_id: usize, exitblock_opt: Option<usize>) {
@@ -226,7 +293,7 @@ impl<'a> TraceDag<'a> {
                 parent_trace.active = true;
                 parent_trace.terminal = false;
                 self.activate(parent_trace_id);
-                *self.node_visit_counts.entry(exitblock).or_insert(0) += 1;
+                self.record_visit(exitblock);
             } else {
                 parent_trace.active = true;
                 parent_trace.terminal = true;
@@ -237,21 +304,23 @@ impl<'a> TraceDag<'a> {
 
     /// Ghidra `TraceDAG::selectBadEdge`: score active traces and pick the most
     /// likely unstructured edge `(bottom → destnode)`.
-    fn select_bad_edge_among_active(&self) -> Option<usize> {
+    fn select_bad_edge_among_active(&mut self) -> Option<usize> {
         let mut scores: Vec<BadEdgeScore> = Vec::new();
-        for &trace_id in &self.active_traces {
+        for i in 0..self.active_traces.len() {
+            let trace_id = self.active_traces[i];
             let t = &self.traces[trace_id];
             if t.terminal {
                 continue;
             }
-            let outs = self.forward_successors(t.destnode);
+            let (destnode, depth) = (t.destnode, self.branch_points[t.parent_bp].depth);
+            let no_outs = self.forward_successors(destnode).is_empty();
             scores.push(BadEdgeScore {
                 trace_id,
-                exitproto: t.destnode,
+                exitproto: destnode,
                 distance: -1,
                 siblingedge: 0,
-                terminal: if outs.is_empty() { 1 } else { 0 },
-                depth: self.branch_points[t.parent_bp].depth,
+                terminal: if no_outs { 1 } else { 0 },
+                depth,
             });
         }
         if scores.is_empty() {
@@ -375,12 +444,9 @@ impl<'a> TraceDag<'a> {
                 return exit_opt;
             }
 
-            let active_count = self
-                .active_traces
-                .iter()
-                .filter(|&&tid| !self.traces[tid].terminal || self.traces[tid].active)
-                .count()
-                .max(self.active_traces.len());
+            // Every active trace counts: a filtered count can never exceed
+            // the list's length, so the larger of the two is the length.
+            let active_count = self.active_traces.len();
 
             if missed >= active_count && active_count > 0 {
                 if let Some(bad) = self.select_bad_edge_among_active() {
@@ -394,21 +460,25 @@ impl<'a> TraceDag<'a> {
             self.active_list_scratch.clear();
             self.active_list_scratch
                 .extend(self.active_traces.iter().copied());
-            self.retirement_scratch.clear();
+            self.retirement_step += 1;
+            let step = self.retirement_step;
             let mut progress = false;
 
             for i in 0..self.active_list_scratch.len() {
                 let trace_id = self.active_list_scratch[i];
-                if !self.active_traces.contains(&trace_id) {
+                if !self.trace_is_active(trace_id) {
                     continue;
                 }
                 let parent_bp = self.traces[trace_id].parent_bp;
 
-                let retirement = match self.retirement_scratch.get(&parent_bp) {
-                    Some(&cached) => cached,
-                    None => {
+                let retirement = match self.retirement_scratch.get(parent_bp) {
+                    Some(&(stamp, cached)) if stamp == step => cached,
+                    _ => {
                         let computed = self.check_retirement(parent_bp);
-                        self.retirement_scratch.insert(parent_bp, computed);
+                        if parent_bp >= self.retirement_scratch.len() {
+                            self.retirement_scratch.resize(parent_bp + 1, (0, None));
+                        }
+                        self.retirement_scratch[parent_bp] = (step, computed);
                         computed
                     }
                 };
@@ -429,15 +499,16 @@ impl<'a> TraceDag<'a> {
                 if self.check_open(trace_id, start_idx) {
                     let dest = self.traces[trace_id].destnode;
                     let forward_succs = self.forward_successors(dest);
-                    match forward_succs.len() {
+                    let (count, first) = (forward_succs.len(), forward_succs.first().copied());
+                    match count {
                         0 => {
                             self.traces[trace_id].terminal = true;
                         }
                         1 => {
-                            let next = forward_succs[0];
+                            let next = first.expect("one forward successor");
                             self.traces[trace_id].bottom = dest;
                             self.traces[trace_id].destnode = next;
-                            *self.node_visit_counts.entry(next).or_insert(0) += 1;
+                            self.record_visit(next);
                         }
                         _ => {
                             self.traces[trace_id].active = false;
@@ -483,9 +554,13 @@ impl<'a> TraceDag<'a> {
         already_virtual: &HashSet<(usize, usize)>,
     ) -> Option<(usize, usize)> {
         // Prefer starting at a multi-out node inside the range.
-        let start = (entry..exit.min(self.successors.len()))
-            .find(|&i| self.forward_successors(i).len() >= 2)
-            .unwrap_or(entry);
+        let mut start = entry;
+        for i in entry..exit.min(self.successors.len()) {
+            if self.forward_successors(i).len() >= 2 {
+                start = i;
+                break;
+            }
+        }
 
         if start >= self.successors.len() {
             return None;
@@ -616,5 +691,115 @@ mod tests {
         let dom = DomTree::analyze(&succs, &preds);
         let mut dag = TraceDag::new(&succs, &preds, &dom);
         assert_eq!(dag.find_follow_block(0).expect("ok"), Some(6));
+    }
+
+    /// Deterministic xorshift, so a failing graph is reproducible from its seed.
+    fn next(state: &mut u64) -> u64 {
+        *state ^= *state << 13;
+        *state ^= *state >> 7;
+        *state ^= *state << 17;
+        *state
+    }
+
+    fn random_cfg(seed: u64) -> (Vec<Vec<usize>>, Vec<Vec<usize>>) {
+        let mut state = seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1;
+        let nodes = 2 + (next(&mut state) % 48) as usize;
+        let mut succs = vec![Vec::new(); nodes];
+        for (node, out) in succs.iter_mut().enumerate() {
+            let degree = match next(&mut state) % 10 {
+                0 => 0,
+                1..=4 => 1,
+                5..=8 => 2,
+                _ => 3,
+            };
+            for _ in 0..degree {
+                // Mostly short forward edges; odd seeds add more back edges
+                // and cross edges, which is where traces get stuck.
+                let random_one_in = if seed % 2 == 0 { 5 } else { 3 };
+                let target = if next(&mut state) % random_one_in == 0 {
+                    (next(&mut state) as usize) % nodes
+                } else {
+                    node + 1 + (next(&mut state) as usize) % 4
+                };
+                if target < nodes && !out.contains(&target) {
+                    out.push(target);
+                }
+            }
+        }
+        let mut preds = vec![Vec::new(); nodes];
+        for (node, out) in succs.iter().enumerate() {
+            for &target in out {
+                preds[target].push(node);
+            }
+        }
+        (succs, preds)
+    }
+
+    /// The per-step caches (forward successors, expected visits, retirement
+    /// answers, active membership) must not change a single answer: follow
+    /// blocks, likely gotos and selected edges all equal the uncached DAG's.
+    #[test]
+    fn cached_trace_dag_matches_the_uncached_reference_on_random_cfgs() {
+        let mut follows = 0usize;
+        let mut gotos = 0usize;
+        let mut selected = 0usize;
+        for seed in 0..500u64 {
+            let (succs, preds) = random_cfg(seed);
+            let dom = DomTree::analyze(&succs, &preds);
+            for start in 0..succs.len() {
+                let mut fast = TraceDag::new(&succs, &preds, &dom);
+                let mut slow = reference::ReferenceTraceDag::new(&succs, &preds, &dom);
+                let got = fast.find_follow_block(start);
+                assert_eq!(
+                    got,
+                    slow.find_follow_block(start),
+                    "seed {seed} start {start}"
+                );
+                assert_eq!(
+                    fast.likely_gotos(),
+                    slow.likely_gotos(),
+                    "seed {seed} start {start}"
+                );
+                follows += usize::from(matches!(got, Ok(Some(_))));
+                gotos += fast.likely_gotos().len();
+            }
+            let mut state = seed | 1;
+            for _ in 0..4 {
+                let entry = (next(&mut state) as usize) % succs.len();
+                let exit = entry + (next(&mut state) as usize) % (succs.len() - entry + 1);
+                let mut already = HashSet::default();
+                if let Some(&to) = succs[entry].first() {
+                    if next(&mut state) % 2 == 0 {
+                        already.insert((entry, to));
+                    }
+                }
+                let mut fast = TraceDag::new(&succs, &preds, &dom);
+                let mut slow = reference::ReferenceTraceDag::new(&succs, &preds, &dom);
+                let edge = fast.select_likely_unstructured_edge(entry, exit, &already);
+                assert_eq!(
+                    edge,
+                    slow.select_likely_unstructured_edge(entry, exit, &already),
+                    "seed {seed} window {entry}..{exit}"
+                );
+                selected += usize::from(edge.is_some());
+                assert_eq!(fast.likely_gotos(), slow.likely_gotos(), "seed {seed}");
+            }
+        }
+        // The graphs reach the stuck path (bad-edge selection), not only
+        // clean retirement: 2,575 follows, 26 likely gotos and 9 selected
+        // edges when this was written.
+        assert!(follows > 2_000, "only {follows} follow blocks found");
+        assert!(gotos >= 20, "only {gotos} likely gotos recorded");
+        assert!(selected >= 5, "only {selected} unstructured edges selected");
+    }
+
+    #[test]
+    fn expected_visits_are_recomputed_for_a_new_start_node() {
+        // 0 → 1,2 → 3: both of 3's preds lie under 0, only 1 itself under 1.
+        let (succs, preds, dom) = diamond();
+        let mut dag = TraceDag::new(&succs, &preds, &dom);
+        assert_eq!(dag.expected_visits(3, 0), 2);
+        assert_eq!(dag.expected_visits(3, 1), 1);
+        assert_eq!(dag.expected_visits(3, 0), 2);
     }
 }
