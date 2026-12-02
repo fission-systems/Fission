@@ -55,6 +55,21 @@ const CALL_WITH_ARGUMENT: &[u8] = &[
 /// gcc -O2 for `int f(void) { return sink(5); }`: `mov edi, 5; jmp 0x2000`
 const TAIL_CALL_WITH_ARGUMENT: &[u8] =
     &[0xbf, 0x05, 0x00, 0x00, 0x00, 0xe9, 0xf6, 0x0f, 0x00, 0x00];
+/// The same two shapes under the Microsoft x64 convention, whose first
+/// argument is `rcx`: `mov ecx, 5; call 0x2000; ret` and `mov ecx, 5; jmp 0x2000`.
+/// The worker's return/callee-saved live-outs for a PE name `rdi` and `rsi`
+/// (callee-saved there) but no argument register.
+const WIN64_CALL_WITH_ARGUMENT: &[u8] = &[
+    0xb9, 0x05, 0x00, 0x00, 0x00, 0xe8, 0xf6, 0x0f, 0x00, 0x00, 0xc3,
+];
+const WIN64_TAIL_CALL_WITH_ARGUMENT: &[u8] =
+    &[0xb9, 0x05, 0x00, 0x00, 0x00, 0xe9, 0xf6, 0x0f, 0x00, 0x00];
+/// `lea r8, [r9+1]; test r8, 0xff; sete [rsi]; call 0x2000; ret` -- the
+/// callee reads all of its third argument `r8`, the function only its low byte.
+const WIN64_LEA_ARGUMENT_LOW_BYTE_TEST: &[u8] = &[
+    0x4d, 0x8d, 0x41, 0x01, 0x49, 0xf7, 0xc0, 0xff, 0x00, 0x00, 0x00, 0x0f, 0x94, 0x06, 0xe8, 0xf6,
+    0x0f, 0x00, 0x00, 0xc3,
+];
 
 const CASES: &[(&str, &[u8])] = &[
     ("ret5", RET5),
@@ -63,6 +78,15 @@ const CASES: &[(&str, &[u8])] = &[
     ("or_middle_byte_test", OR_MIDDLE_BYTE_TEST),
     ("call_with_argument", CALL_WITH_ARGUMENT),
     ("tail_call_with_argument", TAIL_CALL_WITH_ARGUMENT),
+    ("win64_call_with_argument", WIN64_CALL_WITH_ARGUMENT),
+    (
+        "win64_tail_call_with_argument",
+        WIN64_TAIL_CALL_WITH_ARGUMENT,
+    ),
+    (
+        "win64_lea_argument_low_byte_test",
+        WIN64_LEA_ARGUMENT_LOW_BYTE_TEST,
+    ),
 ];
 
 const INPUTS: &[u64] = &[0, 1, 0xff, 0x1234, 0x7fff_ffff_ffff_ffff, u64::MAX];
@@ -268,11 +292,15 @@ fn first_difference(a: &Machine, b: &Machine) -> Option<((u64, u64), u8, u8)> {
 }
 
 /// The optimized lift leaves every register and memory byte as the raw lift
-/// does wherever control leaves the function. Before the fix this failed on
-/// `ret5` (`rax = 5` deleted: nothing in the function reads `rax`), on both
-/// argument cases (`rdi = 5` deleted before `call` and before the tail
+/// does wherever control leaves the function, with the p-code and optimizer
+/// the worker builds from a serialized request. With no live-outs this failed
+/// on `ret5` (`rax = 5` deleted: nothing in the function reads `rax`), on
+/// both argument cases (`rdi = 5` deleted before `call` and before the tail
 /// `jmp`), and on `lea_low_byte_test`, where the `lea` was narrowed to a byte
-/// because the function itself reads only `rax & 0xff`.
+/// because the function itself reads only `rax & 0xff`. With the request's
+/// return and callee-saved live-outs alone it still failed on the three
+/// Win64 cases (`rcx = 5` deleted, `r8` narrowed to a byte before `call`) and
+/// on the flags each case writes.
 #[test]
 fn optimizer_preserves_state_observable_outside_the_function() {
     let mut failures = Vec::new();
