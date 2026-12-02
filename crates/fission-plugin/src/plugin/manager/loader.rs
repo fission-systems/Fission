@@ -109,10 +109,11 @@ impl PluginManager {
             .authorize_native_load(path, manifest)
             .map_err(|err| format!("Failed to open plugin {:?}: {err}", path))?;
 
-        let library = unsafe { libloading::Library::new(verified.staged_path()) }
+        let library = unsafe { crate::dylib::DynamicLibrary::open(verified.staged_path()) }
             .map_err(|error| format!("Failed to open plugin {:?}: {error}", path))?;
 
-        if let Ok(abi_fn) = unsafe { library.get::<PluginAbiVersion>(PLUGIN_ABI_VERSION_SYMBOL) } {
+        if let Ok(abi_fn) = unsafe { library.symbol::<PluginAbiVersion>(PLUGIN_ABI_VERSION_SYMBOL) }
+        {
             let exported_abi = unsafe { abi_fn() };
             if exported_abi != NATIVE_PLUGIN_ABI_VERSION {
                 return Err(format!(
@@ -123,8 +124,8 @@ impl PluginManager {
         }
 
         let raw_plugin = unsafe {
-            let constructor: libloading::Symbol<'_, PluginCreate> =
-                library.get(PLUGIN_CREATE_SYMBOL).map_err(|error| {
+            let constructor: PluginCreate =
+                library.symbol(PLUGIN_CREATE_SYMBOL).map_err(|error| {
                     format!(
                         "Plugin {:?} does not export {}: {error}",
                         path,
@@ -147,12 +148,8 @@ impl PluginManager {
         // manager.  It is dropped before `library`, so its vtable and drop
         // glue remain mapped for the entire lifetime of the object.
         // The library may export how to free it; see `release_library_instance`.
-        let destroy: Option<PluginDestroy> = unsafe {
-            library
-                .get::<PluginDestroy>(PLUGIN_DESTROY_SYMBOL)
-                .ok()
-                .map(|symbol| *symbol)
-        };
+        let destroy: Option<PluginDestroy> =
+            unsafe { library.symbol::<PluginDestroy>(PLUGIN_DESTROY_SYMBOL).ok() };
         let mut plugin = unsafe { Box::from_raw(raw_plugin) };
         let plugin_id = plugin.id().to_string();
         if plugin_id.is_empty() {

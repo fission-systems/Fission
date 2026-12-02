@@ -19,13 +19,19 @@ fission-core = { path = "../fission-core" }
 fission-loader = { path = "../fission-loader" }
 anyhow = "1.0"
 fission-util = { path = "../fission-util" }
-libloading = "0.9"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 tracing = "0.1"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_System_Diagnostics_Debug",
+    "Win32_System_LibraryLoader",
+] }
 
 [dev-dependencies]
 tempfile = "3"
