@@ -201,6 +201,12 @@ each is recorded in `MANIFEST.sha256.json` (`source_path`).
   `apply_aarch64_frint_exact.py` does. The VEX/EVEX `VCVT*` and MMX `CVT*PI` forms are
   unchanged. Evidence: an x86-64 host run natively (the native differential) and the SDM
   sections cited in the script. Re-apply with `scripts/sleigh/apply_x86_af_and_cvt.py`.
+- `x86/ia.sinc` (and the compiled `x86-64.sla`; `x86.sla` is unchanged): `EXTRACTPS` with a
+  memory destination stores 32 bits. Upstream's 64-bit constructor took `rm64` for every
+  ModRM destination, so `extractps qword ptr [rdi], xmm2, 2` also overwrote the four bytes
+  after the destination. It now requires `mod=3` (`Rmr64`); memory forms use the `rm32`
+  constructor (SDM Vol. 2A: `EXTRACTPS reg/m32, xmm1, imm8`). Evidence: the x86-64 native
+  differential (#1355). Re-apply with `scripts/sleigh/apply_x86_extractps_memory_form.py`.
 - `Toy/` is from the Ghidra source tree (it has no `data/languages` in the release) and
   has no compiled `.sla`.
 

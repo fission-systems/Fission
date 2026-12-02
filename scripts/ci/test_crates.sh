@@ -10,6 +10,10 @@
 #   FEATURES  cargo features, may be empty
 #   RETRIES   nextest --retries (nextest only)
 #   PROFILE   debug or release
+#   PARTITION nextest only: run part K of N (`K/N`, nextest `--partition
+#             count:K/N`); empty runs every test. Only part 1 requires tests
+#             (`--no-tests=fail`): a small package set can leave a later part
+#             empty, which is not a missing suite.
 #
 # macOS runners use Bash 3.2, where `set -u` rejects direct expansion of an
 # empty array. Keep array expansions in the `${array[@]+...}` form.
@@ -42,11 +46,25 @@ case "${1:-}" in
       exit 1
     fi
     echo "Testing packages: ${package_flags[*]}"
+    partition_flags=(--no-tests=fail)
+    if [ -n "${PARTITION:-}" ]; then
+      case "$PARTITION" in
+        [1-9]/[1-9]) ;;
+        *) echo "PARTITION must be K/N, got '$PARTITION'" >&2; exit 1 ;;
+      esac
+      partition_flags=(--partition "count:$PARTITION")
+      if [ "${PARTITION%%/*}" = 1 ]; then
+        partition_flags+=(--no-tests=fail)
+      else
+        partition_flags+=(--no-tests=warn)
+      fi
+      echo "Partition: $PARTITION"
+    fi
     cmd=(cargo nextest run \
       "${package_flags[@]}" \
       "${feature_flags[@]+"${feature_flags[@]}"}" \
       --locked \
-      --no-tests=fail \
+      "${partition_flags[@]}" \
       --no-fail-fast \
       --retries "${RETRIES:?RETRIES is required}" \
       "${profile_flags[@]+"${profile_flags[@]}"}")

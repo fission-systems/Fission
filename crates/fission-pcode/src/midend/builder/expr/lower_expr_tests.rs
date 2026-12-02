@@ -6935,3 +6935,223 @@ fn register_param_write_target_is_not_width_evidence() {
         "the same register as a read is evidence"
     );
 }
+
+#[test]
+fn int_right_on_wider_signed_carrier_coerces_to_unsigned_lane_view() {
+    let ecx_in_rcx = register(0x08, 4);
+    let out = Varnode {
+        space_id: UNIQUE_SPACE_ID,
+        offset: 0x9100,
+        size: 4,
+        is_constant: false,
+        constant_val: 0,
+    };
+    let shift_op = op(
+        0,
+        PcodeOpcode::IntRight,
+        Some(out),
+        vec![ecx_in_rcx.clone(), constant_sized(3, 4)],
+    );
+    let pcode = pcode_function(vec![block_at(0x1000, 0, vec![shift_op.clone()])]);
+    let mut options = test_options();
+    options.calling_convention = CallingConvention::SystemVAmd64;
+    let mut builder = PreviewBuilder::new(&pcode, &options, None);
+    builder.temps.insert(
+        "rcx".to_string(),
+        PreHirBinding {
+            name: "rcx".to_string(),
+            ty: NirType::Int {
+                bits: 64,
+                signed: true,
+            },
+            surface_type_name: None,
+            origin: Some(NirBindingOrigin::TempPreserved),
+            initializer: None,
+        },
+    );
+    let key = VarnodeKey::from(&register(0x08, 4));
+    builder
+        .explicit_merge_bindings
+        .insert((0, key), "rcx".to_string());
+    builder.current_lowering_site = Some(LoweringSite {
+        block_idx: 0,
+        op_idx: 0,
+    });
+
+    let lowered = builder
+        .lower_binary_op(&shift_op, &mut HashSet::default())
+        .expect("lower IntRight");
+    assert_eq!(
+        lowered,
+        PreHirExpr::Binary {
+            op: PreHirBinaryOp::Shr,
+            lhs: Box::new(PreHirExpr::Cast {
+                ty: NirType::Int {
+                    bits: 32,
+                    signed: false,
+                },
+                expr: Box::new(PreHirExpr::Var("rcx".to_string())),
+            }),
+            rhs: Box::new(PreHirExpr::Const(
+                3,
+                NirType::Int {
+                    bits: 32,
+                    signed: false,
+                }
+            )),
+            ty: NirType::Int {
+                bits: 32,
+                signed: false,
+            },
+        }
+    );
+}
+
+/// `opcode(in0, in1)` lowered with `rcx`/`rdx` as the 64-bit carriers of the
+/// two inputs, whose declared signedness is given.
+fn lower_signedness_sensitive_op(
+    opcode: PcodeOpcode,
+    in0: Varnode,
+    in1: Varnode,
+    carrier_signed: bool,
+) -> PreHirExpr {
+    let out = Varnode {
+        space_id: UNIQUE_SPACE_ID,
+        offset: 0x9100,
+        size: in0.size,
+        is_constant: false,
+        constant_val: 0,
+    };
+    let operation = op(0, opcode, Some(out), vec![in0.clone(), in1.clone()]);
+    let pcode = pcode_function(vec![block_at(0x1000, 0, vec![operation.clone()])]);
+    let mut options = test_options();
+    options.calling_convention = CallingConvention::SystemVAmd64;
+    let mut builder = PreviewBuilder::new(&pcode, &options, None);
+    for (name, vn) in [("rcx", &in0), ("rdx", &in1)] {
+        if vn.is_constant {
+            continue;
+        }
+        builder.temps.insert(
+            name.to_string(),
+            PreHirBinding {
+                name: name.to_string(),
+                ty: NirType::Int {
+                    bits: 64,
+                    signed: carrier_signed,
+                },
+                surface_type_name: None,
+                origin: Some(NirBindingOrigin::TempPreserved),
+                initializer: None,
+            },
+        );
+        builder
+            .explicit_merge_bindings
+            .insert((0, VarnodeKey::from(vn)), name.to_string());
+    }
+    builder.current_lowering_site = Some(LoweringSite {
+        block_idx: 0,
+        op_idx: 0,
+    });
+    builder
+        .lower_binary_op(&operation, &mut HashSet::default())
+        .expect("lower op")
+}
+
+fn viewed(name: &str, bits: u32, signed: bool) -> PreHirExpr {
+    PreHirExpr::Cast {
+        ty: NirType::Int { bits, signed },
+        expr: Box::new(PreHirExpr::Var(name.to_string())),
+    }
+}
+
+fn operands(expr: PreHirExpr) -> (PreHirBinaryOp, PreHirExpr, PreHirExpr) {
+    match expr {
+        PreHirExpr::Binary { op, lhs, rhs, .. } => (op, *lhs, *rhs),
+        other => panic!("expected a binary op, got {other:?}"),
+    }
+}
+
+#[test]
+fn int_sright_reads_a_signed_lane_of_an_unsigned_carrier() {
+    let (op, lhs, _) = operands(lower_signedness_sensitive_op(
+        PcodeOpcode::IntSRight,
+        register(0x08, 4),
+        constant_sized(3, 4),
+        false,
+    ));
+    assert_eq!(op, PreHirBinaryOp::Sar);
+    assert_eq!(lhs, viewed("rcx", 32, true));
+}
+
+#[test]
+fn int_div_and_rem_read_unsigned_lanes_of_a_signed_carrier() {
+    for (opcode, expected) in [
+        (PcodeOpcode::IntDiv, PreHirBinaryOp::Div),
+        (PcodeOpcode::IntRem, PreHirBinaryOp::Mod),
+    ] {
+        let (op, lhs, rhs) = operands(lower_signedness_sensitive_op(
+            opcode,
+            register(0x08, 4),
+            register(0x10, 4),
+            true,
+        ));
+        assert_eq!(op, expected);
+        assert_eq!(lhs, viewed("rcx", 32, false), "{opcode:?} lhs");
+        assert_eq!(rhs, viewed("rdx", 32, false), "{opcode:?} rhs");
+    }
+}
+
+#[test]
+fn int_sdiv_and_srem_read_signed_lanes_of_an_unsigned_carrier() {
+    for (opcode, expected) in [
+        (PcodeOpcode::IntSDiv, PreHirBinaryOp::Div),
+        (PcodeOpcode::IntSRem, PreHirBinaryOp::Mod),
+    ] {
+        let (op, lhs, rhs) = operands(lower_signedness_sensitive_op(
+            opcode,
+            register(0x08, 4),
+            register(0x10, 4),
+            false,
+        ));
+        assert_eq!(op, expected);
+        assert_eq!(lhs, viewed("rcx", 32, true), "{opcode:?} lhs");
+        assert_eq!(rhs, viewed("rdx", 32, true), "{opcode:?} rhs");
+    }
+}
+
+#[test]
+fn full_width_unsigned_ops_get_an_unsigned_view_of_a_signed_binding() {
+    // Same width, so there is no lane to take: the view is the whole point.
+    let (_, lhs, rhs) = operands(lower_signedness_sensitive_op(
+        PcodeOpcode::IntDiv,
+        register(0x08, 8),
+        register(0x10, 8),
+        true,
+    ));
+    assert_eq!(lhs, viewed("rcx", 64, false));
+    assert_eq!(rhs, viewed("rdx", 64, false));
+}
+
+#[test]
+fn signedness_view_leaves_a_computed_operand_alone() {
+    // `(rcx + 3) >> k`: a computed operand has no declared sign to disagree
+    // with the op, and wrapping it was measured to retype a malloc size
+    // parameter as a pointer.
+    let pcode = pcode_function(vec![block_at(0x1000, 0, vec![])]);
+    let options = test_options();
+    let builder = PreviewBuilder::new(&pcode, &options, None);
+    let signed_64 = NirType::Int {
+        bits: 64,
+        signed: true,
+    };
+    let sum = PreHirExpr::Binary {
+        op: PreHirBinaryOp::Add,
+        lhs: Box::new(PreHirExpr::Var("rcx".to_string())),
+        rhs: Box::new(PreHirExpr::Const(3, signed_64.clone())),
+        ty: signed_64,
+    };
+    assert_eq!(
+        builder.coerce_signedness_sensitive_operand(sum.clone(), &register(0x08, 8), false),
+        sum
+    );
+}

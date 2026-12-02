@@ -296,6 +296,7 @@ pub(super) fn should_skip_pointer_constraint_for_scalar_local(
             UseConstraint::Signed { .. }
                 | UseConstraint::Unsigned { .. }
                 | UseConstraint::LogicalShiftUnsigned { .. }
+                | UseConstraint::LogicalShiftViewUnsigned { .. }
                 | UseConstraint::Exact(NirType::Int { .. } | NirType::Bool)
         )
     {

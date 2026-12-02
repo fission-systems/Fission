@@ -1659,3 +1659,146 @@ fn preview_type_hints_promotes_4byte_pointer_field_when_pointer_size_is_32bit() 
         "{rendered}"
     );
 }
+
+/// `int kind` declared by debug info over a binding the body treats as
+/// `uint`, as for `switch (kind)` compiled to `cmp edi, 3; ja default`.
+fn declared_signedness_function(param_surface: &str, body: Vec<HirStmt>) -> HirFunction {
+    let mut func = HirFunction {
+        name: "shipping_cost".to_string(),
+        int_param_offsets: Vec::new(),
+        params: vec![NirBinding {
+            name: "param_1".to_string(),
+            ty: NirType::Int {
+                bits: 32,
+                signed: false,
+            },
+            surface_type_name: None,
+            origin: Some(NirBindingOrigin::ParamIndex(0)),
+            initializer: None,
+        }],
+        locals: vec![],
+        return_type: NirType::Int {
+            bits: 32,
+            signed: true,
+        },
+        surface_return_type_name: None,
+        body,
+        ..Default::default()
+    };
+    let context = PreviewTypeContext {
+        function_hints: Some(PreviewFunctionHints {
+            param_names: vec!["kind".to_string()],
+            param_type_names: HashMap::from([(0, param_surface.to_string())]),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    apply_preview_type_hints(&mut func, &context, &crate::midend::HashMap::default());
+    func
+}
+
+fn uint32(value: i64) -> HirExpr {
+    HirExpr::Const(
+        value,
+        NirType::Int {
+            bits: 32,
+            signed: false,
+        },
+    )
+}
+
+fn guard(op: HirBinaryOp, lhs: HirExpr, rhs: HirExpr) -> Vec<HirStmt> {
+    vec![HirStmt::If {
+        cond: HirExpr::Binary {
+            op,
+            lhs: Box::new(lhs),
+            rhs: Box::new(rhs),
+            ty: NirType::Bool,
+        },
+        then_body: vec![HirStmt::Return(Some(uint32(1)))],
+        else_body: vec![HirStmt::Return(Some(uint32(0)))],
+    }]
+}
+
+#[test]
+fn declared_signed_param_keeps_unsigned_compare_as_unsigned() {
+    let func = declared_signedness_function(
+        "int",
+        guard(
+            HirBinaryOp::Le,
+            HirExpr::Var("param_1".to_string()),
+            uint32(3),
+        ),
+    );
+    assert_eq!(
+        func.params[0].ty,
+        NirType::Int {
+            bits: 32,
+            signed: true
+        }
+    );
+    let rendered = print_hir_function(&func);
+    assert!(
+        rendered.contains("shipping_cost(int kind)"),
+        "rendered:\n{rendered}"
+    );
+    assert!(
+        rendered.contains("(uint)kind <= 3"),
+        "an unsigned compare over a declared `int` must read the unsigned view:\n{rendered}"
+    );
+}
+
+#[test]
+fn declared_signed_param_views_reach_through_arithmetic() {
+    // `(kind - 3) <=u 3`: the subtraction's C type follows `kind`.
+    let func = declared_signedness_function(
+        "int",
+        guard(
+            HirBinaryOp::Le,
+            HirExpr::Binary {
+                op: HirBinaryOp::Sub,
+                lhs: Box::new(HirExpr::Var("param_1".to_string())),
+                rhs: Box::new(uint32(3)),
+                ty: NirType::Int {
+                    bits: 32,
+                    signed: false,
+                },
+            },
+            uint32(3),
+        ),
+    );
+    let rendered = print_hir_function(&func);
+    assert!(
+        rendered.contains("(uint)kind - 3 <= 3"),
+        "rendered:\n{rendered}"
+    );
+}
+
+#[test]
+fn declared_signedness_leaves_sign_blind_reads_and_agreeing_types_alone() {
+    // Equality reads the same bits either way.
+    let func = declared_signedness_function(
+        "int",
+        guard(
+            HirBinaryOp::Eq,
+            HirExpr::Var("param_1".to_string()),
+            uint32(3),
+        ),
+    );
+    let rendered = print_hir_function(&func);
+    assert!(rendered.contains("kind == 3"), "rendered:\n{rendered}");
+    assert!(!rendered.contains("(uint)kind"), "rendered:\n{rendered}");
+
+    // A declaration that agrees with the recovered sign needs no view.
+    let func = declared_signedness_function(
+        "unsigned int",
+        guard(
+            HirBinaryOp::Le,
+            HirExpr::Var("param_1".to_string()),
+            uint32(3),
+        ),
+    );
+    let rendered = print_hir_function(&func);
+    assert!(rendered.contains("kind <= 3"), "rendered:\n{rendered}");
+    assert!(!rendered.contains("(uint)kind"), "rendered:\n{rendered}");
+}
