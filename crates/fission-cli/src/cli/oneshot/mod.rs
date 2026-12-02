@@ -36,7 +36,9 @@ mod similar;
 mod strings;
 mod xrefs;
 
-use binary_info::{print_binary_info, print_exports, print_imports, print_sections};
+use binary_info::{
+    print_archive_info, print_binary_info, print_exports, print_imports, print_sections,
+};
 pub use callgraph::build_protocol_callgraph;
 use callgraph::run_callgraph;
 pub use disasm::to_disasm_response;
@@ -1206,6 +1208,60 @@ fn execute_command(cli: &OneShotArgs) -> Result<()> {
         None => binary_data,
     };
 
+    // An `ar` archive holds object files, not a program: `--member` picks the
+    // one every later command sees, exactly as `--arch` picks a slice. A
+    // universal static library is an archive per slice; without `--arch` the
+    // member comes from the slice the loader would have preferred.
+    let archive_bytes = if cli.arch.is_none() && !universal.is_empty() {
+        fission_loader::loader::macho::default_universal_slice_range(&binary_data)
+            .map(|range| &binary_data[range])
+            .filter(|slice| fission_loader::loader::containers::archive::is_archive(slice))
+    } else {
+        Some(binary_data.as_slice())
+            .filter(|bytes| fission_loader::loader::containers::archive::is_archive(bytes))
+    };
+    let mut archive_member = None;
+    let binary_data = match (archive_bytes, cli.member.as_deref()) {
+        (Some(archive), Some(selector)) => {
+            let member =
+                fission_loader::loader::containers::archive::select_archive_member(archive, selector)
+                    .map_err(|err| {
+                        anyhow::Error::from(err).context(format!(
+                            "failed to select member `{selector}` of `{}` (`fission_cli info` on the archive lists its members)",
+                            cli.binary.display()
+                        ))
+                    })?;
+            let bytes = archive[member.range()].to_vec();
+            archive_member = Some(member);
+            bytes
+        }
+        (Some(archive), None) if cli.info => {
+            let members = fission_loader::loader::containers::archive::archive_members(archive)
+                .map_err(|err| {
+                    anyhow::Error::from(err)
+                        .context(format!("failed to read archive `{}`", cli.binary.display()))
+                })?
+                .unwrap_or_default();
+            return Ok(print_archive_info(
+                &cli.binary,
+                &members,
+                &universal,
+                archive.len(),
+                cli.json,
+            )?);
+        }
+        (Some(_), None) => anyhow::bail!(
+            "`{}` is an ar archive of object files; pick one with --member <NAME> (`fission_cli info {}` lists them)",
+            cli.binary.display(),
+            cli.binary.display()
+        ),
+        (None, Some(_)) => anyhow::bail!(
+            "`{}` is not an ar archive; --member has nothing to choose from",
+            cli.binary.display()
+        ),
+        (None, None) => binary_data,
+    };
+
     anyhow::ensure!(
         cli.raw_entry.is_none() || cli.raw_base.is_some(),
         "--entry only applies to a raw image; give --base too"
@@ -1317,6 +1373,7 @@ fn execute_command(cli: &OneShotArgs) -> Result<()> {
         return Ok(print_binary_info(
             &binary,
             &universal,
+            archive_member.as_ref(),
             cli.json,
             cli.info_detections,
             cli.info_identity,
@@ -1384,7 +1441,9 @@ fn execute_command(cli: &OneShotArgs) -> Result<()> {
         return Ok(run_patch(
             &mut binary,
             request,
-            loaded_bytes_are_the_file,
+            // A member patched alone would be written out as a loose object
+            // in place of the archive.
+            loaded_bytes_are_the_file && archive_member.is_none(),
             cli.json,
         )?);
     }
