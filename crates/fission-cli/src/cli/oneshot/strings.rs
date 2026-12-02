@@ -301,11 +301,7 @@ fn print_context(
             .address
             .map(|address| format!("0x{address:x}"))
             .unwrap_or_else(|| "unmapped".into());
-        writeln!(
-            out,
-            "{address}  {:?}",
-            escape_for_terminal(&found.text).as_ref()
-        )?;
+        writeln!(out, "{address}  {:?}", found.text)?;
         let Some(context) = context else {
             writeln!(out, "  {}", note(found))?;
             continue;
@@ -574,6 +570,25 @@ fn truncate_for_display(text: &str, max: usize) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn context_text_is_escaped_exactly_once() {
+        let (binary, data) = binary_with_header_and_rdata();
+        let strings = vec![FoundString {
+            file_offset: 0x200,
+            byte_length: 6,
+            text: "hello\n".to_string(),
+            address: None,
+            section: None,
+            executable: false,
+            referrers: Vec::new(),
+        }];
+        let mut out = Vec::new();
+        print_context(&mut out, &binary, &data, &strings, false).expect("print");
+        let out = String::from_utf8(out).expect("utf8");
+        assert!(out.contains("unmapped  \"hello\\n\""), "{out}");
+        assert!(!out.contains("\\\\n"), "{out}");
+    }
+
     #[test]
     fn truncation_never_splits_a_multi_byte_character() {
         // 56 ASCII bytes, then a two-byte character spanning bytes 56..58:

@@ -210,6 +210,17 @@ static PATCH_TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
 /// no-clobber) or `rename` (when `force`) guarantees atomic replacement and
 /// breaks pre-existing symlinks/hard links without mutating their targets.
 fn write_atomically(path: &Path, data: &[u8], force: bool) -> io::Result<()> {
+    write_atomically_with(path, data, force, |from, to| std::fs::hard_link(from, to))
+}
+
+/// [`write_atomically`] with the hard-link primitive injected, so the
+/// link-less-filesystem fallback can be exercised without such a filesystem.
+fn write_atomically_with(
+    path: &Path,
+    data: &[u8],
+    force: bool,
+    link: impl Fn(&Path, &Path) -> io::Result<()>,
+) -> io::Result<()> {
     let parent_dir = path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -268,7 +279,7 @@ fn write_atomically(path: &Path, data: &[u8], force: bool) -> io::Result<()> {
     drop(file);
 
     if !force {
-        match std::fs::hard_link(&temporary, path) {
+        match link(&temporary, path) {
             Ok(()) => {
                 let _ = std::fs::remove_file(&temporary);
             }
@@ -278,25 +289,22 @@ fn write_atomically(path: &Path, data: &[u8], force: bool) -> io::Result<()> {
                     format!("{} exists; pass --force to overwrite", path.display()),
                 )));
             }
-            Err(e) if e.kind() == io::ErrorKind::Unsupported => {
-                if path.symlink_metadata().is_ok() {
-                    return Err(cleanup(io::Error::new(
-                        io::ErrorKind::AlreadyExists,
-                        format!("{} exists; pass --force to overwrite", path.display()),
-                    )));
-                }
-                std::fs::rename(&temporary, path).map_err(|rename_err| {
-                    cleanup(io::Error::new(
-                        rename_err.kind(),
-                        format!("failed to write {}: {rename_err}", path.display()),
-                    ))
+            // Filesystems without hard links (vfat, exFAT, some FUSE mounts)
+            // fail the call with EPERM, ENOSYS, ERROR_INVALID_FUNCTION, ...
+            // Publish without links: `create_new` (O_EXCL) is still an atomic
+            // no-clobber check, so an existing destination is never replaced.
+            Err(_) => {
+                copy_no_clobber(path, data).map_err(|e| {
+                    cleanup(if e.kind() == io::ErrorKind::AlreadyExists {
+                        io::Error::new(
+                            io::ErrorKind::AlreadyExists,
+                            format!("{} exists; pass --force to overwrite", path.display()),
+                        )
+                    } else {
+                        io::Error::new(e.kind(), format!("failed to write {}: {e}", path.display()))
+                    })
                 })?;
-            }
-            Err(e) => {
-                return Err(cleanup(io::Error::new(
-                    e.kind(),
-                    format!("failed to write {}: {e}", path.display()),
-                )));
+                let _ = std::fs::remove_file(&temporary);
             }
         }
     } else {
@@ -315,6 +323,27 @@ fn write_atomically(path: &Path, data: &[u8], force: bool) -> io::Result<()> {
         }
     }
 
+    Ok(())
+}
+
+/// Link-free no-clobber publish: exclusively create `path`, write `data`, fsync.
+///
+/// On a failed write the half-written destination is removed again; it was
+/// created by this call (`create_new`), so it is ours to remove.
+fn copy_no_clobber(path: &Path, data: &[u8]) -> io::Result<()> {
+    let mut opts = OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let mut file = opts.open(path)?;
+    if let Err(e) = file.write_all(data).and_then(|()| file.sync_all()) {
+        drop(file);
+        let _ = std::fs::remove_file(path);
+        return Err(e);
+    }
     Ok(())
 }
 
@@ -576,7 +605,10 @@ fn nop_fill(language: &str, count: usize) -> io::Result<Vec<u8>> {
 
 #[cfg(test)]
 mod tests {
-    use super::{file_offset_for, nop_fill, parse_patch_bytes, same_file, write_atomically};
+    use super::{
+        file_offset_for, nop_fill, parse_patch_bytes, same_file, write_atomically,
+        write_atomically_with,
+    };
     use fission_loader::loader::SectionInfo;
     use std::io;
     use std::path::Path;
@@ -828,6 +860,32 @@ mod tests {
                     .to_string_lossy()
                     .contains(".fission-patch.")
             })
+            .collect();
+        assert!(leftovers.is_empty(), "leftover temp files: {leftovers:?}");
+    }
+
+    #[test]
+    fn write_atomically_falls_back_when_hard_links_are_unsupported() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let no_links = |_: &std::path::Path, _: &std::path::Path| {
+            Err(io::Error::from(io::ErrorKind::PermissionDenied))
+        };
+
+        let fresh = dir.path().join("fresh.bin");
+        write_atomically_with(&fresh, b"payload", false, no_links).expect("fallback publish");
+        assert_eq!(std::fs::read(&fresh).expect("read"), b"payload");
+
+        let existing = dir.path().join("existing.bin");
+        std::fs::write(&existing, b"keep-me").expect("write existing");
+        let err = write_atomically_with(&existing, b"overwrite", false, no_links)
+            .expect_err("fallback must not clobber");
+        assert_eq!(err.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(std::fs::read(&existing).expect("read"), b"keep-me");
+
+        let leftovers: Vec<_> = std::fs::read_dir(dir.path())
+            .expect("read dir")
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().contains(".fission-patch."))
             .collect();
         assert!(leftovers.is_empty(), "leftover temp files: {leftovers:?}");
     }

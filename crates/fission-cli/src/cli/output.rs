@@ -13,13 +13,14 @@ use std::os::unix::io::AsRawFd;
 ///
 /// Structured JSON outputs MUST bypass this helper and preserve exact bytes.
 pub fn escape_for_terminal(text: &str) -> Cow<'_, str> {
-    if !text.chars().any(is_terminal_control) {
+    if !text.chars().any(|c| c == '\\' || is_terminal_control(c)) {
         return Cow::Borrowed(text);
     }
 
     let mut out = String::with_capacity(text.len());
     for ch in text.chars() {
         match ch {
+            '\\' => out.push_str("\\\\"),
             '\t' => out.push_str("\\t"),
             '\n' => out.push_str("\\n"),
             '\r' => out.push_str("\\r"),
@@ -234,5 +235,14 @@ mod terminal_escape_tests {
             "\\x1b[31mred\\x1b[0m\\x07\\r\\n\\t\\x7f\\x9b\\u{202e}rlO\\u{2066}"
         );
         assert!(!escaped.chars().any(super::is_terminal_control));
+    }
+
+    #[test]
+    fn backslash_is_escaped_so_literal_text_cannot_mimic_an_escape() {
+        assert_eq!(escape_for_terminal("a\\x1b").as_ref(), "a\\\\x1b");
+        assert_ne!(
+            escape_for_terminal("\\x1b").as_ref(),
+            escape_for_terminal("\x1b").as_ref()
+        );
     }
 }
