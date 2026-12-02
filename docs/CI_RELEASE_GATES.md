@@ -48,6 +48,9 @@ with overflow checks), whose Rust cache is saved from main only. z3 is installed
 by `.github/actions/setup-z3` from a cache keyed by version, OS and arch, with
 the archive and binary SHA-256 pinned; it remains a CI-only oracle binary and
 never a Rust dependency.
+For decompiler PRs the report-only base-vs-head job also runs the base and
+head CLIs over the same fixtures and lists per-function category changes
+(`verify_gate.py delta`), including changes among baselined functions.
 Packaging changes rehearse all five targets on PRs and merge candidates.
 
 Operator rollout:

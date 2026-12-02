@@ -2835,14 +2835,84 @@ impl<'a> PreviewBuilder<'a> {
         signed: bool,
         visiting: &mut HashSet<VarnodeKey>,
     ) -> Result<(PreHirExpr, PreHirExpr), MlilPreviewError> {
-        self.with_lowering_site(operands.site, |this| {
+        let (lhs, rhs) = self.with_lowering_site(operands.site, |this| {
             let lhs = this.lower_wrapped_varnode(&operands.lhs, visiting)?;
             let rhs = this.lower_wrapped_varnode(&operands.rhs, visiting)?;
-            Ok((
+            Ok::<_, MlilPreviewError>((lhs, rhs))
+        })?;
+        let (lhs, rhs) = self.restate_rebound_compare_inputs(operands, lhs, rhs, visiting)?;
+        Ok(self.with_lowering_site(operands.site, |this| {
+            (
                 this.coerce_varnode_storage_view(lhs, &operands.lhs, signed),
                 this.coerce_varnode_storage_view(rhs, &operands.rhs, signed),
-            ))
-        })
+            )
+        }))
+    }
+
+    /// Recover a compare input that the flag-producing subtraction overwrote.
+    ///
+    /// Lowering at the producer site is not enough when the subtraction's
+    /// output was materialized under the same variable as its input: both
+    /// then lower to one name, and the branch, printed after `x = x - b`,
+    /// would read the difference instead of the operand whose flags it
+    /// tests. The input is still a function of the difference, in the
+    /// operand's modular width: `a = (a - b) + b` and `b = a - (a - b)`.
+    ///
+    /// The rewrite applies only when the input lowered at the producer is the
+    /// same expression as the difference lowered right after it, which is
+    /// exactly the case where the two values share one name.
+    fn restate_rebound_compare_inputs(
+        &mut self,
+        operands: &X86CompareOperands,
+        lhs: PreHirExpr,
+        rhs: PreHirExpr,
+        visiting: &mut HashSet<VarnodeKey>,
+    ) -> Result<(PreHirExpr, PreHirExpr), MlilPreviewError> {
+        let Some(difference) = operands.destructive_result() else {
+            return Ok((lhs, rhs));
+        };
+        if operands.lhs == operands.rhs {
+            // `a - a`: the flags are constant and no input is recoverable.
+            return Ok((lhs, rhs));
+        }
+        let after = LoweringSite {
+            block_idx: difference.site.block_idx,
+            op_idx: difference.site.op_idx + 1,
+        };
+        if self
+            .pcode
+            .blocks
+            .get(after.block_idx)
+            .is_none_or(|block| after.op_idx >= block.ops.len())
+        {
+            return Ok((lhs, rhs));
+        }
+        let value = difference.value.clone();
+        let post =
+            self.with_lowering_site(after, |this| this.lower_wrapped_varnode(&value, visiting))?;
+        // The restored input is a two-operand integer expression like any
+        // lowered `IntAdd`/`IntSub`, so it takes their storage type; the
+        // compare's signedness view is applied to it by the caller.
+        let ty = pcode_output_type_from_size(PcodeOpcode::IntSub, value.size);
+        if value == operands.lhs && lhs == post {
+            let restored = PreHirExpr::Binary {
+                op: PreHirBinaryOp::Add,
+                lhs: Box::new(post),
+                rhs: Box::new(rhs.clone()),
+                ty,
+            };
+            return Ok((restored, rhs));
+        }
+        if value == operands.rhs && rhs == post {
+            let restored = PreHirExpr::Binary {
+                op: PreHirBinaryOp::Sub,
+                lhs: Box::new(lhs.clone()),
+                rhs: Box::new(post),
+                ty,
+            };
+            return Ok((lhs, restored));
+        }
+        Ok((lhs, rhs))
     }
 
     fn lower_unsigned_compare_operands(
@@ -2921,18 +2991,28 @@ struct X86CompareOperands {
     /// Operation whose flags describe `lhs op rhs`. The operands must be
     /// lowered here so destructive outputs cannot replace their input values.
     site: LoweringSite,
-    /// Arithmetic result tested for equality with zero. When it aliases an
-    /// input, equality predicates must test this result directly: a later
-    /// materialized high variable may represent the post-operation value even
-    /// when queried under the producer site.
-    result: Option<Varnode>,
+    /// The difference `lhs - rhs` computed by the flag-producing instruction,
+    /// when it is known. When it aliases an input (two-address `IntSub a, b
+    /// -> a`), a later materialized high variable may represent the
+    /// post-operation value even when queried under the producer site:
+    /// equality predicates then test this difference against zero, and
+    /// ordered predicates recover the input from it.
+    result: Option<FlagDifference>,
+}
+
+/// The output of the `IntSub` whose inputs are a compare's operands, and the
+/// operation that writes it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct FlagDifference {
+    value: Varnode,
+    site: LoweringSite,
 }
 
 impl X86CompareOperands {
-    fn destructive_result(&self) -> Option<&Varnode> {
+    fn destructive_result(&self) -> Option<&FlagDifference> {
         self.result
             .as_ref()
-            .filter(|result| **result == self.lhs || **result == self.rhs)
+            .filter(|result| result.value == self.lhs || result.value == self.rhs)
     }
 }
 

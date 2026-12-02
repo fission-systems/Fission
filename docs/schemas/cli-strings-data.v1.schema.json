@@ -1,0 +1,49 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://fission.sh/schemas/cli-strings-data.v1.schema.json",
+  "title": "fission_cli strings data (v1)",
+  "description": "Typed `data` payload emitted by `fission_cli strings --json` and `fission_cli --contract v1 strings`.",
+  "oneOf": [
+    {
+      "type": "array",
+      "description": "Default flat list of discovered strings.",
+      "items": {
+        "type": "object",
+        "required": ["string", "file_offset", "section"],
+        "properties": {
+          "string": { "type": "string" },
+          "file_offset": { "type": "string" },
+          "address": { "type": ["string", "null"] },
+          "section": { "type": "string" },
+          "referrers": { "type": "array" }
+        },
+        "additionalProperties": true
+      }
+    },
+    {
+      "type": "object",
+      "description": "Contextual strings response emitted with `--context`.",
+      "required": ["analysis", "strings"],
+      "properties": {
+        "analysis": { "type": "object" },
+        "strings": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["file_offset", "string", "section"],
+            "properties": {
+              "file_offset": { "type": "string" },
+              "string": { "type": "string" },
+              "address": { "type": ["string", "null"] },
+              "section": { "type": "string" },
+              "context": { "type": ["object", "null"] },
+              "context_note": { "type": "string" }
+            },
+            "additionalProperties": true
+          }
+        }
+      },
+      "additionalProperties": true
+    }
+  ]
+}

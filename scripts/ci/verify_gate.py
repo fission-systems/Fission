@@ -125,13 +125,15 @@ def read_baseline(path: Path) -> list[BaselineEntry]:
     return entries
 
 
-def run_one(cli: Path, fixture: Fixture, out: Path, timeout: int) -> dict:
+def run_one(cli: Path, fixture: Fixture, out: Path, timeout: int, resource_root: Path | None = None) -> dict:
     binary = REPO_ROOT / fixture.binary
     if not binary.is_file():
         raise FileNotFoundError(f"manifest fixture {fixture.binary} does not exist")
     jsonl = out / f"{fixture.slug}.verify.jsonl"
     stderr = out / f"{fixture.slug}.stderr"
-    command = [str(cli), "verify", str(binary), "--all", "--tier", fixture.tier, "--json"]
+    # A base build in base-vs-head reads the base checkout's utils/.
+    command = [str(cli)] + (["--resource-root", str(resource_root)] if resource_root else [])
+    command += ["verify", str(binary), "--all", "--tier", fixture.tier, "--json"]
     if fixture.runs is not None:
         command += ["--runs", str(fixture.runs)]
     start = time.monotonic()
@@ -154,7 +156,8 @@ def cmd_run(args: argparse.Namespace) -> int:
     args.out.mkdir(parents=True, exist_ok=True)
     failed = []
     with concurrent.futures.ThreadPoolExecutor(max_workers=args.jobs) as pool:
-        futures = {pool.submit(run_one, args.cli, f, args.out, args.timeout): f for f in fixtures}
+        futures = {pool.submit(run_one, args.cli, f, args.out, args.timeout, args.resource_root): f
+                   for f in fixtures}
         for future in concurrent.futures.as_completed(futures):
             fixture = futures[future]
             try:
@@ -361,6 +364,7 @@ def main(argv: list[str] | None = None) -> int:
     run.add_argument("--manifest", type=Path, default=gate_dir / "manifest.txt")
     run.add_argument("--out", type=Path, required=True)
     run.add_argument("--jobs", type=int, default=os.cpu_count() or 2)
+    run.add_argument("--resource-root", type=Path, help="the CLI's --resource-root (default: its own lookup)")
     # The slowest fixture takes ~110 s on a hosted runner; a hang shows up
     # well before the job's own timeout.
     run.add_argument("--timeout", type=int, default=360, help="seconds per fixture")

@@ -52,6 +52,20 @@ Windows x64. 아무 곳에나 풀고 `bin/fission_cli`를 실행하면 옆의
 `share/fission/`을 찾아 씁니다. Android에서는 찾지 못하므로
 `--resource-root <prefix>/share/fission`을 넘겨야 합니다.
 
+**Linux 패키지**: v0.5.0 이후 릴리스에는 x86-64·arm64용 `.deb`와 `.rpm`이
+첨부되며 `/usr` 아래에 설치됩니다(glibc 2.35 이상: Debian 12, Ubuntu 22.04,
+Fedora 36, openSUSE Tumbleweed 이후). arm64에서는 `fission-cli_arm64.deb` 또는
+`fission-cli.aarch64.rpm`을 쓰세요.
+
+```bash
+curl -fsSLO https://github.com/fission-systems/Fission/releases/latest/download/fission-cli_amd64.deb
+sudo apt install ./fission-cli_amd64.deb
+# 또는
+sudo dnf install https://github.com/fission-systems/Fission/releases/latest/download/fission-cli.x86_64.rpm
+```
+
+그 밖의 배포 채널과 상태: [docs/DISTRIBUTION.md](docs/DISTRIBUTION.md).
+
 **Cargo**는 소스에서 빌드합니다. 프로세서 명세와 시그니처(약 100 MB)는
 crates.io에 올리기엔 커서, 같은 버전의 릴리스에서 받습니다:
 
@@ -62,6 +76,20 @@ cargo install --locked --git https://github.com/fission-systems/Fission --tag "$
 mkdir -p ~/.cargo/share/fission
 curl -fsSL "https://github.com/fission-systems/Fission/releases/download/$TAG/fission-resources.tar.gz" \
   | tar -xz -C ~/.cargo/share/fission
+```
+
+**cargo binstall**은 컴파일 대신 릴리스 아카이브를 내려받습니다. 리소스는 위와
+같은 `fission-resources.tar.gz` 단계로 받습니다:
+
+```bash
+cargo binstall fission-cli --git https://github.com/fission-systems/Fission --bin fission_cli
+```
+
+**Nix**(flakes)는 소스에서 빌드하고 리소스도 함께 설치합니다:
+
+```bash
+nix run github:fission-systems/Fission -- --version
+nix profile install github:fission-systems/Fission
 ```
 
 `fission_cli resources status`로 리소스를 어디서 찾았는지 확인할 수 있습니다.
