@@ -2194,6 +2194,9 @@ fn build_symbols(binary: &LoadedBinary, functions: &[FunctionRecord]) -> Vec<Sym
                 SymbolKind::Data,
                 binary.global_symbol_sizes.get(&symbol.address).copied(),
             ),
+            // Exported by name, implemented elsewhere: an export of this
+            // image whose address is its forwarder string, not code.
+            LoaderSymbolKind::ExportForwarder => (SymbolKind::Export, None),
         };
         rows.insert(
             (symbol.address, kind, symbol.name.clone()),
@@ -2760,6 +2763,33 @@ mod tests {
         assert_eq!(label.kind, SymbolKind::Label);
         assert_eq!(label.size, None);
         assert_eq!(label.provenance.source, FactSource::SymbolTable);
+    }
+
+    #[test]
+    fn export_forwarders_are_exports_in_the_snapshot() {
+        let binary = LoadedBinaryBuilder::new("fwd.dll".into(), DataBuffer::Heap(vec![0; 16]))
+            .format("PE")
+            .image_base(0x1000)
+            .is_64bit(true)
+            .add_loader_symbols([LoaderSymbolInfo {
+                address: 0x1080,
+                name: "HeapAlloc".into(),
+                kind: LoaderSymbolKind::ExportForwarder,
+                origin: "pe-export-table".into(),
+            }])
+            .build()
+            .expect("fixture should build");
+
+        let snapshot = ProgramSnapshot::try_from_loaded_binary(&binary).expect("valid");
+        let export = snapshot
+            .symbols()
+            .iter()
+            .find(|symbol| symbol.name == "HeapAlloc")
+            .expect("a forwarded export reaches the canonical symbol table");
+        assert_eq!(export.kind, SymbolKind::Export);
+        assert_eq!(export.address, 0x1080);
+        // Not code: no function is made for it.
+        assert!(snapshot.functions().iter().all(|f| f.name != "HeapAlloc"));
     }
 
     #[test]

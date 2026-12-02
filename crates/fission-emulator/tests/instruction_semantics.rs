@@ -162,7 +162,7 @@ fn a_snapshot_round_trips_through_disk_with_its_registers() {
     std::fs::remove_dir_all(&dir).ok();
 
     let mut fresh = machine(&[0x90], 1, false);
-    loaded.restore_into(&mut fresh);
+    loaded.restore_into(&mut fresh).expect("restore");
     assert_eq!(fresh.read_register_u64("RAX").unwrap(), 0x1234);
     assert_eq!(fresh.read_register_u64("RBX").unwrap(), 0x5678);
 }

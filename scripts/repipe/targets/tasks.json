@@ -1,0 +1,6 @@
+{
+  "serial_check": "This program checks a license key passed as its only command-line argument. Find the license check, explain the key format and the rule it enforces, and produce a key it accepts. Your answer is the key.",
+  "vault": "This program asks for a passphrase as its only command-line argument. Find how it decides, and recover the passphrase. Your answer is the passphrase.",
+  "frame_parser": "This program parses one protocol frame, passed hex-encoded (lower-case) as its only command-line argument. Explain the frame format (fields, lengths, checksum) and the commands it dispatches on, and build a frame that reaches the handler that prints \"unlocked\". Your answer is the hex frame.",
+  "tiny_vm": "This program checks its only command-line argument with an embedded bytecode program. Explain the virtual machine's instruction set and the checks the embedded program performs, and find an input the program accepts. Your answer is that input."
+}

@@ -4,7 +4,9 @@ What `fission-loader` detects and how deep each format goes, and the order in
 which new formats are worth adding. The route table is
 `crates/fission-loader/src/loader/pipeline.rs` (`LoaderPipeline::route`); each
 row below links the depth to the loader that owns it. Depth is read from the
-code; "verified" means a test or a real file exercises it.
+code; "verified" means a test or a real file exercises it. The measured
+support matrix (10,630 real files, before and after) is
+[`docs/validation/loader-support-matrix-2026-12-02.md`](../validation/loader-support-matrix-2026-12-02.md).
 
 ## Inventory
 
@@ -16,11 +18,11 @@ relocations into `RelocationsDb`, **Imp** imports/exports, **Ent** entry point,
 
 | Format | Detection | Loads? | Sec | Sym | Rel | Imp | Ent | Dbg | Notes |
 |---|---|---|---|---|---|---|---|---|---|
-| PE32 / PE32+ (`pe/`) | `MZ` + `PE\0\0` at `e_lfanew` | yes | yes | yes (COFF table, exports) | base relocs | IAT, delay-load, exports | yes | PDB sidecar, CodeView | Rich header, SEH/LSDA, MinGW pseudo-relocs, CRT entry |
-| ELF 32/64, LE/BE (`elf/`) | `\x7fELF` | yes | sections, or `PT_LOAD` when there are none | `.symtab`/`.dynsym`, versions | REL/RELA, ET_REL patching | PLT/GOT imports | yes | DWARF, `.gnu_debuglink`/build-id companions, eh_frame/LSDA | ET_REL (`.o`, `.ko`) maps sections at synthetic bases |
+| PE32 / PE32+ (`pe/`) | `MZ` + `PE\0\0` at `e_lfanew` | yes | yes | yes (COFF table, exports) | base relocs | IAT, delay-load, exports, forwarded exports (loader symbols, #1557) | yes | PDB sidecar, CodeView | Rich header, SEH/LSDA, MinGW pseudo-relocs, CRT entry; .NET ReadyToRun images for non-Windows hosts (`Machine` ^ OS) load as their native machine (#1557) |
+| ELF 32/64, LE/BE (`elf/`) | `\x7fELF` | yes | sections, or `PT_LOAD` when there are none | `.symtab`/`.dynsym`, versions | REL/RELA, ET_REL patching | PLT/GOT imports (PLT stubs decoded on x86/x86-64 only); a stub for a symbol the object defines is a `plt_thunk` to it (#1566) | yes | DWARF, `.gnu_debuglink`/build-id companions, eh_frame/LSDA | ET_REL (`.o`, `.ko`) maps sections at synthetic bases |
 | Mach-O 32/64 (`macho/`) | thin magics | yes | yes | yes | yes | indirect symbols (stubs, lazy/non-lazy pointers) | `LC_MAIN`/`LC_UNIXTHREAD` | DWARF | ObjC/Swift analyzers; no filetype gate, so kexts take the generic path (not verified on a real kext) |
-| Universal (fat) Mach-O | `FAT_MAGIC`/`FAT_CIGAM` | yes, one slice | per slice | per slice | | | | | CLI `--arch` picks the slice; a slice that is not Mach-O (fat `.a`) fails like a thin one |
-| COFF object (`coff/`) | i386/AMD64/ARM/ARM64 machine + sane header | yes | yes | yes | **no** (`IMAGE_RELOCATION` not read) | externals | none | no | bigobj (`0000 FFFF` header) and import objects are not detected |
+| Universal (fat) Mach-O | `FAT_MAGIC`/`FAT_CIGAM` | yes, one slice | per slice | per slice | | | | | CLI `--arch` picks the slice; a universal static library is an archive per slice, read with `--member` (#1542) |
+| COFF object (`coff/`) | i386/AMD64/ARM/ARM64 machine + sane header | yes | yes | yes | **no** (`IMAGE_RELOCATION` not read) | externals | none | no | bigobj (`0000 FFFF` header) is not detected; short import objects are identified inside archives |
 | UEFI TE (`formats/te.rs`) | `VZ` | yes | yes | header types | base relocs | | yes | | |
 | Raw image (`formats/raw.rs`) | never detected | with CLI `--base` + `--language` | one section | entry only | | | `--entry` | | |
 | Intel HEX (`formats/hex.rs`) | `:` + hex digits | with an explicit language (CLI `--language`); without one, `LoadSpecNotFound` | one per contiguous run | entry only | | | start record (type 03/05) when it lands on a record | | baseline: never loaded, although the 1.0 matrix listed it as best effort. Loaded data is the decoded image (`formats/sparse.rs`) |
@@ -29,11 +31,12 @@ relocations into `RelocationsDb`, **Imp** imports/exports, **Ent** entry point,
 | NE (Win16/OS2) | `MZ` + `NE` | **no**: segments parsed, then `LoadSpecNotFound` | | | | | | | |
 | Unix a.out (`formats/aout.rs`) | OMAGIC/NMAGIC/ZMAGIC, LE or BE | **no**: header parsed, then `LoadSpecNotFound` | | | | | | | |
 | ELF core dump | `\x7fELF`, `ET_CORE` | yes, as plain ELF | `PT_LOAD` | | | | 0 | | notes (`NT_PRSTATUS`, `NT_FILE`) ignored; by code reading, no test |
-| Unix `ar` (`.a`, MSVC `.lib`) | `!<arch>\n` | no: `ContainerRequiresExtraction(UnixArchive)` | | | | | | | members are never enumerated |
+| Unix `ar` (`.a`, `.rlib`, MSVC `.lib`) (`containers/archive.rs`) | `!<arch>\n` | one member at a time: CLI `--member NAME[@N]`; `info` on the archive lists members; the pipeline still refuses the whole archive with `ContainerRequiresExtraction(UnixArchive)` | per member | per member | per member | per member | | | GNU, BSD and COFF naming; short imports identified, not loaded. GNU thin archives: `ContainerRequiresExtraction(ThinArchive)`. Added after the baseline (#1542) |
 | ZIP, gzip, xz, 7z, RAR, CAB, OLE CFB | magics (`containers/`) | no: `ContainerRequiresExtraction(..)` | | | | | | | |
 | Ghidra families (GZF, dyld cache, PEF, SOM, OMF) | magics | no: `UnsupportedLoaderFamily(..)` | | | | | | | |
 | UF2 (`formats/uf2.rs`) | three block magics in the first 512 bytes | with an explicit language; without one, `LoadSpecNotFound` naming the family IDs | one per contiguous run | | | | none (UF2 has no start address) | | added after the baseline (was "unknown"). `NOT_MAIN_FLASH` blocks skipped; file containers refused; families that disagree about an address refused |
-| anything else (WebAssembly, `.class`, DEX, XBE, LE/LX, ...) | none | no: `UnsupportedFormat: unknown binary format` | | | | | | | |
+| JVM `.class`, Android DEX, WebAssembly module/component | class-file version where a universal header has its count; `dex\n`; `\0asm` | no: `UnsupportedLoaderFamily(JavaLoader / DexLoader / WebAssemblyLoader)` (#1575) | | | | | | | was "Not a Mach-O binary" (class) and "unknown binary format" |
+| anything else (XBE, LE/LX, ...) | none | no: `UnsupportedFormat: unknown binary format` | | | | | | | |
 
 An unsupported input always fails closed with a typed message
 (`UnsupportedFormat`, `ContainerRequiresExtraction(..)`,
@@ -66,7 +69,7 @@ first within a rank.
    common input Fission refuses outright. Enumerate members (GNU and BSD long
    names, the MSVC/GNU symbol-index members) and load a chosen member through
    the existing ELF/COFF object loaders; short import objects in `.lib`s are
-   identified, not loaded.
+   identified, not loaded. **Done** (#1542).
 4. **COFF object relocations.** `IMAGE_RELOCATION` records are ignored, so a
    `.obj`'s calls to externals have no targets. Same depth as ELF ET_REL.
 5. **ELF core dumps.** Already map; read `NT_PRSTATUS` (registers at the
@@ -81,7 +84,13 @@ first within a rank.
    not have), .NET assemblies (CIL has no spec; the native PE stub already
    loads). Each gets a named `UnsupportedLoaderFamily` so a caller learns what
    the file is instead of "unknown binary format". Lifting is a separate
-   project for each and is not implied.
+   project for each and is not implied. **Done** for WebAssembly, JVM and
+   DEX (#1575); .NET IL-only assemblies still load as their x86 stub.
+
+Measured on real files (2026-12-02, see the support matrix), the inputs still
+not read, most frequent first: dyld shared caches; PLT stubs on non-x86 ELF
+(unnamed); COFF object relocations (item 4); .NET IL-only assemblies; PE images
+with no entry point reporting the image base as one.
 
 Dropped: Xbox XBE, LE/LX and NE (narrow audience; NE and LE also need 16-bit
 segmented addressing), Mach-O kexts as a separate item (they already take the
