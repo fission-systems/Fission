@@ -1,6 +1,7 @@
 use super::*;
 use fission_loader::loader::LoadedBinary;
 use fission_midend_core::ir::CallEffectSummarySource;
+use fission_pcode_ir::block_cfg::resolve_instruction_local_branch_target_index;
 pub use fission_pcode_ir::block_cfg::{
     allocate_virtual_block_target_key, block_label, block_terminator_op, branch_target_address,
     build_address_to_index_map, build_block_target_keys, build_layout_fallthrough_map,
@@ -471,13 +472,20 @@ pub(super) fn split_complex_instruction_local_cfg(pcode: &PcodeFunction) -> Opti
             if op_idx + 1 < block.ops.len() {
                 leaders.insert(op_idx + 1);
             }
+            if let Some(dst_idx) = dst_opt
+                && block.ops[dst_idx].address == op.address
+            {
+                leaders.insert(dst_idx);
+                continue;
+            }
+            // An existing relative destination takes precedence over a layout-based exit.
+            if resolve_instruction_local_branch_target_index(pcode, op, &op.inputs[0]).is_some() {
+                continue;
+            }
             match dst_opt {
                 Some(dst_idx) => {
                     leaders.insert(dst_idx);
-                    let dst_addr = block.ops[dst_idx].address;
-                    if dst_addr != op.address {
-                        cross_addr_rewrite.insert(op_idx, dst_addr);
-                    }
+                    cross_addr_rewrite.insert(op_idx, block.ops[dst_idx].address);
                 }
                 None => {
                     if let Some(next_block) = pcode.blocks.get(block_idx + 1)
@@ -853,6 +861,85 @@ mod lsda_extra_edges_tests {
         let mut options = eh_options();
         options.sla_register_map = None;
         assert!(with_landing_pad_entry_definitions(&pcode, Some(&binary), &options).is_none());
+    }
+
+    #[test]
+    fn split_preserves_relative_edges_to_existing_nonadjacent_block() {
+        use crate::pcode::{PcodeOp, Varnode};
+
+        let op = |address, seq_num, opcode, inputs| PcodeOp {
+            address,
+            seq_num,
+            opcode,
+            inputs,
+            output: None,
+            asm_mnemonic: None,
+        };
+        let block = |index, start_address, ops| PcodeBasicBlock {
+            index,
+            start_address,
+            ops,
+            successors: vec![],
+        };
+        let pcode = PcodeFunction {
+            blocks: vec![
+                block(
+                    0,
+                    0x1000,
+                    vec![
+                        op(
+                            0x1000,
+                            0,
+                            PcodeOpcode::CBranch,
+                            vec![Varnode::constant(3, 8), Varnode::constant(1, 1)],
+                        ),
+                        op(
+                            0x1000,
+                            1,
+                            PcodeOpcode::Branch,
+                            vec![Varnode::constant(2, 8)],
+                        ),
+                    ],
+                ),
+                block(
+                    1,
+                    0x2000,
+                    vec![op(
+                        0x2000,
+                        2,
+                        PcodeOpcode::Return,
+                        vec![Varnode::constant(0, 8)],
+                    )],
+                ),
+                block(
+                    2,
+                    0x1000,
+                    vec![op(
+                        0x1000,
+                        3,
+                        PcodeOpcode::Return,
+                        vec![Varnode::constant(0, 8)],
+                    )],
+                ),
+            ],
+        };
+        let target = |function: &PcodeFunction, block_idx, op: &PcodeOp| {
+            let addresses = build_address_to_index_map(function);
+            let idx =
+                resolve_branch_target_index(function, &addresses, block_idx, op, &op.inputs[0])?;
+            let first = function.blocks[idx].ops.first()?;
+            Some((first.address, first.seq_num))
+        };
+        for branch in &pcode.blocks[0].ops {
+            assert_eq!(target(&pcode, 0, branch), Some((0x1000, 3)));
+        }
+
+        let split = split_complex_instruction_local_cfg(&pcode).expect("crossing forward branches");
+        assert_eq!(split.blocks.len(), 4);
+        for block_idx in 0..2 {
+            let branch = &split.blocks[block_idx].ops[0];
+            assert_eq!(target(&split, block_idx, branch), Some((0x1000, 3)));
+        }
     }
 
     #[test]

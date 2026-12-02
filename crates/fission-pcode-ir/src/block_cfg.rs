@@ -348,11 +348,11 @@ pub fn branch_target_address(vn: &Varnode) -> Option<u64> {
 pub fn resolve_branch_target_index(
     pcode: &PcodeFunction,
     address_to_index: &HashMap<u64, usize>,
-    block_idx: usize,
+    _block_idx: usize,
     op: &PcodeOp,
     vn: &Varnode,
 ) -> Option<usize> {
-    resolve_instruction_local_branch_target_index(pcode, block_idx, op, vn).or_else(|| {
+    resolve_instruction_local_branch_target_index(pcode, op, vn).or_else(|| {
         let target = branch_target_address(vn)?;
         canonical_block_index_for_address(pcode, address_to_index, target)
     })
@@ -454,9 +454,9 @@ pub fn same_block_forward_branch_target_op_idx(
     None
 }
 
-fn resolve_instruction_local_branch_target_index(
+/// Resolve an instruction-local relative branch to a block by instruction address and sequence number.
+pub fn resolve_instruction_local_branch_target_index(
     pcode: &PcodeFunction,
-    _block_idx: usize,
     op: &PcodeOp,
     vn: &Varnode,
 ) -> Option<usize> {
