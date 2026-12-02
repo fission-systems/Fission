@@ -2413,13 +2413,9 @@ fn render_aggregate_body_with_layout(
             0
         };
         let fname = sanitize_member_name(raw_name, offset, &mut used_names);
-        let Some((c_type, layout, is_byte_array)) = c_member_type_and_layout(
-            ty,
-            inferred_width,
-            abi,
-            known_agg_layouts,
-            known_agg_field_sizes,
-        ) else {
+        let Some((c_type, layout, is_byte_array)) =
+            c_member_type_and_layout(ty, inferred_width, abi, known_agg_layouts)
+        else {
             omitted.push((fname, offset));
             continue;
         };
@@ -4877,7 +4873,7 @@ mod global_decl_tests {
         // 3. Tail-padded size=9 (uint@0 + uchar@4 + size=9 -> packed)
         let mut f9 = BTreeMap::new();
         f9.insert(0, ("head".into(), u32_ty.clone()));
-        f9.insert(4, ("flag".into(), u8_ty));
+        f9.insert(4, ("flag".into(), u8_ty.clone()));
         let (c_agg9, l9) =
             render_aggregate_typedef_with_layout(9, &f9, host_abi, &known_layouts, &mut defined);
         known_layouts.insert(9, l9);
