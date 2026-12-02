@@ -518,6 +518,46 @@ mod tests {
 }
 
 #[cfg(test)]
+mod shr_transfer_tests {
+    use super::*;
+
+    /// Exhaustive at 4 bits: for every left-operand range and every constant
+    /// shift count, the transfer result holds `v >> k` for every member `v`.
+    ///
+    /// `eval_binary` reads its left operand through `cast_unsigned`, which
+    /// turns an arc that passes zero into top, so the transfer never hands
+    /// such an arc to `CircleRange::shr_const`. This holds the transfer to the
+    /// contract without relying on that.
+    #[test]
+    fn shr_by_a_constant_keeps_every_shifted_member_of_every_range() {
+        let bits = 4u32;
+        let n = 1u64 << bits;
+        let mut ranges = vec![CircleRange::bottom(bits), CircleRange::top(bits)];
+        for lo in 0..n {
+            for len in 1..n {
+                ranges.push(CircleRange::interval(lo, (lo + len) % n, bits));
+            }
+        }
+        let holds = |range: &CircleRange, v: u64| {
+            range.is_top() || u128::from(v.wrapping_sub(range.lo()) % n) < range.count()
+        };
+        for range in &ranges {
+            for k in 0..=u64::from(bits) + 1 {
+                let count = CircleRange::singleton(k, 8);
+                let shifted = eval_binary(PreHirBinaryOp::Shr, *range, count, bits);
+                for v in (0..n).filter(|v| holds(range, *v)) {
+                    let want = if k < u64::from(bits) { v >> k } else { 0 };
+                    assert!(
+                        holds(&shifted, want),
+                        "{range:?} >> {k} = {shifted:?} lost {want}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
 mod address_of_tests {
     use super::*;
 

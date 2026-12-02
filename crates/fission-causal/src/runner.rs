@@ -2,8 +2,8 @@
 //!
 //! 1. Record the incident: single-step the program on its pinned input and
 //!    evaluate Φ ([`crate::trace::record`]).
-//! 2. Check the experiment is reproducible: two fresh JIT replays and the
-//!    interpreter recording must end identically, and Φ must not depend on
+//! 2. Check the experiment is reproducible: two fresh replays and the
+//!    recording must end identically, and Φ must not depend on
 //!    a non-deterministic environment value.
 //! 3. Generate candidates from the backward dynamic slice of Φ (data plus
 //!    control dependence from static postdominators).
@@ -11,7 +11,7 @@
 //!    it), set one alternative value, replay the same input and environment
 //!    and evaluate Φ.
 //! 5. Re-run every flip from the initial state in a fresh emulator, and
-//!    once more with the JIT finishing the run, before calling it a
+//!    once more from the intervention point, before calling it a
 //!    witness.
 //! 6. With no single witness, try bounded pairs of input-byte
 //!    interventions, using the slice of each single counterfactual run to
@@ -35,7 +35,7 @@ use crate::contract::{
     EnvSourceStatus, Intervention, InterventionWitness, InvalidReason, JointSearch, JointStatus,
     Location, Minimality, ReplayFingerprint, SinkObservation, SinkSpec, Verdict,
 };
-use crate::machine::{Engine, Program, Run};
+use crate::machine::{Program, Run};
 use crate::slice::{self, Candidate, Slice};
 use crate::symbolic::{self, QueryResult, SymPath};
 use crate::trace::{self, Access, EndState, SinkMonitor, Trace};
@@ -134,9 +134,9 @@ pub struct Case<'p> {
 /// Reproducibility evidence gathered before any candidate is tried.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Determinism {
-    /// Two fresh JIT replays ended identically.
+    /// Two fresh replays ended identically.
     pub replays_agree: bool,
-    /// ...and identically to the interpreter recording.
+    /// ...and identically to the recording.
     pub engines_agree: bool,
     pub recorded_end: String,
     pub replay_end: String,
@@ -259,7 +259,7 @@ pub enum ModelOutcome {
     /// Reproduced, Φ unchanged; its path is searched in turn.
     PhiUnchanged,
     /// Reproduced, Φ flipped, and the intervention replay, a fresh replay
-    /// and the JIT agreed.
+    /// and a replay finished from the intervention point agreed.
     Witness,
     /// Φ flipped on the symbolic replay but the intervention replays did
     /// not confirm it.
@@ -308,7 +308,7 @@ struct SearchTally {
     /// Models whose replay did not take the predicted path.
     rejected: usize,
     /// Models whose symbolic replay flipped Φ but whose intervention
-    /// replays (fork, fresh, JIT) did not confirm the flip.
+    /// replays (fork, fresh, finish) did not confirm the flip.
     not_verified: usize,
     /// Models whose replay hit the instruction budget before Φ was decided.
     undecided: usize,
@@ -426,7 +426,7 @@ impl Checkpoint {
         // comes with the cloned state and must not be cleared.
         emu.state.normalize_host_reg_file();
         if flush_blocks {
-            emu.jit_cache.flush_all();
+            emu.block_cache.flush_all();
         }
         emu.pc = self.pc;
         emu.inst_count = self.step;
@@ -538,7 +538,7 @@ fn end_label(end: &EndState) -> String {
 
 /// What a run left behind that every engine must agree on.
 fn engine_digest(run: &Run, end: &EndState) -> String {
-    let mut hasher = blake3::Hasher::new();
+    let mut hasher = fission_util::blake3::Hasher::new();
     hasher.update(end_label(end).as_bytes());
     hasher.update(&run.stdout());
     hasher.finalize().to_hex().to_string()
@@ -568,9 +568,6 @@ fn vfs_signature(vfs: &SimVFS) -> Vec<(u64, usize, usize, bool)> {
 pub struct Replayer<'p> {
     pub program: &'p Program,
     pub worker: Run,
-    /// The engine that finishes a replay after positioning. Positioning
-    /// itself always uses the interpreter (exact step counts).
-    engine: Engine,
     /// Flush compiled blocks on restore. Needed only if the recorded run
     /// wrote executable memory; otherwise every checkpoint holds the same
     /// code and the worker's block cache stays valid across restores.
@@ -582,15 +579,14 @@ pub struct Replayer<'p> {
 }
 
 impl<'p> Replayer<'p> {
-    pub fn new(program: &'p Program, engine: Engine, flush_on_restore: bool) -> Result<Self> {
+    pub fn new(program: &'p Program, flush_on_restore: bool) -> Result<Self> {
         let started = Instant::now();
-        let mut worker = program.fresh(engine)?;
+        let mut worker = program.fresh()?;
         let construction_us = started.elapsed().as_micros();
         let initial = Checkpoint::capture(&mut worker);
         Ok(Self {
             program,
             worker,
-            engine,
             flush_on_restore,
             checkpoints: BTreeMap::from([(0, initial)]),
             restore_us: Vec::new(),
@@ -640,7 +636,6 @@ impl<'p> Replayer<'p> {
             .next_back()
             .ok_or_else(|| anyhow!("no checkpoint at or before {step}"))?;
         cp.restore(&mut self.worker, self.flush_on_restore);
-        self.worker.emu.force_interpreter = self.engine == Engine::Interpreter;
         self.worker.emu.max_inst = None;
         self.restore_us.push(started.elapsed().as_micros());
         if self.worker.emu.inst_count < step {
@@ -763,7 +758,7 @@ impl Runner<'_, '_> {
             // The first verification of a case builds a brand-new emulator,
             // so nothing pooled can stand behind it.
             self.new_emulator_checks += 1;
-            let mut run = program.fresh(Engine::Interpreter)?;
+            let mut run = program.fresh()?;
             self.fresh_us.push(started.elapsed().as_micros());
             if !run.run_to_step(step)? {
                 anyhow::bail!("fresh replay could not reach step {step}");
@@ -807,9 +802,9 @@ impl Runner<'_, '_> {
         Ok(result)
     }
 
-    /// The same interventions with the JIT finishing the run from the
-    /// intervention point, for an engine-diverse end state.
-    fn jit_digest(&mut self, step: u64, ivs: &[Intervention]) -> Result<String> {
+    /// The same interventions, the run finished from the intervention
+    /// point in one go rather than stepped.
+    fn replay_digest(&mut self, step: u64, ivs: &[Intervention]) -> Result<String> {
         let program = self.case.program;
         let max_steps = self.config.max_steps;
         let run = self.replay.position(step)?;
@@ -821,16 +816,15 @@ impl Runner<'_, '_> {
             }
             apply(program, run, iv)?;
         }
-        run.emu.force_interpreter = false;
         run.emu.max_inst = Some(max_steps);
-        let end = finish_on_jit(run);
+        let end = finish_run(run);
         let digest = engine_digest(run, &end);
         run.emu.max_inst = None;
         Ok(digest)
     }
 
     /// Confirm a flip from the initial state in a fresh emulator, then once
-    /// more with the JIT finishing the run.
+    /// more with the run finished from the intervention point.
     fn verify(
         &mut self,
         step: u64,
@@ -839,8 +833,8 @@ impl Runner<'_, '_> {
     ) -> Result<(bool, String, SinkObservation)> {
         self.counts.fresh_verifications += 1;
         let fresh = self.oracle(step, ivs, true, true)?;
-        let jit = self.jit_digest(step, ivs)?;
-        let agrees = fresh.observation.holds() == expected.holds() && fresh.digest == jit;
+        let finished = self.replay_digest(step, ivs)?;
+        let agrees = fresh.observation.holds() == expected.holds() && fresh.digest == finished;
         Ok((agrees, fresh.digest, fresh.observation))
     }
 
@@ -940,7 +934,7 @@ impl Runner<'_, '_> {
             return Ok(Verdict::NonDeterministic {
                 reason: format!(
                     "fork replay said {counterfactual:?}, fresh replay said {fresh_obs:?} \
-                     (or the JIT finished the run differently)"
+                     (or the finished run ended differently)"
                 ),
             });
         }
@@ -1326,7 +1320,7 @@ impl Runner<'_, '_> {
     /// sink first, keeping the branches before it. Every model is replayed:
     /// one that does not take the predicted path is rejected and logged; one
     /// that does and flips Φ is confirmed by an intervention replay, a fresh
-    /// replay and the JIT; one that does and leaves Φ alone has its own path
+    /// replay and a finished run; one that does and leaves Φ alone has its own path
     /// searched past the negated branch (SAGE's generational search).
     fn solver_search(&mut self, free: &[usize], purpose: &str) -> Result<SearchOutcome> {
         use std::collections::VecDeque;
@@ -1783,9 +1777,8 @@ impl Runner<'_, '_> {
     }
 }
 
-/// Run to the end on the JIT, through any sink breakpoints the run carries.
-fn finish_on_jit(run: &mut Run) -> EndState {
-    run.emu.force_interpreter = false;
+/// Run to the end, through any sink breakpoints the run carries.
+fn finish_run(run: &mut Run) -> EndState {
     loop {
         match run.emu.resume() {
             Ok(fission_emulator::RunOutcome::HitBreakpoint(_)) => {}
@@ -1803,7 +1796,7 @@ fn finish_on_jit(run: &mut Run) -> EndState {
 
 /// Did the recorded run write any executable page?
 fn runner_trace_writes_code(program: &Program, trace: &Trace) -> bool {
-    let Ok(probe) = program.fresh(Engine::Interpreter) else {
+    let Ok(probe) = program.fresh() else {
         return true;
     };
     trace.steps.iter().any(|s| {
@@ -1828,25 +1821,25 @@ pub fn run_case(case: &Case<'_>, config: &Config) -> Result<CaseReport> {
     let recorded = trace::record(program, &case.sink, &[], config.max_steps)?;
     let record_us = started.elapsed().as_micros();
 
-    // Reproducibility: the recording and two fresh JIT replays.
+    // Reproducibility: the recording and two fresh replays.
     let recorded_digest = {
-        let mut hasher = blake3::Hasher::new();
+        let mut hasher = fission_util::blake3::Hasher::new();
         hasher.update(end_label(&recorded.end).as_bytes());
         hasher.update(&recorded.stdout);
         hasher.finalize().to_hex().to_string()
     };
-    let mut jit_digests = Vec::new();
+    let mut replay_digests = Vec::new();
     for _ in 0..2 {
-        let mut run = program.fresh(Engine::Jit)?;
+        let mut run = program.fresh()?;
         run.emu.max_inst = Some(config.max_steps);
-        let end = finish_on_jit(&mut run);
-        jit_digests.push(engine_digest(&run, &end));
+        let end = finish_run(&mut run);
+        replay_digests.push(engine_digest(&run, &end));
     }
     let determinism = Determinism {
-        replays_agree: jit_digests[0] == jit_digests[1],
-        engines_agree: jit_digests[0] == recorded_digest,
+        replays_agree: replay_digests[0] == replay_digests[1],
+        engines_agree: replay_digests[0] == recorded_digest,
         recorded_end: end_label(&recorded.end),
-        replay_end: jit_digests[0].clone(),
+        replay_end: replay_digests[0].clone(),
     };
 
     let potential = config
@@ -1902,11 +1895,11 @@ pub fn run_case(case: &Case<'_>, config: &Config) -> Result<CaseReport> {
         }
     }
 
-    // Forks finish on the JIT and verifications on the interpreter, so a
-    // verified witness has been seen by both engines.
+    // Forks and verifications replay on separate emulators, so a verified
+    // witness has been reproduced from a second clean start.
     let smc = runner_trace_writes_code(program, &recorded);
-    let replay = Replayer::new(program, Engine::Jit, smc)?;
-    let verifier = Replayer::new(program, Engine::Interpreter, smc)?;
+    let replay = Replayer::new(program, smc)?;
+    let verifier = Replayer::new(program, smc)?;
     let mut runner = Runner {
         case,
         config: config.clone(),
@@ -1932,8 +1925,8 @@ pub fn run_case(case: &Case<'_>, config: &Config) -> Result<CaseReport> {
     let mut refusal = None;
     if !determinism.replays_agree || !determinism.engines_agree {
         refusal = Some(format!(
-            "replay is not reproducible: recording ended {}, JIT replays {} / {}",
-            determinism.recorded_end, jit_digests[0], jit_digests[1]
+            "replay is not reproducible: recording ended {}, replays {} / {}",
+            determinism.recorded_end, replay_digests[0], replay_digests[1]
         ));
     }
     if runner.trace.observation.holds().is_none() {

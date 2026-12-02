@@ -8,7 +8,8 @@
 //! Root mapping bug (fixed in `page_map::map_region`): unaligned `.bss` start
 //! (`0x1007D00`, size `0x9E0`) dropped the tail page `0x1008000`, so
 //! `brk_cur` / size-class counters / malloc lock lived in unmapped RAM;
-//! `jit_write_space` silently ignored faults (`let _ = write_space(...)`).
+//! the (since removed) JIT's `jit_write_space` silently ignored faults
+//! (`let _ = write_space(...)`).
 //!
 //! Remaining open: after the map fix, expand still stops at `0x10035A3` with
 //! empty bins and a huge page-count field — next dig is mask/init integrity

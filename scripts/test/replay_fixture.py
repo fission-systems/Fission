@@ -58,7 +58,7 @@ ORACLE_DEPENDENCY_MATRIX = {
     },
     "ground_truth_emulator": {
         "isa_spec": "shared (fission-sleigh / emulator cspec)",
-        "lifter": "emulator SLEIGH/JIT vs PreHIR/HIR",
+        "lifter": "emulator SLEIGH/interpreter vs PreHIR/HIR",
         "evaluator": "fission-emulator vs fission-dir/src/eval.rs",
         "fixture_generation": "deterministic PRNG InitialState runs (DEFAULT_SEED)",
         "comparator": "check_ground_truth_with (ret, calls, arg_bits, stores, undefined frame)",

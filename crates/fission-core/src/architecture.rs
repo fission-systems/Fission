@@ -1218,7 +1218,7 @@ mod tests {
 
     #[test]
     fn collect_files_ignores_hidden_appledouble_files() {
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = fission_util::tempdir::tempdir().expect("tempdir");
         let visible = dir.path().join("valid.opinion");
         let hidden = dir.path().join(".hidden.opinion");
         let appledouble = dir.path().join("._valid.opinion");

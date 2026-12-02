@@ -16,4 +16,4 @@ pub mod prelude;
 pub mod utils;
 
 pub use fission_core as core;
-pub use fission_core::{config, constants, errors, logging, prelude as core_prelude, settings};
+pub use fission_core::{config, constants, errors, logging, prelude as core_prelude};

@@ -815,7 +815,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn same_file_detects_hard_links_and_symlinks() {
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = fission_util::tempdir::tempdir().expect("tempdir");
         let original = dir.path().join("input.bin");
         std::fs::write(&original, b"original").expect("write original");
 
@@ -830,7 +830,7 @@ mod tests {
 
     #[test]
     fn write_atomically_enforces_no_clobber_for_existing_file_and_dangling_symlink() {
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = fission_util::tempdir::tempdir().expect("tempdir");
         let existing = dir.path().join("existing.bin");
         std::fs::write(&existing, b"keep-me").expect("write existing");
 
@@ -866,7 +866,7 @@ mod tests {
 
     #[test]
     fn write_atomically_falls_back_when_hard_links_are_unsupported() {
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = fission_util::tempdir::tempdir().expect("tempdir");
         let no_links = |_: &std::path::Path, _: &std::path::Path| {
             Err(io::Error::from(io::ErrorKind::PermissionDenied))
         };
@@ -892,7 +892,7 @@ mod tests {
 
     #[test]
     fn write_atomically_force_replaces_without_following_hard_link_and_sets_private_mode() {
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = fission_util::tempdir::tempdir().expect("tempdir");
         let fresh = dir.path().join("fresh.bin");
         write_atomically(&fresh, b"secret-bytes", false).expect("initial atomic write");
         assert_eq!(std::fs::read(&fresh).expect("read fresh"), b"secret-bytes");

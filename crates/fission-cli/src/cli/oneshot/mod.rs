@@ -1134,10 +1134,6 @@ fn run_sandbox(args: crate::cli::args::SandboxArgs) -> Result<()> {
 
     tracing::info!("Starting Emulator Execution Loop at PC=0x{:X}", emu.pc);
 
-    if args.interp {
-        emu.force_interpreter = true;
-    }
-
     let mut symbolic_report = None;
     if args.sym_explore {
         let mut sym_runner =

@@ -81,9 +81,9 @@ fn run_binary(path: &Path, expect: SmokeExpect) -> Result<Emulator> {
         "expected exit/exit_group, got {:?}",
         emu.metrics.syscalls
     );
-    // A raw `syscall(exit_group)` inline in a JIT-compiled block used to set
-    // `halt_requested` (via `jit_call_other`) but never `exit_code`, and the
-    // outer run loop misclassified the resulting `run_instruction() ==
+    // A raw `syscall(exit_group)` inline in a block used to set
+    // `halt_requested` (via the CALLOTHER dispatcher) but never `exit_code`,
+    // and the outer run loop misclassified the resulting `run_instruction() ==
     // Ok(false)` as `RunOutcome::LoopExit` rather than a clean halt -- this
     // exact fixture's own `exit_reason` used to read "loop_exit" despite a
     // perfectly ordinary exit(0). Both are asserted here, not just

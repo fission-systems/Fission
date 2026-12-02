@@ -452,7 +452,7 @@ fn render_condition(tokens: &[Token]) -> String {
 mod tests {
     use std::fs;
 
-    use tempfile::tempdir;
+    use fission_util::tempdir::tempdir;
 
     use super::*;
 

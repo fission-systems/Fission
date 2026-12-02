@@ -5,8 +5,7 @@
 //! interface passes `u64` values and loses varnode byte widths, so vector and
 //! SIMD `CALLOTHER`s (including narrow 64-bit / scalar forms that share those
 //! semantics) are answered here directly from the `PcodeOp` itself, reading and
-//! writing whole varnodes. Both engines route to [`answer_vector_userop`], so
-//! the JIT and interpreter cannot disagree.
+//! writing whole varnodes, through [`answer_vector_userop`].
 
 mod aarch64;
 pub mod contract;
@@ -33,7 +32,7 @@ pub fn is_wide_userop(op: &PcodeOp) -> bool {
 /// Is `name` a SIMD/vector `CALLOTHER` implemented by this module?
 ///
 /// Includes narrow forms (`pavgb`, `pavgw`, MMX 8-byte instructions, AArch64
-/// `VPR64`/scalar `NEON_*` ops) so the interpreter and JIT can route them
+/// `VPR64`/scalar `NEON_*` ops) so the interpreter can route them
 /// through [`answer_vector_userop`] with full varnode sizes intact.
 pub fn is_known_vector_userop(name: &str) -> bool {
     x86::is_known(name) || aarch64::is_known(name)

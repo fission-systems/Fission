@@ -124,7 +124,7 @@ pub(super) fn surface_type_is_definable(surface: &str, ty: &NirType) -> bool {
 
 /// Whether every word of `base` is a type C or the emitted prelude provides.
 pub(super) fn is_self_describing_c_type(base: &str) -> bool {
-    base.starts_with("fission_agg")
+    is_aggregate_type_name(base)
         || base.split_whitespace().all(|word| {
             matches!(
                 word,
@@ -206,7 +206,7 @@ pub(crate) fn print_type(ty: &NirType) -> String {
         },
         NirType::Ptr(inner) if matches!(inner.as_ref(), NirType::Unknown) => "void *".to_string(),
         NirType::Ptr(inner) => format!("{} *", print_type(inner)),
-        NirType::Aggregate { size, .. } => format!("fission_agg{}", size),
+        NirType::Aggregate { size, fields } => aggregate_type_name(*size, !fields.is_empty()),
         NirType::Float { bits } => match *bits {
             32 => "float".to_string(),
             64 => "double".to_string(),
@@ -214,4 +214,36 @@ pub(crate) fn print_type(ty: &NirType) -> String {
             _ => format!("float{}", bits),
         },
     }
+}
+
+/// The C spelling of a recovered aggregate of `size` bytes.
+///
+/// What it says is what was recovered, and nothing more:
+/// - `struct sN` when field accesses were recovered: a record of `size`
+///   bytes whose members are named by their byte offset (`field_8`), since no
+///   source name is known. The `struct` keyword puts the name in C's tag
+///   namespace, so it can never collide with a variable or parameter that
+///   happens to be called `s16`.
+/// - `undefinedN` when only the size is known: `size` bytes of unknown type,
+///   the same spelling the printer already uses for `undefined1`..`undefined8`.
+///
+/// Deterministic by construction: it depends on the size and on whether
+/// fields exist, never on traversal order, host or run.
+pub fn aggregate_type_name(size: u32, has_fields: bool) -> String {
+    if has_fields {
+        format!("struct s{size}")
+    } else {
+        format!("undefined{size}")
+    }
+}
+
+/// Whether `name` is a spelling [`aggregate_type_name`] produces, with or
+/// without the `struct` keyword (`struct s16`, `s16`, `undefined24`).
+pub fn is_aggregate_type_name(name: &str) -> bool {
+    let name = name.trim();
+    let name = name.strip_prefix("struct ").map_or(name, str::trim_start);
+    let digits = name
+        .strip_prefix("undefined")
+        .or_else(|| name.strip_prefix('s'));
+    digits.is_some_and(|digits| !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()))
 }

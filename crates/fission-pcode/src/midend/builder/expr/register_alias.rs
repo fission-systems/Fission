@@ -372,6 +372,26 @@ impl<'a> PreviewBuilder<'a> {
                         {
                             return Some(PreHirExpr::Var(name));
                         }
+                        if let Some((def_block_idx, def_block, def_idx, def_op)) =
+                            self.reaching_register_redefinition(pred_idx, site.block_idx, vn)
+                        {
+                            let mut carriers = self.predecessor_emitted_register_carriers(
+                                def_block_idx,
+                                def_block,
+                                def_idx,
+                                def_op,
+                                vn,
+                            );
+                            carriers.retain(|(name, width)| {
+                                *width <= vn.size && self.is_known_carrier_binding(name)
+                            });
+                            carriers.sort();
+                            carriers.dedup();
+                            if carriers.len() == 1 {
+                                let (name, width) = carriers.into_iter().next()?;
+                                return Some(Self::carrier_expr_for_width(name, width, vn.size));
+                            }
+                        }
                     }
                 }
             }
@@ -385,6 +405,12 @@ impl<'a> PreviewBuilder<'a> {
         // entry formal for every path (which drops the final loop value).
         if let Some(name) = self.loop_exit_entry_alias_binding(vn, &predecessor_idxs) {
             return Some(PreHirExpr::Var(name));
+        }
+
+        if let Some(expr) =
+            self.resolve_common_loop_exit_carrier(site.block_idx, &predecessor_idxs, vn)
+        {
+            return Some(expr);
         }
 
         if predecessor_idxs.len() < 2 || predecessor_idxs.contains(&site.block_idx) {
@@ -456,6 +482,347 @@ impl<'a> PreviewBuilder<'a> {
             binding.initializer = Some(PreHirExpr::Const(0, type_from_size(vn.size, false)));
         }
         materialized_expr
+    }
+
+    fn is_known_carrier_binding(&self, name: &str) -> bool {
+        self.temps.contains_key(name)
+            || self
+                .ssa_emission
+                .bindings
+                .values()
+                .any(|bound| bound == name)
+    }
+
+    fn carrier_expr_for_width(name: String, width: u32, target_size: u32) -> PreHirExpr {
+        let var = PreHirExpr::Var(name);
+        if width < target_size {
+            PreHirExpr::Cast {
+                ty: type_from_size(target_size, false),
+                expr: Box::new(var),
+            }
+        } else {
+            var
+        }
+    }
+
+    fn is_low_lane_piece_in_output(
+        &self,
+        output: &Varnode,
+        piece_byte_offset: u32,
+        piece_size: u32,
+    ) -> bool {
+        if self.options.is_big_endian {
+            piece_byte_offset.checked_add(piece_size) == Some(output.size)
+        } else {
+            piece_byte_offset == 0
+        }
+    }
+
+    fn is_low_lane_varnode_in_target(&self, lane: &Varnode, target: &Varnode) -> bool {
+        if lane.is_constant
+            || target.is_constant
+            || !is_register_space_id(lane.space_id)
+            || !is_register_space_id(target.space_id)
+            || lane.size == 0
+            || lane.size > target.size
+        {
+            return false;
+        }
+        if self.options.is_big_endian {
+            lane.offset.checked_add(u64::from(lane.size))
+                == target.offset.checked_add(u64::from(target.size))
+        } else {
+            lane.offset == target.offset
+        }
+    }
+
+    fn low_lane_def_proves_zero_upper_bits(
+        &self,
+        def_op: &PcodeOp,
+        output: &Varnode,
+        lane_size: u32,
+    ) -> bool {
+        if lane_size == 0 || lane_size >= output.size {
+            return lane_size == output.size;
+        }
+        match def_op.opcode {
+            PcodeOpcode::Copy => def_op.inputs.first().is_some_and(|c| {
+                if !c.is_constant || output.size == 0 || output.size > 8 || lane_size >= 8 {
+                    return false;
+                }
+                let mask = if output.size == 8 {
+                    u64::MAX
+                } else {
+                    (1u64 << (output.size * 8)) - 1
+                };
+                let full = (c.constant_val as u64) & mask;
+                (full >> (lane_size * 8)) == 0
+            }),
+            PcodeOpcode::IntZExt => def_op
+                .inputs
+                .first()
+                .is_some_and(|inp| inp.size <= lane_size),
+            _ => false,
+        }
+    }
+
+    fn collect_direct_op_carriers(
+        &self,
+        pcode_block_idx: usize,
+        op_idx: usize,
+        op: &PcodeOp,
+        width: u32,
+        out: &mut Vec<(String, u32)>,
+    ) {
+        if let Some(output) = op.output.as_ref()
+            && let Some(name) = self
+                .materialized_vns
+                .get(&MaterializedVarnodeKey::new(output, op))
+        {
+            out.push((name.clone(), width));
+        }
+        if let Some(name) = self.ssa_emitted_definition(pcode_block_idx, op_idx) {
+            out.push((name, width));
+        }
+    }
+
+    fn predecessor_emitted_register_carriers(
+        &self,
+        pcode_block_idx: usize,
+        pred_block: &crate::pcode::PcodeBasicBlock,
+        def_idx: usize,
+        def_op: &PcodeOp,
+        vn: &Varnode,
+    ) -> Vec<(String, u32)> {
+        let mut carriers = Vec::new();
+        let Some(output) = def_op.output.as_ref() else {
+            return carriers;
+        };
+
+        // 1. Direct materialized or single-piece SSA definition aliasing `vn`.
+        if self.varnode_aliases_value(output, vn) && output.size <= vn.size {
+            self.collect_direct_op_carriers(
+                pcode_block_idx,
+                def_idx,
+                def_op,
+                output.size,
+                &mut carriers,
+            );
+        }
+
+        // 2. Multi-piece SSA low-lane binding when upper bits of `output` are proven zero.
+        if is_register_space_id(output.space_id)
+            && is_register_space_id(vn.space_id)
+            && output.offset == vn.offset
+            && output.size == vn.size
+        {
+            let site = SsaOpSite {
+                block: pcode_block_idx as u32,
+                op: def_idx as u32,
+            };
+            if let Some(pieces) = self.scalar_ssa.operation_outputs.get(&site) {
+                for piece in pieces {
+                    let Some(value) = self.scalar_ssa.value(piece.value) else {
+                        continue;
+                    };
+                    let Some(name) = self.ssa_emission.bindings.get(&piece.value) else {
+                        continue;
+                    };
+                    let piece_size = value.storage.size;
+                    if piece_size == 0 || piece_size > vn.size {
+                        continue;
+                    }
+                    if piece.byte_offset == 0 && piece_size == vn.size {
+                        carriers.push((name.clone(), vn.size));
+                    } else if self.is_low_lane_piece_in_output(
+                        output,
+                        piece.byte_offset,
+                        piece_size,
+                    ) && self
+                        .low_lane_def_proves_zero_upper_bits(def_op, output, piece_size)
+                    {
+                        carriers.push((name.clone(), piece_size));
+                    }
+                }
+            }
+        }
+
+        // 3. Same-block widening passthrough (`IntZExt` / `Copy` / `Cast`) from a
+        // low-lane narrow register whose most recent overlapping def in this block
+        // matches that narrow lane.
+        let is_widening_passthrough = match def_op.opcode {
+            PcodeOpcode::IntZExt => def_op.inputs.first().is_some_and(|inp| {
+                inp.size <= vn.size && self.is_low_lane_varnode_in_target(inp, vn)
+            }),
+            PcodeOpcode::Copy | PcodeOpcode::Cast => def_op.inputs.first().is_some_and(|inp| {
+                inp.size == vn.size && self.is_low_lane_varnode_in_target(inp, vn)
+            }),
+            _ => false,
+        };
+        if is_widening_passthrough && let Some(input) = def_op.inputs.first() {
+            let input_key = VarnodeKey::from(input);
+            if let Some((narrow_idx, narrow_op)) = pred_block
+                .ops
+                .iter()
+                .enumerate()
+                .take(def_idx)
+                .rev()
+                .find(|(_, cand)| {
+                    cand.output.as_ref().is_some_and(|cand_out| {
+                        let cand_key = VarnodeKey::from(cand_out);
+                        cand_key.space_id == input_key.space_id
+                            && Self::register_key_ranges_overlap_for_lookup(&cand_key, &input_key)
+                    })
+                })
+                && narrow_op
+                    .output
+                    .as_ref()
+                    .is_some_and(|narrow_out| VarnodeKey::from(narrow_out) == input_key)
+            {
+                self.collect_direct_op_carriers(
+                    pcode_block_idx,
+                    narrow_idx,
+                    narrow_op,
+                    input.size,
+                    &mut carriers,
+                );
+            }
+        }
+
+        carriers
+    }
+
+    fn reaching_register_redefinition<'b>(
+        &'b self,
+        start_block_idx: usize,
+        stop_block_idx: usize,
+        vn: &Varnode,
+    ) -> Option<(usize, &'b crate::pcode::PcodeBasicBlock, usize, &'b PcodeOp)> {
+        let mut cursor_block_idx = start_block_idx;
+        let mut visiting = HashSet::default();
+        for _ in 0..=4 {
+            if !visiting.insert(cursor_block_idx) {
+                return None;
+            }
+            let pcode_idx = self.pcode_block_idx(cursor_block_idx);
+            let block = self.pcode.blocks.get(pcode_idx)?;
+            let term_idx = self
+                .block_terminator_index(block)
+                .unwrap_or(block.ops.len());
+            if let Some((def_idx, def_op)) =
+                self.last_register_redefinition_before(block, term_idx, vn)
+            {
+                return Some((pcode_idx, block, def_idx, def_op));
+            }
+            if Self::block_has_aliasing_side_effect_range(block, 0, term_idx) {
+                return None;
+            }
+            let preds: Vec<usize> = self
+                .predecessors
+                .get(cursor_block_idx)
+                .into_iter()
+                .flatten()
+                .copied()
+                .filter(|&p| p != cursor_block_idx && p != stop_block_idx)
+                .collect();
+            if preds.len() != 1 {
+                return None;
+            }
+            cursor_block_idx = preds[0];
+        }
+        None
+    }
+
+    fn resolve_common_loop_exit_carrier(
+        &self,
+        exit_block_idx: usize,
+        predecessor_idxs: &[usize],
+        vn: &Varnode,
+    ) -> Option<PreHirExpr> {
+        if predecessor_idxs.len() < 2 || predecessor_idxs.contains(&exit_block_idx) {
+            return None;
+        }
+        let has_loop_predecessor = self.loop_bodies.iter().any(|loop_body| {
+            !loop_body.body.contains(&exit_block_idx)
+                && predecessor_idxs
+                    .iter()
+                    .any(|pred_idx| loop_body.body.contains(pred_idx))
+        });
+        if !has_loop_predecessor {
+            return None;
+        }
+
+        let mut common: Option<std::collections::BTreeMap<String, Option<u32>>> = None;
+        for &pred_idx in predecessor_idxs {
+            let (def_block_idx, def_block, def_idx, def_op) =
+                self.reaching_register_redefinition(pred_idx, exit_block_idx, vn)?;
+            let mut per_pred: std::collections::BTreeMap<String, Option<u32>> =
+                std::collections::BTreeMap::new();
+            for (name, width) in self.predecessor_emitted_register_carriers(
+                def_block_idx,
+                def_block,
+                def_idx,
+                def_op,
+                vn,
+            ) {
+                if width > vn.size || !self.is_known_carrier_binding(&name) {
+                    continue;
+                }
+                per_pred
+                    .entry(name)
+                    .and_modify(|existing| {
+                        if *existing != Some(width) {
+                            *existing = None;
+                        }
+                    })
+                    .or_insert(Some(width));
+            }
+            if per_pred.is_empty() {
+                return None;
+            }
+            common = Some(match common {
+                None => per_pred,
+                Some(prev) => prev
+                    .into_iter()
+                    .filter_map(|(name, prev_w)| {
+                        let next_w = per_pred.get(&name).copied()?;
+                        let agreed = match (prev_w, next_w) {
+                            (Some(a), Some(b)) if a == b => Some(a),
+                            _ => None,
+                        };
+                        agreed.map(|w| (name, Some(w)))
+                    })
+                    .collect(),
+            });
+            if common.as_ref().is_some_and(|m| m.is_empty()) {
+                return None;
+            }
+        }
+
+        let mut candidates: Vec<(String, u32)> = common?
+            .into_iter()
+            .filter_map(|(name, w)| w.map(|width| (name, width)))
+            .collect();
+        if candidates.is_empty() {
+            return None;
+        }
+        // Every candidate names the value each path left in the register, so
+        // the choice is only which name to print. Take the register's own
+        // binding at that lane -- the slot's canonical name -- over a
+        // temporary that merely aliases it, then break ties by name and
+        // width so the choice does not depend on map order.
+        let is_slot_binding = |name: &str, width: u32| {
+            self.sla_hw_name(vn.offset, width)
+                .is_some_and(|slot_name| slot_name == name)
+        };
+        candidates.sort_by(|(a_name, a_w), (b_name, b_w)| {
+            is_slot_binding(b_name, *b_w)
+                .cmp(&is_slot_binding(a_name, *a_w))
+                .then_with(|| a_name.cmp(b_name))
+                .then_with(|| b_w.cmp(a_w))
+        });
+        let (name, width) = candidates.into_iter().next()?;
+        Some(Self::carrier_expr_for_width(name, width, vn.size))
     }
 
     fn loop_exit_entry_alias_binding(
@@ -696,13 +1063,20 @@ impl<'a> PreviewBuilder<'a> {
             .take(before_idx)
             .rev()
             .find(|(_, op)| {
-                op.output.as_ref().is_some_and(|output| {
-                    let candidate = VarnodeKey::from(output);
-                    !candidate.is_constant
-                        && candidate.space_id == requested.space_id
-                        && is_register_space_id(candidate.space_id)
-                        && Self::register_key_ranges_overlap_for_lookup(&candidate, &requested)
-                })
+                // A call overwrites every register its convention does not
+                // preserve, though its p-code names no output. It is the last
+                // redefinition of such a register: a write before it is not
+                // the value read after it.
+                (!requested.is_constant
+                    && is_register_space_id(requested.space_id)
+                    && self.call_clobbers_register_varnode(vn, op))
+                    || op.output.as_ref().is_some_and(|output| {
+                        let candidate = VarnodeKey::from(output);
+                        !candidate.is_constant
+                            && is_register_space_id(candidate.space_id)
+                            && is_register_space_id(requested.space_id)
+                            && Self::register_key_ranges_overlap_for_lookup(&candidate, &requested)
+                    })
             })
     }
 

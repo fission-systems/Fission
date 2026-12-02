@@ -11,7 +11,7 @@ boundary with injected faults (#1254).
 | Lane | ISA Spec | Lifter | Evaluator | Comparator / Scope | Independent of Fission Lift | Common-Mode Blind Spots |
 |---|---|---|---|---|---|---|
 | `concrete_prehir_hir` | Shared (`cspec`/SLEIGH) | Shared (`PreHIR -> HIR`) | Shared (`fission-dir/src/eval.rs`) | `diff_prehir_hir_detailed` over sampled inputs (`proved == false`) | No | Shared wrong lift or shared wrong eval; non-sampled inputs |
-| `ground_truth_emulator` | Shared (`cspec`/SLEIGH) | Emulator JIT/interp vs PreHIR/HIR | `fission-emulator` vs `eval.rs` | `check_ground_truth_with` over `InitialState` runs | No | Shared SLEIGH defects; host/hardware differences outside HLE |
+| `ground_truth_emulator` | Shared (`cspec`/SLEIGH) | Emulator (p-code interpreter) vs PreHIR/HIR | `fission-emulator` vs `eval.rs` | `check_ground_truth_with` over `InitialState` runs | No | Shared SLEIGH defects; host/hardware differences outside HLE |
 | `symbolic_prehir_hir` | Shared (`cspec`/SLEIGH) | Shared (`PreHIR/HIR -> lower_sym`) | `fission-solver` + differential `z3` | `check_symbolic_equivalence` over modeled acyclic domain | No | Shared wrong PreHIR/HIR semantics; loops/unmodeled calls/memory |
 | `native_replay_fixture` | Independent host compiler/ABI | Compiled machine binary vs emulator/HIR/Python | Host CPU vs emulator vs `run_hir` vs `python3` | `scripts/test/replay_fixture.py` `classify_observation` | Yes | Limited to fixed fixture functions and sampled inputs; a replayed witness must match fixture/source/flags/ABI; revision/SLEIGH differences are reported as provenance |
 

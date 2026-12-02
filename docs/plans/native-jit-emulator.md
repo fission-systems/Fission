@@ -1,5 +1,11 @@
 # Fission Native JIT Emulator: Design & Implementation Plan
 
+> **Superseded (2026-12-02).** The emulator no longer has a JIT: the Cranelift
+> JIT was removed and the p-code interpreter, with a decoded-block cache, is the
+> only engine. Measurements and the decision are in
+> `docs/validation/2026-12-02-emulator-jit-vs-interpreter.md`. This document is
+> kept as history.
+
 This document outlines the architectural design and implementation milestones for Fission's cleanroom, native Rust JIT emulator. It synthesizes structural insights from QEMU (11.0.2) TCG and Unicorn (2.1.4) while maintaining Fission's purely symbolic, Rust-first design philosophy.
 
 ## 1. Fission Architecture Integration

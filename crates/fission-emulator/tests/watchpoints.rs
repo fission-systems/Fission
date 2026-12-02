@@ -2,10 +2,10 @@
 //!
 //! A watchpoint is the question "who wrote this", and it is the one a
 //! debugger answers that a static tool cannot. The machinery it needs already
-//! existed -- `ObserveMask::mem` decides at translation time whether compiled
-//! code carries memory callbacks at all -- so the cost when none are set is
-//! zero, and that is the part worth guarding: a watchpoint that made every run
-//! slower would be a watchpoint nobody leaves available.
+//! existed -- `ObserveMask::mem` decides when a block is decoded whether the
+//! interpreter reports its memory accesses at all -- so the cost when none are
+//! set is zero, and that is the part worth guarding: a watchpoint that made
+//! every run slower would be a watchpoint nobody leaves available.
 
 use std::path::PathBuf;
 
@@ -108,9 +108,9 @@ fn clearing_a_watchpoint_stops_stopping() {
     );
 }
 
-/// A run with no watchpoint must compile no memory callbacks at all.
+/// A run with no watchpoint must ask for no memory callbacks at all.
 ///
-/// This is the whole reason the mask is decided at translation time, and the
+/// This is the whole reason the mask is decided when blocks are decoded, and the
 /// reason a watchpoint can be left available rather than hidden behind a flag.
 #[test]
 fn watchpoints_cost_nothing_when_there_are_none() {
@@ -141,12 +141,12 @@ fn watchpoints_cost_nothing_when_there_are_none() {
 /// The machine stops on the instruction that made the access, not wherever
 /// the block it was in happened to end.
 ///
-/// A compiled block cannot stop in its own middle, so a watchpoint used to
-/// report the right access and leave the machine somewhere after it: measured
-/// over 300 hits on this fixture, 209 stopped between one and seven
-/// instructions late, which is the difference between "this instruction wrote
-/// it" and "one of these eight did". Blocks now end after any memory
-/// instruction while a watchpoint is armed.
+/// A block that runs to its end cannot stop in its own middle, so a
+/// watchpoint used to report the right access and leave the machine somewhere
+/// after it: measured over 300 hits on this fixture, 209 stopped between one
+/// and seven instructions late, which is the difference between "this
+/// instruction wrote it" and "one of these eight did". Blocks now end after
+/// any memory instruction while a watchpoint is armed.
 #[test]
 fn the_stop_is_on_the_instruction_that_made_the_access() {
     let sp = {
@@ -189,13 +189,13 @@ fn the_stop_is_on_the_instruction_that_made_the_access() {
 fn arming_a_watchpoint_does_not_change_blocks_for_anyone_else() {
     let mut emu = build(20_000);
     let _ = emu.run();
-    let unarmed_blocks = emu.jit_cache.len();
-    assert!(unarmed_blocks > 0, "nothing was compiled");
+    let unarmed_blocks = emu.block_cache.len();
+    assert!(unarmed_blocks > 0, "nothing was cached");
 
     let mut armed = build(20_000);
     armed.set_watchpoint(0xDEAD_0000, 8, true, true);
     let _ = armed.run();
-    let armed_blocks = armed.jit_cache.len();
+    let armed_blocks = armed.block_cache.len();
 
     // More, smaller blocks while armed: that is the mechanism working. The
     // point of the assertion is the direction, not a particular ratio.
@@ -210,8 +210,8 @@ fn arming_a_watchpoint_does_not_change_blocks_for_anyone_else() {
     let mut again = build(20_000);
     let _ = again.run();
     assert_eq!(
-        again.jit_cache.len(),
+        again.block_cache.len(),
         unarmed_blocks,
-        "a run with no watchpoint compiled a different number of blocks"
+        "a run with no watchpoint cached a different number of blocks"
     );
 }

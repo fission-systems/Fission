@@ -432,3 +432,272 @@ fn sparse_emulator_read_preserves_observed_bytes_and_tags_unmapped_and_budget_ga
         Some(SparseByte::Missing(&MemoryGapReason::Budget))
     );
 }
+
+fn aarch64_fixture() -> String {
+    concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../fission-emulator/testdata/aarch64_control_flow.elf"
+    )
+    .to_string()
+}
+
+fn read_reg_bytes(backend: &mut EmulatorBackend, name: &str) -> Vec<u8> {
+    let emu = backend.emulator.as_mut().expect("emulator running");
+    let &(space, offset, size) = emu
+        .register_map
+        .iter()
+        .find(|(known, _)| known.eq_ignore_ascii_case(name))
+        .map(|(_, slot)| slot)
+        .unwrap_or_else(|| panic!("register {name} not in register_map"));
+    emu.state
+        .read_space(space, offset, size as usize)
+        .expect("read register bytes")
+}
+
+#[test]
+fn vector_registers_roundtrip_on_x64_and_aarch64() {
+    let mut backend = EmulatorBackend::new();
+    backend.launch(&fixture(), &[]).expect("launch x64");
+    backend.single_step().expect("step");
+
+    let pc = backend.fetch_registers(1).unwrap().pc;
+    let xmm_pattern = [0xA5u8; 16];
+    let ymm_pattern: Vec<u8> = (0u8..32).map(|b| b ^ 0x5A).collect();
+
+    let mut regs = RegisterStateForTest::at(pc);
+    regs.set_bytes("XMM0", &xmm_pattern);
+    regs.set_bytes("YMM1", &ymm_pattern);
+    backend.set_registers(1, &regs).expect("write vector regs");
+
+    assert_eq!(read_reg_bytes(&mut backend, "XMM0"), xmm_pattern);
+    assert_eq!(read_reg_bytes(&mut backend, "YMM1"), ymm_pattern);
+    assert_eq!(read_reg_bytes(&mut backend, "XMM1"), &ymm_pattern[..16]);
+
+    let mut aarch = EmulatorBackend::new();
+    aarch
+        .launch(&aarch64_fixture(), &[])
+        .expect("launch aarch64");
+    aarch.single_step().expect("step aarch64");
+
+    let aarch_pc = aarch.fetch_registers(1).unwrap().pc;
+    let q0_pattern: Vec<u8> = (0x10u8..0x20).collect();
+    let mut aarch_regs = RegisterStateForTest::at(aarch_pc);
+    aarch_regs.set_bytes("Q0", &q0_pattern);
+    aarch
+        .set_registers(1, &aarch_regs)
+        .expect("write aarch64 Q0");
+
+    assert_eq!(read_reg_bytes(&mut aarch, "Q0"), q0_pattern);
+}
+
+#[test]
+fn set_registers_rejects_wrong_widths_and_conflicting_aliases_atomically() {
+    let mut backend = EmulatorBackend::new();
+    backend.launch(&fixture(), &[]).expect("launch");
+    backend.single_step().expect("step");
+
+    let base_regs = backend.fetch_registers(1).expect("regs");
+    let orig_pc = base_regs.pc;
+    let orig_rbx = base_regs.get("RBX").expect("RBX");
+    let orig_rax = base_regs.get("RAX").expect("RAX");
+    let orig_xmm0 = read_reg_bytes(&mut backend, "XMM0");
+
+    let mut wrong_wide_xmm = RegisterStateForTest::at(orig_pc);
+    wrong_wide_xmm.set("RBX", orig_rbx ^ 0x1111_2222);
+    wrong_wide_xmm.set_bytes("XMM0", &[0x7F; 8]);
+    assert!(backend.set_registers(1, &wrong_wide_xmm).is_err());
+
+    let mut wide_too_big = RegisterStateForTest::at(orig_pc);
+    wide_too_big.set("RBX", orig_rbx ^ 0x1111_2222);
+    wide_too_big.set_bytes("XMM0", &[0x7F; 32]);
+    assert!(backend.set_registers(1, &wide_too_big).is_err());
+
+    let mut word_for_vector = RegisterStateForTest::at(orig_pc);
+    word_for_vector.set("RBX", orig_rbx ^ 0x1111_2222);
+    word_for_vector.set("XMM0", 42);
+    assert!(backend.set_registers(1, &word_for_vector).is_err());
+
+    let mut overflow_32 = RegisterStateForTest::at(orig_pc);
+    overflow_32.set("RBX", orig_rbx ^ 0x1111_2222);
+    overflow_32.set("EAX", 0x1_0000_0000);
+    assert!(backend.set_registers(1, &overflow_32).is_err());
+
+    let mut wrong_wide_gpr = RegisterStateForTest::at(orig_pc);
+    wrong_wide_gpr.set("RBX", orig_rbx ^ 0x1111_2222);
+    wrong_wide_gpr.set_bytes("RAX", &[1, 2, 3, 4]);
+    assert!(backend.set_registers(1, &wrong_wide_gpr).is_err());
+
+    let mut conflict_gpr = RegisterStateForTest::at(orig_pc);
+    conflict_gpr.set("RBX", orig_rbx ^ 0x1111_2222);
+    conflict_gpr.set("RAX", 0x1122_3344_5566_7788);
+    conflict_gpr.set("EAX", 0xAABB_CCDD);
+    assert!(backend.set_registers(1, &conflict_gpr).is_err());
+
+    let mut conflict_vec = RegisterStateForTest::at(orig_pc);
+    conflict_vec.set("RBX", orig_rbx ^ 0x1111_2222);
+    conflict_vec.set_bytes("YMM0", &[0x33; 32]);
+    conflict_vec.set_bytes("XMM0", &[0x44; 16]);
+    assert!(backend.set_registers(1, &conflict_vec).is_err());
+
+    // None of the failing batches may have mutated RBX, RAX, XMM0, or PC.
+    let after_err = backend.fetch_registers(1).expect("regs");
+    assert_eq!(after_err.pc, orig_pc);
+    assert_eq!(after_err.get("RBX"), Some(orig_rbx));
+    assert_eq!(after_err.get("RAX"), Some(orig_rax));
+    assert_eq!(read_reg_bytes(&mut backend, "XMM0"), orig_xmm0);
+
+    // Consistent overlapping aliases succeed and write exact bytes.
+    let mut consistent = RegisterStateForTest::at(orig_pc);
+    consistent.set("RAX", 0x1122_3344_5566_7788);
+    consistent.set("EAX", 0x5566_7788);
+    let ymm_val: Vec<u8> = (0u8..32).collect();
+    consistent.set_bytes("YMM0", &ymm_val);
+    consistent.set_bytes("XMM0", &ymm_val[..16]);
+    backend
+        .set_registers(1, &consistent)
+        .expect("consistent aliases succeed");
+
+    assert_eq!(
+        backend.fetch_registers(1).unwrap().get("RAX"),
+        Some(0x1122_3344_5566_7788)
+    );
+    assert_eq!(read_reg_bytes(&mut backend, "YMM0"), ymm_val);
+    assert_eq!(read_reg_bytes(&mut backend, "XMM0"), &ymm_val[..16]);
+}
+
+#[test]
+fn set_registers_keeps_pc_and_architectural_pc_reg_coherent() {
+    let mut backend = EmulatorBackend::new();
+    backend.launch(&fixture(), &[]).expect("launch");
+    backend.single_step().expect("step");
+
+    let mut regs = backend.fetch_registers(1).expect("regs");
+    let new_pc = regs.pc + 0x20;
+    regs.set("RIP", new_pc);
+    backend.set_registers(1, &regs).expect("set via RIP");
+    assert_eq!(backend.fetch_registers(1).unwrap().pc, new_pc);
+    assert_eq!(
+        u64::from_le_bytes(read_reg_bytes(&mut backend, "RIP").try_into().unwrap()),
+        new_pc
+    );
+
+    let mut regs2 = backend.fetch_registers(1).expect("regs2");
+    let new_pc2 = regs2.pc + 0x40;
+    regs2.pc = new_pc2;
+    backend.set_registers(1, &regs2).expect("set via regs.pc");
+    assert_eq!(backend.fetch_registers(1).unwrap().pc, new_pc2);
+    assert_eq!(
+        u64::from_le_bytes(read_reg_bytes(&mut backend, "RIP").try_into().unwrap()),
+        new_pc2
+    );
+
+    let baseline_rbx = backend.fetch_registers(1).unwrap().get("RBX").unwrap();
+    let mut conflicting = RegisterStateForTest::at(new_pc2 + 0x10);
+    conflicting.set("RBX", baseline_rbx ^ 0xDEAD);
+    conflicting.set("RIP", new_pc2 + 0x30);
+    assert!(backend.set_registers(1, &conflicting).is_err());
+
+    let mut partial_conflict = RegisterStateForTest::at(0x1122_3344_5566_7788);
+    partial_conflict.set("RBX", baseline_rbx ^ 0xDEAD);
+    partial_conflict.set("EIP", 0x9999_9999);
+    assert!(backend.set_registers(1, &partial_conflict).is_err());
+
+    assert_eq!(backend.fetch_registers(1).unwrap().pc, new_pc2);
+    assert_eq!(
+        backend.fetch_registers(1).unwrap().get("RBX"),
+        Some(baseline_rbx)
+    );
+}
+
+#[test]
+fn set_registers_atomic_failure_and_ttd_future_invalidation_after_rewind() {
+    let target = address_partway_in(25);
+    let mut backend = EmulatorBackend::new();
+    backend.set_ttd_recording(1);
+    backend.launch(&fixture(), &[]).expect("launch");
+    backend.set_sw_breakpoint(target).expect("set breakpoint");
+    backend
+        .continue_execution()
+        .expect("continue to breakpoint");
+    backend
+        .remove_sw_breakpoint(target)
+        .expect("remove breakpoint");
+
+    let final_step = backend.execution_step().expect("step count");
+    assert!(final_step >= 10, "expected >=10 steps, got {final_step}");
+    let range_before = backend
+        .emulator
+        .as_ref()
+        .unwrap()
+        .ttd
+        .step_range()
+        .expect("recorded snapshots");
+    let (_, max_recorded) = range_before;
+    assert!(
+        max_recorded >= 4,
+        "expected >=4 recorded snapshots, got {range_before:?}"
+    );
+    let rewind_step = max_recorded / 2;
+    assert!(rewind_step > 0 && rewind_step < max_recorded);
+
+    let final_regs = backend.fetch_registers(1).expect("final regs");
+    let final_rax = final_regs.get("RAX").expect("final RAX");
+    let final_pc = final_regs.pc;
+
+    backend.seek_step(rewind_step).expect("rewind");
+    let rewind_regs = backend.fetch_registers(1).expect("rewind regs");
+    let rewind_rax = rewind_regs.get("RAX").expect("rewind RAX");
+    let rewind_pc = rewind_regs.pc;
+    let rewind_xmm0 = read_reg_bytes(&mut backend, "XMM0");
+
+    let mut mixed_invalid = RegisterStateForTest::at(rewind_pc);
+    mixed_invalid.set("RAX", rewind_rax ^ 0x1234_5678);
+    mixed_invalid.set("BOGUS_REG", 1);
+    assert!(backend.set_registers(1, &mixed_invalid).is_err());
+
+    // Machine state and retained TTD future must remain intact on failure.
+    let after_fail = backend.fetch_registers(1).expect("regs after fail");
+    assert_eq!(after_fail.pc, rewind_pc);
+    assert_eq!(after_fail.get("RAX"), Some(rewind_rax));
+    assert_eq!(read_reg_bytes(&mut backend, "XMM0"), rewind_xmm0);
+    assert_eq!(
+        backend.emulator.as_ref().unwrap().ttd.step_range(),
+        Some(range_before)
+    );
+
+    backend
+        .seek_step(final_step)
+        .expect("seek forward to preserved final step");
+    let replay_final = backend.fetch_registers(1).expect("replayed final regs");
+    assert_eq!(replay_final.pc, final_pc);
+    assert_eq!(replay_final.get("RAX"), Some(final_rax));
+
+    // A valid update at rewind_step writes both scalar and vector regs and discards future.
+    backend
+        .seek_step(rewind_step)
+        .expect("rewind again before valid edit");
+    let mut valid_update = RegisterStateForTest::at(rewind_pc);
+    let new_rax = rewind_rax ^ 0xCAFE_BABE;
+    let new_xmm0 = [0xC3u8; 16];
+    valid_update.set("RAX", new_rax);
+    valid_update.set_bytes("XMM0", &new_xmm0);
+    backend
+        .set_registers(1, &valid_update)
+        .expect("valid mixed scalar + vector update");
+
+    assert_eq!(
+        backend.fetch_registers(1).unwrap().get("RAX"),
+        Some(new_rax)
+    );
+    assert_eq!(read_reg_bytes(&mut backend, "XMM0"), new_xmm0);
+    let ttd = &backend.emulator.as_ref().unwrap().ttd;
+    let (_, max_step_after) = ttd.step_range().expect("non-empty ttd range");
+    assert!(
+        max_step_after <= rewind_step,
+        "stale future past rewind_step {rewind_step} was not discarded: max_step={max_step_after}"
+    );
+    assert!(
+        ttd.get_snapshot(max_recorded).is_none(),
+        "stale snapshot at step {max_recorded} survived invalidation"
+    );
+}

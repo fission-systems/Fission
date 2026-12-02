@@ -45,13 +45,13 @@ PREMERGE = (
 # What the native single-instruction differential checks: the SLEIGH lift
 # (runtime and specs) and the p-code interpreter that executes it, with what
 # the interpreter calls into -- the userop answers under `arch/` (vector ones
-# included, a file or a directory), the shared float helpers and the
-# CALLOTHER callbacks.
+# included, a file or a directory), the float helpers, and the block
+# flattening (relative-branch remapping) it runs over.
 NATIVE_DIFF = (
     "crates/fission-sleigh/", "utils/sleigh-specs/", "crates/fission-emulator/src/pcode",
     "crates/fission-emulator/src/interp.rs", "crates/fission-emulator/src/arch/",
-    "crates/fission-emulator/src/jit/float_ops.rs", "crates/fission-emulator/src/jit/softfloat.rs",
-    "crates/fission-emulator/src/jit/callbacks.rs",
+    "crates/fission-emulator/src/float_ops.rs", "crates/fission-emulator/src/softfloat.rs",
+    "crates/fission-emulator/src/block.rs",
     "crates/fission-emulator/tests/native_differential/",
     ".github/workflows/native-differential.yml",
 )

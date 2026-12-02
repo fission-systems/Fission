@@ -5,7 +5,7 @@
 //! backend-reconciliation contract owned by `fission-pcode-ir`.
 
 use fission_pcode_ir::optimizer::passes::DeadCodeEliminator;
-use fission_pcode_ir::space::UNIQUE_SPACE_ID;
+use fission_pcode_ir::space::{REGISTER_SPACE_ID, UNIQUE_SPACE_ID};
 use fission_pcode_ir::{
     BackendIntrinsicCapabilities, CheckedIntrinsicOutcome, ContractViolation,
     ImplementationAvailability, IntrinsicDeclaration, IntrinsicEffects, IntrinsicIdentity,
@@ -21,6 +21,16 @@ const USEROP_ID: u32 = 42;
 fn uniq(offset: u64, size: u32) -> Varnode {
     Varnode {
         space_id: UNIQUE_SPACE_ID,
+        offset,
+        size,
+        is_constant: false,
+        constant_val: 0,
+    }
+}
+
+fn reg(offset: u64, size: u32) -> Varnode {
+    Varnode {
+        space_id: REGISTER_SPACE_ID,
         offset,
         size,
         is_constant: false,
@@ -89,12 +99,15 @@ fn dead_crc_function() -> PcodeFunction {
         ],
         asm_mnemonic: None,
     };
+    // Space 3 alone is ambiguous between legacy unique space and Rust-Sleigh
+    // runtime RAM space; supply a legacy register return input just like real
+    // lifted p-code so DCE knows space 3 is temporary here.
     let ret = PcodeOp {
         seq_num: 1,
         opcode: PcodeOpcode::Return,
         address: 0x1004,
         output: None,
-        inputs: Vec::new(),
+        inputs: vec![reg(0, 8)],
         asm_mnemonic: None,
     };
     PcodeFunction {

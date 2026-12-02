@@ -74,6 +74,27 @@ fn type_state_signature(func: &PreHirFunction) -> TypeStateSignature {
     )
 }
 
+fn propagate_address_use_to_offset_bases(
+    body: &[PreHirStmt],
+    roles: &mut HashMap<String, BindingUseRole>,
+) {
+    let mut temps = Vec::new();
+    super::type_infer::collect_offset_temp_bases(body, &mut temps);
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for (temp, base) in &temps {
+            if roles.get(temp).is_some_and(|role| role.address_use) {
+                let base_role = roles.entry(base.clone()).or_default();
+                if !base_role.address_use {
+                    base_role.address_use = true;
+                    changed = true;
+                }
+            }
+        }
+    }
+}
+
 /// Apply the use-driven backward type inference pass.
 ///
 /// Iterates to convergence (typically 1–2 rounds).  Returns `true` if any
@@ -91,6 +112,10 @@ pub fn apply_use_driven_type_infer_pass(func: &mut PreHirFunction) -> bool {
     // copy) turns up to 8 full-body walks per call into 1.
     let mut roles = HashMap::<String, BindingUseRole>::default();
     collect_binding_use_roles(&func.body, &mut roles);
+    // A temporary formed as `t = (T *)(x +/- k)` that is dereferenced makes `x`
+    // the address base (same fact `pointer_roles` derives for the def-driven
+    // overrides), so `x` is not mistaken for a scalar-only local here.
+    propagate_address_use_to_offset_bases(&func.body, &mut roles);
     // A Var RHS has no expression type, but a proven operation-local COPY
     // still defines a pointer. Do not erase that value's type merely because
     // a null check or the reused carrier's scalar fact supplies a scalar use.

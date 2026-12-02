@@ -93,6 +93,95 @@ impl<'a> PreviewBuilder<'a> {
             .is_some_and(|target| self.call_result_is_proven_non_source(&target))
     }
 
+    /// The last thing a path did to the primary return register before
+    /// `end`. `Some(true)`: a call that leaves no source value in it -- one
+    /// proven not to return a source value, or one whose result nothing
+    /// observes, so no binding carries it. `Some(false)`: a write, or a call
+    /// whose result is carried. `None`: nothing in this block.
+    fn last_primary_return_effect(
+        &self,
+        block: &crate::pcode::PcodeBasicBlock,
+        end: usize,
+    ) -> Option<bool> {
+        for (op_idx, op) in block.ops.iter().enumerate().take(end).rev() {
+            if matches!(
+                op.opcode,
+                PcodeOpcode::Call | PcodeOpcode::CallInd | PcodeOpcode::CallOther
+            ) && !self.call_is_return_target_artifact(block, op_idx)
+            {
+                let Some(block_idx) = self.block_position(block) else {
+                    return Some(false);
+                };
+                let site = LoweringSite { block_idx, op_idx };
+                return Some(
+                    !self.call_result_bindings.contains_key(&site)
+                        || super::super::resolve_lifted_direct_call_target(
+                            op,
+                            self.options,
+                            self.type_context,
+                        )
+                        .is_some_and(|target| self.call_result_is_proven_non_source(&target)),
+                );
+            }
+            if op.output.as_ref().is_some_and(|output| {
+                self.register_namer().is_primary_return_register(output)
+                    && !self.is_return_target_copy(op, output)
+            }) {
+                return Some(false);
+            }
+        }
+        None
+    }
+
+    /// Whether no path into the return at `term_idx` of block `idx` leaves a
+    /// source value in the primary return register: on every one, the last
+    /// thing to touch it is a call that leaves none there.
+    ///
+    /// A call clobbers the ABI result slot, so an earlier write of that
+    /// register -- on this path, or merged with the other paths' at a join --
+    /// is not the function's source return value. With the result unobserved
+    /// or proven void there is no variable to return either: a `return` of
+    /// the register would read one nothing assigns. A path that reaches the
+    /// entry untouched, or whose last write may be a source value, settles it
+    /// the other way.
+    fn return_register_left_by_calls_without_result(&self, idx: usize, term_idx: usize) -> bool {
+        let mut saw_non_source_call = false;
+        let mut visited = HashSet::default();
+        let mut work = vec![(idx, term_idx)];
+        while let Some((block_idx, end)) = work.pop() {
+            if !visited.insert(block_idx) {
+                continue;
+            }
+            let Some(block) = self.pcode.blocks.get(self.pcode_block_idx(block_idx)) else {
+                return false;
+            };
+            match self.last_primary_return_effect(block, end) {
+                Some(true) => saw_non_source_call = true,
+                Some(false) => return false,
+                None => {
+                    let Some(preds) = self
+                        .predecessors
+                        .get(block_idx)
+                        .filter(|preds| !preds.is_empty())
+                    else {
+                        return false;
+                    };
+                    for &pred in preds {
+                        let Some(pred_block) = self.pcode.blocks.get(self.pcode_block_idx(pred))
+                        else {
+                            return false;
+                        };
+                        let pred_end = self
+                            .block_terminator_index(pred_block)
+                            .unwrap_or(pred_block.ops.len());
+                        work.push((pred, pred_end));
+                    }
+                }
+            }
+        }
+        saw_non_source_call
+    }
+
     /// A tail call's machine instruction is the jump that leaves the
     /// function. Recorded like an ordinary call's, so a checker can match the
     /// call to the instruction that makes it.
@@ -1327,6 +1416,12 @@ impl<'a> PreviewBuilder<'a> {
         let Some(block_idx) = self.block_position(block) else {
             return Ok(None);
         };
+        // No path defines the register: every one ends in a call that leaves
+        // no value in it. A merge of the writes before those calls (scalar SSA
+        // places one) is not a value to return.
+        if self.return_register_left_by_calls_without_result(block_idx, term_idx) {
+            return Ok(None);
+        }
         self.with_lowering_site(
             LoweringSite {
                 block_idx,

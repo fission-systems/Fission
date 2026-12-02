@@ -27,7 +27,7 @@ mod return_type;
 
 mod pointer_roles;
 pub(super) use pointer_roles::{
-    ScalarInductionEvidence, pointer_compare_peer_promotions,
+    ScalarInductionEvidence, collect_offset_temp_bases, pointer_compare_peer_promotions,
     pointer_compare_peer_promotions_with_evidence, scalar_induction_evidence,
     transitive_address_pointer_locals, transitive_address_pointer_locals_with_dependencies,
     transitive_address_pointer_locals_with_evidence,

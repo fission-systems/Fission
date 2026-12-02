@@ -1,4 +1,4 @@
-use fission_emulator::metrics::{EmulatorMetrics, is_jit_supported};
+use fission_emulator::metrics::EmulatorMetrics;
 use fission_pcode_ir::ir::PcodeOpcode;
 
 #[test]
@@ -85,14 +85,4 @@ fn taint_report_adds_scope_completeness_without_breaking_older_json() {
     let json = serde_json::to_value(current).expect("current taint JSON");
     assert_eq!(json["control_tracking_complete"], false);
     assert_eq!(json["control_scopes_dropped"], 1);
-}
-
-#[test]
-fn piece_and_lzcount_are_supported() {
-    assert!(is_jit_supported(PcodeOpcode::Piece));
-    assert!(is_jit_supported(PcodeOpcode::LzCount));
-    assert!(is_jit_supported(PcodeOpcode::Extract));
-    assert!(is_jit_supported(PcodeOpcode::Insert));
-    assert!(!is_jit_supported(PcodeOpcode::CPoolRef));
-    assert!(!is_jit_supported(PcodeOpcode::New));
 }
