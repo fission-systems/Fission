@@ -7006,8 +7006,11 @@ fn guarded_loop_exit_rejects_low_lane_carrier_when_seed_upper_bits_are_nonzero()
     );
 }
 
-#[test]
-fn guarded_loop_exit_returns_none_when_bypass_uses_disjoint_carrier() {
+/// A guarded loop whose bypass edge seeds the register and whose loop edge
+/// updates it, both in the runtime lifter's space, read at the exit in the
+/// ABI's. Each write is bound under the given name. Returns what the exit's
+/// read recovers.
+fn guarded_loop_exit_read_with_carriers(seed_name: &str, loop_name: &str) -> Option<PreHirExpr> {
     let rax = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x0, 8);
     let query_rax = register(REGISTER_SPACE_ID, 0x0, 8);
     let cond = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x30, 1);
@@ -7049,24 +7052,205 @@ fn guarded_loop_exit_returns_none_when_bypass_uses_disjoint_carrier() {
     let mut builder = PreviewBuilder::new(&pcode, &options, None);
     builder.materialized_vns.insert(
         MaterializedVarnodeKey::new(seed_op.output.as_ref().unwrap(), &seed_op),
-        "entry_only".to_string(),
+        seed_name.to_string(),
     );
     builder.materialized_vns.insert(
         MaterializedVarnodeKey::new(loop_op.output.as_ref().unwrap(), &loop_op),
-        "loop_only".to_string(),
+        loop_name.to_string(),
     );
-    builder.ensure_live_register_binding("entry_only", 8);
-    builder.ensure_live_register_binding("loop_only", 8);
+    builder.ensure_live_register_binding(seed_name, 8);
+    builder.ensure_live_register_binding(loop_name, 8);
+    builder.current_lowering_site = Some(LoweringSite {
+        block_idx: 2,
+        op_idx: 0,
+    });
+    builder.loop_exit_materialized_register_binding(&query_rax)
+}
+
+#[test]
+fn guarded_loop_exit_recovers_the_carrier_both_paths_share() {
+    // The same shape as the disjoint case below with one name on both
+    // writes: this is what shows that case reaches the per-path comparison.
+    let recovered = guarded_loop_exit_read_with_carriers("shared", "shared");
+    assert!(
+        matches!(recovered, Some(PreHirExpr::Var(ref name)) if name == "shared"),
+        "a carrier both paths bind is the exit's value, got {recovered:?}"
+    );
+}
+
+#[test]
+fn guarded_loop_exit_returns_none_when_bypass_uses_disjoint_carrier() {
+    assert!(
+        guarded_loop_exit_read_with_carriers("entry_only", "loop_only").is_none(),
+        "disjoint per-path carriers must not invent a shared return variable"
+    );
+}
+
+#[test]
+fn single_predecessor_loop_exit_recovers_the_update_carrier() {
+    // entry -> body (self loop) -> exit: the exit has one predecessor, so no
+    // per-edge comparison applies and the update's own binding is the value.
+    let rax = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x0, 8);
+    let query_rax = register(REGISTER_SPACE_ID, 0x0, 8);
+    let cond = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x30, 1);
+
+    let mut entry = block_at(
+        0x1000,
+        0,
+        vec![op(
+            0,
+            PcodeOpcode::Copy,
+            Some(rax.clone()),
+            vec![constant(7)],
+        )],
+    );
+    entry.successors = vec![1];
+    let mut body = block_at(
+        0x1010,
+        1,
+        vec![
+            op(
+                1,
+                PcodeOpcode::IntAdd,
+                Some(rax.clone()),
+                vec![rax.clone(), constant(1)],
+            ),
+            op(2, PcodeOpcode::CBranch, None, vec![constant(0x1010), cond]),
+        ],
+    );
+    body.successors = vec![1, 2];
+    let exit = block_at(0x1020, 2, vec![op(3, PcodeOpcode::Return, None, vec![rax])]);
+
+    let pcode = pcode_function(vec![entry, body, exit]);
+    let mut options = crate::midend::builder::materialize::test_support::test_options();
+    options.calling_convention = CallingConvention::SystemVAmd64;
+    let mut builder = PreviewBuilder::new(&pcode, &options, None);
+    builder.prepare_ssa_emission();
     builder.current_lowering_site = Some(LoweringSite {
         block_idx: 2,
         op_idx: 0,
     });
 
+    let recovered = builder.loop_exit_materialized_register_binding(&query_rax);
+    let update_site = SsaOpSite { block: 1, op: 0 };
+    let update_name = builder
+        .scalar_ssa
+        .operation_outputs
+        .get(&update_site)
+        .and_then(|pieces| pieces.first())
+        .and_then(|piece| builder.ssa_emission.bindings.get(&piece.value))
+        .cloned()
+        .expect("the loop update is bound");
     assert!(
-        builder
-            .loop_exit_materialized_register_binding(&query_rax)
-            .is_none(),
-        "disjoint per-path carriers must not invent a shared return variable"
+        matches!(recovered, Some(PreHirExpr::Var(ref name)) if name == &update_name),
+        "expected the update's binding `{update_name}`, got {recovered:?}"
+    );
+}
+
+#[test]
+fn a_call_is_the_last_redefinition_of_the_registers_it_clobbers() {
+    // `rax = rdi; call f; use(rax)` -- the use reads f's result slot, not the
+    // copy before the call. The read is in the ABI's register space and the
+    // write in the runtime lifter's, as in a lifted function.
+    let rax = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x0, 8);
+    let rbx = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x18, 8);
+    let rdi = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x38, 8);
+    let block = block_at(
+        0x1000,
+        0,
+        vec![
+            op(0, PcodeOpcode::Copy, Some(rax), vec![rdi.clone()]),
+            op(1, PcodeOpcode::Copy, Some(rbx), vec![rdi]),
+            op(2, PcodeOpcode::Call, None, vec![constant(0x2000)]),
+            op(3, PcodeOpcode::Return, None, vec![constant(0)]),
+        ],
+    );
+    let pcode = pcode_function(vec![block]);
+    let mut options = crate::midend::builder::materialize::test_support::test_options();
+    options.calling_convention = CallingConvention::SystemVAmd64;
+    let builder = PreviewBuilder::new(&pcode, &options, None);
+    let block = &pcode.blocks[0];
+
+    let (idx, def) = builder
+        .last_register_redefinition_before(block, 3, &register(REGISTER_SPACE_ID, 0x0, 8))
+        .expect("a clobbered register has a last redefinition");
+    assert_eq!(
+        (idx, def.opcode),
+        (2, PcodeOpcode::Call),
+        "the call overwrites rax"
+    );
+
+    // Callee-saved by the convention: the call leaves it as it was.
+    let (idx, def) = builder
+        .last_register_redefinition_before(block, 3, &register(REGISTER_SPACE_ID, 0x18, 8))
+        .expect("rbx is written before the call");
+    assert_eq!(
+        (idx, def.opcode),
+        (1, PcodeOpcode::Copy),
+        "the call preserves rbx"
+    );
+}
+
+#[test]
+fn a_write_before_a_call_is_not_the_exit_value_of_a_join() {
+    // Two paths into a join; one leaves zero in rax, the other copies rdi into
+    // it and then calls. The call replaced that copy, so the join's rax is not
+    // a merge of zero and the copy.
+    let rax = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x0, 8);
+    let rdi = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x38, 8);
+    let query_rax = register(REGISTER_SPACE_ID, 0x0, 8);
+    let cond = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x30, 1);
+
+    let mut head = block_at(
+        0x1000,
+        0,
+        vec![op(
+            0,
+            PcodeOpcode::CBranch,
+            None,
+            vec![constant(0x1020), cond],
+        )],
+    );
+    head.successors = vec![2, 1];
+    let mut zero_path = block_at(
+        0x1010,
+        1,
+        vec![
+            op(1, PcodeOpcode::Copy, Some(rax.clone()), vec![constant(0)]),
+            op(5, PcodeOpcode::Branch, None, vec![constant(0x1030)]),
+        ],
+    );
+    zero_path.successors = vec![3];
+    let copy_op = op(2, PcodeOpcode::Copy, Some(rax.clone()), vec![rdi]);
+    let mut call_path = block_at(
+        0x1020,
+        2,
+        vec![
+            copy_op.clone(),
+            op(3, PcodeOpcode::Call, None, vec![constant(0x2000)]),
+        ],
+    );
+    call_path.successors = vec![3];
+    let join = block_at(0x1030, 3, vec![op(4, PcodeOpcode::Return, None, vec![rax])]);
+
+    let pcode = pcode_function(vec![head, zero_path, call_path, join]);
+    let mut options = crate::midend::builder::materialize::test_support::test_options();
+    options.calling_convention = CallingConvention::SystemVAmd64;
+    let mut builder = PreviewBuilder::new(&pcode, &options, None);
+    builder.materialized_vns.insert(
+        MaterializedVarnodeKey::new(copy_op.output.as_ref().unwrap(), &copy_op),
+        "copied".to_string(),
+    );
+    builder.ensure_live_register_binding("copied", 8);
+    builder.current_lowering_site = Some(LoweringSite {
+        block_idx: 3,
+        op_idx: 0,
+    });
+
+    let recovered = builder.loop_exit_materialized_register_binding(&query_rax);
+    assert!(
+        recovered.is_none(),
+        "the copy before the call must not stand for the join's value, got {recovered:?}"
     );
 }
 

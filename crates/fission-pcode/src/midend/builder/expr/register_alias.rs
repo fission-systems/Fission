@@ -493,14 +493,6 @@ impl<'a> PreviewBuilder<'a> {
                 .any(|bound| bound == name)
     }
 
-    fn is_anonymous_carrier_temp_name(name: &str) -> bool {
-        name.starts_with("uVar")
-            || name.starts_with("xVar")
-            || name.starts_with("iVar")
-            || name.starts_with("bVar")
-            || name.starts_with("tmp_")
-    }
-
     fn carrier_expr_for_width(name: String, width: u32, target_size: u32) -> PreHirExpr {
         let var = PreHirExpr::Var(name);
         if width < target_size {
@@ -814,9 +806,18 @@ impl<'a> PreviewBuilder<'a> {
         if candidates.is_empty() {
             return None;
         }
+        // Every candidate names the value each path left in the register, so
+        // the choice is only which name to print. Take the register's own
+        // binding at that lane -- the slot's canonical name -- over a
+        // temporary that merely aliases it, then break ties by name and
+        // width so the choice does not depend on map order.
+        let is_slot_binding = |name: &str, width: u32| {
+            self.sla_hw_name(vn.offset, width)
+                .is_some_and(|slot_name| slot_name == name)
+        };
         candidates.sort_by(|(a_name, a_w), (b_name, b_w)| {
-            Self::is_anonymous_carrier_temp_name(a_name)
-                .cmp(&Self::is_anonymous_carrier_temp_name(b_name))
+            is_slot_binding(b_name, *b_w)
+                .cmp(&is_slot_binding(a_name, *a_w))
                 .then_with(|| a_name.cmp(b_name))
                 .then_with(|| b_w.cmp(a_w))
         });
@@ -1062,13 +1063,20 @@ impl<'a> PreviewBuilder<'a> {
             .take(before_idx)
             .rev()
             .find(|(_, op)| {
-                op.output.as_ref().is_some_and(|output| {
-                    let candidate = VarnodeKey::from(output);
-                    !candidate.is_constant
-                        && is_register_space_id(candidate.space_id)
-                        && is_register_space_id(requested.space_id)
-                        && Self::register_key_ranges_overlap_for_lookup(&candidate, &requested)
-                })
+                // A call overwrites every register its convention does not
+                // preserve, though its p-code names no output. It is the last
+                // redefinition of such a register: a write before it is not
+                // the value read after it.
+                (!requested.is_constant
+                    && is_register_space_id(requested.space_id)
+                    && self.call_clobbers_register_varnode(vn, op))
+                    || op.output.as_ref().is_some_and(|output| {
+                        let candidate = VarnodeKey::from(output);
+                        !candidate.is_constant
+                            && is_register_space_id(candidate.space_id)
+                            && is_register_space_id(requested.space_id)
+                            && Self::register_key_ranges_overlap_for_lookup(&candidate, &requested)
+                    })
             })
     }
 
