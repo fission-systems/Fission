@@ -53,6 +53,7 @@ class Fixture:
     binary: str  # repository-relative path
     arch: str
     tier: str = "all"
+    runs: int | None = None  # ground-truth runs per function; None: the CLI's default
 
     @property
     def slug(self) -> str:
@@ -69,7 +70,7 @@ class BaselineEntry:
 
 
 def read_manifest(path: Path) -> list[Fixture]:
-    """`<repo-relative binary> <arch> [tier=<all|concrete|ground-truth|symbolic>]` per line."""
+    """`<repo-relative binary> <arch> [tier=<all|concrete|ground-truth|symbolic>] [runs=<n>]` per line."""
     fixtures = []
     seen = set()
     for number, raw in enumerate(path.read_text().splitlines(), 1):
@@ -80,19 +81,22 @@ def read_manifest(path: Path) -> list[Fixture]:
         if len(fields) < 2:
             raise ValueError(f"{path}:{number}: expected '<binary> <arch> [tier=...]'")
         options = dict(field.split("=", 1) for field in fields[2:] if "=" in field)
-        unknown = set(options) - {"tier"} or {f for f in fields[2:] if "=" not in f}
+        unknown = set(options) - {"tier", "runs"} or {f for f in fields[2:] if "=" not in f}
         if unknown:
             raise ValueError(f"{path}:{number}: unknown option(s) {sorted(unknown)}")
         tier = options.get("tier", "all")
         if tier not in TIER_ARGS:
             raise ValueError(f"{path}:{number}: tier must be one of {sorted(TIER_ARGS)}")
+        runs = options.get("runs")
+        if runs is not None and (not runs.isdigit() or int(runs) < 1):
+            raise ValueError(f"{path}:{number}: runs must be a positive integer")
         binary = fields[0]
         if binary.startswith("/") or ".." in Path(binary).parts:
             raise ValueError(f"{path}:{number}: fixtures are repository-relative paths")
         if binary in seen:
             raise ValueError(f"{path}:{number}: {binary} is listed twice")
         seen.add(binary)
-        fixtures.append(Fixture(binary, fields[1], tier))
+        fixtures.append(Fixture(binary, fields[1], tier, int(runs) if runs else None))
     if not fixtures:
         raise ValueError(f"{path}: no fixtures")
     return fixtures
@@ -127,16 +131,19 @@ def run_one(cli: Path, fixture: Fixture, out: Path, timeout: int) -> dict:
         raise FileNotFoundError(f"manifest fixture {fixture.binary} does not exist")
     jsonl = out / f"{fixture.slug}.verify.jsonl"
     stderr = out / f"{fixture.slug}.stderr"
+    command = [str(cli), "verify", str(binary), "--all", "--tier", fixture.tier, "--json"]
+    if fixture.runs is not None:
+        command += ["--runs", str(fixture.runs)]
     start = time.monotonic()
     with jsonl.open("wb") as stdout_file, stderr.open("wb") as stderr_file:
         proc = subprocess.run(
-            [str(cli), "verify", str(binary), "--all", "--tier", fixture.tier, "--json"],
+            command,
             stdout=stdout_file, stderr=stderr_file, timeout=timeout, check=False,
         )
     seconds = time.monotonic() - start
     # sentry_defects.py names the fixture by this path and reads `arch`.
     (out / f"{fixture.slug}.meta.json").write_text(json.dumps(
-        {"binary": fixture.binary, "arch": fixture.arch, "tier": fixture.tier,
+        {"binary": fixture.binary, "arch": fixture.arch, "tier": fixture.tier, "runs": fixture.runs,
          "exit_code": proc.returncode, "seconds": round(seconds, 2)},
         indent=2, sort_keys=True) + "\n")
     return {"fixture": fixture.binary, "exit_code": proc.returncode, "seconds": seconds}
@@ -325,7 +332,9 @@ def main(argv: list[str] | None = None) -> int:
     run.add_argument("--manifest", type=Path, default=gate_dir / "manifest.txt")
     run.add_argument("--out", type=Path, required=True)
     run.add_argument("--jobs", type=int, default=os.cpu_count() or 2)
-    run.add_argument("--timeout", type=int, default=600, help="seconds per fixture")
+    # The slowest fixture takes ~110 s on a hosted runner; a hang shows up
+    # well before the job's own timeout.
+    run.add_argument("--timeout", type=int, default=360, help="seconds per fixture")
     run.set_defaults(func=cmd_run)
 
     check = sub.add_parser("check")

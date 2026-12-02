@@ -8,28 +8,39 @@
 # nothing here is executed on the runner. Every function the CLI discovers is
 # verified, so a change in function discovery shows up as functions added or
 # removed in the gate's counts.
+#
+# Listed slowest first (seconds on a hosted runner, 2026-12-02): the gate runs
+# four at a time in this order, so the long ones do not start last. The whole
+# set takes about 3 min there.
+#
+# runs=<n> lowers the ground-truth tier's runs per function (default 256) for
+# the two musl static binaries: their `exit` and `_Exit` never return, and each
+# run evaluates them until the evaluators' fuel (2M statements per side) runs
+# out, ~1000 s per function at 256 runs (#1550).
 
 # fission-dir's own verification fixtures (sources in crates/fission-dir/testdata/)
 crates/fission-dir/testdata/ground_truth_fixture.elf x86_64
-crates/fission-dir/testdata/ground_truth_fixture_o0.elf x86_64
-crates/fission-dir/testdata/metamorphic_x64_o0.elf x86_64
-crates/fission-dir/testdata/metamorphic_x64_o2.elf x86_64
 crates/fission-dir/testdata/metamorphic_x64_layout.elf x86_64
+crates/fission-dir/testdata/metamorphic_x64_o2.elf x86_64
+crates/fission-dir/testdata/metamorphic_aarch64_layout.elf aarch64
+crates/fission-dir/testdata/metamorphic_aarch64_o2.elf aarch64
+crates/fission-dir/testdata/metamorphic_x64_o0.elf x86_64
+crates/fission-dir/testdata/metamorphic_aarch64_o0.elf aarch64
+crates/fission-dir/testdata/ground_truth_fixture_o0.elf x86_64
 crates/fission-dir/testdata/metamorphic_host_gcc13_x64_o2.elf x86_64
 crates/fission-dir/testdata/metamorphic_host_gcc13_x64_layout.elf x86_64
-crates/fission-dir/testdata/metamorphic_aarch64_o0.elf aarch64
-crates/fission-dir/testdata/metamorphic_aarch64_o2.elf aarch64
-crates/fission-dir/testdata/metamorphic_aarch64_layout.elf aarch64
+
+# Optimized musl static code (sources in crates/fission-causal/testdata/src/)
+crates/fission-causal/testdata/x64_rfc_auth_o2.elf x86_64 runs=16
+crates/fission-causal/testdata/x64_xor_gate_o2.elf x86_64 runs=16
 
 # Lift and structuring regressions (sources in crates/fission-sleigh/testdata/)
 crates/fission-sleigh/testdata/x64_stale_arg_register.elf x86_64
+crates/fission-sleigh/testdata/a64_csel_select.so aarch64
 crates/fission-sleigh/testdata/x64_pie_relative_switch.elf x86_64
 crates/fission-sleigh/testdata/x64_dense_switch_300.so x86_64
-crates/fission-sleigh/testdata/a64_csel_select.so aarch64
 crates/fission-sleigh/testdata/riscv64_llvm_local_labels.elf riscv64
 
-# Optimized code (sources in crates/fission-causal/testdata/src/, crates/fission-emulator/testdata/src/)
-crates/fission-causal/testdata/x64_rfc_auth_o2.elf x86_64
-crates/fission-causal/testdata/x64_xor_gate_o2.elf x86_64
+# Indirect dispatch (sources in crates/fission-emulator/testdata/src/)
 crates/fission-emulator/testdata/indirect_dispatch_x64.elf x86_64
 crates/fission-emulator/testdata/indirect_dispatch_aarch64.elf aarch64

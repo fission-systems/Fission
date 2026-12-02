@@ -142,6 +142,7 @@ class VerifyGateTests(unittest.TestCase):
     def test_manifest_and_baseline_are_validated(self):
         ws = Workspace(self)
         for text in ("/abs/path x86_64\n", "../x x86_64\n", f"{BIN}\n", f"{BIN} x86_64 tier=fast\n",
+                     f"{BIN} x86_64 runs=0\n", f"{BIN} x86_64 runs=many\n", f"{BIN} x86_64 seed=3\n",
                      f"{BIN} x86_64\n{BIN} x86_64\n"):
             ws.manifest.write_text(text)
             with self.assertRaises(ValueError, msg=text):
@@ -152,6 +153,24 @@ class VerifyGateTests(unittest.TestCase):
             ws.baseline.write_text(text)
             with self.assertRaises(ValueError, msg=text):
                 vg.read_baseline(ws.baseline)
+
+    def test_runs_reach_the_command_line(self):
+        ws = Workspace(self)
+        ws.manifest.write_text(f"{BIN} x86_64 runs=16\n{OTHER} x86_64\n")
+        fixtures = vg.read_manifest(ws.manifest)
+        self.assertEqual([f.runs for f in fixtures], [16, None])
+        calls = []
+
+        def fake_run(command, **kwargs):
+            calls.append(command)
+            return mock.Mock(returncode=0)
+
+        with mock.patch.object(vg.subprocess, "run", fake_run), \
+                mock.patch.object(vg, "REPO_ROOT", Path(__file__).resolve().parents[2]):
+            for fixture in fixtures:
+                vg.run_one(Path("fission_cli"), fixture, ws.out, timeout=5)
+        self.assertEqual(calls[0][-2:], ["--runs", "16"])
+        self.assertNotIn("--runs", calls[1])
 
     def test_the_checked_in_manifest_and_baseline_parse_and_name_real_fixtures(self):
         fixtures = vg.read_manifest(vg.REPO_ROOT / ".github" / "verify-gate" / "manifest.txt")
