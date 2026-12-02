@@ -610,6 +610,47 @@ fn set_registers_keeps_pc_and_architectural_pc_reg_coherent() {
 }
 
 #[test]
+fn set_registers_restores_raw_snapshot_with_a_separate_resume_pc() {
+    let mut backend = EmulatorBackend::new();
+    backend.launch(&fixture(), &[]).expect("launch");
+    backend.single_step().expect("step");
+
+    let snapshot = backend.emulator.as_mut().unwrap().register_state();
+    let raw_rip = snapshot.get("RIP").expect("snapshot includes raw RIP");
+    assert_ne!(snapshot.pc, raw_rip);
+
+    backend
+        .set_registers(1, &snapshot)
+        .expect("reapply the same raw register snapshot");
+    assert_eq!(backend.fetch_registers(1).unwrap().pc, snapshot.pc);
+    assert_eq!(
+        u64::from_le_bytes(read_reg_bytes(&mut backend, "RIP").try_into().unwrap()),
+        raw_rip
+    );
+
+    let mut later = RegisterStateForTest::at(snapshot.pc + 0x20);
+    later.set("RIP", later.pc);
+    backend
+        .set_registers(1, &later)
+        .expect("move the debugger PC");
+    backend
+        .set_registers(1, &snapshot)
+        .expect("restore the earlier raw register snapshot");
+    assert_eq!(backend.fetch_registers(1).unwrap().pc, snapshot.pc);
+    assert_eq!(
+        u64::from_le_bytes(read_reg_bytes(&mut backend, "RIP").try_into().unwrap()),
+        raw_rip
+    );
+
+    // An explicit edit of the debugger view can still target the same address
+    // held in raw register storage.
+    let mut edit = backend.fetch_registers(1).unwrap();
+    edit.set("RIP", raw_rip);
+    backend.set_registers(1, &edit).expect("set the named PC");
+    assert_eq!(backend.fetch_registers(1).unwrap().pc, raw_rip);
+}
+
+#[test]
 fn set_registers_atomic_failure_and_ttd_future_invalidation_after_rewind() {
     let target = address_partway_in(25);
     let mut backend = EmulatorBackend::new();
