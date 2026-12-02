@@ -195,7 +195,12 @@ impl CircleRange {
         if c1 <= c2 { candidate1 } else { candidate2 }
     }
 
-    /// Meet (intersection, greatest lower bound).  Used for branch narrowing.
+    /// Meet (intersection).  Used for branch narrowing.
+    ///
+    /// The result holds every value both ranges hold. It is the exact
+    /// intersection whenever that is a single arc. Two arcs that overlap at
+    /// both ends intersect in two separate pieces, which this domain cannot
+    /// represent; the result is then the smaller of the two inputs.
     pub fn meet(&self, other: &Self) -> Self {
         let bits = self.bits.max(other.bits);
         let a = self.with_bits(bits);
@@ -231,11 +236,17 @@ impl CircleRange {
         match (a_lo_in_b, b_lo_in_a) {
             (false, false) => Self::bottom(bits), // disjoint
             (true, true) => {
-                // Overlapping; result = max(lo)..min(hi).
-                // We pick whichever start produces the smaller arc.
-                let r1 = Self::interval(a.lo, b.hi, bits);
-                let r2 = Self::interval(b.lo, a.hi, bits);
-                if r1.count() <= r2.count() { r1 } else { r2 }
+                // Each arc starts inside the other and neither contains the
+                // other, so together they cover the circle and the common part
+                // is two pieces, `[a.lo, b.hi)` and `[b.lo, a.hi)`, with a gap
+                // between them on both sides. One arc cannot hold both pieces
+                // and skip a gap; the only arcs that hold both are the inputs.
+                // Return the smaller. A tie goes to the lower start, so the
+                // result does not depend on the argument order.
+                match a.count().cmp(&b.count()).then(a.lo.cmp(&b.lo)) {
+                    std::cmp::Ordering::Greater => b,
+                    _ => a,
+                }
             }
             (true, false) => {
                 // b.lo not in a but a.lo in b → result is [a.lo, b.hi)
@@ -327,13 +338,16 @@ impl CircleRange {
             return Self::singleton(0, self.bits);
         }
         let mask = Self::mask(self.bits);
-        // Conservative: shift lo and hi.
-        let lo = self.lo >> k;
-        let hi = (self.hi.wrapping_sub(1) & mask) >> k;
-        if lo <= hi {
-            Self::interval(lo, hi.wrapping_add(1), self.bits)
+        let last = self.hi.wrapping_sub(1) & mask;
+        if self.lo <= last {
+            // The arc does not pass zero, and the shift is monotone on it.
+            Self::interval(self.lo >> k, (last >> k).wrapping_add(1), self.bits)
         } else {
-            Self::top(self.bits) // wrapped — conservative
+            // The arc passes zero, so it holds both 0 and the maximum, and the
+            // results span `[0, max >> k]`. Whether it wraps has to be decided
+            // before shifting: afterwards both ends can land in the same
+            // bucket and look like a one-value interval.
+            Self::interval(0, (mask >> k).wrapping_add(1), self.bits)
         }
     }
 
@@ -680,6 +694,130 @@ mod tests {
                         jm.contains(&v),
                         "join({a:?}, {b:?}) = {joined:?} dropped {v}"
                     );
+                }
+            }
+        }
+    }
+
+    /// Every range at `bits` (bottom, top, and each arc) paired with its
+    /// member set as a bitmask. The mask is built from `(lo, len)` by counting,
+    /// so it does not depend on the code under test.
+    fn every_range_with_members(bits: u32) -> Vec<(CircleRange, u64)> {
+        let n = 1u64 << bits;
+        let mut ranges = vec![
+            (CircleRange::bottom(bits), 0),
+            (CircleRange::top(bits), (1u64 << n) - 1),
+        ];
+        for lo in 0..n {
+            for len in 1..n {
+                let set = (0..len).fold(0u64, |set, i| set | 1 << ((lo + i) % n));
+                ranges.push((CircleRange::interval(lo, (lo + len) % n, bits), set));
+            }
+        }
+        ranges
+    }
+
+    /// The member set of a result, read through its public accessors.
+    fn member_set(range: &CircleRange) -> u64 {
+        let n = 1u64 << range.bits();
+        (0..n)
+            .filter(|v| {
+                range.is_top() || u128::from(v.wrapping_sub(range.lo()) % n) < range.count()
+            })
+            .fold(0u64, |set, v| set | 1 << v)
+    }
+
+    /// True if `set` is one arc on the circle of `n` values (or empty, or full).
+    fn is_one_arc(set: u64, n: u64) -> bool {
+        let starts = (0..n)
+            .filter(|v| set >> v & 1 == 1 && set >> ((v + n - 1) % n) & 1 == 0)
+            .count();
+        starts <= 1
+    }
+
+    #[test]
+    fn meet_of_arcs_overlapping_at_both_ends_keeps_both_pieces() {
+        // {0,1,2} and "everything except 1" share {0, 2}: two pieces, which one
+        // arc cannot hold. Picking the shorter piece returned {0} and lost 2.
+        let low = CircleRange::interval(0, 3, 4);
+        let all_but_one = CircleRange::interval(2, 1, 4);
+        for met in [low.meet(&all_but_one), all_but_one.meet(&low)] {
+            assert_eq!(member_set(&met) & 0b101, 0b101, "{met:?} lost 0 or 2");
+            // The smaller input is the smallest arc holding both pieces.
+            assert_eq!(met, low);
+        }
+    }
+
+    /// Exhaustive at 1 to 4 bits over every pair of ranges: the meet holds
+    /// every common member, and is the smallest arc that does.
+    #[test]
+    fn meet_keeps_every_common_member() {
+        for bits in 1..=4 {
+            let n = 1u64 << bits;
+            let ranges = every_range_with_members(bits);
+            for (a, a_set) in &ranges {
+                for (b, b_set) in &ranges {
+                    let met = a.meet(b);
+                    let got = member_set(&met);
+                    let common = a_set & b_set;
+                    assert_eq!(
+                        got & common,
+                        common,
+                        "meet({a:?}, {b:?}) = {met:?} lost a common member"
+                    );
+                    assert_eq!(met, b.meet(a), "meet({a:?}, {b:?}) depends on order");
+                    if is_one_arc(common, n) {
+                        assert_eq!(got, common, "meet({a:?}, {b:?}) = {met:?} is not exact");
+                    } else {
+                        // Two pieces: the two arcs together cover the circle, so
+                        // the only arcs holding both pieces are the inputs.
+                        let smaller = a.count().min(b.count());
+                        assert!(
+                            (met == *a || met == *b) && met.count() == smaller,
+                            "meet({a:?}, {b:?}) = {met:?} is not the smaller input"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn shr_const_of_a_wrapping_arc_keeps_the_values_on_both_sides_of_zero() {
+        // "Everything except 1" at 4 bits starts at 2 and ends at 0. Both ends
+        // shift to 0, which was taken for the whole result, but 4 >> 2 is 1.
+        let all_but_one = CircleRange::interval(2, 1, 4);
+        let shifted = all_but_one.shr_const(2);
+        assert_eq!(member_set(&shifted), 0b1111, "{shifted:?}");
+    }
+
+    /// Exhaustive at 1 to 5 bits over every range and shift count: the result
+    /// holds `v >> k` for every member `v`, and for an arc it is the smallest
+    /// non-wrapping interval that does.
+    #[test]
+    fn shr_const_keeps_every_shifted_member() {
+        for bits in 1..=5u32 {
+            let n = 1u64 << bits;
+            for (range, set) in every_range_with_members(bits) {
+                for k in 0..=bits + 1 {
+                    let shifted = range.shr_const(k);
+                    let got = member_set(&shifted);
+                    let want: Vec<u64> = (0..n)
+                        .filter(|v| set >> v & 1 == 1)
+                        .map(|v| if k < bits { v >> k } else { 0 })
+                        .collect();
+                    for v in &want {
+                        assert!(got >> v & 1 == 1, "{range:?} >> {k} = {shifted:?} lost {v}");
+                    }
+                    if range.is_top() {
+                        continue;
+                    }
+                    // Positive control: sound without giving up precision.
+                    let hull = match (want.iter().min(), want.iter().max()) {
+                        (Some(&min), Some(&max)) => (min..=max).fold(0u64, |set, v| set | 1 << v),
+                        _ => 0,
+                    };
+                    assert_eq!(got, hull, "{range:?} >> {k} = {shifted:?} is not the hull");
                 }
             }
         }
