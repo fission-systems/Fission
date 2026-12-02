@@ -20,6 +20,13 @@ that (IR, type recovery, control-flow structuring, C output) in its own Rust
 code. Its only interface is the `fission_cli` command line, with a versioned
 JSON contract for agents and scripts; there is no GUI, by design.
 
+<p align="center">
+  <img src="docs/assets/demo/fission-demo.gif" alt="fission_cli on a small x86-64 Linux sample: info, list, decompiling a switch, a struct access and a loop, then the same call as JSON" width="900" />
+</p>
+
+A real, unedited run of the current CLI. The sample's source, build script and
+recording script are in [`docs/assets/demo/`](docs/assets/demo/).
+
 ## Install
 
 **Homebrew** (macOS, Linux):
