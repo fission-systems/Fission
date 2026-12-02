@@ -8,8 +8,10 @@
 # manifest and the dependencies from Cargo.lock.
 {
   lib,
+  pkg-config,
   rustPlatform,
   python3,
+  zstd,
 }:
 
 let
@@ -53,7 +55,11 @@ rustPlatform.buildRustPackage {
   # The workspace test suite runs in CI; here it would only lengthen the build.
   doCheck = false;
 
-  nativeBuildInputs = [ python3 ];
+  nativeBuildInputs = [
+    pkg-config
+    python3
+  ];
+  buildInputs = [ zstd ];
 
   postInstall = ''
     mkdir -p $out/share/fission
