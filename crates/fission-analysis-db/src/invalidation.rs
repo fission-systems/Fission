@@ -875,16 +875,43 @@ impl PinnedReadView {
         (matches, token)
     }
 
+    /// Predicate read over the functions table.
+    ///
+    /// The predicate is applied to rows inside the declared scope only:
+    /// `AddressRange` intersects the predicate with functions whose span
+    /// overlaps `[start, end)`, so the recorded dependency matches what was
+    /// actually read. `WholeTable` reads every row. `BinaryAndSpec` cannot
+    /// describe a read of the functions table (it only tracks binary metadata
+    /// and resource config), so it is widened to `WholeTable` and stamped with
+    /// the functions-table generation; the returned token records the widened
+    /// scope.
     pub fn query_predicate_functions(
         &self,
         scope: PredicateScope,
         predicate: impl Fn(&FunctionRecord) -> bool,
     ) -> (Vec<&FunctionRecord>, QueryDependencyToken) {
+        let query_scope = match scope {
+            PredicateScope::BinaryAndSpec => PredicateScope::WholeTable,
+            other => other,
+        };
+        let range = match &query_scope {
+            PredicateScope::AddressRange { start, end } => {
+                Some(AddressSpan::from_half_open(*start, *end))
+            }
+            _ => None,
+        };
         let matches = self
             .snapshot
             .functions()
             .iter()
-            .filter(|func| predicate(func))
+            .filter(|func| match &range {
+                Some(Some(span)) => {
+                    AddressSpan::from_start_size(func.entry, func.size).overlaps(span)
+                        && predicate(func)
+                }
+                Some(None) => false,
+                None => predicate(func),
+            })
             .collect::<Vec<_>>();
         let observed = if matches.is_empty() {
             ObservedQueryOutcome::Empty
@@ -894,13 +921,6 @@ impl PinnedReadView {
                 digest: digest_functions(&matches),
             }
         };
-        let (table_generation, query_scope) = match scope {
-            PredicateScope::BinaryAndSpec => (
-                self.stamp.table_generations.binary_metadata,
-                PredicateScope::BinaryAndSpec,
-            ),
-            other => (self.stamp.table_generations.functions, other),
-        };
         let token = QueryDependencyToken {
             query: QueryShape::Predicate {
                 table: SnapshotTable::Functions,
@@ -909,7 +929,7 @@ impl PinnedReadView {
             observed,
             completeness: QueryCompleteness::Complete,
             input_generation: self.stamp.generation,
-            table_generation,
+            table_generation: self.stamp.table_generations.functions,
             config_generation: self.stamp.resource_config_generation,
         };
         (matches, token)

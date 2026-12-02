@@ -682,6 +682,11 @@ impl AddressIntervalIndex {
         false
     }
 
+    /// Count intervals containing `address`. Binary-searches to the last
+    /// interval starting at or before `address`, then walks backwards until
+    /// the prefix-max end proves nothing earlier can contain it. This is
+    /// O(log N + k) only when few earlier intervals are scanned; with
+    /// deeply nested intervals the backward walk can visit O(N) entries.
     fn count_containing(&self, address: u64) -> usize {
         let mut cursor = self
             .intervals

@@ -1029,3 +1029,102 @@ fn seeded_differential_edit_sequences_agree_with_full_recomputation_and_compare_
         precise_missed,
     );
 }
+
+#[test]
+fn whole_function_predicate_token_is_invalidated_by_add_function() {
+    for policy in [
+        InvalidationPolicy::ConservativeTableGeneration,
+        InvalidationPolicy::IntervalAndNegativeAware,
+    ] {
+        for scope in [PredicateScope::BinaryAndSpec, PredicateScope::WholeTable] {
+            let snap = ProgramSnapshotBuilder::from_raw_parts(
+                PROGRAM_SNAPSHOT_SCHEMA.into(),
+                binary(Some("x86:LE:64:default"), Some("gcc")),
+                vec![block(0, ".text", 0x1000, 0x1000, true)],
+                vec![function(0, "main", 0x1000, 0x50, Some(0))],
+                Vec::new(),
+                Vec::new(),
+            )
+            .canonicalize()
+            .build()
+            .expect("snapshot");
+            let mut resolver = RevisionedAddressResolver::new(snap, policy);
+            let view = resolver.pin_read_view();
+            let (rows, tok) = view.query_predicate_functions(scope.clone(), |_| true);
+            assert_eq!(rows.len(), 1);
+            drop(view);
+
+            let add = [ProgramSnapshotDelta::AddFunction(function(
+                1, "extra", 0x1800, 0x20, None,
+            ))];
+            let fp = fission_analysis_db::DeltaFootprint::from_deltas(
+                resolver.current_snapshot(),
+                &add,
+                resolver.current_stamp().generation,
+                resolver.current_stamp().generation + 1,
+            );
+            assert!(
+                tok.is_invalidated_by_footprint(&fp),
+                "{policy:?}/{scope:?}: footprint must invalidate"
+            );
+
+            resolver.apply_deltas(add).expect("add");
+            assert!(
+                tok.is_invalidated_by_table_generations(resolver.current_stamp()),
+                "{policy:?}/{scope:?}: generation check must invalidate"
+            );
+            let view = resolver.pin_read_view();
+            let (rows2, _) = view.query_predicate_functions(scope.clone(), |_| true);
+            assert_eq!(rows2.len(), 2);
+        }
+    }
+}
+
+#[test]
+fn address_range_predicate_only_reads_rows_in_range() {
+    let snap = ProgramSnapshotBuilder::from_raw_parts(
+        PROGRAM_SNAPSHOT_SCHEMA.into(),
+        binary(Some("x86:LE:64:default"), Some("gcc")),
+        vec![block(0, ".text", 0x1000, 0x1000, true)],
+        vec![function(0, "main", 0x1000, 0x50, Some(0))],
+        Vec::new(),
+        Vec::new(),
+    )
+    .canonicalize()
+    .build()
+    .expect("snapshot");
+    let resolver =
+        RevisionedAddressResolver::new(snap, InvalidationPolicy::IntervalAndNegativeAware);
+    let view = resolver.pin_read_view();
+    // Predicate accepts everything; the recorded range must still bound the read.
+    let (rows, tok) = view.query_predicate_functions(
+        PredicateScope::AddressRange {
+            start: 0x5000,
+            end: 0x6000,
+        },
+        |_| true,
+    );
+    assert!(rows.is_empty(), "main at 0x1000 is outside the range");
+    assert_eq!(tok.observed, ObservedQueryOutcome::Empty);
+
+    // A function added inside the range must invalidate the token.
+    let fp = fission_analysis_db::DeltaFootprint::from_deltas(
+        resolver.current_snapshot(),
+        &[ProgramSnapshotDelta::AddFunction(function(
+            1, "hi", 0x5800, 0x20, None,
+        ))],
+        resolver.current_stamp().generation,
+        resolver.current_stamp().generation + 1,
+    );
+    assert!(tok.is_invalidated_by_footprint(&fp));
+
+    // And a row inside the range is returned.
+    let (rows_in, _) = view.query_predicate_functions(
+        PredicateScope::AddressRange {
+            start: 0x1000,
+            end: 0x2000,
+        },
+        |_| true,
+    );
+    assert_eq!(rows_in.len(), 1);
+}
