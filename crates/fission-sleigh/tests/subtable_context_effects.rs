@@ -1,0 +1,424 @@
+//! Regression tests for the non-Thumb effects of propagating subtable
+//! parser context back to the parent walker (#1567 / #1589):
+//!
+//! 1. x86-64 AVX-512 EVEX `disp8*N` scaling across vector lengths, element
+//!    sizes, broadcast (`EVEX.b`), and negative displacements, compared against
+//!    `llvm-mc`.
+//! 2. `globalset` inside subtables for ARM (`HAddr24` on `blx`), Hexagon
+//!    (`Uimm32_1627_0013_6`, `EndPacket`, and `immext`), and PA-RISC
+//!    (`ShiftCondNullify`).
+//!
+//! Note on commit timing (from #1589): Fission currently reads `globalset`
+//! commit values from the context after the whole instruction finishes
+//! decoding, rather than at the moment each `globalset` directive is
+//! evaluated as Ghidra does. Any spec sensitive to transient context overwrites
+//! after `globalset` will reflect the post-decode value.
+
+use fission_pcode_ir::PcodeOpcode;
+use fission_sleigh::runtime::{PackedContextOverride, RuntimeSleighFrontend};
+
+fn has_const_add_displacement(ops: &[fission_pcode_ir::PcodeOp], expected_disp: i64) -> bool {
+    let expected_u64 = expected_disp as u64;
+    ops.iter().any(|op| {
+        op.opcode == PcodeOpcode::IntAdd
+            && op
+                .inputs
+                .iter()
+                .any(|vn| vn.is_constant && vn.offset == expected_u64)
+    })
+}
+
+fn override_from_commits(
+    commits: &[(u64, u32, u32, u32)],
+    target_addr: u64,
+) -> Option<PackedContextOverride> {
+    let mut ctx = PackedContextOverride::default();
+    let mut any = false;
+    for &(addr, word_idx, mask, value) in commits {
+        if addr == target_addr {
+            ctx.merge_commit_word(word_idx, mask, value)
+                .expect("merge commit word");
+            any = true;
+        }
+    }
+    any.then_some(ctx)
+}
+
+#[test]
+fn x86_64_evex_disp8_scaling_matches_llvm_mc() {
+    let frontend = RuntimeSleighFrontend::new_for_language("x86-64").expect("x86-64 runtime");
+
+    // Encodings verified with:
+    //   llvm-mc --triple=x86_64 -mattr=+avx512f,+avx512vl --show-encoding
+    // Every positive case encodes disp8 = 0x01; only the vector length / tuple
+    // type N in the EVEX subtable determines the scaled byte offset.
+    let cases: &[(&str, &[u8], i64, &str)] = &[
+        (
+            "{evex} vmovss 4(%rax), %xmm0 (N=4)",
+            &[0x62, 0xf1, 0x7e, 0x08, 0x10, 0x40, 0x01],
+            4,
+            "+ 0x4]",
+        ),
+        (
+            "vaddps 4(%rax){1to16}, %zmm1, %zmm0 (EVEX.b broadcast N=4)",
+            &[0x62, 0xf1, 0x74, 0x58, 0x58, 0x40, 0x01],
+            4,
+            "+ 0x4]",
+        ),
+        (
+            "vpmovdb %xmm0, 4(%rax) (QVM 128-bit, N=4)",
+            &[0x62, 0xf2, 0x7e, 0x08, 0x31, 0x40, 0x01],
+            4,
+            "+ 0x4]",
+        ),
+        (
+            "{evex} vmovsd 8(%rax), %xmm0 (N=8)",
+            &[0x62, 0xf1, 0xff, 0x08, 0x10, 0x40, 0x01],
+            8,
+            "+ 0x8]",
+        ),
+        (
+            "vaddpd 8(%rax){1to8}, %zmm1, %zmm0 (EVEX.b broadcast N=8)",
+            &[0x62, 0xf1, 0xf5, 0x58, 0x58, 0x40, 0x01],
+            8,
+            "+ 0x8]",
+        ),
+        (
+            "{evex} vcvtps2ph $0, %xmm0, 8(%rax) (HVM 128-bit, N=8)",
+            &[0x62, 0xf3, 0x7d, 0x08, 0x1d, 0x40, 0x01, 0x00],
+            8,
+            "+ 0x8]",
+        ),
+        (
+            "vpmovdb %ymm0, 8(%rax) (QVM 256-bit, N=8)",
+            &[0x62, 0xf2, 0x7e, 0x28, 0x31, 0x40, 0x01],
+            8,
+            "+ 0x8]",
+        ),
+        (
+            "vmovdqu32 16(%rax), %xmm0 (FullMem 128-bit, N=16)",
+            &[0x62, 0xf1, 0x7e, 0x08, 0x6f, 0x40, 0x01],
+            16,
+            "+ 0x10]",
+        ),
+        (
+            "{evex} vcvtps2ph $0, %ymm0, 16(%rax) (HVM 256-bit, N=16)",
+            &[0x62, 0xf3, 0x7d, 0x28, 0x1d, 0x40, 0x01, 0x00],
+            16,
+            "+ 0x10]",
+        ),
+        (
+            "vpmovdb %zmm0, 16(%rax) (QVM 512-bit, N=16)",
+            &[0x62, 0xf2, 0x7e, 0x48, 0x31, 0x40, 0x01],
+            16,
+            "+ 0x10]",
+        ),
+        (
+            "vmovdqu32 32(%rax), %ymm0 (FullMem 256-bit, N=32)",
+            &[0x62, 0xf1, 0x7e, 0x28, 0x6f, 0x40, 0x01],
+            32,
+            "+ 0x20]",
+        ),
+        (
+            "{evex} vcvtps2ph $0, %zmm0, 32(%rax) (HVM 512-bit, N=32)",
+            &[0x62, 0xf3, 0x7d, 0x48, 0x1d, 0x40, 0x01, 0x00],
+            32,
+            "+ 0x20]",
+        ),
+        (
+            "vmovdqu32 64(%rax), %zmm0 (FullMem 512-bit, N=64)",
+            &[0x62, 0xf1, 0x7e, 0x48, 0x6f, 0x40, 0x01],
+            64,
+            "+ 0x40]",
+        ),
+        (
+            "vmovdqu32 -64(%rax), %zmm0 (signed negative disp8*64)",
+            &[0x62, 0xf1, 0x7e, 0x48, 0x6f, 0x40, 0xff],
+            -64,
+            "+ 0xffffffffffffffc0]",
+        ),
+    ];
+
+    for &(desc, bytes, expected_disp, expected_text_fragment) in cases {
+        let decoded = frontend
+            .decode_window(bytes, 0x1000, 1)
+            .unwrap_or_else(|err| panic!("decode failed for {desc}: {err:#}"));
+        assert_eq!(decoded.len(), 1, "{desc}: decoded count");
+        let ins = &decoded[0];
+        assert_eq!(ins.length, bytes.len(), "{desc}: instruction length");
+        assert!(
+            ins.operands_text
+                .to_ascii_lowercase()
+                .contains(&expected_text_fragment.to_ascii_lowercase()),
+            "{desc}: expected operands containing {expected_text_fragment:?}, got `{}` (full `{}`)",
+            ins.operands_text,
+            ins.instruction_text(),
+        );
+
+        let (ops, lifted_len) = frontend
+            .decode_and_lift_with_len(bytes, 0x1000)
+            .unwrap_or_else(|err| panic!("lift failed for {desc}: {err:#}"));
+        assert_eq!(lifted_len as usize, bytes.len(), "{desc}: lifted length");
+        assert!(
+            has_const_add_displacement(&ops, expected_disp),
+            "{desc}: expected IntAdd effective address constant {expected_disp} ({:#x}) in ops: {ops:#?}",
+            expected_disp as u64
+        );
+        if expected_disp != 1 {
+            assert!(
+                !has_const_add_displacement(&ops, 1),
+                "{desc}: unscaled raw disp8 constant +1 leaked into effective-address IntAdd"
+            );
+        }
+    }
+}
+
+#[test]
+fn arm_blx_haddr24_subtable_globalset_commits_thumb_mode() {
+    let frontend = RuntimeSleighFrontend::new_for_language("ARM8_le").expect("ARM8_le runtime");
+
+    // Verified with `llvm-mc --triple=armv7 --show-encoding`:
+    //   blx #32 -> [0x08, 0x00, 0x00, 0xfa] (reloc = 0x1008 + 0x20 = 0x1028)
+    let blx_bytes = [0x08u8, 0x00, 0x00, 0xfa];
+    let decoded_blx = frontend
+        .decode_window(&blx_bytes, 0x1000, 1)
+        .expect("decode ARM blx #32");
+    assert_eq!(decoded_blx.len(), 1);
+    let blx = &decoded_blx[0];
+    assert_eq!(blx.length, 4);
+    assert!(
+        blx.mnemonic.eq_ignore_ascii_case("blx"),
+        "expected blx mnemonic, got {}",
+        blx.instruction_text()
+    );
+    assert_eq!(blx.direct_target, Some(0x1028));
+    // `HAddr24` (`ARMinstructions.sinc:772-774`) sets `TMode=1; globalset(reloc, TMode);`.
+    let has_tmode_commit =
+        blx.pending_context_commits
+            .iter()
+            .any(|&(target, word_idx, mask, value)| {
+                target == 0x1028
+                    && word_idx == 0
+                    && (mask & 0x8000_0000) != 0
+                    && (value & 0x8000_0000) != 0
+            });
+    assert!(
+        has_tmode_commit,
+        "ARM blx must emit HAddr24 globalset commit setting TMode=1 at 0x1028; commits={:?}",
+        blx.pending_context_commits
+    );
+
+    // Apply the committed context at 0x1028 and verify Thumb instruction decoding activates.
+    // Verified with `llvm-mc --triple=thumbv7 --show-encoding`: `movs r0, #1` -> [0x01, 0x20]
+    let target_ctx = override_from_commits(&blx.pending_context_commits, 0x1028)
+        .expect("context override for 0x1028");
+    let thumb_movs = [0x01u8, 0x20];
+    let decoded_thumb = frontend
+        .decode_window_with_context_override(&thumb_movs, 0x1028, 1, Some(target_ctx))
+        .expect("decode Thumb target using committed context");
+    assert_eq!(decoded_thumb.len(), 1);
+    assert_eq!(
+        decoded_thumb[0].length,
+        2,
+        "target at 0x1028 must decode as 16-bit Thumb instruction, got `{}`",
+        decoded_thumb[0].instruction_text()
+    );
+
+    // Halfword-aligned BLX target (`H=1`): `0x1008 + 0x20 + 2 = 0x102a`
+    let blx_h1_bytes = [0x08u8, 0x00, 0x00, 0xfb];
+    let decoded_h1 = frontend
+        .decode_window(&blx_h1_bytes, 0x1000, 1)
+        .expect("decode ARM blx #34 (H=1)");
+    assert_eq!(decoded_h1[0].direct_target, Some(0x102a));
+    assert!(
+        decoded_h1[0]
+            .pending_context_commits
+            .iter()
+            .any(|&(target, word_idx, mask, value)| {
+                target == 0x102a
+                    && word_idx == 0
+                    && (mask & 0x8000_0000) != 0
+                    && (value & 0x8000_0000) != 0
+            }),
+        "ARM blx H=1 must commit TMode=1 at 0x102a; commits={:?}",
+        decoded_h1[0].pending_context_commits
+    );
+
+    // Negative control: ARM `bl #32` (`[0x08, 0x00, 0x00, 0xeb]`) uses `Addr24` without `globalset`.
+    let bl_bytes = [0x08u8, 0x00, 0x00, 0xeb];
+    let decoded_bl = frontend
+        .decode_window(&bl_bytes, 0x1000, 1)
+        .expect("decode ARM bl #32");
+    assert_eq!(decoded_bl[0].direct_target, Some(0x1028));
+    assert!(
+        !decoded_bl[0]
+            .pending_context_commits
+            .iter()
+            .any(|&(target, _, _, _)| target == 0x1028),
+        "ARM bl (Addr24) must not commit TMode at target; commits={:?}",
+        decoded_bl[0].pending_context_commits
+    );
+}
+
+#[test]
+fn hexagon_subtable_globalset_propagates_packet_context() {
+    let frontend = RuntimeSleighFrontend::new_for_language("hexagon").expect("hexagon runtime");
+
+    // Verified with `llvm-mc --triple=hexagon -mattr=+v65 --show-encoding`:
+    //   {
+    //     r5 = add(r1, ##0x123456)
+    //     memw(r2+#0) = r5.new
+    //   }
+    // First two packet words:
+    //   0x1000: immext(#0x123440)         = [0xd1, 0x48, 0x01, 0x00]
+    //   0x1004: r5 = add(r1, ##0x123456)  = [0xc5, 0x42, 0x01, 0xb0]
+    // Note on commit timing (#1589): `hexagon.sinc:1702-1707` sets
+    // `tmpCtx2 = packetOffset; packetOffset = packetOffset + 1;
+    // globalset(inst_next, packetOffset); packetOffset = tmpCtx2;` inside a
+    // `replace_current` phase-0 `:^instruction` wrapper, so `packetOffset` is
+    // both dropped by `replace_current` and sensitive to post-decode
+    // commit-value evaluation; slot-2 `.new` (`memw(r2+#0) = r5.new`) is thus
+    // omitted here while verifying subtable `Uimm32_1627_0013_6` and
+    // `EndPacket` `globalset` commits across words 0 and 1.
+    let packet_prefix = [
+        0xd1u8, 0x48, 0x01, 0x00, // word 0: immext
+        0xc5, 0x42, 0x01, 0xb0, // word 1: add
+    ];
+    let decoded = frontend
+        .decode_window(&packet_prefix, 0x1000, 2)
+        .expect("decode Hexagon immext + add packet prefix");
+    assert_eq!(decoded.len(), 2, "expected 2 instructions in packet prefix");
+    let immext_text = decoded[0].instruction_text().to_ascii_lowercase();
+    assert!(
+        immext_text.contains("immext") && immext_text.contains("0x123440"),
+        "expected Hexagon immext #0x123440 at 0x1000, got `{}`",
+        decoded[0].instruction_text()
+    );
+
+    // Word 0 (`immext`): root constructor commits `immext`/`immexted` (word 0),
+    // `Uimm32_1627_0013_6` subtable commits `xreg = 1` (word 1 mask `0xf8`), and
+    // `EndPacket` subtable commits `packetBits = 0x4000_0008` (word 1 mask
+    // `0xffff_ffff`) to 0x1004 (`hexagon.sinc:1908,5984,5987`).
+    assert!(
+        decoded[0]
+            .pending_context_commits
+            .contains(&(0x1004, 1, 0xf8, 0x8)),
+        "Hexagon word 0 Uimm32_1627_0013_6 subtable must commit xreg=1 at 0x1004; commits={:?}",
+        decoded[0].pending_context_commits
+    );
+    assert!(
+        decoded[0]
+            .pending_context_commits
+            .contains(&(0x1004, 1, 0xffff_ffff, 0x4000_0008)),
+        "Hexagon word 0 EndPacket subtable must commit packetBits at 0x1004; commits={:?}",
+        decoded[0].pending_context_commits
+    );
+
+    // Word 1 must see the extended immediate `0x123456` from `immext`.
+    let add_text = decoded[1].instruction_text().to_ascii_lowercase();
+    assert!(
+        add_text.contains("add")
+            && add_text.contains("r5")
+            && add_text.contains("r1")
+            && add_text.contains("0x123456"),
+        "expected Hexagon `add R5,R1,##0x123456` at 0x1004, got `{}`",
+        decoded[1].instruction_text()
+    );
+
+    // Word 1 (`EndPacket` subtable) must commit `packetBits` (`nreg0` + `xreg`, word 1) to 0x1008.
+    let has_word2_subtable_commit =
+        decoded[1]
+            .pending_context_commits
+            .iter()
+            .any(|&(target, word_idx, mask, value)| {
+                target == 0x1008 && word_idx == 1 && mask == 0xffff_ffff && value != 0
+            });
+    assert!(
+        has_word2_subtable_commit,
+        "Hexagon word 1 EndPacket subtable must commit packetBits at 0x1008; commits={:?}",
+        decoded[1].pending_context_commits
+    );
+}
+
+#[test]
+fn parisc_shift_cond_nullify_subtable_globalset_guards_next_instruction() {
+    let frontend =
+        RuntimeSleighFrontend::new_for_language("pa-risc32be").expect("pa-risc32be runtime");
+
+    // Per `utils/sleigh-specs/languages/PA-RISC/pa-riscInstructions.sinc:1125`
+    // and `pa-risc.sinc:1435-1439`:
+    //   SHRPW^SEDCondSym R1, R2, SAR, RT is
+    //     opfam=0x34 (bits 26..31) | reg2 (21..25) | reg1 (16..20)
+    //     | c (13..15) | subop1012=0 (10..12) | bits59=0 (5..9) | RT (0..4)
+    // Big-endian instruction word:
+    //   c=1 (`SHRPW,=`): opfam=0x34, R2=2, R1=1, c=1, subop=0, bits59=0, RT=3 -> 0xd041_2003
+    //   c=0 (`SHRPW`):   same with c=0                                         -> 0xd041_0003
+    // Followed by `SHRPW r0, r0, SAR, r0`                                    -> 0xd000_0000
+    let shrpw_eq_and_next = [0xd0u8, 0x41, 0x20, 0x03, 0xd0, 0x00, 0x00, 0x00];
+    let shrpw_never_and_next = [0xd0u8, 0x41, 0x00, 0x03, 0xd0, 0x00, 0x00, 0x00];
+
+    let decoded_eq = frontend
+        .decode_window(&shrpw_eq_and_next, 0x1000, 2)
+        .expect("decode PA-RISC SHRPW,= pair");
+    assert_eq!(decoded_eq.len(), 2);
+    assert!(
+        decoded_eq[0].mnemonic.eq_ignore_ascii_case("shrpw,="),
+        "expected PA-RISC `shrpw,=` mnemonic, got `{}`",
+        decoded_eq[0].instruction_text()
+    );
+    // `ShiftCondNullify` (`pa-risc.sinc:1436`) sets bit 4 (`nullifyEnable`,
+    // mask `0x0800_0000` in MSB-first context word 0) and calls `globalset(inst_next, nullifyEnable)`.
+    assert!(
+        decoded_eq[0]
+            .pending_context_commits
+            .contains(&(0x1004, 0, 0x0800_0000, 0x0800_0000)),
+        "PA-RISC SHRPW,= must emit ShiftCondNullify globalset(inst_next, nullifyEnable) commit at 0x1004; commits={:?}",
+        decoded_eq[0].pending_context_commits
+    );
+
+    let decoded_never = frontend
+        .decode_window(&shrpw_never_and_next, 0x1000, 2)
+        .expect("decode PA-RISC SHRPW c=0 control pair");
+    assert_eq!(decoded_never.len(), 2);
+    assert!(
+        !decoded_never[0]
+            .pending_context_commits
+            .iter()
+            .any(|&(target, _, mask, _)| target == 0x1004 && mask != 0),
+        "PA-RISC SHRPW c=0 must not commit nullifyEnable at 0x1004; commits={:?}",
+        decoded_never[0].pending_context_commits
+    );
+
+    // Lifting the following instruction (`0x1004`) with the committed context
+    // must take the `nullifyEnable=1` root rule (`pa-risc.sinc:440-448`), emitting
+    // `if (wasNullified) goto <skip>;` (`PcodeOpcode::CBranch`), whereas `c=0` emits none.
+    let next_ctx = override_from_commits(&decoded_eq[0].pending_context_commits, 0x1004)
+        .expect("nullifyEnable context override");
+    let (_, ops_nullifiable, len_nullifiable, _) = frontend
+        .decode_instruction_and_lift_with_context_override(
+            &shrpw_eq_and_next[4..8],
+            0x1004,
+            Some(next_ctx),
+        )
+        .expect("lift PA-RISC next instruction under nullifyEnable=1");
+    assert_eq!(len_nullifiable, 4);
+    assert!(
+        ops_nullifiable
+            .iter()
+            .any(|op| op.opcode == PcodeOpcode::CBranch),
+        "PA-RISC inst_next under nullifyEnable=1 must emit CBranch guard (`pa-risc.sinc:444`); ops={ops_nullifiable:#?}"
+    );
+
+    let (_, ops_plain, len_plain, _) = frontend
+        .decode_instruction_and_lift_with_context_override(
+            &shrpw_never_and_next[4..8],
+            0x1004,
+            None,
+        )
+        .expect("lift PA-RISC control next instruction under nullifyEnable=0");
+    assert_eq!(len_plain, 4);
+    assert!(
+        !ops_plain.iter().any(|op| op.opcode == PcodeOpcode::CBranch),
+        "PA-RISC inst_next under nullifyEnable=0 control must not emit CBranch guard; ops={ops_plain:#?}"
+    );
+}

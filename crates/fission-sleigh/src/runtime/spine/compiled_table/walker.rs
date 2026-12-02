@@ -324,11 +324,11 @@ fn instruction_terminal_pattern_len(selection: &RuntimeSelection<'_>) -> Result<
         .matched_leaf_pattern
         .as_ref()
         .ok_or_else(|| anyhow!("instruction selection missing terminal SLA pattern"))?;
-    let len = disjoint_pattern_instruction_byte_len(pattern)?;
-    if len == 0 {
-        bail!("instruction terminal SLA pattern has zero instruction byte length");
-    }
-    Ok(len)
+    // Multi-phase context-only `:^instruction` wrappers (e.g., PA-RISC phase=0,
+    // Hexagon phase=1) have 0 own instruction bytes while their child
+    // `instruction` subtable consumes the actual instruction bytes. Non-zero
+    // total length is enforced on the finished root construct state.
+    disjoint_pattern_instruction_byte_len(pattern)
 }
 
 fn spec_derived_instruction_opcode_len(selection: &RuntimeSelection<'_>) -> Result<usize> {
@@ -767,6 +767,9 @@ impl<'a, 'b> CompiledParserWalker<'a, 'b> {
         let relative_length = length
             .checked_sub(absolute_offset)
             .ok_or_else(|| anyhow!("constructor length resolved before instruction start"))?;
+        if self.depth == 0 && relative_length == 0 {
+            bail!("instruction constructor resolved to zero instruction byte length");
+        }
 
         Ok(RuntimeConstructState {
             subtable_id: self.selection.subtable_id,
