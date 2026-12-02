@@ -21,6 +21,11 @@ pub struct SimulationManager {
 
 impl SimulationManager {
     /// Convenience constructor for CLI use: creates an initial state from the emulator's current PC.
+    ///
+    /// If the active OS environment cannot be snapshotted for concolic
+    /// isolation, this falls back to a legacy capture without a
+    /// `ConcolicPathState`; the first `step` then fails when the OS refuses the
+    /// restore. Use [`Self::try_new`] to surface that error up front.
     pub fn new(emu: Emulator) -> Self {
         let initial_state = SimState::capture_from_emulator(&emu).unwrap_or_else(|_| {
             let machine_state = emu.state.clone();
@@ -108,7 +113,7 @@ impl SimulationManager {
         for state in active_states {
             // Restore the full versioned path snapshot (RAM, registers, OS state,
             // heap cursor, clocks, signals, exit status, stdin, and flush stale
-            // compiled JIT blocks).
+            // cached decoded blocks).
             state.restore_into(&mut self.emu)?;
 
             // Run until the next symbolic branch or halt (Phase D gate).

@@ -49,7 +49,6 @@ pub struct ConcolicPathState {
     pub halt_requested: bool,
     pub(crate) task_switch_requested: bool,
     pub pcode_budget_pc: Option<u64>,
-    pub chain_depth: u32,
     pub pcode_ops: u64,
     pub(crate) insn_checkpoint: InsnCheckpoint,
     pub(crate) blocked_syscall_events: BTreeMap<u64, u64>,
@@ -114,7 +113,6 @@ impl ConcolicPathState {
             halt_requested: emu.halt_requested,
             task_switch_requested: emu.task_switch_requested,
             pcode_budget_pc: emu.pcode_budget_pc,
-            chain_depth: emu.chain_depth,
             pcode_ops: emu.pcode_ops,
             insn_checkpoint: emu.insn_checkpoint.clone(),
             blocked_syscall_events: emu.blocked_syscall_events.clone(),
@@ -122,8 +120,8 @@ impl ConcolicPathState {
         })
     }
 
-    /// Restore all captured guest-visible state into `emu` and flush compiled
-    /// JIT blocks so sibling memory versions cannot execute stale native code.
+    /// Restore all captured guest-visible state into `emu` and flush the
+    /// decoded block cache so sibling memory versions cannot execute stale blocks.
     pub fn restore(&self, emu: &mut Emulator) -> Result<()> {
         if self.version != CONCOLIC_PATH_STATE_VERSION {
             bail!(
@@ -141,9 +139,9 @@ impl ConcolicPathState {
         emu.state.hooks = hooks;
         emu.state.normalize_host_reg_file();
 
-        // Invalidate compiled TBs and bump the cache epoch because restored RAM
+        // Invalidate cached decoded TBs and bump the cache epoch because restored RAM
         // can contain code bytes different from the previous sibling's run.
-        emu.jit_cache.flush_all();
+        emu.block_cache.flush_all();
 
         emu.inst_count = self.step_index;
         emu.pc = self.pc;
@@ -171,7 +169,6 @@ impl ConcolicPathState {
         emu.halt_requested = self.halt_requested;
         emu.task_switch_requested = self.task_switch_requested;
         emu.pcode_budget_pc = self.pcode_budget_pc;
-        emu.chain_depth = self.chain_depth;
         emu.pcode_ops = self.pcode_ops;
         emu.insn_checkpoint = self.insn_checkpoint.clone();
         emu.blocked_syscall_events = self.blocked_syscall_events.clone();
@@ -246,16 +243,17 @@ impl SimState {
         })
     }
 
-    /// Restore this state into `emu`, flushing cached JIT code and resetting
+    /// Restore this state into `emu`, flushing the decoded block cache and resetting
     /// all path-local fields (including `stdin_buffer = None`).
     pub fn restore_into(&self, emu: &mut Emulator) -> Result<()> {
         if let Some(ref ps) = self.path_state {
             ps.restore(emu)?;
             // Keep explicit top-level overrides in sync if a caller updated
-            // `SimState::{pc, step_index, vfs, stdin_buffer}` directly.
+            // `SimState::{pc, step_index, vfs}` directly. stdin is already
+            // restored by `ConcolicPathState::restore`; the SimState stdin
+            // setters update `path_state` too, so no second restore is needed.
             emu.pc = self.pc;
             emu.inst_count = self.step_index;
-            emu.stdin_buffer = self.stdin_buffer.clone();
             if let Some(ref vfs) = self.vfs {
                 emu.vfs = vfs.clone();
             }
@@ -264,14 +262,14 @@ impl SimState {
 
         // Legacy/manual `SimState::new(...)` path without a captured
         // `ConcolicPathState`: still validate OS snapshot capability, preserve
-        // host hooks, flush stale JIT blocks, honor `stdin_buffer = None`, and
+        // host hooks, flush stale cached blocks, honor `stdin_buffer = None`, and
         // clear stale fault/termination metadata from any prior sibling run.
         let _ = emu.os.capture_concolic_state()?;
         let hooks = std::mem::take(&mut emu.state.hooks);
         emu.state = self.machine_state.clone();
         emu.state.hooks = hooks;
         emu.state.normalize_host_reg_file();
-        emu.jit_cache.flush_all();
+        emu.block_cache.flush_all();
 
         emu.pc = self.pc;
         emu.inst_count = self.step_index;

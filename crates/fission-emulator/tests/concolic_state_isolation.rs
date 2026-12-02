@@ -2,7 +2,7 @@
 //!
 //! Ensures `SimState` / `ConcolicPathState` captures and restores both
 //! `MachineState` (RAM, registers, shadows) and guest-visible OS/process state
-//! outside `MachineState`, flushes JIT blocks across memory-version switches,
+//! outside `MachineState`, flushes cached blocks across memory-version switches,
 //! preserves `stdin_buffer = None` when restoring after `Some`, preserves global
 //! analysis telemetry/budgets, and fails closed on unsupported multi-task or
 //! lazy-PLT states.
@@ -172,7 +172,7 @@ fn sibling_restore_isolates_os_fields_and_terminal_metadata() {
         .write_space(ram_space, code_page, &exit_group_code)
         .expect("write exit_group code");
     emu.pc = code_page;
-    emu.jit_cache.flush_all();
+    emu.block_cache.flush_all();
     emu.run().expect("run exit_group(77)");
     assert_eq!(emu.metrics.instructions, 3);
     assert_eq!(
@@ -345,7 +345,7 @@ fn sibling_order_invariance_and_clean_replay_parity() {
 }
 
 #[test]
-fn jit_cache_flushed_across_memory_version_switch() {
+fn block_cache_flushed_across_memory_version_switch() {
     let (mut emu, _) = build_x64_linux_emu_with_env("x64_concolic_branch_sys.elf", None, false);
     let code_page = 0x6000_0000u64;
     let ram_space = emu.state.ram_space();
@@ -376,18 +376,18 @@ fn jit_cache_flushed_across_memory_version_switch() {
         .expect("write code B");
     let sibling_b = SimState::capture_from_emulator(&emu).expect("capture B");
 
-    // Run sibling A twice to populate JIT cache at `code_page`.
+    // Run sibling A twice to populate the block cache at `code_page`.
     sibling_a.restore_into(&mut emu).expect("restore A");
     emu.run().expect("run A");
     assert_eq!(emu.read_register_u64("RSI").unwrap(), 0x11);
     assert_eq!(emu.exit_code, Some(1));
-    let epoch_before = emu.jit_cache.epoch();
+    let epoch_before = emu.block_cache.epoch();
 
     // Switching to sibling B must flush cached TBs / bump epoch and execute `code_b`, not stale `code_a`.
     sibling_b.restore_into(&mut emu).expect("restore B");
     assert!(
-        emu.jit_cache.epoch() > epoch_before,
-        "restoring a sibling state must bump JIT cache epoch"
+        emu.block_cache.epoch() > epoch_before,
+        "restoring a sibling state must bump the block cache epoch"
     );
     emu.run().expect("run B");
     assert_eq!(emu.read_register_u64("RSI").unwrap(), 0x22);
