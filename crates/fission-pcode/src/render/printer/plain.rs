@@ -288,7 +288,7 @@ pub(super) fn print_expr_prec(expr: &HirExpr, parent_prec: u8, depth: usize) -> 
             }
         }
         HirExpr::Var(name) => (name.clone(), 120),
-        HirExpr::Const(value, ty) => (print_integer_const(*value, ty), 120),
+        HirExpr::Const(value, ty) => (print_const(*value, ty), 120),
         HirExpr::Cast { ty, expr } => {
             if matches!(ty, NirType::Ptr(_))
                 && let HirExpr::Const(value, source_ty) = expr.as_ref()
