@@ -604,20 +604,9 @@ fn compile_frontend_for_entry_spec_in(
         "Cache miss/invalid for {}, performing full compilation",
         entry_id
     );
-    let arch = infer_arch_from_entry_spec(entry_spec)?;
-    let expanded = preprocessor::expand_entry_spec(entry_spec)
-        .with_context(|| format!("expand entry spec {}", entry_spec.display()))?;
-    let ast_result = ast::parse_expanded_spec(&expanded);
-    let processor_spec = processor_spec_for_entry_spec(entry_spec)?;
-    let mut compiled = ir::compile_frontend(
-        &arch,
-        &expanded,
-        ast_result,
-        entry_spec,
-        processor_spec.as_deref(),
-    )
-    .with_context(|| format!("compile frontend {}", entry_spec.display()))?;
-    apply_sla_overlay(&mut compiled, sla_path, &sla_bytes)?;
+    let mut compiled = compile_frontend_uncached(entry_spec, |compiled| {
+        apply_sla_overlay(compiled, sla_path, &sla_bytes)
+    })?;
 
     // Save to cache. Sources that changed while this compile ran give a key
     // the next reader does not reproduce, so it compiles again.
@@ -722,6 +711,51 @@ pub fn processor_spec_for_entry_spec(entry_spec: &Path) -> Result<Option<PathBuf
         let sibling = entry_spec.with_extension("pspec");
         sibling.exists().then_some(sibling)
     }))
+}
+
+/// Build `entry_spec`'s frontend from its `.slaspec` alone: Fission's SLEIGH
+/// compiler (`fission-slacomp`) compiles the spec to its packed element stream
+/// in memory, and that stream is lowered as a checked-in `.sla` would be. No
+/// `.sla` file is read and the per-user cache is neither read nor written.
+///
+/// The checked-in `.sla` stays authoritative for
+/// [`compile_frontend_for_entry_spec`]; this path is what replaces it once the
+/// compiler is shown to produce the same frontend for every entry (#1199).
+pub fn compile_frontend_for_entry_spec_from_source(entry_spec: &Path) -> Result<CompiledFrontend> {
+    compile_frontend_uncached(entry_spec, |compiled| {
+        let stream = fission_slacomp::compile_slaspec_stream(entry_spec)
+            .map_err(|e| anyhow::anyhow!("compile SLEIGH spec: {e}"))?;
+        let library = sla::load_construct_templates_from_sla_stream(entry_spec, stream)
+            .with_context(|| {
+                format!("decode compiled SLEIGH stream of {}", entry_spec.display())
+            })?;
+        ir::build_frontend_from_sla_native_model(compiled, &library)
+            .with_context(|| format!("lower compiled SLEIGH stream of {}", entry_spec.display()))?;
+        Ok(())
+    })
+}
+
+/// Lower `entry_spec`'s metadata, then let `overlay` fill the executable
+/// tables from a compiled SLEIGH model. No cache is involved.
+fn compile_frontend_uncached(
+    entry_spec: &Path,
+    overlay: impl FnOnce(&mut CompiledFrontend) -> Result<()>,
+) -> Result<CompiledFrontend> {
+    let arch = infer_arch_from_entry_spec(entry_spec)?;
+    let expanded = preprocessor::expand_entry_spec(entry_spec)
+        .with_context(|| format!("expand entry spec {}", entry_spec.display()))?;
+    let ast_result = ast::parse_expanded_spec(&expanded);
+    let processor_spec = processor_spec_for_entry_spec(entry_spec)?;
+    let mut compiled = ir::compile_frontend(
+        &arch,
+        &expanded,
+        ast_result,
+        entry_spec,
+        processor_spec.as_deref(),
+    )
+    .with_context(|| format!("compile frontend {}", entry_spec.display()))?;
+    overlay(&mut compiled)?;
+    Ok(compiled)
 }
 
 /// Lower the checked-in `.sla` onto `compiled`, from the bytes the cache key
@@ -919,6 +953,86 @@ pub fn write_x86_64_generated_artifacts(output_root: &Path) -> Result<GeneratedA
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every checked-in `.sla` entry: the frontend built from Fission's own
+    /// compile of the `.slaspec` equals the one built from the checked-in
+    /// `.sla`. Both sides skip the per-user cache.
+    #[test]
+    fn source_compiled_frontend_equals_checked_in_sla_frontend_for_every_entry() {
+        fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
+            let mut entries: Vec<_> = fs::read_dir(dir)
+                .unwrap_or_else(|e| panic!("read {}: {e}", dir.display()))
+                .map(|e| e.expect("directory entry").path())
+                .collect();
+            entries.sort();
+            for path in entries {
+                if path.is_dir() {
+                    walk(&path, out);
+                } else if path.extension().is_some_and(|e| e == "sla") {
+                    out.push(path);
+                }
+            }
+        }
+        let compiled_root = sleigh_compiled_root();
+        let mut slas = Vec::new();
+        walk(&compiled_root, &mut slas);
+        assert!(
+            !slas.is_empty(),
+            "no .sla under {}",
+            compiled_root.display()
+        );
+        // Largest first, so a big spec does not finish last on one thread.
+        slas.sort_by_key(|p| std::cmp::Reverse(fs::metadata(p).map(|m| m.len()).unwrap_or(0)));
+
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        let failures = std::sync::Mutex::new(Vec::new());
+        // Capped: nextest already runs tests in parallel on a shared machine.
+        let threads = std::thread::available_parallelism().map_or(4, |n| n.get().min(4));
+        std::thread::scope(|scope| {
+            for _ in 0..threads {
+                scope.spawn(|| loop {
+                    let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    let Some(sla) = slas.get(i) else { break };
+                    let relative = sla.strip_prefix(&compiled_root).expect("under compiled/");
+                    let entry = relative.with_extension("").display().to_string();
+                    let slaspec = sleigh_languages_root()
+                        .join(relative)
+                        .with_extension("slaspec");
+                    let outcome = (|| -> Result<Option<String>> {
+                        let bytes = fs::read(sla)?;
+                        let from_sla = compile_frontend_uncached(&slaspec, |compiled| {
+                            apply_sla_overlay(compiled, sla, &bytes)
+                        })?;
+                        let from_source = compile_frontend_for_entry_spec_from_source(&slaspec)?;
+                        Ok((from_sla != from_source).then(|| {
+                            format!(
+                                "frontends differ ({} vs {} subtables)",
+                                from_sla.subtables.len(),
+                                from_source.subtables.len()
+                            )
+                        }))
+                    })();
+                    let failure = match outcome {
+                        Ok(None) => None,
+                        Ok(Some(diff)) => Some(format!("{entry}: {diff}")),
+                        Err(e) => Some(format!("{entry}: {e:#}")),
+                    };
+                    if let Some(failure) = failure {
+                        failures.lock().expect("failures").push(failure);
+                    }
+                });
+            }
+        });
+        let mut failures = failures.into_inner().expect("failures");
+        failures.sort();
+        assert!(
+            failures.is_empty(),
+            "{} of {} entries differ:\n{}",
+            failures.len(),
+            slas.len(),
+            failures.join("\n")
+        );
+    }
 
     #[test]
     fn x86_64_entry_spec_exists_under_arch_tree() {

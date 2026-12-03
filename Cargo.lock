@@ -900,6 +900,7 @@ dependencies = [
  "fission-core",
  "fission-loader",
  "fission-pcode-ir",
+ "fission-slacomp",
  "fission-static",
  "fission-util",
  "flate2",
