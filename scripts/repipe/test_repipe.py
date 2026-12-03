@@ -241,6 +241,51 @@ class ArenaTests(unittest.TestCase):
             self.assertIn(rule, prof)
 
 
+class PreflightResourceTests(unittest.TestCase):
+    """preflight runs ``fission_cli languages`` the way the shim does."""
+
+    def fake_cli(self, body):
+        d = Path(tempfile.mkdtemp())
+        f = d / "fission_cli"
+        f.write_text("#!/bin/sh\n" + body)
+        f.chmod(0o755)
+        return f
+
+    def resource_problems(self, cli):
+        return [p for p in arena_mod.preflight(cli) if "SLEIGH languages" in p]
+
+    def test_a_cli_that_cannot_load_languages_is_refused(self):
+        cli = self.fake_cli('echo "failed to read language manifest at ./utils/x.json" >&2; exit 1\n')
+        with unittest.mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("FISSION_RESOURCE_ROOT", None)
+            probs = self.resource_problems(cli)
+        self.assertEqual(len(probs), 1)
+        self.assertIn("failed to read language manifest", probs[0])
+
+    def test_a_cli_that_loads_languages_passes(self):
+        cli = self.fake_cli('[ "$1" = languages ] && echo "Languages (181):" && exit 0\nexit 2\n')
+        self.assertEqual(self.resource_problems(cli), [])
+
+    def test_runs_from_an_empty_directory_with_the_resource_root_passed_through(self):
+        # succeeds only from a cwd without utils/ and with FISSION_RESOURCE_ROOT set,
+        # so it fails if preflight runs in the caller's cwd or drops the variable
+        cli = self.fake_cli('[ -e utils ] && exit 3\n[ -n "$FISSION_RESOURCE_ROOT" ] || exit 4\n'
+                            '[ -z "$SECRET_FROM_CALLER" ] || exit 5\nexit 0\n')
+        caller = Path(tempfile.mkdtemp())
+        (caller / "utils").mkdir()  # a checkout-like cwd the check must not run in
+        here = os.getcwd()
+        os.chdir(caller)
+        try:
+            with unittest.mock.patch.dict(os.environ, {"FISSION_RESOURCE_ROOT": "/somewhere/utils",
+                                                       "SECRET_FROM_CALLER": "x"}):
+                self.assertEqual(self.resource_problems(cli), [])
+        finally:
+            os.chdir(here)
+        with unittest.mock.patch.dict(os.environ, {"SECRET_FROM_CALLER": "x"}):
+            os.environ.pop("FISSION_RESOURCE_ROOT", None)
+            self.assertEqual(len(self.resource_problems(cli)), 1)
+
+
 class ClusterTests(unittest.TestCase):
     def setUp(self):
         self.dir = Path(tempfile.mkdtemp())
