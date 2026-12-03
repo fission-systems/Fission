@@ -3416,6 +3416,13 @@ impl Emulator {
     }
 }
 
+/// Synchronous instruction exception observed at a guest instruction.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum GuestTrap {
+    #[error("invalid guest instruction at {pc:#x}")]
+    InvalidInstruction { pc: u64 },
+}
+
 /// A guest memory access that faulted: what a CPU reports and what Linux
 /// puts in the `siginfo_t` of the `SIGSEGV` it delivers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
