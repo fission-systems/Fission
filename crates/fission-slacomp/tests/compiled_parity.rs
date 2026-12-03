@@ -11,12 +11,12 @@
 //! offset, both in the file and in the decompressed element stream, and every
 //! mismatch is listed before the test fails.
 //!
-//! Each entry's uncompressed element stream ([`fission_slacomp::compile_slaspec_stream`])
-//! is also checked against the SHA-256 pinned in `compiled.sha256`, which
-//! lists exactly the same entries. Those digests were recorded from the
-//! checked-in `.sla`, not from this compiler, and are the oracle that remains
-//! once the `.sla` files leave the repository (#1199). The stream must also
-//! equal the inflated `.sla` image the same compile produces.
+//! Each entry's uncompressed element stream (the compiled image, inflated) is
+//! also checked against the SHA-256 pinned in `compiled.sha256`, which lists
+//! exactly the same entries. Those digests were recorded from the checked-in
+//! `.sla`, not from this compiler, and are the oracle that remains once the
+//! `.sla` files leave the repository (#1199). A second test checks that
+//! [`fission_slacomp::compile_slaspec_stream`] returns that same stream.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
@@ -150,20 +150,20 @@ fn check(specs: &Path, sla: &Path, manifest: &BTreeMap<String, String>) -> Outco
         }
     };
 
-    let digest_mismatch = match fission_slacomp::compile_slaspec_stream(&slaspec) {
-        Err(e) => Some(format!("stream did not compile: {e}")),
-        Ok(stream) => {
+    // The stream digest comes from the same compile, inflated: one compile
+    // per entry. `compile_slaspec_stream` itself is checked against the
+    // inflated image in `the_stream_api_returns_the_inflated_image`.
+    let digest_mismatch = match produced.as_ref().map(|image| inflate(image)) {
+        Err(e) => Some(format!("did not compile: {e}")),
+        Ok(Err(e)) => Some(format!("produced image does not inflate: {e}")),
+        Ok(Ok(stream)) => {
             let digest = hex(&fission_util::sha256::sha256(&stream));
-            let image_stream = produced.as_ref().ok().and_then(|image| inflate(image).ok());
             match manifest.get(&entry) {
                 None => Some(format!("not in compiled.sha256 (stream digest {digest})")),
                 Some(pinned) if *pinned != digest => Some(format!(
                     "stream digest {digest} != pinned {pinned} ({} bytes)",
                     stream.len()
                 )),
-                Some(_) if image_stream.as_deref() != Some(stream.as_slice()) => {
-                    Some("stream differs from the inflated .sla image".to_string())
-                }
                 Some(_) => None,
             }
         }
@@ -301,5 +301,34 @@ fn every_checked_in_sla_is_reproduced() {
         mismatches.len(),
         outcomes.len(),
         mismatches.join("\n")
+    );
+}
+
+/// `compile_slaspec_stream` returns exactly the inflated `compile_slaspec`
+/// image, and its digest is the pinned one. One entry stands for all: both
+/// share the compile pass and differ only in the final encoding step.
+/// (`fission-sleigh` compiles every entry through the stream API in its
+/// frontend-equality test.)
+#[test]
+fn the_stream_api_returns_the_inflated_image() {
+    let specs = spec_root();
+    let entry = "x86/x86-64";
+    let slaspec = specs
+        .join("languages")
+        .join(entry)
+        .with_extension("slaspec");
+    let image = fission_slacomp::compile_slaspec(&slaspec).expect("image compiles");
+    let stream = fission_slacomp::compile_slaspec_stream(&slaspec).expect("stream compiles");
+    assert!(
+        inflate(&image).expect("image inflates") == stream,
+        "{entry}: compile_slaspec_stream differs from the inflated compile_slaspec image"
+    );
+    let pinned = read_manifest(&specs)
+        .remove(entry)
+        .expect("entry pinned in compiled.sha256");
+    assert_eq!(
+        hex(&fission_util::sha256::sha256(&stream)),
+        pinned,
+        "{entry}"
     );
 }
