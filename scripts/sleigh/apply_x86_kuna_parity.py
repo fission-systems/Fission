@@ -4,7 +4,7 @@ Kuna decompiler made to its copy of the Ghidra specs against Fission's 12.2 file
 
 Each item is judged by what the instruction does (Intel SDM), not by Kuna's text.
 Evidence: the SDM sections named below plus a before/after lift of the encodings in
-`crates/fission-sleigh/tests/x86_kuna_parity.rs`; no x86 host was available for a native run.
+`crates/fission-sleigh/tests/integration/x86_kuna_parity.rs`; no x86 host was available for a native run.
 
 1. A REX prefix followed by a legacy prefix (Vol. 2A, 2.2.1: "a REX prefix must immediately
    precede the opcode byte or the two-byte opcode escape; if it is followed by another
@@ -328,9 +328,10 @@ def main():
     ia = edit(
         ia,
         "BOUND userops",
-        "define pcodeop monitorx;\n",
-        "define pcodeop monitorx;\n"
+        "define pcodeop XRELEASE;   # for XRELEASE prefix\n",
+        "define pcodeop XRELEASE;   # for XRELEASE prefix\n"
         "# BOUND raises #BR for an index outside the signed limits [lower, upper] (Intel SDM Vol. 2A).\n"
+        "# Defined after XRELEASE so the ids of swi..XRELEASE (X86_FALLBACK_USEROPS) do not move.\n"
         "define pcodeop x86_bound_check16;\n"
         "define pcodeop x86_bound_check32;\n",
     )

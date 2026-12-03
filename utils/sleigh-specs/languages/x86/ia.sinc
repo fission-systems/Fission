@@ -777,15 +777,16 @@ define pcodeop mwait;
 define pcodeop mwaitx;
 define pcodeop monitor;
 define pcodeop monitorx;
-# BOUND raises #BR for an index outside the signed limits [lower, upper] (Intel SDM Vol. 2A).
-define pcodeop x86_bound_check16;
-define pcodeop x86_bound_check32;
 define pcodeop swi;        # for INT instruction
 
 define pcodeop LOCK;       # for LOCK prefix
 define pcodeop UNLOCK;     # for LOCK prefix
 define pcodeop XACQUIRE;   # for XACQUIRE prefix
 define pcodeop XRELEASE;   # for XRELEASE prefix
+# BOUND raises #BR for an index outside the signed limits [lower, upper] (Intel SDM Vol. 2A).
+# Defined after XRELEASE so the ids of swi..XRELEASE (X86_FALLBACK_USEROPS) do not move.
+define pcodeop x86_bound_check16;
+define pcodeop x86_bound_check32;
 
 # MFL: definitions for AMD hardware assisted virtualization instructions
 define pcodeop clgi;      # clear global interrupt flag (GIF)
