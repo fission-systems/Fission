@@ -15,6 +15,7 @@ mod debug_decomp;
 mod debug_session;
 mod disasm;
 mod evidence;
+mod fid;
 mod function_select;
 mod functions;
 mod hex;
@@ -382,6 +383,7 @@ fn run() -> Result<()> {
         ParsedInvocation::Call(args) => call::run(&args),
         ParsedInvocation::Quotient(args) => quotient::run(&args),
         ParsedInvocation::Evidence(args) => evidence::run(&args),
+        ParsedInvocation::Fid(args) => fid::run(&args),
         ParsedInvocation::Api(args) => lookup::run_api(&args),
         ParsedInvocation::OneShot(parsed) => run_oneshot_inner(parsed),
     }
