@@ -1619,7 +1619,7 @@ crot2021: "#"^270 is ($(AMODE) & c2021=3 ) | (TMode=1 & thv_c2021=3) { local tmp
 macro FloatVectorCompare(op1,op2,nanx) {
 	local tNG = op1 f< op2;
 	local tZR = op1 f== op2;	
-	local tCY = op2 f<= op1;
+	local tCY = !tNG;  # C is set for greater, equal and unordered (NZCV=0011)
 	tOV:1 = nan(op1) | nan(op2);  # this is really a comparison with NAN and may also raise an exception when NAN
 	
 	fpscr = (fpscr & 0x0fffffff) | (zext(tNG) << 31) | (zext(tZR) << 30) | (zext(tCY) << 29) | (zext(tOV) << 28);
@@ -1957,8 +1957,9 @@ roundMode: 		is TMode=1 & thv_c0707=1	{ export 3:1; } # Round towards zero
 	build COND;
 	build Dd;
 	build Sm;
-	mode:1 = $(FPSCR_RMODE);
-	Dd = VectorSignedToFloat(Sm,mode);
+	# int2float rounds to nearest (the default FPSCR.RMode); other modes are not modelled
+	local tmp:8 = sext(Sm);
+	Dd = int2float(tmp);
 }
 
 :vcvt^COND^".f32.s32" Sd,Sm  is ( ($(AMODE) & ARMcond=1 & c2327=0x1d &     c1921=7 &     c1618=0 &     c1011=2 &     c0809=2 &     c0707=1 &     c0606=1 &     c0404=0) |
@@ -1967,8 +1968,9 @@ roundMode: 		is TMode=1 & thv_c0707=1	{ export 3:1; } # Round towards zero
 	build COND;
 	build Sd;
 	build Sm;
-	mode:1 = $(FPSCR_RMODE);
-	Sd = VectorSignedToFloat(Sm,mode);
+	# int2float rounds to nearest (the default FPSCR.RMode); other modes are not modelled
+	local tmp:8 = sext(Sm);
+	Sd = int2float(tmp);
 }
 
 :vcvt^COND^".f32.u32" Sd,Sm  is ( ($(AMODE) & ARMcond=1 & c2327=0x1d &     c1921=7 &     c1618=0 &     c1011=2 &     c0809=2 &     c0707=0 &     c0606=1 &     c0404=0) | 
@@ -1977,8 +1979,9 @@ roundMode: 		is TMode=1 & thv_c0707=1	{ export 3:1; } # Round towards zero
 	build COND;
 	build Sd;
 	build Sm;
-	mode:1 = $(FPSCR_RMODE);
-	Sd = VectorUnsignedToFloat(Sm,mode);
+	# int2float rounds to nearest (the default FPSCR.RMode); other modes are not modelled
+	local tmp:8 = zext(Sm);
+	Sd = int2float(tmp);
 }
 
 :vcvt^COND^".f64.u32" Dd,Sm  is  ( ($(AMODE) & ARMcond=1 & c2327=0x1d &     c1921=7 &     c1618=0 &     c1011=2 &     c0809=3 &     c0707=0 &     c0606=1 &     c0404=0) | 
@@ -1987,8 +1990,9 @@ roundMode: 		is TMode=1 & thv_c0707=1	{ export 3:1; } # Round towards zero
 	build COND;
 	build Dd;
 	build Sm;
-	mode:1 = $(FPSCR_RMODE);
-	Dd = VectorUnsignedToFloat(Sm,mode);
+	# int2float rounds to nearest (the default FPSCR.RMode); other modes are not modelled
+	local tmp:8 = zext(Sm);
+	Dd = int2float(tmp);
 }
 
 @endif # VFPv2 || VFPv3

@@ -1,10 +1,10 @@
 {
-  "file_count": 849,
+  "file_count": 850,
   "files": [
     {
       "path": "utils/sleigh-specs/README.md",
-      "sha256": "ab2f7cdf21d8d0805878077adf284c252e7ccceba78b4aff27f09fa1d3d3b515",
-      "size": 19944,
+      "sha256": "f1f80c8e59dde611a35dddc0c27cdd1793a8e6dbd1c4f83c0131ea1edd5d0431",
+      "size": 23776,
       "source_path": "local migration note"
     },
     {
@@ -93,116 +93,116 @@
     },
     {
       "path": "utils/sleigh-specs/compiled/AARCH64/AARCH64.sla",
-      "sha256": "a383ec760f56cd358b06441742a2ca6483e9d4b636dd766ffa1d5d197cec4a63",
-      "size": 632879,
+      "sha256": "dbb565cc6f40be1495c1d8e625c0fd62c98fcd7a49ed6e582a5db1ed711b58ce",
+      "size": 634556,
       "source_path": "vendor/ghidra/ghidra_12.2_PUBLIC/Ghidra/Processors (Ghidra 12.2 compiled .sla snapshot)"
     },
     {
       "path": "utils/sleigh-specs/compiled/AARCH64/AARCH64BE.sla",
-      "sha256": "70b917caa6292ea13c46d4f4ae8ab374d28e9448648aa06d36784d68b2364989",
-      "size": 641091,
+      "sha256": "32307ce466f756a6cbf9b989f55a64855df930293ee4fad9692c5467edd205db",
+      "size": 642611,
       "source_path": "vendor/ghidra/ghidra_12.2_PUBLIC/Ghidra/Processors (Ghidra 12.2 compiled .sla snapshot)"
     },
     {
       "path": "utils/sleigh-specs/compiled/AARCH64/AARCH64_AppleSilicon.sla",
-      "sha256": "feeb15b3215d35c2aa1b41d14ccac1818ba0ac7a8f920fe947af643571f712f1",
-      "size": 635280,
+      "sha256": "02d2ea00ee6d74492dd818f9207a3b838e8cf897e45d391c6cc5653c1e163955",
+      "size": 637101,
       "source_path": "vendor/ghidra/ghidra_12.2_PUBLIC/Ghidra/Processors (Ghidra 12.2 compiled .sla snapshot)"
     },
     {
       "path": "utils/sleigh-specs/compiled/ARM/ARM4_be.sla",
-      "sha256": "8bea5d66b56f94c4adc602e2e532bc1430c2d6985d0b365f84b526328ae7fec7",
-      "size": 46774,
+      "sha256": "c956c3686cf6c9d37c48fa4bf0d62fa21f7aefd426ee83b1a5fccdc9d6810a64",
+      "size": 47851,
       "source_path": "vendor/ghidra/ghidra_12.2_PUBLIC/Ghidra/Processors (Ghidra 12.2 compiled .sla snapshot)"
     },
     {
       "path": "utils/sleigh-specs/compiled/ARM/ARM4_le.sla",
-      "sha256": "41c734c9a41fd076ffafc33ea0d1057b513d239bd0164b7fb86f3a3756d45351",
-      "size": 46826,
+      "sha256": "cb8b772a6903cb56b40b741e84d10264866282bb253083666f3f6f0b333884ac",
+      "size": 47900,
       "source_path": "vendor/ghidra/ghidra_12.2_PUBLIC/Ghidra/Processors (Ghidra 12.2 compiled .sla snapshot)"
     },
     {
       "path": "utils/sleigh-specs/compiled/ARM/ARM4t_be.sla",
-      "sha256": "edaad508ce8f24a6b179bda89b2775487e8a4490aef45be3115e475e9d7f017b",
-      "size": 72692,
+      "sha256": "35da9bb18614cbd3fb3226314d4187f02cfcafebaac695348e8fcb1c3a36a4f5",
+      "size": 73776,
       "source_path": "vendor/ghidra/ghidra_12.2_PUBLIC/Ghidra/Processors (Ghidra 12.2 compiled .sla snapshot)"
     },
     {
       "path": "utils/sleigh-specs/compiled/ARM/ARM4t_le.sla",
-      "sha256": "e543b288805d867abd3115eee8ee6c85830e28c54f388e94d8bda5344c86a7a0",
-      "size": 73045,
+      "sha256": "64cfd4bd89489694af7f895a63f00ab5cb8be5e5c4f8e5634b6677eff9ae5f2e",
+      "size": 74146,
       "source_path": "vendor/ghidra/ghidra_12.2_PUBLIC/Ghidra/Processors (Ghidra 12.2 compiled .sla snapshot)"
     },
     {
       "path": "utils/sleigh-specs/compiled/ARM/ARM5_be.sla",
-      "sha256": "5d64b619a26994dc70d024b7a6d0a5b3996a237a704ba791edb40808c81742d2",
-      "size": 50741,
+      "sha256": "6e2776ededce063dc8c4299471e587f93f5ba6f601c03e5ff630a777aedecd40",
+      "size": 51866,
       "source_path": "vendor/ghidra/ghidra_12.2_PUBLIC/Ghidra/Processors (Ghidra 12.2 compiled .sla snapshot)"
     },
     {
       "path": "utils/sleigh-specs/compiled/ARM/ARM5_le.sla",
-      "sha256": "6d52920e040bff37d26282ccefd7774d882151a0d854d7adc90711314300f6a5",
-      "size": 50782,
+      "sha256": "fe8d4167f187904dace2c873ebc3359d38d54ad87806a44afde9bc82af97a91f",
+      "size": 51936,
       "source_path": "vendor/ghidra/ghidra_12.2_PUBLIC/Ghidra/Processors (Ghidra 12.2 compiled .sla snapshot)"
     },
     {
       "path": "utils/sleigh-specs/compiled/ARM/ARM5t_be.sla",
-      "sha256": "3bade5e2fcf0672f538c48cf3531aa45a3ee1c17e6f91cfb7d02fef99da1bc1e",
-      "size": 77946,
+      "sha256": "e006d4ac6c6a6eaa2668824da11e8ceabc24f20c67045edd03ae81cdcb10021d",
+      "size": 79134,
       "source_path": "vendor/ghidra/ghidra_12.2_PUBLIC/Ghidra/Processors (Ghidra 12.2 compiled .sla snapshot)"
     },
     {
       "path": "utils/sleigh-specs/compiled/ARM/ARM5t_le.sla",
-      "sha256": "8bee0995acbf35330888a6e6436d9006a6485495526dca97ede11f6b2b0432f5",
-      "size": 78373,
+      "sha256": "0d75826080054ca93f114ed3591730925d2244fa94216ba6efef40b6d6b8346d",
+      "size": 79570,
       "source_path": "vendor/ghidra/ghidra_12.2_PUBLIC/Ghidra/Processors (Ghidra 12.2 compiled .sla snapshot)"
     },
     {
       "path": "utils/sleigh-specs/compiled/ARM/ARM6_be.sla",
-      "sha256": "4a6d4347dc67e6615f62fbbc4ce074d19de9c0304fa76dad47dcdcb9b1572f78",
-      "size": 166658,
+      "sha256": "f37d3224f7e606ce53ddc4aa3d7c9286850336ec5dde1127b3d3a25dec817f6c",
+      "size": 168305,
       "source_path": "vendor/ghidra/ghidra_12.2_PUBLIC/Ghidra/Processors (Ghidra 12.2 compiled .sla snapshot)"
     },
     {
       "path": "utils/sleigh-specs/compiled/ARM/ARM6_le.sla",
-      "sha256": "a8685a4a0a69a49d442985577e44eaaaf6df1189ade4c43581c6083133517089",
-      "size": 167220,
+      "sha256": "fae0c33eb97bd8d60ead6274958ba4d806197b2904069d358097e8b1a3163685",
+      "size": 168883,
       "source_path": "vendor/ghidra/ghidra_12.2_PUBLIC/Ghidra/Processors (Ghidra 12.2 compiled .sla snapshot)"
     },
     {
       "path": "utils/sleigh-specs/compiled/ARM/ARM7_be.sla",
-      "sha256": "f015b0ec62244faf8bc0bd917afd57d66e3aaa12dbcc8bcd0b1b13b9b18f751b",
-      "size": 254927,
+      "sha256": "9234f8bc889f6ac02b34674a513e80c0b2124ba365b3eeaee22953bcf238fda8",
+      "size": 256425,
       "source_path": "vendor/ghidra/ghidra_12.2_PUBLIC/Ghidra/Processors (Ghidra 12.2 compiled .sla snapshot)"
     },
     {
       "path": "utils/sleigh-specs/compiled/ARM/ARM7_le.sla",
-      "sha256": "800df7d8c6183bb914ec34f44d70a42c6b05520ea6abd0b5021653ceaccb850d",
-      "size": 256282,
+      "sha256": "0aca3777c50925678b90f17497f7f5e179b4f54027953c87af299fc2b5a5b652",
+      "size": 257719,
       "source_path": "vendor/ghidra/ghidra_12.2_PUBLIC/Ghidra/Processors (Ghidra 12.2 compiled .sla snapshot)"
     },
     {
       "path": "utils/sleigh-specs/compiled/ARM/ARM8_be.sla",
-      "sha256": "18e9c2b9fa3df412c52bb2ec09f361c0732c3d9270b080687595cc518957d04d",
-      "size": 274353,
+      "sha256": "2c12f3c2acf3456bec767b1b71b0fde584efffdade11c104b3064cd3b21b4d23",
+      "size": 275678,
       "source_path": "vendor/ghidra/ghidra_12.2_PUBLIC/Ghidra/Processors (Ghidra 12.2 compiled .sla snapshot)"
     },
     {
       "path": "utils/sleigh-specs/compiled/ARM/ARM8_le.sla",
-      "sha256": "d787299ecfddc75eaebc2bec1f22ec1a94d4ac22aa32ba0cf5b4bab50a20d1fe",
-      "size": 275997,
+      "sha256": "22832647bf26bb7f5308add69c9a88bd5ee6e9fbea7050bc905f42db85a4d95b",
+      "size": 277339,
       "source_path": "vendor/ghidra/ghidra_12.2_PUBLIC/Ghidra/Processors (Ghidra 12.2 compiled .sla snapshot)"
     },
     {
       "path": "utils/sleigh-specs/compiled/ARM/ARM8m_be.sla",
-      "sha256": "ed406775906de01506b5c48fa6902b5a2c09c189bfbaf9a57c40f36269b2e0d4",
-      "size": 316567,
+      "sha256": "54c856eb38fa3373bd0d837f779b7ad3416b9581af9405ef05e2b11d00096092",
+      "size": 318659,
       "source_path": "vendor/ghidra/ghidra_12.2_PUBLIC/Ghidra/Processors (Ghidra 12.2 compiled .sla snapshot)"
     },
     {
       "path": "utils/sleigh-specs/compiled/ARM/ARM8m_le.sla",
-      "sha256": "2d2f0bef4a0a90bc90e52e607ea02d083ec05636808d2ebaa9edfa78754fd757",
-      "size": 318142,
+      "sha256": "f2a2e71c413f5b273b9299b7d82459ae46dbbb44259e4cce1e4a85ff4e01cc9f",
+      "size": 320167,
       "source_path": "vendor/ghidra/ghidra_12.2_PUBLIC/Ghidra/Processors (Ghidra 12.2 compiled .sla snapshot)"
     },
     {
@@ -831,8 +831,8 @@
     },
     {
       "path": "utils/sleigh-specs/ghidra_language_manifest.json",
-      "sha256": "925ad1069b1ba3fa8ee098d45be9cc02c07ef1e0992181f9198c6a1111174989",
-      "size": 160615,
+      "sha256": "a91e6552171716950a7411058e156e7ff9b8c7a9e9c7394783ee242aa54c85b5",
+      "size": 160699,
       "source_path": "generated by crates/fission-sleigh example generate_sleigh_frontends"
     },
     {
@@ -1149,14 +1149,14 @@
     },
     {
       "path": "utils/sleigh-specs/languages/AARCH64/AARCH64.slaspec",
-      "sha256": "99381f51825b672b70e1006a111462e77c2384f5a1ea4e6b63669bc5027b3439",
-      "size": 68,
+      "sha256": "e494879c824b703caa8c89feda5e6571fad3df46c254a72f48fbb02b0e9e3e00",
+      "size": 95,
       "source_path": "crates/fission-sleigh/specs/languages/AARCH64/AARCH64.slaspec"
     },
     {
       "path": "utils/sleigh-specs/languages/AARCH64/AARCH64BE.slaspec",
-      "sha256": "9215124e42ebf29184c2e46ea6399446736cc4eb323023aa98685bbd340ac097",
-      "size": 65,
+      "sha256": "15f7f9d764da5ae2052552deb63485f125ffc875a2d28eb032c3b40f3db71d57",
+      "size": 92,
       "source_path": "crates/fission-sleigh/specs/languages/AARCH64/AARCH64BE.slaspec"
     },
     {
@@ -1167,8 +1167,8 @@
     },
     {
       "path": "utils/sleigh-specs/languages/AARCH64/AARCH64_AppleSilicon.slaspec",
-      "sha256": "9034c31ca2137eec0dd074a976f886157d9f819327e5e5d13398b3b4d119ab97",
-      "size": 99,
+      "sha256": "52ebc3911d315a69e1dfe65fd1ccd12b2f1a86392d9c23ba48bb54c6bd7e37ba",
+      "size": 126,
       "source_path": "crates/fission-sleigh/specs/languages/AARCH64/AARCH64_AppleSilicon.slaspec"
     },
     {
@@ -1179,8 +1179,8 @@
     },
     {
       "path": "utils/sleigh-specs/languages/AARCH64/AARCH64_base_PACoptions.sinc",
-      "sha256": "6b7c77988212836deec88f4905d7db38623ecc69f2a608b760b22489c15a0aea",
-      "size": 10297,
+      "sha256": "28f0bd3fb1a4912e27d139dd293f1efb28ec0e89d62c3879d33a7f275a0e57d7",
+      "size": 10917,
       "source_path": "crates/fission-sleigh/specs/languages/AARCH64/AARCH64_base_PACoptions.sinc"
     },
     {
@@ -1209,8 +1209,8 @@
     },
     {
       "path": "utils/sleigh-specs/languages/AARCH64/AARCH64base.sinc",
-      "sha256": "9f9e312aa6a506e5de53429d7c0bbc042d9f19ed1cc65a7d65c147d017351e65",
-      "size": 368623,
+      "sha256": "9ca7fb0fd0e6a7b98636cd1011e54d440aa21f7cb92c2217f1be942ce910b8da",
+      "size": 369302,
       "source_path": "vendor/ghidra/ghidra_12.2_PUBLIC/Ghidra/Processors/AARCH64/data/languages/AARCH64base.sinc"
     },
     {
@@ -1233,9 +1233,15 @@
     },
     {
       "path": "utils/sleigh-specs/languages/AARCH64/AARCH64sve.sinc",
-      "sha256": "a1697a874d0c4f85ec425b9aec5632f94d2cd24433343ebdf77e1b948f0b7e87",
-      "size": 313658,
+      "sha256": "0806387bfed5286b387568893bcd2e56f3d129e8ee3e8d39d6bbd0f01d6411e9",
+      "size": 315403,
       "source_path": "crates/fission-sleigh/specs/languages/AARCH64/AARCH64sve.sinc"
+    },
+    {
+      "path": "utils/sleigh-specs/languages/AARCH64/AARCH64sve2.sinc",
+      "sha256": "57684f5b98e4e82b2d65c1cc8d05bc63abaeed71e395ce1443bc791d3a7a5b41",
+      "size": 299,
+      "source_path": "local: scripts/sleigh/apply_aarch64_sve_dataflow_and_while_flags.py (not in Ghidra 12.2)"
     },
     {
       "path": "utils/sleigh-specs/languages/AARCH64/AppleSilicon.ldefs",
@@ -1275,8 +1281,8 @@
     },
     {
       "path": "utils/sleigh-specs/languages/ARM/ARM.sinc",
-      "sha256": "769bbaa6d2dc9186c463a0fb771c7d87ab0e7901d7de1989016886a834e7ba86",
-      "size": 12120,
+      "sha256": "e103f2c5230ac207971fd25bff7f188dc5fe8128e99b8e0c45cdbfb3c751d3a0",
+      "size": 12185,
       "source_path": "vendor/ghidra/ghidra_12.2_PUBLIC/Ghidra/Processors/ARM/data/languages/ARM.sinc"
     },
     {
@@ -1383,8 +1389,8 @@
     },
     {
       "path": "utils/sleigh-specs/languages/ARM/ARMTHUMBinstructions.sinc",
-      "sha256": "e3bf4cd4f29f3687341d8b436ccb941aa378521ae7bc8527f94134f802b9234d",
-      "size": 179012,
+      "sha256": "42eb1d532578941874b10ada48b3febe17c69725464f09d24c2fb7e6e302097e",
+      "size": 179490,
       "source_path": "vendor/ghidra/ghidra_12.2_PUBLIC/Ghidra/Processors/ARM/data/languages/ARMTHUMBinstructions.sinc"
     },
     {
@@ -1419,8 +1425,8 @@
     },
     {
       "path": "utils/sleigh-specs/languages/ARM/ARMinstructions.sinc",
-      "sha256": "13616791e4de2736656b6ef7424d91ba255c57d23752699b162febb21134f56e",
-      "size": 178719,
+      "sha256": "c5ec6b7d9e2cca6d62f3756c488cbd986f73404984b40fd2ef246e32304645a6",
+      "size": 181895,
       "source_path": "vendor/ghidra/ghidra_12.2_PUBLIC/Ghidra/Processors/ARM/data/languages/ARMinstructions.sinc"
     },
     {
@@ -1431,8 +1437,8 @@
     },
     {
       "path": "utils/sleigh-specs/languages/ARM/ARMneon.sinc",
-      "sha256": "a60e819b3aefdfcc4385b3d2e803b4cd560ffedcdb8f5ac5edce2dc9269ee413",
-      "size": 335272,
+      "sha256": "6f5b53c7530603211031d763cf34531348bff7e1c3de61b334deb3574db87e37",
+      "size": 335606,
       "source_path": "vendor/ghidra/ghidra_12.2_PUBLIC/Ghidra/Processors/ARM/data/languages/ARMneon.sinc"
     },
     {
