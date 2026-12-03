@@ -1431,34 +1431,6 @@ mod tests {
     }
 
     #[test]
-    fn a_non_fpk_file_is_rejected() {
-        let path = write_temp(b"not an fpk at all, just some bytes here to fill it out ok?...");
-        assert!(matches!(
-            FpkReader::open(&path),
-            Err(FpkError::Malformed(_))
-        ));
-        std::fs::remove_file(&path).ok();
-    }
-
-    #[test]
-    fn oversized_decompressed_block_is_rejected_without_reading_unbounded() {
-        // Pack a valid 64 KiB block, then patch index `raw_len` down to 4 bytes
-        // so streaming decode stops at 5 bytes and reports corruption.
-        let payload = "a".repeat(64 * 1024);
-        let mut image = pack(&[payload.as_str()]);
-        let index_offset = u64_at(&image, 24) as usize;
-        // index entry: u32 key_len | key | u64 offset | u32 comp_len | u32 raw_len
-        let key_len = u32_at(&image, index_offset) as usize;
-        let raw_len_off = index_offset + 4 + key_len + 12;
-        image[raw_len_off..raw_len_off + 4].copy_from_slice(&4u32.to_le_bytes());
-        let path = write_temp(&image);
-        let reader = FpkReader::open(&path).unwrap();
-        let err = reader.read_all().unwrap_err();
-        assert!(matches!(err, FpkError::Corrupt(_)));
-        std::fs::remove_file(&path).ok();
-    }
-
-    #[test]
     fn verify_digests_catches_a_payload_flip_that_still_decodes() {
         // zstd frames are written without a checksum. Some single-bit flips in
         // a FID-shaped table decode cleanly to different records -- 437 of
@@ -1546,5 +1518,33 @@ mod tests {
             }
         }
         assert!(checked > 200, "only {checked} packs found");
+    }
+
+    #[test]
+    fn a_non_fpk_file_is_rejected() {
+        let path = write_temp(b"not an fpk at all, just some bytes here to fill it out ok?...");
+        assert!(matches!(
+            FpkReader::open(&path),
+            Err(FpkError::Malformed(_))
+        ));
+        std::fs::remove_file(&path).ok();
+    }
+
+    #[test]
+    fn oversized_decompressed_block_is_rejected_without_reading_unbounded() {
+        // Pack a valid 64 KiB block, then patch index `raw_len` down to 4 bytes
+        // so streaming decode stops at 5 bytes and reports corruption.
+        let payload = "a".repeat(64 * 1024);
+        let mut image = pack(&[payload.as_str()]);
+        let index_offset = u64_at(&image, 24) as usize;
+        // index entry: u32 key_len | key | u64 offset | u32 comp_len | u32 raw_len
+        let key_len = u32_at(&image, index_offset) as usize;
+        let raw_len_off = index_offset + 4 + key_len + 12;
+        image[raw_len_off..raw_len_off + 4].copy_from_slice(&4u32.to_le_bytes());
+        let path = write_temp(&image);
+        let reader = FpkReader::open(&path).unwrap();
+        let err = reader.read_all().unwrap_err();
+        assert!(matches!(err, FpkError::Corrupt(_)));
+        std::fs::remove_file(&path).ok();
     }
 }
