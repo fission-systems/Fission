@@ -2265,4 +2265,98 @@ mod tests {
             PreHirStmt::Assign { rhs: PreHirExpr::Load { ty, .. }, .. } if *ty == u32_ty
         ));
     }
+
+    #[test]
+    fn initial_upgrade_uses_target_pointer_width_for_32bit_struct_size() {
+        let u32_ty = NirType::Int {
+            bits: 32,
+            signed: false,
+        };
+        let ptr_u8 = NirType::Ptr(Box::new(NirType::Int {
+            bits: 8,
+            signed: false,
+        }));
+
+        for (is_64bit, expected_size) in [(false, 100u32), (true, 104u32)] {
+            let mut func = PreHirFunction {
+                locals: vec![binding("p", NirType::Unknown)],
+                body: vec![
+                    PreHirStmt::Expr(PreHirExpr::Load {
+                        ptr: Box::new(PreHirExpr::PtrOffset {
+                            base: Box::new(PreHirExpr::Var("p".to_owned())),
+                            offset: 0x58,
+                        }),
+                        ty: u32_ty.clone(),
+                    }),
+                    PreHirStmt::Expr(PreHirExpr::Load {
+                        ptr: Box::new(PreHirExpr::PtrOffset {
+                            base: Box::new(PreHirExpr::Var("p".to_owned())),
+                            offset: 0x60,
+                        }),
+                        ty: ptr_u8.clone(),
+                    }),
+                ],
+                is_64bit,
+                ..Default::default()
+            };
+
+            apply_type_constraint_propagation(&mut func);
+            let NirType::Ptr(inner) = &func.locals[0].ty else {
+                panic!("expected pointer to aggregate, got {:?}", func.locals[0].ty);
+            };
+            let NirType::Aggregate { size, .. } = inner.as_ref() else {
+                panic!("expected aggregate pointee, got {:?}", inner);
+            };
+            assert_eq!(*size, expected_size, "is_64bit={is_64bit}");
+        }
+    }
+
+    #[test]
+    fn mismatched_field_access_cast_uses_target_pointer_width_for_32bit_struct_size() {
+        let u32_ty = NirType::Int {
+            bits: 32,
+            signed: false,
+        };
+        let ptr_u8 = NirType::Ptr(Box::new(NirType::Int {
+            bits: 8,
+            signed: false,
+        }));
+
+        for (is_64bit, expected_size) in [(false, 100u32), (true, 104u32)] {
+            let mut func = PreHirFunction {
+                locals: vec![binding("p", NirType::Ptr(Box::new(u32_ty.clone())))],
+                body: vec![
+                    PreHirStmt::Expr(PreHirExpr::FieldAccess {
+                        base: Box::new(PreHirExpr::Var("p".to_owned())),
+                        offset: 0x58,
+                        field_name: "field_58".to_owned(),
+                        ty: u32_ty.clone(),
+                    }),
+                    PreHirStmt::Expr(PreHirExpr::FieldAccess {
+                        base: Box::new(PreHirExpr::Var("p".to_owned())),
+                        offset: 0x60,
+                        field_name: "field_60".to_owned(),
+                        ty: ptr_u8.clone(),
+                    }),
+                ],
+                is_64bit,
+                ..Default::default()
+            };
+
+            apply_type_constraint_propagation(&mut func);
+            let PreHirStmt::Expr(PreHirExpr::FieldAccess { base, .. }) = &func.body[0] else {
+                panic!("expected FieldAccess stmt");
+            };
+            let PreHirExpr::Cast { ty, .. } = base.as_ref() else {
+                panic!("expected cast around mismatched FieldAccess base, got {base:?}");
+            };
+            let NirType::Ptr(inner) = ty else {
+                panic!("expected pointer cast, got {ty:?}");
+            };
+            let NirType::Aggregate { size, .. } = inner.as_ref() else {
+                panic!("expected aggregate cast pointee, got {inner:?}");
+            };
+            assert_eq!(*size, expected_size, "is_64bit={is_64bit}");
+        }
+    }
 }

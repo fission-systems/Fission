@@ -1,4 +1,4 @@
-use super::partition::type_byte_size;
+use super::partition::type_byte_size_with_pointer_bytes;
 use super::typed_facts::{
     TypedAccessFacts, collect_typed_fact_inventory,
     inferred_aggregate_size as inferred_size_from_facts,
@@ -42,6 +42,7 @@ use fission_midend_core::wave_stats::{
 fn can_upgrade_binding_to_aggregate(
     binding: &PreHirBinding,
     accesses: &std::collections::BTreeMap<u32, TypedAccessFacts>,
+    pointer_bytes: u32,
 ) -> bool {
     let NirType::Ptr(inner) = &binding.ty else {
         return false;
@@ -66,7 +67,7 @@ fn can_upgrade_binding_to_aggregate(
     }
     let widths = accesses
         .values()
-        .filter_map(|facts| type_byte_size(&facts.ty))
+        .filter_map(|facts| type_byte_size_with_pointer_bytes(&facts.ty, pointer_bytes))
         .filter(|width| *width > 0)
         .collect::<std::collections::BTreeSet<_>>();
     widths.len() >= 2
@@ -121,6 +122,7 @@ pub fn apply_aggregate_fields_pass(func: &mut PreHirFunction) -> bool {
         return false;
     }
 
+    let pointer_bytes = if func.is_64bit { 8 } else { 4 };
     let mut changed = false;
     let object_root_count = inventory.objects.len();
     if object_root_count > 0 {
@@ -131,12 +133,12 @@ pub fn apply_aggregate_fields_pass(func: &mut PreHirFunction) -> bool {
         let Some(facts) = inventory.objects.get(&binding.name) else {
             continue;
         };
-        if !can_upgrade_binding_to_aggregate(binding, &facts.accesses)
+        if !can_upgrade_binding_to_aggregate(binding, &facts.accesses, pointer_bytes)
             || !should_infer_aggregate_from_facts(&facts.accesses)
         {
             continue;
         }
-        let Some(size) = inferred_size_from_facts(&facts.accesses) else {
+        let Some(size) = inferred_size_from_facts(&facts.accesses, pointer_bytes) else {
             continue;
         };
         binding.ty = NirType::Ptr(Box::new(NirType::Aggregate {
@@ -260,7 +262,8 @@ pub fn apply_aggregate_alias_access_rewrite_pass(func: &mut PreHirFunction) -> b
     if aliases.is_empty() {
         return false;
     }
-    let mut changed = rewrite_alias_stmts(&mut func.body, &aliases);
+    let pointer_bytes = if func.is_64bit { 8 } else { 4 };
+    let mut changed = rewrite_alias_stmts(&mut func.body, &aliases, pointer_bytes);
     if changed {
         func.locals.retain(|binding| {
             let remove = aliases.contains_key(binding.name.as_str())
@@ -460,11 +463,18 @@ fn expr_uses_var(expr: &PreHirExpr, name: &str) -> bool {
     }
 }
 
-fn alias_const_index_offset(alias: &AggregateAlias, index: &PreHirExpr) -> Option<i64> {
+fn alias_const_index_offset(
+    alias: &AggregateAlias,
+    index: &PreHirExpr,
+    pointer_bytes: u32,
+) -> Option<i64> {
     let PreHirExpr::Const(index, _) = index else {
         return None;
     };
-    let elem_size = i64::from(type_byte_size(&alias.elem_ty)?);
+    let elem_size = i64::from(type_byte_size_with_pointer_bytes(
+        &alias.elem_ty,
+        pointer_bytes,
+    )?);
     alias.base_offset.checked_add(index.checked_mul(elem_size)?)
 }
 
@@ -482,36 +492,42 @@ fn alias_ptr_offset(alias: &AggregateAlias, offset: i64) -> PreHirExpr {
 fn rewrite_alias_stmts(
     stmts: &mut [PreHirStmt],
     aliases: &HashMap<String, AggregateAlias>,
+    pointer_bytes: u32,
 ) -> bool {
     let mut changed = false;
     for stmt in stmts {
         match stmt {
             PreHirStmt::Assign { lhs, rhs } => {
-                changed |= rewrite_alias_lvalue(lhs, aliases);
-                changed |= rewrite_alias_expr(rhs, aliases);
+                changed |= rewrite_alias_lvalue(lhs, aliases, pointer_bytes);
+                changed |= rewrite_alias_expr(rhs, aliases, pointer_bytes);
             }
             PreHirStmt::Expr(expr) | PreHirStmt::Return(Some(expr)) => {
-                changed |= rewrite_alias_expr(expr, aliases);
+                changed |= rewrite_alias_expr(expr, aliases, pointer_bytes);
             }
             PreHirStmt::If {
                 cond,
                 then_body,
                 else_body,
             } => {
-                changed |= rewrite_alias_expr(cond, aliases);
+                changed |= rewrite_alias_expr(cond, aliases, pointer_bytes);
                 changed |= rewrite_alias_stmts(
                     std::rc::Rc::<Vec<PreHirStmt>>::make_mut(then_body),
                     aliases,
+                    pointer_bytes,
                 );
                 changed |= rewrite_alias_stmts(
                     std::rc::Rc::<Vec<PreHirStmt>>::make_mut(else_body),
                     aliases,
+                    pointer_bytes,
                 );
             }
             PreHirStmt::While { cond, body } | PreHirStmt::DoWhile { body, cond } => {
-                changed |= rewrite_alias_expr(cond, aliases);
-                changed |=
-                    rewrite_alias_stmts(std::rc::Rc::<Vec<PreHirStmt>>::make_mut(body), aliases);
+                changed |= rewrite_alias_expr(cond, aliases, pointer_bytes);
+                changed |= rewrite_alias_stmts(
+                    std::rc::Rc::<Vec<PreHirStmt>>::make_mut(body),
+                    aliases,
+                    pointer_bytes,
+                );
             }
             PreHirStmt::For {
                 init,
@@ -520,35 +536,47 @@ fn rewrite_alias_stmts(
                 body,
             } => {
                 if let Some(init) = init.as_deref_mut() {
-                    changed |= rewrite_alias_stmts(std::slice::from_mut(init), aliases);
+                    changed |=
+                        rewrite_alias_stmts(std::slice::from_mut(init), aliases, pointer_bytes);
                 }
                 if let Some(cond) = cond {
-                    changed |= rewrite_alias_expr(cond, aliases);
+                    changed |= rewrite_alias_expr(cond, aliases, pointer_bytes);
                 }
                 if let Some(update) = update.as_deref_mut() {
-                    changed |= rewrite_alias_stmts(std::slice::from_mut(update), aliases);
+                    changed |=
+                        rewrite_alias_stmts(std::slice::from_mut(update), aliases, pointer_bytes);
                 }
-                changed |=
-                    rewrite_alias_stmts(std::rc::Rc::<Vec<PreHirStmt>>::make_mut(body), aliases);
+                changed |= rewrite_alias_stmts(
+                    std::rc::Rc::<Vec<PreHirStmt>>::make_mut(body),
+                    aliases,
+                    pointer_bytes,
+                );
             }
             PreHirStmt::Switch {
                 expr,
                 cases,
                 default,
             } => {
-                changed |= rewrite_alias_expr(expr, aliases);
+                changed |= rewrite_alias_expr(expr, aliases, pointer_bytes);
                 for case in cases {
                     changed |= rewrite_alias_stmts(
                         std::rc::Rc::<Vec<PreHirStmt>>::make_mut(&mut case.body),
                         aliases,
+                        pointer_bytes,
                     );
                 }
-                changed |=
-                    rewrite_alias_stmts(std::rc::Rc::<Vec<PreHirStmt>>::make_mut(default), aliases);
+                changed |= rewrite_alias_stmts(
+                    std::rc::Rc::<Vec<PreHirStmt>>::make_mut(default),
+                    aliases,
+                    pointer_bytes,
+                );
             }
             PreHirStmt::Block(body) => {
-                changed |=
-                    rewrite_alias_stmts(std::rc::Rc::<Vec<PreHirStmt>>::make_mut(body), aliases);
+                changed |= rewrite_alias_stmts(
+                    std::rc::Rc::<Vec<PreHirStmt>>::make_mut(body),
+                    aliases,
+                    pointer_bytes,
+                );
             }
             PreHirStmt::Return(None)
             | PreHirStmt::VaStart { .. }
@@ -561,19 +589,23 @@ fn rewrite_alias_stmts(
     changed
 }
 
-fn rewrite_alias_lvalue(lhs: &mut PreHirLValue, aliases: &HashMap<String, AggregateAlias>) -> bool {
+fn rewrite_alias_lvalue(
+    lhs: &mut PreHirLValue,
+    aliases: &HashMap<String, AggregateAlias>,
+    pointer_bytes: u32,
+) -> bool {
     match lhs {
-        PreHirLValue::Deref { ptr, .. } => rewrite_alias_expr(ptr, aliases),
+        PreHirLValue::Deref { ptr, .. } => rewrite_alias_expr(ptr, aliases, pointer_bytes),
         PreHirLValue::Index {
             base,
             index,
             elem_ty,
         } => {
-            let mut changed =
-                rewrite_alias_expr(base, aliases) | rewrite_alias_expr(index, aliases);
+            let mut changed = rewrite_alias_expr(base, aliases, pointer_bytes)
+                | rewrite_alias_expr(index, aliases, pointer_bytes);
             if let PreHirExpr::Var(name) = base.as_ref()
                 && let Some(alias) = aliases.get(name)
-                && let Some(offset) = alias_const_index_offset(alias, index)
+                && let Some(offset) = alias_const_index_offset(alias, index, pointer_bytes)
             {
                 *lhs = PreHirLValue::Deref {
                     ptr: Box::new(alias_ptr_offset(alias, offset)),
@@ -584,19 +616,26 @@ fn rewrite_alias_lvalue(lhs: &mut PreHirLValue, aliases: &HashMap<String, Aggreg
             changed
         }
         PreHirLValue::Var(_) => false,
-        PreHirLValue::FieldAccess { base, .. } => rewrite_alias_expr(base, aliases),
+        PreHirLValue::FieldAccess { base, .. } => rewrite_alias_expr(base, aliases, pointer_bytes),
     }
 }
 
-fn rewrite_alias_expr(expr: &mut PreHirExpr, aliases: &HashMap<String, AggregateAlias>) -> bool {
+fn rewrite_alias_expr(
+    expr: &mut PreHirExpr,
+    aliases: &HashMap<String, AggregateAlias>,
+    pointer_bytes: u32,
+) -> bool {
     let changed = match expr {
         PreHirExpr::Cast { expr, .. }
         | PreHirExpr::Unary { expr, .. }
         | PreHirExpr::PtrOffset { base: expr, .. }
         | PreHirExpr::AggregateCopy { src: expr, .. }
-        | PreHirExpr::FieldAccess { base: expr, .. } => rewrite_alias_expr(expr, aliases),
+        | PreHirExpr::FieldAccess { base: expr, .. } => {
+            rewrite_alias_expr(expr, aliases, pointer_bytes)
+        }
         PreHirExpr::Binary { lhs, rhs, .. } => {
-            rewrite_alias_expr(lhs, aliases) | rewrite_alias_expr(rhs, aliases)
+            rewrite_alias_expr(lhs, aliases, pointer_bytes)
+                | rewrite_alias_expr(rhs, aliases, pointer_bytes)
         }
         PreHirExpr::Select {
             cond,
@@ -604,24 +643,24 @@ fn rewrite_alias_expr(expr: &mut PreHirExpr, aliases: &HashMap<String, Aggregate
             else_expr,
             ..
         } => {
-            rewrite_alias_expr(cond, aliases)
-                | rewrite_alias_expr(then_expr, aliases)
-                | rewrite_alias_expr(else_expr, aliases)
+            rewrite_alias_expr(cond, aliases, pointer_bytes)
+                | rewrite_alias_expr(then_expr, aliases, pointer_bytes)
+                | rewrite_alias_expr(else_expr, aliases, pointer_bytes)
         }
-        PreHirExpr::Call { args, .. } => args
-            .iter_mut()
-            .fold(false, |acc, arg| rewrite_alias_expr(arg, aliases) | acc),
-        PreHirExpr::Load { ptr, .. } => rewrite_alias_expr(ptr, aliases),
+        PreHirExpr::Call { args, .. } => args.iter_mut().fold(false, |acc, arg| {
+            rewrite_alias_expr(arg, aliases, pointer_bytes) | acc
+        }),
+        PreHirExpr::Load { ptr, .. } => rewrite_alias_expr(ptr, aliases, pointer_bytes),
         PreHirExpr::Index {
             base,
             index,
             elem_ty,
         } => {
-            let mut changed =
-                rewrite_alias_expr(base, aliases) | rewrite_alias_expr(index, aliases);
+            let mut changed = rewrite_alias_expr(base, aliases, pointer_bytes)
+                | rewrite_alias_expr(index, aliases, pointer_bytes);
             if let PreHirExpr::Var(name) = base.as_ref()
                 && let Some(alias) = aliases.get(name)
-                && let Some(offset) = alias_const_index_offset(alias, index)
+                && let Some(offset) = alias_const_index_offset(alias, index, pointer_bytes)
             {
                 *expr = PreHirExpr::Load {
                     ptr: Box::new(alias_ptr_offset(alias, offset)),
@@ -1360,5 +1399,145 @@ mod tests {
         let (resolved_root, total_offset) = super::aggregate_alias_root(&outer).expect("flatten");
         assert_eq!(resolved_root, root_expr);
         assert_eq!(total_offset, 24);
+    }
+
+    #[test]
+    fn i686_struct_with_pointer_field_gets_single_aggregate_across_passes() {
+        let u32_ty = NirType::Int {
+            bits: 32,
+            signed: false,
+        };
+
+        for (is_64bit, expected_size) in [(false, 100u32), (true, 104u32)] {
+            let mut func = PreHirFunction {
+                name: "i686_agg_consistency".to_string(),
+                params: vec![PreHirBinding {
+                    name: "param_1".to_string(),
+                    ty: ptr_unknown(),
+                    surface_type_name: None,
+                    origin: Some(NirBindingOrigin::ParamIndex(0)),
+                    initializer: None,
+                }],
+                body: vec![
+                    PreHirStmt::Expr(PreHirExpr::Load {
+                        ptr: Box::new(PreHirExpr::PtrOffset {
+                            base: Box::new(PreHirExpr::Var("param_1".to_string())),
+                            offset: 0x58,
+                        }),
+                        ty: u32_ty.clone(),
+                    }),
+                    PreHirStmt::Expr(PreHirExpr::Load {
+                        ptr: Box::new(PreHirExpr::PtrOffset {
+                            base: Box::new(PreHirExpr::Var("param_1".to_string())),
+                            offset: 0x60,
+                        }),
+                        ty: ptr_u8(),
+                    }),
+                ],
+                is_64bit,
+                ..Default::default()
+            };
+
+            assert!(apply_aggregate_fields_pass(&mut func));
+            let expected_agg = NirType::Aggregate {
+                size: expected_size,
+                fields: vec![
+                    StructField {
+                        offset: 0x58,
+                        ty: u32_ty.clone(),
+                        name: "field_58".to_string(),
+                    },
+                    StructField {
+                        offset: 0x60,
+                        ty: ptr_u8(),
+                        name: "field_60".to_string(),
+                    },
+                ],
+            };
+            assert_eq!(
+                func.params[0].ty,
+                NirType::Ptr(Box::new(expected_agg.clone()))
+            );
+
+            // Once FieldAccess nodes exist, constraint propagation must agree on the exact
+            // same aggregate size and must not wrap `param_1` in a second cast.
+            func.body = vec![
+                PreHirStmt::Expr(PreHirExpr::FieldAccess {
+                    base: Box::new(PreHirExpr::Var("param_1".to_string())),
+                    offset: 0x58,
+                    field_name: "field_58".to_string(),
+                    ty: u32_ty.clone(),
+                }),
+                PreHirStmt::Expr(PreHirExpr::FieldAccess {
+                    base: Box::new(PreHirExpr::Var("param_1".to_string())),
+                    offset: 0x60,
+                    field_name: "field_60".to_string(),
+                    ty: ptr_u8(),
+                }),
+            ];
+
+            crate::types::apply_type_constraint_propagation(&mut func);
+            assert_eq!(func.params[0].ty, NirType::Ptr(Box::new(expected_agg)));
+            assert!(
+                func.body.iter().all(|stmt| matches!(
+                    stmt,
+                    PreHirStmt::Expr(PreHirExpr::FieldAccess { base, .. })
+                        if matches!(base.as_ref(), PreHirExpr::Var(name) if name == "param_1")
+                )),
+                "unexpected cast wrapped around base for is_64bit={is_64bit}: {:?}",
+                func.body
+            );
+        }
+    }
+
+    #[test]
+    fn aggregate_alias_rewrite_uses_target_pointer_stride() {
+        let ptr_ptr_u8 = NirType::Ptr(Box::new(ptr_u8()));
+        let u32_ty = NirType::Int {
+            bits: 32,
+            signed: false,
+        };
+
+        for (is_64bit, expected_offset) in [(false, 20i64), (true, 24i64)] {
+            let mut func = PreHirFunction {
+                name: "alias_ptr_stride".to_string(),
+                params: vec![PreHirBinding {
+                    name: "param_1".to_string(),
+                    ty: ptr_unknown(),
+                    surface_type_name: None,
+                    origin: Some(NirBindingOrigin::ParamIndex(0)),
+                    initializer: None,
+                }],
+                locals: vec![PreHirBinding {
+                    name: "alias".to_string(),
+                    ty: ptr_ptr_u8.clone(),
+                    surface_type_name: None,
+                    origin: Some(NirBindingOrigin::Temp),
+                    initializer: Some(PreHirExpr::PtrOffset {
+                        base: Box::new(PreHirExpr::Var("param_1".to_string())),
+                        offset: 16,
+                    }),
+                }],
+                body: vec![PreHirStmt::Return(Some(PreHirExpr::Index {
+                    base: Box::new(PreHirExpr::Var("alias".to_string())),
+                    index: Box::new(PreHirExpr::Const(1, u32_ty.clone())),
+                    elem_ty: ptr_u8(),
+                }))],
+                is_64bit,
+                ..Default::default()
+            };
+
+            assert!(apply_aggregate_alias_access_rewrite_pass(&mut func));
+            assert_eq!(
+                func.body,
+                vec![PreHirStmt::Return(Some(PreHirExpr::Load {
+                    ptr: Box::new(PreHirExpr::PtrOffset {
+                        base: Box::new(PreHirExpr::Var("param_1".to_string())),
+                        offset: expected_offset,
+                    }),
+                    ty: ptr_u8(),
+                }))]
+            );
+        }
     }
 }
