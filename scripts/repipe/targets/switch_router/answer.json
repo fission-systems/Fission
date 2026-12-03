@@ -1,0 +1,13 @@
+{
+  "accepts": [
+    "cadbkefg"
+  ],
+  "rejects": [
+    "cadbkefh",
+    "aaaaaaaa",
+    "cadbkef",
+    ""
+  ],
+  "success_text": "route accepted",
+  "note": "any 8-letter string that drives the accumulator to the goal; this one is a witness"
+}

@@ -13,8 +13,8 @@ layers, each enforced by something other than the prompt:
    runs the real ``fission_cli`` under ``sandbox-exec`` with: no network, no
    writes outside the arena, no ``exec`` of anything but ``fission_cli``, and no
    reads of ``scripts/repipe`` (where the sources and answer keys live).
-3. **The targets.** They are Linux x86-64 ELF executables. The macOS arm64
-   kernel cannot execute them, so "never run a target natively" holds even if
+3. **The targets.** They are Linux ELF executables (x86-64 or AArch64). The
+   macOS arm64 kernel runs Mach-O, not ELF, so it cannot execute either, so "never run a target natively" holds even if
    both layers above failed. Dynamic analysis goes through Fission's emulator
    (``sandbox``, ``call``, ``verify``), which interprets the target in-process.
 

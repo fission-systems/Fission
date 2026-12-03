@@ -28,13 +28,31 @@ MAX_INST = 2_000_000
 
 
 def targets_index(repo: Path | None = None) -> dict:
+    """Every manifest entry by key. An entry is a program (``base``) built at one
+    ``variant`` (``base`` for the round-1 builds, else the -O level) for one
+    ``arch``; the task statement and answer key belong to the program."""
     manifest = json.loads((TARGETS / "manifest.json").read_text())
-    return {n: {"path": str(TARGETS / t["file"]), "sha256": t["sha256"]}
+    known = ungradeable()
+    return {n: {"path": str(TARGETS / t["file"]), "sha256": t["sha256"],
+                "base": t.get("base", n), "variant": t.get("variant", "base"),
+                "arch": t.get("arch", "x86_64"), "gradeable": n not in known}
             for n, t in manifest["targets"].items()}
 
 
+def ungradeable() -> dict:
+    """Entries whose answer the emulator cannot grade today, with the reason.
+
+    ``targets-check`` keeps this list honest in both directions: an entry that is
+    not listed must calibrate, and a listed entry that starts to calibrate must
+    be removed. A round never selects a listed entry unless asked to."""
+    path = TARGETS / "ungradeable.json"
+    return json.loads(path.read_text()) if path.exists() else {}
+
+
 def load_answer(target: str) -> dict:
-    return json.loads((TARGETS / target / "answer.json").read_text())
+    """The answer key of a program; ``target`` may be a manifest key (variant)."""
+    base = targets_index().get(target, {}).get("base", target)
+    return json.loads((TARGETS / base / "answer.json").read_text())
 
 
 def emulate(cli, binary: str, arg: str, runner=probe_mod.spawn) -> dict:
