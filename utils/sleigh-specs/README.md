@@ -257,6 +257,34 @@ each is recorded in `MANIFEST.sha256.json` (`source_path`).
   with `scripts/sleigh/apply_arm_architectural_state_and_coprocessor.py`. Not changed:
   `CDP`, `LDC`, `STC`, `MCRR` and `MRRC` still pass their `cr` pseudo-registers, and the
   Thumb A-profile `mrs Rd, apsr` keeps upstream's lift (only the A32 `MRS` was changed).
+- `x86/ia.sinc`, `x86/avx512.sinc` (and the compiled `x86.sla`, `x86-64.sla`): seven lifts that
+  disagree with the Intel SDM, found by triaging the fixes the Kuna decompiler made to its
+  copy of the Ghidra specs against these 12.2 files (judged by what the instruction does, not
+  by Kuna's text; two of Kuna's other fixes, GH-9184 and GH-8790's `0F 18`, 12.2 already has).
+  (1) A REX prefix that a legacy prefix follows is ignored (SDM Vol. 2A, 2.2.1): upstream
+  read the second prefix as the opcode, so `f3 48 67 ab` and `48 67 f3 48 a5` did not decode;
+  an x86-64 constructor now undoes the REX (bits and operand size) and decodes on.
+  (2) VMX instructions set CF and ZF from their status and clear the other arithmetic flags
+  (SDM Vol. 3C, 31.2): INVEPT, INVVPID, VMCLEAR, VMLAUNCH, VMRESUME, VMPTRLD, VMWRITE, VMXOFF
+  and VMXON return 0, 1 or 2 (VMsucceed, VMfailValid, VMfailInvalid) from their userop,
+  VMREAD takes it from a new `vmx_status` userop, and VMPTRST stores the VMCS pointer to its
+  operand (upstream passed the operand in and wrote nothing). (3) UIRET sets RSP to the third
+  popped value (upstream popped into RSP and then added 8 to it) and TESTUI clears OF, SF, ZF,
+  AF and PF. (4) `VGATHERPF{0,1}{D,Q}P{S,D}` take the VSIB operand VSCATTERPF already uses,
+  so the ZMM/YMM index is named and no dword is loaded (upstream read the index as a general
+  register); `z_vm64z` is defined in the 32-bit build for them. (5) BOUND checks its limits:
+  it loads the two signed limits at the operand width and calls the side-effecting userops
+  `x86_bound_check16`/`x86_bound_check32` (upstream lifted it to nothing). (6) RDTSC, RDPMC
+  and XGETBV zero-extend EAX and EDX into RAX and RDX in 64-bit mode. (7) In the 32-bit build
+  `rel16` truncates the target to 16 bits after a 0x66 prefix (SDM: `tempEIP AND 0000FFFFH`);
+  the default-16-bit modes keep upstream's flat-address form (`protectedMode` is 0 in
+  `x86.pspec`, so it cannot tell them apart), and x86-64 is unchanged. Not changed: `FIST`/
+  `FISTP`/`FISTTP` still lift as `round`/`trunc` and ignore FPUControlWord.RC; modelling it
+  needs a rewrite that restores `(int)x` for the round-toward-zero idiom, in the decompiler.
+  Evidence: the SDM sections cited in the script and a before/after lift of the encodings in
+  `crates/fission-sleigh/tests/integration/x86_kuna_parity.rs` (each test fails on the
+  released `.sla`); 2,000,000 random strings per mode (x86-64 and x86-32) lifted with
+  both specs differ only in the instructions above. Re-apply with `scripts/sleigh/apply_x86_kuna_parity.py`.
 - `Toy/` is from the Ghidra source tree (it has no `data/languages` in the release) and
   has no compiled `.sla`.
 

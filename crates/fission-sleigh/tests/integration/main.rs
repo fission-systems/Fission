@@ -12,6 +12,7 @@
 mod cfg_ghidra_parity_fixtures;
 mod intrinsic_contracts;
 mod intrinsic_registry_integration;
+mod x86_kuna_parity;
 
 #[test]
 fn every_file_is_a_module() {
