@@ -7,8 +7,13 @@ use serde::{Deserialize, Serialize};
 /// first use and kept. It is not part of that data: serde and rkyv skip it,
 /// and equality ignores it, so a value that has computed it and one that has
 /// not compare equal.
-#[derive(Default)]
 pub struct DerivedOnce<T>(std::sync::OnceLock<T>);
+
+impl<T> Default for DerivedOnce<T> {
+    fn default() -> Self {
+        Self(std::sync::OnceLock::new())
+    }
+}
 
 impl<T: Copy> DerivedOnce<T> {
     pub fn get(&self) -> Option<T> {
@@ -17,6 +22,13 @@ impl<T: Copy> DerivedOnce<T> {
 
     pub fn set(&self, value: T) {
         let _ = self.0.set(value);
+    }
+}
+
+impl<T> DerivedOnce<T> {
+    /// The value, computed by `init` on first use.
+    pub fn get_or_init(&self, init: impl FnOnce() -> T) -> &T {
+        self.0.get_or_init(init)
     }
 }
 
@@ -364,6 +376,16 @@ pub struct CompiledExecutableConstructor {
     #[serde(skip)]
     #[rkyv(with = rkyv::with::Skip)]
     pub consumes_sequential_operand_bytes: DerivedOnce<bool>,
+    /// Which operand handles `constructor_template` references
+    /// (`runtime_index::constructor_template_handle_reference_bitmap`), or
+    /// `None` if computing that failed.
+    #[serde(skip)]
+    #[rkyv(with = rkyv::with::Skip)]
+    pub handle_references: DerivedOnce<Option<std::sync::Arc<[bool]>>>,
+    /// The operand spec of the handle this constructor exports when walked.
+    #[serde(skip)]
+    #[rkyv(with = rkyv::with::Skip)]
+    pub export_handle_spec: DerivedOnce<std::sync::Arc<CompiledOperandSpec>>,
 }
 
 #[derive(
