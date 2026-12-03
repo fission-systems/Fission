@@ -262,6 +262,9 @@ pub enum Assurance {
     NotEstablished(String),
 }
 
+/// What one replay found. Only [`LeanChecker::replay`] makes one: the
+/// assurance and the key are private, so a report cannot be assembled or
+/// edited to claim an assurance for a replay that did not happen.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReplayReport {
     pub profile: ReplayProfile,
@@ -271,8 +274,24 @@ pub struct ReplayReport {
     /// other kernel comparator reported running.
     pub kernels: Vec<KernelResult>,
     pub identities: BTreeMap<Kernel, BinaryIdentity>,
-    pub assurance: Assurance,
     pub elapsed: Duration,
+    assurance: Assurance,
+    /// What this replay checked: the claim, the input judged, the policy's
+    /// profile and the binaries that ran. `None` when the replay stopped
+    /// before the binaries were identified.
+    key: Option<ReplayKey>,
+}
+
+impl ReplayReport {
+    pub fn assurance(&self) -> &Assurance {
+        &self.assurance
+    }
+
+    /// The identity of what was replayed; [`ReplayCache::store`] files the
+    /// report under it.
+    pub fn key(&self) -> Option<&ReplayKey> {
+        self.key.as_ref()
+    }
 }
 
 /// Per-kernel outcomes from comparator's output. Its lines are
@@ -389,7 +408,9 @@ impl LeanChecker {
 
     /// Replay `solution` under `policy`. `solution_export`, when given, is
     /// judged instead of building `solution` (comparator's
-    /// `--solution-from-export`); the challenge is always built here.
+    /// `--solution-from-export`); the challenge is always built here. The
+    /// export is copied first, and the copy that comparator reads is the one
+    /// whose digest goes into the report's key.
     pub fn replay(
         &self,
         obligation: &ProofObligation,
@@ -402,13 +423,15 @@ impl LeanChecker {
         let report = |verdict: Verdict,
                       kernels: Vec<KernelResult>,
                       identities: BTreeMap<Kernel, BinaryIdentity>,
-                      assurance: Assurance| ReplayReport {
+                      assurance: Assurance,
+                      key: Option<ReplayKey>| ReplayReport {
             profile: policy.profile.clone(),
             verdict,
             kernels,
             identities,
-            assurance,
             elapsed: started.elapsed(),
+            assurance,
+            key,
         };
         let not_run = || -> Vec<KernelResult> {
             policy
@@ -428,6 +451,7 @@ impl LeanChecker {
                 not_run(),
                 BTreeMap::new(),
                 Assurance::NotEstablished(reason),
+                None,
             );
         }
         let sysroot = match self.sysroot() {
@@ -439,6 +463,7 @@ impl LeanChecker {
                     not_run(),
                     BTreeMap::new(),
                     Assurance::NotEstablished(reason),
+                    None,
                 );
             }
         };
@@ -452,6 +477,7 @@ impl LeanChecker {
                     not_run(),
                     BTreeMap::new(),
                     Assurance::NotEstablished(reason),
+                    None,
                 );
             }
         };
@@ -463,14 +489,48 @@ impl LeanChecker {
                     not_run(),
                     identities,
                     Assurance::NotEstablished(reason),
+                    None,
                 );
             }
         }
+        // What is judged: the solution's source, or a private copy of the
+        // export, so that the bytes hashed are the bytes comparator reads.
+        // Holds the copy until comparator has run.
+        let mut _export_dir = None;
+        let (input, export_copy) = match solution_export {
+            None => (ReplayInput::source(solution), None),
+            Some(export) => {
+                let copied = std::fs::read(export).and_then(|bytes| {
+                    let dir = fission_util::tempdir::tempdir()?;
+                    let path = dir.path().join("solution.ndjson");
+                    std::fs::write(&path, &bytes)?;
+                    Ok((bytes, dir, path))
+                });
+                match copied {
+                    Ok((bytes, dir, path)) => {
+                        _export_dir = Some(dir);
+                        (ReplayInput::export(&bytes), Some(path))
+                    }
+                    Err(e) => {
+                        let verdict = Verdict::CheckerError(format!("reading the export: {e}"));
+                        let reason = format!("{verdict:?}");
+                        return report(
+                            verdict,
+                            not_run(),
+                            identities,
+                            Assurance::NotEstablished(reason),
+                            None,
+                        );
+                    }
+                }
+            }
+        };
+        let key = ReplayKey::new(obligation, &input, &policy.profile, &identities);
         let mut args = Vec::new();
         if policy.profile.uses_paranoid() {
             args.push("--paranoid".to_string());
         }
-        if let Some(export) = solution_export {
+        if let Some(export) = &export_copy {
             args.push(format!("--solution-from-export={}", export.display()));
         }
         let options = ComparatorOptions {
@@ -498,7 +558,7 @@ impl LeanChecker {
             })
             .collect();
         kernels.sort_by_key(|r| r.kernel);
-        report(verdict, kernels, identities, assurance)
+        report(verdict, kernels, identities, assurance, key)
     }
 }
 
@@ -507,7 +567,37 @@ impl LeanChecker {
 // ---------------------------------------------------------------------------
 
 /// Format tag of a cache record.
-pub const RECORD_FORMAT: &str = "fission-replay-record/0";
+pub const RECORD_FORMAT: &str = "fission-replay-record/1";
+
+/// What a replay judged.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum ReplayInput {
+    /// A solution's source, built in comparator's sandbox.
+    Source { solution_digest: String },
+    /// An export judged in place of a build.
+    Export { export_digest: String },
+}
+
+impl ReplayInput {
+    pub fn source(solution: &str) -> Self {
+        ReplayInput::Source {
+            solution_digest: digest(solution.as_bytes()),
+        }
+    }
+
+    pub fn export(bytes: &[u8]) -> Self {
+        ReplayInput::Export {
+            export_digest: digest(bytes),
+        }
+    }
+
+    fn line(&self) -> String {
+        match self {
+            ReplayInput::Source { solution_digest } => format!("solution {solution_digest}"),
+            ReplayInput::Export { export_digest } => format!("export {export_digest}"),
+        }
+    }
+}
 
 /// Everything an established replay depends on. Its digest is the cache
 /// key, so a change to any field is a miss.
@@ -515,7 +605,7 @@ pub const RECORD_FORMAT: &str = "fission-replay-record/0";
 pub struct ReplayKey {
     pub statement_digest: String,
     pub artifact_digest: String,
-    pub solution_digest: String,
+    pub input: ReplayInput,
     pub semantics_version: String,
     pub toolchain: String,
     pub axioms: Vec<String>,
@@ -527,7 +617,7 @@ pub struct ReplayKey {
 impl ReplayKey {
     pub fn new(
         obligation: &ProofObligation,
-        solution: &str,
+        input: &ReplayInput,
         profile: &ReplayProfile,
         identities: &BTreeMap<Kernel, BinaryIdentity>,
     ) -> Option<Self> {
@@ -542,7 +632,7 @@ impl ReplayKey {
         Some(Self {
             statement_digest: challenge.statement_digest,
             artifact_digest: obligation.artifact_digest.clone(),
-            solution_digest: digest(solution.as_bytes()),
+            input: input.clone(),
             semantics_version: SEMANTICS_VERSION.to_string(),
             toolchain: LEAN_TOOLCHAIN.to_string(),
             axioms: profile
@@ -559,10 +649,10 @@ impl ReplayKey {
     /// The record body without its key line, one field per line.
     fn body(&self) -> String {
         let mut body = format!(
-            "{RECORD_FORMAT}\nstatement {}\nartifact {}\nsolution {}\nsemantics {}\ntoolchain {}\naxioms {}\nprofile {}\n",
+            "{RECORD_FORMAT}\nstatement {}\nartifact {}\n{}\nsemantics {}\ntoolchain {}\naxioms {}\nprofile {}\n",
             self.statement_digest,
             self.artifact_digest,
-            self.solution_digest,
+            self.input.line(),
             self.semantics_version,
             self.toolchain,
             self.axioms.join(","),
@@ -600,10 +690,13 @@ pub struct ReplayCache {
 }
 
 impl ReplayCache {
-    pub fn store(&self, key: &ReplayKey, report: &ReplayReport) -> std::io::Result<bool> {
-        if report.assurance != Assurance::Established {
+    /// File an established report under the key of the replay that made
+    /// it. A report that was not established, or that has no key, is not
+    /// stored.
+    pub fn store(&self, report: &ReplayReport) -> std::io::Result<bool> {
+        let (Assurance::Established, Some(key)) = (&report.assurance, &report.key) else {
             return Ok(false);
-        }
+        };
         std::fs::create_dir_all(&self.dir)?;
         let record = format!("{}established\n", key.body());
         std::fs::write(self.dir.join(key.digest()), record)?;

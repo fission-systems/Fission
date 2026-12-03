@@ -71,9 +71,14 @@ Behaviour that shaped the design, all observed on this toolchain:
     `BuildFailed`;
   - digests the challenge project before and after the run, and reports a
     change as a `CheckerError`.
-- **`ReplayCache`:** a directory of established replays. The key is the
-  SHA-256 over:
-  - the statement, artifact and solution digests;
+- **`ReplayCache`:** a directory of established replays. A report carries
+  the key of the replay that made it, and `store` takes only the report: a
+  caller cannot file a report under another claim's or profile's key.
+  `ReplayReport`'s assurance and key are private, so only `replay` makes
+  one. The key is the SHA-256 over:
+  - the statement and artifact digests, and the input judged: the
+    solution's digest, or for an export replay the digest of the private
+    copy comparator read;
   - the semantics version and the toolchain;
   - the axioms and the profile;
   - every required kernel's identity.
@@ -173,8 +178,13 @@ unless noted:
 
 Cache fixtures (Lean-free, `the_cache_answers_only_the_exact_claim_profile_and_binaries`):
 
-- a record under `lean` does not answer `independent`;
-- a changed solution, artifact or kernel binary misses;
+- a Lean-only report is filed under its own key and nowhere else; it does
+  not answer `independent`, another claim, another solution, an export of
+  the same claim, or rebuilt binaries;
+- a report that was not established, or has no key, is not stored;
+- with Lean, every report's key equals the key of its own claim, input,
+  profile and identified binaries, and an export replay is keyed by the
+  export (a `replay` that keys under the wrong profile fails this);
 - a record copied under another key, an edited record, and a record without
   its verdict are each `Corrupt`.
 

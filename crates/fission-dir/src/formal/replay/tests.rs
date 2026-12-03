@@ -155,14 +155,17 @@ fn identities() -> BTreeMap<Kernel, BinaryIdentity> {
         .collect()
 }
 
-fn established(profile: ReplayProfile) -> ReplayReport {
+/// A report as [`LeanChecker::replay`] would make it; only this module can
+/// build one.
+fn report(profile: ReplayProfile, assurance: Assurance, key: Option<ReplayKey>) -> ReplayReport {
     ReplayReport {
         profile,
         verdict: Verdict::Proved,
         kernels: Vec::new(),
         identities: identities(),
-        assurance: Assurance::Established,
         elapsed: Duration::ZERO,
+        assurance,
+        key,
     }
 }
 
@@ -175,40 +178,81 @@ fn the_cache_answers_only_the_exact_claim_profile_and_binaries() {
     let obligation = shift_is_multiply();
     let challenge = export_challenge(&obligation).unwrap();
     let solution = Prover::Kernel.solve(&challenge);
+    let source = ReplayInput::source(&solution);
     let ids = identities();
-    let lean_key = ReplayKey::new(&obligation, &solution, &ReplayProfile::lean(), &ids).unwrap();
-    let independent_key =
-        ReplayKey::new(&obligation, &solution, &ReplayProfile::independent(), &ids).unwrap();
+    let key = |obligation: &ProofObligation, input: &ReplayInput, profile: &ReplayProfile| {
+        ReplayKey::new(obligation, input, profile, &ids).unwrap()
+    };
+    let lean_key = key(&obligation, &source, &ReplayProfile::lean());
+    let independent_key = key(&obligation, &source, &ReplayProfile::independent());
+    let established = |key: &ReplayKey| {
+        report(
+            ReplayProfile::lean(),
+            Assurance::Established,
+            Some(key.clone()),
+        )
+    };
 
     assert_eq!(cache.lookup(&lean_key), Err(CacheMiss::Absent));
-    // A replay that did not establish its assurance is not stored.
-    let mut failed = established(ReplayProfile::lean());
-    failed.assurance = Assurance::NotEstablished("x".into());
-    assert!(!cache.store(&lean_key, &failed).unwrap());
-    assert_eq!(cache.lookup(&lean_key), Err(CacheMiss::Absent));
-
-    assert!(
-        cache
-            .store(&lean_key, &established(ReplayProfile::lean()))
-            .unwrap()
+    // A replay that did not establish its assurance is not stored, nor is
+    // one that stopped before its binaries were identified.
+    let failed = report(
+        ReplayProfile::lean(),
+        Assurance::NotEstablished("x".into()),
+        Some(lean_key.clone()),
     );
-    assert_eq!(cache.lookup(&lean_key), Ok(()));
-    // The weaker record does not answer the stronger profile.
-    assert_eq!(cache.lookup(&independent_key), Err(CacheMiss::Absent));
+    assert!(!cache.store(&failed).unwrap());
+    let keyless = report(ReplayProfile::lean(), Assurance::Established, None);
+    assert!(!cache.store(&keyless).unwrap());
+    assert_eq!(cache.lookup(&lean_key), Err(CacheMiss::Absent));
 
-    // Any change to what the replay depended on is a different key.
-    let mut other_solution = solution.clone();
-    other_solution.push('\n');
+    // The report is filed under its own key, and only there.
+    assert!(cache.store(&established(&lean_key)).unwrap());
+    assert_eq!(cache.lookup(&lean_key), Ok(()));
+    let files: Vec<_> = std::fs::read_dir(&cache.dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    assert_eq!(files, vec![lean_key.digest()]);
+
+    // Negative controls at store time: the Lean-only replay of this claim
+    // answers neither a stronger profile nor another claim, nor the same
+    // claim judged from an export.
     let mut other_artifact = obligation.clone();
     other_artifact.artifact_digest = digest(b"another artifact");
+    let mut other_solution = solution.clone();
+    other_solution.push('\n');
     let mut rebuilt = ids.clone();
     rebuilt.get_mut(&Kernel::LeanDefault).unwrap().sha256 = digest(b"a rebuilt lean");
-    for key in [
-        ReplayKey::new(&obligation, &other_solution, &ReplayProfile::lean(), &ids),
-        ReplayKey::new(&other_artifact, &solution, &ReplayProfile::lean(), &ids),
-        ReplayKey::new(&obligation, &solution, &ReplayProfile::lean(), &rebuilt),
+    for (what, other) in [
+        ("stronger profile", independent_key.clone()),
+        (
+            "another claim",
+            key(&other_artifact, &source, &ReplayProfile::lean()),
+        ),
+        (
+            "another solution",
+            key(
+                &obligation,
+                &ReplayInput::source(&other_solution),
+                &ReplayProfile::lean(),
+            ),
+        ),
+        (
+            "an export instead of the source",
+            key(
+                &obligation,
+                &ReplayInput::export(solution.as_bytes()),
+                &ReplayProfile::lean(),
+            ),
+        ),
+        (
+            "rebuilt binaries",
+            ReplayKey::new(&obligation, &source, &ReplayProfile::lean(), &rebuilt).unwrap(),
+        ),
     ] {
-        assert_eq!(cache.lookup(&key.unwrap()), Err(CacheMiss::Absent));
+        assert_ne!(other.digest(), lean_key.digest(), "{what}");
+        assert_eq!(cache.lookup(&other), Err(CacheMiss::Absent), "{what}");
     }
 
     // Poisoning: a record filed under a key it does not hash to, and an
@@ -312,6 +356,15 @@ fn real_rewrites_are_replayed_by_independent_kernels() {
             );
             assert_eq!(report.verdict, Verdict::Proved);
             assert_eq!(report.assurance, Assurance::Established);
+            // The report names what was replayed: this claim, this source,
+            // this profile and the binaries identified for the run.
+            let expected = ReplayKey::new(
+                &obligation,
+                &ReplayInput::source(&solution),
+                &report.profile,
+                &report.identities,
+            );
+            assert_eq!(report.key(), expected.as_ref());
             for kernel in required {
                 assert_eq!(outcome_of(&report, kernel), KernelOutcome::Accepted);
             }
@@ -439,6 +492,10 @@ fn malicious_or_stale_inputs_never_establish_assurance() {
         Assurance::Established,
         "the untampered export"
     );
+    // An export replay is keyed by the export it judged, not the source.
+    let key = report.key().expect("an established replay has a key");
+    assert_eq!(key.input, ReplayInput::export(&bytes));
+    assert_ne!(key.input, ReplayInput::source(&honest));
     for (what, path) in [
         ("truncated export", &truncated),
         ("malformed export", &malformed),
@@ -717,8 +774,9 @@ fn replay_costs_on_the_optimizer_corpus() {
                 let cell = kernel_seen.entry((profile.name, r.kernel)).or_default();
                 cell[usize::from(r.outcome != KernelOutcome::Accepted)] += 1;
             }
-            let key = ReplayKey::new(obligation, &solution, profile, &ids).unwrap();
-            cache.store(&key, &report).unwrap();
+            let key = ReplayKey::new(obligation, &ReplayInput::source(&solution), profile, &ids);
+            assert_eq!(report.key(), key.as_ref());
+            cache.store(&report).unwrap();
         }
     }
     eprintln!("sample: {} obligations", sample.len());
@@ -748,7 +806,9 @@ fn replay_costs_on_the_optimizer_corpus() {
             Prover::NativeBitBlast.solve(&challenge),
         ] {
             for profile in &profiles {
-                let key = ReplayKey::new(obligation, &solution, profile, &ids).unwrap();
+                let key =
+                    ReplayKey::new(obligation, &ReplayInput::source(&solution), profile, &ids)
+                        .unwrap();
                 lookups += 1;
                 hits += usize::from(cache.lookup(&key).is_ok());
             }
