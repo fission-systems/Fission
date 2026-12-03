@@ -195,9 +195,9 @@ fn classify_eval_error(err: &anyhow::Error) -> SampleErrorKind {
 
 fn normalize_return_value(value: Option<i64>, return_type: &NirType) -> Option<i64> {
     match (value, return_type) {
-        (Some(v), NirType::Int { .. } | NirType::Bool | NirType::Ptr(_)) => {
-            Some(normalize(v, return_type))
-        }
+        (Some(v), NirType::Int { .. }) => Some(normalize(v, return_type)),
+        // Bool truth conversion and low-bit truncation disagree for values such as 2.
+        // Preserve the observed result until both tiers model that conversion.
         (other, _) => other,
     }
 }
@@ -879,6 +879,34 @@ mod tests {
             Some(&1)
         );
         assert!(matches!(asym_report.outcome, VerifyOutcome::Diverged(ref d) if d.len() == 2));
+    }
+
+    #[test]
+    fn concrete_diff_keeps_noncanonical_boolean_returns_distinct() {
+        let word_type = i32_ty();
+        let prehir = PreHirFunction {
+            return_type: NirType::Bool,
+            body: vec![PreHirStmt::Return(Some(PreHirExpr::Const(2, word_type)))],
+            ..Default::default()
+        };
+        let hir = HirFunction {
+            return_type: NirType::Bool,
+            body: vec![HirStmt::Return(Some(HirExpr::Const(0, NirType::Bool)))],
+            ..Default::default()
+        };
+
+        let report = diff_prehir_hir_detailed(&prehir, &hir, &[vec![]]);
+        assert!(
+            matches!(
+                report.outcome,
+                VerifyOutcome::Diverged(ref cases)
+                    if cases.len() == 1
+                        && cases[0].prehir_result == Some(2)
+                        && cases[0].hir_result == Some(0)
+            ),
+            "{:?}",
+            report.outcome
+        );
     }
 
     #[test]
