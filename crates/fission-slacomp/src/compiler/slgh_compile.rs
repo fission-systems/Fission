@@ -304,6 +304,11 @@ pub struct SleighCompile {
     errors: i32,
     constant_space: Option<Rc<AddrSpace>>,
     unique_space: Option<Rc<AddrSpace>>,
+    /// Directory that relative spec and `@include` paths are opened from, in
+    /// place of the process's working directory. The paths recorded in the
+    /// `.sla` stay as written, so compiling `x.slaspec` with this set to its
+    /// directory records what `sleigh x.slaspec` run from there records.
+    base_dir: Option<std::path::PathBuf>,
 }
 
 impl SleighCompile {
@@ -321,13 +326,37 @@ impl SleighCompile {
     /// Compile `filein` (a `.slaspec`) to `fileout` (a `.sla`)
     /// (`run_compilation`, slgh_compile.cc:3774).  Returns 0 = success, 2 = error.
     pub fn run_compilation(&mut self, filein: &str, fileout: &str) -> SlaResult<i32> {
+        let Some(bytes) = self.compile_to_bytes(filein)? else {
+            return Ok(2);
+        };
+        if std::fs::write(fileout, &bytes).is_err() {
+            eprintln!("Unable to open output file: {fileout}");
+            return Ok(2);
+        }
+        Ok(0)
+    }
+
+    /// Open relative spec and `@include` paths from `dir` instead of the
+    /// process's working directory.
+    pub fn set_base_dir(&mut self, dir: impl Into<std::path::PathBuf>) {
+        self.base_dir = Some(dir.into());
+    }
+
+    fn read_source(&self, path: &str) -> Option<Vec<u8>> {
+        match &self.base_dir {
+            Some(dir) => std::fs::read(dir.join(path)).ok(),
+            None => std::fs::read(path).ok(),
+        }
+    }
+
+    /// Compile `filein` and return the `.sla` image (or the XML debug form
+    /// when that option is set). `None` means the spec failed to compile; the
+    /// diagnostics have been printed to stderr, as `sleigh` prints them.
+    pub fn compile_to_bytes(&mut self, filein: &str) -> SlaResult<Option<Vec<u8>>> {
         self.parse_from_new_file(filein.as_bytes());
-        let src = match std::fs::read(filein) {
-            Ok(b) => b,
-            Err(_) => {
-                eprintln!("Unable to open specfile: {filein}");
-                return Ok(2);
-            }
+        let Some(src) = self.read_source(filein) else {
+            eprintln!("Unable to open specfile: {filein}");
+            return Ok(None);
         };
         let mut scanner = crate::compiler::slghscan::SleighScanner::new();
         scanner.open(src);
@@ -336,7 +365,7 @@ impl SleighCompile {
             Ok(code) => code,
             Err(e) => {
                 eprintln!("Unrecoverable error: {}", e.explain());
-                return Ok(2);
+                return Ok(None);
             }
         };
         if parseres == 0 {
@@ -348,14 +377,10 @@ impl SleighCompile {
             } else {
                 crate::compiler::encode::encode_to_sla_bytes(&self.base)?
             };
-            if std::fs::write(fileout, &bytes).is_err() {
-                eprintln!("Unable to open output file: {fileout}");
-                return Ok(2);
-            }
-            Ok(0)
+            Ok(Some(bytes))
         } else {
             eprintln!("No output produced");
-            Ok(2)
+            Ok(None)
         }
     }
 
@@ -3381,7 +3406,7 @@ impl ScannerHost for SleighCompile {
     fn read_include(&mut self, fname: &[u8]) -> Option<Vec<u8>> {
         self.parse_from_new_file(fname);
         let path = self.grab_current_file_path();
-        let contents = std::fs::read(String::from_utf8_lossy(&path).into_owned()).ok();
+        let contents = self.read_source(&String::from_utf8_lossy(&path));
         if contents.is_none() {
             self.parse_file_finished();
         }

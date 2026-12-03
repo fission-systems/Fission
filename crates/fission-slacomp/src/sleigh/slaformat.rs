@@ -4,7 +4,7 @@
 //! [`FormatEncode`] buffers a packed element stream and compresses it on flush.
 //! XML callers use the same IDs through [`register_sla_ids`].
 
-use crate::base::compression::{CompressBuffer};
+use crate::base::deflate::zlib_compress;
 use crate::base::error::{SlaError, SlaResult};
 use crate::base::marshal::{
     IdRegistry, PackedEncode,
@@ -40,24 +40,23 @@ pub fn write_sla_header<W: Write>(s: &mut W) -> std::io::Result<()> {
 /// This provides the format header, does compression, and encodes the raw
 /// data elements/attributes.  The C++ class layers a `PackedEncode` over a
 /// `CompressBuffer` `streambuf`; the Rust composes a [`PackedEncode`] that
-/// writes into a `Vec<u8>`, then compresses that buffer through a
-/// [`CompressBuffer`] on `flush`.
+/// writes into a `Vec<u8>`, then compresses that buffer with zlib's level-6
+/// algorithm ([`zlib_compress`]) on `flush`.
 pub struct FormatEncode<W: Write> {
     /// The uncompressed packed bytes accumulated so far.
     buffer: Vec<u8>,
     /// The backing writer that receives the header + compressed bytes.
     out: W,
-    /// Compression level (`-1` = zlib default, matching the C++ tree).
-    level: i32,
     /// Whether the header has been written to `out` yet.
     header_written: bool,
 }
 
 impl<W: Write> FormatEncode<W> {
-    /// Initialize an encoder at a specific compression level (C++ writes the
-    /// header to the backing stream in the constructor).
-    pub fn new(out: W, level: i32) -> FormatEncode<W> {
-        FormatEncode { buffer: Vec::new(), out, level, header_written: false }
+    /// Initialize an encoder (C++ writes the header to the backing stream in
+    /// the constructor). The stream is compressed as zlib's default level
+    /// compresses it, the only level Ghidra's compilers use.
+    pub fn new(out: W) -> FormatEncode<W> {
+        FormatEncode { buffer: Vec::new(), out, header_written: false }
     }
 
     /// Borrow the accumulating packed buffer as a [`PackedEncode`] for the
@@ -74,11 +73,9 @@ impl<W: Write> FormatEncode<W> {
                 .map_err(|e| SlaError::lowlevel(format!("Could not write sla header: {e}")))?;
             self.header_written = true;
         }
-        let mut comp = CompressBuffer::new(&mut self.out, self.level)?;
-        comp.write_all(&self.buffer)
-            .map_err(|e| SlaError::lowlevel(format!("Error compressing sla stream: {e}")))?;
-        comp.flush()
-            .map_err(|e| SlaError::lowlevel(format!("Error flushing sla stream: {e}")))?;
+        self.out
+            .write_all(&zlib_compress(&self.buffer))
+            .map_err(|e| SlaError::lowlevel(format!("Error writing sla stream: {e}")))?;
         self.buffer.clear();
         Ok(())
     }

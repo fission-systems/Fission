@@ -17,7 +17,7 @@ pub fn encode_to_sla_writer<W: Write>(base: &SleighBase, w: W) -> SlaResult<()> 
     if let Ok(path) = std::env::var("KUNA_DUMP_XML") {
         let _ = std::fs::write(path, encode_to_xml_bytes(base)?);
     }
-    let mut encoder = FormatEncode::new(w, -1);
+    let mut encoder = FormatEncode::new(w);
     {
         let mut packed = encoder.packed();
         base.encode(&mut packed)?;

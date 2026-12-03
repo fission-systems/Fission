@@ -882,6 +882,7 @@ dependencies = [
 name = "fission-slacomp"
 version = "0.6.0"
 dependencies = [
+ "fission-core",
  "flate2",
 ]
 

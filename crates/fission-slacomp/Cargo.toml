@@ -9,9 +9,10 @@ license = "Apache-2.0"
 readme = "../../README.md"
 publish = false
 
-[dependencies]
-flate2 = "1.1"
-
 [[bin]]
 name = "fission_slacomp"
 path = "src/bin/fission_slacomp.rs"
+
+[dev-dependencies]
+flate2 = "1.1"
+fission-core = { path = "../fission-core" }
