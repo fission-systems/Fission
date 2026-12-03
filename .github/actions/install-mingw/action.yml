@@ -43,6 +43,13 @@ inputs:
 runs:
   using: composite
   steps:
+    - name: Key the MinGW .deb cache on the runner image
+      id: image
+      shell: bash
+      # ImageVersion is an OS variable on GitHub-hosted runners, not part of
+      # the `env` expression context, so it has to be read in a shell.
+      run: echo "key=${ImageOS:-unknown}-${ImageVersion:-unknown}" >> "${GITHUB_OUTPUT}"
+
     - name: Restore MinGW .deb cache
       id: cache
       uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
@@ -50,7 +57,7 @@ runs:
         # Not /var/cache/apt/archives: that is root-owned and the cache
         # action runs as the runner user. apt is pointed here instead.
         path: ${{ runner.temp }}/mingw-debs
-        key: mingw-debs-v1-${{ runner.os }}-${{ env.ImageVersion || 'unknown' }}
+        key: mingw-debs-v1-${{ steps.image.outputs.key }}
 
     - name: Download and install gcc-mingw-w64 (bounded)
       shell: bash
@@ -122,4 +129,4 @@ runs:
       uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
       with:
         path: ${{ runner.temp }}/mingw-debs
-        key: mingw-debs-v1-${{ runner.os }}-${{ env.ImageVersion || 'unknown' }}
+        key: mingw-debs-v1-${{ steps.image.outputs.key }}
