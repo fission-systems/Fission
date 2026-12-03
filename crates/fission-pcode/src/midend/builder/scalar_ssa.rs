@@ -15,8 +15,8 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 pub(in crate::midend) use super::dynamic_guards::resolve_lifted_direct_call_target;
 
 use fission_midend_core::ir::{
-    IrInvariant, IrInvariantSet, IrStage, StructuralValidationReport, StructuralViolation,
-    ValidationSite, scalar_ssa_shape_error_to_violation, validate_cfg_edges,
+    IrInvariant, IrInvariantSet, IrStage, SSA_ENTRY_PREDECESSOR, StructuralValidationReport,
+    StructuralViolation, ValidationSite, scalar_ssa_shape_error_to_violation, validate_cfg_edges,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -347,6 +347,10 @@ pub(crate) fn validate_scalar_ssa_report(
 #[derive(Debug)]
 struct Dominance {
     reachable: BTreeSet<usize>,
+    /// True when block 0 has at least one reachable CFG predecessor (in which
+    /// case the caller enters block 0 along the virtual `SSA_ENTRY_PREDECESSOR`
+    /// edge in addition to its CFG predecessors).
+    entry_has_predecessors: bool,
     /// Immediate dominator per block: `None` for the root and for
     /// unreachable blocks, `Some(parent)` otherwise.
     idom: Vec<Option<usize>>,
@@ -480,6 +484,10 @@ impl Dominance {
             block_children.sort_unstable();
         }
 
+        let entry_has_predecessors = predecessors
+            .first()
+            .is_some_and(|entry| entry.iter().any(|pred| reachable.contains(pred)));
+
         let mut frontier = vec![BTreeSet::new(); block_count];
         for &join in &reachable {
             let join_predecessors: Vec<usize> = predecessors
@@ -489,7 +497,8 @@ impl Dominance {
                 .copied()
                 .filter(|predecessor| reachable.contains(predecessor))
                 .collect();
-            if join_predecessors.len() < 2 {
+            let effective_preds = join_predecessors.len() + usize::from(join == 0);
+            if effective_preds < 2 {
                 continue;
             }
             for predecessor in join_predecessors {
@@ -506,6 +515,7 @@ impl Dominance {
 
         Self {
             reachable,
+            entry_has_predecessors,
             idom,
             children,
             frontier,
@@ -753,10 +763,14 @@ pub(super) fn build_scalar_ssa_with_dominators(
             }
         }
     }
-    // Formal inputs are definitions at entry. They must participate in phi
-    // placement when only one branch arm overwrites a partition.
-    for storage in layout.storages() {
-        definition_blocks.entry(storage).or_default().insert(0);
+    // Formal inputs are definitions at entry. When block 0 is a branch target
+    // they arrive from the virtual caller predecessor instead of inside block
+    // 0 (which has `frontier == {}`), so read-only inputs never seed spurious
+    // block-0 phis while loop-modified storages still receive a phi at block 0.
+    if !dominance.entry_has_predecessors {
+        for storage in layout.storages() {
+            definition_blocks.entry(storage).or_default().insert(0);
+        }
     }
 
     let mut phi_plan: BTreeMap<usize, BTreeSet<SsaStorageKey>> = BTreeMap::new();
@@ -830,6 +844,20 @@ pub(super) fn build_scalar_ssa_with_dominators(
     }
 
     let mut phi_operands: BTreeMap<(usize, SsaStorageKey), Vec<SsaPhiOperand>> = BTreeMap::new();
+    if dominance.entry_has_predecessors
+        && let Some(entry_storages) = phi_plan.get(&0)
+    {
+        for &storage in entry_storages {
+            let input = ssa.inputs[&storage];
+            phi_operands
+                .entry((0, storage))
+                .or_default()
+                .push(SsaPhiOperand {
+                    predecessor: SSA_ENTRY_PREDECESSOR,
+                    value: input,
+                });
+        }
+    }
     rename_block(
         0,
         pcode,
@@ -1269,8 +1297,10 @@ fn build_memory_ssa(
     }
 
     let mut definition_blocks = BTreeMap::<SsaMemoryStorageKey, BTreeSet<usize>>::new();
-    for storage in layout.storages() {
-        definition_blocks.entry(storage).or_default().insert(0);
+    if !dominance.entry_has_predecessors {
+        for storage in layout.storages() {
+            definition_blocks.entry(storage).or_default().insert(0);
+        }
     }
     for (site, guard) in &ssa.dynamic_guards {
         if !dominance.reachable.contains(&(site.block as usize)) {
@@ -1341,6 +1371,20 @@ fn build_memory_ssa(
 
     let mut phi_operands =
         BTreeMap::<(usize, SsaMemoryStorageKey), Vec<SsaMemoryPhiOperand>>::new();
+    if dominance.entry_has_predecessors
+        && let Some(entry_storages) = phi_plan.get(&0)
+    {
+        for &storage in entry_storages {
+            let input = ssa.memory_inputs[&storage];
+            phi_operands
+                .entry((0, storage))
+                .or_default()
+                .push(SsaMemoryPhiOperand {
+                    predecessor: SSA_ENTRY_PREDECESSOR,
+                    value: input,
+                });
+        }
+    }
     rename_memory_block(
         0,
         pcode,
@@ -1783,7 +1827,13 @@ fn collect_value_cover(
     dominance: &Dominance,
 ) -> Vec<SsaCoverBlock> {
     let (definition_block, definition_start) = match definition {
-        SsaValueDefinition::Input => (0, 0),
+        SsaValueDefinition::Input => {
+            if dominance.entry_has_predecessors {
+                (SSA_ENTRY_PREDECESSOR, 0)
+            } else {
+                (0, 0)
+            }
+        }
         SsaValueDefinition::Phi { block } => (block, 0),
         SsaValueDefinition::Operation(site) => {
             (site.block, site.op.saturating_mul(2).saturating_add(2))
@@ -1791,6 +1841,9 @@ fn collect_value_cover(
     };
     let mut use_spans = use_spans.into_iter().peekable();
     if use_spans.peek().is_none() {
+        if definition_block == SSA_ENTRY_PREDECESSOR {
+            return Vec::new();
+        }
         return vec![SsaCoverBlock {
             block: definition_block,
             start: definition_start,
@@ -1800,6 +1853,9 @@ fn collect_value_cover(
     let is_input = matches!(definition, SsaValueDefinition::Input);
     let mut cover = Vec::new();
     for (use_block, use_end) in use_spans {
+        if use_block == SSA_ENTRY_PREDECESSOR {
+            continue;
+        }
         let mut queue = VecDeque::from([(use_block, use_end)]);
         // Track the widest `end` visited per block rather than a bare bool set:
         // a loop back-edge re-entry can reach the same block with a larger
@@ -1822,8 +1878,8 @@ fn collect_value_cover(
                 }
                 continue;
             }
-            let definition_can_reach =
-                is_input || dominance.dominates(definition_block as usize, block as usize);
+            let definition_can_reach = dominance.reachable.contains(&(block as usize))
+                && (is_input || dominance.dominates(definition_block as usize, block as usize));
             if !definition_can_reach {
                 continue;
             }
@@ -2495,6 +2551,9 @@ pub(super) fn validate_scalar_ssa_with_context(
             .filter(|predecessor| dominance.reachable.contains(predecessor))
             .map(|predecessor| predecessor as u32)
             .collect();
+        if block == 0 && dominance.entry_has_predecessors {
+            expected.push(SSA_ENTRY_PREDECESSOR);
+        }
         expected.sort_unstable();
         expected.dedup();
         for phi in phis {
@@ -2546,6 +2605,9 @@ pub(super) fn validate_scalar_ssa_with_context(
             .filter(|predecessor| dominance.reachable.contains(predecessor))
             .map(|predecessor| predecessor as u32)
             .collect();
+        if block == 0 && dominance.entry_has_predecessors {
+            expected.push(SSA_ENTRY_PREDECESSOR);
+        }
         expected.sort_unstable();
         expected.dedup();
         for phi in mem_phis {
@@ -2578,9 +2640,12 @@ pub(super) fn validate_scalar_ssa_with_context(
     }
 
     for copy in &ssa.out_of_ssa_copies {
-        let valid_edge = successors
-            .get(copy.predecessor as usize)
-            .is_some_and(|targets| targets.contains(&(copy.successor as usize)));
+        let valid_edge = (copy.predecessor == SSA_ENTRY_PREDECESSOR
+            && copy.successor == 0
+            && dominance.entry_has_predecessors)
+            || successors
+                .get(copy.predecessor as usize)
+                .is_some_and(|targets| targets.contains(&(copy.successor as usize)));
         if !valid_edge {
             return Err(ScalarSsaValidationError::InvalidOutOfSsaCopyEdge {
                 predecessor: copy.predecessor,
@@ -2672,7 +2737,11 @@ fn value_dominates_block_end(
     value_id: SsaValueId,
     use_block: usize,
 ) -> bool {
-    match ssa.value(value_id).expect("shape validated").definition {
+    let definition = ssa.value(value_id).expect("shape validated").definition;
+    if use_block == SSA_ENTRY_PREDECESSOR as usize {
+        return matches!(definition, SsaValueDefinition::Input);
+    }
+    match definition {
         SsaValueDefinition::Input => true,
         SsaValueDefinition::Operation(definition) => {
             definition.block as usize == use_block
@@ -4434,6 +4503,260 @@ mod tests {
         assert_eq!(
             err.violations[0].invariant,
             IrInvariant::StorageAccessPieces
+        );
+    }
+
+    #[test]
+    fn entry_block_single_back_edge_places_caller_phi_and_wraps_input_cover() {
+        // b0: t0 = r0; r0 = r0 + 1; if r4 goto b0; b1: ret
+        let pcode = function(vec![
+            vec![
+                copy(0x1000, unique(0), register(0)),
+                op(
+                    0x1004,
+                    PcodeOpcode::IntAdd,
+                    Some(register(0)),
+                    vec![register(0), Varnode::constant(1, 4)],
+                ),
+                op(
+                    0x1008,
+                    PcodeOpcode::CBranch,
+                    None,
+                    vec![Varnode::constant(0x1000, 8), register_sized(4, 1)],
+                ),
+            ],
+            vec![op(0x1010, PcodeOpcode::Return, None, vec![])],
+        ]);
+        let successors = vec![vec![0, 1], vec![]];
+        let predecessors = vec![vec![0], vec![0]];
+
+        let ssa = build_scalar_ssa(&pcode, &successors, &predecessors);
+        validate_scalar_ssa(&pcode, &successors, &predecessors, &ssa).unwrap();
+
+        let phis = ssa.phis.get(&0).expect("block 0 should receive phi");
+        assert!(
+            !phis
+                .iter()
+                .any(|phi| is_register_space_id(phi.storage.space_id) && phi.storage.offset == 4),
+            "read-only condition register must not get a phi: {phis:?}"
+        );
+        let r0_phi = phis
+            .iter()
+            .find(|phi| is_register_space_id(phi.storage.space_id) && phi.storage.offset == 0)
+            .expect("written r0 must get a block-0 phi");
+        assert_eq!(
+            r0_phi
+                .operands
+                .iter()
+                .map(|operand| operand.predecessor)
+                .collect::<Vec<_>>(),
+            vec![0, SSA_ENTRY_PREDECESSOR]
+        );
+        let r0_input = ssa
+            .inputs
+            .iter()
+            .find(|(storage, _)| storage.offset == 0)
+            .map(|(_, id)| *id)
+            .unwrap();
+        let r0_add = ssa.operation_outputs[&SsaOpSite { block: 0, op: 1 }][0].value;
+        assert_eq!(
+            r0_phi
+                .operands
+                .iter()
+                .map(|operand| (operand.predecessor, operand.value))
+                .collect::<Vec<_>>(),
+            vec![(0, r0_add), (SSA_ENTRY_PREDECESSOR, r0_input)]
+        );
+        assert_eq!(
+            ssa.operation_inputs[&SsaUseSite {
+                block: 0,
+                op: 0,
+                input: 0
+            }][0]
+                .value,
+            r0_phi.output
+        );
+        assert_eq!(
+            ssa.operation_inputs[&SsaUseSite {
+                block: 0,
+                op: 1,
+                input: 0
+            }][0]
+                .value,
+            r0_phi.output
+        );
+    }
+
+    #[test]
+    fn entry_block_two_back_edges_include_caller_edge_and_reject_corrupted_caller_operand() {
+        let pcode = function(vec![
+            vec![
+                copy(0x1000, unique(0), register(0)),
+                copy(0x1004, register(0), Varnode::constant(5, 4)),
+                op(
+                    0x1008,
+                    PcodeOpcode::CBranch,
+                    None,
+                    vec![Varnode::constant(0x1000, 8), register_sized(4, 1)],
+                ),
+            ],
+            vec![op(
+                0x1010,
+                PcodeOpcode::CBranch,
+                None,
+                vec![Varnode::constant(0x1000, 8), register_sized(8, 1)],
+            )],
+            vec![op(0x1020, PcodeOpcode::Return, None, vec![])],
+        ]);
+        let successors = vec![vec![0, 1], vec![0, 2], vec![]];
+        let predecessors = vec![vec![0, 1], vec![0], vec![1]];
+
+        let ssa = build_scalar_ssa(&pcode, &successors, &predecessors);
+        validate_scalar_ssa(&pcode, &successors, &predecessors, &ssa).unwrap();
+
+        let phi = ssa.phis[&0]
+            .iter()
+            .find(|phi| phi.storage.offset == 0)
+            .expect("phi in block 0");
+        assert_eq!(
+            phi.operands
+                .iter()
+                .map(|operand| operand.predecessor)
+                .collect::<Vec<_>>(),
+            vec![0, 1, SSA_ENTRY_PREDECESSOR]
+        );
+
+        let mut mutant = ssa.clone();
+        let non_input = mutant.operation_outputs[&SsaOpSite { block: 0, op: 1 }][0].value;
+        let caller_operand = mutant
+            .phis
+            .get_mut(&0)
+            .unwrap()
+            .iter_mut()
+            .find(|phi| phi.storage.offset == 0)
+            .unwrap()
+            .operands
+            .iter_mut()
+            .find(|operand| operand.predecessor == SSA_ENTRY_PREDECESSOR)
+            .unwrap();
+        caller_operand.value = non_input;
+        assert!(matches!(
+            validate_scalar_ssa(&pcode, &successors, &predecessors, &mutant),
+            Err(ScalarSsaValidationError::NonDominatingPhiOperand {
+                block: 0,
+                predecessor: SSA_ENTRY_PREDECESSOR,
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn entry_loop_read_only_input_cover_reaches_back_edge_block() {
+        // b0 reads r0 at op 0 (never writes r0); b0 -> b1 -> b0; b1 -> b2 (ret).
+        // r0's live cover must span all of b0 and b1 because it returns to b0 along b1 -> b0.
+        let pcode = function(vec![
+            vec![copy(0x1000, unique(0), register(0))],
+            vec![op(
+                0x1010,
+                PcodeOpcode::CBranch,
+                None,
+                vec![Varnode::constant(0x1000, 8), register_sized(4, 1)],
+            )],
+            vec![op(0x1020, PcodeOpcode::Return, None, vec![])],
+        ]);
+        let successors = vec![vec![1], vec![0, 2], vec![]];
+        let predecessors = vec![vec![1], vec![0], vec![1]];
+
+        let ssa = build_scalar_ssa(&pcode, &successors, &predecessors);
+        validate_scalar_ssa(&pcode, &successors, &predecessors, &ssa).unwrap();
+        assert!(
+            !ssa.phis
+                .get(&0)
+                .into_iter()
+                .flatten()
+                .any(|phi| { is_register_space_id(phi.storage.space_id) }),
+            "read-only inputs in entry loop must not get a phi: {:?}",
+            ssa.phis.get(&0)
+        );
+
+        let covers = scalar_ssa_value_covers(&pcode, &ssa, &successors, &predecessors);
+        let r0_input = ssa
+            .inputs
+            .iter()
+            .find(|(storage, _)| storage.offset == 0)
+            .map(|(_, id)| *id)
+            .unwrap();
+        assert_eq!(
+            covers[r0_input.0 as usize],
+            vec![
+                SsaCoverBlock {
+                    block: 0,
+                    start: 0,
+                    end_exclusive: 5,
+                },
+                SsaCoverBlock {
+                    block: 1,
+                    start: 0,
+                    end_exclusive: 5,
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn entry_loop_memory_ssa_includes_caller_predecessor() {
+        // Stack slot RSP + (-8) (resolved from Copy RSP) written in block 0 loop gets a block-0
+        // memory phi with SSA_ENTRY_PREDECESSOR.
+        let stack_addr = unique_sized(0x200, 8);
+        let rsp = register_sized(0x20, 8);
+        let pcode = function(vec![
+            vec![
+                op(
+                    0x1000,
+                    PcodeOpcode::IntAdd,
+                    Some(stack_addr.clone()),
+                    vec![rsp.clone(), Varnode::constant(-8, 8)],
+                ),
+                op(
+                    0x1004,
+                    PcodeOpcode::Store,
+                    None,
+                    vec![Varnode::constant(3, 8), stack_addr, Varnode::constant(1, 4)],
+                ),
+                op(
+                    0x1008,
+                    PcodeOpcode::CBranch,
+                    None,
+                    vec![Varnode::constant(0x1000, 8), register_sized(4, 1)],
+                ),
+            ],
+            vec![op(0x1010, PcodeOpcode::Return, None, vec![])],
+        ]);
+        let successors = vec![vec![0, 1], vec![]];
+        let predecessors = vec![vec![0], vec![0]];
+        let options = MlilPreviewOptions {
+            is_64bit: true,
+            pointer_size: 8,
+            calling_convention: CallingConvention::SystemVAmd64,
+            cspec_stack_pointer_offset: Some(0x20),
+            ..MlilPreviewOptions::default()
+        };
+
+        let ssa = build_scalar_ssa_with_context(&pcode, &successors, &predecessors, &options, None);
+        validate_scalar_ssa_with_context(&pcode, &successors, &predecessors, &ssa, &options, None)
+            .unwrap();
+        let mem_phis = ssa
+            .memory_phis
+            .get(&0)
+            .expect("entry loop stack store should place memory phi in block 0");
+        assert!(!mem_phis.is_empty());
+        assert_eq!(
+            mem_phis[0]
+                .operands
+                .iter()
+                .map(|operand| operand.predecessor)
+                .collect::<Vec<_>>(),
+            vec![0, SSA_ENTRY_PREDECESSOR]
         );
     }
 }

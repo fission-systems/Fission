@@ -12,7 +12,7 @@
 
 use super::super::ssa_test_support::*;
 use super::*;
-use fission_midend_core::ir::{SsaDynamicGuardKind, SsaValueDefinition};
+use fission_midend_core::ir::{SSA_ENTRY_PREDECESSOR, SsaDynamicGuardKind, SsaValueDefinition};
 use std::collections::{BTreeMap, BTreeSet};
 
 struct Analysed {
@@ -23,8 +23,6 @@ struct Analysed {
     ranges: SsaLiveRanges,
 }
 
-/// `None` for a function this analysis declines (its entry block is a
-/// branch target).
 fn try_analyse_in(f: PcodeFunction, byte_order: ByteOrder) -> Option<Analysed> {
     let built = build_ssa(&f);
     let ranges = compute_ssa_live_ranges(
@@ -165,13 +163,25 @@ fn reachable_blocks(a: &Analysed) -> BTreeSet<usize> {
 /// Every position at which `value` is live, by brute force. A value nothing
 /// reads still occupies the position of its definition, as in the covers.
 fn brute_cover(a: &Analysed, value: SsaValueId) -> BTreeSet<Point> {
+    let reachable = reachable_blocks(a);
+    let entry_has_preds = a
+        .predecessors
+        .first()
+        .is_some_and(|p| p.iter().any(|pred| reachable.contains(pred)));
     let (def_block, def_position) = match a.ssa.values[value.0 as usize].definition {
-        SsaValueDefinition::Input => (0u32, 0u32),
+        SsaValueDefinition::Input => (
+            if entry_has_preds {
+                SSA_ENTRY_PREDECESSOR
+            } else {
+                0u32
+            },
+            0u32,
+        ),
         SsaValueDefinition::Phi { block } => (block, 0),
         SsaValueDefinition::Operation(site) => (site.block, definition_position(site.op)),
     };
     let mut live = BTreeSet::new();
-    for block in reachable_blocks(a) {
+    for block in reachable {
         for position in 0..a.block_end(block) {
             // Before its own definition in the defining block it does not exist.
             if block as u32 == def_block && position < def_position {
@@ -182,7 +192,7 @@ fn brute_cover(a: &Analysed, value: SsaValueId) -> BTreeSet<Point> {
             }
         }
     }
-    if live.is_empty() {
+    if live.is_empty() && def_block != SSA_ENTRY_PREDECESSOR {
         live.insert((def_block, def_position));
     }
     live
@@ -347,10 +357,11 @@ fn a_call_inside_a_loop_is_crossed_by_what_the_loop_carries() {
 }
 
 #[test]
-fn a_function_whose_entry_block_is_a_branch_target_is_declined() {
+fn entry_block_branch_target_receives_caller_phi_and_full_loop_covers() {
     // b0: t1 = i; i = i + 1; if (r8) goto b0
-    // The SSA binds the read of i to the function's input on every trip: the
-    // entry block gets no phi for the caller's edge. No facts are built on it.
+    // Entry block is a loop header: `i` gets a block-0 phi joining the caller's
+    // input (along SSA_ENTRY_PREDECESSOR) with the back-edge add output, and
+    // read-only input `r8`'s live cover wraps all the way around b0.
     let f = func(vec![
         vec![
             copy(uni(T1, 4), reg(I, 4)),
@@ -359,12 +370,44 @@ fn a_function_whose_entry_block_is_a_branch_target_is_declined() {
         ],
         vec![ret()],
     ]);
-    let built = build_ssa(&f);
-    assert!(
-        !built.ssa.phis.contains_key(&0),
-        "the gap this guards against"
+    let a = analyse_in(f, ByteOrder::Little);
+    let phi = a
+        .ssa
+        .phis
+        .get(&0)
+        .and_then(|phis| phis.iter().find(|phi| phi.storage.offset == I))
+        .expect("block 0 should receive phi for loop-carried register i");
+    assert_eq!(
+        phi.operands
+            .iter()
+            .map(|operand| operand.predecessor)
+            .collect::<Vec<_>>(),
+        vec![0, SSA_ENTRY_PREDECESSOR]
     );
-    assert!(try_analyse_in(f, ByteOrder::Little).is_none());
+    assert_eq!(
+        a.ssa.operation_inputs[&SsaUseSite {
+            block: 0,
+            op: 0,
+            input: 0
+        }][0]
+            .value,
+        phi.output
+    );
+    let r8_input = a
+        .ssa
+        .inputs
+        .iter()
+        .find(|(storage, _)| storage.offset == 8)
+        .map(|(_, id)| *id)
+        .expect("r8 input");
+    assert_eq!(
+        points_of(a.ranges.value_cover(r8_input)),
+        brute_cover(&a, r8_input)
+    );
+    assert_eq!(
+        points_of(a.ranges.value_cover(phi.output)),
+        brute_cover(&a, phi.output)
+    );
 }
 
 #[test]
@@ -787,7 +830,9 @@ fn barrier_crossings_agree_with_availability_and_with_execution() {
         for phis in a.ssa.phis.values() {
             for phi in phis {
                 for operand in &phi.operands {
-                    if !availability.held_at_exit(operand.predecessor as usize, operand.value) {
+                    if operand.predecessor != SSA_ENTRY_PREDECESSOR
+                        && !availability.held_at_exit(operand.predecessor as usize, operand.value)
+                    {
                         lost.insert(operand.value);
                     }
                 }

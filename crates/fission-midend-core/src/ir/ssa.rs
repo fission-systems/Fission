@@ -70,6 +70,10 @@ pub struct SsaPhiOperand {
     pub value: SsaValueId,
 }
 
+/// Virtual predecessor index denoting the caller's entry edge into block 0
+/// when entry block 0 is also a CFG branch target.
+pub const SSA_ENTRY_PREDECESSOR: u32 = u32::MAX;
+
 /// One disjoint SSA value participating in a wider P-code varnode access.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SsaAccessPiece {
