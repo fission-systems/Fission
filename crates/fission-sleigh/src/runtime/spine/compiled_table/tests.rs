@@ -369,6 +369,61 @@ fn fid_full_hash_matches_ghidra_exactly_for_sib_addressing() {
     assert_eq!(hashes.full_hash, 0xf66301fb4931933a);
 }
 
+/// A walked constructor's fixed facts are computed once and shared: the spec
+/// of the handle it exports is the same allocation on every decode, and its
+/// construct nodes are allocated at their final size instead of regrown.
+/// Each of these was a heap allocation per constructor of every decode.
+#[test]
+fn walked_constructors_reuse_their_fixed_facts_across_decodes() {
+    fn exports(
+        state: &spine::RuntimeConstructState,
+        out: &mut Vec<std::sync::Arc<CompiledOperandSpec>>,
+    ) {
+        assert_eq!(
+            state.construct_nodes.capacity(),
+            state.construct_nodes.len(),
+            "{}: construct nodes were regrown",
+            state.constructor.mnemonic
+        );
+        if let Some(handle) = &state.exported_handle {
+            out.push(std::sync::Arc::clone(&handle.spec));
+        }
+        for handle in &state.handles {
+            if let Some(sub) = &handle.subtable_state {
+                exports(sub, out);
+            }
+        }
+    }
+    let compiled = compile_x86_64_frontend().expect("compile frontend");
+    // mov rax, [rbx + rcx*4 + 0x10]; add eax, 7; call rel32
+    for bytes in [
+        &[0x48, 0x8b, 0x44, 0x8b, 0x10][..],
+        &[0x83, 0xc0, 0x07],
+        &[0xe8, 0, 0, 0, 0],
+    ] {
+        let (mut first, mut second) = (Vec::new(), Vec::new());
+        exports(
+            &decode_instruction_raw_state(&compiled, bytes, 0x1000).unwrap(),
+            &mut first,
+        );
+        exports(
+            &decode_instruction_raw_state(&compiled, bytes, 0x1000).unwrap(),
+            &mut second,
+        );
+        assert!(
+            !first.is_empty(),
+            "{bytes:02x?}: no constructor exported a handle"
+        );
+        assert_eq!(first, second);
+        for (a, b) in first.iter().zip(&second) {
+            assert!(
+                std::sync::Arc::ptr_eq(a, b),
+                "{bytes:02x?}: export spec rebuilt"
+            );
+        }
+    }
+}
+
 #[test]
 fn generated_runtime_decodes_mov_imm64_without_compatibility_lift() {
     require_packaged_ghidra_sla!();

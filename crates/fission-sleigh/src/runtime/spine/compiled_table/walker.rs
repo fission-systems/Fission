@@ -11,7 +11,6 @@ struct OperandExtent {
 struct DecodePool {
     handles: Vec<Option<RuntimeHandle>>,
     operand_extents: Vec<Option<OperandExtent>>,
-    handle_reference_bitmap: Vec<bool>,
 }
 
 /// Shared root-instruction fallthrough for `inst_next` (RIP-relative).
@@ -229,20 +228,17 @@ fn bind_instruction_with_inst_next<'a>(
 pub(super) struct PoolGuard {
     handles: Vec<Option<RuntimeHandle>>,
     operand_extents: Vec<Option<OperandExtent>>,
-    handle_reference_bitmap: Vec<bool>,
 }
 
 impl Drop for PoolGuard {
     fn drop(&mut self) {
         let handles = std::mem::take(&mut self.handles);
         let operand_extents = std::mem::take(&mut self.operand_extents);
-        let handle_reference_bitmap = std::mem::take(&mut self.handle_reference_bitmap);
 
         DECODE_POOL.with(|pool| {
             pool.borrow_mut().push(DecodePool {
                 handles,
                 operand_extents,
-                handle_reference_bitmap,
             });
         });
     }
@@ -258,6 +254,8 @@ pub(super) struct CompiledParserWalker<'a, 'b> {
     context_known_mask: ContextWords,
     cursor: usize,
     pool_guard: PoolGuard,
+    /// Which operand handles the constructor's template references.
+    handle_references: &'a [bool],
     walker: spine::RuntimeParserWalker,
     /// Root fallthrough estimate for `inst_next` (shared with nested walkers).
     inst_next_shared: Rc<InstNextShared>,
@@ -592,7 +590,6 @@ impl<'a, 'b> CompiledParserWalker<'a, 'b> {
             .unwrap_or_else(|| DecodePool {
                 handles: Vec::new(),
                 operand_extents: Vec::new(),
-                handle_reference_bitmap: Vec::new(),
             });
 
         let target_len = selection.constructor.constructor_template.handles.len();
@@ -603,10 +600,26 @@ impl<'a, 'b> CompiledParserWalker<'a, 'b> {
         pool_item.operand_extents.clear();
         pool_item.operand_extents.resize(target_len, None);
 
-        constructor_template_handle_reference_bitmap(
-            &selection.constructor.constructor_template,
-            &mut pool_item.handle_reference_bitmap,
-        )?;
+        // Fixed per constructor, so computed on its first walk and kept. A
+        // failure is not kept: it is computed again here to report it.
+        let handle_references = match selection.constructor.handle_references.get_or_init(|| {
+            let mut refs = Vec::new();
+            constructor_template_handle_reference_bitmap(
+                &selection.constructor.constructor_template,
+                &mut refs,
+            )
+            .ok()
+            .map(|()| refs.into())
+        }) {
+            Some(refs) => &refs[..],
+            None => {
+                constructor_template_handle_reference_bitmap(
+                    &selection.constructor.constructor_template,
+                    &mut Vec::new(),
+                )?;
+                bail!("handle reference bitmap failed once but not again")
+            }
+        };
 
         let (inst_next_shared, owns_inst_next) = if let Some(shared) = parent_inst_next {
             (shared, false)
@@ -643,9 +656,9 @@ impl<'a, 'b> CompiledParserWalker<'a, 'b> {
             pool_guard: PoolGuard {
                 handles: pool_item.handles,
                 operand_extents: pool_item.operand_extents,
-                handle_reference_bitmap: pool_item.handle_reference_bitmap,
             },
-            walker: spine::RuntimeParserWalker::new(ctx.cursor, opcode_len),
+            handle_references,
+            walker: spine::RuntimeParserWalker::new(ctx.cursor, opcode_len, target_len),
             inst_next_shared,
             owns_inst_next,
             depth,
@@ -808,14 +821,18 @@ impl<'a, 'b> CompiledParserWalker<'a, 'b> {
         let value = self
             .display_operand_from_exported_display_template(handles)
             .transpose()?;
-        Ok(Some(RuntimeHandle {
-            operand_index: usize::MAX,
-            spec: CompiledOperandSpec::SubtableEvaluation {
-                table_name: self.selection.constructor.source.clone(),
+        let constructor = self.selection.constructor;
+        let spec = constructor.export_handle_spec.get_or_init(|| {
+            CompiledOperandSpec::SubtableEvaluation {
+                table_name: constructor.source.clone(),
                 reloffset: 0,
                 offsetbase: -1,
             }
-            .into(),
+            .into()
+        });
+        Ok(Some(RuntimeHandle {
+            operand_index: usize::MAX,
+            spec: std::sync::Arc::clone(spec),
             fixed,
             debug_value: value,
             subtable_state: None,
@@ -826,31 +843,35 @@ impl<'a, 'b> CompiledParserWalker<'a, 'b> {
         &self,
         handles: &[RuntimeHandle],
     ) -> Option<Result<BoundOperand>> {
+        // The value of the one distinct displayed operand that has one; none
+        // when no operand or more than one distinct operand has a value.
         let template = &self.selection.constructor.display_template;
-        let mut operand_indices = if let Some(flowthru_index) = template.flowthru_operand_index {
-            vec![flowthru_index]
-        } else {
+        let flowthru = template.flowthru_operand_index;
+        let displayed = flowthru.into_iter().chain(
             template
                 .pieces
                 .iter()
+                .filter(|_| flowthru.is_none())
                 .filter_map(|piece| match piece {
                     crate::compiler::CompiledDisplayPiece::OperandRef(index) => Some(*index),
                     crate::compiler::CompiledDisplayPiece::Literal(_) => None,
-                })
-                .collect::<Vec<_>>()
-        };
-        operand_indices.sort_unstable();
-        operand_indices.dedup();
-        let mut referenced_values = operand_indices
-            .into_iter()
-            .filter_map(|index| handles.get(index))
-            .filter_map(|handle| handle.debug_value.clone())
-            .collect::<Vec<_>>();
-        if referenced_values.len() == 1 {
-            Some(Ok(referenced_values.remove(0)))
-        } else {
-            None
+                }),
+        );
+        let mut found: Option<(usize, &BoundOperand)> = None;
+        for index in displayed {
+            let Some(value) = handles
+                .get(index)
+                .and_then(|handle| handle.debug_value.as_ref())
+            else {
+                continue;
+            };
+            match found {
+                None => found = Some((index, value)),
+                Some((seen, _)) if seen == index => {}
+                Some(_) => return None,
+            }
         }
+        found.map(|(_, value)| Ok(value.clone()))
     }
 
     fn fixed_handle_from_handle_tpl(
@@ -1458,7 +1479,7 @@ impl<'a, 'b> CompiledParserWalker<'a, 'b> {
                     Some(exported) => exported,
                     None => {
                         if constructor_template_references_handle(
-                            &self.handle_reference_bitmap,
+                            self.handle_references,
                             template.operand_index,
                         )? {
                             bail!(
@@ -2583,6 +2604,8 @@ mod operand_expression_borrow_tests {
         );
         let constructor = std::sync::Arc::new(CompiledExecutableConstructor {
             consumes_sequential_operand_bytes: Default::default(),
+            handle_references: Default::default(),
+            export_handle_spec: Default::default(),
             constructor_id: 9999,
             sla_identity: None,
             sla_decode_status: CompiledSlaDecodeStatus::Decoded,

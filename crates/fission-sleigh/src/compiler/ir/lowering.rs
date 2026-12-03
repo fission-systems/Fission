@@ -357,6 +357,8 @@ fn executable_constructor_from_sla_template(
     let decode_failed = sla_template.decode_status != CompiledSlaDecodeStatus::Decoded;
     CompiledExecutableConstructor {
         consumes_sequential_operand_bytes: Default::default(),
+        handle_references: Default::default(),
+        export_handle_spec: Default::default(),
         constructor_id: sla_template.id,
         sla_identity: Some(CompiledSlaConstructorIdentity {
             subtable_id: sla_template.subtable_id,
@@ -816,6 +818,8 @@ impl Collector {
 
         Some(CompiledExecutableConstructor {
             consumes_sequential_operand_bytes: Default::default(),
+            handle_references: Default::default(),
+            export_handle_spec: Default::default(),
             constructor_id: u32::MAX,
             sla_identity: None,
             sla_decode_status: CompiledSlaDecodeStatus::Unsupported,
