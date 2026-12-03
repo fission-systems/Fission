@@ -14,12 +14,14 @@ Arm ARM (DDI 0487), pseudocode of each instruction:
   element active, C = NOT last element active, V = 0 (`NZCV = PredTest(...)` in the
   operation). Upstream lifted only the predicate and left NZCV from an earlier
   instruction, so a loop branching on b.first / b.last tested a stale flag. Element e is
-  active when every earlier element is and `first + e` compares true with `limit` in
-  unbounded integers, so the active prefix has length min(distance, lanes) for `<`
+  active when every earlier element is and `first + e` compares true with `limit`, so
+  (away from the maximum limit) the active prefix has length min(distance, lanes) for `<`
   (distance = limit - first) and min(distance + 1, lanes) for `<=`; the last element is
   active exactly when that count reaches the lane count, which `SVE_cntb` (all lanes,
-  mul 1) divided by the element size gives. The distance is compared rather than
-  incremented, so a bound at the top of the scalar width does not wrap.
+  mul 1) divided by the element size gives. The pseudocode's `operand1 = operand1 + 1`
+  wraps at the scalar width, so for LS/LE with limit = UINT_MAX / INT_MAX every compare
+  stays true: all lanes active, NZCV = 1000 (`atmax`). The distance is compared
+  rather than incremented, so no other case depends on the wrap.
 * EOR3 (SVE2, unpredicated): `Zdn = Zdn EOR Zm EOR Zk`. Upstream 12.2 has no SVE2, so the
   word is undecoded and the function stops there. Only EOR3 is added (new
   AARCH64sve2.sinc, included after AARCH64instructions.sinc by the three slaspecs).
@@ -32,7 +34,7 @@ Arm ARM (DDI 0487), pseudocode of each instruction:
   bits are not). The x30/sp forms, RETAA/RETAB and the authenticating branches and loads
   stay empty. This is a modelling choice, not a hardware result: an Apple M4 does change
   the register, with a key the process owns.
-* CASP Xs, Xs+1, Xt, Xt+1: with Rs or Rt = 30 the second register of the pair is R31 =
+* CASP Xs, Xs+1, Xt, Xt+1 (and the W form): with Rs or Rt = 30 the second register of the pair is R31 =
   XZR: it reads as zero and a write to it is discarded. The attached `xzr` varnode was
   read and written as a real register instead.
 
@@ -90,12 +92,15 @@ def sve(text):
     )
     # WHILE*
     macros = ""
-    for name, cmp_, extra in [
-        ("lo", "<", ""),
-        ("ls", "<=", " - 1"),
-        ("lt", "s<", ""),
-        ("le", "s<=", " - 1"),
+    for name, cmp_, extra, atmax in [
+        ("lo", "<", "", ""),
+        ("ls", "<=", " - 1", "\tlocal atmax = (limit + 1) == 0;\n"),
+        ("lt", "s<", "", ""),
+        ("le", "s<=", " - 1", "\tlocal inc = limit + 1;\n\tlocal atmax = inc s< limit;\n"),
     ]:
+        last = "(zext(distance) < ((bytes >> size)" + extra + "))"
+        if atmax:
+            last = "(!atmax && " + last + ")"
         macros += (
             f"macro sveWhile{name}(pd, first, limit, size) {{\n"
             f"\tpd = SVE_while{name}(first, limit, size);\n"
@@ -103,20 +108,25 @@ def sve(text):
             "\tZR = !NG;\n"
             "\tlocal bytes:8 = SVE_cntb(0x1f:1, 1:1);\n"
             "\tlocal distance = limit - first;\n"
-            f"\tCY = ZR || (zext(distance) < ((bytes >> size){extra}));\n"
+            + atmax
+            + f"\tCY = ZR || {last};\n"
             "\tOV = 0;\n"
             "}\n\n"
         )
-    macros = (
+    header = (
         "# PredTest flags of WHILE*: N first lane active, Z none active, C last lane not\n"
         "# active, V clear. The active lanes are a prefix: compare its length with the\n"
-        "# lane count instead of incrementing a bound that could wrap at the scalar width.\n"
-        + macros
+        "# lane count. For <= the pseudocode's `operand1 + 1` wraps at the scalar width, so\n"
+        "# with limit at the maximum every lane is active (atmax).\n"
     )
+    macros = header + macros
     first_while = "# whilele_p_p_rr.xml: WHILELE variant SVE\n"
-    if "macro sveWhilelo" not in text:
-        assert text.count(first_while) == 2
-        text = text.replace(first_while, macros + first_while, 1)
+    if "macro sveWhilelo" in text:
+        a = text.index("# PredTest flags of WHILE*")
+        b = text.index(first_while)
+        text = text[:a] + text[b:]
+    assert text.count(first_while) == 2
+    text = text.replace(first_while, macros + first_while, 1)
     for name in ("lo", "ls", "lt", "le"):
         for reg in ("GPR64", "GPR32"):
             text = sub1(
@@ -152,13 +162,7 @@ is b_3031=0b01 & b_2329=0b0010000 & b_21=1 & b_1014=0b11111 & b_16=0 & b_00=0 & 
 	aa_Xss = tmp_dd;
 }
 """
-CASP_NEW = """# Rs+1 / Rt+1 is R31 = XZR for Rs / Rt = 30: it reads as zero and a write is discarded.
-Xs_pair2: aa_Xss is aa_Xss { export aa_Xss; }
-Xs_pair2: xzr is aa_Xss=30 & xzr { tmp:8 = 0; export tmp; }
-Xt_pair2: aa_Xtt is aa_Xtt { export aa_Xtt; }
-Xt_pair2: xzr is aa_Xtt=30 & xzr { export 0:8; }
-
-:casp^cas_var aa_Xs, Xs_pair2, aa_Xt, Xt_pair2, [Rn_GPR64xsp]
+CASP_NEW = """:casp^cas_var aa_Xs, Xs_pair2, aa_Xt, Xt_pair2, [Rn_GPR64xsp]
 is b_3031=0b01 & b_2329=0b0010000 & b_21=1 & b_1014=0b11111 & b_16=0 & b_00=0 & cas_var & aa_Xs & Xs_pair2 & aa_Xt & Xt_pair2 & Rn_GPR64xsp
 {
 	local tmp_s:8 = aa_Xs;
@@ -183,6 +187,39 @@ is b_3031=0b01 & b_2329=0b0010000 & b_21=1 & b_1014=0b11111 & b_16=0 & b_00=0 & 
 	Xs_pair2 = tmp_dd;
 }
 """
+
+CASPW_OLD_HEAD = """:casp^cas_var aa_Ws, aa_Wss, aa_Wt, aa_Wtt, [Rn_GPR64xsp]
+is b_3031=0b00 & b_2329=0b0010000 & b_21=1 & b_1014=0b11111 & b_16=0 & b_00=0 & cas_var & aa_Ws & aa_Wss & aa_Wt & aa_Wtt & Rn_GPR64xsp & aa_Xs & aa_Xss
+{"""
+CASPW_NEW_HEAD = """# Rs+1 / Rt+1 is R31 = XZR for Rs / Rt = 30: it reads as zero and a write is discarded.
+Xs_pair2: aa_Xss is aa_Xss { export aa_Xss; }
+Xs_pair2: xzr is aa_Xss=30 & xzr { tmp:8 = 0; export tmp; }
+Xt_pair2: aa_Xtt is aa_Xtt { export aa_Xtt; }
+Xt_pair2: xzr is aa_Xtt=30 & xzr { export 0:8; }
+
+# (the W form uses the X tables for its writeback, so they come first)
+# Rs+1 / Rt+1 is R31 for Rs / Rt = 30: WZR reads zero and the X[s+1] writeback is dropped.
+Ws_pair2: aa_Wss is aa_Wss { export aa_Wss; }
+Ws_pair2: wzr is aa_Wss=30 & wzr { export 0:4; }
+Wt_pair2: aa_Wtt is aa_Wtt { export aa_Wtt; }
+Wt_pair2: wzr is aa_Wtt=30 & wzr { export 0:4; }
+
+:casp^cas_var aa_Ws, Ws_pair2, aa_Wt, Wt_pair2, [Rn_GPR64xsp]
+is b_3031=0b00 & b_2329=0b0010000 & b_21=1 & b_1014=0b11111 & b_16=0 & b_00=0 & cas_var & aa_Ws & Ws_pair2 & aa_Wt & Wt_pair2 & Rn_GPR64xsp & aa_Xs & Xs_pair2
+{"""
+
+
+def caspw(t):
+    if CASPW_NEW_HEAD in t:
+        return t
+    a = t.index(CASPW_OLD_HEAD)
+    b = t.index("\n}\n", a) + 3
+    body = t[a + len(CASPW_OLD_HEAD) : b]
+    body = body.replace("zext(aa_Wss)", "zext(Ws_pair2)").replace("zext(aa_Wtt)", "zext(Wt_pair2)")
+    body = body.replace("aa_Xss =", "Xs_pair2 =")
+    assert "aa_Wss" not in body and "aa_Xss" not in body
+    return t[:a] + CASPW_NEW_HEAD + body + t[b:]
+
 
 SVE2 = """# eor3_z_zzz: EOR3 (vectors, unpredicated) variant SVE2
 # PATTERN x04203800/mask=xffe0fc00
@@ -227,6 +264,7 @@ def main():
     if CASP_NEW not in t:
         assert t.count(CASP_OLD) == 1
         t = t.replace(CASP_OLD, CASP_NEW)
+    t = caspw(t)
     p.write_text(t)
     (d / "AARCH64sve2.sinc").write_text(SVE2)
     for name in ("AARCH64.slaspec", "AARCH64BE.slaspec", "AARCH64_AppleSilicon.slaspec"):

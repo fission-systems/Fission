@@ -3,8 +3,8 @@
   "files": [
     {
       "path": "utils/sleigh-specs/README.md",
-      "sha256": "3f1618c358b6c7635c528c4e84d1f303aa5809bdbc1c6a6f3802ad1c1634d5de",
-      "size": 20925,
+      "sha256": "d68696361461fb1f2a4178c11f14fcce431fe706917c37b4352dd6f67eab0d80",
+      "size": 21190,
       "source_path": "local migration note"
     },
     {
@@ -93,20 +93,20 @@
     },
     {
       "path": "utils/sleigh-specs/compiled/AARCH64/AARCH64.sla",
-      "sha256": "ed0206a33526ae26fff0cac02856c7ecb6a2afd2e9f8ce3ae92d73df9149aab0",
-      "size": 634284,
+      "sha256": "dbb565cc6f40be1495c1d8e625c0fd62c98fcd7a49ed6e582a5db1ed711b58ce",
+      "size": 634556,
       "source_path": "vendor/ghidra/ghidra_12.2_PUBLIC/Ghidra/Processors (Ghidra 12.2 compiled .sla snapshot)"
     },
     {
       "path": "utils/sleigh-specs/compiled/AARCH64/AARCH64BE.sla",
-      "sha256": "790158c0fbddd9e5b098fb760e783306e011c4e5ff6b98078c95168a8d91c080",
-      "size": 642376,
+      "sha256": "32307ce466f756a6cbf9b989f55a64855df930293ee4fad9692c5467edd205db",
+      "size": 642611,
       "source_path": "vendor/ghidra/ghidra_12.2_PUBLIC/Ghidra/Processors (Ghidra 12.2 compiled .sla snapshot)"
     },
     {
       "path": "utils/sleigh-specs/compiled/AARCH64/AARCH64_AppleSilicon.sla",
-      "sha256": "322e13e8ca7a80449ba84859c8c724c8b80af51d8e4d398b158943ab390e8332",
-      "size": 636798,
+      "sha256": "02d2ea00ee6d74492dd818f9207a3b838e8cf897e45d391c6cc5653c1e163955",
+      "size": 637101,
       "source_path": "vendor/ghidra/ghidra_12.2_PUBLIC/Ghidra/Processors (Ghidra 12.2 compiled .sla snapshot)"
     },
     {
@@ -1209,8 +1209,8 @@
     },
     {
       "path": "utils/sleigh-specs/languages/AARCH64/AARCH64base.sinc",
-      "sha256": "c4e5c03c70d809f61e84ee15da2862d51014824e04ec783d4ad47b2a1760d167",
-      "size": 368927,
+      "sha256": "9ca7fb0fd0e6a7b98636cd1011e54d440aa21f7cb92c2217f1be942ce910b8da",
+      "size": 369302,
       "source_path": "vendor/ghidra/ghidra_12.2_PUBLIC/Ghidra/Processors/AARCH64/data/languages/AARCH64base.sinc"
     },
     {
@@ -1233,8 +1233,8 @@
     },
     {
       "path": "utils/sleigh-specs/languages/AARCH64/AARCH64sve.sinc",
-      "sha256": "d3c64d1f3196fadb68d6220852a465af79b1b2fbdd03706a1d5c6cb8314a8349",
-      "size": 315234,
+      "sha256": "0806387bfed5286b387568893bcd2e56f3d129e8ee3e8d39d6bbd0f01d6411e9",
+      "size": 315403,
       "source_path": "crates/fission-sleigh/specs/languages/AARCH64/AARCH64sve.sinc"
     },
     {

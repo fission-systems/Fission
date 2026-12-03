@@ -7301,7 +7301,8 @@ is sve_b_2431=0b00000101 & sve_size_2223 & sve_b_21=1 & sve_zm_1620 & sve_b_1315
 
 # PredTest flags of WHILE*: N first lane active, Z none active, C last lane not
 # active, V clear. The active lanes are a prefix: compare its length with the
-# lane count instead of incrementing a bound that could wrap at the scalar width.
+# lane count. For <= the pseudocode's `operand1 + 1` wraps at the scalar width, so
+# with limit at the maximum every lane is active (atmax).
 macro sveWhilelo(pd, first, limit, size) {
 	pd = SVE_whilelo(first, limit, size);
 	NG = first < limit;
@@ -7318,7 +7319,8 @@ macro sveWhilels(pd, first, limit, size) {
 	ZR = !NG;
 	local bytes:8 = SVE_cntb(0x1f:1, 1:1);
 	local distance = limit - first;
-	CY = ZR || (zext(distance) < ((bytes >> size) - 1));
+	local atmax = (limit + 1) == 0;
+	CY = ZR || (!atmax && (zext(distance) < ((bytes >> size) - 1)));
 	OV = 0;
 }
 
@@ -7338,7 +7340,9 @@ macro sveWhilele(pd, first, limit, size) {
 	ZR = !NG;
 	local bytes:8 = SVE_cntb(0x1f:1, 1:1);
 	local distance = limit - first;
-	CY = ZR || (zext(distance) < ((bytes >> size) - 1));
+	local inc = limit + 1;
+	local atmax = inc s< limit;
+	CY = ZR || (!atmax && (zext(distance) < ((bytes >> size) - 1)));
 	OV = 0;
 }
 

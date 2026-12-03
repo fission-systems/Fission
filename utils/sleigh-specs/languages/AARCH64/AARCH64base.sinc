@@ -1029,15 +1029,28 @@ is b_3031=0b01 & b_2329=0b0010001 & b_21=1 & b_1014=0b11111 & cas_var & aa_Wt & 
 
 # CASP{,A,AL,L} size=0b00 (b_3031)
 
-:casp^cas_var aa_Ws, aa_Wss, aa_Wt, aa_Wtt, [Rn_GPR64xsp]
-is b_3031=0b00 & b_2329=0b0010000 & b_21=1 & b_1014=0b11111 & b_16=0 & b_00=0 & cas_var & aa_Ws & aa_Wss & aa_Wt & aa_Wtt & Rn_GPR64xsp & aa_Xs & aa_Xss
+# Rs+1 / Rt+1 is R31 = XZR for Rs / Rt = 30: it reads as zero and a write is discarded.
+Xs_pair2: aa_Xss is aa_Xss { export aa_Xss; }
+Xs_pair2: xzr is aa_Xss=30 & xzr { tmp:8 = 0; export tmp; }
+Xt_pair2: aa_Xtt is aa_Xtt { export aa_Xtt; }
+Xt_pair2: xzr is aa_Xtt=30 & xzr { export 0:8; }
+
+# (the W form uses the X tables for its writeback, so they come first)
+# Rs+1 / Rt+1 is R31 for Rs / Rt = 30: WZR reads zero and the X[s+1] writeback is dropped.
+Ws_pair2: aa_Wss is aa_Wss { export aa_Wss; }
+Ws_pair2: wzr is aa_Wss=30 & wzr { export 0:4; }
+Wt_pair2: aa_Wtt is aa_Wtt { export aa_Wtt; }
+Wt_pair2: wzr is aa_Wtt=30 & wzr { export 0:4; }
+
+:casp^cas_var aa_Ws, Ws_pair2, aa_Wt, Wt_pair2, [Rn_GPR64xsp]
+is b_3031=0b00 & b_2329=0b0010000 & b_21=1 & b_1014=0b11111 & b_16=0 & b_00=0 & cas_var & aa_Ws & Ws_pair2 & aa_Wt & Wt_pair2 & Rn_GPR64xsp & aa_Xs & Xs_pair2
 {
 @if DATA_ENDIAN == "big"
-	comparevalue:8 = (zext(aa_Ws) << 32) | zext(aa_Wss);
-	newvalue:8 = (zext(aa_Wt) << 32) | zext(aa_Wtt);
+	comparevalue:8 = (zext(aa_Ws) << 32) | zext(Ws_pair2);
+	newvalue:8 = (zext(aa_Wt) << 32) | zext(Wt_pair2);
 @else
-	comparevalue:8 = (zext(aa_Wss) << 32) | zext(aa_Ws);
-	newvalue:8 = (zext(aa_Wtt) << 32) | zext(aa_Wt);
+	comparevalue:8 = (zext(Ws_pair2) << 32) | zext(aa_Ws);
+	newvalue:8 = (zext(Wt_pair2) << 32) | zext(aa_Wt);
 @endif
 	data:8 = *:8 Rn_GPR64xsp;
 	if (data != comparevalue) goto <skip>;
@@ -1045,10 +1058,10 @@ is b_3031=0b00 & b_2329=0b0010000 & b_21=1 & b_1014=0b11111 & b_16=0 & b_00=0 & 
 <skip>
 @if DATA_ENDIAN == "big"
 	aa_Xs = data >> 32;
-	aa_Xss = zext(data:4);
+	Xs_pair2 = zext(data:4);
 @else
 	aa_Xs = zext(data:4);
-	aa_Xss = data >> 32;
+	Xs_pair2 = data >> 32;
 @endif
 }
 
@@ -1057,12 +1070,6 @@ is b_3031=0b00 & b_2329=0b0010000 & b_21=1 & b_1014=0b11111 & b_16=0 & b_00=0 & 
 # AUNIT --inst x48207c00/mask=xffa17c01 --status nomem
 
 # CASP{,A,AL,L} size=0b01 (b_3031)
-
-# Rs+1 / Rt+1 is R31 = XZR for Rs / Rt = 30: it reads as zero and a write is discarded.
-Xs_pair2: aa_Xss is aa_Xss { export aa_Xss; }
-Xs_pair2: xzr is aa_Xss=30 & xzr { tmp:8 = 0; export tmp; }
-Xt_pair2: aa_Xtt is aa_Xtt { export aa_Xtt; }
-Xt_pair2: xzr is aa_Xtt=30 & xzr { export 0:8; }
 
 :casp^cas_var aa_Xs, Xs_pair2, aa_Xt, Xt_pair2, [Rn_GPR64xsp]
 is b_3031=0b01 & b_2329=0b0010000 & b_21=1 & b_1014=0b11111 & b_16=0 & b_00=0 & cas_var & aa_Xs & Xs_pair2 & aa_Xt & Xt_pair2 & Rn_GPR64xsp

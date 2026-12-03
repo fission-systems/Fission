@@ -222,19 +222,21 @@ each is recorded in `MANIFEST.sha256.json` (`source_path`).
   destination to their user op (it is not an input: `X[d] = count * imm`, Pg/Z zeroes);
   `WHILELO`/`WHILELS`/`WHILELT`/`WHILELE` set NZCV as `PredTest` does (N first lane
   active, Z none, C last lane not active, V clear; the active prefix is compared with the
-  lane count so a bound at the top of the scalar width does not wrap) where upstream left
-  the flags of an earlier instruction; SVE2 `EOR3` (`Zdn = Zdn ^ Zm ^ Zk`), absent from
+  lane count. For LS/LE the pseudocode's `operand1 + 1` wraps at the scalar width, so with
+  limit = UINT_MAX / INT_MAX every compare holds, every lane is active and NZCV = 1000)
+  where upstream left the flags of an earlier instruction; SVE2 `EOR3` (`Zdn = Zdn ^ Zm ^ Zk`), absent from
   12.2, is a new constructor in `AARCH64sve2.sinc` (included after
-  `AARCH64instructions.sinc`; only EOR3 so far). The 64-bit `CASP` pair ending in XZR
-  (`Rs` or `Rt` = 30) reads zero for `X[31]` and discards its writeback instead of using the
+  `AARCH64instructions.sinc`; only EOR3 so far). The `CASP` pair (64- and 32-bit) ending in
+  XZR/WZR (`Rs` or `Rt` = 30) reads zero for `X[31]` and discards its writeback instead of using the
   `xzr` varnode as a register (an Apple M4 stores the new pair; upstream did not, found by
   a curated native-differential case). `AARCH64_base_PACoptions.sinc`: with ShowPAC=0 each
   `PAC*`/`AUT*` (register and Z forms), `*1716`, `XPACI` and `XPACD` copies its register
   onto itself instead of lifting no p-code, so a function whose only write to x0 is one
   no longer decompiles as `void f(void)`; a modelling choice (the PAC bits are not
   modelled; hardware changes the register), not a hardware result. Re-apply with
-  `scripts/sleigh/apply_aarch64_sve_dataflow_and_while_flags.py`. Not changed: the other
-  `LD1*` and `DUP` element sizes keep their old-destination argument; the other `WHILE*`
+  `scripts/sleigh/apply_aarch64_sve_dataflow_and_while_flags.py`. Not changed: the B/H/D
+  sizes of `DUP` and of every `LD1*` (and the `LD1W` gather and `.D` forms) keep their
+  old-destination argument; the other `WHILE*`
   families (`WHILEGE`, SVE2) do not exist in 12.2.
 - `ARM/ARM.sinc`, `ARMinstructions.sinc`, `ARMTHUMBinstructions.sinc`, `ARMneon.sinc` (and the
   sixteen compiled `ARM*.sla`): `VCMP`/`VCMPE` set C for unordered operands (FPCompare gives
@@ -253,7 +255,8 @@ each is recorded in `MANIFEST.sha256.json` (`source_path`).
   call through the unassigned LR) unless `LRset` marks an indirect call. Evidence: Arm ARM
   pseudocode (A32/Thumb cannot run natively on the host); each has a lift test. Re-apply
   with `scripts/sleigh/apply_arm_architectural_state_and_coprocessor.py`. Not changed:
-  `CDP`, `LDC`, `STC`, `MCRR` and `MRRC` still pass their `cr` pseudo-registers.
+  `CDP`, `LDC`, `STC`, `MCRR` and `MRRC` still pass their `cr` pseudo-registers, and the
+  Thumb A-profile `mrs Rd, apsr` keeps upstream's lift (only the A32 `MRS` was changed).
 - `Toy/` is from the Ghidra source tree (it has no `data/languages` in the release) and
   has no compiled `.sla`.
 

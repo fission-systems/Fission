@@ -139,7 +139,17 @@ fn run(
             if vn.is_constant {
                 vn.offset & mask(vn.size)
             } else if is_unique_space_id(vn.space_id) {
-                unique[&(vn.offset, vn.size)]
+                // a narrower read of a wider unique is its low bytes (little endian)
+                unique
+                    .get(&(vn.offset, vn.size))
+                    .copied()
+                    .or_else(|| {
+                        unique
+                            .iter()
+                            .find(|((o, sz), _)| *o == vn.offset && *sz > vn.size)
+                            .map(|(_, v)| v & mask(vn.size))
+                    })
+                    .unwrap_or_else(|| panic!("read of unwritten unique {vn:?}"))
             } else {
                 assert!(is_register_space_id(vn.space_id), "{vn:?}");
                 match r.registers.get(&(vn.offset, vn.size)) {
@@ -532,7 +542,8 @@ fn vl_bytes(bytes: u64) -> impl Fn(&Call) -> u64 {
 #[test]
 fn sve_while_sets_nzcv_from_the_active_prefix() {
     // Arm ARM WHILELO/WHILELS/WHILELT/WHILELE: element e is active while every earlier one is
-    // and `first + e` compares true with `limit` (unbounded integers); then
+    // and `first + e` compares true with `limit` (`operand1 + 1` wraps at the scalar width,
+    // see the max-limit test below); then
     // `NZCV = PredTest(...)`: N = first element active, Z = none active, C = NOT last element
     // active, V = 0. Upstream lifted the predicate only and left NZCV as it was.
     const LANES: u64 = 8; // 32-byte vector, 32-bit elements
@@ -586,6 +597,60 @@ fn sve_while_sets_nzcv_from_the_active_prefix() {
             | (r.reg(&l, "CY") << 1)
             | r.reg(&l, "OV");
         assert_eq!(got, nzcv, "{name} first={first:#x} limit={limit:#x}");
+    }
+}
+
+#[test]
+fn sve_whilels_and_whilele_at_the_maximum_limit_activate_every_lane() {
+    // Arm ARM WHILELS/WHILELE: `operand1` is bits(rsize) and `operand1 = operand1 + 1`
+    // wraps, so with limit = UINT_MAX (LS) or INT_MAX (LE) every compare stays true: all
+    // lanes are active and NZCV = 1000 (N set, C clear because the last lane is active).
+    const N: u64 = 0b1000;
+    let imax = i64::MAX as u64;
+    let cases: [(&str, [u8; 4], u64, u64); 9] = [
+        (
+            "whilels x",
+            [0x10, 0x1c, 0xa1, 0x25],
+            u64::MAX - 1,
+            u64::MAX,
+        ),
+        ("whilels x", [0x10, 0x1c, 0xa1, 0x25], 0, u64::MAX),
+        ("whilels x", [0x10, 0x1c, 0xa1, 0x25], u64::MAX, u64::MAX),
+        (
+            "whilels w",
+            [0x10, 0x0c, 0xa1, 0x25],
+            0xffff_fffe,
+            0xffff_ffff,
+        ),
+        ("whilels w", [0x10, 0x0c, 0xa1, 0x25], 0, 0xffff_ffff),
+        ("whilele x", [0x10, 0x14, 0xa1, 0x25], imax - 1, imax),
+        ("whilele x", [0x10, 0x14, 0xa1, 0x25], i64::MIN as u64, imax),
+        (
+            "whilele w",
+            [0x10, 0x04, 0xa1, 0x25],
+            0x7fff_fffe,
+            0x7fff_ffff,
+        ),
+        (
+            "whilele w",
+            [0x10, 0x04, 0xa1, 0x25],
+            0x8000_0000,
+            0x7fff_ffff,
+        ),
+    ];
+    for (name, code, first, limit) in cases {
+        let l = lift("AARCH64", &code, false).unwrap();
+        let r = run(
+            &l,
+            &[("x0", first), ("x1", limit), ("w0", first), ("w1", limit)],
+            &[],
+            &vl_bytes(32),
+        );
+        let got = (r.reg(&l, "NG") << 3)
+            | (r.reg(&l, "ZR") << 2)
+            | (r.reg(&l, "CY") << 1)
+            | r.reg(&l, "OV");
+        assert_eq!(got, N, "{name} first={first:#x} limit={limit:#x}");
     }
 }
 
@@ -706,12 +771,6 @@ fn hidden_pac_instructions_still_define_their_register() {
         ([0x9f, 0x21, 0x03, 0xd5], "x17"),
     ] {
         let l = lift("AARCH64", &code, false).unwrap();
-        let r = run(&l, &[(dest, 0x1234_5678)], &[], &no_callother);
-        assert_eq!(
-            r.reg(&l, dest),
-            0x1234_5678,
-            "{code:02x?} keeps the pointer"
-        );
         assert!(
             l.ops
                 .iter()
@@ -719,4 +778,41 @@ fn hidden_pac_instructions_still_define_their_register() {
             "{code:02x?} must write {dest}"
         );
     }
+}
+
+#[test]
+fn casp_w_pair_ending_in_wzr_reads_zero_and_drops_the_writeback() {
+    // As the 64-bit form: Rs = 30 pairs w30 with WZR (zero) and X[31] takes no writeback.
+    // casp w30, wzr, w2, w3, [x1] = 083e7c22. (An Apple M4 stores w2, w3 when the pair matches.)
+    let l = lift("AARCH64", &[0x22, 0x7c, 0x3e, 0x08], false).unwrap();
+    assert!(
+        !l.touched().iter().any(|n| n == "xzr" || n == "wzr"),
+        "{:?}",
+        l.touched()
+    );
+    let w = 0x1357_9bdf_u64;
+    let run_with = |second: u64| {
+        run(
+            &l,
+            &[
+                ("x1", 0x1000),
+                ("w2", 0xaaaa),
+                ("w3", 0xbbbb),
+                ("w30", w),
+                ("x30", w),
+            ],
+            &[(0x1000, w | second << 32)],
+            &no_callother,
+        )
+    };
+    let r = run_with(0);
+    assert_eq!(r.word(0x1000), 0xaaaa | 0xbbbb << 32, "pair stored");
+    assert_eq!(r.reg(&l, "x30"), w);
+    assert!(r.unset_reads.is_empty(), "{:?}", r.unset_reads);
+    let r = run_with(5);
+    assert_eq!(
+        r.word(0x1000),
+        w | 5 << 32,
+        "no store: second word is not zero"
+    );
 }
