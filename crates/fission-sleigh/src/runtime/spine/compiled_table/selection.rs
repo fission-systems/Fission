@@ -34,13 +34,29 @@ pub(super) fn select_constructor<'a>(
     table_name: &str,
     ctx: &CompiledInstructionContext<'_>,
 ) -> Result<Option<RuntimeSelection<'a>>> {
-    let subtable = compiled
-        .subtables
-        .get(table_name)
+    select_constructor_in(compiled.subtables.get(table_name), table_name, ctx)
+}
+
+/// The table's name as decoded states record it, shared across decodes.
+pub(super) fn subtable_shared_name(
+    subtable: &CompiledSubtableDefinition,
+    table_name: &str,
+) -> std::sync::Arc<str> {
+    std::sync::Arc::clone(subtable.shared_name.get_or_init(|| table_name.into()))
+}
+
+/// [`select_constructor`] in a table the caller already looked up as
+/// `table_name` (`None` if there is no such table).
+pub(super) fn select_constructor_in<'a>(
+    subtable: Option<&'a CompiledSubtableDefinition>,
+    table_name: &str,
+    ctx: &CompiledInstructionContext<'_>,
+) -> Result<Option<RuntimeSelection<'a>>> {
+    let subtable = subtable
         .ok_or_else(|| anyhow!("missing subtable {table_name} for constructor selection"))?;
     spine::select_constructor(
         subtable,
-        table_name,
+        subtable.shared_name.get_or_init(|| table_name.into()),
         CompiledDecisionProbeEvaluator::new(ctx),
         |constructor| constructor_matches(ctx, constructor),
     )

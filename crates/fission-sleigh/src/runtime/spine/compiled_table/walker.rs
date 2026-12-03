@@ -66,7 +66,7 @@ impl InstNextShared {
 enum WalkFrame {
     Constructor(std::sync::Arc<CompiledExecutableConstructor>),
     Operand(usize),
-    Subtable(Box<str>),
+    Subtable(std::sync::Arc<str>),
 }
 
 impl std::fmt::Display for WalkFrame {
@@ -1839,7 +1839,11 @@ impl<'a, 'b> CompiledParserWalker<'a, 'b> {
         offsetbase: Option<i32>,
         operand_absolute_offset: Option<usize>,
     ) -> Result<RuntimeConstructState> {
-        let _guard = WalkStackGuard::new(WalkFrame::Subtable(table_name.into()));
+        let subtable = self.compiled.subtables.get(table_name);
+        let _guard = WalkStackGuard::new(WalkFrame::Subtable(match subtable {
+            Some(subtable) => subtable_shared_name(subtable, table_name),
+            None => table_name.into(),
+        }));
         let depth = self.depth + 1;
         if depth > MAX_PARSE_DEPTH {
             bail!(
@@ -1890,7 +1894,7 @@ impl<'a, 'b> CompiledParserWalker<'a, 'b> {
 
         let decode_no_match_address = subtable_decode_address(&sub_ctx)?;
         let selection =
-            select_constructor(self.compiled, table_name, &sub_ctx)?.ok_or_else(|| {
+            select_constructor_in(subtable, table_name, &sub_ctx)?.ok_or_else(|| {
                 anyhow!("DecodeNoMatch in subtable {table_name} at 0x{decode_no_match_address:x}")
             })?;
         if crate::runtime::diagnostics::terminal_reselect_trace_enabled() {
@@ -2645,7 +2649,7 @@ mod operand_expression_borrow_tests {
             trace: RuntimeMatchTrace {
                 root_bucket: "instruction".into(),
                 probes: crate::runtime::spine::RuntimeMatchProbes::default(),
-                leaf_constructor_indexes: vec![0],
+                leaf_constructor_indexes: vec![0].into(),
                 matched_leaf_pattern: Some(std::sync::Arc::new(
                     crate::compiler::CompiledDisjointPattern::Instruction(
                         crate::compiler::CompiledPatternBlock {

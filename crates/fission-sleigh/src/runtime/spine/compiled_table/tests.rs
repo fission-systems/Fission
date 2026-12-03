@@ -25,6 +25,48 @@ fn assert_spec_derived_lift(
     ops
 }
 
+/// A decoded state's match trace records its table name and the leaf's
+/// constructor indexes by sharing what the frontend's tables hold, so two
+/// decodes of the same bytes carry the same allocations. Building them per
+/// selection was two heap allocations at every table of every decode.
+#[test]
+fn match_traces_share_table_names_and_leaf_indexes_across_decodes() {
+    fn traces(state: &spine::RuntimeConstructState, out: &mut Vec<spine::RuntimeMatchTrace>) {
+        out.push(state.match_trace.clone());
+        for handle in &state.handles {
+            if let Some(sub) = &handle.subtable_state {
+                traces(sub, out);
+            }
+        }
+    }
+    let compiled = compile_x86_64_frontend().expect("compile frontend");
+    // mov rax, [rbx + rcx*4 + 0x10]; add eax, 7; call rel32
+    for bytes in [
+        &[0x48, 0x8b, 0x44, 0x8b, 0x10][..],
+        &[0x83, 0xc0, 0x07],
+        &[0xe8, 0, 0, 0, 0],
+    ] {
+        let (mut first, mut second) = (Vec::new(), Vec::new());
+        traces(
+            &decode_instruction_raw_state(&compiled, bytes, 0x1000).unwrap(),
+            &mut first,
+        );
+        traces(
+            &decode_instruction_raw_state(&compiled, bytes, 0x1000).unwrap(),
+            &mut second,
+        );
+        assert!(first.len() > 1, "{bytes:02x?}: expected nested tables");
+        assert_eq!(first, second);
+        for (a, b) in first.iter().zip(&second) {
+            assert!(std::sync::Arc::ptr_eq(&a.root_bucket, &b.root_bucket));
+            assert!(std::sync::Arc::ptr_eq(
+                &a.leaf_constructor_indexes,
+                &b.leaf_constructor_indexes
+            ));
+        }
+    }
+}
+
 #[test]
 fn runtime_window_and_length_helpers_fail_closed_on_invalid_widths() {
     assert_eq!(checked_memory_window_offset(0x1000, 0x1003).unwrap(), 3);
