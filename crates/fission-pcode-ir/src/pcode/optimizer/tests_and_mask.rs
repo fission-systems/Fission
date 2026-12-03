@@ -58,6 +58,48 @@ fn optimize_ops(ops: Vec<PcodeOp>) -> Vec<PcodeOp> {
 }
 
 #[test]
+fn try_and_mask_does_not_reuse_pre_call_register_bits() {
+    let local = vn(0x100, 8);
+    let register = Varnode {
+        space_id: crate::space::RUST_SLEIGH_REGISTER_SPACE_ID,
+        offset: 0,
+        ..local.clone()
+    };
+    let output = vn(0x108, 8);
+    let call = PcodeOp {
+        seq_num: 1,
+        opcode: PcodeOpcode::Call,
+        address: 0x1001,
+        output: None,
+        inputs: vec![Varnode::constant(0x2000, 8)],
+        asm_mnemonic: None,
+    };
+    for (value, preserves_mask) in [(register, true), (local, false)] {
+        let ops = optimize_ops(vec![
+            op(
+                0,
+                PcodeOpcode::Copy,
+                value.clone(),
+                vec![Varnode::constant(0, 8)],
+            ),
+            call.clone(),
+            op(
+                2,
+                PcodeOpcode::IntAnd,
+                output.clone(),
+                vec![value, Varnode::constant(0xff, 8)],
+            ),
+            ret(3, output.clone()),
+        ]);
+        assert_eq!(
+            ops.iter().any(|op| op.opcode == PcodeOpcode::IntAnd),
+            preserves_mask,
+            "only call-clobbered storage needs a new mask after the call: {ops:?}"
+        );
+    }
+}
+
+#[test]
 fn try_and_mask_keeps_two_unknown_operands() {
     // Counterexample: x = 0x1234_5678, y = 0x0000_0000 => x & y = 0,
     // whereas the unsound COPY(x) rewrite produced 0x1234_5678.

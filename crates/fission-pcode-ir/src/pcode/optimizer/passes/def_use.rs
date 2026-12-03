@@ -133,9 +133,18 @@ impl DefUseTracker {
         self.nz_untracked.clear();
         self.overlapping_storage.clear();
 
-        // Pass 1: Find all definitions
-        for (block_idx, block) in func.blocks.iter().enumerate() {
+        // Pass 1: Find explicit definitions and call sites.
+        let mut calls_by_block = vec![Vec::new(); func.blocks.len()];
+        for (block_idx, (block, call_sites)) in
+            func.blocks.iter().zip(&mut calls_by_block).enumerate()
+        {
             for (op_idx, op) in block.ops.iter().enumerate() {
+                if matches!(
+                    op.opcode,
+                    PcodeOpcode::Call | PcodeOpcode::CallInd | PcodeOpcode::CallOther
+                ) {
+                    call_sites.push(op_idx);
+                }
                 if let Some(out) = &op.output {
                     let vn_id = VarnodeId::from(out);
                     let op_ref = OpRef { block_idx, op_idx };
@@ -180,7 +189,12 @@ impl DefUseTracker {
         self.overlapping_storage = collect_overlapping_ids(self.def_use.keys());
 
         // Pass 3: Compute non-zero masks
-        self.find_untracked_nz();
+        let unique_space_id = if calls_by_block.iter().any(|calls| !calls.is_empty()) {
+            function_unique_space_id(func)
+        } else {
+            None
+        };
+        self.find_untracked_nz(&calls_by_block, unique_space_id);
         self.compute_nz_masks(func);
 
         // Pass 4: Compute consume masks
@@ -278,16 +292,25 @@ impl DefUseTracker {
     ///
     /// - has exactly one definition,
     /// - is read only in the definition's own block, after it, and
-    /// - shares no storage with a different, written varnode (`eax` / `ax`).
+    /// - shares no storage with a different, written varnode (`eax` / `ax`), and
+    /// - is private to the function or has no intervening call before any use.
     ///
     /// Everything else keeps "any bit may be set".
-    fn find_untracked_nz(&mut self) {
+    fn find_untracked_nz(&mut self, calls_by_block: &[Vec<usize>], unique_space_id: Option<u64>) {
         for (id, info) in &self.def_use {
             let tracked = self.def_counts.get(id) == Some(&1)
                 && info.def.is_some_and(|def| {
-                    info.uses
-                        .iter()
-                        .all(|u| u.block_idx == def.block_idx && u.op_idx > def.op_idx)
+                    let calls = &calls_by_block[def.block_idx];
+                    let first_call_after_def = if unique_space_id == Some(id.space_id) {
+                        None
+                    } else {
+                        calls.get(calls.partition_point(|&call| call <= def.op_idx))
+                    };
+                    info.uses.iter().all(|u| {
+                        u.block_idx == def.block_idx
+                            && u.op_idx > def.op_idx
+                            && first_call_after_def.is_none_or(|&call| u.op_idx <= call)
+                    })
                 });
             if !tracked {
                 self.nz_untracked.insert(id.clone());
