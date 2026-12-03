@@ -34,7 +34,7 @@ impl Sort {
     }
 }
 
-fn bitvector_mask(width_bits: u32) -> u64 {
+pub(crate) fn bitvector_mask(width_bits: u32) -> u64 {
     match width_bits {
         0 => 0,
         1..=63 => (1u64 << width_bits) - 1,
