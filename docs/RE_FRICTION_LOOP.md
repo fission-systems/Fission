@@ -175,7 +175,7 @@ Selection:
 | `--variants` | `base` (round 1's builds, the default), `O0`, `O2`, `Os`, or `all` |
 | `--arch` | `x86_64`, `aarch64` or `all`; default `x86_64` |
 | `--include-ungradeable` | also select entries the emulator cannot grade |
-| `--model` | default `haiku` |
+| `--model` | fixed: `claude-haiku-5-5` (`haiku` is accepted as its name); any other model is refused. Pinned 2026-12-03 so rounds stay comparable: the `haiku` alias would follow the next Haiku release, and a need's instance count or the solve rate would then move with the model, not with `fission_cli`. Changing it is an edit to `TESTER_MODEL` in `tester.py`, recorded with the round that first uses it |
 | `--max-round-usd N` | a hard cap: the plan is refused if testers x `--usd-per-tester` exceeds it |
 
 Then, on the same build:
