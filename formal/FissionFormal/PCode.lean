@@ -1,15 +1,17 @@
 /-!
-# Semantics of the pure P-code fragment Verify reconstructs
+# Semantics of the P-code fragment `formal::lift` admits
 
-These are the meanings of `fission-dir`'s `PcodeNativeExpr` nodes, one
-definition per node kind, written to agree with `evaluate_expression` in
-`crates/fission-dir/src/native.rs`. A proof about a statement built from
-these definitions is a proof about that Rust IR only as far as the two
-agree; the agreement is tested (concrete cases checked here by `#guard`, and
-by the Rust test that generates them), not proved.
+These are the meanings of the nodes of `BitExpr`
+(`crates/fission-dir/src/formal/expr.rs`), one definition per node kind,
+written to agree with `fission-emulator`'s P-code interpreter. A proof about
+a statement built from these definitions is a proof about that P-code only
+as far as the lift, these definitions and the interpreter agree; the
+agreement is tested (concrete cases checked here by `#guard`, and random
+programs by the Rust test `lean_semantics_agree_with_the_emulator`), not
+proved.
 
 Values are bit-vectors of their node's width. Comparisons produce 1 or 0 at
-the node's own width, as the evaluator masks its 0/1 result. Shifts read the
+the node's own width, as the interpreter writes its 0/1 result. Shifts read the
 amount as an unsigned number; an amount at or past the width gives 0.
 Conversions to a narrower width keep the low bits.
 
@@ -58,7 +60,7 @@ def subpiece (v : Nat) (lsb : Nat) (a : BitVec w) : BitVec v := (a >>> lsb).setW
 
 end Fission.PCode
 
--- Spot checks of the boundary cases the Rust evaluator defines.
+-- Spot checks of the boundary cases the interpreter defines.
 open Fission.PCode in
 #guard shl (0x80#8) (8#8) = 0#8
 open Fission.PCode in
