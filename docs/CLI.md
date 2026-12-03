@@ -901,13 +901,20 @@ Overrides compiler ABI hints:
 
 #### `--timeout-ms <MS>`
 
-Per-function timeout in milliseconds.
+Per-function watchdog in milliseconds (default 300000, five minutes; `0` turns it off).
 
 ```bash
 fission_cli decomp app.exe --addr 0x140001000 --timeout-ms 1500
 ```
 
-Use `0` to mean no timeout where supported by the current execution path.
+The watchdog only stops a render that is stuck. How far a render gets in wall
+time depends on the machine and how loaded it is, so a row it stops is not a
+decompile result: it is an infrastructure timeout, with `"timed_out": true`,
+`"failure_domain": "job_infrastructure"` and `"job_status": "timed_out"` (the
+`code` is the assembly listing), and the batch's `_meta.batch_accounting`
+counts it under `timed_out`. A harness can rerun such a row instead of scoring
+it. What a function prints is decided by the work limits below, never by this
+flag.
 
 #### `--work-limit <NAME=VALUE>`
 
@@ -924,12 +931,22 @@ point on any machine and under any load. `--timeout-ms` is the wall-clock
 watchdog and stays separate. When a limit trips, that stage takes its existing
 fail-closed or degraded path, so lowering a limit can change a function's output.
 
-| Name | Counts | Default |
-|---|---|---:|
-| `structuring_total_work` | Structuring checkpoints across one whole structuring attempt | 200000 |
-| `condition_recovery_subcalls` | Checkpoints inside one condition-recovery attempt | 512 |
-| `sese_region_proof_calls` | SESE region-proof attempts before the region is given up | 20000 |
-| `varnode_lowering_work` | Varnode-lowering steps within one call trace | 20000 |
+| Name | Counts | Default | When it trips |
+|---|---|---:|---|
+| `structuring_total_work` | Structuring checkpoints across one whole structuring attempt | 200000 | region degrades |
+| `condition_recovery_subcalls` | Checkpoints inside one condition-recovery attempt | 512 | region degrades |
+| `sese_region_proof_calls` | SESE region-proof attempts before the region is given up | 20000 | region degrades |
+| `varnode_lowering_work` | Varnode-lowering steps within one call trace | 20000 | lowering stops following definitions |
+| `nir_build_work` | P-code to NIR: lowering-site visits and varnode-lowering steps, over the whole function | 10000000 | function fails closed |
+| `normalize_work` | Normalization: statements each pass run is given, summed | 10000000 | function fails closed |
+| `render_work` | Bytes of printed pseudocode | 2000000 | function fails closed |
+
+The last three count every attempt at the function, retries and recovery
+included. A function that runs past one of them is printed as its assembly
+listing with `"analysis_status": "budget_exhausted"`, `"failure_domain":
+"analysis"` and the stage and limit as data, for example
+`"budget_exhausted": {"stage": "normalize", "limit": 10000000}`. Decode is
+bounded separately by the lift's instruction and byte budgets.
 
 The same names are the keys of the `[decompiler.work_limits]` table in
 `fission.toml`; a flag overrides the file, and a key left out keeps the default.
@@ -946,6 +963,8 @@ With `--json`, each result's `preview_build_stats` reports how close the
 function came to each limit: `resource_<name>_peak` is the highest value the
 limit's counter reached anywhere in the function's attempts (including discarded
 trials), and `resource_<name>_trip_count` is how many times it crossed the limit.
+For the three stage budgets `resource_<name>_peak` is the total charged, and
+there is no trip count: crossing one ends the function.
 A non-zero trip count means the limit cut work in that function, so its output
 may differ from what a higher limit would produce; it does not always (in a
 7,524-function sample, raising the limits changed 76 of the 243 functions that

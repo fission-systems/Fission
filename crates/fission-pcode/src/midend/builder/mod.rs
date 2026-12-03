@@ -704,16 +704,19 @@ impl<'a> PreviewBuilder<'a> {
         if fission_core::cancellation::is_current_cancelled() {
             return Err(MlilPreviewError::UnsupportedPattern("cancelled"));
         }
+        MlilPreviewError::work_budget_checkpoint()?;
 
         self.run_incremental_heritage()?;
         if fission_core::cancellation::is_current_cancelled() {
             return Err(MlilPreviewError::UnsupportedPattern("cancelled"));
         }
+        MlilPreviewError::work_budget_checkpoint()?;
         self.prime_call_result_bindings();
         self.prepare_ssa_emission();
         if fission_core::cancellation::is_current_cancelled() {
             return Err(MlilPreviewError::UnsupportedPattern("cancelled"));
         }
+        MlilPreviewError::work_budget_checkpoint()?;
 
         let mut body = Vec::new();
         if self.pcode.blocks.len() == 1 {
@@ -856,6 +859,9 @@ impl<'a> PreviewBuilder<'a> {
             body = self.build_multiblock_body()?;
             self.telemetry.core.structuring_duration_ms +=
                 structuring_start.elapsed().as_millis() as usize;
+            // Structuring treats an exhausted budget like an exhausted
+            // structuring limit and degrades; the function still fails closed.
+            MlilPreviewError::work_budget_checkpoint()?;
             if preview_builder_diag_enabled() {
                 eprintln!("[DIAG] build_hir multiblock_done: stmts={}", body.len());
             }
@@ -1256,6 +1262,7 @@ impl<'a> PreviewBuilder<'a> {
         site: LoweringSite,
         f: impl FnOnce(&mut Self) -> T,
     ) -> T {
+        fission_core::work_budget::charge(fission_core::work_budget::WorkStage::NirBuild, 1);
         let prev = self.current_lowering_site;
         self.lowering_site_depth += 1;
         self.current_lowering_site = Some(site);
