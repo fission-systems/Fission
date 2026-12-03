@@ -286,6 +286,17 @@ class PreflightResourceTests(unittest.TestCase):
             self.assertEqual(len(self.resource_problems(cli)), 1)
 
 
+class TesterEnvTests(unittest.TestCase):
+    def test_resource_root_reaches_the_tester_and_host_session_state_does_not(self):
+        host = {"FISSION_RESOURCE_ROOT": "/ck/utils", "ANTHROPIC_BASE_URL": "http://host",
+                "CLAUDE_CODE_SIMPLE": "1", "HOME": "/h"}
+        with unittest.mock.patch.dict(os.environ, host):
+            env = tester_mod.tester_env("login")
+        self.assertEqual(env.get("FISSION_RESOURCE_ROOT"), "/ck/utils")
+        self.assertNotIn("ANTHROPIC_BASE_URL", env)
+        self.assertNotIn("CLAUDE_CODE_SIMPLE", env)
+
+
 class ClusterTests(unittest.TestCase):
     def setUp(self):
         self.dir = Path(tempfile.mkdtemp())
