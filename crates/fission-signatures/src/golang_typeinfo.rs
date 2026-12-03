@@ -257,25 +257,18 @@ impl GoTypeinfoDatabase {
     /// Patch-level is stripped to find the base `go1.22.0.json` file (Ghidra's convention).
     ///
     /// Returns `None` if the file is not found; propagates JSON parse errors.
-    pub fn load_for_binary(
-        version: &str,
-        goos: &str,
-        goarch: &str,
-        typeinfo_dir: &Path,
-    ) -> Option<Self> {
-        // The packed tables are what ships; the JSON they were built from moved
-        // to `utils/source/` and is normally absent, so they are resolved
-        // directly rather than as siblings of a snapshot that may not be there.
-        let stem = packed_stem_for(version, typeinfo_dir);
-        let json_path = resolve_json_path(version, typeinfo_dir);
-        let (fn_path, ty_path) = (
-            typeinfo_dir.join("golang").join(format!("{stem}.fn.fpk")),
-            typeinfo_dir.join("golang").join(format!("{stem}.ty.fpk")),
-        );
-        if fn_path.exists()
-            && ty_path.exists()
-            && let Ok(funcs) = crate::fpk::FpkReader::open(&fn_path)
-            && let Ok(types) = crate::fpk::FpkReader::open(&ty_path)
+    pub fn load_for_binary(version: &str, goos: &str, goarch: &str) -> Option<Self> {
+        // The packed tables are what ships, in the binary or in a bundle; the
+        // JSON they were built from lives with the upstream sources and is
+        // only read from a bundle on disk that carries it.
+        let resources = fission_core::resources::ResourceProvider::global();
+        let stem = packed_stem_for(version);
+        let table = |kind: &str| {
+            let file = resources.signature_file(&format!("typeinfo/golang/{stem}.{kind}.fpk"))?;
+            crate::fpk::FpkReader::open_resource(&file).ok()
+        };
+        if let Some(funcs) = table("fn")
+            && let Some(types) = table("ty")
         {
             return Some(Self {
                 funcs: HashMap::new(),
@@ -289,7 +282,19 @@ impl GoTypeinfoDatabase {
                 }),
             });
         }
-        let json_path = json_path?;
+        let typeinfo_dir = resources.paths().get_golang_typeinfo_dir()?;
+        Self::load_json_from(version, goos, goarch, &typeinfo_dir)
+    }
+
+    /// The snapshot JSON under `<typeinfo_dir>/golang/`, for a bundle that
+    /// carries the sources instead of the packed tables.
+    fn load_json_from(
+        version: &str,
+        goos: &str,
+        goarch: &str,
+        typeinfo_dir: &Path,
+    ) -> Option<Self> {
+        let json_path = resolve_json_path(version, typeinfo_dir)?;
         let file = std::fs::File::open(&json_path).ok()?;
         let reader = std::io::BufReader::new(file);
         let raw: HashMap<String, JsonPlatformEntry> = serde_json::from_reader(reader)
@@ -468,7 +473,7 @@ impl GoTypeinfoDatabase {
 /// `go1.<major>.<minor>.0`, the name both the snapshot and its packed tables
 /// carry. Derived from the version string rather than from a file on disk,
 /// because the snapshot is not shipped.
-fn packed_stem_for(version: &str, _typeinfo_dir: &Path) -> String {
+fn packed_stem_for(version: &str) -> String {
     let ver = version.strip_prefix("go").unwrap_or(version);
     let mut parts = ver.split('.');
     let major = parts.next().unwrap_or("1");
@@ -529,12 +534,7 @@ static DB_CACHE: LazyLock<Mutex<DbCacheMap>> = LazyLock::new(|| Mutex::new(HashM
 impl GoTypeinfoDatabase {
     /// Cached variant of [`load_for_binary`]: the JSON is parsed at most once per
     /// (version, goos, goarch) triple for the lifetime of the process.
-    pub fn get_cached(
-        version: &str,
-        goos: &str,
-        goarch: &str,
-        typeinfo_dir: &Path,
-    ) -> Option<std::sync::Arc<Self>> {
+    pub fn get_cached(version: &str, goos: &str, goarch: &str) -> Option<std::sync::Arc<Self>> {
         let key = (version.to_string(), goos.to_string(), goarch.to_string());
         {
             let guard = DB_CACHE.lock().unwrap();
@@ -543,8 +543,7 @@ impl GoTypeinfoDatabase {
             }
         }
         // Load outside the lock to avoid blocking
-        let loaded =
-            Self::load_for_binary(version, goos, goarch, typeinfo_dir).map(std::sync::Arc::new);
+        let loaded = Self::load_for_binary(version, goos, goarch).map(std::sync::Arc::new);
         let mut guard = DB_CACHE.lock().unwrap();
         // Another thread may have raced; prefer theirs
         guard.entry(key).or_insert(loaded).clone()
@@ -588,50 +587,28 @@ mod tests {
         assert!(resolve_json_path("go1.22.3", &tmp).is_none());
     }
 
-    /// `utils/signatures/typeinfo` is committed, so not finding it is a
-    /// broken checkout rather than an absent optional input.
-    fn workspace_typeinfo_dir() -> std::path::PathBuf {
-        // Walk up from CARGO_MANIFEST_DIR to workspace root
-        let mut dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        for _ in 0..5 {
-            let candidate = dir.join("utils").join("signatures").join("typeinfo");
-            if candidate.join("golang").exists() {
-                return candidate;
-            }
-            if let Some(parent) = dir.parent() {
-                dir = parent.to_path_buf();
-            } else {
-                break;
-            }
-        }
-        panic!("utils/signatures/typeinfo/golang not found above CARGO_MANIFEST_DIR")
-    }
-
     #[test]
-    fn test_resolve_json_path_real() {
-        // The snapshot JSON moved to `utils/source/` and is not shipped, so
-        // what has to resolve for a version string is the packed pair. The
-        // stem is derived from the version rather than found on disk, which is
-        // what lets a tree without the sources still load.
-        let typeinfo_dir = workspace_typeinfo_dir();
-        assert_eq!(packed_stem_for("go1.22.3", &typeinfo_dir), "go1.22.0");
-        assert_eq!(packed_stem_for("1.22", &typeinfo_dir), "go1.22.0");
-
-        let golang = typeinfo_dir.join("golang");
-        assert!(
-            golang.join("go1.22.0.fn.fpk").exists(),
-            "the packed go1.22.0 tables are committed under utils/"
-        );
-        assert!(
-            golang.join("go1.22.0.ty.fpk").exists(),
-            "both halves ship together"
-        );
+    fn test_packed_go_tables_resolve() {
+        // The snapshot JSON is not shipped, so what has to resolve for a
+        // version string is the packed pair. The stem is derived from the
+        // version rather than found on disk, which is what lets a binary
+        // without the sources still load.
+        assert_eq!(packed_stem_for("go1.22.3"), "go1.22.0");
+        assert_eq!(packed_stem_for("1.22"), "go1.22.0");
+        let resources = fission_core::resources::ResourceProvider::global();
+        for kind in ["fn", "ty"] {
+            assert!(
+                resources
+                    .signature_file(&format!("typeinfo/golang/go1.22.0.{kind}.fpk"))
+                    .is_some(),
+                "the packed go1.22.0 {kind} table resolves (bundle or embedded)"
+            );
+        }
     }
 
     #[test]
     fn test_load_go1_22_linux_amd64() {
-        let typeinfo_dir = workspace_typeinfo_dir();
-        let db = GoTypeinfoDatabase::load_for_binary("go1.22.3", "linux", "amd64", &typeinfo_dir);
+        let db = GoTypeinfoDatabase::load_for_binary("go1.22.3", "linux", "amd64");
         assert!(db.is_some(), "should load go1.22.0.json");
         let db = db.unwrap();
         eprintln!("funcs={} types={}", db.func_count(), db.type_count());
@@ -657,8 +634,7 @@ mod tests {
 
     #[test]
     fn test_load_go1_22_darwin_arm64() {
-        let typeinfo_dir = workspace_typeinfo_dir();
-        let db = GoTypeinfoDatabase::load_for_binary("go1.22.3", "darwin", "arm64", &typeinfo_dir);
+        let db = GoTypeinfoDatabase::load_for_binary("go1.22.3", "darwin", "arm64");
         assert!(db.is_some(), "should load go1.22.0.json for darwin/arm64");
         let db = db.unwrap();
         eprintln!(
@@ -685,47 +661,21 @@ mod packed_tests {
     #[test]
     #[ignore = "needs the gitignored utils/source/ Go typeinfo JSON; run with --ignored"]
     fn packed_and_json_agree_across_platforms() {
-        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../utils/signatures/typeinfo");
-        let dir = dir.as_path();
-        assert!(
-            dir.join("golang").exists(),
-            "utils/signatures/typeinfo/golang is committed"
-        );
+        // The typeinfo directory of the upstream sources (the one holding
+        // `golang/go1.*.json`), e.g. `<checkout>/utils/source/typeinfo`.
+        let dir = std::env::var_os("FISSION_GO_TYPEINFO_SOURCE")
+            .map(std::path::PathBuf::from)
+            .expect("set FISSION_GO_TYPEINFO_SOURCE to the source typeinfo directory");
         for (version, goos, goarch) in [
             ("go1.25.0", "windows", "amd64"),
             ("go1.20.0", "linux", "amd64"),
         ] {
-            let golang = dir.join("golang");
-            // Comparing needs the JSON the packed tables were built from. A
-            // checkout that carries only the packed tables has nothing to
-            // compare, and must not have its tracked `.fpk` files moved aside
-            // to find that out.
-            assert!(
-                resolve_json_path(version, dir).is_some(),
-                "{version}: no source JSON under utils/source/ to compare against"
-            );
-            let packed = match GoTypeinfoDatabase::load_for_binary(version, goos, goarch, dir) {
+            let packed = match GoTypeinfoDatabase::load_for_binary(version, goos, goarch) {
                 Some(db) if db.packed.is_some() => db,
-                _ => panic!("{version}: the packed tables are committed but did not load"),
+                _ => panic!("{version}: the packed tables did not load"),
             };
-
-            // Hide the packed tables so the same call takes the JSON path.
-            let hidden: Vec<_> = ["fn", "ty"]
-                .iter()
-                .map(|kind| {
-                    let from = golang.join(format!("{version}.{kind}.fpk"));
-                    let to = std::env::temp_dir()
-                        .join(format!("{version}.{kind}.{}.hidden", std::process::id()));
-                    std::fs::rename(&from, &to).ok();
-                    (from, to)
-                })
-                .collect();
-            let json = GoTypeinfoDatabase::load_for_binary(version, goos, goarch, dir);
-            for (from, to) in &hidden {
-                std::fs::rename(to, from).ok();
-            }
-            let json = json.unwrap_or_else(|| panic!("{version}: the JSON path did not load"));
+            let json = GoTypeinfoDatabase::load_json_from(version, goos, goarch, &dir)
+                .unwrap_or_else(|| panic!("{version}: no source JSON under {}", dir.display()));
 
             for (name, sig) in &json.funcs {
                 let got = packed.get_func(name).unwrap_or_else(|| {

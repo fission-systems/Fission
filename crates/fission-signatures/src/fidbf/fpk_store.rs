@@ -223,6 +223,46 @@ pub fn encode(db: &FidbfDatabase) -> FidFpkImages {
     }
 }
 
+/// The file names of one database's tables, in the order
+/// `libraries, functions, relations, domain paths`: what
+/// `PathConfig::fid_databases_in_dir` finds (`<stem>.fn.fpk`) and
+/// [`LazyFidDatabase::open`] reads beside it.
+pub fn table_file_names(stem: &str) -> [String; 4] {
+    [
+        format!("{stem}.lib.fpk"),
+        format!("{stem}.fn.fpk"),
+        format!("{stem}.rel.fpk"),
+        format!("{stem}.dom.fpk"),
+    ]
+}
+
+/// Encode `db` and write its four tables into `dir` as `<stem>.*.fpk`.
+///
+/// Each table is written to a temporary name and renamed into place, and the
+/// function table -- the one discovery keys on -- last, so a reader never
+/// sees a half-written set under the final names.
+pub fn write_tables(
+    db: &FidbfDatabase,
+    dir: &Path,
+    stem: &str,
+) -> std::io::Result<[std::path::PathBuf; 4]> {
+    let images = encode(db);
+    let names = table_file_names(stem);
+    let order = [
+        (&names[0], &images.libraries),
+        (&names[2], &images.relations),
+        (&names[3], &images.domain_paths),
+        (&names[1], &images.functions),
+    ];
+    for (name, bytes) in order {
+        let final_path = dir.join(name);
+        let temporary = dir.join(format!(".{name}.tmp"));
+        std::fs::write(&temporary, bytes)?;
+        std::fs::rename(&temporary, &final_path)?;
+    }
+    Ok(names.map(|name| dir.join(name)))
+}
+
 fn parse_u64_hex(text: &str) -> u64 {
     u64::from_str_radix(text, 16).unwrap_or(0)
 }

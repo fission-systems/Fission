@@ -217,6 +217,12 @@ const COMMAND_SEMANTICS: &[CommandSemantics] = &[
         feature_gate: None,
     },
     CommandSemantics {
+        name: "fid",
+        category: "resources",
+        effects: &["read", "write"],
+        feature_gate: None,
+    },
+    CommandSemantics {
         name: "types",
         category: "knowledge",
         effects: &["read"],

@@ -143,12 +143,12 @@ impl WinConstantsDb {
     /// because they carry the authoritative membership and flag-set marking,
     /// where the hand-written table is a small curated subset.
     fn merge_utils_enum_groups(&mut self) {
-        let Some(path) = fission_core::resources::ResourceProvider::global()
-            .win32_typeinfo_json_path("enum_groups.json")
+        let Some(file) = fission_core::resources::ResourceProvider::global()
+            .win32_typeinfo_file("enum_groups.json")
         else {
             return;
         };
-        let Ok(text) = std::fs::read_to_string(&path) else {
+        let Ok(text) = file.read_to_string() else {
             return;
         };
         let Ok(file) = serde_json::from_str::<EnumGroupsFile>(&text) else {

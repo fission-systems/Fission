@@ -18,15 +18,16 @@ That split is what makes this tree committable at all — 156M tracked instead o
 - **CI**: [`.github/actions/setup-utils`](../.github/actions/setup-utils) downloads nothing. It verifies the checkout — slaspec, `.fpk`, and DIE `.sg` counts, one per pipeline area, so a partially-missing tree fails loudly instead of degrading one capability in silence.
 - Policy detail: [`docs/CI_RELEASE_GATES.md`](../docs/CI_RELEASE_GATES.md) § Resource bundle.
 
+## Moved into the binary
+
+Type libraries (`typeinfo/`, 8.6M), ordinal tables (`ordinals/`, 5.4M) and the packed Detect It Easy corpus (`die/`, 0.13M) live in [`crates/fission-resources/data/signatures/`](../crates/fission-resources/data/signatures/) and are compiled into `fission_cli` ([ADR 0022](../docs/adr/0022-one-binary-embedded-resources.md)). A bundle on disk (`--resource-root`, an installed bundle) that carries one of these files still takes precedence; otherwise the embedded copy is used.
+
 ## Major subtrees
 
 | Path | Size | Role |
 |------|------|------|
 | [`sleigh-specs/`](./sleigh-specs/) | 26M | Sleigh processor specs (146 `.slaspec`) consumed by [`crates/fission-sleigh`](../crates/fission-sleigh). Not packed — the compiler reads them as text. |
 | [`signatures/fid/`](./signatures/fid/) | 65M | 228 Ghidra Function ID databases, one `.fpk` each, loaded lazily by [`fidbf/fpk_store.rs`](../crates/fission-signatures/src/fidbf/fpk_store.rs). The largest subtree; each DB is compressed independently, so cross-DB redundancy is still on the table. |
-| [`signatures/typeinfo/`](./signatures/typeinfo/) | 45M | Library type surface: Win32 API signatures and structs (from GDT), Go type info per `GOOS`/`GOARCH`, macOS and generic supplements. |
-| [`signatures/die/`](./signatures/die/) | 13M | Detect It Easy signature corpus (2,066 `.sg`) used by detector integrations. License: bundled MIT `LICENSE`; upstream horsicq/DiE. |
-| [`signatures/ordinals/`](./signatures/ordinals/) | 5.4M | DLL export-ordinal → name tables, packed per architecture. |
 | [`signatures/patterns/`](./signatures/patterns/) | 212K | MSVC/CRT byte-pattern corpora for [`SignatureDatabase`](../crates/fission-signatures/src/database.rs). |
 | [`ghidra-data/`](./ghidra-data/) | 1.2M | Ghidra-derived opinion files and `.exports` lists (see [`NOTICE`](./ghidra-data/NOTICE)). Provenance: [`THIRD_PARTY.md`](../THIRD_PARTY.md). |
 | `source/` | 491M | **Gitignored.** Raw upstream inputs (FIDB Java dumps, GDT archives, Ghidra exports) kept only to rebuild the packed artifacts above. |
