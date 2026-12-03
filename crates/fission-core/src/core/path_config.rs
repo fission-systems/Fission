@@ -262,7 +262,20 @@ fn workspace_die_mirror(workspace_root: &PathBuf) -> Option<PathBuf> {
     legacy.is_dir().then_some(legacy)
 }
 
+/// A relative search directory, only when no bundle resolved.
+fn legacy_dir(legacy: bool, candidates: &[&str]) -> Option<PathBuf> {
+    legacy
+        .then(|| crate::core::utils::find_existing_dir(candidates))
+        .flatten()
+}
+
 impl PathConfig {
+    /// Whether the working-directory-relative search lists apply: only for a
+    /// configuration that found no signature bundle anywhere.
+    fn uses_legacy_search(&self) -> bool {
+        self.signatures_base.is_none()
+    }
+
     /// Detect paths based on current working directory and environment
     pub fn detect() -> Self {
         let workspace_root = crate::core::utils::find_workspace_root("FISSION_ROOT");
@@ -283,11 +296,17 @@ impl PathConfig {
             .and_then(|base| base.parent().map(Path::to_path_buf))
             .or_else(|| workspace_root.as_ref().map(|root| root.join("utils")));
 
+        // The relative search lists are for a tree with no bundle at all. Once a
+        // bundle resolved, a kind it lacks is absent: falling back to
+        // `./utils/signatures/fid/` and friends made the answer depend on the
+        // working directory, mixed two bundles under one `--resource-root`, and
+        // let files beside an analysed sample stand in for the bundle's.
+        let legacy = signatures_base.is_none();
         let fid_dir = signatures_base
             .as_ref()
             .map(|base| base.join("fid"))
             .filter(|p| p.exists())
-            .or_else(|| crate::core::utils::find_existing_dir(FID_SEARCH_DIRS));
+            .or_else(|| legacy_dir(legacy, FID_SEARCH_DIRS));
 
         // Ghidra's Java-packed FID databases now live under `source/`, unshipped:
         // every one has a `.fidbf` sibling, so `find_fid_file` never falls back
@@ -296,26 +315,30 @@ impl PathConfig {
             .as_ref()
             .map(|root| ResourceKind::SourceFidbJava.dir(root))
             .filter(|p| p.exists())
-            .or_else(|| crate::core::utils::find_existing_dir(FIDB_JAVA_SEARCH_DIRS));
+            .or_else(|| legacy_dir(legacy, FIDB_JAVA_SEARCH_DIRS));
 
         let gdt_dir = signatures_base
             .as_ref()
             .map(|base| base.join("typeinfo").join("win32"))
             .filter(|p| p.exists())
-            .or_else(|| workspace_root.as_ref().and_then(workspace_gdt_dir))
-            .or_else(|| crate::core::utils::find_existing_dir(GDT_SEARCH_PREFIXES));
+            .or_else(|| {
+                legacy
+                    .then(|| workspace_root.as_ref().and_then(workspace_gdt_dir))
+                    .flatten()
+            })
+            .or_else(|| legacy_dir(legacy, GDT_SEARCH_PREFIXES));
 
         let die_dir = signatures_base
             .as_ref()
             .map(|base| base.join("die"))
             .filter(|p| p.exists())
-            .or_else(|| crate::core::utils::find_existing_dir(DIE_SEARCH_DIRS));
+            .or_else(|| legacy_dir(legacy, DIE_SEARCH_DIRS));
 
         let patterns_dir = signatures_base
             .as_ref()
             .map(|base| base.join("patterns"))
             .filter(|p| p.exists())
-            .or_else(|| crate::core::utils::find_existing_dir(PATTERN_SEARCH_DIRS));
+            .or_else(|| legacy_dir(legacy, PATTERN_SEARCH_DIRS));
 
         Self {
             utils_root,
@@ -694,7 +717,9 @@ impl PathConfig {
             }
         }
 
-        // Fallback to search paths
+        if !self.uses_legacy_search() {
+            return None;
+        }
         Self::find_fid_in_dirs(FID_SEARCH_DIRS, &filename)
     }
 
@@ -928,6 +953,9 @@ impl PathConfig {
                 return Some(path);
             }
         }
+        if !self.uses_legacy_search() {
+            return None;
+        }
         if let Some(p) = Self::find_fid_in_dirs(FID_SEARCH_DIRS, filename) {
             return Some(p);
         }
@@ -980,6 +1008,9 @@ impl PathConfig {
             }
         }
 
+        if !self.uses_legacy_search() {
+            return None;
+        }
         for prefix in GDT_SEARCH_PREFIXES {
             let path = Path::new(prefix).join(filename);
             if path.exists() {
@@ -1141,6 +1172,9 @@ impl PathConfig {
             }
         }
 
+        if !self.uses_legacy_search() {
+            return None;
+        }
         Self::find_file_in_dirs(DIE_SEARCH_DIRS, filename)
     }
 
