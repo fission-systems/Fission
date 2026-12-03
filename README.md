@@ -62,6 +62,16 @@ sudo apt install ./fission-cli_amd64.deb
 sudo dnf install https://github.com/fission-systems/Fission/releases/latest/download/fission-cli.x86_64.rpm
 ```
 
+**Verify a download.** Every release lists each asset's SHA-256 in
+`SHA256SUMS`, and the release workflow attests every asset with a signed
+build provenance (the commit and workflow run that built it). Check both
+before installing an archive or package fetched by hand:
+
+```bash
+sha256sum --ignore-missing -c SHA256SUMS      # macOS: shasum -a 256 --ignore-missing -c SHA256SUMS
+gh attestation verify fission-x86_64-unknown-linux-gnu.tar.gz --repo fission-systems/Fission
+```
+
 Other channels and their status: [docs/DISTRIBUTION.md](docs/DISTRIBUTION.md).
 
 **Cargo** builds from source. The processor specifications and signatures
