@@ -102,7 +102,7 @@ expressions with a fixed seed:
 For each expression the test evaluates `evaluate_expression` and states
 `e args = value` for the kernel to `decide`. One case in a hundred gets a
 deliberately wrong value. The kernel rejects exactly those 40 and accepts the
-other 3,960, in about MEASURE_CORR s.
+other 3,960, in 18.8 s for the whole file.
 
 **Finding: the first version of the library crashed Lean.** It defined
 `shl a n` as `a <<< n.toNat`. With a 64-bit shift amount near `2^64`, Lean
@@ -164,7 +164,36 @@ Each rewrite the optimizer makes becomes an obligation. Both sides are
 reconstructed by Verify's own `PcodeNativeReconstructor`, and inputs are
 matched by location.
 
-CORPUS_RESULTS
+**Result** (all 1,642 rewrites, three workers on four cores, 29 minutes):
+
+| Outcome under the strict profile | Rewrites |
+|---|---|
+| proved by the kernel tactics | 1,602 |
+| kernel tactics fail; `bv_decide` closes it while normalising, so no native axiom; **accepted** | 32 |
+| only `bv_decide` with SAT proves it; native axiom; **refused** | 2 |
+| neither proves it; the evaluator refutes it | 6 |
+| the evaluator refutes it, yet a prover proves it | 0 |
+
+The 32 are `x & all-ones => x` (both orders), `x | 0 => x` (both
+orders), `x < x => 0` and `x <= x => 1` (signed and unsigned), at every
+width. The kernel tactics lack the lemma for each, not the power.
+
+The 2 are `BoolOr(V, true) => true` in both orders. That claim holds for
+every 8-bit `V`, but only SAT closes it, so the strict profile cannot accept
+it as stated.
+
+Every accepted proof is of a claim the evaluator also finds true. Every
+claim the evaluator refutes is unproved.
+
+**Latency per check** (comparator, one obligation, including its sandboxed
+build):
+
+- kernel prover: p50 2.77 s, p90 3.38 s;
+- `bv_decide`, on the 40 the kernel prover missed: p50 3.83 s, p90 6.47 s,
+  max 28.7 s.
+
+The kernel maximum of 68.7 s is the three checks that ran first, while the
+toolchain cache was cold.
 
 **Finding: some rewrites hold only on P-code's boolean domain.** Six of
 them are `BoolAnd(V, V) => V`, `BoolAnd(V, true) => V`, `BoolOr(V, V) => V`
@@ -187,7 +216,7 @@ of scope: their claims depend on facts about other operations.
 | #1348 item | M0 |
 |---|---|
 | Lean semantics + exporter for an audited subset; correspondence tested | done (§3); exhaustive small widths through the evaluator, not through Lean |
-| Proofs of constant folding, algebraic simplification, MBA; `bv_decide` where applicable | done for folding and identities (§5); the MBA identity is proved by `bv_decide` only with a native axiom, which the strict profile refuses (§4) |
+| Proofs of constant folding, algebraic simplification, MBA; `bv_decide` where applicable | done for folding and identities (§5); the MBA identity is proved by `bv_decide` only with a native axiom, which the strict profile refuses (§4); in the optimizer corpus 1,634 of 1,642 are accepted (§5) |
 | Opt-in checker, manifest, version pinning, statement identity, axiom closure, replay without an AI service | done (§1, §2); no dependency hashes beyond the toolchain, since the library has no dependencies |
 | Reuse Verify evidence/CLI contracts (`verify --tier formal`) | **not done**: no CLI wiring; `Verdict` is separate from `ValidationVerdict` until adoption |
 | Positive and negative fixtures | done (§4) except an empty admissible domain, which needs preconditions (Phase B) |
@@ -209,7 +238,7 @@ of scope: their claims depend on facts about other operations.
   generic lemmas proved once (for example, MBA identities quantified over
   the width) and instantiated per obligation, or an independently checked SAT
   certificate (#1232).
-- **Each check costs about two seconds,** mostly comparator setting up its
+- **Each check costs about three seconds** (p50 2.8 s), mostly comparator setting up its
   sandbox and building three modules. Checking every rewrite one at a time is
   impractical. The RFC's own plan (generic lemmas, caching by statement
   digest) is the way forward.
@@ -224,7 +253,7 @@ of scope: their claims depend on facts about other operations.
 
 - Verify already checks this fragment with its own solver path, which
   reports equivalent, unknown or a counterexample.
-- A Lean proof adds independent kernel checking, at two seconds per
+- A Lean proof adds independent kernel checking, at about three seconds per
   obligation, with no consumer yet.
 
 **Keep as research, with these follow-ups:**

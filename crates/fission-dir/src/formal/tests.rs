@@ -275,6 +275,9 @@ fn a_stale_manifest_is_reported_before_any_tool_runs() {
     for edit in [
         |m: &mut ProofManifest| m.semantics_version = "fission-pcode-semantics/1".into(),
         |m: &mut ProofManifest| m.toolchain = "leanprover/lean4:v4.35.0".into(),
+        // The statement digest already covers the artifact; the manifest's
+        // own artifact field is checked too.
+        |m: &mut ProofManifest| m.artifact_digest = digest(b"another artifact"),
     ] {
         let mut old = manifest.clone();
         edit(&mut old);
@@ -1057,7 +1060,16 @@ fn optimizer_rewrites_through_the_checker() {
         .unwrap_or(usize::MAX)
         .clamp(1, rewrites.len());
     let step = (rewrites.len() / limit).max(1);
-    let sample: Vec<&(Rewrite, ProofObligation)> = rewrites.iter().step_by(step).collect();
+    let only = std::env::var("FISSION_FORMAL_ONLY").ok();
+    let sample: Vec<&(Rewrite, ProofObligation)> = rewrites
+        .iter()
+        .filter(|(r, _)| {
+            only.as_deref().is_none_or(|o| {
+                format!("{:?}<{}>", r.original.opcode, r.original.inputs[0].size) == o
+            })
+        })
+        .step_by(step)
+        .collect();
     let workers = std::thread::available_parallelism().map_or(2, |n| n.get().clamp(1, 3));
     let next = std::sync::atomic::AtomicUsize::new(0);
     let records: Mutex<Vec<Record>> = Mutex::new(Vec::new());
@@ -1172,7 +1184,7 @@ fn optimizer_rewrites_through_the_checker() {
     eprintln!("wall {wall:.0}s with {workers} workers");
     for r in records
         .iter()
-        .filter(|r| r.outcome == Outcome::Neither || r.refuted.is_some())
+        .filter(|r| r.outcome != Outcome::Kernel || r.refuted.is_some())
     {
         eprintln!(
             "  {} {:?} refuted={:x?}: {}",

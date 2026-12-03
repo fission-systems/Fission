@@ -44,5 +44,6 @@ cargo test -p fission-dir --lib formal:: -- --include-ignored --nocapture
 ```
 
 `optimizer_rewrites_through_the_checker` checks every rewrite of the corpus
-(about 1,600, twenty minutes on four cores); `FISSION_FORMAL_LIMIT=50` checks
+(1,642, about thirty minutes on four cores); `FISSION_FORMAL_LIMIT=50` checks
 an even sample instead.
+`FISSION_FORMAL_ONLY='IntAnd<1>'` restricts it to one opcode and operand size.
