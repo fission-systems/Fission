@@ -816,6 +816,38 @@ before you call a kill rate good or bad. A mutant that one tier kills and
 another lets survive marks a blind spot of the second. Each mutant costs one
 more tier run, so lower `--runs` for a batch.
 
+Checking the oracle (`--cross-check-oracle`):
+
+```sh
+fission_cli verify ./a.out --all --tier concrete --cross-check-oracle --runs 64
+```
+
+Every verdict above trusts the emulator to say what the machine code does.
+`--cross-check-oracle` checks that trust (ADR 0021, #1684). It runs each
+function's lifted p-code a second way, on a small independent interpreter
+(the tiny model), from the emulator's exact entry state: the whole register
+file and the pushed return address. It then compares every general-purpose
+register at return and every byte stored. Each function's JSON gains
+`oracle_cross`, with these fields:
+
+- `category`: `agreed`, `disagreed` or `refused`;
+- `planned_runs`, `agreed_runs` and `disagreed_runs`;
+- `disagreements`: up to four, each with `seed`, `run` and the differing
+  registers and bytes;
+- `tiny_model_refused` and `emulator_refused`, as reason counts;
+- `compared_registers`.
+
+A batch prints a summary on stderr.
+
+The tiny model handles integer p-code up to 8 bytes wide. It refuses calls,
+indirect branches, user ops and wider values rather than guess. A run on which
+it exhausts its step budget is labeled either "the emulator did not return
+either" or "but the emulator returned"; the second is a disagreement in its
+own right. The two interpreters share the SLEIGH lift, so a lift error both
+execute identically is not visible here: `fission-emulator`'s native
+differential covers that. A disagreement means one interpreter is wrong. Find
+out which before you trust a verdict that rests on the emulator.
+
 ## Call Command
 
 `call` runs one function of the binary in the emulator with the arguments you

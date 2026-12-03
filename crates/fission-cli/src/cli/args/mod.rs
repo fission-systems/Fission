@@ -860,6 +860,14 @@ pub struct VerifyArgs {
     #[arg(long, default_value_t = 2, requires = "mutate")]
     pub mutate_sites: usize,
 
+    /// Check the oracle, not the decompiler: run each function's lifted
+    /// p-code on the emulator and on an independent small interpreter from
+    /// the same state, and compare the registers and memory each leaves
+    /// (`oracle_cross` in the JSON; a summary on stderr for a batch). Uses
+    /// `--runs` and `--seed`.
+    #[arg(long)]
+    pub cross_check_oracle: bool,
+
     /// Emit the result as JSON instead of human-readable text
     #[arg(long)]
     pub json: bool,

@@ -17,6 +17,7 @@ mod ground_truth_undefined;
 mod metamorphic_relations;
 mod mutation_kill_rate;
 mod oracle_calibration;
+mod oracle_cross_check;
 mod phase0_decompile;
 mod phase1_diff;
 mod phase2_corpus_ground_truth;
