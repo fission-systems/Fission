@@ -1,0 +1,25 @@
+{
+  "cmd": [
+    "disasm",
+    "{{BIN}}",
+    "--addr",
+    "0x101056c",
+    "--function",
+    "--arch",
+    "arm64"
+  ],
+  "contract": false,
+  "expect": [
+    {
+      "exit": 0
+    },
+    {
+      "stdout": "contains",
+      "value": "0x00000101056c"
+    }
+  ],
+  "repeat": 2,
+  "schema": "fission-repipe/probe/v1",
+  "target": "frame_parser.Os.aarch64",
+  "timeout_s": 120
+}
