@@ -689,9 +689,9 @@ loop-free bodies; neither consults the machine code.
 The symbolic tier reads memory but does not model writing it: a pointer is an
 integer of the binary's pointer width, and a body that reads through one
 (`*p`, `p[i]`, `p->f`) is proved for every memory contents, provided neither
-side stores, calls a function, or names a global, and every read HIR makes is one PreHIR
-makes on the same input. Such a proof is `conditionally_proven` under a
-`memory` assumption. A difference the solver finds there is `inconclusive`,
+side stores or names a global, and every read HIR makes is one PreHIR makes
+on the same input after the same calls. Such a proof is
+`conditionally_proven` under a `memory` assumption. A difference the solver finds there is `inconclusive`,
 not `diverged`: its memory model is looser than the machine's, so the
 difference may need contents no memory can hold.
 
@@ -699,6 +699,25 @@ The flag intrinsics the lifter writes for condition codes (`__carry`,
 `__scarry`, `__sborrow`, `__popcount`) are not calls to either tier: both
 compute them exactly, from the same definition, with the second operand taken
 at the first one's width.
+
+Any other call is an event the tier knows nothing about but its target and
+arguments. The solver first proves that both sides make the same calls, in
+the same order, with the same arguments, on every input; only then is the
+`k`th call's value one unknown both sides share, each taking the bits of its
+own declared return type, and a read after a call reads memory as the call
+may have left it. Such a proof is `conditionally_proven` under an
+`external_call` assumption; calls that may differ, or a difference that
+depends on what a call returns, are `inconclusive`. A call whose order C
+leaves open is `unsupported`: one under `?:` or the right operand of
+`&&`/`||`, two calls in one expression unless one is in the other's
+arguments, and a call and a memory read in one expression unless the read is
+in the call's arguments. So are the `__fission_*` pseudo-calls the lifter
+writes for an unresolved indirect transfer.
+
+These proofs compare PreHIR with HIR, not either with the machine: a
+`rax == 0` both sides write after a call returning `int`, where the machine
+tests only `eax`, is proved equivalent here and still diverges at the
+ground-truth tier.
 
 `--seed N` chooses the ground-truth tier's initial states (arguments,
 registers, memory); run `n` of a seed is always the same state, so a

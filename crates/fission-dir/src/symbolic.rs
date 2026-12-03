@@ -23,8 +23,8 @@ use fission_solver::solver::SatResult;
 
 use crate::eval::{interpret_hir, interpret_prehir};
 use crate::lower_sym::{
-    self, LowerSymError, LoweredFunctionPaths, MemoryRead, PATH_EXPLORE_BUDGET, SharedMemory,
-    SymbolicExitKind, checked_scalar_type,
+    self, CallValues, LowerSymError, LoweredFunctionPaths, MemoryRead, PATH_EXPLORE_BUDGET,
+    SharedMemory, SymbolicCall, SymbolicExitKind, checked_scalar_type,
 };
 use crate::product::{
     AssumptionKind, AssuranceBand, AssuranceClassification, AssuranceContractError,
@@ -35,8 +35,11 @@ use crate::product::{
 use crate::report::UnsupportedReason;
 
 /// Explicit observation scope for the symbolic PreHIR/HIR tier: checks AST
-/// scalar return values for pure loop-free bodies only, never whole-machine
-/// state, memory side effects, external calls, or traps.
+/// scalar return values for loop-free bodies only, never whole-machine state,
+/// memory side effects, or traps. A body that calls out is proved only once
+/// both sides make the same calls (see [`check_call_sequences_agree`]), but
+/// that is a precondition of the proof, not an observation it reports, so
+/// calls stay [`CallObservation::Ignored`] here.
 #[must_use]
 pub fn symbolic_ast_return_scope() -> ObservationScope {
     ObservationScope {
@@ -459,6 +462,9 @@ struct PreparedSymbolicQuery {
     /// looser-than-machine model allows (see `SharedMemory`), which is not a
     /// counterexample.
     reads_memory: bool,
+    /// Either side calls out: a `Sat` model then picks return values no
+    /// callee may produce, which is not a counterexample either.
+    makes_calls: bool,
 }
 
 fn format_failure_evidence(detail: impl Into<String>) -> ValidationEvidence {
@@ -1037,7 +1043,13 @@ where
             continue;
         }
         let mut made_by_prehir = bool_const(false);
-        for pre in reads.prehir.iter().filter(|pre| pre.bits == read.bits) {
+        // A read after a different number of calls reads another epoch of
+        // memory, so it is never the same read.
+        for pre in reads
+            .prehir
+            .iter()
+            .filter(|pre| pre.bits == read.bits && pre.epoch == read.epoch)
+        {
             let same_place = SymExpr::new_eq(pre.address.clone(), read.address.clone());
             made_by_prehir = bool_or(&made_by_prehir, &bool_and(&pre.guard, &same_place));
         }
@@ -1067,6 +1079,107 @@ where
         }
     }
     Ok(())
+}
+
+/// Path pairs the call-sequence check compares, at most: one disjunct each
+/// in a single query.
+const MAX_CALL_SEQUENCE_PAIRS: usize = 4096;
+
+/// Where two call sequences can differ: `true` when their shapes differ
+/// (length, a target, an argument count or width), otherwise the disjunction
+/// of their argument inequalities -- `None` when that is empty, i.e. the
+/// sequences are the same terms.
+fn call_sequence_mismatch(pre: &[SymbolicCall], hir: &[SymbolicCall]) -> Option<SymExpr> {
+    if pre.len() != hir.len() {
+        return Some(bool_const(true));
+    }
+    let mut mismatch: Option<SymExpr> = None;
+    for (a, b) in pre.iter().zip(hir) {
+        if a.target != b.target || a.args.len() != b.args.len() {
+            return Some(bool_const(true));
+        }
+        for (x, y) in a.args.iter().zip(&b.args) {
+            if x == y {
+                continue;
+            }
+            // An argument passed at another width is another call: what
+            // the callee sees of the wider register is not written in the IR.
+            if x.get_bit_width() != y.get_bit_width() {
+                return Some(bool_const(true));
+            }
+            let differs = SymExpr::new_neq(x.clone(), y.clone());
+            mismatch = Some(match mismatch {
+                Some(m) => bool_or(&m, &differs),
+                None => differs,
+            });
+        }
+    }
+    mismatch
+}
+
+/// Prove that on every input both sides make the same calls, in the same
+/// order, with the same arguments: no pair of a PreHIR path and an HIR path
+/// both taken on one input differs in its call sequence.
+///
+/// This is what lets the `k`th call's value be one variable both sides share
+/// ([`crate::lower_sym::CallValues`]). By induction on `k`: on a real
+/// input, the two executions agree up to their `k`th call, which is then the
+/// same call made in the same state, so it returns the same value to both --
+/// a value the query ranges over, as it ranges over every value.
+///
+/// `Ok` is the number of calls the longest path makes; `Err` the reason the
+/// obligation is not discharged.
+fn check_call_sequences_agree<F>(
+    prehir: &LoweredFunctionPaths,
+    hir: &LoweredFunctionPaths,
+    domain: Option<&SymExpr>,
+    run_sat: &mut F,
+) -> Result<usize, String>
+where
+    F: FnMut(&SymExpr) -> Result<SatResult, String>,
+{
+    let longest = prehir
+        .leaves
+        .iter()
+        .chain(&hir.leaves)
+        .map(|leaf| leaf.calls.len())
+        .max()
+        .unwrap_or(0);
+    if longest == 0 {
+        return Ok(0);
+    }
+    let pairs = prehir.leaves.len() * hir.leaves.len();
+    if pairs > MAX_CALL_SEQUENCE_PAIRS {
+        return Err(format!(
+            "{pairs} PreHIR/HIR path pairs to compare call sequences over, more than \
+             {MAX_CALL_SEQUENCE_PAIRS}"
+        ));
+    }
+    let mut differs = bool_const(false);
+    for pre in &prehir.leaves {
+        for post in &hir.leaves {
+            if let Some(mismatch) = call_sequence_mismatch(&pre.calls, &post.calls) {
+                let both = bool_and(&pre.path_cond, &post.path_cond);
+                differs = bool_or(&differs, &bool_and(&both, &mismatch));
+            }
+        }
+    }
+    let domain = domain.cloned().unwrap_or_else(|| bool_const(true));
+    let query = SymExpr::new_eq(bool_and(&domain, &differs), bool_const(true));
+    match run_sat(&query) {
+        Ok(SatResult::Unsat) => Ok(longest),
+        Ok(SatResult::Sat) => Err(
+            "PreHIR and HIR may make different calls (a target, the order, or an argument) on \
+             some input"
+                .to_string(),
+        ),
+        Ok(SatResult::Unknown) => {
+            Err("solver returned Unknown comparing the two sides' calls".to_string())
+        }
+        Err(err) => Err(format!(
+            "solver failed comparing the two sides' calls: {err}"
+        )),
+    }
 }
 
 /// Tree-visit bound for the symbolic tier's solver queries.
@@ -1822,15 +1935,44 @@ where
             reason,
         );
     }
+    let longest_calls =
+        match check_call_sequences_agree(prehir_paths, hir_paths, valid_domain_expr, run_sat) {
+            Ok(calls) => calls,
+            Err(reason) => {
+                return inconclusive_report(
+                    None,
+                    Some(obligations),
+                    domain_info.assumptions,
+                    vec![UnresolvedEffect {
+                        kind: UnresolvedEffectKind::ExternalCall,
+                        description: reason.clone(),
+                    }],
+                    explored_paths,
+                    max_paths,
+                    reason,
+                );
+            }
+        };
     if reads.any() {
         domain_info.assumptions.push(ValidationAssumption {
             kind: AssumptionKind::Memory,
             description: format!(
-                "memory is not changed by anything else while the function runs; neither side \
-                 stores or calls (checked), and each of HIR's {} read(s) is one PreHIR makes on \
-                 the same input (checked against PreHIR's {})",
+                "memory is changed by nothing but the calls the function makes; neither side \
+                 stores (checked), and each of HIR's {} read(s) is one PreHIR makes on the same \
+                 input after the same calls (checked against PreHIR's {})",
                 reads.hir.len(),
                 reads.prehir.len()
+            ),
+        });
+    }
+    if longest_calls > 0 {
+        domain_info.assumptions.push(ValidationAssumption {
+            kind: AssumptionKind::ExternalCall,
+            description: format!(
+                "a call returns the same value to either side when it is made with the same \
+                 arguments after the same calls; both sides make the same calls, in the same \
+                 order, with the same arguments, on every input (checked; at most \
+                 {longest_calls} per path), and a call's value is otherwise unconstrained"
             ),
         });
     }
@@ -1922,6 +2064,7 @@ where
         explored_paths,
         path_obligations: obligations,
         reads_memory: reads.any(),
+        makes_calls: longest_calls > 0,
     };
 
     solve_prepared_symbolic_query(prehir, hir, query)
@@ -2025,6 +2168,17 @@ fn solve_prepared_symbolic_query(
                 },
             }
         }
+        SolverVerdict::Counterexample if query.makes_calls => inconclusive_report(
+            Some(query.correspondence),
+            Some(query.path_obligations),
+            query.assumptions,
+            Vec::new(),
+            query.explored_paths,
+            Some(PATH_EXPLORE_BUDGET as u64),
+            "solver found inputs and call return values on which the return values differ, but \
+             nothing is known of what the callees return, so this is not a confirmed divergence"
+                .to_string(),
+        ),
         SolverVerdict::Counterexample if query.reads_memory => inconclusive_report(
             Some(query.correspondence),
             Some(query.path_obligations),
@@ -2177,12 +2331,15 @@ fn lower_both_sides(
     memory: Option<Rc<SharedMemory>>,
 ) -> Result<(LoweredFunctionPaths, LoweredFunctionPaths, SideReads), Box<SymbolicEquivalenceReport>>
 {
+    // One set of call values for both sides, as for memory.
+    let call_values = Rc::new(CallValues::default());
     let (prehir_paths, prehir_reads) = lower_sym::prehir::lower_paths_with_memory(
         &prehir.body,
         &prehir.params,
         &prehir.locals,
         &domain_info.param_vars,
         memory.clone(),
+        Rc::clone(&call_values),
     )
     .map_err(|err| {
         Box::new(map_lowering_error(
@@ -2199,6 +2356,7 @@ fn lower_both_sides(
         &hir.locals,
         &domain_info.param_vars,
         memory,
+        call_values,
     )
     .map_err(|err| {
         Box::new(map_lowering_error(
@@ -3397,6 +3555,7 @@ mod tests {
             domain_predicate: None,
             explored_paths,
             reads_memory: false,
+            makes_calls: false,
             path_obligations: super::SymbolicPathObligationReport {
                 domain_non_vacuity: super::ObligationStatus::DischargedByConstruction,
                 domain_kind: super::DomainNonVacuityStatus::UnconstrainedNonEmpty,
@@ -4817,6 +4976,7 @@ mod tests {
             let cond_true = SymExpr::Const { val: 1, size: 1 };
             let mut paths = LoweredFunctionPaths {
                 leaves: vec![SymbolicPathLeaf {
+                    calls: Vec::new(),
                     path_cond: cond_true.clone(),
                     exit: SymbolicExitKind::ReturnValue(x.clone()),
                 }],
@@ -4827,6 +4987,7 @@ mod tests {
             if unknown_call == 3 {
                 // Force `overlap` SAT on query 2 so query 3 (overlap consistency) runs.
                 paths.leaves.push(SymbolicPathLeaf {
+                    calls: Vec::new(),
                     path_cond: cond_true.clone(),
                     exit: SymbolicExitKind::ReturnValue(x.clone()),
                 });

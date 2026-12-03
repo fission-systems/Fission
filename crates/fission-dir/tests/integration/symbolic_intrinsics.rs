@@ -293,23 +293,15 @@ fn popcount_counts_set_bits_and_wraps_to_its_type() {
 }
 
 #[test]
-fn a_flag_with_the_wrong_operand_count_or_a_real_call_is_refused() {
+fn a_flag_with_the_wrong_operand_count_is_refused() {
     let i32_ty = int(32, true);
-    for (target, args) in [
-        ("__sborrow", vec![pv("a")]),
-        ("strlen", vec![pv("a"), pv("b")]),
-    ] {
-        let (pre, hir) = pair(
-            i32_ty.clone(),
-            pcall(target, args, NirType::Bool),
-            hbin(HirBinaryOp::SLt, hv("a"), hv("b"), NirType::Bool),
-        );
-        assert!(
-            matches!(
-                check_symbolic_equivalence_report(&pre, &hir).outcome,
-                SymbolicOutcome::Unsupported(_)
-            ),
-            "{target}"
-        );
-    }
+    let (pre, hir) = pair(
+        i32_ty,
+        pcall("__sborrow", vec![pv("a")], NirType::Bool),
+        hbin(HirBinaryOp::SLt, hv("a"), hv("b"), NirType::Bool),
+    );
+    assert!(matches!(
+        check_symbolic_equivalence_report(&pre, &hir).outcome,
+        SymbolicOutcome::Unsupported(_)
+    ));
 }
