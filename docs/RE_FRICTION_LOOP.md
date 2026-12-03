@@ -94,12 +94,18 @@ answer and every wrong input in the emulator: the right answer must be accepted
 and each wrong input rejected, or the entry must be listed in
 `targets/ungradeable.json` and still fail. The list is checked in both
 directions, so an entry that starts to calibrate has to be taken off it.
-Current result: 81 of 82 calibrate. The one that does not,
-`crc_gate.O2.aarch64`, runs to a clean exit but the emulator rejects its right
-answer: at `-O2` the
-compiler vectorizes the CRC table fill into NEON code and the table stays zero
-in the emulator, so it rejects the right answer. A round skips it unless given
-`--include-ungradeable`.
+Current result: 80 of 82 calibrate. A round skips the two that do not unless
+given `--include-ungradeable`:
+
+- `crc_gate.O2.aarch64` runs to a clean exit but the emulator rejects its right
+  answer: at `-O2` the compiler vectorizes the CRC table fill into NEON code and
+  the table stays zero in the emulator.
+- `serial_check.O0.aarch64` calls libc `memcmp` (every other build inlines it),
+  which the emulator has no model for. The fallback value let a wrong prefix,
+  `XYZ-4D2B-BA55-3480`, print `license accepted`. Round 2 found it; the key's
+  rejects now include that input. Grading now treats any run with
+  `metrics.hle_misses` as no evidence, so this cannot recur silently on
+  another target.
 
 Two emulator gaps surfaced while building the matrix and were routed around in
 the targets, not fixed: `strchr` is an unimplemented HLE stub (it returns a
@@ -387,22 +393,78 @@ to judge):
 
 **Not built yet.** Phase 2 (builders) has not run. Every need is `open`.
 
-## Round 2 plan
 
-Not run; this is the dry run, and it spends nothing. Haiku across the whole
-matrix, paid from the API key:
+## Round 2
 
-```bash
-python3 scripts/repipe/repipe.py round --round 2 --usd-per-tester 0.10 --max-round-usd 8 \
-  --targets all --variants O0,O2,Os --arch x86_64,aarch64 --model haiku --auth keychain --parallel 4
-```
+Run 2026-12-03, recorded in [`re-needs/rounds/002/`](re-needs/rounds/002/README.md):
+77 `haiku` testers over the whole matrix except `crc_gate.O2.aarch64`
+(13 programs x `-O0`/`-O2`/`-Os` x x86-64/AArch64), USD 0.09 cap each, paid from
+the API key (`--auth keychain`, `--max-round-usd 7.0`, `--parallel 4`).
 
-That selects 77 testers (13 programs x 3 levels x 2 ISAs, less the one entry the
-emulator cannot grade). The worst case is the caps: 77 x USD 0.10 = USD 7.70.
-The estimate is **USD 1.54**, which is round 1's measured cost (about USD 0.02
-per haiku tester, USD 0.019-0.023 over four small x86-64 targets) times 77. The
-new targets are harder and `-O0`/AArch64 code is longer, so expect it to run
-above that; the USD 0.10 cap, 5x round 1's mean, is what bounds it. The same
-solve-rate caveat as round 1 applies: the main output of a round is its gated
-reports, and the first thing to look at is whether the harder targets and the
-non-x86 rows produce reports that the gate admits.
+**Spend.** USD 0.98 for the run (cap USD 6.93): USD 0.006-0.046 per tester,
+median 17 turns. An earlier attempt the same evening spent USD 0.29 and every
+tester gave up, on three harness bugs fixed before this run (#1656 and its
+follow-up): `tester_env` dropped `FISSION_RESOURCE_ROOT`, preflight did not run
+the CLI the way the shim does, and testers tried to write notes with Bash.
+
+**Solves.** 64 solved, every one graded `emulator-accepts`; 10 partial, 1 gave
+up, 2 produced no report (`error_max_structured_output_retries`). The losses
+are concentrated: `switch_router` 0 of 6 and `dispatch_table` 1 of 6, every
+other program 5 or 6 of 6 (`tiny_vm` and `vault` each lost one to the missing
+report). By level, O0 20/26, O2 22/25, Os 22/26; by ISA, x86-64 32/39 and
+AArch64 32/38. The two hard programs need a search over 16^8 or 8^6 inputs and
+every tester that lost one said it could not create a script to run it.
+
+**Reports: none, a fourth harness bug.** Under `--bare` (keychain auth)
+`claude` 2.1.334 offers only Bash, Read and Edit and drops Write from
+`--tools Bash,Read,Write` without an error. Every tester tried Write (165
+calls, all "No such tool available") and put its findings in the final
+report's free text instead. So the gate saw 0 observations and the round
+produced no needs. Round 1 ran under `--auth login`, which has Write, and
+did not hit this. Fixed:
+
+- testers now get Edit and are told to create a file with an empty `old_string`;
+- `offered_tool_problems()` runs the tester's exact argv without a key before a
+  keychain round pays. It reads the `init` event's tool list and stops at "Not
+  logged in" at no cost. It refuses the round 2 argv and passes the new one.
+
+That Edit creates the files in practice is unverified until a canary has run.
+
+**Grading was unsound for one entry.** A tester reported that the sandbox
+accepts a wrong `serial_check` prefix. That is reproduced on
+`serial_check.O0.aarch64` only: `XYZ-4D2B-BA55-3480` prints `license accepted`
+with `metrics.hle_misses = {"memcmp": 1}`. No other build calls libc `memcmp`
+(a survey of every entry's answer and rejects found no other HLE miss), and the
+key's rejects never exercised the prefix, so calibration passed. The tester's
+own answer there, `FSN-1234-59BE-F39E`, satisfies the key's rule, so round 2's
+grade stands. The grader now refuses a run with any HLE miss, the key has the
+prefix control, and the entry is listed as ungradeable.
+
+The transcript tripwire also flagged one tester as contaminated
+(`dispatch_table.Os.aarch64`). It was a false positive: its final report's prose
+said "targets/constants". The tripwire no longer reads the StructuredOutput
+report.
+
+**Ungated friction, from the 75 final reports.** This is not gated evidence:
+no predicate was replayed, and the counts are keyword matches over free text,
+each report counted once per theme.
+
+| Reports | Theme | Existing need |
+|---|---|---|
+| 35 | `main` is not found or named. It is only the first argument to `__libc_start_main`, and `_start`'s pseudocode declares it as a data global (`unsigned long long sub_X;`) | [main-named-listed-function-even-59a276](re-needs/main-named-listed-function-even-59a276.md) |
+| 30 | `sandbox --json` floods stderr with DEBUG/INFO and per-instruction traces (38 KB to 2 MB a run); guest stdout is a byte array | [sandbox-json-writes-megabytes-debug-e4bb8b](re-needs/sandbox-json-writes-megabytes-debug-e4bb8b.md), [sandbox-guest-output-stdout-array-ca1427](re-needs/sandbox-guest-output-stdout-array-ca1427.md) |
+| 23 | decomp drops a branch, store, call or FP operation (CRC table store, accept branch, `fmadd`/`fmul`, a `puts`) | [decomp-main-drops-puts-call-043614](re-needs/decomp-main-drops-puts-call-043614.md) and new instances |
+| 21 | loop-carried state lost: undefined or frozen registers (`rdx`, `w11 = 463`, `xVar26`, `sp`); four reports cite `verify --tier ground-truth` `Diverged` | new |
+| 12 | jump tables and function-pointer tables are not resolved (`__fission_branchind`, `__fission_callind_opaque`; AArch64 `adr`+`ldrb`+`br`) | new |
+| 12 | constants and addresses print as decimal integers, and doubles as raw bit patterns or valueless `tmp_` globals | [decomp-prints-rodata-table-address-5cc5cc](re-needs/decomp-prints-rodata-table-address-5cc5cc.md) |
+| 8 | no batch computation: `script run` needs a file, and `call` takes integer arguments only | new (partly the Write bug) |
+| 6 | spurious size-0 `sleigh-scan-inferred` functions; `disasm --function` stops after 2 instructions | [decomp-mid-prologue-address-0x10017f4-1a739c](re-needs/decomp-mid-prologue-address-0x10017f4-1a739c.md) |
+| 3 | `disasm` stops at 20 instructions without saying so | [disasm-addr-silently-stops-after-1bff8f](re-needs/disasm-addr-silently-stops-after-1bff8f.md) |
+
+**Against round 1.** Round 1 had 4 testers on 4 x86-64 builds: USD 0.084, all
+solved, 16 reports, 10 admitted, 9 needs. Round 2 had 19x the testers for 12x
+the spend, at 60% of the per-tester cost. It solved 83%, but filed no reports
+because of the Write bug. Its free text repeats six of round 1's nine needs on
+programs and ISAs round 1 never ran, and adds three themes: lost loop-carried
+state, unresolved jump and function-pointer tables, and batch computation. None
+of that is admitted until a round with working reports gates it.

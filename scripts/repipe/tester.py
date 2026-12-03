@@ -18,6 +18,7 @@ import re
 import shlex
 import shutil
 import subprocess
+import tempfile
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -75,6 +76,17 @@ def render_prompt(prior_needs: list) -> str:
     return text.replace("{{PRIOR}}", prior)
 
 
+# The tool a tester files notes/obs-N.json with. Not Write: `claude --bare`
+# (keychain auth) offers only Bash, Read and Edit, and silently drops Write from
+# `--tools` -- round 2 paid 77 testers who could not file a single report (165
+# "No such tool available: Write" errors). Edit is offered under both auth
+# modes, the prompt tells testers to create a file with it by passing an empty
+# old_string, and `Edit(./notes/**)` is the rule Claude Code matches for file
+# writes anyway. offered_tool_problems() checks the offer before a round pays.
+NOTES_TOOL = "Edit"
+TESTER_TOOLS = ("Bash", "Read", NOTES_TOOL)
+
+
 def claude_argv(model: str, usd: float, prompt: str, auth: str = "login") -> list:
     # --bare is what keeps the operator's `claude` login out of a keychain-auth
     # tester: under it Anthropic auth is strictly ANTHROPIC_API_KEY (OAuth and
@@ -85,8 +97,8 @@ def claude_argv(model: str, usd: float, prompt: str, auth: str = "login") -> lis
         "-p", prompt,
         "--model", model,
         "--restricted",                      # file tools confined to the arena (cwd)
-        "--tools", "Bash,Read,Write",
-        "--allowedTools", "Bash(./fission:*)", "Read", "Edit(./notes/**)",
+        "--tools", ",".join(TESTER_TOOLS),
+        "--allowedTools", "Bash(./fission:*)", "Read", f"{NOTES_TOOL}(./notes/**)",
         "--disallowedTools", "WebFetch", "WebSearch",
         "--permission-mode", "dontAsk",      # anything not allowed above is denied
         "--strict-mcp-config",
@@ -156,7 +168,10 @@ def tester_env(auth: str = "login", key: str | None = None) -> dict:
     :func:`claude_argv`) so the login is not read."""
     if auth not in AUTH_MODES:
         raise SystemExit(f"--auth must be one of {AUTH_MODES}")
-    keep = ("HOME", "USER", "LOGNAME", "LANG", "TMPDIR")
+    # FISSION_RESOURCE_ROOT is the one Fission variable the arena shim passes
+    # to fission_cli; dropping it here made the shim's pass-through dead and a
+    # binary outside its checkout unable to find its SLEIGH specifications.
+    keep = ("HOME", "USER", "LOGNAME", "LANG", "TMPDIR", "FISSION_RESOURCE_ROOT")
     env = {k: os.environ[k] for k in keep if k in os.environ}
     claude = shutil.which("claude")
     dirs = [os.path.dirname(claude)] if claude else []
@@ -165,6 +180,44 @@ def tester_env(auth: str = "login", key: str | None = None) -> dict:
     if auth == "keychain":
         env["ANTHROPIC_API_KEY"] = key if key is not None else read_keychain_key()
     return env
+
+
+def offered_tool_problems(model: str, auth: str, timeout_s: int = 90) -> list:
+    """Whether the tester's ``claude`` actually offers every tool in
+    :data:`TESTER_TOOLS`, read from its ``system/init`` event, at no cost.
+
+    Only ``keychain`` auth can be checked for free: the argv carries ``--bare``
+    and the environment carries no key, so the session prints its init event
+    (with the tool list) and then stops at "Not logged in" before any model
+    call. Under ``login`` the same run would be paid from the operator's plan,
+    so it is skipped and returns no problems."""
+    if auth != "keychain":
+        return []
+    env = tester_env("login")  # no ANTHROPIC_API_KEY; under --bare the login is never read
+    with tempfile.TemporaryDirectory() as d:
+        (Path(d) / "notes").mkdir()
+        try:
+            p = subprocess.run(claude_argv(model, 0.01, "preflight", auth), cwd=d, env=env,
+                               capture_output=True, stdin=subprocess.DEVNULL, timeout=timeout_s)
+        except (OSError, subprocess.TimeoutExpired) as e:
+            return [f"could not read the tester's tool list from claude: {type(e).__name__}"]
+    offered = None
+    for line in p.stdout.decode("utf-8", "replace").splitlines():
+        try:
+            e = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if e.get("type") == "system" and e.get("subtype") == "init" and offered is None:
+            offered = e.get("tools") or []
+        if e.get("type") == "result" and (e.get("total_cost_usd") or 0) > 0:
+            return ["the free tool-list check was billed: claude ran a model call without a key"]
+    if offered is None:
+        return ["claude printed no init event, so the tester's tool list is unknown"]
+    missing = [t for t in TESTER_TOOLS if t not in offered]
+    if missing:
+        return [f"claude offers the tester {sorted(offered)}, not {missing}: a tester without "
+                f"{NOTES_TOOL} cannot file a single report"]
+    return []
 
 
 def plan(round_no: int, targets: list, model: str, usd: float, state: Path, auth: str = "login",
@@ -246,7 +299,10 @@ def summarize(target, arena: Path, transcript: Path, exit_code, err, wall_s, mod
         for block in (e.get("message") or {}).get("content") or []:
             if isinstance(block, dict) and block.get("type") == "tool_use":
                 tool_inputs.append({"tool": block.get("name"), "input": block.get("input")})
-    trip = sorted({w for t in tool_inputs for w in TRIPWIRE if w in json.dumps(t["input"])})
+    # The final StructuredOutput is the tester's prose, not a reach for a file:
+    # round 2 flagged a report that wrote "targets/constants" in its explanation.
+    trip = sorted({w for t in tool_inputs if t["tool"] != "StructuredOutput"
+                   for w in TRIPWIRE if w in json.dumps(t["input"])})
     answer = (report or {}).get("answer", "")
     graded = grade_mod.grade(cli, targets[target]["path"], targets[target]["sha256"],
                              grade_mod.load_answer(target), answer) if report else {"verdict": "no-report"}
@@ -332,6 +388,9 @@ def run_round(round_no, targets_sel, model, usd, timeout_s, cli, repo, state, ou
         raise SystemExit("preflight failed:\n  " + "\n  ".join(problems))
     if auth == "keychain":
         read_keychain_key()  # fail before any arena exists; the value is dropped at once
+    problems = offered_tool_problems(model, auth)
+    if problems:
+        raise SystemExit("preflight failed:\n  " + "\n  ".join(problems))
     with ThreadPoolExecutor(max_workers=max(1, min(parallel, MAX_PARALLEL))) as pool:
         futs = [pool.submit(run_one, t, round_no, model, usd, timeout_s, cli, repo, state,
                             tasks, targets, prior, auth) for t in targets_sel]
