@@ -417,4 +417,20 @@ mod tests {
         assert!(!float_hw_names_for_offset(CallingConvention::WindowsX64, 0x1200, 8).is_empty());
         assert!(!float_hw_names_for_offset(CallingConvention::SystemVAmd64, 0x1200, 8).is_empty());
     }
+
+    #[test]
+    fn hw_names_static_tables_and_case_insensitive_slot_lookup() {
+        let win64 = AbiState::new(CallingConvention::WindowsX64, true, 8, 0)
+            .with_float_params(Some(vec![0x1200, 0x1240]), true);
+        assert_eq!(win64.param_slot_for_name("RcX"), Some(0));
+        assert_eq!(win64.param_slot_for_name("R9D"), Some(3));
+        assert_eq!(win64.float_param_slot_for_name("xmm0_qa"), Some(0));
+        assert_eq!(win64.float_param_slot_for_name("XMM1_DA"), Some(1));
+        assert_eq!(win64.param_hw_name(0).as_deref(), Some("RCX"));
+        assert!(
+            hw_names_for_offset(CallingConvention::Arm32, 0x20, 4)
+                .iter()
+                .any(|name| name.eq_ignore_ascii_case("R0"))
+        );
+    }
 }
