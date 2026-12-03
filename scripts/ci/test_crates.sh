@@ -4,7 +4,15 @@
 # `cargo xtask preflight`, so the local and CI commands cannot drift.
 #
 #   test_crates.sh nextest   cargo nextest run for the packages
+#   test_crates.sh archive   cargo nextest archive: build the packages' tests
+#                            once into $ARCHIVE for `nextest` runs elsewhere
 #   test_crates.sh doc       cargo test --doc (nextest does not run doctests)
+#
+#   ARCHIVE   archive mode: the file to write. nextest mode: when set, run the
+#             tests from this archive (built by `archive` on another runner of
+#             the same image) instead of building them. It is extracted over
+#             the checkout, so paths baked in at compile time
+#             (CARGO_MANIFEST_DIR, CARGO_BIN_EXE_*) resolve as they did there.
 #
 #   CRATES    packages, comma-separated (required)
 #   FEATURES  cargo features, may be empty
@@ -60,13 +68,38 @@ case "${1:-}" in
       fi
       echo "Partition: $PARTITION"
     fi
-    cmd=(cargo nextest run \
+    if [ -n "${ARCHIVE:-}" ]; then
+      # Nothing is compiled here: the package, feature and profile choices
+      # were made when the archive was built.
+      cmd=(cargo nextest run \
+        --archive-file "$ARCHIVE" \
+        --workspace-remap . \
+        --extract-to . \
+        --extract-overwrite \
+        "${partition_flags[@]}" \
+        --no-fail-fast \
+        --retries "${RETRIES:?RETRIES is required}")
+    else
+      cmd=(cargo nextest run \
+        "${package_flags[@]}" \
+        "${feature_flags[@]+"${feature_flags[@]}"}" \
+        --locked \
+        "${partition_flags[@]}" \
+        --no-fail-fast \
+        --retries "${RETRIES:?RETRIES is required}" \
+        "${profile_flags[@]+"${profile_flags[@]}"}")
+    fi
+    ;;
+  archive)
+    if [ "${#package_flags[@]}" -eq 0 ]; then
+      echo "No crates specified"
+      exit 1
+    fi
+    cmd=(cargo nextest archive \
       "${package_flags[@]}" \
       "${feature_flags[@]+"${feature_flags[@]}"}" \
       --locked \
-      "${partition_flags[@]}" \
-      --no-fail-fast \
-      --retries "${RETRIES:?RETRIES is required}" \
+      --archive-file "${ARCHIVE:?ARCHIVE is required}" \
       "${profile_flags[@]+"${profile_flags[@]}"}")
     ;;
   doc)
@@ -102,7 +135,7 @@ for p in json.load(sys.stdin)["packages"]:
       "${profile_flags[@]+"${profile_flags[@]}"}")
     ;;
   *)
-    echo "usage: $0 {nextest|doc}" >&2
+    echo "usage: $0 {nextest|archive|doc}" >&2
     exit 2
     ;;
 esac
