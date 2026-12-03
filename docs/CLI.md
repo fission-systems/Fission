@@ -13,7 +13,7 @@ Run `fission_cli --help` for the installed command list and
 |---|---|
 | Inspect binaries | `info`, `list`, `disasm`, `strings`, `hex`, `search` |
 | Decompile and examine IR | `decomp`, `raw-pcode`, `pcode-stages`, `pcode-topology`, `nir-stats` |
-| Follow references and recognize functions | `xrefs`, `callgraph`, `identify`, `similar` |
+| Follow references and recognize functions | `xrefs`, `callgraph`, `identify`, `similar`, `fid` |
 | Look up types, addresses and APIs | `types`, `whatis`, `api` |
 | Run and verify behavior | `debug`, `sandbox`, `call`, `verify` |
 | Record runtime evidence | `evidence` |
@@ -93,7 +93,7 @@ On Unix, `install.sh` stores immutable versioned generations under `<prefix>/lib
 | **`--signature-path <DIR>`** | Global, repeatable. Adds a directory of FID databases (`<stem>.fn.fpk` packs or bare `.fidbf`) searched **after** the bundle; the language check still decides which apply to the program. |
 | **`FISSION_SIGNATURE_PATH`** | The same, as a platform path list (`:` on Unix, `;` on Windows), after any `--signature-path`. |
 
-A directory named through `--signature-path` or `FISSION_SIGNATURE_PATH` must exist and be a directory; otherwise the command fails (`input_not_found`, exit 3 under `--contract v1`) instead of quietly searching less. `fission_cli resources status` lists each one with the number of FID databases found in it. Only FID databases are read from these paths so far; FLIRT `.sig` files are not supported.
+A directory named through `--signature-path` or `FISSION_SIGNATURE_PATH` must exist and be a directory; otherwise the command fails (`input_not_found`, exit 3 under `--contract v1`) instead of quietly searching less. `fission_cli resources status` lists each one with the number of FID databases found in it. Only FID databases are read from these paths so far; FLIRT `.sig` files are not supported. `fission_cli fid build` makes such a directory from your own libraries (see [FID Build Command](#fid-build-command)).
 
 After those, detection considers executable-adjacent paths (`fission-data`, `share/fission`, common Unix prefixes), user data directories (`XDG_DATA_HOME`, platform data dirs), then existing workspace discovery (`FISSION_ROOT` / upward markers with `signatures` or `utils/signatures`), then legacy CWD-relative search paths. Missing optional corpora keep prior **degraded** behavior (optional `None` paths); pipelines must not fail closed solely because DiE or type corpora are absent.
 
@@ -605,6 +605,46 @@ The default x86-64 Linux HLE path supplies bounded runtime guard/header storage
 before main; it does not implement full module TLS. Stack-check failure halts
 with conventional status 134 without simulating guest SIGABRT delivery. See the
 measured [crackme workflow](CRACKME_WORKFLOW.md) for a complete solve and replay.
+
+## FID Build Command
+
+The FID databases that ship are Ghidra's (el6/el7-era glibc, 2012-2019 MSVC),
+so they name little of a binary linked against anything newer. `fid build`
+makes a database from the library the binary was actually linked with:
+
+```bash
+fission_cli fid build /usr/lib/x86_64-linux-gnu/libc.a -o sigs --name glibc-2.41 --library glibc --version 2.41
+fission_cli --signature-path sigs identify ./static_app --json
+```
+
+Inputs are static libraries (`ar` archives: each object member is read),
+relocatable objects, and unstripped executables or shared objects. Every
+function a symbol table names is hashed by the same code `identify` uses and
+written as `<stem>.fn.fpk`, `.lib.fpk`, `.rel.fpk` and `.dom.fpk`; the stem
+defaults to the first input's file stem, and an existing database under it is
+replaced only with `--force`. `--json` reports per input how many functions
+were named, recorded and declined (too short, or an operand shape the hasher
+does not support), plus the relations written and the collisions flagged.
+
+- **Static linking only.** FID matches code the binary contains. A
+  dynamically linked program calls its libraries and holds none of their
+  code, so nothing of the library can match there.
+- **Same build.** Compiler, version and optimisation level change the hashes:
+  build from the exact library the program was linked against.
+- **Relations.** A call between two recorded functions is stored as a
+  relation, resolved by symbol name across all inputs as a linker would
+  (a definition in the same object first, then the one global definition).
+- **Collisions.** When two different names share a full hash -- thin
+  wrappers that differ only in their callee, ifunc resolvers -- the records
+  are marked `force_specific` if the specific hash tells them apart and
+  `auto_fail` otherwise, so the database never reports a name it cannot stand
+  behind.
+
+Measured on glibc 2.41 (Debian `libc6-dev-amd64-cross` 2.41-11) linked
+statically into a small program with `x86_64-linux-gnu-gcc` 14.2 and
+stripped: the bundled databases match 38 functions (36 correct); a database
+built from that `libc.a` matches 670 of 1,228 symbol addresses, 669 of them
+with the exact name `nm` gives for the address.
 
 ## Evidence Command
 
