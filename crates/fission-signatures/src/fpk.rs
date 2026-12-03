@@ -101,8 +101,8 @@ impl CachedPayloadBlock {
         }
     }
 
-    fn line_at(&self, row: usize) -> Option<&str> {
-        let rows = self.rows.get_or_init(|| {
+    fn rows(&self) -> &[std::ops::Range<usize>] {
+        self.rows.get_or_init(|| {
             let mut offset = 0usize;
             self.text
                 .split_inclusive('\n')
@@ -116,8 +116,11 @@ impl CachedPayloadBlock {
                     range
                 })
                 .collect()
-        });
-        self.text.get(rows.get(row)?.clone())
+        })
+    }
+
+    fn line_at(&self, row: usize) -> Option<&str> {
+        self.text.get(self.rows().get(row)?.clone())
     }
 }
 
@@ -277,18 +280,54 @@ impl FpkReader {
     /// before `key` is the only candidate; a key absent from that block is
     /// absent from the file.
     pub fn block_for(&self, key: &str) -> Result<Option<Arc<String>>, FpkError> {
-        if self.blocks.is_empty() || key < self.blocks[0].first_key.as_str() {
-            return Ok(None);
+        match self.block_index_for(key) {
+            Some(index) => self.block_at(index).map(Some),
+            None => Ok(None),
         }
-        let index = match self
+    }
+
+    fn block_index_for(&self, key: &str) -> Option<usize> {
+        if self.blocks.is_empty() || key < self.blocks[0].first_key.as_str() {
+            return None;
+        }
+        match self
             .blocks
             .binary_search_by(|block| block.first_key.as_str().cmp(key))
         {
-            Ok(hit) => hit,
-            Err(0) => return Ok(None),
-            Err(after) => after - 1,
+            Ok(hit) => Some(hit),
+            Err(0) => None,
+            Err(after) => Some(after - 1),
+        }
+    }
+
+    /// The first `key|...` record in the block that could hold `key`.
+    ///
+    /// The same answer as scanning [`FpkReader::block_for`]'s lines for the
+    /// first one that starts with `key|`, found by binary search instead. A
+    /// table queried by name answers mostly misses -- a caller probing every
+    /// token of a demangled import asks for names no table holds -- and a
+    /// scan pays for every line of a ~64KB block on each of them.
+    ///
+    /// Only for row-layout tables sorted by their first `|` field, which is
+    /// what [`pack`] and `scripts/fpk_pack.py --kind pipe-text` write: the
+    /// search relies on that order inside the block.
+    pub fn first_record_for(&self, key: &str) -> Result<Option<String>, FpkError> {
+        let Some(index) = self.block_index_for(key) else {
+            return Ok(None);
         };
-        self.block_at(index).map(Some)
+        let block = self.cached_block_at(index)?;
+        let rows = block.rows();
+        let key_of = |row: &std::ops::Range<usize>| {
+            let line = &block.text[row.clone()];
+            line.split('|').next().unwrap_or(line)
+        };
+        let first = rows.partition_point(|row| key_of(row) < key);
+        Ok(rows[first..]
+            .iter()
+            .take_while(|row| key_of(row) == key)
+            .map(|row| &block.text[row.clone()])
+            .find(|line| line.len() > key.len())
+            .map(str::to_owned))
     }
 
     /// Decompressed block `index`, from the cache when it is already there.
@@ -1424,6 +1463,81 @@ mod tests {
         let reader = FpkReader::open(&path).unwrap();
         let err = reader.read_all().unwrap_err();
         assert!(matches!(err, FpkError::Corrupt(_)));
+        std::fs::remove_file(&path).ok();
+    }
+
+    /// What `ApiTypeDatabase::get` did before `first_record_for`: walk the
+    /// candidate block and take the first line that starts with `key|`.
+    fn first_record_by_scan(reader: &FpkReader, key: &str) -> Option<String> {
+        let block = reader.block_for(key).unwrap()?;
+        block
+            .lines()
+            .find(|line| {
+                line.strip_prefix(key)
+                    .is_some_and(|rest| rest.starts_with('|'))
+            })
+            .map(str::to_owned)
+    }
+
+    #[test]
+    fn first_record_for_answers_what_a_block_scan_answers() {
+        // Keys that share prefixes, a key repeated with different payloads, a
+        // bare key with no `|`, and a block target small enough that runs of
+        // one key and of one prefix straddle block boundaries.
+        let mut records: Vec<String> = Vec::new();
+        for stem in [
+            "Create",
+            "CreateFile",
+            "CreateFileA",
+            "CreateFileW",
+            "Create_",
+            "Z",
+        ] {
+            records.push(format!("{stem}|int|a:int"));
+            records.push(format!("{stem}|long|b:char*"));
+        }
+        records.push("Bare".to_owned());
+        records.push("Bare|void|".to_owned());
+        records.push("Bare|int|x:int".to_owned());
+        for i in 0..200 {
+            records.push(format!("k{i:03}|int|p{i}:int"));
+        }
+        let image = super::pack_with(&records, 1, CODEC_ZLIB, 0, 96);
+        let path = write_temp(&image);
+        let reader = FpkReader::open(&path).unwrap();
+        assert!(reader.block_count() > 20, "blocks must split the runs");
+
+        let mut probes: Vec<String> = records
+            .iter()
+            .map(|r| r.split('|').next().unwrap().to_owned())
+            .collect();
+        for absent in [
+            "",
+            "A",
+            "Bar",
+            "Bare_",
+            "CreateFil",
+            "CreateFileX",
+            "k",
+            "k0",
+            "k999",
+            "zz",
+            "~",
+        ] {
+            probes.push(absent.to_owned());
+        }
+        for probe in &probes {
+            assert_eq!(
+                reader.first_record_for(probe).unwrap(),
+                first_record_by_scan(&reader, probe),
+                "probe {probe:?}"
+            );
+        }
+        // The bare line is skipped, not returned, and the first `Bare|` wins.
+        assert_eq!(
+            reader.first_record_for("Bare").unwrap().as_deref(),
+            Some("Bare|void|")
+        );
         std::fs::remove_file(&path).ok();
     }
 }
