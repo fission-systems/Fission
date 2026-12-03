@@ -127,8 +127,8 @@ impl<'a> FidIdentifier<'a> {
         })
     }
 
-    /// Provide a pre-built call graph for resolving relation context when a candidate
-    /// has `force_relation` set.
+    /// Provide a pre-built call graph for the relation context candidates are
+    /// scored with.
     pub fn with_call_graph(mut self, call_graph: &'a CallGraph) -> Self {
         self.call_graph = Some(call_graph);
         self
@@ -258,9 +258,12 @@ impl<'a> FidIdentifier<'a> {
     /// or decode failure) or hashes but doesn't clear the acceptance
     /// threshold against every loaded database.
     ///
-    /// If a candidate requires caller/callee relation context (`has_force_relation_candidate`),
-    /// this automatically gathers relation hashes from the call graph (either pre-supplied or
-    /// lazily constructed from static xrefs) to disambiguate the match.
+    /// Every candidate is scored with its relations, as Ghidra's
+    /// `FidProgramSeeker` scores them: the hashes of the function's callers
+    /// and callees, from the pre-supplied call graph or one built lazily from
+    /// static xrefs, add the code units of each neighbour the database
+    /// relates to the candidate. The call graph is built only once some
+    /// function has a candidate that could be returned.
     pub fn identify(&self, address: u64) -> Option<FidIdentification> {
         let (code_unit_count, full_hash, specific_hash) = self.hashes(address)?;
         self.identify_hash_with_relation_context(
@@ -296,36 +299,30 @@ impl<'a> FidIdentifier<'a> {
         specific_hash: u64,
         explicit_context: Option<FidRelationContext<'_>>,
     ) -> Option<FidIdentification> {
-        let needs_relations = self
+        let has_candidate = self
             .databases
             .iter()
-            .any(|db| db.has_force_relation_candidate(full_hash, specific_hash));
+            .any(|db| db.has_eligible_candidate(full_hash, specific_hash));
+        if !has_candidate {
+            return None;
+        }
 
-        let best: Option<FidbfMatch> = if let Some(context) = explicit_context {
-            self.databases
-                .iter()
-                .flat_map(|db| {
-                    db.identify_by_hashes_with_relations(full_hash, specific_hash, context)
-                })
-                .max_by(|a, b| a.score.total_cmp(&b.score))
-        } else if needs_relations {
-            let (children, parents) = self.collect_relation_hashes_for(address);
-            let context = FidRelationContext {
-                children: &children,
-                parents: &parents,
-            };
-            self.databases
-                .iter()
-                .flat_map(|db| {
-                    db.identify_by_hashes_with_relations(full_hash, specific_hash, context)
-                })
-                .max_by(|a, b| a.score.total_cmp(&b.score))
-        } else {
-            self.databases
-                .iter()
-                .flat_map(|db| db.identify_by_hashes(full_hash, specific_hash))
-                .max_by(|a, b| a.score.total_cmp(&b.score))
+        let collected;
+        let context = match explicit_context {
+            Some(context) => context,
+            None => {
+                collected = self.collect_relation_hashes_for(address);
+                FidRelationContext {
+                    children: &collected.0,
+                    parents: &collected.1,
+                }
+            }
         };
+        let best: Option<FidbfMatch> = self
+            .databases
+            .iter()
+            .flat_map(|db| db.identify_by_hashes_with_relations(full_hash, specific_hash, context))
+            .max_by(|a, b| a.score.total_cmp(&b.score));
 
         best.map(|m| FidIdentification {
             name: m.name,
