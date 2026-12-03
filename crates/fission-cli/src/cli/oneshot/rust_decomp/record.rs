@@ -26,7 +26,7 @@ pub(crate) struct CliRustDecompileRecord {
 /// A batch job/infrastructure failure: the batch runner did not give the
 /// function a complete render attempt (or could not deliver its result).
 /// Contrast [`AbortedRenderKind::AnalysisPanicked`] and
-/// [`AbortedRenderKind::AnalysisTimedOut`], where the attempt ran and the
+/// [`AbortedRenderKind::BudgetExhausted`], where the attempt ran and the
 /// analysis itself failed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum InfrastructureFailureKind {
@@ -34,6 +34,10 @@ pub(crate) enum InfrastructureFailureKind {
     WorkerUnavailable,
     NotStarted,
     Cancelled,
+    /// The wall-clock watchdog (`--timeout-ms`) stopped the render. How far a
+    /// render gets in wall time depends on the machine and its load, so this
+    /// is never a decompile result; deterministic work budgets decide those.
+    TimedOut,
 }
 
 impl InfrastructureFailureKind {
@@ -43,6 +47,7 @@ impl InfrastructureFailureKind {
             Self::WorkerUnavailable => "rust_sleigh:worker_unavailable",
             Self::NotStarted => "rust_sleigh:worker_not_started",
             Self::Cancelled => "rust_sleigh:worker_cancelled",
+            Self::TimedOut => "rust_sleigh:worker_timed_out",
         }
     }
 
@@ -52,6 +57,7 @@ impl InfrastructureFailureKind {
             Self::WorkerUnavailable => "worker_unavailable",
             Self::NotStarted => "not_started",
             Self::Cancelled => "cancelled",
+            Self::TimedOut => "timed_out",
         }
     }
 }
@@ -62,8 +68,9 @@ pub(crate) enum AbortedRenderKind {
     /// The render ran on this function and panicked: a decompiler defect on
     /// this input, not a fault of the batch runner.
     AnalysisPanicked,
-    /// The render ran on this function past its wall-clock budget.
-    AnalysisTimedOut,
+    /// A stage of the render ran past its deterministic work budget; the
+    /// function fails closed. The same input stops here on any machine.
+    BudgetExhausted(fission_core::work_budget::BudgetExhausted),
     /// The batch runner failed; the function's analysis is not to blame.
     Infrastructure(InfrastructureFailureKind),
 }
@@ -73,7 +80,8 @@ impl AbortedRenderKind {
         match self {
             // The value every aborted render carried before the analysis /
             // infrastructure split; `failure_domain` now tells them apart.
-            Self::AnalysisPanicked | Self::AnalysisTimedOut => "rust_sleigh:worker_internal_error",
+            Self::AnalysisPanicked => "rust_sleigh:worker_internal_error",
+            Self::BudgetExhausted(_) => "rust_sleigh:budget_exhausted",
             Self::Infrastructure(kind) => kind.fallback_reason(),
         }
     }

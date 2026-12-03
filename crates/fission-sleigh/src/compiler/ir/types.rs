@@ -7,8 +7,13 @@ use serde::{Deserialize, Serialize};
 /// first use and kept. It is not part of that data: serde and rkyv skip it,
 /// and equality ignores it, so a value that has computed it and one that has
 /// not compare equal.
-#[derive(Default)]
 pub struct DerivedOnce<T>(std::sync::OnceLock<T>);
+
+impl<T> Default for DerivedOnce<T> {
+    fn default() -> Self {
+        Self(std::sync::OnceLock::new())
+    }
+}
 
 impl<T: Copy> DerivedOnce<T> {
     pub fn get(&self) -> Option<T> {
@@ -17,6 +22,13 @@ impl<T: Copy> DerivedOnce<T> {
 
     pub fn set(&self, value: T) {
         let _ = self.0.set(value);
+    }
+}
+
+impl<T> DerivedOnce<T> {
+    /// The value, computed by `init` on first use.
+    pub fn get_or_init(&self, init: impl FnOnce() -> T) -> &T {
+        self.0.get_or_init(init)
     }
 }
 
@@ -57,6 +69,11 @@ pub struct CompiledSubtableDefinition {
     #[serde(skip)]
     #[rkyv(with = rkyv::with::Skip)]
     pub consumes_sequential_bytes: DerivedOnce<bool>,
+    /// The name this table is looked up by, as decoded states and the parser
+    /// path record it: one allocation per table rather than one per decode.
+    #[serde(skip)]
+    #[rkyv(with = rkyv::with::Skip)]
+    pub shared_name: DerivedOnce<std::sync::Arc<str>>,
 }
 
 #[derive(
@@ -117,12 +134,12 @@ impl CompiledFrontend {
     /// Algorithm: prefer the SLA space named `ram`; otherwise the first space
     /// that is not `const`, `unique`, or `register`. No numeric index guess.
     pub fn sla_default_cur_space_index(&self) -> anyhow::Result<u64> {
-        if let Some((idx, _)) = self.sla_spaces.iter().find(|(_, s)| s.name == "ram") {
+        if let Some((idx, _)) = self.sla_spaces.iter().find(|(_, s)| &*s.name == "ram") {
             return Ok(*idx);
         }
         self.sla_spaces
             .iter()
-            .find(|(_, s)| s.name != "const" && s.name != "unique" && s.name != "register")
+            .find(|(_, s)| &*s.name != "const" && &*s.name != "unique" && &*s.name != "register")
             .map(|(idx, _)| *idx)
             .ok_or_else(|| {
                 anyhow::anyhow!(
@@ -153,7 +170,8 @@ impl CompiledFrontend {
         self.sla_spaces
             .values()
             .find(|s| {
-                s.name == "ram" || (s.name != "const" && s.name != "unique" && s.name != "register")
+                &*s.name == "ram"
+                    || (&*s.name != "const" && &*s.name != "unique" && &*s.name != "register")
             })
             .map(|s| s.addr_size)
             .filter(|&sz| sz > 0)
@@ -363,6 +381,16 @@ pub struct CompiledExecutableConstructor {
     #[serde(skip)]
     #[rkyv(with = rkyv::with::Skip)]
     pub consumes_sequential_operand_bytes: DerivedOnce<bool>,
+    /// Which operand handles `constructor_template` references
+    /// (`runtime_index::constructor_template_handle_reference_bitmap`), or
+    /// `None` if computing that failed.
+    #[serde(skip)]
+    #[rkyv(with = rkyv::with::Skip)]
+    pub handle_references: DerivedOnce<Option<std::sync::Arc<[bool]>>>,
+    /// The operand spec of the handle this constructor exports when walked.
+    #[serde(skip)]
+    #[rkyv(with = rkyv::with::Skip)]
+    pub export_handle_spec: DerivedOnce<std::sync::Arc<CompiledOperandSpec>>,
 }
 
 #[derive(
@@ -472,6 +500,11 @@ pub struct CompiledDecisionNode {
     pub branches: Vec<CompiledDecisionEdge>,
     pub leaf_constructor_indexes: Vec<usize>,
     pub leaf_entries: Vec<CompiledDecisionLeafEntry>,
+    /// The constructor indexes a selection at this terminal records in its
+    /// match trace, shared by every selection made here.
+    #[serde(skip)]
+    #[rkyv(with = rkyv::with::Skip)]
+    pub shared_leaf_constructor_indexes: DerivedOnce<std::sync::Arc<[usize]>>,
 }
 
 #[derive(
@@ -1074,7 +1107,7 @@ pub enum CompiledConstTpl {
     Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Archive, RkyvSerialize, RkyvDeserialize,
 )]
 pub struct CompiledSpaceRef {
-    pub name: String,
+    pub name: std::sync::Arc<str>,
     pub index: u64,
     /// Addressable unit size in bytes (ATTRIB_WORDSIZE in Ghidra).
     /// 1 for byte-addressed spaces (RAM, register). Defaults to 1.
@@ -1157,7 +1190,7 @@ mod tests {
         spaces.insert(
             1,
             CompiledSpaceRef {
-                name: "ram".to_string(),
+                name: "ram".into(),
                 index: 1,
                 word_size: 1,
                 addr_size: 0,
@@ -1174,7 +1207,7 @@ mod tests {
         spaces.insert(
             1,
             CompiledSpaceRef {
-                name: "ram".to_string(),
+                name: "ram".into(),
                 index: 1,
                 word_size: 1,
                 addr_size: 4,

@@ -13,7 +13,7 @@ Run `fission_cli --help` for the installed command list and
 |---|---|
 | Inspect binaries | `info`, `list`, `disasm`, `strings`, `hex`, `search` |
 | Decompile and examine IR | `decomp`, `raw-pcode`, `pcode-stages`, `pcode-topology`, `nir-stats` |
-| Follow references and recognize functions | `xrefs`, `callgraph`, `identify`, `similar` |
+| Follow references and recognize functions | `xrefs`, `callgraph`, `identify`, `similar`, `fid` |
 | Look up types, addresses and APIs | `types`, `whatis`, `api` |
 | Run and verify behavior | `debug`, `sandbox`, `call`, `verify` |
 | Record runtime evidence | `evidence` |
@@ -84,6 +84,20 @@ Every install channel uses one layout, `<prefix>/bin/fission_cli` beside `<prefi
 
 On Unix, `install.sh` stores immutable versioned generations under `<prefix>/lib/fission/releases/<generation>/` and flips `<prefix>/lib/fission/current` atomically after staging, archive safety checks, checksum/manifest checks, silent-downgrade guards (`--allow-downgrade` to override), and pre/post-activation health checks; already-running processes stay pinned to their generation while new invocations see `current`. Use `--rollback` to restore both the previous binary and resources, `--prune` to remove old generations beyond `--keep`, `--uninstall` to remove Fission-managed files while preserving custom files under `<prefix>/share/fission`, or `FISSION_ARCHIVE=<path>` (`--require-checksum` to fail without `.sha256`) for offline installation. Windows remains documented as manual extraction of the release `.zip` archive.
 
+### Installing FID databases
+
+FID databases are not part of every bundle and are not compiled in ([ADR 0022](adr/0022-one-binary-embedded-resources.md)). They come from [`fission-systems/fission-data`](https://github.com/fission-systems/fission-data) releases, pinned by version and SHA-256 in [`resources.lock`](https://github.com/fission-systems/Fission/blob/main/resources.lock):
+
+```sh
+scripts/install-resources.sh                 # checkout; archives ship it as bin/fission-install-resources
+```
+
+```powershell
+scripts\install-resources.ps1                # Windows; archives ship bin\fission-install-resources.ps1
+```
+
+The installer downloads the pinned archive, refuses it unless its SHA-256 matches the lock and every pack matches the archive's own sums, and unpacks it into the per-user bundle (`~/Library/Application Support/fission/resources` on macOS, `${XDG_DATA_HOME:-~/.local/share}/fission/resources` on Linux, `%LOCALAPPDATA%\fission\resources` on Windows). `--dest DIR` installs elsewhere, `--archive FILE` installs an archive you already downloaded (still hash-checked), and a second run with the same pin is a no-op. When the resolved bundle has no `signatures/fid`, FID databases are taken from an installed bundle, never from the working directory.
+
 ### Overrides
 
 | Mechanism | Notes |
@@ -93,7 +107,7 @@ On Unix, `install.sh` stores immutable versioned generations under `<prefix>/lib
 | **`--signature-path <DIR>`** | Global, repeatable. Adds a directory of FID databases (`<stem>.fn.fpk` packs or bare `.fidbf`) searched **after** the bundle; the language check still decides which apply to the program. |
 | **`FISSION_SIGNATURE_PATH`** | The same, as a platform path list (`:` on Unix, `;` on Windows), after any `--signature-path`. |
 
-A directory named through `--signature-path` or `FISSION_SIGNATURE_PATH` must exist and be a directory; otherwise the command fails (`input_not_found`, exit 3 under `--contract v1`) instead of quietly searching less. `fission_cli resources status` lists each one with the number of FID databases found in it. Only FID databases are read from these paths so far; FLIRT `.sig` files are not supported.
+A directory named through `--signature-path` or `FISSION_SIGNATURE_PATH` must exist and be a directory; otherwise the command fails (`input_not_found`, exit 3 under `--contract v1`) instead of quietly searching less. `fission_cli resources status` lists each one with the number of FID databases found in it. Only FID databases are read from these paths so far; FLIRT `.sig` files are not supported. `fission_cli fid build` makes such a directory from your own libraries (see [FID Build Command](#fid-build-command)).
 
 After those, detection considers executable-adjacent paths (`fission-data`, `share/fission`, common Unix prefixes), user data directories (`XDG_DATA_HOME`, platform data dirs), then existing workspace discovery (`FISSION_ROOT` / upward markers with `signatures` or `utils/signatures`), then legacy CWD-relative search paths. Missing optional corpora keep prior **degraded** behavior (optional `None` paths); pipelines must not fail closed solely because DiE or type corpora are absent.
 
@@ -606,6 +620,46 @@ before main; it does not implement full module TLS. Stack-check failure halts
 with conventional status 134 without simulating guest SIGABRT delivery. See the
 measured [crackme workflow](CRACKME_WORKFLOW.md) for a complete solve and replay.
 
+## FID Build Command
+
+The FID databases that ship are Ghidra's (el6/el7-era glibc, 2012-2019 MSVC),
+so they name little of a binary linked against anything newer. `fid build`
+makes a database from the library the binary was actually linked with:
+
+```bash
+fission_cli fid build /usr/lib/x86_64-linux-gnu/libc.a -o sigs --name glibc-2.41 --library glibc --version 2.41
+fission_cli --signature-path sigs identify ./static_app --json
+```
+
+Inputs are static libraries (`ar` archives: each object member is read),
+relocatable objects, and unstripped executables or shared objects. Every
+function a symbol table names is hashed by the same code `identify` uses and
+written as `<stem>.fn.fpk`, `.lib.fpk`, `.rel.fpk` and `.dom.fpk`; the stem
+defaults to the first input's file stem, and an existing database under it is
+replaced only with `--force`. `--json` reports per input how many functions
+were named, recorded and declined (too short, or an operand shape the hasher
+does not support), plus the relations written and the collisions flagged.
+
+- **Static linking only.** FID matches code the binary contains. A
+  dynamically linked program calls its libraries and holds none of their
+  code, so nothing of the library can match there.
+- **Same build.** Compiler, version and optimisation level change the hashes:
+  build from the exact library the program was linked against.
+- **Relations.** A call between two recorded functions is stored as a
+  relation, resolved by symbol name across all inputs as a linker would
+  (a definition in the same object first, then the one global definition).
+- **Collisions.** When two different names share a full hash -- thin
+  wrappers that differ only in their callee, ifunc resolvers -- the records
+  are marked `force_specific` if the specific hash tells them apart and
+  `auto_fail` otherwise, so the database never reports a name it cannot stand
+  behind.
+
+Measured on glibc 2.41 (Debian `libc6-dev-amd64-cross` 2.41-11) linked
+statically into a small program with `x86_64-linux-gnu-gcc` 14.2 and
+stripped: the bundled databases match 38 functions (36 correct); a database
+built from that `libc.a` matches 670 of 1,228 symbol addresses, 669 of them
+with the exact name `nm` gives for the address.
+
 ## Evidence Command
 
 Runtime observations are kept in their own file and read only when asked for.
@@ -732,6 +786,35 @@ assumption), `exact-scalar` (same width and signedness required) or
 partition is trusted (`discharged_by_construction`); `--check-paths` has the
 solver re-check coverage and exclusivity, and `--check-reachability` asks
 whether each return path can be reached. Both cost solver time per path.
+
+Checking the checker (`--mutate`):
+
+```sh
+fission_cli verify ./a.out --all --mutate --mutate-sites 2 --runs 64
+```
+
+`--mutate` measures the verifier rather than the decompiler (ADR 0021,
+#1684). For every tier that calls a function `equivalent`, it re-runs that
+tier on deliberately broken copies of the printed tree and counts how many it
+catches. There are six operators: `flip_comparison` (`<` and `<=`, `==` and
+`!=`), `const_off_by_one`, `drop_store`, `swap_call_args`, `swap_extension`
+(zero- and sign-extension) and `remove_mask`. `--mutate-sites` (default 2)
+caps the mutants per operator per function; they are spread evenly over the
+body. Each function's JSON gains `mutation.tiers.<tier>.<operator>`, with
+`sites`, `mutants`, `killed`, `survived` and `inconclusive`, and
+`mutation.survivors`, which lists each `{tier, operator, site, address}`
+that was not caught. `address` is the instruction the edited statement was
+lowered from, the same address `decomp` maps that line to. A batch, or a single function without `--json`, prints a kill table
+on stderr.
+
+`diverged` and `suspect` count as killed. A mutant the tier refuses
+(`unsupported`, `inconclusive`, `harness`, or a ground-truth agreement over
+zero runs) counts as inconclusive. A survivor can be an *equivalent mutant*,
+an edit that does not change behavior (in `clamp`, `v < lo` and `v <= lo`
+return the same value), or a blind spot of the tier. Read the survivors
+before you call a kill rate good or bad. A mutant that one tier kills and
+another lets survive marks a blind spot of the second. Each mutant costs one
+more tier run, so lower `--runs` for a batch.
 
 Checking the oracle (`--cross-check-oracle`):
 
@@ -933,13 +1016,20 @@ Overrides compiler ABI hints:
 
 #### `--timeout-ms <MS>`
 
-Per-function timeout in milliseconds.
+Per-function watchdog in milliseconds (default 300000, five minutes; `0` turns it off).
 
 ```bash
 fission_cli decomp app.exe --addr 0x140001000 --timeout-ms 1500
 ```
 
-Use `0` to mean no timeout where supported by the current execution path.
+The watchdog only stops a render that is stuck. How far a render gets in wall
+time depends on the machine and how loaded it is, so a row it stops is not a
+decompile result: it is an infrastructure timeout, with `"timed_out": true`,
+`"failure_domain": "job_infrastructure"` and `"job_status": "timed_out"` (the
+`code` is the assembly listing), and the batch's `_meta.batch_accounting`
+counts it under `timed_out`. A harness can rerun such a row instead of scoring
+it. What a function prints is decided by the work limits below, never by this
+flag.
 
 #### `--work-limit <NAME=VALUE>`
 
@@ -956,12 +1046,22 @@ point on any machine and under any load. `--timeout-ms` is the wall-clock
 watchdog and stays separate. When a limit trips, that stage takes its existing
 fail-closed or degraded path, so lowering a limit can change a function's output.
 
-| Name | Counts | Default |
-|---|---|---:|
-| `structuring_total_work` | Structuring checkpoints across one whole structuring attempt | 200000 |
-| `condition_recovery_subcalls` | Checkpoints inside one condition-recovery attempt | 512 |
-| `sese_region_proof_calls` | SESE region-proof attempts before the region is given up | 20000 |
-| `varnode_lowering_work` | Varnode-lowering steps within one call trace | 20000 |
+| Name | Counts | Default | When it trips |
+|---|---|---:|---|
+| `structuring_total_work` | Structuring checkpoints across one whole structuring attempt | 200000 | region degrades |
+| `condition_recovery_subcalls` | Checkpoints inside one condition-recovery attempt | 512 | region degrades |
+| `sese_region_proof_calls` | SESE region-proof attempts before the region is given up | 20000 | region degrades |
+| `varnode_lowering_work` | Varnode-lowering steps within one call trace | 20000 | lowering stops following definitions |
+| `nir_build_work` | P-code to NIR: lowering-site visits and varnode-lowering steps, over the whole function | 10000000 | function fails closed |
+| `normalize_work` | Normalization: statements each pass run is given, summed | 10000000 | function fails closed |
+| `render_work` | Bytes of printed pseudocode | 2000000 | function fails closed |
+
+The last three count every attempt at the function, retries and recovery
+included. A function that runs past one of them is printed as its assembly
+listing with `"analysis_status": "budget_exhausted"`, `"failure_domain":
+"analysis"` and the stage and limit as data, for example
+`"budget_exhausted": {"stage": "normalize", "limit": 10000000}`. Decode is
+bounded separately by the lift's instruction and byte budgets.
 
 The same names are the keys of the `[decompiler.work_limits]` table in
 `fission.toml`; a flag overrides the file, and a key left out keeps the default.
@@ -978,6 +1078,8 @@ With `--json`, each result's `preview_build_stats` reports how close the
 function came to each limit: `resource_<name>_peak` is the highest value the
 limit's counter reached anywhere in the function's attempts (including discarded
 trials), and `resource_<name>_trip_count` is how many times it crossed the limit.
+For the three stage budgets `resource_<name>_peak` is the total charged, and
+there is no trip count: crossing one ends the function.
 A non-zero trip count means the limit cut work in that function, so its output
 may differ from what a higher limit would produce; it does not always (in a
 7,524-function sample, raising the limits changed 76 of the 243 functions that

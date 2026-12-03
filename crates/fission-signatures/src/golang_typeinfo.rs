@@ -113,6 +113,8 @@ pub struct GoTypeinfoDatabase {
 struct PackedTables {
     funcs: crate::fpk::FpkReader,
     types: crate::fpk::FpkReader,
+    /// The Go minor version records are selected for (`22` for go1.22.x).
+    minor: u32,
     merge_tags: Vec<String>,
     resolved_funcs: std::sync::Mutex<HashMap<String, Option<&'static GoFuncSig>>>,
     resolved_types: std::sync::Mutex<HashMap<String, Option<&'static GoTypeEntry>>>,
@@ -166,17 +168,54 @@ fn merge_tags_for(goos: &str, goarch: &str) -> Vec<String> {
     tags
 }
 
-/// The record for `<tag>\x1f<name>`, if the table has one.
-fn lookup_record(reader: &crate::fpk::FpkReader, tag: &str, name: &str) -> Option<String> {
+/// Key of the record listing the Go minor versions a merged table covers.
+const VERSIONS_KEY: &str = "\u{0}versions";
+
+/// The record for `<tag>\x1f<name>` at Go minor version `minor`, in the
+/// per-version form `<key>|<fields>`.
+///
+/// The tables hold every shipped Go version at once (`repack_signatures
+/// go-merge`): one record per key and run of consecutive versions whose fields
+/// agree, `<key>|<from>-<to>|<fields>`. Versions share most of their API, so
+/// this is a seventh of the records of eleven separate tables.
+fn lookup_record(
+    reader: &crate::fpk::FpkReader,
+    minor: u32,
+    tag: &str,
+    name: &str,
+) -> Option<String> {
     let key = format!("{tag}\u{1f}{}", escape_field(name));
-    let block = reader.block_for(&key).ok().flatten()?;
-    block
-        .lines()
-        .find(|line| {
-            line.strip_prefix(key.as_str())
-                .is_some_and(|rest| rest.starts_with('|'))
+    reader.records_for(&key).ok()?.into_iter().find_map(|line| {
+        let (key, rest) = line.split_once('|')?;
+        let (range, fields) = rest.split_once('|')?;
+        let (from, to) = range.split_once('-')?;
+        let covers = from.parse::<u32>().ok()? <= minor && minor <= to.parse::<u32>().ok()?;
+        covers.then(|| format!("{key}|{fields}"))
+    })
+}
+
+/// Whether a merged table carries Go minor version `minor` at all.
+fn table_covers(reader: &crate::fpk::FpkReader, minor: u32) -> bool {
+    reader
+        .first_record_for(VERSIONS_KEY)
+        .ok()
+        .flatten()
+        .and_then(|line| {
+            let (_, list) = line.split_once('|')?;
+            Some(
+                list.split(',')
+                    .any(|v| v.parse::<u32>().ok() == Some(minor)),
+            )
         })
-        .map(str::to_owned)
+        .unwrap_or(false)
+}
+
+/// The minor version of a Go version string (`"go1.22.3"` and `"1.22"` → 22).
+fn minor_of(version: &str) -> Option<u32> {
+    let ver = version.strip_prefix("go").unwrap_or(version);
+    let mut parts = ver.split('.');
+    (parts.next()? == "1").then_some(())?;
+    parts.next()?.parse().ok()
 }
 
 /// Mirror of the packer's escaping.
@@ -262,13 +301,17 @@ impl GoTypeinfoDatabase {
         // JSON they were built from lives with the upstream sources and is
         // only read from a bundle on disk that carries it.
         let resources = fission_core::resources::ResourceProvider::global();
-        let stem = packed_stem_for(version);
         let table = |kind: &str| {
-            let file = resources.signature_file(&format!("typeinfo/golang/{stem}.{kind}.fpk"))?;
+            let file = resources.signature_file(&format!("typeinfo/golang/go.{kind}.fpk"))?;
             crate::fpk::FpkReader::open_resource(&file).ok()
         };
-        if let Some(funcs) = table("fn")
+        // A version the tables do not cover is absent, as a missing per-version
+        // table used to be.
+        if let Some(minor) = minor_of(version)
+            && let Some(funcs) = table("fn")
             && let Some(types) = table("ty")
+            && table_covers(&funcs, minor)
+            && table_covers(&types, minor)
         {
             return Some(Self {
                 funcs: HashMap::new(),
@@ -276,6 +319,7 @@ impl GoTypeinfoDatabase {
                 packed: Some(PackedTables {
                     funcs,
                     types,
+                    minor,
                     merge_tags: merge_tags_for(goos, goarch),
                     resolved_funcs: Default::default(),
                     resolved_types: Default::default(),
@@ -383,7 +427,7 @@ impl GoTypeinfoDatabase {
         let found = packed
             .merge_tags
             .iter()
-            .find_map(|tag| lookup_record(&packed.funcs, tag, name))
+            .find_map(|tag| lookup_record(&packed.funcs, packed.minor, tag, name))
             .and_then(|line| parse_func_record(&line))
             // Leaked so `get_func` can return a reference, as elsewhere in this
             // crate: the database is cached for the process and the eager map
@@ -409,7 +453,7 @@ impl GoTypeinfoDatabase {
         let found = packed
             .merge_tags
             .iter()
-            .find_map(|tag| lookup_record(&packed.types, tag, name))
+            .find_map(|tag| lookup_record(&packed.types, packed.minor, tag, name))
             .and_then(|line| parse_type_record(&line))
             .map(|entry| &*Box::leak(Box::new(entry)));
         if let Ok(mut cache) = packed.resolved_types.lock() {
@@ -470,17 +514,6 @@ impl GoTypeinfoDatabase {
 /// Resolve a `go1.X.Y.json` (or `go1.X.json` for patch-0) path under `typeinfo_dir/golang/`.
 ///
 /// Strategy: strip patch to 0 for the base file (`go1.22.0.json`); also accepts `go1.22.json`.
-/// `go1.<major>.<minor>.0`, the name both the snapshot and its packed tables
-/// carry. Derived from the version string rather than from a file on disk,
-/// because the snapshot is not shipped.
-fn packed_stem_for(version: &str) -> String {
-    let ver = version.strip_prefix("go").unwrap_or(version);
-    let mut parts = ver.split('.');
-    let major = parts.next().unwrap_or("1");
-    let minor = parts.next().unwrap_or("0");
-    format!("go{major}.{minor}.0")
-}
-
 fn resolve_json_path(version: &str, typeinfo_dir: &Path) -> Option<std::path::PathBuf> {
     let golang_dir = typeinfo_dir.join("golang");
     if !golang_dir.exists() {
@@ -588,22 +621,61 @@ mod tests {
     }
 
     #[test]
-    fn test_packed_go_tables_resolve() {
-        // The snapshot JSON is not shipped, so what has to resolve for a
-        // version string is the packed pair. The stem is derived from the
-        // version rather than found on disk, which is what lets a binary
-        // without the sources still load.
-        assert_eq!(packed_stem_for("go1.22.3"), "go1.22.0");
-        assert_eq!(packed_stem_for("1.22"), "go1.22.0");
-        let resources = fission_core::resources::ResourceProvider::global();
-        for kind in ["fn", "ty"] {
+    fn the_merged_tables_cover_the_shipped_versions_and_only_those() {
+        assert_eq!(minor_of("go1.22.3"), Some(22));
+        assert_eq!(minor_of("1.22"), Some(22));
+        assert_eq!(minor_of("go2.0"), None);
+        for minor in 15..=25 {
             assert!(
-                resources
-                    .signature_file(&format!("typeinfo/golang/go1.22.0.{kind}.fpk"))
-                    .is_some(),
-                "the packed go1.22.0 {kind} table resolves (bundle or embedded)"
+                GoTypeinfoDatabase::load_for_binary(&format!("go1.{minor}.4"), "linux", "amd64")
+                    .is_some_and(|db| db.packed.is_some()),
+                "go1.{minor} should load from the merged tables"
             );
         }
+        for version in ["go1.14.2", "go1.26.0"] {
+            assert!(
+                GoTypeinfoDatabase::load_for_binary(version, "linux", "amd64")
+                    .is_none_or(|db| db.packed.is_none()),
+                "{version} is not in the tables and must not borrow another version's"
+            );
+        }
+    }
+
+    /// A key whose fields changed between versions answers each version with
+    /// its own fields: the range selects, it does not just find the key.
+    #[test]
+    fn a_lookup_returns_the_fields_of_the_version_asked_for() {
+        let resources = fission_core::resources::ResourceProvider::global();
+        let file = resources
+            .signature_file("typeinfo/golang/go.fn.fpk")
+            .expect("the merged Go function table resolves");
+        let reader = crate::fpk::FpkReader::open_resource(&file).unwrap();
+        let records = reader.read_all().unwrap();
+        let mut checked = 0;
+        for pair in records.windows(2) {
+            let (k0, rest0) = pair[0].split_once('|').unwrap();
+            let (k1, rest1) = pair[1].split_once('|').unwrap();
+            if k0 != k1 || k0.starts_with('\u{0}') {
+                continue;
+            }
+            for (key, rest) in [(k0, rest0), (k1, rest1)] {
+                let (range, fields) = rest.split_once('|').unwrap();
+                let (from, to) = range.split_once('-').unwrap();
+                let (tag, name) = key.split_once('\u{1f}').unwrap();
+                for minor in [from.parse::<u32>().unwrap(), to.parse().unwrap()] {
+                    assert_eq!(
+                        lookup_record(&reader, minor, tag, &unescape_field(name)),
+                        Some(format!("{key}|{fields}")),
+                        "{key} at go1.{minor}"
+                    );
+                }
+            }
+            checked += 1;
+            if checked == 200 {
+                break;
+            }
+        }
+        assert!(checked >= 50, "only {checked} keys change across versions");
     }
 
     #[test]

@@ -13,15 +13,15 @@ pub mod schema;
 use schema::*;
 
 mod relocation_patches;
+use relocation_patches::{
+    ExternalSlots, apply_u32_relocation_patches, apply_u64_relocation_patches,
+    arm_relocation_patches_32, loongarch_relocation_patches_32, loongarch_relocation_patches_64,
+    ppc64_function_descriptor_map_64, riscv_relocation_patches_64, x86_64_relocation_patches_64,
+};
 #[cfg(test)]
 use relocation_patches::{
     apply_arm_relocation_to_word, apply_loongarch_relocation_to_word,
     apply_riscv_relocation_to_word, arm_branch_addend, symbol_value_32, symbol_value_64,
-};
-use relocation_patches::{
-    apply_u32_relocation_patches, apply_u64_relocation_patches, arm_relocation_patches_32,
-    loongarch_relocation_patches_32, loongarch_relocation_patches_64,
-    ppc64_function_descriptor_map_64, riscv_relocation_patches_64, x86_64_relocation_patches_64,
 };
 pub struct ElfLoader;
 
@@ -275,6 +275,11 @@ impl ElfLoader {
                 .iter()
                 .map(|shdr| extract_cstring(&strtab_data, shdr.sh_name as usize))
                 .collect();
+            let external_slots = if is_relocatable {
+                ExternalSlots::for_relocatable_64(bytes, &shdrs, &section_addresses, endian)
+            } else {
+                ExternalSlots::default()
+            };
             let ppc64_function_descriptors = if is_relocatable && header.machine == EM_PPC64 {
                 ppc64_function_descriptor_map_64(
                     bytes,
@@ -335,6 +340,7 @@ impl ElfLoader {
                         &mut global_symbols,
                         &mut global_symbol_sizes,
                         &ppc64_function_descriptors,
+                        &external_slots,
                         endian,
                     );
                 }
@@ -395,6 +401,7 @@ impl ElfLoader {
                     &shdrs,
                     &section_addresses,
                     endian,
+                    &external_slots,
                 ))
             } else {
                 None
@@ -405,6 +412,7 @@ impl ElfLoader {
                     &shdrs,
                     &section_addresses,
                     endian,
+                    &external_slots,
                 ))
             } else {
                 None
@@ -415,6 +423,7 @@ impl ElfLoader {
                     &shdrs,
                     &section_addresses,
                     endian,
+                    &external_slots,
                 ))
             } else {
                 None
@@ -855,6 +864,7 @@ impl ElfLoader {
         out_globals: &mut HashMap<u64, String>,
         out_global_sizes: &mut HashMap<u64, u64>,
         function_descriptors: &HashMap<u64, u64>,
+        external_slots: &ExternalSlots,
         endian: Endian,
     ) {
         // Resolve the symbol string table from the linked section header
@@ -920,8 +930,13 @@ impl ElfLoader {
                         existing_addresses,
                         existing_imports,
                         FunctionInfo {
+                            // A relocatable object's relocations point at
+                            // the symbol's external slot; a linked image's
+                            // imports go through the PLT/GOT instead.
+                            address: external_slots.named(&name).unwrap_or(
+                                ELF_EXTERNAL_IMAGE_BASE + existing_imports.len() as u64 * 8,
+                            ),
                             name,
-                            address: ELF_EXTERNAL_IMAGE_BASE + existing_imports.len() as u64 * 8,
                             size: 0,
                             is_export: false,
                             is_import: true,
@@ -3603,6 +3618,42 @@ mod tests {
         }
     }
 
+    /// A call to a symbol the object does not define used to keep its zero
+    /// displacement, which x86 SLEIGH decodes as a branch to the next
+    /// instruction rather than a call. It now lands on the symbol's external
+    /// slot, the address its import entry carries.
+    #[test]
+    fn elf64_x86_64_relocatable_calls_to_undefined_symbols_reach_their_external_slot() {
+        let binary = reloc_fixture("x64_reloc_object.o");
+        let import = binary
+            .functions
+            .iter()
+            .find(|function| function.is_import && function.name == "external_sink")
+            .expect("external_sink import");
+        let text_end = binary
+            .sections
+            .iter()
+            .filter(|section| section.virtual_address != 0)
+            .map(|section| section.virtual_address + section.virtual_size)
+            .max()
+            .expect("allocated sections");
+        assert!(
+            import.address >= text_end && import.address < text_end + 0x2000,
+            "slot 0x{:x} follows the image (ends 0x{text_end:x})",
+            import.address
+        );
+        let (&site, _) = binary
+            .inner()
+            .relocation_symbols
+            .iter()
+            .find(|(_, name)| name.as_str() == "external_sink")
+            .expect("relocation against external_sink");
+        let displacement = binary.view_bytes(site, 4).expect("rel32 bytes");
+        let displacement = i32::from_le_bytes(displacement.try_into().expect("4 bytes"));
+        let target = (site + 4).wrapping_add_signed(i64::from(displacement));
+        assert_eq!(target, import.address, "rel32 at 0x{site:x}");
+    }
+
     #[test]
     fn test_parse_elf_relro_and_symbol_versions() {
         let mut data = vec![0u8; 4096];
@@ -4385,6 +4436,7 @@ mod tests {
             &mut globals,
             &mut global_sizes,
             &HashMap::new(),
+            &ExternalSlots::default(),
             Endian::Little,
         );
         assert!(

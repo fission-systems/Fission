@@ -192,8 +192,14 @@ pub const PLUGIN_DIR_NAME: &str = "plugins";
 // Decompiler Defaults
 // ============================================================================
 
-/// Default decompilation timeout in milliseconds (30 s)
-pub const DEFAULT_DECOMP_TIMEOUT_MS: u64 = 30_000;
+/// Default per-function watchdog in milliseconds (300 s).
+///
+/// It only stops a stuck render, reported as an infrastructure timeout; what a
+/// function prints is decided by the deterministic work limits. It is set well
+/// above any real function's time so machine load cannot reach it: the slowest
+/// of 13,276 FreshBench sample functions takes ~5 s alone and up to 45 s at
+/// load average 100-230, which flipped one of them under the former 30 s.
+pub const DEFAULT_DECOMP_TIMEOUT_MS: u64 = 300_000;
 
 /// Default in-memory (L1) LRU cache entry count for decompiler results
 pub const DEFAULT_L1_CACHE_SIZE: usize = 100;

@@ -77,6 +77,8 @@ pub enum ParsedInvocation {
     Quotient(QuotientArgs),
     /// Import runtime traces and explain what they say about a function
     Evidence(EvidenceArgs),
+    /// Build FID databases from the user's own libraries
+    Fid(FidArgs),
 }
 
 /// `fission_cli call`: run one function of the binary in the emulator, from
@@ -155,6 +157,46 @@ pub enum EvidenceCommand {
         /// Evidence file to read
         #[arg(long, value_name = "FILE")]
         store: PathBuf,
+    },
+}
+
+/// `fission_cli fid`: FID (Function ID) databases of the user's own.
+#[derive(Args, Debug, Clone, PartialEq, Eq)]
+pub struct FidArgs {
+    #[command(subcommand)]
+    pub command: FidCommand,
+
+    /// Output in JSON format
+    #[arg(short, long, global = true)]
+    pub json: bool,
+}
+
+#[derive(Subcommand, Debug, Clone, PartialEq, Eq)]
+pub enum FidCommand {
+    /// Build a FID database from static libraries, objects or unstripped binaries
+    #[command(
+        long_about = "Build a FID database from static libraries, relocatable objects or unstripped executables and shared objects.\n\nEvery function a symbol table names is hashed the way `identify` hashes a function, and written as `<stem>.fn.fpk`, `.lib.fpk`, `.rel.fpk` and `.dom.fpk` in the output directory. `--signature-path <DIR>` then makes `identify` and `decomp` use it. An `ar` archive (`.a`, `.lib`) contributes each object member. A call between two recorded functions becomes a relation, resolved by symbol name across all inputs as a linker would.\n\nFID matches the code a binary contains, so it names functions of a library that was statically linked into it; a dynamically linked program calls its libraries instead and holds nothing of theirs to match. Build from the same library build the program was linked with: a different compiler, version or optimisation level changes the hashes. Nothing is executed.",
+        after_help = "Examples:\n  fission_cli fid build /usr/lib/x86_64-linux-gnu/libc.a -o sigs --name glibc-2.41 --library glibc --version 2.41\n  fission_cli --signature-path sigs identify ./static_app --json"
+    )]
+    Build {
+        /// Static libraries (`.a`), objects (`.o`) or unstripped binaries
+        #[arg(required = true)]
+        inputs: Vec<PathBuf>,
+        /// Directory to write the database into (created if missing)
+        #[arg(short = 'o', long = "output", value_name = "DIR")]
+        output: PathBuf,
+        /// File stem of the database files; defaults to the first input's
+        #[arg(long, value_name = "STEM")]
+        name: Option<String>,
+        /// Library name a match reports (`library_family`); defaults to the stem
+        #[arg(long, value_name = "NAME")]
+        library: Option<String>,
+        /// Library version recorded in the database
+        #[arg(long, value_name = "VERSION", default_value = "")]
+        version: String,
+        /// Replace database files that already exist under this stem
+        #[arg(long)]
+        force: bool,
     },
 }
 
@@ -595,6 +637,8 @@ Exit codes under `--contract v1`: 0 ok, 1 failed, 2 usage, 3 input, 4 partial (o
     Quotient(QuotientArgs),
     /// Import runtime traces and explain indirect targets with their provenance
     Evidence(EvidenceArgs),
+    /// Build FID (Function ID) databases from your own libraries
+    Fid(FidArgs),
     /// Print the agent usage guide (SKILL.md) built into this binary
     #[command(
         long_about = "Print the usage guide an AI agent should read before driving this CLI: the --contract v1 envelope, exit codes, the command sequence, and the traps measured on this build.\n\nThe text is compiled into the binary, so it always matches the version you are running."
@@ -802,6 +846,19 @@ pub struct VerifyArgs {
     /// Symbolic tier: ask the solver whether each return path is reachable
     #[arg(long)]
     pub check_reachability: bool,
+
+    /// Measure the verifier instead of the decompiler: for every tier that
+    /// calls a function equivalent, re-run it on deliberately broken copies
+    /// of the printed tree and report how many it catches (`mutation` in the
+    /// JSON; a kill table on stderr for a batch). Costs one tier run per
+    /// mutant.
+    #[arg(long)]
+    pub mutate: bool,
+
+    /// With `--mutate`: mutants per operator per function, spread evenly
+    /// over the body
+    #[arg(long, default_value_t = 2, requires = "mutate")]
+    pub mutate_sites: usize,
 
     /// Check the oracle, not the decompiler: run each function's lifted
     /// p-code on the emulator and on an independent small interpreter from
@@ -1611,6 +1668,7 @@ pub(crate) const CANONICAL_SUBCOMMANDS: &[&str] = &[
     "call",
     "quotient",
     "evidence",
+    "fid",
     "types",
     "whatis",
     "api",
@@ -1779,6 +1837,7 @@ fn ignored_flag_warnings(invocation: &ParsedInvocation, used: &GlobalFlagUse) ->
         ParsedInvocation::Call(_) => ("call", "call"),
         ParsedInvocation::Quotient(_) => ("quotient", "quotient"),
         ParsedInvocation::Evidence(_) => ("evidence", "evidence"),
+        ParsedInvocation::Fid(_) => ("fid", "fid build"),
         ParsedInvocation::Api(_) => ("api", "api"),
     };
     let local = match invocation {
@@ -1835,6 +1894,7 @@ pub(crate) fn runtime_ignored_flags_for_test(
             "/dev/null",
         ],
         &["explain", "bin", "--addr", "0x1000", "--store", "s.json"],
+        &["build", "lib.a", "-o", "out"],
         &["strlen"],
         &["capabilities"],
     ];
@@ -2157,6 +2217,7 @@ fn normalize_canonical(cli: CliArgs) -> ParsedInvocation {
                 CliCommand::Call(call) => return ParsedInvocation::Call(call),
                 CliCommand::Quotient(quotient) => return ParsedInvocation::Quotient(quotient),
                 CliCommand::Evidence(evidence) => return ParsedInvocation::Evidence(evidence),
+                CliCommand::Fid(fid) => return ParsedInvocation::Fid(fid),
                 CliCommand::Script(_) => unreachable!("script branch handled above"),
                 CliCommand::Resources(_) => unreachable!("resources branch handled above"),
                 CliCommand::Db(_) => unreachable!("db branch handled above"),
@@ -2221,6 +2282,7 @@ mod tests {
             ParsedInvocation::Api(_) => panic!("expected one-shot canonical parse"),
             ParsedInvocation::Quotient(_) => panic!("expected one-shot canonical parse"),
             ParsedInvocation::Evidence(_) => panic!("expected one-shot canonical parse"),
+            ParsedInvocation::Fid(_) => panic!("expected one-shot canonical parse"),
         }
     }
 
@@ -2242,6 +2304,7 @@ mod tests {
             ParsedInvocation::Api(_) => panic!("legacy parser cannot emit api"),
             ParsedInvocation::Quotient(_) => panic!("legacy parser cannot emit quotient"),
             ParsedInvocation::Evidence(_) => panic!("legacy parser cannot emit evidence"),
+            ParsedInvocation::Fid(_) => panic!("legacy parser cannot emit fid"),
         }
     }
 

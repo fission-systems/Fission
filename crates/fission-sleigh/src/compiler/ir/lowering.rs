@@ -273,6 +273,7 @@ pub fn build_frontend_from_sla_native_model(
                     .map(std::sync::Arc::new)
                     .collect(),
                 decision_tree,
+                shared_name: Default::default(),
             },
         );
     }
@@ -356,6 +357,8 @@ fn executable_constructor_from_sla_template(
     let decode_failed = sla_template.decode_status != CompiledSlaDecodeStatus::Decoded;
     CompiledExecutableConstructor {
         consumes_sequential_operand_bytes: Default::default(),
+        handle_references: Default::default(),
+        export_handle_spec: Default::default(),
         constructor_id: sla_template.id,
         sla_identity: Some(CompiledSlaConstructorIdentity {
             subtable_id: sla_template.subtable_id,
@@ -815,6 +818,8 @@ impl Collector {
 
         Some(CompiledExecutableConstructor {
             consumes_sequential_operand_bytes: Default::default(),
+            handle_references: Default::default(),
+            export_handle_spec: Default::default(),
             constructor_id: u32::MAX,
             sla_identity: None,
             sla_decode_status: CompiledSlaDecodeStatus::Unsupported,
@@ -1224,6 +1229,7 @@ fn build_bucket_node(
             branches: Vec::new(),
             leaf_constructor_indexes: Vec::new(),
             leaf_entries: Vec::new(),
+            shared_leaf_constructor_indexes: Default::default(),
         });
         let mut branches = Vec::new();
         for (value, mut specific) in groups {
@@ -1260,6 +1266,7 @@ fn push_leaf_node(
         branches: Vec::new(),
         leaf_constructor_indexes: sorted,
         leaf_entries: Vec::new(),
+        shared_leaf_constructor_indexes: Default::default(),
     });
     node_index
 }

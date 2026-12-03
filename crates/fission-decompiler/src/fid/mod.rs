@@ -13,8 +13,8 @@ use fission_loader::loader::LoadedBinary;
 use fission_pcode::midend::cspec::{RegisterModel, register_model_for_language};
 use fission_signatures::fid::{FidDatabase, FidDatabaseSet};
 use fission_signatures::fidbf::{FidRelationContext, FidbfMatch};
-use fission_sleigh::runtime::{DecodeContract, RuntimeSleighFrontend};
-use fission_static::analysis::control_flow_facts::decode_memory_context_for;
+use fission_sleigh::runtime::{DecodeContract, DecodedFlowKind, RuntimeSleighFrontend};
+use fission_static::analysis::control_flow_facts::{decode_memory_context_for, function_max_bytes};
 use fission_static::analysis::{CallGraph, XrefDatabase};
 
 /// Generous upper bound on a single function's instruction count for FID
@@ -23,9 +23,37 @@ use fission_static::analysis::{CallGraph, XrefDatabase};
 /// safety valve, not a tuning knob.
 const FID_INSTRUCTION_LIMIT: usize = 4000;
 
-/// Byte window read per function before decoding stops naturally (falls off
-/// a `ret`/unconditional jump) or hits [`FID_INSTRUCTION_LIMIT`].
+/// Upper bound on the byte window read per function. The window itself ends
+/// where the function does -- its symbol size, or the next known function --
+/// see [`FidIdentifier::function_facts`].
 const FID_MAX_BYTES: usize = 1 << 16;
+
+pub mod build;
+
+/// What one decode of a function says for FID: its hashes, as matching
+/// computes them, and the calls in the hashed extent.
+#[derive(Debug, Clone)]
+pub struct FidFunctionFacts {
+    pub code_unit_count: u16,
+    pub full_hash: u64,
+    /// Ghidra's `specificHashAdditionalSize`: the code units the specific
+    /// hash covers beyond the full hash's.
+    pub specific_additional_size: u8,
+    pub specific_hash: u64,
+    pub calls: Vec<FidCallSite>,
+}
+
+/// One call instruction in a hashed extent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FidCallSite {
+    pub address: u64,
+    pub length: u64,
+    /// The decoded direct target. In a relocatable object a call to a symbol
+    /// defined elsewhere has no real target -- an external slot, or, where the
+    /// loader places none, the next instruction -- so a relocation inside the
+    /// instruction is the better witness of what it calls.
+    pub target: Option<u64>,
+}
 
 /// A confident FID match for one function (already past
 /// `FidbfDatabase::identify_by_hashes`' `FID_ACCEPT_THRESHOLD` scoring gate).
@@ -126,7 +154,19 @@ impl<'a> FidIdentifier<'a> {
         if let Some(&entry) = self.hash_cache.lock().unwrap().get(&address) {
             return Some(entry);
         }
+        let facts = self.function_facts(address)?;
+        let result = (facts.code_unit_count, facts.full_hash, facts.specific_hash);
+        self.hash_cache.lock().unwrap().insert(address, result);
+        Some(result)
+    }
 
+    /// Everything one decode of the function at `address` says for FID: the
+    /// hashes [`Self::hashes`] returns, the specific hash's additional size,
+    /// and the call instructions in the hashed extent.
+    ///
+    /// This is the one place a function is decoded for FID, so a database
+    /// built from it ([`build`]) holds exactly the hashes matching computes.
+    pub fn function_facts(&self, address: u64) -> Option<FidFunctionFacts> {
         // A signature hash is only as good as the decode under it: lifting
         // with `None` hashed an ARM misreading of Thumb bytes, which is why
         // ARM images matched nothing at all.
@@ -138,8 +178,16 @@ impl<'a> FidIdentifier<'a> {
             address,
             address_state.context_override,
         );
-        let bytes = self.binary.view_bytes(decode_address, FID_MAX_BYTES)?;
-        let memory_context = decode_memory_context_for(self.binary, decode_address, FID_MAX_BYTES);
+        // The function's own bytes, not a fixed 64 KiB: with the wide window a
+        // tail jump was followed into the function it jumps to and hashed as
+        // part of this one, while the same code in a relocatable object (whose
+        // tail jump targets an external symbol) stopped there. Bounding by the
+        // symbol size or the next known function makes both read one function,
+        // which is what a FID record describes.
+        let window =
+            function_max_bytes(self.binary, decode_address, FID_MAX_BYTES).clamp(1, FID_MAX_BYTES);
+        let bytes = self.binary.view_bytes(decode_address, window)?;
+        let memory_context = decode_memory_context_for(self.binary, decode_address, window);
         let contract = DecodeContract::decomp_function(FID_INSTRUCTION_LIMIT);
         let decoded = self
             .lifter
@@ -158,12 +206,51 @@ impl<'a> FidIdentifier<'a> {
                 .lookup_name(name)
                 .map(|(offset, _size)| offset as i64)
         };
-        let (code_unit_count, full_hash, _specific_count, specific_hash) = self
+        let (code_unit_count, full_hash, specific_additional_size, specific_hash) = self
             .lifter
             .fid_hashes(&decoded.instructions, &resolve_register_offset)?;
-        let result = (code_unit_count, full_hash, specific_hash);
-        self.hash_cache.lock().unwrap().insert(address, result);
-        Some(result)
+        let calls = decoded
+            .instructions
+            .iter()
+            .filter(|instruction| self.is_call_site(instruction))
+            .map(|instruction| FidCallSite {
+                address: instruction.address,
+                length: instruction.length as u64,
+                target: instruction.direct_target,
+            })
+            .collect();
+        Some(FidFunctionFacts {
+            code_unit_count,
+            full_hash,
+            specific_additional_size,
+            specific_hash,
+            calls,
+        })
+    }
+
+    /// Whether `instruction` transfers to another function and comes back.
+    ///
+    /// A call instruction, or an unlinked one in a relocatable object whose
+    /// loader left the placeholder in place (ELF64 objects get external slots
+    /// instead; other formats may not). An unlinked call's displacement reads
+    /// as zero, and x86 SLEIGH decodes a zero-displacement call as a branch to
+    /// the next instruction (`push; goto inst_next`, the get-PC idiom). Such a
+    /// branch that carries a relocation is that call; the relocation names its
+    /// callee. (An unlinked tail jump has the same shape and is counted too:
+    /// it, too, hands control to the function the relocation names.)
+    fn is_call_site(&self, instruction: &fission_sleigh::runtime::DecodedInstruction) -> bool {
+        match instruction.flow_kind {
+            DecodedFlowKind::Call => true,
+            DecodedFlowKind::Jump => {
+                let end = instruction
+                    .address
+                    .saturating_add(instruction.length as u64);
+                instruction.direct_target == Some(end)
+                    && (instruction.address..end)
+                        .any(|site| self.binary.relocation_symbols.contains_key(&site))
+            }
+            _ => false,
+        }
     }
 
     /// Identify the function at `address`, or `None` if it can't be hashed
