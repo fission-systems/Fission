@@ -17,7 +17,16 @@ description: >
 #    so each retry continues where the last attempt stopped.
 # 3. The image's existing package index is tried first; `apt-get update` runs
 #    only after a failed attempt (a stale index 404s fast).
-# 4. Only the posix variant is installed. `gcc-mingw-w64-x86-64` depends on
+# 4. The archives are cached (actions/cache, keyed on the runner image
+#    version). A hit never touches the mirror. Caches are only saved from main
+#    or a manual dispatch, because a PR or merge-queue ref cannot share its
+#    cache with the others; those runs restore main's entry. A miss, or a
+#    cache outage, falls back to the bounded download (ADR 0016: caches fail
+#    open).
+#    Bounded retries alone are not enough: on 2026-12-03 a mirror ran at
+#    ~100 kB/s for the whole 8-minute budget (release-e2e 47214252844), too
+#    slow to finish even the 65 MB set.
+# 5. Only the posix variant is installed. `gcc-mingw-w64-x86-64` depends on
 #    both posix and win32 (114 MB); posix is the default alternative for
 #    `x86_64-w64-mingw32-gcc`, so the compiler that runs is the same one.
 
@@ -34,18 +43,33 @@ inputs:
 runs:
   using: composite
   steps:
+    - name: Restore MinGW .deb cache
+      id: cache
+      uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+      with:
+        # Not /var/cache/apt/archives: that is root-owned and the cache
+        # action runs as the runner user. apt is pointed here instead.
+        path: ${{ runner.temp }}/mingw-debs
+        key: mingw-debs-v1-${{ runner.os }}-${{ env.ImageVersion || 'unknown' }}
+
     - name: Download and install gcc-mingw-w64 (bounded)
       shell: bash
       env:
         ATTEMPT_TIMEOUT: ${{ inputs.attempt-timeout-seconds }}
         MAX_ATTEMPTS: ${{ inputs.max-attempts }}
-        DEBIAN_FRONTEND: noninteractive
+        DEB_DIR: ${{ runner.temp }}/mingw-debs
+        CACHE_HIT: ${{ steps.cache.outputs.cache-hit }}
       run: |
         set -euo pipefail
         pkgs=(gcc-mingw-w64-x86-64-posix)
+        mkdir -p "${DEB_DIR}"
+        echo "cache-hit=${CACHE_HIT:-false}; $(find "${DEB_DIR}" -name '*.deb' | wc -l) cached .deb files"
         # Acquire::Retries re-tries a failed fetch; the Timeout options bound
         # a connection that goes silent. Neither bounds a slow-but-alive one.
-        apt=(sudo -E apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30
+        # `sudo env`, not `sudo -E`: sudo refuses to preserve the environment.
+        apt=(sudo env DEBIAN_FRONTEND=noninteractive apt-get
+             -o "Dir::Cache::Archives=${DEB_DIR}"
+             -o Acquire::Retries=3 -o Acquire::http::Timeout=30
              -o Acquire::https::Timeout=30 -o Dpkg::Use-Pty=0)
 
         started=${SECONDS}
@@ -74,3 +98,28 @@ runs:
         command -v x86_64-w64-mingw32-gcc
         x86_64-w64-mingw32-gcc --version | head -n1
         echo "MinGW ready in $((SECONDS - started)) s"
+
+    - name: Save MinGW .deb cache
+      # Only where the entry is shared: main, or a manual dispatch (which is
+      # also how main's cache is seeded). `cache-hit` is "true" only for an
+      # exact key match, so an existing entry is never rewritten.
+      if: >-
+        success() && steps.cache.outputs.cache-hit != 'true' &&
+        (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch')
+      shell: bash
+      env:
+        DEB_DIR: ${{ runner.temp }}/mingw-debs
+      run: |
+        set -euo pipefail
+        # Leave only the .deb files, owned by the runner user, for the cache action.
+        sudo rm -rf "${DEB_DIR}/partial" "${DEB_DIR}/lock"
+        sudo chown -R "$(id -u):$(id -g)" "${DEB_DIR}"
+        du -sh "${DEB_DIR}"
+    - name: Upload MinGW .deb cache
+      if: >-
+        success() && steps.cache.outputs.cache-hit != 'true' &&
+        (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch')
+      uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+      with:
+        path: ${{ runner.temp }}/mingw-debs
+        key: mingw-debs-v1-${{ runner.os }}-${{ env.ImageVersion || 'unknown' }}
