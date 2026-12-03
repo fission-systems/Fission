@@ -55,7 +55,7 @@ def read_jsonl(path: Path) -> list:
 
 
 def cmd_preflight(a):
-    problems = arena_mod.preflight(a.cli)
+    problems = arena_mod.preflight(a.cli) + tester_mod.offered_tool_problems(a.model, a.auth)
     for tool in ("claude", "git"):
         if subprocess.run(["/usr/bin/which", tool], capture_output=True).returncode:
             problems.append(f"{tool} not on PATH")
@@ -260,7 +260,10 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--cli", type=Path, default=DEFAULT_CLI)
     sub = ap.add_subparsers(dest="cmd", required=True)
-    sub.add_parser("preflight")
+    pf = sub.add_parser("preflight")
+    pf.add_argument("--model", default="haiku")
+    pf.add_argument("--auth", choices=tester_mod.AUTH_MODES, default="login",
+                    help="keychain also checks, for free, that claude offers the tester its tools")
     sub.add_parser("targets-check")
     r = sub.add_parser("round")
     r.add_argument("--round", type=int, required=True)

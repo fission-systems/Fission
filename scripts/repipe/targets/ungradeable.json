@@ -1,3 +1,4 @@
 {
-  "crc_gate.O2.aarch64": "the emulator runs it to a clean exit but rejects the right answer: at -O2 the compiler vectorizes the run-time CRC table fill into NEON code (the prologue saves d8-d15) and the table stays all zero in the emulator; the same program is accepted on x86-64 at every level and on AArch64 at -O0 and -Os"
+  "crc_gate.O2.aarch64": "the emulator runs it to a clean exit but rejects the right answer: at -O2 the compiler vectorizes the run-time CRC table fill into NEON code (the prologue saves d8-d15) and the table stays all zero in the emulator; the same program is accepted on x86-64 at every level and on AArch64 at -O0 and -Os",
+  "serial_check.O0.aarch64": "the program's memcmp(key, \"FSN-\", 4) is a real libc call at -O0 on AArch64 (inlined everywhere else), and the emulator has no HLE model for memcmp: it returns a fallback, so a wrong prefix such as XYZ-4D2B-BA55-3480 printed \"license accepted\" and exited 0 (metrics.hle_misses = {memcmp: 1})"
 }

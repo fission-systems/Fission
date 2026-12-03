@@ -30,7 +30,10 @@ def serial_check():
     b = rotl16(a, 5) ^ 0x1F3C
     c = ((a + b) * 7) & 0xFFFF
     key = f"FSN-{a:04X}-{b:04X}-{c:04X}"
-    return {"accepts": [key], "rejects": ["FSN-4D2B-0000-0000", "", "FSN-0FFF-0000-0000"],
+    # The last reject is the right serial with a wrong prefix: the only control
+    # that reaches memcmp, which the emulator once answered with a fallback.
+    return {"accepts": [key], "rejects": ["FSN-4D2B-0000-0000", "", "FSN-0FFF-0000-0000",
+                                          "XYZ" + key[3:]],
             "success_text": "license accepted",
             "note": "any AAAA >= 0x1000 with BBBB = rotl16(AAAA,5)^0x1f3c and CCCC = (AAAA+BBBB)*7 mod 2^16"}
 
