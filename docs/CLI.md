@@ -1606,17 +1606,29 @@ If you change compatibility behavior, also verify at least one legacy flat invoc
 ## Decompilation line provenance
 
 JSON decompilation includes `line_mappings`, the map for the single output
-surface (`code`). Each row contains 1-based physical
-`line_number`, native instruction `addresses`, and `defined_variables`.
-`line_mapping_source` is `fission_ssa_assignment_definition`.
+surface (`code`). Each row contains a 1-based physical `line_number`, the
+native instruction `addresses` that line came from, and `defined_variables`.
+`line_mapping_source` is `fission_statement_origin`.
 
-These partial maps describe the result definition of a single-assignment SSA
-binding at an actual printed assignment/initializer. They are not complete
-provenance of every RHS variable, call, load, predicate, or effect on that line.
-Input/phi values, cloned/ambiguous sites, partial accesses, repeated definitions,
-and unproved lines remain unmapped. Consumers must honor `defined_variables`
-and prefer direct variable `addresses` when available. CLI header/warning
-deletion remaps physical lines and abstains on ambiguous repeated text. No code or effect transformation is added.
+The printer records the addresses from the IR that produced each line, never
+from the text: every statement carries the instruction it was lowered from
+(an assignment's store or copy, the branch an `if`/`while`/`for`/`do`/`switch`
+tests, the `return`, the jump of a tail call), and a line that prints a call
+also carries the call instruction. A `for` header maps its init, test and
+update; a `do { } while (c);` maps the `while` line. Every address is an
+instruction start inside the function. A line can carry several rows:
+
+- a row with empty `defined_variables` and no `call_site` is the statement's
+  own instruction(s);
+- a row with `call_site` is a call-only record (the call instruction);
+- a row with `defined_variables` gives the definition address of a
+  single-assignment SSA binding defined on that line.
+
+Lines with no instruction of their own stay unmapped: declarations, braces,
+labels, `else`, `break`/`continue`, `goto`, and statements a pass synthesized
+(phi copies, merged temporaries). Header and warning lines removed by
+`--no-header`/`--no-warnings` take their rows with them; the remaining rows are
+renumbered by position. No code or effect transformation is added.
 
 `--layer` and the `code_nir`, `code_hir`, `layer`, `line_mappings_nir` and
 `line_mappings_hir` JSON fields were removed with the NIR/HIR split

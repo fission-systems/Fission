@@ -136,7 +136,7 @@ impl<'a> PreviewBuilder<'a> {
                     LoweredTerminator::Unsupported { evidence, .. } => {
                         targets.extend(evidence.successor_targets.iter().copied());
                     }
-                    LoweredTerminator::Return(_) | LoweredTerminator::Fallthrough(None) => {}
+                    LoweredTerminator::Return(_, _) | LoweredTerminator::Fallthrough(None) => {}
                 }
             }
         }
@@ -439,6 +439,7 @@ mod tests {
         builder.terminator_cache.insert(
             0,
             LoweredTerminator::Switch {
+                origin: Default::default(),
                 expr: PreHirExpr::Var("selector".to_string()),
                 targets: vec![0x1100],
                 default_target: Some(0x1300),

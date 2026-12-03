@@ -21,17 +21,17 @@ fn simplify_stmts(stmts: &mut [PreHirStmt]) -> bool {
 fn simplify_stmt(stmt: &mut PreHirStmt) -> bool {
     let mut changed = false;
     match stmt {
-        PreHirStmt::Assign { lhs, rhs } => {
+        PreHirStmt::Assign { lhs, rhs, .. } => {
             changed |= simplify_expr(rhs);
             changed |= simplify_lvalue(lhs);
         }
-        PreHirStmt::Expr(expr) | PreHirStmt::Return(Some(expr)) => {
+        PreHirStmt::Expr(expr, _) | PreHirStmt::Return(Some(expr), _) => {
             changed |= simplify_expr(expr);
         }
         PreHirStmt::Block(body) => {
             changed |= simplify_stmts(std::rc::Rc::<Vec<PreHirStmt>>::make_mut(body));
         }
-        PreHirStmt::While { cond, body } | PreHirStmt::DoWhile { cond, body } => {
+        PreHirStmt::While { cond, body, .. } | PreHirStmt::DoWhile { cond, body, .. } => {
             changed |= simplify_expr(cond);
             changed |= simplify_stmts(std::rc::Rc::<Vec<PreHirStmt>>::make_mut(body));
         }
@@ -40,6 +40,7 @@ fn simplify_stmt(stmt: &mut PreHirStmt) -> bool {
             cond,
             update,
             body,
+            ..
         } => {
             if let Some(i) = init {
                 changed |= simplify_stmt(i.as_mut());
@@ -56,6 +57,7 @@ fn simplify_stmt(stmt: &mut PreHirStmt) -> bool {
             cond,
             then_body,
             else_body,
+            ..
         } => {
             changed |= simplify_expr(cond);
             changed |= simplify_stmts(std::rc::Rc::<Vec<PreHirStmt>>::make_mut(then_body));
@@ -65,6 +67,7 @@ fn simplify_stmt(stmt: &mut PreHirStmt) -> bool {
             expr,
             cases,
             default,
+            ..
         } => {
             changed |= simplify_expr(expr);
             for case in cases {

@@ -68,13 +68,13 @@ fn collect_value_return_types_stmt(
     out: &mut Vec<NirType>,
 ) -> usize {
     match stmt {
-        PreHirStmt::Return(Some(expr)) => {
+        PreHirStmt::Return(Some(expr), _) => {
             if let Some(ty) = return_expr_type(expr, known_binding_types) {
                 out.push(ty);
             }
             1
         }
-        PreHirStmt::Return(None) => 0,
+        PreHirStmt::Return(None, _) => 0,
         PreHirStmt::Block(stmts)
         | PreHirStmt::While { body: stmts, .. }
         | PreHirStmt::DoWhile { body: stmts, .. }
@@ -142,7 +142,7 @@ fn collect_unknown_call_returns_stmt(
     unknown_call_return_count: &mut usize,
 ) {
     match stmt {
-        PreHirStmt::Return(Some(expr)) => {
+        PreHirStmt::Return(Some(expr), _) => {
             *value_return_count += 1;
             if is_unknown_call_result(expr) {
                 *unknown_call_return_count += 1;
@@ -174,10 +174,10 @@ fn collect_unknown_call_returns_stmt(
         }
         PreHirStmt::Assign { .. }
         | PreHirStmt::VaStart { .. }
-        | PreHirStmt::Expr(_)
+        | PreHirStmt::Expr(_, _)
         | PreHirStmt::Label(_)
         | PreHirStmt::Goto(_)
-        | PreHirStmt::Return(None)
+        | PreHirStmt::Return(None, _)
         | PreHirStmt::Break
         | PreHirStmt::Continue => {}
     }
@@ -247,11 +247,11 @@ fn count_var_uses_lvalue(lhs: &PreHirLValue, out: &mut HashMap<String, usize>) {
 
 fn count_var_uses_stmt(stmt: &PreHirStmt, out: &mut HashMap<String, usize>) {
     match stmt {
-        PreHirStmt::Assign { lhs, rhs } => {
+        PreHirStmt::Assign { lhs, rhs, .. } => {
             count_var_uses_lvalue(lhs, out);
             count_var_uses_expr(rhs, out);
         }
-        PreHirStmt::VaStart { va_list, .. } | PreHirStmt::Expr(va_list) => {
+        PreHirStmt::VaStart { va_list, .. } | PreHirStmt::Expr(va_list, _) => {
             count_var_uses_expr(va_list, out);
         }
         PreHirStmt::Block(stmts)
@@ -261,6 +261,7 @@ fn count_var_uses_stmt(stmt: &PreHirStmt, out: &mut HashMap<String, usize>) {
             cond,
             then_body,
             else_body,
+            ..
         } => {
             count_var_uses_expr(cond, out);
             count_var_uses_stmts(then_body, out);
@@ -271,6 +272,7 @@ fn count_var_uses_stmt(stmt: &PreHirStmt, out: &mut HashMap<String, usize>) {
             cond,
             update,
             body,
+            ..
         } => {
             if let Some(init) = init {
                 count_var_uses_stmt(init, out);
@@ -287,6 +289,7 @@ fn count_var_uses_stmt(stmt: &PreHirStmt, out: &mut HashMap<String, usize>) {
             expr,
             cases,
             default,
+            ..
         } => {
             count_var_uses_expr(expr, out);
             for case in cases {
@@ -294,8 +297,8 @@ fn count_var_uses_stmt(stmt: &PreHirStmt, out: &mut HashMap<String, usize>) {
             }
             count_var_uses_stmts(default, out);
         }
-        PreHirStmt::Return(Some(expr)) => count_var_uses_expr(expr, out),
-        PreHirStmt::Return(None)
+        PreHirStmt::Return(Some(expr), _) => count_var_uses_expr(expr, out),
+        PreHirStmt::Return(None, _)
         | PreHirStmt::Label(_)
         | PreHirStmt::Goto(_)
         | PreHirStmt::Break
@@ -322,6 +325,7 @@ fn count_store_value_uses_stmt(stmt: &PreHirStmt, out: &mut HashMap<String, usiz
         PreHirStmt::Assign {
             lhs: PreHirLValue::Deref { .. } | PreHirLValue::Index { .. },
             rhs,
+            ..
         } => {
             if let Some(name) = store_value_var_name(rhs) {
                 *out.entry(name.to_owned()).or_default() += 1;
@@ -357,8 +361,8 @@ fn count_store_value_uses_stmt(stmt: &PreHirStmt, out: &mut HashMap<String, usiz
         }
         PreHirStmt::Assign { .. }
         | PreHirStmt::VaStart { .. }
-        | PreHirStmt::Expr(_)
-        | PreHirStmt::Return(_)
+        | PreHirStmt::Expr(_, _)
+        | PreHirStmt::Return(_, _)
         | PreHirStmt::Label(_)
         | PreHirStmt::Goto(_)
         | PreHirStmt::Break
@@ -477,6 +481,7 @@ fn collect_single_var_defs<'a>(
             PreHirStmt::Assign {
                 lhs: PreHirLValue::Var(name),
                 rhs,
+                ..
             } => match defs.entry(name.clone()) {
                 std::collections::hash_map::Entry::Occupied(mut slot) => {
                     slot.insert(None);
@@ -589,7 +594,7 @@ fn collect_wrapping_narrow_return_vars_stmt(
     ctx: Option<&WrappingNarrowCtx<'_>>,
 ) {
     match stmt {
-        PreHirStmt::Return(Some(expr)) => {
+        PreHirStmt::Return(Some(expr), _) => {
             collect_wrapping_narrow_return_vars(expr, return_bits, out, ctx, &mut Vec::new())
         }
         PreHirStmt::Block(stmts)
@@ -997,8 +1002,10 @@ impl DemandedBits<'_> {
 
     fn stmt(&mut self, stmt: &PreHirStmt) {
         match stmt {
-            PreHirStmt::Assign { lhs, rhs } => self.assign(lhs, rhs),
-            PreHirStmt::Expr(expr) | PreHirStmt::Return(Some(expr)) => self.expr(expr, Demand::All),
+            PreHirStmt::Assign { lhs, rhs, .. } => self.assign(lhs, rhs),
+            PreHirStmt::Expr(expr, _) | PreHirStmt::Return(Some(expr), _) => {
+                self.expr(expr, Demand::All)
+            }
             PreHirStmt::VaStart {
                 va_list,
                 last_named_param,
@@ -1007,7 +1014,7 @@ impl DemandedBits<'_> {
                 self.record(last_named_param, Demand::All);
             }
             PreHirStmt::Block(body) => self.body(body),
-            PreHirStmt::While { cond, body } | PreHirStmt::DoWhile { body, cond } => {
+            PreHirStmt::While { cond, body, .. } | PreHirStmt::DoWhile { body, cond, .. } => {
                 self.expr(cond, Demand::All);
                 self.body(body);
             }
@@ -1016,6 +1023,7 @@ impl DemandedBits<'_> {
                 cond,
                 update,
                 body,
+                ..
             } => {
                 if let Some(init) = init {
                     self.stmt(init);
@@ -1032,6 +1040,7 @@ impl DemandedBits<'_> {
                 cond,
                 then_body,
                 else_body,
+                ..
             } => {
                 self.expr(cond, Demand::All);
                 self.body(then_body);
@@ -1041,6 +1050,7 @@ impl DemandedBits<'_> {
                 expr,
                 cases,
                 default,
+                ..
             } => {
                 self.expr(expr, Demand::All);
                 for case in cases {
@@ -1048,7 +1058,7 @@ impl DemandedBits<'_> {
                 }
                 self.body(default);
             }
-            PreHirStmt::Return(None)
+            PreHirStmt::Return(None, _)
             | PreHirStmt::Label(_)
             | PreHirStmt::Goto(_)
             | PreHirStmt::Break
@@ -1169,8 +1179,9 @@ fn formal_home_slot_widths(
             PreHirStmt::Assign {
                 lhs: PreHirLValue::Var(name),
                 rhs,
+                ..
             } => spill(name, rhs, &mut written),
-            PreHirStmt::Assign { .. } | PreHirStmt::Expr(_) => {}
+            PreHirStmt::Assign { .. } | PreHirStmt::Expr(_, _) => {}
             _ => break,
         }
     }
@@ -1215,8 +1226,9 @@ fn formal_home_slot_names(
             PreHirStmt::Assign {
                 lhs: PreHirLValue::Var(name),
                 rhs,
+                ..
             } => note(name, rhs),
-            PreHirStmt::Assign { .. } | PreHirStmt::Expr(_) => {}
+            PreHirStmt::Assign { .. } | PreHirStmt::Expr(_, _) => {}
             _ => break,
         }
     }

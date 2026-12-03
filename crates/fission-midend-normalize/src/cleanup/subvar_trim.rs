@@ -105,6 +105,7 @@ fn find_all_assignments(stmts: &[PreHirStmt], assignments: &mut HashMap<String, 
             PreHirStmt::Assign {
                 lhs: PreHirLValue::Var(name),
                 rhs,
+                ..
             } => {
                 assignments
                     .entry(name.clone())
@@ -167,11 +168,11 @@ fn simplify_stmt(
 ) -> bool {
     let mut changed = false;
     match stmt {
-        PreHirStmt::Assign { lhs, rhs } => {
+        PreHirStmt::Assign { lhs, rhs, .. } => {
             changed |= simplify_expr(rhs, assignments, facts, local_types);
             changed |= simplify_lvalue(lhs, assignments, facts, local_types);
         }
-        PreHirStmt::Expr(expr) | PreHirStmt::Return(Some(expr)) => {
+        PreHirStmt::Expr(expr, _) | PreHirStmt::Return(Some(expr), _) => {
             changed |= simplify_expr(expr, assignments, facts, local_types);
         }
         PreHirStmt::Block(body)
@@ -189,6 +190,7 @@ fn simplify_stmt(
             cond,
             update,
             body,
+            ..
         } => {
             if let Some(i) = init {
                 changed |= simplify_stmt(i.as_mut(), assignments, facts, local_types);
@@ -210,6 +212,7 @@ fn simplify_stmt(
             cond,
             then_body,
             else_body,
+            ..
         } => {
             changed |= simplify_expr(cond, assignments, facts, local_types);
             changed |= simplify_stmts(
@@ -229,6 +232,7 @@ fn simplify_stmt(
             expr,
             cases,
             default,
+            ..
         } => {
             changed |= simplify_expr(expr, assignments, facts, local_types);
             for case in cases {

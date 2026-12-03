@@ -15,6 +15,7 @@ fn var(name: &str) -> PreHirExpr {
 
 fn assign(name: &str, rhs: PreHirExpr) -> PreHirStmt {
     PreHirStmt::Assign {
+        origin: Default::default(),
         lhs: PreHirLValue::Var(name.to_owned()),
         rhs,
     }
@@ -42,6 +43,7 @@ fn not(expr: PreHirExpr) -> PreHirExpr {
 
 fn if_(c: PreHirExpr, then_body: Vec<PreHirStmt>, else_body: Vec<PreHirStmt>) -> PreHirStmt {
     PreHirStmt::If {
+        origin: Default::default(),
         cond: c,
         then_body: Rc::new(then_body),
         else_body: Rc::new(else_body),
@@ -50,6 +52,7 @@ fn if_(c: PreHirExpr, then_body: Vec<PreHirStmt>, else_body: Vec<PreHirStmt>) ->
 
 fn while_(c: PreHirExpr, body: Vec<PreHirStmt>) -> PreHirStmt {
     PreHirStmt::While {
+        origin: Default::default(),
         cond: c,
         body: Rc::new(body),
     }
@@ -292,7 +295,7 @@ fn definition_on_a_returning_path_does_not_reach_the_copy() {
             cond("c"),
             vec![
                 assign("y", typed(int(64, false))),
-                PreHirStmt::Return(Some(var("y"))),
+                PreHirStmt::Return(Some(var("y")), Default::default()),
             ],
             vec![],
         ),
@@ -413,11 +416,13 @@ fn switch_case_order_does_not_change_evidence() {
         body: Rc::new(vec![assign("x", typed(ty)), PreHirStmt::Break]),
     };
     let a = solve(vec![PreHirStmt::Switch {
+        origin: Default::default(),
         expr: var("s"),
         cases: vec![case(int(16, false)), case(int(16, true))],
         default: Rc::new(vec![]),
     }]);
     let b = solve(vec![PreHirStmt::Switch {
+        origin: Default::default(),
         expr: var("s"),
         cases: vec![case(int(16, true)), case(int(16, false))],
         default: Rc::new(vec![]),
@@ -437,6 +442,7 @@ fn continue_inside_switch_reaches_the_loop_head() {
             vec![
                 assign("x", var("y")),
                 PreHirStmt::Switch {
+                    origin: Default::default(),
                     expr: var("s"),
                     cases: vec![PreHirSwitchCase {
                         values: vec![1],
@@ -445,7 +451,7 @@ fn continue_inside_switch_reaches_the_loop_head() {
                             PreHirStmt::Continue,
                         ]),
                     }],
-                    default: Rc::new(vec![PreHirStmt::Return(None)]),
+                    default: Rc::new(vec![PreHirStmt::Return(None, Default::default())]),
                 },
             ],
         ),

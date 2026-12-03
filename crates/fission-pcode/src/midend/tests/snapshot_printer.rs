@@ -20,13 +20,16 @@ fn snapshot_print_hir_function_minimal() {
             signed: true,
         },
         surface_return_type_name: None,
-        body: vec![HirStmt::Return(Some(HirExpr::Const(
-            0,
-            NirType::Int {
-                bits: 32,
-                signed: true,
-            },
-        )))],
+        body: vec![HirStmt::Return(
+            Some(HirExpr::Const(
+                0,
+                NirType::Int {
+                    bits: 32,
+                    signed: true,
+                },
+            )),
+            Default::default(),
+        )],
         calling_convention: CallingConvention::default(),
         is_64bit: true,
         is_big_endian: false,
@@ -109,6 +112,7 @@ fn printer_casts_pointer_subtraction_to_byte_difference() {
         return_type: NirType::Unknown,
         surface_return_type_name: None,
         body: vec![HirStmt::Assign {
+            origin: Default::default(),
             lhs: HirLValue::Var("mask".to_string()),
             rhs: HirExpr::Binary {
                 op: HirBinaryOp::And,

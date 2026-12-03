@@ -691,10 +691,12 @@ fn collect_edges(stmts: &[PreHirStmt], edges: &mut Vec<TypeFlowEdge>) {
             PreHirStmt::Assign {
                 lhs: PreHirLValue::Var(carrier),
                 rhs: PreHirExpr::Call { ty, .. },
+                ..
             },
             PreHirStmt::Assign {
                 lhs: PreHirLValue::Var(output),
                 rhs: PreHirExpr::Var(source),
+                ..
             },
         ) = (&pair[0], &pair[1])
         {
@@ -708,7 +710,7 @@ fn collect_edges(stmts: &[PreHirStmt], edges: &mut Vec<TypeFlowEdge>) {
     }
     for stmt in stmts {
         match stmt {
-            PreHirStmt::Assign { lhs, rhs } => collect_assignment_edges(lhs, rhs, edges),
+            PreHirStmt::Assign { lhs, rhs, .. } => collect_assignment_edges(lhs, rhs, edges),
             PreHirStmt::Block(body)
             | PreHirStmt::While { body, .. }
             | PreHirStmt::DoWhile { body, .. } => collect_edges(body, edges),
@@ -796,6 +798,7 @@ pub(super) fn collect_self_referential_bindings(stmts: &[PreHirStmt], out: &mut 
             PreHirStmt::Assign {
                 lhs: PreHirLValue::Var(name),
                 rhs,
+                ..
             } if expr_mentions_var(rhs, name) => {
                 out.insert(name.clone());
             }
@@ -984,10 +987,12 @@ mod tests {
             ],
             vec![
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("carrier".into()),
                     rhs: PreHirExpr::Const(0, word),
                 },
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("saved".into()),
                     rhs: PreHirExpr::Var("carrier".into()),
                 },
@@ -1009,6 +1014,7 @@ mod tests {
             ],
             vec![
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("carrier".into()),
                     rhs: PreHirExpr::Call {
                         origin: None,
@@ -1018,10 +1024,12 @@ mod tests {
                     },
                 },
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("saved".into()),
                     rhs: PreHirExpr::Var("carrier".into()),
                 },
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("carrier".into()),
                     rhs: PreHirExpr::Const(1, word),
                 },
@@ -1051,11 +1059,13 @@ mod tests {
                 entry_copy("carrier", "input"),
                 entry_copy("peer", "bound"),
                 PreHirStmt::If {
+                    origin: Default::default(),
                     cond: entry_relation("carrier", "peer"),
                     then_body: vec![].into(),
                     else_body: vec![].into(),
                 },
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("carrier".into()),
                     rhs: PreHirExpr::Const(7, word),
                 },
@@ -1067,6 +1077,7 @@ mod tests {
 
     fn entry_copy(lhs: &str, rhs: &str) -> PreHirStmt {
         PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var(lhs.into()),
             rhs: PreHirExpr::Var(rhs.into()),
         }
@@ -1111,6 +1122,7 @@ mod tests {
         func.body = vec![
             entry_copy("carrier", "input"),
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Deref {
                     ptr: Box::new(PreHirExpr::Var("carrier".into())),
                     ty: byte.clone(),
@@ -1118,6 +1130,7 @@ mod tests {
                 rhs: PreHirExpr::Const(0, byte.clone()),
             },
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("carrier".into()),
                 rhs: PreHirExpr::Const(0, word.clone()),
             },
@@ -1130,6 +1143,7 @@ mod tests {
         loaded.body = vec![
             entry_copy("carrier", "input"),
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("carrier".into()),
                 rhs: PreHirExpr::Load {
                     ptr: Box::new(PreHirExpr::Var("carrier".into())),
@@ -1137,6 +1151,7 @@ mod tests {
                 },
             },
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Deref {
                     ptr: Box::new(PreHirExpr::Var("carrier".into())),
                     ty: byte,
@@ -1154,11 +1169,13 @@ mod tests {
             PreHirStmt::Label("join".into()),
             PreHirStmt::Goto("target".into()),
             PreHirStmt::If {
+                origin: Default::default(),
                 cond: PreHirExpr::Var("condition".into()),
                 then_body: vec![].into(),
                 else_body: vec![].into(),
             },
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("carrier".into()),
                 rhs: PreHirExpr::Const(
                     0,
@@ -1182,6 +1199,7 @@ mod tests {
             entry_copy("carrier", "input"),
             entry_copy("peer", "bound"),
             PreHirStmt::While {
+                origin: Default::default(),
                 cond: condition,
                 body: vec![].into(),
             },
@@ -1208,12 +1226,16 @@ mod tests {
                     metatypes.insert("input".into());
                 }
                 3 => func.body.push(entry_copy("input", "carrier")),
-                4 => func
-                    .body
-                    .push(PreHirStmt::Expr(PreHirExpr::AddressOfLocal("input".into()))),
+                4 => func.body.push(PreHirStmt::Expr(
+                    PreHirExpr::AddressOfLocal("input".into()),
+                    Default::default(),
+                )),
                 _ => func.body.insert(
                     1,
-                    PreHirStmt::Expr(PreHirExpr::AddressOfLocal("carrier".into())),
+                    PreHirStmt::Expr(
+                        PreHirExpr::AddressOfLocal("carrier".into()),
+                        Default::default(),
+                    ),
                 ),
             }
             let mut definitions = HashMap::default();
@@ -1252,18 +1274,21 @@ mod tests {
         ] {
             let mut func = entry_use_fixture(64);
             let original = func.params[0].ty.clone();
-            func.body.push(PreHirStmt::Expr(expr));
+            func.body.push(PreHirStmt::Expr(expr, Default::default()));
             apply_type_flow_pass(&mut func);
             assert_eq!(func.params[0].ty, original);
         }
         let mut conflicting = entry_use_fixture(64);
-        conflicting.body.push(PreHirStmt::Expr(PreHirExpr::Load {
-            ptr: Box::new(PreHirExpr::Var("input".into())),
-            ty: NirType::Int {
-                bits: 32,
-                signed: false,
+        conflicting.body.push(PreHirStmt::Expr(
+            PreHirExpr::Load {
+                ptr: Box::new(PreHirExpr::Var("input".into())),
+                ty: NirType::Int {
+                    bits: 32,
+                    signed: false,
+                },
             },
-        }));
+            Default::default(),
+        ));
         let mut definitions = HashMap::default();
         collect_definition_counts(&conflicting.body, &mut definitions);
         assert!(
@@ -1290,18 +1315,23 @@ mod tests {
     fn operation_copy_does_not_cross_statement_or_control_boundaries() {
         let barriers = vec![
             PreHirStmt::Label("join".into()),
-            PreHirStmt::Expr(PreHirExpr::Call {
-                origin: None,
-                target: "unknown_effect".into(),
-                args: vec![],
-                ty: NirType::Unknown,
-            }),
+            PreHirStmt::Expr(
+                PreHirExpr::Call {
+                    origin: None,
+                    target: "unknown_effect".into(),
+                    args: vec![],
+                    ty: NirType::Unknown,
+                },
+                Default::default(),
+            ),
             PreHirStmt::If {
+                origin: Default::default(),
                 cond: PreHirExpr::Var("condition".into()),
                 then_body: vec![].into(),
                 else_body: vec![].into(),
             },
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("carrier".into()),
                 rhs: PreHirExpr::Const(
                     1,
@@ -1326,12 +1356,14 @@ mod tests {
             let mut func = operation_copy_fixture();
             match case {
                 0 => func.body.push(PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("saved".into()),
                     rhs: PreHirExpr::Const(1, func.locals[1].ty.clone()),
                 }),
-                1 => func
-                    .body
-                    .push(PreHirStmt::Expr(PreHirExpr::AddressOfLocal("saved".into()))),
+                1 => func.body.push(PreHirStmt::Expr(
+                    PreHirExpr::AddressOfLocal("saved".into()),
+                    Default::default(),
+                )),
                 2 => {
                     func.locals[1].initializer =
                         Some(PreHirExpr::Const(1, func.locals[1].ty.clone()))
@@ -1349,6 +1381,7 @@ mod tests {
                 }
                 6 => {
                     func.body[1] = PreHirStmt::Assign {
+                        origin: Default::default(),
                         lhs: PreHirLValue::Var("carrier".into()),
                         rhs: PreHirExpr::Var("carrier".into()),
                     }
@@ -1384,6 +1417,7 @@ mod tests {
     #[test]
     fn copy_lifetime_does_not_forward_later_pointer_result() {
         let mut func = copy_lifetime_fixture(PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var("carrier".into()),
             rhs: PreHirExpr::Call {
                 origin: None,
@@ -1407,8 +1441,10 @@ mod tests {
     #[test]
     fn copy_lifetime_counts_nested_source_redefinition() {
         let mut func = copy_lifetime_fixture(PreHirStmt::If {
+            origin: Default::default(),
             cond: PreHirExpr::Var("condition".into()),
             then_body: vec![PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("carrier".into()),
                 rhs: PreHirExpr::AddressOfGlobal("object".into()),
             }]
@@ -1422,6 +1458,7 @@ mod tests {
     #[test]
     fn copy_lifetime_keeps_explicit_pointer_cast_evidence() {
         let mut func = copy_lifetime_fixture(PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var("carrier".into()),
             rhs: PreHirExpr::Call {
                 origin: None,
@@ -1440,6 +1477,7 @@ mod tests {
             signed: false,
         };
         func.body[1] = PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var("saved".into()),
             rhs: PreHirExpr::Cast {
                 ty: pointer.clone(),
@@ -1468,10 +1506,12 @@ mod tests {
             ],
             vec![
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("saved".into()),
                     rhs: PreHirExpr::Var("carrier".into()),
                 },
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("carrier".into()),
                     rhs: PreHirExpr::Load {
                         ptr: Box::new(PreHirExpr::Var("carrier".into())),
@@ -1503,16 +1543,19 @@ mod tests {
             .collect::<Vec<_>>();
         locals.push(binding("value", float.clone(), NirBindingOrigin::Temp));
         let mut body = vec![PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var("alias_0".to_owned()),
             rhs: PreHirExpr::Var("out".to_owned()),
         }];
         for index in 1..8 {
             body.push(PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var(format!("alias_{index}")),
                 rhs: PreHirExpr::Var(format!("alias_{}", index - 1)),
             });
         }
         body.push(PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Deref {
                 ptr: Box::new(PreHirExpr::Var("alias_7".to_owned())),
                 ty: uint,
@@ -1567,6 +1610,7 @@ mod tests {
             vec![],
             vec![binding("x", ptr_int32.clone(), NirBindingOrigin::Temp)],
             vec![PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("x".to_owned()),
                 rhs: PreHirExpr::Load {
                     ptr: Box::new(PreHirExpr::Var("x".to_owned())),
@@ -1600,6 +1644,7 @@ mod tests {
             )],
             vec![binding("value", NirType::Unknown, NirBindingOrigin::Temp)],
             vec![PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("value".to_owned()),
                 rhs: PreHirExpr::Load {
                     ptr: Box::new(PreHirExpr::Var("input".to_owned())),
@@ -1633,6 +1678,7 @@ mod tests {
             )],
             vec![binding("value", value_ty.clone(), NirBindingOrigin::Temp)],
             vec![PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Deref {
                     ptr: Box::new(PreHirExpr::Var("out".to_owned())),
                     ty: uint64,
@@ -1664,6 +1710,7 @@ mod tests {
                 NirBindingOrigin::Temp,
             )],
             vec![PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Deref {
                     ptr: Box::new(PreHirExpr::Var("out".to_owned())),
                     ty: NirType::Int {
@@ -1700,10 +1747,12 @@ mod tests {
             vec![binding("reuse", uint64.clone(), NirBindingOrigin::Temp)],
             vec![
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("reuse".to_owned()),
                     rhs: PreHirExpr::Var("input".to_owned()),
                 },
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("reuse".to_owned()),
                     rhs: PreHirExpr::Binary {
                         op: PreHirBinaryOp::Add,
@@ -1750,6 +1799,7 @@ mod tests {
             )],
             vec![binding("val", NirType::Unknown, NirBindingOrigin::Temp)],
             vec![PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("val".to_owned()),
                 rhs: PreHirExpr::Load {
                     ptr: Box::new(PreHirExpr::PtrOffset {

@@ -11,6 +11,7 @@ fn recovers_32_bit_pointer_array_stride() {
     let element_ptr_ty = NirType::Ptr(Box::new(pointee_ty));
     let table_ty = NirType::Ptr(Box::new(element_ptr_ty.clone()));
     let body = vec![PreHirStmt::Assign {
+        origin: Default::default(),
         lhs: PreHirLValue::Var("result".to_owned()),
         rhs: PreHirExpr::Load {
             ptr: Box::new(PreHirExpr::Binary {
@@ -62,6 +63,7 @@ fn uses_32_bit_pointer_width_for_pointer_to_integer_casts() {
         signed: false,
     }));
     let body = vec![PreHirStmt::Assign {
+        origin: Default::default(),
         lhs: PreHirLValue::Var("diff".to_owned()),
         rhs: PreHirExpr::Binary {
             op: PreHirBinaryOp::Sub,
@@ -115,6 +117,7 @@ fn preserves_aggregate_add_const_as_ptr_offset() {
     };
     let p_ty = NirType::Ptr(Box::new(elem_ty.clone()));
     let body = vec![PreHirStmt::Assign {
+        origin: Default::default(),
         lhs: PreHirLValue::Var("result".to_owned()),
         rhs: PreHirExpr::Binary {
             op: PreHirBinaryOp::Add,
@@ -153,6 +156,7 @@ fn preserves_pointer_typed_aggregate_add_const_as_ptr_offset() {
     };
     let p_ty = NirType::Ptr(Box::new(elem_ty.clone()));
     let body = vec![PreHirStmt::Assign {
+        origin: Default::default(),
         lhs: PreHirLValue::Var("result".to_owned()),
         rhs: PreHirExpr::Binary {
             op: PreHirBinaryOp::Add,
@@ -186,6 +190,7 @@ fn ptr_offset_byte_unit_survives_later_pointee_refinement() {
         signed: false,
     }));
     let body = vec![PreHirStmt::Assign {
+        origin: Default::default(),
         lhs: PreHirLValue::Var("result".to_owned()),
         rhs: PreHirExpr::PtrOffset {
             base: Box::new(PreHirExpr::Var("p".to_owned())),
@@ -215,6 +220,7 @@ fn preserves_scalar_add_const_as_byte_offset() {
     };
     let p_ty = NirType::Ptr(Box::new(elem_ty));
     let body = vec![PreHirStmt::Assign {
+        origin: Default::default(),
         lhs: PreHirLValue::Var("result".to_owned()),
         rhs: PreHirExpr::Binary {
             op: PreHirBinaryOp::Add,
@@ -260,6 +266,7 @@ fn recovers_reversed_scalar_pointer_add_as_byte_offset() {
         signed: true,
     };
     let body = vec![PreHirStmt::Assign {
+        origin: Default::default(),
         lhs: PreHirLValue::Var("cursor".to_owned()),
         rhs: PreHirExpr::Binary {
             op: PreHirBinaryOp::Add,
@@ -314,6 +321,7 @@ fn recovers_byte_affine_last_element_offset() {
             make_binding_with_ty("index", index_ty),
         ],
         vec![PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var("value".to_owned()),
             rhs: PreHirExpr::Load {
                 ptr: Box::new(address),
@@ -355,6 +363,7 @@ fn converts_add_stride_to_pointer_add() {
     };
     let p_ty = NirType::Ptr(Box::new(elem_ty.clone()));
     let body = vec![PreHirStmt::Assign {
+        origin: Default::default(),
         lhs: PreHirLValue::Var("result".to_owned()),
         rhs: PreHirExpr::Binary {
             op: PreHirBinaryOp::Add,
@@ -411,6 +420,7 @@ fn rescales_byte_cast_const_offset_to_typed_pointer_add() {
         signed: false,
     }));
     let body = vec![PreHirStmt::Assign {
+        origin: Default::default(),
         lhs: PreHirLValue::Var("result".to_owned()),
         rhs: PreHirExpr::Binary {
             op: PreHirBinaryOp::Add,
@@ -458,6 +468,7 @@ fn casts_pointer_rhs_in_integer_subtraction() {
     };
     let p_ty = NirType::Ptr(Box::new(elem_ty));
     let body = vec![PreHirStmt::Assign {
+        origin: Default::default(),
         lhs: PreHirLValue::Var("diff".to_owned()),
         rhs: PreHirExpr::Binary {
             op: PreHirBinaryOp::Sub,
@@ -511,6 +522,7 @@ fn casts_both_pointer_operands_in_integer_subtraction() {
     };
     let p_ty = NirType::Ptr(Box::new(elem_ty));
     let body = vec![PreHirStmt::Assign {
+        origin: Default::default(),
         lhs: PreHirLValue::Var("diff".to_owned()),
         rhs: PreHirExpr::Binary {
             op: PreHirBinaryOp::Sub,
@@ -562,6 +574,7 @@ fn byte_cast_sub_element_const_preserves_unscaled_byte_offset() {
         signed: false,
     }));
     let body = vec![PreHirStmt::Assign {
+        origin: Default::default(),
         lhs: PreHirLValue::Var("q".to_owned()),
         rhs: PreHirExpr::Binary {
             op: PreHirBinaryOp::Add,

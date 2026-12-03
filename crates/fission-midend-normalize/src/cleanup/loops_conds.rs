@@ -26,7 +26,7 @@ pub fn collapse_loop_exit_alias_returns(stmts: &mut Vec<PreHirStmt>) -> bool {
         };
         let source_expr = PreHirExpr::Var(source.clone());
         if remove_loop_exit_alias_assignment(&mut stmts[idx], &alias, &source) {
-            stmts[idx + 1] = PreHirStmt::Return(Some(source_expr));
+            stmts[idx + 1] = PreHirStmt::Return(Some(source_expr), stmts[idx + 1].origin());
             changed = true;
         }
         idx += 1;
@@ -50,12 +50,14 @@ pub fn recover_guarded_loop_tail_accumulator_returns(stmts: &mut Vec<PreHirStmt>
             replacement_stmts.push(PreHirStmt::Label(replacement.label));
         }
         replacement_stmts.push(PreHirStmt::While {
+            origin: Default::default(),
             cond: replacement.cond,
             body: replacement.body.into(),
         });
-        replacement_stmts.push(PreHirStmt::Return(Some(PreHirExpr::Var(
-            replacement.accumulator,
-        ))));
+        replacement_stmts.push(PreHirStmt::Return(
+            Some(PreHirExpr::Var(replacement.accumulator)),
+            Default::default(),
+        ));
         let count = replacement_stmts.len();
         stmts.splice(idx..end, replacement_stmts);
         changed = true;
@@ -93,6 +95,7 @@ fn stale_temp_equals_accumulator_before_loop(
         if let PreHirStmt::Assign {
             lhs: PreHirLValue::Var(name),
             rhs,
+            ..
         } = stmt
         {
             if name == stale_temp {
@@ -176,6 +179,7 @@ fn guarded_loop_tail_replacement(
         cond,
         then_body,
         else_body,
+        ..
     } = stmts.get(idx)?
     else {
         return None;
@@ -328,6 +332,7 @@ fn accumulator_update_stmt(stmt: &PreHirStmt, temp: &str) -> Option<String> {
                 rhs: bin_rhs,
                 ..
             },
+        ..
     } = stmt
     else {
         return None;
@@ -392,7 +397,7 @@ fn collect_vars_in_expr(expr: &PreHirExpr, vars: &mut HashSet<String>) {
 
 fn return_var_name(stmt: &PreHirStmt) -> Option<&str> {
     match stmt {
-        PreHirStmt::Return(Some(PreHirExpr::Var(name))) => Some(name.as_str()),
+        PreHirStmt::Return(Some(PreHirExpr::Var(name)), _) => Some(name.as_str()),
         _ => None,
     }
 }
@@ -409,7 +414,7 @@ fn loop_executes_before_exit_return(stmts: &[PreHirStmt], loop_idx: usize) -> bo
 
 fn loop_exit_alias_source(stmt: &PreHirStmt, alias: &str) -> Option<String> {
     match stmt {
-        PreHirStmt::DoWhile { body, cond } => loop_body_exit_alias_source(body, alias)
+        PreHirStmt::DoWhile { body, cond, .. } => loop_body_exit_alias_source(body, alias)
             .filter(|source| !expr_mentions_var(cond, alias) && !expr_mentions_var(cond, source)),
         PreHirStmt::For {
             update, body, cond, ..
@@ -432,6 +437,7 @@ fn loop_body_exit_alias_source(body: &[PreHirStmt], alias: &str) -> Option<Strin
         if let PreHirStmt::Assign {
             lhs: PreHirLValue::Var(lhs),
             rhs: PreHirExpr::Var(source),
+            ..
         } = stmt
         {
             if lhs == alias && source != alias {
@@ -496,10 +502,10 @@ fn stmt_skips_straight_line(stmt: &PreHirStmt) -> bool {
                 || default.iter().any(stmt_skips_straight_line)
         }
         PreHirStmt::Assign { .. }
-        | PreHirStmt::Expr(_)
+        | PreHirStmt::Expr(_, _)
         | PreHirStmt::VaStart { .. }
         | PreHirStmt::Label(_)
-        | PreHirStmt::Return(_) => false,
+        | PreHirStmt::Return(_, _) => false,
     }
 }
 
@@ -529,10 +535,10 @@ fn stmt_defines_label(stmt: &PreHirStmt) -> bool {
                 || default.iter().any(stmt_defines_label)
         }
         PreHirStmt::Assign { .. }
-        | PreHirStmt::Expr(_)
+        | PreHirStmt::Expr(_, _)
         | PreHirStmt::VaStart { .. }
         | PreHirStmt::Goto(_)
-        | PreHirStmt::Return(_)
+        | PreHirStmt::Return(_, _)
         | PreHirStmt::Break
         | PreHirStmt::Continue => false,
     }
@@ -548,8 +554,7 @@ fn remove_loop_exit_alias_assignment(stmt: &mut PreHirStmt, alias: &str, source:
             stmt,
             PreHirStmt::Assign {
                 lhs: PreHirLValue::Var(lhs),
-                rhs: PreHirExpr::Var(rhs),
-            } if lhs == alias && rhs == source
+                rhs: PreHirExpr::Var(rhs), .. } if lhs == alias && rhs == source
         )
     }) else {
         return false;
@@ -579,6 +584,7 @@ fn for_loop_guard_proves_first_iteration(
             cond,
             then_body,
             else_body,
+            ..
         } = stmt
         else {
             return false;
@@ -596,6 +602,7 @@ fn zero_based_less_than_bound(
     let PreHirStmt::Assign {
         lhs: PreHirLValue::Var(init_var),
         rhs,
+        ..
     } = init?
     else {
         return None;
@@ -683,7 +690,7 @@ fn inline_loop_header_break_temps_in_stmts(
     let mut changed = false;
     for stmt in stmts {
         match stmt {
-            PreHirStmt::While { cond, body } => {
+            PreHirStmt::While { cond, body, .. } => {
                 changed |= try_inline_loop_header_break_temp(cond, body, read_counts);
                 changed |= inline_loop_header_break_temps_in_stmts(
                     std::rc::Rc::<Vec<PreHirStmt>>::make_mut(body),
@@ -772,6 +779,7 @@ fn try_inline_loop_header_break_temp(
         cond: break_cond,
         then_body,
         else_body,
+        ..
     }) = body_ref.get(guard_idx)
     else {
         return false;
@@ -788,6 +796,7 @@ fn try_inline_loop_header_break_temp(
         let PreHirStmt::Assign {
             lhs: PreHirLValue::Var(name),
             rhs,
+            ..
         } = stmt
         else {
             return false;
@@ -989,7 +998,7 @@ pub fn normalize_dowhile_decrement_condition(stmts: &mut Vec<PreHirStmt>) -> boo
     let mut changed = false;
     for stmt in stmts.iter_mut() {
         match stmt {
-            PreHirStmt::DoWhile { body, cond } => {
+            PreHirStmt::DoWhile { body, cond, .. } => {
                 if try_repair_dowhile_dec_cond(body, cond) {
                     changed = true;
                 }
@@ -1061,6 +1070,7 @@ fn try_repair_dowhile_dec_cond(body: &[PreHirStmt], cond: &mut PreHirExpr) -> bo
         PreHirStmt::Assign {
             lhs: PreHirLValue::Var(lhs_name),
             rhs,
+            ..
         } if lhs_name == &cond_var => match rhs {
             PreHirExpr::Binary {
                 op: PreHirBinaryOp::Sub,
@@ -1105,7 +1115,7 @@ fn inline_loop_condition_trailing_temps_in_stmts(
     let mut changed = false;
     for stmt in stmts {
         match stmt {
-            PreHirStmt::DoWhile { body, cond } => {
+            PreHirStmt::DoWhile { body, cond, .. } => {
                 changed |= inline_trailing_temps_into_condition(
                     std::rc::Rc::<Vec<PreHirStmt>>::make_mut(body),
                     cond,
@@ -1188,6 +1198,7 @@ fn inline_trailing_temps_into_condition(
         let Some(PreHirStmt::Assign {
             lhs: PreHirLValue::Var(name),
             rhs,
+            ..
         }) = body.last()
         else {
             break;
@@ -1258,6 +1269,7 @@ pub fn collapse_redundant_conditional_returns(stmts: &mut Vec<PreHirStmt>) -> bo
             cond,
             then_body,
             else_body,
+            ..
         }) = stmts.get(idx)
         else {
             rewritten.push(stmts[idx].clone());
@@ -1273,7 +1285,7 @@ pub fn collapse_redundant_conditional_returns(stmts: &mut Vec<PreHirStmt>) -> bo
         {
             changed = true;
             if expr_has_side_effects(cond) {
-                rewritten.push(PreHirStmt::Expr(cond.clone()));
+                rewritten.push(PreHirStmt::Expr(cond.clone(), Default::default()));
             }
             rewritten.push(then_ret);
             idx += 1;
@@ -1288,7 +1300,7 @@ pub fn collapse_redundant_conditional_returns(stmts: &mut Vec<PreHirStmt>) -> bo
             if then_matches_next || else_matches_next {
                 changed = true;
                 if expr_has_side_effects(cond) {
-                    rewritten.push(PreHirStmt::Expr(cond.clone()));
+                    rewritten.push(PreHirStmt::Expr(cond.clone(), Default::default()));
                 }
                 idx += 1;
                 continue;
@@ -1306,26 +1318,26 @@ pub fn collapse_redundant_conditional_returns(stmts: &mut Vec<PreHirStmt>) -> bo
 }
 
 fn as_return_stmt(stmt: &PreHirStmt) -> Option<&PreHirStmt> {
-    matches!(stmt, PreHirStmt::Return(_)).then_some(stmt)
+    matches!(stmt, PreHirStmt::Return(_, _)).then_some(stmt)
 }
 
 fn return_expr(stmt: &PreHirStmt) -> Option<&PreHirExpr> {
     match stmt {
-        PreHirStmt::Return(Some(expr)) => Some(expr),
+        PreHirStmt::Return(Some(expr), _) => Some(expr),
         _ => None,
     }
 }
 
 fn single_return_stmt(body: &[PreHirStmt]) -> Option<PreHirStmt> {
     match body {
-        [PreHirStmt::Return(expr)] => Some(PreHirStmt::Return(expr.clone())),
+        [PreHirStmt::Return(expr, _)] => Some(PreHirStmt::Return(expr.clone(), Default::default())),
         _ => None,
     }
 }
 
 fn single_return_expr(body: &[PreHirStmt]) -> Option<&PreHirExpr> {
     match body {
-        [PreHirStmt::Return(Some(expr))] => Some(expr),
+        [PreHirStmt::Return(Some(expr), _)] => Some(expr),
         _ => None,
     }
 }
@@ -1336,6 +1348,7 @@ fn if_parts(stmt: &PreHirStmt) -> Option<(&PreHirExpr, &[PreHirStmt], &[PreHirSt
             cond,
             then_body,
             else_body,
+            ..
         } => Some((cond, then_body, else_body)),
         _ => None,
     }
@@ -1416,16 +1429,17 @@ pub fn canonicalize_minmax_conditional_returns(stmts: &mut Vec<PreHirStmt>) -> b
         let cond_ty = ty.clone();
 
         stmts[idx] = PreHirStmt::If {
+            origin: stmts[idx].origin(),
             cond: PreHirExpr::Binary {
                 op: new_op,
                 lhs: Box::new(lhs_expr.clone()),
                 rhs: Box::new(rhs_expr.clone()),
                 ty: cond_ty,
             },
-            then_body: vec![PreHirStmt::Return(Some(lhs_expr))].into(),
+            then_body: vec![PreHirStmt::Return(Some(lhs_expr), Default::default())].into(),
             else_body: Vec::new().into(),
         };
-        stmts[idx + 1] = PreHirStmt::Return(Some(rhs_expr));
+        stmts[idx + 1] = PreHirStmt::Return(Some(rhs_expr), stmts[idx + 1].origin());
         changed = true;
         idx += 2;
     }
@@ -1453,6 +1467,7 @@ pub fn conditional_select_pass(stmts: &mut Vec<PreHirStmt>) -> bool {
                 cond,
                 then_body,
                 else_body,
+                ..
             } = &stmt
             {
                 if let Some(replacement) = try_cmov_to_select(cond, then_body, else_body) {
@@ -1564,6 +1579,7 @@ fn try_cmov_to_select(
     let result_ty = expr_nir_type(then_rhs).or_else(|| expr_nir_type(else_rhs))?;
 
     Some(PreHirStmt::Assign {
+        origin: Default::default(),
         lhs: PreHirLValue::Var(then_lhs.to_string()),
         rhs: PreHirExpr::Select {
             cond: Box::new(cond.clone()),
@@ -1580,6 +1596,7 @@ fn single_assign(body: &[PreHirStmt]) -> Option<(&str, &PreHirExpr)> {
             PreHirStmt::Assign {
                 lhs: PreHirLValue::Var(name),
                 rhs,
+                ..
             },
         ] => Some((name.as_str(), rhs)),
         _ => None,
@@ -1616,7 +1633,7 @@ pub fn rewrite_found_path_break_to_return(stmts: &mut Vec<PreHirStmt>) -> bool {
     let mut idx = 0usize;
     while idx < stmts.len() {
         let ret_var = match stmts.get(idx + 1) {
-            Some(PreHirStmt::Return(Some(PreHirExpr::Var(name)))) => Some(name.clone()),
+            Some(PreHirStmt::Return(Some(PreHirExpr::Var(name)), _)) => Some(name.clone()),
             _ => None,
         };
         let is_loop = matches!(
@@ -1729,7 +1746,7 @@ fn rewrite_found_breaks_in_body(body: &mut Vec<PreHirStmt>, ret_var: &str) -> bo
             && let Some(ret_name) = found_result_assign_name(&body[i])
             && ret_name == ret_var
         {
-            body[i + 1] = PreHirStmt::Return(Some(PreHirExpr::Var(ret_name)));
+            body[i + 1] = PreHirStmt::Return(Some(PreHirExpr::Var(ret_name)), body[i + 1].origin());
             changed = true;
             i += 2;
             continue;
@@ -1744,6 +1761,7 @@ fn found_result_assign_name(stmt: &PreHirStmt) -> Option<String> {
     let PreHirStmt::Assign {
         lhs: PreHirLValue::Var(name),
         rhs,
+        ..
     } = stmt
     else {
         return None;
@@ -1924,6 +1942,7 @@ fn orphan_loop_continue_stmt(loop_index: Option<&str>) -> PreHirStmt {
         PreHirStmt::Block(
             vec![
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var(idx.to_string()),
                     rhs: PreHirExpr::Binary {
                         op: PreHirBinaryOp::Add,
@@ -1957,6 +1976,7 @@ fn detect_bound_break_loop_index(body: &[PreHirStmt]) -> Option<String> {
         cond,
         then_body,
         else_body,
+        ..
     } = body.first()?
     else {
         return None;

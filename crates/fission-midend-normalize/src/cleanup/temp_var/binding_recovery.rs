@@ -191,18 +191,18 @@ fn collect_all_body_names_lvalue(lhs: &PreHirLValue, out: &mut HashSet<String>) 
 
 fn collect_all_body_names_stmt(stmt: &PreHirStmt, out: &mut HashSet<String>) {
     match stmt {
-        PreHirStmt::Assign { lhs, rhs } => {
+        PreHirStmt::Assign { lhs, rhs, .. } => {
             collect_all_body_names_lvalue(lhs, out);
             collect_all_body_names_expr(rhs, out);
         }
-        PreHirStmt::VaStart { va_list, .. } | PreHirStmt::Expr(va_list) => {
+        PreHirStmt::VaStart { va_list, .. } | PreHirStmt::Expr(va_list, _) => {
             collect_all_body_names_expr(va_list, out);
         }
-        PreHirStmt::Return(Some(expr)) => collect_all_body_names_expr(expr, out),
+        PreHirStmt::Return(Some(expr), _) => collect_all_body_names_expr(expr, out),
         PreHirStmt::Block(body) | PreHirStmt::While { body, .. } => {
             collect_all_body_names_stmts(body, out);
         }
-        PreHirStmt::DoWhile { body, cond } => {
+        PreHirStmt::DoWhile { body, cond, .. } => {
             collect_all_body_names_stmts(body, out);
             collect_all_body_names_expr(cond, out);
         }
@@ -211,6 +211,7 @@ fn collect_all_body_names_stmt(stmt: &PreHirStmt, out: &mut HashSet<String>) {
             cond,
             update,
             body,
+            ..
         } => {
             if let Some(init) = init {
                 collect_all_body_names_stmt(init, out);
@@ -227,6 +228,7 @@ fn collect_all_body_names_stmt(stmt: &PreHirStmt, out: &mut HashSet<String>) {
             cond,
             then_body,
             else_body,
+            ..
         } => {
             collect_all_body_names_expr(cond, out);
             collect_all_body_names_stmts(then_body, out);
@@ -236,6 +238,7 @@ fn collect_all_body_names_stmt(stmt: &PreHirStmt, out: &mut HashSet<String>) {
             expr,
             cases,
             default,
+            ..
         } => {
             collect_all_body_names_expr(expr, out);
             for case in cases {
@@ -243,7 +246,7 @@ fn collect_all_body_names_stmt(stmt: &PreHirStmt, out: &mut HashSet<String>) {
             }
             collect_all_body_names_stmts(default, out);
         }
-        PreHirStmt::Return(None)
+        PreHirStmt::Return(None, _)
         | PreHirStmt::Label(_)
         | PreHirStmt::Goto(_)
         | PreHirStmt::Break
@@ -274,6 +277,7 @@ fn infer_type_from_stmt(stmt: &PreHirStmt, name: &str) -> Option<NirType> {
         PreHirStmt::Assign {
             lhs: PreHirLValue::Var(lhs_name),
             rhs,
+            ..
         } if lhs_name == name => {
             let ty = expr_type(rhs);
             Some(if ty == NirType::Unknown {

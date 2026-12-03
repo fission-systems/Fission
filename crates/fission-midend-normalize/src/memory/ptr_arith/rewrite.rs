@@ -272,11 +272,11 @@ fn recover_in_stmt(
 ) -> bool {
     let mut changed = false;
     match stmt {
-        PreHirStmt::Assign { lhs, rhs } => {
+        PreHirStmt::Assign { lhs, rhs, .. } => {
             changed |= recover_in_lvalue(lhs, binding_types, pointer_layout);
             changed |= recover_in_expr(rhs, binding_types, pointer_layout);
         }
-        PreHirStmt::Expr(expr) => {
+        PreHirStmt::Expr(expr, _) => {
             changed |= recover_in_expr(expr, binding_types, pointer_layout);
         }
         PreHirStmt::Block(body) => {
@@ -290,6 +290,7 @@ fn recover_in_stmt(
             cond,
             then_body,
             else_body,
+            ..
         } => {
             changed |= recover_condition_expr(cond, binding_types, pointer_layout);
             changed |= recover_in_stmts(
@@ -303,7 +304,7 @@ fn recover_in_stmt(
                 pointer_layout,
             );
         }
-        PreHirStmt::While { cond, body } => {
+        PreHirStmt::While { cond, body, .. } => {
             changed |= recover_condition_expr(cond, binding_types, pointer_layout);
             changed |= recover_in_stmts(
                 std::rc::Rc::<Vec<PreHirStmt>>::make_mut(body),
@@ -311,7 +312,7 @@ fn recover_in_stmt(
                 pointer_layout,
             );
         }
-        PreHirStmt::DoWhile { body, cond } => {
+        PreHirStmt::DoWhile { body, cond, .. } => {
             changed |= recover_in_stmts(
                 std::rc::Rc::<Vec<PreHirStmt>>::make_mut(body),
                 binding_types,
@@ -324,6 +325,7 @@ fn recover_in_stmt(
             cond,
             update,
             body,
+            ..
         } => {
             if let Some(i) = init {
                 changed |= recover_in_stmt(i, binding_types, pointer_layout);
@@ -344,6 +346,7 @@ fn recover_in_stmt(
             expr,
             cases,
             default,
+            ..
         } => {
             changed |= recover_in_expr(expr, binding_types, pointer_layout);
             for case in cases.iter_mut() {
@@ -359,7 +362,7 @@ fn recover_in_stmt(
                 pointer_layout,
             );
         }
-        PreHirStmt::Return(Some(expr)) => {
+        PreHirStmt::Return(Some(expr), _) => {
             changed |= recover_in_expr(expr, binding_types, pointer_layout);
         }
         _ => {}

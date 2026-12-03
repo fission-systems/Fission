@@ -173,6 +173,7 @@ fn push_if(
         (cond, then_body, else_body)
     };
     out.push(PreHirStmt::If {
+        origin: Default::default(),
         cond,
         then_body: std::rc::Rc::new(then_body),
         else_body: std::rc::Rc::new(else_body),
@@ -233,7 +234,9 @@ fn inline_in(
                 cond,
                 then_body,
                 else_body,
+                origin,
             } => PreHirStmt::If {
+                origin,
                 cond,
                 then_body: std::rc::Rc::new(inline_in(
                     then_body.as_ref().clone(),
@@ -252,6 +255,7 @@ fn inline_in(
         let PreHirStmt::Assign {
             lhs: PreHirLValue::Var(name),
             rhs,
+            ..
         } = &stmt
         else {
             out.push(stmt);
@@ -282,6 +286,7 @@ fn inline_in(
             unreachable!("peeked an if")
         };
         out.push(PreHirStmt::If {
+            origin: Default::default(),
             cond,
             then_body,
             else_body,
@@ -332,6 +337,8 @@ pub struct Branch {
     pub cond: PreHirExpr,
     pub true_target: NodeId,
     pub false_target: NodeId,
+    /// The branch instruction the condition was read from.
+    pub origin: fission_midend_core::ir::StmtOrigin,
 }
 
 /// Branch conditions bound to variables, and the edge guards that refer to
@@ -371,6 +378,7 @@ pub fn materialize_branch_conditions(
         out.bindings.push((
             branch.node,
             PreHirStmt::Assign {
+                origin: branch.origin,
                 lhs: PreHirLValue::Var(name.clone()),
                 rhs: branch.cond.clone(),
             },
@@ -401,6 +409,7 @@ mod tests {
 
     fn stmt(name: &str) -> PreHirStmt {
         PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var(name.to_string()),
             rhs: PreHirExpr::Const(1, fission_midend_core::ir::NirType::Bool),
         }
@@ -452,6 +461,7 @@ mod tests {
             cond,
             then_body,
             else_body,
+            ..
         } = &body[0]
         else {
             panic!("expected an if, got {body:#?}");
@@ -464,6 +474,7 @@ mod tests {
             cond: inner,
             then_body: t,
             else_body: e,
+            ..
         } = &then_body[1]
         else {
             panic!("expected a nested if, got {then_body:#?}");
@@ -510,6 +521,7 @@ mod tests {
             cond,
             then_body,
             else_body,
+            ..
         } = &out[0]
         else {
             panic!("expected an if");
@@ -544,6 +556,7 @@ mod tests {
         // 0 -> {1,2} -> 3, the classic diamond, all the way through.
         let successors = vec![vec![1, 2], vec![3], vec![3], vec![]];
         let branches = [Branch {
+            origin: Default::default(),
             node: 0,
             cond: var("raw"),
             true_target: 1,
@@ -563,6 +576,7 @@ mod tests {
             cond,
             then_body,
             else_body,
+            ..
         } = &body[1]
         else {
             panic!("expected an if between them, got {body:#?}");

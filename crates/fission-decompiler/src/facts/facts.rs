@@ -932,13 +932,13 @@ fn collect_raw_call_arities(stmts: &[fission_pcode::PreHirStmt], out: &mut HashM
     for stmt in stmts {
         match stmt {
             PreHirStmt::Assign { rhs, .. }
-            | PreHirStmt::Expr(rhs)
-            | PreHirStmt::Return(Some(rhs)) => {
+            | PreHirStmt::Expr(rhs, _)
+            | PreHirStmt::Return(Some(rhs), _) => {
                 visit_expr(rhs, out);
             }
             PreHirStmt::VaStart { va_list, .. } => visit_expr(va_list, out),
             PreHirStmt::Block(body) => collect_raw_call_arities(body, out),
-            PreHirStmt::While { cond, body } | PreHirStmt::DoWhile { cond, body } => {
+            PreHirStmt::While { cond, body, .. } | PreHirStmt::DoWhile { cond, body, .. } => {
                 visit_expr(cond, out);
                 collect_raw_call_arities(body, out);
             }
@@ -947,6 +947,7 @@ fn collect_raw_call_arities(stmts: &[fission_pcode::PreHirStmt], out: &mut HashM
                 cond,
                 update,
                 body,
+                ..
             } => {
                 if let Some(i) = init {
                     collect_raw_call_arities(std::slice::from_ref(i.as_ref()), out);
@@ -963,6 +964,7 @@ fn collect_raw_call_arities(stmts: &[fission_pcode::PreHirStmt], out: &mut HashM
                 expr,
                 cases,
                 default,
+                ..
             } => {
                 visit_expr(expr, out);
                 for case in cases {
@@ -974,6 +976,7 @@ fn collect_raw_call_arities(stmts: &[fission_pcode::PreHirStmt], out: &mut HashM
                 cond,
                 then_body,
                 else_body,
+                ..
             } => {
                 visit_expr(cond, out);
                 collect_raw_call_arities(then_body, out);
@@ -981,7 +984,7 @@ fn collect_raw_call_arities(stmts: &[fission_pcode::PreHirStmt], out: &mut HashM
             }
             PreHirStmt::Label(_)
             | PreHirStmt::Goto(_)
-            | PreHirStmt::Return(None)
+            | PreHirStmt::Return(None, _)
             | PreHirStmt::Break
             | PreHirStmt::Continue => {}
         }
@@ -2950,12 +2953,15 @@ mod tests {
             signed: false,
         };
         let func = PreHirFunction {
-            body: vec![PreHirStmt::Return(Some(PreHirExpr::Binary {
-                op: fission_midend_normalize::prelude::PreHirBinaryOp::Add,
-                lhs: Box::new(PreHirExpr::Const(1, ty.clone())),
-                rhs: Box::new(PreHirExpr::Const(2, ty.clone())),
-                ty,
-            }))],
+            body: vec![PreHirStmt::Return(
+                Some(PreHirExpr::Binary {
+                    op: fission_midend_normalize::prelude::PreHirBinaryOp::Add,
+                    lhs: Box::new(PreHirExpr::Const(1, ty.clone())),
+                    rhs: Box::new(PreHirExpr::Const(2, ty.clone())),
+                    ty,
+                }),
+                Default::default(),
+            )],
             ..Default::default()
         };
 
@@ -2996,23 +3002,29 @@ mod tests {
             ],
             body: vec![
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("xVar1".to_string()),
                     rhs: PreHirExpr::Const(0, uint64.clone()),
                 },
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("xVar1".to_string()),
                     rhs: PreHirExpr::Var("param_1".to_string()),
                 },
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("local_8".to_string()),
                     rhs: PreHirExpr::Var("xVar1".to_string()),
                 },
-                PreHirStmt::Expr(PreHirExpr::Call {
-                    origin: None,
-                    target: "strlen".to_string(),
-                    args: vec![PreHirExpr::Var("local_8".to_string())],
-                    ty: uint64,
-                }),
+                PreHirStmt::Expr(
+                    PreHirExpr::Call {
+                        origin: None,
+                        target: "strlen".to_string(),
+                        args: vec![PreHirExpr::Var("local_8".to_string())],
+                        ty: uint64,
+                    },
+                    Default::default(),
+                ),
             ],
             ..Default::default()
         };
@@ -3159,12 +3171,15 @@ mod tests {
             .map(|i| PreHirExpr::Const(i as i64, NirType::Unknown))
             .collect();
         fission_pcode::PreHirFunction {
-            body: vec![PreHirStmt::Expr(PreHirExpr::Call {
-                origin: None,
-                target: callee_name.to_string(),
-                args,
-                ty: NirType::Unknown,
-            })],
+            body: vec![PreHirStmt::Expr(
+                PreHirExpr::Call {
+                    origin: None,
+                    target: callee_name.to_string(),
+                    args,
+                    ty: NirType::Unknown,
+                },
+                Default::default(),
+            )],
             ..Default::default()
         }
     }
@@ -3675,6 +3690,7 @@ mod tests {
         let mut arities = HashMap::new();
         let stmts = vec![
             PreHirStmt::While {
+                origin: Default::default(),
                 cond: PreHirExpr::Call {
                     origin: None,
                     target: "has_next".into(),
@@ -3690,21 +3706,25 @@ mod tests {
                 body: std::rc::Rc::new(vec![]),
             },
             PreHirStmt::For {
-                init: Some(Box::new(PreHirStmt::Expr(PreHirExpr::Call {
-                    origin: None,
-                    target: "list_head".into(),
-                    args: vec![PreHirExpr::Const(
-                        1,
-                        NirType::Int {
+                origin: Default::default(),
+                init: Some(Box::new(PreHirStmt::Expr(
+                    PreHirExpr::Call {
+                        origin: None,
+                        target: "list_head".into(),
+                        args: vec![PreHirExpr::Const(
+                            1,
+                            NirType::Int {
+                                bits: 32,
+                                signed: false,
+                            },
+                        )],
+                        ty: NirType::Int {
                             bits: 32,
                             signed: false,
                         },
-                    )],
-                    ty: NirType::Int {
-                        bits: 32,
-                        signed: false,
                     },
-                }))),
+                    Default::default(),
+                ))),
                 cond: Some(PreHirExpr::Call {
                     origin: None,
                     target: "list_valid".into(),
@@ -3726,37 +3746,40 @@ mod tests {
                     ],
                     ty: NirType::Bool,
                 }),
-                update: Some(Box::new(PreHirStmt::Expr(PreHirExpr::Call {
-                    origin: None,
-                    target: "list_next".into(),
-                    args: vec![
-                        PreHirExpr::Const(
-                            1,
-                            NirType::Int {
-                                bits: 32,
-                                signed: false,
-                            },
-                        ),
-                        PreHirExpr::Const(
-                            2,
-                            NirType::Int {
-                                bits: 32,
-                                signed: false,
-                            },
-                        ),
-                        PreHirExpr::Const(
-                            3,
-                            NirType::Int {
-                                bits: 32,
-                                signed: false,
-                            },
-                        ),
-                    ],
-                    ty: NirType::Int {
-                        bits: 32,
-                        signed: false,
+                update: Some(Box::new(PreHirStmt::Expr(
+                    PreHirExpr::Call {
+                        origin: None,
+                        target: "list_next".into(),
+                        args: vec![
+                            PreHirExpr::Const(
+                                1,
+                                NirType::Int {
+                                    bits: 32,
+                                    signed: false,
+                                },
+                            ),
+                            PreHirExpr::Const(
+                                2,
+                                NirType::Int {
+                                    bits: 32,
+                                    signed: false,
+                                },
+                            ),
+                            PreHirExpr::Const(
+                                3,
+                                NirType::Int {
+                                    bits: 32,
+                                    signed: false,
+                                },
+                            ),
+                        ],
+                        ty: NirType::Int {
+                            bits: 32,
+                            signed: false,
+                        },
                     },
-                }))),
+                    Default::default(),
+                ))),
                 body: std::rc::Rc::new(vec![]),
             },
         ];
@@ -3782,45 +3805,51 @@ mod tests {
 
         let raw_hir = fission_pcode::PreHirFunction {
             body: vec![
-                PreHirStmt::Expr(PreHirExpr::Call {
-                    origin: None,
-                    target: "parse".into(),
-                    args: vec![
-                        PreHirExpr::Const(
+                PreHirStmt::Expr(
+                    PreHirExpr::Call {
+                        origin: None,
+                        target: "parse".into(),
+                        args: vec![
+                            PreHirExpr::Const(
+                                1,
+                                NirType::Int {
+                                    bits: 32,
+                                    signed: false,
+                                },
+                            ),
+                            PreHirExpr::Const(
+                                2,
+                                NirType::Int {
+                                    bits: 32,
+                                    signed: false,
+                                },
+                            ),
+                        ],
+                        ty: NirType::Int {
+                            bits: 32,
+                            signed: false,
+                        },
+                    },
+                    Default::default(),
+                ),
+                PreHirStmt::Expr(
+                    PreHirExpr::Call {
+                        origin: None,
+                        target: "unique_fn".into(),
+                        args: vec![PreHirExpr::Const(
                             1,
                             NirType::Int {
                                 bits: 32,
                                 signed: false,
                             },
-                        ),
-                        PreHirExpr::Const(
-                            2,
-                            NirType::Int {
-                                bits: 32,
-                                signed: false,
-                            },
-                        ),
-                    ],
-                    ty: NirType::Int {
-                        bits: 32,
-                        signed: false,
-                    },
-                }),
-                PreHirStmt::Expr(PreHirExpr::Call {
-                    origin: None,
-                    target: "unique_fn".into(),
-                    args: vec![PreHirExpr::Const(
-                        1,
-                        NirType::Int {
+                        )],
+                        ty: NirType::Int {
                             bits: 32,
                             signed: false,
                         },
-                    )],
-                    ty: NirType::Int {
-                        bits: 32,
-                        signed: false,
                     },
-                }),
+                    Default::default(),
+                ),
             ],
             ..Default::default()
         };

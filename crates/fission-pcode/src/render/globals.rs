@@ -75,7 +75,7 @@ fn recover_global_symbol_accesses_in_stmts(
 ) {
     for stmt in stmts {
         match stmt {
-            HirStmt::Assign { lhs, rhs } => {
+            HirStmt::Assign { lhs, rhs, .. } => {
                 recover_global_symbol_accesses_in_expr(rhs, globals, aliases);
                 recover_global_symbol_accesses_in_lvalue(lhs, globals, aliases);
                 if let HirLValue::Var(name) = lhs {
@@ -86,7 +86,7 @@ fn recover_global_symbol_accesses_in_stmts(
                     }
                 }
             }
-            HirStmt::Expr(expr) | HirStmt::Return(Some(expr)) => {
+            HirStmt::Expr(expr, _) | HirStmt::Return(Some(expr), _) => {
                 recover_global_symbol_accesses_in_expr(expr, globals, aliases);
             }
             HirStmt::VaStart { va_list, .. } => {
@@ -95,7 +95,7 @@ fn recover_global_symbol_accesses_in_stmts(
             HirStmt::Block(body) => {
                 recover_global_symbol_accesses_in_stmts(body, globals, aliases);
             }
-            HirStmt::While { cond, body } => {
+            HirStmt::While { cond, body, .. } => {
                 let mut assigned = HashSet::new();
                 collect_assigned_vars_in_stmts(body, &mut assigned);
                 let mut loop_aliases = aliases.clone();
@@ -104,7 +104,7 @@ fn recover_global_symbol_accesses_in_stmts(
                 recover_global_symbol_accesses_in_stmts(body, globals, &mut loop_aliases);
                 aliases.retain(|name, _| !assigned.contains(name));
             }
-            HirStmt::DoWhile { body, cond } => {
+            HirStmt::DoWhile { body, cond, .. } => {
                 let mut assigned = HashSet::new();
                 collect_assigned_vars_in_stmts(body, &mut assigned);
                 let mut loop_aliases = aliases.clone();
@@ -117,6 +117,7 @@ fn recover_global_symbol_accesses_in_stmts(
                 expr,
                 cases,
                 default,
+                ..
             } => {
                 recover_global_symbol_accesses_in_expr(expr, globals, aliases);
                 let mut all_assigned = HashSet::new();
@@ -148,6 +149,7 @@ fn recover_global_symbol_accesses_in_stmts(
                 cond,
                 then_body,
                 else_body,
+                ..
             } => {
                 recover_global_symbol_accesses_in_expr(cond, globals, aliases);
                 let mut then_aliases = aliases.clone();
@@ -168,6 +170,7 @@ fn recover_global_symbol_accesses_in_stmts(
                 cond,
                 update,
                 body,
+                ..
             } => {
                 if let Some(init) = init.as_mut() {
                     recover_global_symbol_accesses_in_stmts(
@@ -197,7 +200,7 @@ fn recover_global_symbol_accesses_in_stmts(
                 recover_global_symbol_accesses_in_stmts(body, globals, &mut loop_aliases);
                 aliases.retain(|name, _| !assigned.contains(name));
             }
-            HirStmt::Return(None)
+            HirStmt::Return(None, _)
             | HirStmt::Label(_)
             | HirStmt::Goto(_)
             | HirStmt::Break
@@ -365,8 +368,8 @@ fn collect_assigned_vars_in_stmt(stmt: &HirStmt, out: &mut HashSet<String>) {
             }
             collect_assigned_vars_in_stmts(default, out);
         }
-        HirStmt::Expr(_)
-        | HirStmt::Return(_)
+        HirStmt::Expr(_, _)
+        | HirStmt::Return(_, _)
         | HirStmt::VaStart { .. }
         | HirStmt::Label(_)
         | HirStmt::Goto(_)
@@ -380,7 +383,7 @@ fn stmts_end_unconditionally(stmts: &[HirStmt]) -> bool {
         return false;
     };
     match last {
-        HirStmt::Break | HirStmt::Continue | HirStmt::Return(_) | HirStmt::Goto(_) => true,
+        HirStmt::Break | HirStmt::Continue | HirStmt::Return(_, _) | HirStmt::Goto(_) => true,
         HirStmt::Block(body) => stmts_end_unconditionally(body),
         HirStmt::If {
             then_body,

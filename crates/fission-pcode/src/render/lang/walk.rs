@@ -146,11 +146,11 @@ impl Lowering {
 
     fn stmt(&mut self, stmt: &HirStmt, out: &mut Vec<Stmt>) {
         match stmt {
-            HirStmt::Assign { lhs, rhs } => out.push(Stmt::Assign {
+            HirStmt::Assign { lhs, rhs, .. } => out.push(Stmt::Assign {
                 lhs: lhs.clone(),
                 rhs: rhs.clone(),
             }),
-            HirStmt::Expr(expr) => out.push(Stmt::Expr(expr.clone())),
+            HirStmt::Expr(expr, _) => out.push(Stmt::Expr(expr.clone())),
             HirStmt::VaStart {
                 va_list,
                 last_named_param,
@@ -158,18 +158,19 @@ impl Lowering {
                 va_list: va_list.clone(),
                 last_named_param: last_named_param.clone(),
             }),
-            HirStmt::Return(value) => out.push(Stmt::Return(value.clone())),
+            HirStmt::Return(value, _) => out.push(Stmt::Return(value.clone())),
             HirStmt::Block(body) => out.push(Stmt::Block(self.body(body))),
             HirStmt::If {
                 cond,
                 then_body,
                 else_body,
+                ..
             } => out.push(Stmt::If {
                 cond: cond.clone(),
                 then_body: self.body(then_body),
                 else_body: self.body(else_body),
             }),
-            HirStmt::While { cond, body } => {
+            HirStmt::While { cond, body, .. } => {
                 let (id, body) = self.scoped(ScopeKind::Loop, |this, id| (id, this.body(body)));
                 out.push(Stmt::Loop {
                     id,
@@ -177,7 +178,7 @@ impl Lowering {
                     body,
                 });
             }
-            HirStmt::DoWhile { body, cond } => {
+            HirStmt::DoWhile { body, cond, .. } => {
                 let (id, body) = self.scoped(ScopeKind::Loop, |this, id| (id, this.body(body)));
                 out.push(Stmt::Loop {
                     id,
@@ -190,6 +191,7 @@ impl Lowering {
                 cond,
                 update,
                 body,
+                ..
             } => {
                 // `init` runs once, before the loop exists; `update` runs as
                 // part of each iteration.
@@ -219,6 +221,7 @@ impl Lowering {
                 expr,
                 cases,
                 default,
+                ..
             } => {
                 let lowered = self.scoped(ScopeKind::Switch, |this, id| {
                     let mut lowered_cases = Vec::with_capacity(cases.len());

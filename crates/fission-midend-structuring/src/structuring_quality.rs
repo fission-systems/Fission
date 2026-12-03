@@ -383,6 +383,7 @@ fn walk(body: &[PreHirStmt], depth: usize, q: &mut StructuringQuality) {
                 then_body,
                 else_body,
                 cond,
+                ..
             } => {
                 add_guard(q, cond);
                 q.conditionals += 1;
@@ -398,6 +399,7 @@ fn walk(body: &[PreHirStmt], depth: usize, q: &mut StructuringQuality) {
                 expr,
                 cases,
                 default,
+                ..
             } => {
                 add_guard(q, expr);
                 q.switches += 1;
@@ -408,7 +410,7 @@ fn walk(body: &[PreHirStmt], depth: usize, q: &mut StructuringQuality) {
                 }
                 walk(default, inner, q);
             }
-            PreHirStmt::While { cond, body } | PreHirStmt::DoWhile { body, cond } => {
+            PreHirStmt::While { cond, body, .. } | PreHirStmt::DoWhile { body, cond, .. } => {
                 q.loops += 1;
                 add_guard(q, cond);
                 let inner = depth + 1;
@@ -427,12 +429,12 @@ fn walk(body: &[PreHirStmt], depth: usize, q: &mut StructuringQuality) {
             PreHirStmt::Block(inner) => walk(inner, depth, q),
             // Expressions outside guards were never inspected, which is how
             // `select_terms` could be zero for a body made of ternaries.
-            PreHirStmt::Assign { lhs, rhs } => {
+            PreHirStmt::Assign { lhs, rhs, .. } => {
                 q.select_terms = q.select_terms.saturating_add(lvalue_select_terms(lhs));
                 q.select_terms = q.select_terms.saturating_add(expr_select_terms(rhs));
             }
-            PreHirStmt::Expr(e)
-            | PreHirStmt::Return(Some(e))
+            PreHirStmt::Expr(e, _)
+            | PreHirStmt::Return(Some(e), _)
             | PreHirStmt::VaStart { va_list: e, .. } => {
                 q.select_terms = q.select_terms.saturating_add(expr_select_terms(e));
             }
@@ -585,6 +587,7 @@ mod tests {
 
     fn if_stmt(then_body: Vec<PreHirStmt>, else_body: Vec<PreHirStmt>) -> PreHirStmt {
         PreHirStmt::If {
+            origin: Default::default(),
             cond: cond(),
             then_body: Rc::new(then_body),
             else_body: Rc::new(else_body),
@@ -593,6 +596,7 @@ mod tests {
 
     fn switch_stmt(body: Vec<PreHirStmt>) -> PreHirStmt {
         PreHirStmt::Switch {
+            origin: Default::default(),
             expr: cond(),
             cases: vec![PreHirSwitchCase {
                 values: vec![1],
@@ -615,6 +619,7 @@ mod tests {
 
     fn guarded(cond: PreHirExpr) -> PreHirStmt {
         PreHirStmt::If {
+            origin: Default::default(),
             cond,
             then_body: Rc::new(vec![goto_free_stmt()]),
             else_body: Rc::new(Vec::new()),
@@ -622,7 +627,7 @@ mod tests {
     }
 
     fn goto_free_stmt() -> PreHirStmt {
-        PreHirStmt::Expr(PreHirExpr::Var("x".to_string()))
+        PreHirStmt::Expr(PreHirExpr::Var("x".to_string()), Default::default())
     }
 
     #[test]
@@ -719,6 +724,7 @@ mod tests {
     #[test]
     fn nesting_is_measured_through_every_construct() {
         let body = vec![PreHirStmt::While {
+            origin: Default::default(),
             cond: cond(),
             body: Rc::new(vec![switch_stmt(vec![if_stmt(vec![goto("x")], vec![])])]),
         }];
@@ -751,8 +757,10 @@ mod tests {
         assert_eq!(expr_size(&big), 3, "the and plus both operands");
 
         let body = vec![PreHirStmt::If {
+            origin: Default::default(),
             cond: big.clone(),
             then_body: Rc::new(vec![PreHirStmt::If {
+                origin: Default::default(),
                 cond: big,
                 then_body: Rc::new(Vec::new()),
                 else_body: Rc::new(Vec::new()),
@@ -817,6 +825,7 @@ mod tests {
         // width spent on short-circuits is not (see
         // `branches_are_budgeted_against_the_jumps_they_replace`).
         let inside_envelope = measure(&[PreHirStmt::If {
+            origin: Default::default(),
             cond: doubled_arith(11), // 4,095 expression nodes, no branches.
             then_body: Rc::new(vec![goto("a")]),
             else_body: Rc::new(Vec::new()),
@@ -825,6 +834,7 @@ mod tests {
         assert!(inside_envelope.improves_on_axis(&baseline, SelectionAxis::Jumps));
 
         let over_budget = measure(&[PreHirStmt::If {
+            origin: Default::default(),
             cond: doubled_arith(14), // 32,767 nodes for the same one-jump saving.
             then_body: Rc::new(vec![goto("a")]),
             else_body: Rc::new(Vec::new()),
@@ -844,6 +854,7 @@ mod tests {
         // Concentrating several terms into one guard is what taking a function
         // to zero jumps looks like, so it has to be affordable.
         let concentrated = measure(&[PreHirStmt::If {
+            origin: Default::default(),
             cond: doubled_arith(3), // Fifteen nodes for a one-jump saving.
             then_body: Rc::new(vec![goto("a")]),
             else_body: Rc::new(Vec::new()),
@@ -855,6 +866,7 @@ mod tests {
         // worth is still refused -- the measured failure was 160,423 nodes and
         // 45 seconds.
         let runaway = measure(&[PreHirStmt::If {
+            origin: Default::default(),
             cond: doubled_arith(14), // 32,767 nodes for the same one-jump saving.
             then_body: Rc::new(vec![goto("a")]),
             else_body: Rc::new(Vec::new()),
@@ -870,6 +882,7 @@ mod tests {
         let baseline = measure(&[goto("a"), goto("b"), goto("c")]);
         let folded = measure(&[
             PreHirStmt::If {
+                origin: Default::default(),
                 cond: doubled_cond(1), // One `&&`.
                 then_body: Rc::new(vec![goto("a")]),
                 else_body: Rc::new(Vec::new()),
@@ -885,8 +898,9 @@ mod tests {
         // jumps. Measured at its extreme on the corpus, 38 jumps removed for
         // 2,743 short-circuit operators.
         let path_conditions = measure(&[PreHirStmt::If {
+            origin: Default::default(),
             cond: doubled_cond(3), // Seven `&&` for three jumps.
-            then_body: Rc::new(vec![PreHirStmt::Return(None)]),
+            then_body: Rc::new(vec![PreHirStmt::Return(None, Default::default())]),
             else_body: Rc::new(Vec::new()),
         }]);
         assert_eq!(path_conditions.gotos, 0);
@@ -917,6 +931,7 @@ mod tests {
             ty: fission_midend_core::ir::NirType::Unknown,
         };
         let body = vec![PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var("x".into()),
             rhs: ternary,
         }];
