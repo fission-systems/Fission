@@ -31,6 +31,7 @@ use crate::num::opcodes::{OpcodeDecoder, OpcodeEncoder};
 use crate::num::pcoderaw::VarnodeData;
 
 use crate::sleigh::context::{FixedHandle, Token};
+use crate::sleigh::fdlibm_log;
 use crate::sleigh::slghpatexpress::{
     ConstantValue, ContextField, EndInstructionValue, EqId, EquationArena, Next2InstructionValue,
     OperandResolve, OperandResolveSink, OperandValue, OperandValueResolver, PatternExpression,
@@ -1799,9 +1800,9 @@ impl DecisionNode {
                 return -1.0;
             }
             let p = (c as f64) / (total as f64);
-            sc -= p * p.ln();
+            sc -= p * fdlibm_log::log(p);
         }
-        sc / 2.0f64.ln()
+        sc / fdlibm_log::log(2.0)
     }
 
     /// C++ `DecisionNode::chooseOptimalField`.
