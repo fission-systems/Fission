@@ -3,8 +3,8 @@
   "files": [
     {
       "path": "utils/sleigh-specs/README.md",
-      "sha256": "5a46fbec0fb276576959e04e16354c0a1c2c3edff797dcbd43b2d4a2807033fa",
-      "size": 17358,
+      "sha256": "ab2f7cdf21d8d0805878077adf284c252e7ccceba78b4aff27f09fa1d3d3b515",
+      "size": 19944,
       "source_path": "local migration note"
     },
     {
@@ -819,14 +819,14 @@
     },
     {
       "path": "utils/sleigh-specs/compiled/x86/x86-64.sla",
-      "sha256": "219cd569d8cbddcf11f0a18c00c49c81d3ed746de44f21ead3454da3e656537c",
-      "size": 509283,
+      "sha256": "e896f3bbf75a094a584216d20eddbd717ee8b9cec2c0e962b568dc74b2fa5659",
+      "size": 511390,
       "source_path": "vendor/ghidra/ghidra_12.2_PUBLIC/Ghidra/Processors (Ghidra 12.2 compiled .sla snapshot)"
     },
     {
       "path": "utils/sleigh-specs/compiled/x86/x86.sla",
-      "sha256": "ded232f25204dcc0b52f457141396a8ce4f78b53fc0805dcc89f9b142e740678",
-      "size": 446152,
+      "sha256": "d02001f0c9d9a657597ed15df6edf81bd0b5894ca6f3f65c62448dec1261fc03",
+      "size": 446684,
       "source_path": "vendor/ghidra/ghidra_12.2_PUBLIC/Ghidra/Processors (Ghidra 12.2 compiled .sla snapshot)"
     },
     {
@@ -4635,8 +4635,8 @@
     },
     {
       "path": "utils/sleigh-specs/languages/x86/avx512.sinc",
-      "sha256": "445b81fb0130b98a7be14c00f89dfe48494fa9acd57307860299e7b2d9c30d71",
-      "size": 782835,
+      "sha256": "deac7aa4a39a175185c70ec96144f474306e152e12bb3a9d785877da18013323",
+      "size": 782579,
       "source_path": "vendor/ghidra/ghidra_12.2_PUBLIC/Ghidra/Processors/x86/data/languages/avx512.sinc"
     },
     {
@@ -4695,8 +4695,8 @@
     },
     {
       "path": "utils/sleigh-specs/languages/x86/ia.sinc",
-      "sha256": "27c766a22023d2b512758019fb4776a2057b5379ea5dade80629e609464776c9",
-      "size": 566127,
+      "sha256": "3f0f966577132d2cba96c34c65312b01b9645d228d54c66810cafe840108c128",
+      "size": 569481,
       "source_path": "vendor/ghidra/ghidra_12.2_PUBLIC/Ghidra/Processors/x86/data/languages/ia.sinc"
     },
     {
