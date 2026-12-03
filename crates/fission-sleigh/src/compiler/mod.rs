@@ -713,8 +713,6 @@ pub fn processor_spec_for_entry_spec(entry_spec: &Path) -> Result<Option<PathBuf
     }))
 }
 
-/// Lower the checked-in `.sla` onto `compiled`, from the bytes the cache key
-/// was computed from, so the key always describes the file that was used.
 /// Build `entry_spec`'s frontend from its `.slaspec` alone: Fission's SLEIGH
 /// compiler (`fission-slacomp`) compiles the spec to its packed element stream
 /// in memory, and that stream is lowered as a checked-in `.sla` would be. No
@@ -760,6 +758,8 @@ fn compile_frontend_uncached(
     Ok(compiled)
 }
 
+/// Lower the checked-in `.sla` onto `compiled`, from the bytes the cache key
+/// was computed from, so the key always describes the file that was used.
 fn apply_sla_overlay(
     compiled: &mut CompiledFrontend,
     sla_path: &Path,
@@ -986,7 +986,8 @@ mod tests {
 
         let next = std::sync::atomic::AtomicUsize::new(0);
         let failures = std::sync::Mutex::new(Vec::new());
-        let threads = std::thread::available_parallelism().map_or(4, |n| n.get());
+        // Capped: nextest already runs tests in parallel on a shared machine.
+        let threads = std::thread::available_parallelism().map_or(4, |n| n.get().min(4));
         std::thread::scope(|scope| {
             for _ in 0..threads {
                 scope.spawn(|| loop {
