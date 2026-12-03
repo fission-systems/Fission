@@ -10,8 +10,15 @@
 //! patched sources. A mismatch is reported per entry with the first differing
 //! offset, both in the file and in the decompressed element stream, and every
 //! mismatch is listed before the test fails.
+//!
+//! Each entry's uncompressed element stream ([`fission_slacomp::compile_slaspec_stream`])
+//! is also checked against the SHA-256 pinned in `compiled.sha256`, which
+//! lists exactly the same entries. Those digests were recorded from the
+//! checked-in `.sla`, not from this compiler, and are the oracle that remains
+//! once the `.sla` files leave the repository (#1199). The stream must also
+//! equal the inflated `.sla` image the same compile produces.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -62,9 +69,51 @@ struct Outcome {
     entry: String,
     elapsed: Duration,
     mismatch: Option<String>,
+    digest_mismatch: Option<String>,
 }
 
-fn check(specs: &Path, sla: &Path) -> Outcome {
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// `compiled.sha256`: `<sha256 hex>  <arch>/<entry>` per line, `#` comments.
+fn read_manifest(specs: &Path) -> BTreeMap<String, String> {
+    let path = specs.join("compiled.sha256");
+    let text =
+        std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
+    let mut manifest = BTreeMap::new();
+    for (number, line) in text.lines().enumerate() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let (digest, entry) = line.split_once("  ").unwrap_or_else(|| {
+            panic!(
+                "{}:{}: expected `<digest>  <entry>`",
+                path.display(),
+                number + 1
+            )
+        });
+        assert!(
+            digest.len() == 64
+                && digest
+                    .bytes()
+                    .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()),
+            "{}:{}: not a lowercase SHA-256: {digest}",
+            path.display(),
+            number + 1
+        );
+        let previous = manifest.insert(entry.to_string(), digest.to_string());
+        assert!(
+            previous.is_none(),
+            "{}: {entry} listed twice",
+            path.display()
+        );
+    }
+    manifest
+}
+
+fn check(specs: &Path, sla: &Path, manifest: &BTreeMap<String, String>) -> Outcome {
     let relative = sla
         .strip_prefix(specs.join("compiled"))
         .expect("entry under compiled/");
@@ -77,12 +126,12 @@ fn check(specs: &Path, sla: &Path) -> Outcome {
     let start = Instant::now();
     let produced = fission_slacomp::compile_slaspec(&slaspec);
     let elapsed = start.elapsed();
-    let mismatch = match produced {
+    let mismatch = match &produced {
         Err(e) => Some(format!("did not compile: {e}")),
-        Ok(produced) if produced == expected => None,
+        Ok(produced) if *produced == expected => None,
         Ok(produced) => {
-            let file = first_difference(&expected, &produced).unwrap_or(0);
-            let stream = match (inflate(&expected), inflate(&produced)) {
+            let file = first_difference(&expected, produced).unwrap_or(0);
+            let stream = match (inflate(&expected), inflate(produced)) {
                 (Ok(a), Ok(b)) => match first_difference(&a, &b) {
                     None => "element stream identical".to_string(),
                     Some(at) => format!(
@@ -100,10 +149,30 @@ fn check(specs: &Path, sla: &Path) -> Outcome {
             ))
         }
     };
+
+    let digest_mismatch = match fission_slacomp::compile_slaspec_stream(&slaspec) {
+        Err(e) => Some(format!("stream did not compile: {e}")),
+        Ok(stream) => {
+            let digest = hex(&fission_util::sha256::sha256(&stream));
+            let image_stream = produced.as_ref().ok().and_then(|image| inflate(image).ok());
+            match manifest.get(&entry) {
+                None => Some(format!("not in compiled.sha256 (stream digest {digest})")),
+                Some(pinned) if *pinned != digest => Some(format!(
+                    "stream digest {digest} != pinned {pinned} ({} bytes)",
+                    stream.len()
+                )),
+                Some(_) if image_stream.as_deref() != Some(stream.as_slice()) => {
+                    Some("stream differs from the inflated .sla image".to_string())
+                }
+                Some(_) => None,
+            }
+        }
+    };
     Outcome {
         entry,
         elapsed,
         mismatch,
+        digest_mismatch,
     }
 }
 
@@ -165,6 +234,15 @@ fn every_checked_in_sla_is_reproduced() {
         "under {}: .slaspec without a checked-in .sla: {without_sla:?}; .sla without a .slaspec: {without_source:?}",
         specs.display()
     );
+    let manifest = read_manifest(&specs);
+    let pinned: BTreeSet<String> = manifest.keys().cloned().collect();
+    let unpinned: Vec<_> = sources.difference(&pinned).collect();
+    let stale: Vec<_> = pinned.difference(&sources).collect();
+    assert!(
+        unpinned.is_empty() && stale.is_empty(),
+        "compiled.sha256 under {}: sources without a digest: {unpinned:?}; digests without a source: {stale:?}",
+        specs.display()
+    );
     assert!(
         !entries.is_empty(),
         "no compiled .sla under {}",
@@ -182,7 +260,7 @@ fn every_checked_in_sla_is_reproduced() {
             scope.spawn(|| loop {
                 let i = next.fetch_add(1, Ordering::Relaxed);
                 let Some(sla) = queue.get(i) else { break };
-                let outcome = check(&specs, sla);
+                let outcome = check(&specs, sla, &manifest);
                 outcomes.lock().expect("outcomes").push(outcome);
             });
         }
@@ -192,21 +270,34 @@ fn every_checked_in_sla_is_reproduced() {
     outcomes.sort_by(|a, b| a.entry.cmp(&b.entry));
     for o in &outcomes {
         println!(
-            "{:>8.3}s  {}  {}",
+            "{:>8.3}s  {}  {}; {}",
             o.elapsed.as_secs_f64(),
             o.entry,
-            o.mismatch.as_deref().unwrap_or("identical")
+            o.mismatch.as_deref().unwrap_or("identical"),
+            o.digest_mismatch.as_deref().unwrap_or("digest pinned")
         );
     }
     let mismatches: Vec<_> = outcomes
         .iter()
-        .filter_map(|o| o.mismatch.as_ref().map(|m| format!("{}: {m}", o.entry)))
+        .flat_map(|o| {
+            [&o.mismatch, &o.digest_mismatch]
+                .into_iter()
+                .flatten()
+                .map(|m| format!("{}: {m}", o.entry))
+        })
         .collect();
-    let identical = outcomes.len() - mismatches.len();
-    println!("{identical}/{} identical", outcomes.len());
+    let identical = outcomes.iter().filter(|o| o.mismatch.is_none()).count();
+    let pinned_ok = outcomes
+        .iter()
+        .filter(|o| o.digest_mismatch.is_none())
+        .count();
+    println!(
+        "{identical}/{n} files identical, {pinned_ok}/{n} stream digests match compiled.sha256",
+        n = outcomes.len()
+    );
     assert!(
         mismatches.is_empty(),
-        "{} of {} checked-in .sla not reproduced:\n{}",
+        "{} mismatches over {} entries:\n{}",
         mismatches.len(),
         outcomes.len(),
         mismatches.join("\n")
