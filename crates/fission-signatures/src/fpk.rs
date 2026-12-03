@@ -426,6 +426,37 @@ impl FpkReader {
         self.hash_directory().is_some()
     }
 
+    /// Check the payload against the SHA-256 in the header, and the hash
+    /// index's chunks against the one in its trailer.
+    ///
+    /// Not done by [`FpkReader::open`]: it reads the whole file, and opening is
+    /// meant to touch only the index. A zlib block carries its own checksum,
+    /// but a zstd frame written by [`pack_with`] does not, so a flipped bit in
+    /// a FID table can decode to the right length with a wrong hash or name.
+    /// The digests are what catch that, and only if something compares them.
+    pub fn verify_digests(&self) -> Result<(), FpkError> {
+        let index_offset = u64_at(&self.map, 24) as usize;
+        if sha256(&self.map[HEADER_LEN..index_offset]) != self.map[40..HEADER_LEN] {
+            return Err(FpkError::Corrupt(
+                "payload does not match its sha256".into(),
+            ));
+        }
+        if let Some(directory) = self.hash_directory() {
+            let chunks_start = index_offset + u64_at(&self.map, 32) as usize;
+            let directory_offset = self.map.len() - HASH_TRAILER_LEN - directory.len();
+            let trailer = self.map.len() - HASH_TRAILER_LEN;
+            if chunks_start > directory_offset
+                || sha256(&self.map[chunks_start..directory_offset])
+                    != self.map[trailer + 24..trailer + HASH_TRAILER_LEN]
+            {
+                return Err(FpkError::Corrupt(
+                    "hash index does not match its sha256".into(),
+                ));
+            }
+        }
+        Ok(())
+    }
+
     /// Records whose index key is `key`, decoding only what it takes to find
     /// them.
     ///
@@ -1645,6 +1676,96 @@ mod tests {
             Err(FpkError::Malformed(_))
         ));
         std::fs::remove_file(&path).ok();
+    }
+
+    #[test]
+    fn verify_digests_catches_a_payload_flip_that_still_decodes() {
+        // zstd frames are written without a checksum. Some single-bit flips in
+        // a FID-shaped table decode cleanly to different records -- 437 of
+        // 1,496 when this was written -- and only the digest notices.
+        let records: Vec<String> = (0..64).map(|i| format!("name{i:03}|lib|{i}")).collect();
+        let (mut image, locators) =
+            super::pack_with_locators(&records, 1, CODEC_ZSTD_COLUMNAR, 0, BLOCK_TARGET_DEFAULT);
+        let entries = locators
+            .iter()
+            .enumerate()
+            .map(|(i, l)| HashEntry {
+                key: i as u64,
+                block: l.block,
+                row: l.row,
+            })
+            .collect();
+        append_hash_index(&mut image, entries);
+        let path = write_temp(&image);
+        let intact = FpkReader::open(&path).unwrap();
+        intact.verify_digests().unwrap();
+        let good = intact.read_all().unwrap();
+        drop(intact);
+        std::fs::remove_file(&path).ok();
+
+        let index_offset = u64_at(&image, 24) as usize;
+        let silent = (HEADER_LEN..index_offset)
+            .flat_map(|at| (0..8).map(move |bit| (at, bit)))
+            .find_map(|(at, bit)| {
+                let mut flipped = image.clone();
+                flipped[at] ^= 1 << bit;
+                let path = write_temp(&flipped);
+                let reader = FpkReader::open(&path).ok();
+                let decoded_wrong = reader
+                    .as_ref()
+                    .and_then(|r| r.read_all().ok())
+                    .is_some_and(|all| all != good);
+                let verdict = decoded_wrong.then(|| reader.unwrap().verify_digests());
+                std::fs::remove_file(&path).ok();
+                verdict
+            })
+            .expect("some flip decodes to different records without an error");
+        assert!(matches!(silent, Err(FpkError::Corrupt(_))));
+
+        let chunks_start = index_offset + u64_at(&image, 32) as usize;
+        let mut chunk_flipped = image.clone();
+        chunk_flipped[chunks_start + 8] ^= 0x01;
+        let path = write_temp(&chunk_flipped);
+        assert!(matches!(
+            FpkReader::open(&path).unwrap().verify_digests(),
+            Err(FpkError::Corrupt(_))
+        ));
+        std::fs::remove_file(&path).ok();
+    }
+
+    /// The `.fpk` packs are committed binaries that nothing else checks: CI's
+    /// setup step only counts them. A truncated, swapped or bit-flipped pack
+    /// would load, or quietly answer fewer lookups, until this fails.
+    #[test]
+    fn every_shipped_pack_matches_its_digests_and_decodes() {
+        let root = fission_core::PATHS
+            .signatures_base
+            .clone()
+            .expect("the bundled signatures directory is present");
+        let mut stack = vec![root];
+        let mut checked = 0usize;
+        while let Some(dir) = stack.pop() {
+            for entry in std::fs::read_dir(&dir).unwrap().flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    stack.push(path);
+                    continue;
+                }
+                if path.extension().is_none_or(|e| e != "fpk") {
+                    continue;
+                }
+                let reader =
+                    FpkReader::open(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+                reader
+                    .verify_digests()
+                    .unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+                reader
+                    .read_all()
+                    .unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+                checked += 1;
+            }
+        }
+        assert!(checked > 200, "only {checked} packs found");
     }
 
     #[test]
