@@ -302,9 +302,6 @@ jobs:
       parallel_lanes: true
       # 2 for large sets including fission-cli (select_affected_crates.py).
       partitions: ${{ needs.changes.outputs.test_partitions == '2' && 2 || 1 }}
-      # Large sets: compile the tests once and run them as three parts from
-      # the archive, instead of each part compiling them (~7 min each).
-      build_once: ${{ needs.changes.outputs.test_partitions == '2' }}
       evidence_name: linux
 
   # Native debugger tests are feature-gated and exercise OS process control.

@@ -74,17 +74,6 @@ on:
           With parallel_lanes, split nextest over this many "core" jobs
           (1 or 2; `--partition count:K/N`). The caller decides from the
           selected packages (scripts/ci/select_affected_crates.py).
-      build_once:
-        type: boolean
-        required: false
-        default: false
-        description: >-
-          With parallel_lanes and a package list: compile nextest's tests once
-          (`cargo nextest archive`) and run them as three parts on separate
-          runners from that archive, instead of every part compiling the same
-          tests. sccache cannot help there: test and binary targets are
-          `crate-type` non-cacheable (99 of 132 rustc calls in a 2026-12-03
-          core job), so each part spent ~7 min compiling before running.
       evidence_name:
         type: string
         required: false
@@ -132,8 +121,7 @@ jobs:
       # second runner halves the larger half. Each part compiles the same
       # tests, which is why small sets stay in one job.
       matrix:
-        # build_once: the core lane is the build-tests/run-tests jobs below.
-        include: ${{ fromJSON(!inputs.parallel_lanes && '[{"lane":"all"}]' || (inputs.build_once && inputs.crates != '') && '[{"lane":"extras"}]' || inputs.partitions == 2 && '[{"lane":"core","part":1},{"lane":"core","part":2},{"lane":"extras"}]' || '[{"lane":"core"},{"lane":"extras"}]') }}
+        include: ${{ fromJSON(!inputs.parallel_lanes && '[{"lane":"all"}]' || inputs.partitions == 2 && '[{"lane":"core","part":1},{"lane":"core","part":2},{"lane":"extras"}]' || '[{"lane":"core"},{"lane":"extras"}]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -319,139 +307,3 @@ jobs:
         if: always() && steps.sccache.outputs.enabled == 'true'
         shell: bash
         run: sccache --show-stats || true
-
-  # build_once: compile the core lane's tests once and hand the archive to
-  # three run-tests parts. The parts only extract and run, so adding parts
-  # costs setup and a download, not another compile.
-  build-tests:
-    name: build tests (archive)
-    if: ${{ inputs.build_once && inputs.parallel_lanes && inputs.crates != '' }}
-    runs-on: ${{ inputs.os }}
-    timeout-minutes: ${{ inputs.timeout_minutes }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          lfs: false
-          submodules: false
-          persist-credentials: false
-
-      - name: Setup Utils
-        uses: ./.github/actions/setup-utils
-
-      - name: Install Rust
-        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
-        with:
-          toolchain: stable
-
-      - name: Setup sccache
-        id: sccache
-        uses: ./.github/actions/setup-sccache
-
-      # The same key the core lane used, so the change does not cold-start
-      # the dependency cache.
-      - name: Cache Rust Build
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-        with:
-          shared-key: fission-test-${{ runner.os }}-${{ inputs.profile }}
-          cache-on-failure: true
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-
-      - name: Install cargo-nextest
-        uses: taiki-e/install-action@11535f61e49cc8fdbdbb5aacee608b494b699f42 # nextest
-        with:
-          tool: nextest
-
-      - name: Install system dependencies (Linux · base)
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends \
-            libssl-dev \
-            build-essential \
-            file \
-            pkg-config
-
-      - name: Build the tests into a nextest archive
-        shell: bash
-        env:
-          CRATES: ${{ inputs.crates }}
-          FEATURES: ${{ inputs.features }}
-          PROFILE: ${{ inputs.profile }}
-          ARCHIVE: ${{ runner.temp }}/nextest-archive.tar.zst
-        run: bash scripts/ci/test_crates.sh archive
-
-      - name: Upload the archive
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: nextest-archive-${{ runner.os }}-${{ inputs.evidence_name }}
-          path: ${{ runner.temp }}/nextest-archive.tar.zst
-          # Already zstd-compressed.
-          compression-level: 0
-          retention-days: 1
-          if-no-files-found: error
-
-      - name: sccache stats
-        if: always() && steps.sccache.outputs.enabled == 'true'
-        shell: bash
-        run: sccache --show-stats || true
-
-  run-tests:
-    name: test (core ${{ matrix.part }}/3)
-    needs: build-tests
-    runs-on: ${{ inputs.os }}
-    timeout-minutes: ${{ inputs.timeout_minutes }}
-    strategy:
-      fail-fast: false
-      matrix:
-        part: [1, 2, 3]
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          lfs: false
-          submodules: false
-          persist-credentials: false
-
-      # Tests read the resource bundle and fixtures from the checkout.
-      - name: Setup Utils
-        uses: ./.github/actions/setup-utils
-
-      - name: Install Rust
-        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
-        with:
-          toolchain: stable
-
-      - name: Install cargo-nextest
-        uses: taiki-e/install-action@11535f61e49cc8fdbdbb5aacee608b494b699f42 # nextest
-        with:
-          tool: nextest
-
-      - name: Install system dependencies (Linux · base)
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends file
-
-      - name: Download the archive
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-        with:
-          name: nextest-archive-${{ runner.os }}-${{ inputs.evidence_name }}
-          path: ${{ runner.temp }}
-
-      - name: Run Tests (Specific Crates) [nextest, from archive]
-        shell: bash
-        env:
-          NEXTEST_PROFILE: ci
-          RETRIES: ${{ inputs.retries }}
-          PARTITION: ${{ matrix.part }}/3
-          ARCHIVE: ${{ runner.temp }}/nextest-archive.tar.zst
-          CRATES: ${{ inputs.crates }}
-        run: bash scripts/ci/test_crates.sh nextest
-
-      - name: Keep the JUnit report for the defect reporter
-        if: ${{ always() && inputs.evidence_name != '' && github.event_name != 'pull_request' }}
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: defect-evidence-junit-${{ inputs.evidence_name }}-core-${{ matrix.part }}
-          path: target/nextest/ci/*.xml
-          if-no-files-found: ignore
-          retention-days: 14
