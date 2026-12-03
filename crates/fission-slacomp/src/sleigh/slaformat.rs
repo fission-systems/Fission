@@ -1,3 +1,4 @@
+// Modified for Fission from kuna's decompiler/crates/kuna-sleigh/src/slaformat.rs (Apache-2.0, kuna c6cf22c45f5eb608808e71d6f1e85ff59d243cfe); see the crate README.md.
 //! Binary SLA headers, compression and the shared format-ID vocabulary.
 //!
 //! [`FormatDecode`] decompresses a `.sla` image into a packed decoder.

@@ -1,3 +1,4 @@
+// Modified for Fission from kuna's decompiler/crates/kuna-base/src/filemanage.rs (Apache-2.0, kuna c6cf22c45f5eb608808e71d6f1e85ff59d243cfe); see the crate README.md.
 //! Port of `decompiler/cpp/filemanage.{hh,cc}` (W1): generic class for
 //! searching files and managing paths — the path scanning / directory
 //! listing used to find SLEIGH spec files (`sleigh_arch.cc`,

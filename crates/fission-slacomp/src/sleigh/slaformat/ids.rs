@@ -1,3 +1,4 @@
+// Modified for Fission from kuna's decompiler/crates/kuna-sleigh/src/slaformat/ids.rs (Apache-2.0, kuna c6cf22c45f5eb608808e71d6f1e85ff59d243cfe); see the crate README.md.
 //! Canonical SLA element and attribute IDs from Ghidra's slaformat.cc.
 
 use crate::base::marshal::{AttributeId, ElementId};

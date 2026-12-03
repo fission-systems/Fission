@@ -1,3 +1,4 @@
+// Modified for Fission from kuna's decompiler/crates/kuna-slacomp/src/slgh_compile.rs (Apache-2.0, kuna c6cf22c45f5eb608808e71d6f1e85ff59d243cfe); see the crate README.md.
 //! SLEIGH compilation driver, ported from Ghidra's slgh_compile.cc.
 //!
 //! Owns symbols and semantic-value arenas, implements the scanner/parser
@@ -223,12 +224,6 @@ pub struct FieldContext {
     /// The parsed field qualities (`qual`).
     pub qual: FieldQuality,
 }
-
-// ---------------------------------------------------------------------------
-// The ConsistencyChecker (slgh_compile.cc:215-1776) lives in `consistency.rs`
-// as inherent methods on SleighCompile (it mutates the template arena and reads
-// the symbol table, exactly the C++ class's `compiler` back-pointer access).
-// ---------------------------------------------------------------------------
 
 // ---------------------------------------------------------------------------
 // SleighCompile -- the driver (slgh_compile.hh:302-484)

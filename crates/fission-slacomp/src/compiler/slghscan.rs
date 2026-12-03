@@ -1,3 +1,4 @@
+// Modified for Fission from kuna's decompiler/crates/kuna-slacomp/src/slghscan.rs (Apache-2.0, kuna c6cf22c45f5eb608808e71d6f1e85ff59d243cfe); see the crate README.md.
 //! SLEIGH scanner and preprocessor, ported from Ghidra's slghscan.l.
 //!
 //! Each [`ScanState`] selects a token set. Rules use longest-match selection,

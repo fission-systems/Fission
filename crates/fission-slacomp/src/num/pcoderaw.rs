@@ -1,3 +1,4 @@
+// Modified for Fission from kuna's decompiler/crates/kuna-num/src/pcoderaw.rs (Apache-2.0, kuna c6cf22c45f5eb608808e71d6f1e85ff59d243cfe); see the crate README.md.
 //! Raw varnode and p-code operation storage, from
 //! `decompiler/cpp/pcoderaw.{hh,cc}`.
 //!

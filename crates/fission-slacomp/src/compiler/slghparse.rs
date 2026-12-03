@@ -1,9 +1,12 @@
+// Modified for Fission from kuna's decompiler/crates/kuna-slacomp/src/slghparse.rs (Apache-2.0, kuna c6cf22c45f5eb608808e71d6f1e85ff59d243cfe); see the crate README.md.
 //! Recursive-descent SLEIGH parser, ported from Ghidra's slghparse.y.
 //!
 //! [`ParserActions`] builds symbols, patterns and p-code templates through the
 //! compilation driver. Semantic values are handles into the driver's arenas.
-//! The recording driver in the parser tests checks the same action sequence
-//! against traces captured from the original bison grammar.
+//! (kuna checks the action sequence against traces captured from the original
+//! bison grammar; those golden-trace tests were not carried over. Here
+//! `tests/compiled_parity.rs` checks the compiler's output on every checked-in
+//! spec instead.)
 //!
 //! ## Precedence (slghparse.y:82-93), highest last
 //!

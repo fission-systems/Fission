@@ -6,7 +6,7 @@ authors = ["Fission Dev Team"]
 description = "Build-time SLEIGH compiler (.slaspec -> .sla) for Fission's checked-in specs"
 repository = "https://github.com/fission-systems/Fission"
 license = "Apache-2.0"
-readme = "../../README.md"
+readme = "README.md"
 publish = false
 
 [[bin]]
@@ -15,4 +15,3 @@ path = "src/bin/fission_slacomp.rs"
 
 [dev-dependencies]
 flate2 = "1.1"
-fission-core = { path = "../fission-core" }

@@ -1,6 +1,7 @@
+// Modified for Fission from kuna's decompiler/crates/kuna-base/src/space.rs (Apache-2.0, kuna c6cf22c45f5eb608808e71d6f1e85ff59d243cfe); see the crate README.md.
 //! Address spaces and their manager, from `decompiler/cpp/space.{hh,cc}`
-//! and `translate.{hh,cc}`. `FspecSpace` and `IopSpace` are defined here too;
-//! the translation interface lives in `crate::sleigh::translate`.
+//! and `translate.{hh,cc}`. The translation interface lives in
+//! `crate::sleigh::translate`.
 //!
 //! Spaces are shared as `Rc<AddrSpace>` and compared by pointer identity.
 //! Methods receive their manager explicitly instead of storing back-pointers;
@@ -8,13 +9,11 @@
 //! receive target endianness directly. A private kind selects each space's
 //! behavior, and constructor types retain the upstream subclass names.
 //!
-//! Fields that change after registration use `Cell` or `RefCell`. Join records
-//! belong to the join space and are shared with it; spacebase register data
-//! also lives in the owning space. [`VarnodeStorage`] provides the storage
-//! triple below `kuna-num`, whose `VarnodeData` cannot be a base dependency.
-//!
-//! Fspec rendering and encoding resolve integer handles through the
-//! [`FspecCallInfo`] registry. Iop raw rendering returns a low-level error.
+//! Fields that change after registration use `Cell` or `RefCell`; spacebase
+//! register data lives in the owning space. [`VarnodeStorage`] provides the
+//! storage triple below `crate::num`, whose `VarnodeData` cannot be a `base`
+//! dependency. kuna's join, fspec and iop spaces were removed: the compiler
+//! never creates them.
 
 use std::cell::{Cell, RefCell};
 use std::collections::btree_map::Entry;
@@ -2273,7 +2272,3 @@ fn cxx_istream_hex_u64(bytes: &[u8]) -> u64 {
         val
     }
 }
-
-// ---------------------------------------------------------------------------
-// Tests
-// ---------------------------------------------------------------------------

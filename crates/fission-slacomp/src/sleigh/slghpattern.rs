@@ -1,3 +1,4 @@
+// Modified for Fission from kuna's decompiler/crates/kuna-sleigh/src/slghpattern.rs (Apache-2.0, kuna c6cf22c45f5eb608808e71d6f1e85ff59d243cfe); see the crate README.md.
 //! Instruction and context match patterns, ported from Ghidra's slghpattern.cc.
 //!
 //! [`Pattern`] and [`DisjointPattern`] represent unions and instruction/context

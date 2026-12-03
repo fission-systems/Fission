@@ -14,7 +14,9 @@ Licensed under the Apache License, Version 2.0.
   Sleigh specifications, processor definitions, and the opinion/data tables
   under utils/ghidra-data/ are derived from Ghidra releases. Algorithms in
   crates/fission-sleigh/ and crates/fission-pcode/ follow Ghidra's published
-  semantics. See utils/ghidra-data/NOTICE for the upstream notice.
+  semantics. crates/fission-slacomp/ is a port of Ghidra's C++ SLEIGH
+  compiler, made through kuna (below). See utils/ghidra-data/NOTICE for the
+  upstream notice.
 
 ------------------------------------------------------------------------------
 kuna
@@ -23,8 +25,10 @@ Licensed under the Apache License, Version 2.0.
 
   The SLEIGH compiler in crates/fission-slacomp/ is adapted from kuna's
   kuna-slacomp, kuna-sleigh, kuna-base and kuna-num crates, a Rust port of
-  Ghidra's C++ SLEIGH compiler (sleigh_opt). kuna is derived from Ghidra;
-  Ghidra's attribution is reproduced above.
+  Ghidra's C++ SLEIGH compiler (sleigh_opt), at kuna commit
+  c6cf22c45f5eb608808e71d6f1e85ff59d243cfe; Fission modified those files
+  (crates/fission-slacomp/README.md lists each one). kuna is derived from
+  Ghidra: see the Ghidra entry above and utils/ghidra-data/NOTICE.
 
 ------------------------------------------------------------------------------
 fdlibm

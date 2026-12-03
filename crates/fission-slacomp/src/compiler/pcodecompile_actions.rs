@@ -1,3 +1,4 @@
+// Modified for Fission from kuna's decompiler/crates/kuna-slacomp/src/pcodecompile_actions.rs (Apache-2.0, kuna c6cf22c45f5eb608808e71d6f1e85ff59d243cfe); see the crate README.md.
 //! Compiler-side p-code builders, ported from Ghidra's slgh_compile.cc.
 //!
 //! [`SleighPcode`] supplies compiler callbacks for the shared p-code builder;

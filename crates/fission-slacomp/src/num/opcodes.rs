@@ -1,3 +1,4 @@
+// Modified for Fission from kuna's decompiler/crates/kuna-num/src/opcodes.rs (Apache-2.0, kuna c6cf22c45f5eb608808e71d6f1e85ff59d243cfe); see the crate README.md.
 //! P-code operations, names and marshaling, from `decompiler/cpp/opcodes.{hh,cc}`.
 //!
 //! Names retain the SLEIGH aliases `BUILD`, `DELAY_SLOT`, `LABEL` and

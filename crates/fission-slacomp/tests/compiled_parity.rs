@@ -1,12 +1,17 @@
 //! Every checked-in `.sla` is reproduced byte for byte from its `.slaspec`.
 //!
 //! For each `compiled/<arch>/<entry>.sla` under the spec root, compile
-//! `languages/<arch>/<entry>.slaspec` and compare. The checked-in files
+//! `languages/<arch>/<entry>.slaspec` and compare. The spec root is this
+//! workspace's `utils/sleigh-specs`, or `FISSION_SLEIGH_SPEC_DIR` when set; an
+//! installed resource bundle is never consulted, so the test always checks
+//! the sources it is built with. Every `.slaspec` outside `Toy/` (which has no
+//! release `.sla`) must have a checked-in `.sla`, and the reverse. The checked-in files
 //! include Fission's local deviations (README.md), so this also checks the
 //! patched sources. A mismatch is reported per entry with the first differing
 //! offset, both in the file and in the decompressed element stream, and every
 //! mismatch is listed before the test fails.
 
+use std::collections::BTreeSet;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -102,10 +107,64 @@ fn check(specs: &Path, sla: &Path) -> Outcome {
     }
 }
 
+/// `FISSION_SLEIGH_SPEC_DIR` if set, else this workspace's spec tree.
+fn spec_root() -> PathBuf {
+    if let Some(dir) = std::env::var_os("FISSION_SLEIGH_SPEC_DIR") {
+        let dir = PathBuf::from(dir);
+        return if dir.ends_with("languages") {
+            dir.parent().expect("languages/ has a parent").to_path_buf()
+        } else {
+            dir
+        };
+    }
+    let workspace = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .ancestors()
+        .find(|dir| dir.join("Cargo.lock").is_file())
+        .expect("crate inside a workspace");
+    workspace.join("utils").join("sleigh-specs")
+}
+
+/// Entry names (`<arch>/<entry>`) of every file with `extension` under `dir`.
+fn entry_names(dir: &Path, extension: &str) -> BTreeSet<String> {
+    fn walk(dir: &Path, base: &Path, extension: &str, out: &mut BTreeSet<String>) {
+        for entry in
+            std::fs::read_dir(dir).unwrap_or_else(|e| panic!("read {}: {e}", dir.display()))
+        {
+            let path = entry.expect("directory entry").path();
+            if path.is_dir() {
+                walk(&path, base, extension, out);
+            } else if path.extension().is_some_and(|e| e == extension) {
+                let relative = path
+                    .strip_prefix(base)
+                    .expect("under base")
+                    .with_extension("");
+                out.insert(relative.display().to_string());
+            }
+        }
+    }
+    let mut out = BTreeSet::new();
+    walk(dir, dir, extension, &mut out);
+    out
+}
+
 #[test]
 fn every_checked_in_sla_is_reproduced() {
-    let specs = fission_core::resource_roots::find_sleigh_specs_root();
+    let specs = spec_root();
     let entries = compiled_entries(&specs.join("compiled"));
+
+    // Coverage: the compiled set is exactly the non-Toy sources.
+    let compiled = entry_names(&specs.join("compiled"), "sla");
+    let sources: BTreeSet<String> = entry_names(&specs.join("languages"), "slaspec")
+        .into_iter()
+        .filter(|entry| !entry.starts_with("Toy/"))
+        .collect();
+    let without_sla: Vec<_> = sources.difference(&compiled).collect();
+    let without_source: Vec<_> = compiled.difference(&sources).collect();
+    assert!(
+        without_sla.is_empty() && without_source.is_empty(),
+        "under {}: .slaspec without a checked-in .sla: {without_sla:?}; .sla without a .slaspec: {without_source:?}",
+        specs.display()
+    );
     assert!(
         !entries.is_empty(),
         "no compiled .sla under {}",

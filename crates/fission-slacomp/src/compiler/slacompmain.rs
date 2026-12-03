@@ -1,10 +1,10 @@
+// Modified for Fission from kuna's decompiler/crates/kuna-slacomp/src/slacompmain.rs (Apache-2.0, kuna c6cf22c45f5eb608808e71d6f1e85ff59d243cfe); see the crate README.md.
 //! Command-line SLEIGH compiler, compatible with Ghidra's `sleigh_opt` flags.
 //!
 //! Compiles one `.slaspec` or, with `-a`, a directory tree. An omitted output
 //! path selects the input's sibling `.sla` file.
 //!
-//! [`main`] is the whole program, so the `slacomp` binary and `kuna`'s own
-//! `slacomp` subcommand run the identical compiler.
+//! [`main`] is the whole program; the `fission_slacomp` binary only calls it.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -17,7 +17,7 @@ const SLAEXT: &str = ".sla";
 const SLASPECEXT: &str = ".slaspec";
 
 fn usage() {
-    eprintln!("USAGE: slacomp [options] inputfile [outputfile]");
+    eprintln!("USAGE: fission_slacomp [options] inputfile [outputfile]");
     eprintln!(
         "   -a              scan for all slaspec files recursively where inputfile is a directory"
     );

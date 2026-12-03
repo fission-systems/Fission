@@ -1,3 +1,4 @@
+// Modified for Fission from kuna's decompiler/crates/kuna-sleigh/src/semantics.rs (Apache-2.0, kuna c6cf22c45f5eb608808e71d6f1e85ff59d243cfe); see the crate README.md.
 //! P-code construct templates and builder dispatch, from
 //! `decompiler/cpp/semantics.{hh,cc}`.
 //!

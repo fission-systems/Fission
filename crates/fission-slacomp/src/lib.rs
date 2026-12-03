@@ -9,7 +9,8 @@
 //! (C++), adapted from the Apache-2.0 `kuna-slacomp` crate and the parts of
 //! `kuna-sleigh`, `kuna-base` and `kuna-num` it compiles against. Those were
 //! folded into this crate as private modules (`base`, `num`, `sleigh`,
-//! `compiler`) and cut down to what the compiler reaches. Two things differ
+//! `compiler`) and cut down to what the compiler reaches; `README.md` maps
+//! each file to its kuna source. Two things differ
 //! from the C++ compiler on purpose, both so the output matches the Java
 //! compiler that built the checked-in files: decision fields are ranked with
 //! fdlibm's `log` ([`sleigh::fdlibm_log`]), and the image is compressed by a

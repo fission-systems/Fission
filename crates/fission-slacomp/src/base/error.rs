@@ -1,3 +1,4 @@
+// Modified for Fission from kuna's decompiler/crates/kuna-base/src/error.rs (Apache-2.0, kuna c6cf22c45f5eb608808e71d6f1e85ff59d243cfe); see the crate README.md.
 //! Engine errors, from `decompiler/cpp/error.hh` and its exception subclasses.
 //!
 //! [`SlaResult`] carries recoverable failures as [`SlaError`] variants.

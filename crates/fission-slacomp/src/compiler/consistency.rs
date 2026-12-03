@@ -1,3 +1,4 @@
+// Modified for Fission from kuna's decompiler/crates/kuna-slacomp/src/consistency.rs (Apache-2.0, kuna c6cf22c45f5eb608808e71d6f1e85ff59d243cfe); see the crate README.md.
 //! Template consistency checks, ported from Ghidra's slgh_compile.cc:215-1776.
 //!
 //! Size checks derive subtable export sizes, enforce opcode restrictions and

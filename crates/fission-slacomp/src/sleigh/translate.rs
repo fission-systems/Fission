@@ -1,3 +1,4 @@
+// Modified for Fission from kuna's decompiler/crates/kuna-sleigh/src/translate.rs (Apache-2.0, kuna c6cf22c45f5eb608808e71d6f1e85ff59d243cfe); see the crate README.md.
 //! Disassembly and p-code translation interfaces, from
 //! `decompiler/cpp/translate.{hh,cc}`.
 //!

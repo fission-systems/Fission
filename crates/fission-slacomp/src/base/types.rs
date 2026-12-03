@@ -1,3 +1,4 @@
+// Modified for Fission from kuna's decompiler/crates/kuna-base/src/types.rs (Apache-2.0, kuna c6cf22c45f5eb608808e71d6f1e85ff59d243cfe); see the crate README.md.
 //! Integer widths and wrapping helpers, from `decompiler/cpp/types.h`.
 //!
 //! The aliases preserve upstream type names; code can use the corresponding

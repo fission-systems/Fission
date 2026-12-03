@@ -1,3 +1,4 @@
+// Modified for Fission from kuna's decompiler/crates/kuna-sleigh/src/sleighbase.rs (Apache-2.0, kuna c6cf22c45f5eb608808e71d6f1e85ff59d243cfe); see the crate README.md.
 //! Shared SLEIGH specification state, from
 //! `decompiler/cpp/sleighbase.{hh,cc}`.
 //!
@@ -951,10 +952,3 @@ impl SleighBase {
         Ok(spc)
     }
 }
-
-// ---------------------------------------------------------------------------
-// SnippetLanguage (pcodeparse.cc:3215 PcodeSnippet::lex + the SleighBase
-// surface PcodeSnippet pulls — getDefaultCodeSpace/getConstantSpace/
-// getUniqueSpace/numSpaces/getSpace).  Lets `parse_inject` compile a
-// `<callotherfixup>`/`<callfixup>` body against the real loaded language.
-// ---------------------------------------------------------------------------

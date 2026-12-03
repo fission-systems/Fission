@@ -1,8 +1,10 @@
+// Modified for Fission from kuna's decompiler/crates/kuna-sleigh/src/pcodecompile.rs (Apache-2.0, kuna c6cf22c45f5eb608808e71d6f1e85ff59d243cfe); see the crate README.md.
 //! P-code expression and statement construction, based on
 //! `decompiler/cpp/pcodecompile.{hh,cc}`.
 //!
-//! [`PcodeCompile`] shares builder methods between `kuna-slacomp::SleighCompile`
-//! and [`crate::sleigh::pcodeparse::PcodeSnippet`]. Implementors provide spaces, temporary
+//! [`PcodeCompile`] holds the builder methods
+//! [`crate::compiler::SleighCompile`] uses (kuna also shares them with its
+//! runtime `PcodeSnippet`, which was not carried over). Implementors provide spaces, temporary
 //! allocation, symbol registration and diagnostics. Location queries use symbol
 //! names; the compiler resolves them while runtime snippets return no location.
 //!
