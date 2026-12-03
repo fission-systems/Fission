@@ -457,6 +457,7 @@ fn run_verify(args: crate::cli::args::VerifyArgs) -> Result<()> {
     let run_concrete = matches!(args.tier, VerifyTierArg::Concrete | VerifyTierArg::All);
     let run_ground_truth = matches!(args.tier, VerifyTierArg::GroundTruth | VerifyTierArg::All);
     let run_symbolic = matches!(args.tier, VerifyTierArg::Symbolic | VerifyTierArg::All);
+    let pointer_bits = if binary.is_64bit { 64 } else { 32 };
 
     // One emulator per binary: building it loads the whole image, and every
     // call restores the same baseline, so functions cannot see each other.
@@ -542,7 +543,7 @@ fn run_verify(args: crate::cli::args::VerifyArgs) -> Result<()> {
                     let report = fission_dir::symbolic::check_symbolic_equivalence_with_options(
                         &pair.prehir,
                         &pair.hir,
-                        symbolic_options(&args),
+                        symbolic_options(&args, pointer_bits),
                     );
                     let assurance = symbolic_assurance_fields(&report);
                     let (category, desc, reason, mut fields) = match report.outcome {
@@ -647,8 +648,11 @@ fn ground_truth_plan(args: &crate::cli::args::VerifyArgs) -> fission_dir::RunPla
 }
 
 /// The symbolic tier's options, from the command line.
+/// `pointer_bits`: the binary's pointer width, the width the decompiler
+/// itself reads pointers at (`LoadedBinary::is_64bit`).
 fn symbolic_options(
     args: &crate::cli::args::VerifyArgs,
+    pointer_bits: u32,
 ) -> fission_dir::symbolic::SymbolicVerificationOptions {
     use crate::cli::args::VerifyReturnModeArg;
     use fission_dir::symbolic::ReturnComparisonMode;
@@ -660,6 +664,7 @@ fn symbolic_options(
         },
         solver_check_lowered_paths: args.check_paths,
         check_leaf_reachability: args.check_reachability,
+        pointer_bits: Some(pointer_bits),
         ..Default::default()
     }
 }
