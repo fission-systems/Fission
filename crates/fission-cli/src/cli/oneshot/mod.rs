@@ -1312,6 +1312,58 @@ fn run_sandbox(args: crate::cli::args::SandboxArgs) -> Result<()> {
     Ok(())
 }
 
+/// Returns whether this one-shot command reads `binary.functions` or
+/// `binary.function_at*` and therefore requires SLEIGH function discovery.
+///
+/// Mirrors the exact dispatch order of `execute_command`, conservatively
+/// returning `true` for any command that reads discovered functions or falls
+/// through to disassembly/decompilation.
+fn command_needs_function_discovery(cli: &OneShotArgs) -> bool {
+    if cli.info {
+        return true;
+    }
+    if cli.sections {
+        return false;
+    }
+    if cli.imports
+        || cli.exports
+        || cli.xrefs_cmd
+        || cli.callgraph_cmd
+        || matches!(&cli.lookup, Some(LookupQuery::Whatis { .. }))
+    {
+        return true;
+    }
+    if matches!(&cli.lookup, Some(LookupQuery::Types { .. })) {
+        return false;
+    }
+    if cli.identify_cmd
+        || cli.similar_cmd
+        || cli.list
+        || cli.preview_candidate_inventory
+        || cli.preview_candidate_scan_batch
+        || cli.emit_function_facts_inventory
+        || cli.emit_program_metadata
+    {
+        return true;
+    }
+    if cli.patch.is_some() {
+        return false;
+    }
+    if let Some(query) = &cli.search {
+        return query.with_xrefs;
+    }
+    if cli.hex_addr.is_some() {
+        return false;
+    }
+    if cli.strings.is_some() {
+        return cli.strings_xrefs || cli.strings_context;
+    }
+    if cli.disasm.is_some() || cli.disasm_function.is_some() {
+        return true;
+    }
+    true
+}
+
 fn execute_command(cli: &OneShotArgs) -> Result<()> {
     if cli.verbose {
         eprintln!("[*] Loading binary: {}", cli.binary.display());
@@ -1497,19 +1549,22 @@ fn execute_command(cli: &OneShotArgs) -> Result<()> {
         binary.data.as_slice().to_vec()
     };
 
-    // The one function discovery. Every command that reads the function table
-    // reads the table this builds, so `list`, `decomp --all`, `callgraph`,
-    // `xrefs` and the rest cannot disagree about which functions exist.
-    let report = discover_functions_with_runtime(&mut binary);
-    if cli.verbose {
-        eprintln!(
-            "[*] SLEIGH function discovery: +{} functions (decoded={}, calls={}, jumps={}, unsupported_runtime={})",
-            report.accepted_function_count,
-            report.decoded_instruction_count,
-            report.call_target_count,
-            report.jump_target_count,
-            report.unsupported_runtime
-        );
+    // The one function discovery for commands that inspect discovered functions.
+    // Commands that operate purely on raw sections, strings (without xrefs),
+    // hex, bytes/text search, patches, raw p-code, or preloaded types skip this
+    // expensive SLEIGH control-flow sweep.
+    if command_needs_function_discovery(cli) {
+        let report = discover_functions_with_runtime(&mut binary);
+        if cli.verbose {
+            eprintln!(
+                "[*] SLEIGH function discovery: +{} functions (decoded={}, calls={}, jumps={}, unsupported_runtime={})",
+                report.accepted_function_count,
+                report.decoded_instruction_count,
+                report.call_target_count,
+                report.jump_target_count,
+                report.unsupported_runtime
+            );
+        }
     }
 
     if cli.verbose {
@@ -2061,5 +2116,149 @@ mod verify_fields_tests {
             fields["samples"]["asymmetric_error_reasons"]["fuel_exhausted"],
             1
         );
+    }
+
+    #[test]
+    fn command_needs_function_discovery_skips_pure_byte_and_section_commands() {
+        let base = super::OneShotArgs::default();
+        assert!(super::command_needs_function_discovery(&base));
+
+        let info = super::OneShotArgs {
+            info: true,
+            sections: true,
+            ..base.clone()
+        };
+        assert!(super::command_needs_function_discovery(&info));
+
+        for skipped in [
+            super::OneShotArgs {
+                sections: true,
+                ..base.clone()
+            },
+            super::OneShotArgs {
+                strings: Some(4),
+                ..base.clone()
+            },
+            super::OneShotArgs {
+                hex_addr: Some(0x1000),
+                ..base.clone()
+            },
+            super::OneShotArgs {
+                lookup: Some(super::LookupQuery::Types {
+                    source: None,
+                    name: None,
+                }),
+                ..base.clone()
+            },
+            super::OneShotArgs {
+                search: Some(super::SearchQuery {
+                    bytes: None,
+                    text: Some("hello".into()),
+                    value: None,
+                    value_size: 0,
+                    sections: Vec::new(),
+                    limit: 10,
+                    with_xrefs: false,
+                }),
+                ..base.clone()
+            },
+            super::OneShotArgs {
+                patch: Some(super::PatchRequest {
+                    address: 0x1000,
+                    bytes: Some("90".into()),
+                    nop: None,
+                    output: None,
+                    force: false,
+                }),
+                ..base.clone()
+            },
+        ] {
+            assert!(
+                !super::command_needs_function_discovery(&skipped),
+                "expected no discovery for {skipped:?}"
+            );
+        }
+
+        for required in [
+            super::OneShotArgs {
+                imports: true,
+                ..base.clone()
+            },
+            super::OneShotArgs {
+                exports: true,
+                ..base.clone()
+            },
+            super::OneShotArgs {
+                list: true,
+                ..base.clone()
+            },
+            super::OneShotArgs {
+                xrefs_cmd: true,
+                ..base.clone()
+            },
+            super::OneShotArgs {
+                callgraph_cmd: true,
+                ..base.clone()
+            },
+            super::OneShotArgs {
+                identify_cmd: true,
+                ..base.clone()
+            },
+            super::OneShotArgs {
+                similar_cmd: true,
+                ..base.clone()
+            },
+            super::OneShotArgs {
+                lookup: Some(super::LookupQuery::Whatis { address: 0x1000 }),
+                ..base.clone()
+            },
+            super::OneShotArgs {
+                strings: Some(4),
+                strings_xrefs: true,
+                ..base.clone()
+            },
+            super::OneShotArgs {
+                strings: Some(4),
+                strings_context: true,
+                ..base.clone()
+            },
+            super::OneShotArgs {
+                search: Some(super::SearchQuery {
+                    bytes: Some("90".into()),
+                    text: None,
+                    value: None,
+                    value_size: 0,
+                    sections: Vec::new(),
+                    limit: 10,
+                    with_xrefs: true,
+                }),
+                ..base.clone()
+            },
+            super::OneShotArgs {
+                raw_pcode: Some(0x1000),
+                ..base.clone()
+            },
+            super::OneShotArgs {
+                disasm: Some(0x1000),
+                ..base.clone()
+            },
+            super::OneShotArgs {
+                disasm_function: Some(0x1000),
+                ..base.clone()
+            },
+            super::OneShotArgs {
+                address: Some(0x1000),
+                ..base.clone()
+            },
+            super::OneShotArgs {
+                decomp_all: true,
+                ..base.clone()
+            },
+        ] {
+            assert!(
+                super::command_needs_function_discovery(&required),
+                "expected discovery for {required:?}"
+            );
+        }
     }
 }
