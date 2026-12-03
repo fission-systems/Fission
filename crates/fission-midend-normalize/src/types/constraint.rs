@@ -730,6 +730,11 @@ fn unify_types(t1: &NirType, t2: &NirType) -> Option<NirType> {
             }
             for field in f2 {
                 if let Some(existing) = merged_fields.get_mut(&field.offset) {
+                    // A shared offset and type do not identify a named field
+                    // when the two aggregate views disagree on its name.
+                    if existing.name != field.name {
+                        return None;
+                    }
                     existing.ty = unify_types(&existing.ty, &field.ty)?;
                 } else {
                     merged_fields.insert(field.offset, field.clone());
@@ -2514,6 +2519,36 @@ mod tests {
                 }],
             }))
         );
+    }
+
+    #[test]
+    fn conflicting_nested_field_names_preserve_extent_in_either_order() {
+        let pointer_view = |name: &str| {
+            NirType::Ptr(Box::new(NirType::Aggregate {
+                size: 4,
+                fields: vec![StructField {
+                    offset: 0,
+                    ty: NirType::Int {
+                        bits: 32,
+                        signed: false,
+                    },
+                    name: name.to_owned(),
+                }],
+            }))
+        };
+        let length = pointer_view("length");
+        let capacity = pointer_view("capacity");
+        for (first, second) in [(&length, &capacity), (&capacity, &length)] {
+            let mut accesses = HashMap::default();
+            record_field_access(&mut accesses, "base", 4, first);
+            record_field_access(&mut accesses, "base", 4, second);
+
+            let fields = &accesses["base"];
+            assert!(matches!(fields[&4].resolution, FieldResolution::Conflict));
+            assert_eq!(fields[&4].observations.len(), 2);
+            assert_eq!(summarize_field_evidence(fields, 8), (12, Vec::new()));
+        }
+        assert_eq!(unify_types(&length, &length), Some(length));
     }
 
     #[test]
