@@ -49,7 +49,7 @@ and logged here.
 
 | Date | Entries | Reason | PR |
 |---|---|---|---|
-| 2026-12-04 | all 137 | First recorded, from the checked-in `.sla` | #1199 (a') |
+| 2026-12-04 | all 137 | First recorded, from the checked-in `.sla` | #1715 |
 
 ## Local deviations from upstream Ghidra 12.2
 
