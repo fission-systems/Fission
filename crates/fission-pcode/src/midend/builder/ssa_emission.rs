@@ -835,6 +835,16 @@ impl<'a> PreviewBuilder<'a> {
         true
     }
 
+    /// Whether `value` reaches an observable use: a use other than a
+    /// copy or cast, or a copy into a transported phi, following copies and
+    /// casts forward.
+    ///
+    /// This is reachability over the copy graph, so every value is explored
+    /// at most once per query. `seen` is never unwound: a value already seen
+    /// has been (or is being) explored in full, and if it led anywhere
+    /// observable the query has already answered `true`. Unwinding it on the
+    /// way out made the walk enumerate every path instead of every value,
+    /// which is exponential in the length of a chain of register swaps.
     fn ssa_value_has_observable_use(&self, value: SsaValueId) -> bool {
         self.ssa_value_has_observable_use_inner(value, &mut BTreeSet::new())
     }
@@ -842,9 +852,9 @@ impl<'a> PreviewBuilder<'a> {
     fn ssa_value_has_observable_use_inner(
         &self,
         value: SsaValueId,
-        visiting: &mut BTreeSet<SsaValueId>,
+        seen: &mut BTreeSet<SsaValueId>,
     ) -> bool {
-        if !visiting.insert(value) {
+        if !seen.insert(value) {
             return false;
         }
         if self.scalar_ssa.out_of_ssa_copies.iter().any(|copy| {
@@ -854,7 +864,6 @@ impl<'a> PreviewBuilder<'a> {
                     .transported_phis
                     .contains(&copy.destination)
         }) {
-            visiting.remove(&value);
             return true;
         }
         let observable = self
@@ -875,13 +884,12 @@ impl<'a> PreviewBuilder<'a> {
                         op: site.op,
                     }) {
                         return outputs.iter().any(|piece| {
-                            self.ssa_value_has_observable_use_inner(piece.value, visiting)
+                            self.ssa_value_has_observable_use_inner(piece.value, seen)
                         });
                     }
                 }
                 true
             });
-        visiting.remove(&value);
         observable
     }
 
@@ -1581,6 +1589,68 @@ fn ssa_transfer_definitions(
 
 fn ssa_piece_type(size: u32) -> NirType {
     type_from_size(size.next_power_of_two(), false)
+}
+
+#[cfg(test)]
+mod observable_use_reachability_tests {
+    use crate::midend::orchestrate::render_mlil_preview;
+    use fission_midend_core::ir::MlilPreviewOptions;
+    use fission_pcode_ir::PcodeFunction;
+    use fission_sleigh::runtime::{RuntimeSleighFrontend, build_cfg_blocks};
+    use std::collections::{BTreeMap, BTreeSet};
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    const BASE: u64 = 0x1000;
+
+    fn lift_x86_32(code: &[u8]) -> PcodeFunction {
+        let frontend =
+            RuntimeSleighFrontend::new_for_language("x86:LE:32:default").expect("x86-32 runtime");
+        let (mut ops, mut lengths, mut addresses) = (Vec::new(), BTreeMap::new(), Vec::new());
+        let mut at = 0usize;
+        while at < code.len() {
+            let address = BASE + at as u64;
+            let (lifted, length) = frontend
+                .decode_and_lift_with_len(&code[at..], address)
+                .unwrap_or_else(|e| panic!("lift at {at:#x}: {e}"));
+            addresses.push(address);
+            lengths.insert(address, length as u64);
+            ops.extend(lifted);
+            at += length as usize;
+        }
+        let blocks = build_cfg_blocks(
+            BASE,
+            &addresses,
+            &lengths,
+            ops,
+            &BTreeSet::new(),
+            &BTreeMap::new(),
+            &BTreeSet::new(),
+        );
+        PcodeFunction { blocks }
+    }
+
+    /// Found by the decompile-pipeline fuzz target: 43 `xchg eax, esi`
+    /// followed by `das`. Each swap's values reach the next swap through
+    /// several copies, so walking every path through the copy graph doubled
+    /// per instruction and the render never finished. Walking every value
+    /// once renders it in well under a second; the bound only separates
+    /// "finishes" from "exponential".
+    #[test]
+    fn a_long_chain_of_register_swaps_renders_in_bounded_time() {
+        let mut code = vec![0x96u8; 43]; // xchg eax, esi
+        code.push(0x2f); // das
+        let pcode = lift_x86_32(&code);
+        let (done, finished) = mpsc::channel();
+        std::thread::spawn(move || {
+            let result = render_mlil_preview(&pcode, "swaps", BASE, &MlilPreviewOptions::default());
+            let _ = done.send(result.is_ok());
+        });
+        let rendered = finished
+            .recv_timeout(Duration::from_secs(60))
+            .expect("rendering 43 register swaps must not take exponential time");
+        assert!(rendered, "the swap chain renders");
+    }
 }
 
 #[cfg(test)]
