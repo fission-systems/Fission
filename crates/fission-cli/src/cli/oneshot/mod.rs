@@ -1513,9 +1513,10 @@ fn execute_command(cli: &OneShotArgs) -> Result<()> {
     let report = discover_functions_with_runtime(&mut binary);
     if cli.verbose {
         eprintln!(
-            "[*] SLEIGH function discovery: +{} functions (decoded={}, calls={}, jumps={}, unsupported_runtime={})",
+            "[*] SLEIGH function discovery: +{} functions (decoded={}, decodes={}, calls={}, jumps={}, unsupported_runtime={})",
             report.accepted_function_count,
             report.decoded_instruction_count,
+            report.decode_count,
             report.call_target_count,
             report.jump_target_count,
             report.unsupported_runtime

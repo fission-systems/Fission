@@ -884,6 +884,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "fission-slacomp"
+version = "0.6.0"
+dependencies = [
+ "flate2",
+]
+
+[[package]]
 name = "fission-sleigh"
 version = "0.6.0"
 dependencies = [
