@@ -1,6 +1,5 @@
 use super::*;
 use std::cell::{Cell, RefCell};
-use std::rc::Rc;
 
 #[derive(Clone, Copy, Debug)]
 struct OperandExtent {
@@ -8,9 +7,50 @@ struct OperandExtent {
     relative_length: usize,
 }
 
-struct DecodePool {
+/// One constructor walk's scratch buffers, reused by the walks at the same
+/// nesting depth: a walk at depth `d` ends before the next one at `d` starts.
+#[derive(Default)]
+pub(super) struct FrameBuffers {
     handles: Vec<Option<RuntimeHandle>>,
     operand_extents: Vec<Option<OperandExtent>>,
+}
+
+/// Scratch for one root bind, taken from the thread's pool once per bind and
+/// handed down to every nested walk instead of each walk reaching the pool.
+#[derive(Default)]
+pub(super) struct DecodePool {
+    /// Buffers per constructor nesting depth.
+    frames: Vec<FrameBuffers>,
+    /// The parser path to the walk in progress, read only when a bind fails.
+    walk_stack: Vec<WalkFrame>,
+}
+
+/// A [`DecodePool`] taken from the thread's pool, returned on drop.
+struct PoolCheckout(Option<DecodePool>);
+
+impl PoolCheckout {
+    fn take() -> Self {
+        Self(Some(
+            DECODE_POOL
+                .with(|pool| pool.borrow_mut().pop())
+                .unwrap_or_default(),
+        ))
+    }
+
+    fn pool(&mut self) -> &mut DecodePool {
+        self.0
+            .as_mut()
+            .expect("a checkout holds its pool until dropped")
+    }
+}
+
+impl Drop for PoolCheckout {
+    fn drop(&mut self) {
+        if let Some(mut pool) = self.0.take() {
+            pool.walk_stack.clear();
+            DECODE_POOL.with(|pools| pools.borrow_mut().push(pool));
+        }
+    }
 }
 
 /// Shared root-instruction fallthrough for `inst_next` (RIP-relative).
@@ -38,6 +78,27 @@ struct InstNextShared {
 }
 
 impl InstNextShared {
+    /// The estimate a root walk of `constructor` starts from.
+    fn for_root(
+        ctx: &CompiledInstructionContext<'_>,
+        constructor: &CompiledExecutableConstructor,
+    ) -> Self {
+        let unbound_min = constructor
+            .constructor_template
+            .handles
+            .iter()
+            .map(|h| h.minimum_length as usize)
+            .sum();
+        Self {
+            inst_address: ctx.address,
+            inst_buf_start: ctx.cursor,
+            bound_end: Cell::new(ctx.cursor),
+            unbound_min: Cell::new(unbound_min),
+            root_min_length: Cell::new(constructor.minimum_length as usize),
+            observed: Cell::new(false),
+        }
+    }
+
     fn estimated_rel_len(&self, cursor: usize, local_construct_end: usize) -> usize {
         let end = self.bound_end.get().max(cursor).max(local_construct_end);
         let progress = end.saturating_sub(self.inst_buf_start);
@@ -55,7 +116,7 @@ impl InstNextShared {
 
 /// One frame of the error-only "sleigh parser path" backtrace (see the
 /// `Err(err) =>` arm in `bind_instruction_with_inst_next` below, the only
-/// reader of `WALK_STACK`). Decode success is the overwhelmingly common
+/// reader of `DecodePool::walk_stack`). Decode success is the overwhelmingly common
 /// case and this stack is pushed/popped on *every* operand/subtable/
 /// constructor step of *every* decode -- so frames are kept allocation-free
 /// where possible (`Operand` needs none at all) and any unavoidable
@@ -124,26 +185,6 @@ pub(super) const MAX_PARSE_DEPTH: usize = 64;
 
 thread_local! {
     static DECODE_POOL: RefCell<Vec<DecodePool>> = const { RefCell::new(Vec::new()) };
-    static WALK_STACK: RefCell<Vec<WalkFrame>> = const { RefCell::new(Vec::new()) };
-}
-
-pub(super) struct WalkStackGuard;
-
-impl WalkStackGuard {
-    fn new(frame: WalkFrame) -> Self {
-        WALK_STACK.with(|stack| {
-            stack.borrow_mut().push(frame);
-        });
-        Self
-    }
-}
-
-impl Drop for WalkStackGuard {
-    fn drop(&mut self) {
-        WALK_STACK.with(|stack| {
-            stack.borrow_mut().pop();
-        });
-    }
 }
 
 pub(super) fn bind_instruction<'a>(
@@ -152,7 +193,8 @@ pub(super) fn bind_instruction<'a>(
     ctx: &CompiledInstructionContext<'_>,
     selection: RuntimeSelection<'a>,
 ) -> Result<RuntimeConstructState> {
-    bind_instruction_with_inst_next(compiled, strategy, ctx, selection, None, 0)
+    let mut checkout = PoolCheckout::take();
+    bind_instruction_with_inst_next(compiled, strategy, ctx, selection, None, 0, checkout.pool())
 }
 
 fn bind_instruction_with_inst_next<'a>(
@@ -160,8 +202,9 @@ fn bind_instruction_with_inst_next<'a>(
     strategy: RuntimeDecodeStrategy,
     ctx: &CompiledInstructionContext<'_>,
     selection: RuntimeSelection<'a>,
-    parent_inst_next: Option<Rc<InstNextShared>>,
+    parent_inst_next: Option<&InstNextShared>,
     depth: usize,
+    pool: &mut DecodePool,
 ) -> Result<RuntimeConstructState> {
     let result = (|| {
         constructor_matches(ctx, selection.constructor)?;
@@ -169,10 +212,18 @@ fn bind_instruction_with_inst_next<'a>(
         // resolveHandles-after-resolve). Nested walkers inherit the parent's shared
         // fallthrough from the second pass.
         if parent_inst_next.is_none() && selection.trace.root_bucket.as_ref() == "instruction" {
-            let probe_walker =
-                CompiledParserWalker::new(compiled, strategy, ctx, selection.clone(), None, depth)?;
-            let estimate = Rc::clone(&probe_walker.inst_next_shared);
-            let probe = probe_walker.walk()?;
+            let estimate = InstNextShared::for_root(ctx, selection.constructor);
+            let probe = CompiledParserWalker::new(
+                compiled,
+                strategy,
+                ctx,
+                selection.clone(),
+                &estimate,
+                true,
+                depth,
+                pool,
+            )?
+            .walk()?;
             // Only the estimate differs between the two walks. If no binding
             // read it, the complete first state is already independent of the
             // final fallthrough. Keep the full second walk otherwise: early
@@ -184,27 +235,33 @@ fn bind_instruction_with_inst_next<'a>(
             let full_len = probe
                 .relative_length
                 .max(probe.length.saturating_sub(ctx.cursor));
-            let shared = Rc::new(InstNextShared {
+            let shared = InstNextShared {
                 inst_address: ctx.address,
                 inst_buf_start: ctx.cursor,
                 bound_end: Cell::new(ctx.cursor),
                 unbound_min: Cell::new(0),
                 root_min_length: Cell::new(full_len),
                 observed: Cell::new(false),
-            });
+            };
             // owns=false: root_min_length already set to full probe length.
             return CompiledParserWalker::new(
-                compiled,
-                strategy,
-                ctx,
-                selection,
-                Some(shared),
-                depth,
+                compiled, strategy, ctx, selection, &shared, false, depth, pool,
             )?
             .walk();
         }
-        CompiledParserWalker::new(compiled, strategy, ctx, selection, parent_inst_next, depth)?
-            .walk()
+        match parent_inst_next {
+            Some(shared) => CompiledParserWalker::new(
+                compiled, strategy, ctx, selection, shared, false, depth, pool,
+            )?
+            .walk(),
+            None => {
+                let own = InstNextShared::for_root(ctx, selection.constructor);
+                CompiledParserWalker::new(
+                    compiled, strategy, ctx, selection, &own, true, depth, pool,
+                )?
+                .walk()
+            }
+        }
     })();
 
     match result {
@@ -215,7 +272,7 @@ fn bind_instruction_with_inst_next<'a>(
             if err.downcast_ref::<SleighParserPath>().is_some() {
                 return Err(err);
             }
-            let frames = WALK_STACK.with(|stack| stack.borrow().clone());
+            let frames = pool.walk_stack.clone();
             if frames.is_empty() {
                 Err(err)
             } else {
@@ -225,26 +282,7 @@ fn bind_instruction_with_inst_next<'a>(
     }
 }
 
-pub(super) struct PoolGuard {
-    handles: Vec<Option<RuntimeHandle>>,
-    operand_extents: Vec<Option<OperandExtent>>,
-}
-
-impl Drop for PoolGuard {
-    fn drop(&mut self) {
-        let handles = std::mem::take(&mut self.handles);
-        let operand_extents = std::mem::take(&mut self.operand_extents);
-
-        DECODE_POOL.with(|pool| {
-            pool.borrow_mut().push(DecodePool {
-                handles,
-                operand_extents,
-            });
-        });
-    }
-}
-
-pub(super) struct CompiledParserWalker<'a, 'b> {
+pub(super) struct CompiledParserWalker<'a, 'b, 'p> {
     compiled: &'a CompiledFrontend,
     strategy: RuntimeDecodeStrategy,
     ctx: &'a CompiledInstructionContext<'b>,
@@ -253,28 +291,29 @@ pub(super) struct CompiledParserWalker<'a, 'b> {
     context_register: ContextWords,
     context_known_mask: ContextWords,
     cursor: usize,
-    pool_guard: PoolGuard,
+    /// The root bind's scratch; this walk's buffers are `frames[depth]`.
+    pool: &'p mut DecodePool,
     /// Which operand handles the constructor's template references.
     handle_references: &'a [bool],
     walker: spine::RuntimeParserWalker,
     /// Root fallthrough estimate for `inst_next` (shared with nested walkers).
-    inst_next_shared: Rc<InstNextShared>,
+    inst_next_shared: &'p InstNextShared,
     /// True when this walker owns/updates the shared fallthrough (root only).
     owns_inst_next: bool,
     /// Constructor nesting depth of this walker; the root instruction is 0.
     depth: usize,
 }
 
-impl<'a, 'b> std::ops::Deref for CompiledParserWalker<'a, 'b> {
-    type Target = PoolGuard;
+impl std::ops::Deref for CompiledParserWalker<'_, '_, '_> {
+    type Target = FrameBuffers;
     fn deref(&self) -> &Self::Target {
-        &self.pool_guard
+        &self.pool.frames[self.depth]
     }
 }
 
-impl<'a, 'b> std::ops::DerefMut for CompiledParserWalker<'a, 'b> {
+impl std::ops::DerefMut for CompiledParserWalker<'_, '_, '_> {
     fn deref_mut(&mut self) -> &mut Self::Target {
-        &mut self.pool_guard
+        &mut self.pool.frames[self.depth]
     }
 }
 
@@ -543,14 +582,19 @@ mod construct_state_offset_tests {
     }
 }
 
-impl<'a, 'b> CompiledParserWalker<'a, 'b> {
+impl<'a, 'b, 'p> CompiledParserWalker<'a, 'b, 'p> {
+    /// A walk of `selection` at nesting `depth`. `owns_inst_next` is set for
+    /// the walk that keeps `inst_next` up to date (the root's first walk).
+    #[allow(clippy::too_many_arguments)]
     fn new(
         compiled: &'a CompiledFrontend,
         strategy: RuntimeDecodeStrategy,
         ctx: &'a CompiledInstructionContext<'b>,
         selection: RuntimeSelection<'a>,
-        parent_inst_next: Option<Rc<InstNextShared>>,
+        inst_next_shared: &'p InstNextShared,
+        owns_inst_next: bool,
         depth: usize,
+        pool: &'p mut DecodePool,
     ) -> Result<Self> {
         let replace_current_wrapper = constructor_replaces_current(selection.constructor);
         let opcode_len = if replace_current_wrapper {
@@ -585,20 +629,17 @@ impl<'a, 'b> CompiledParserWalker<'a, 'b> {
             .checked_add(opcode_len)
             .ok_or_else(|| anyhow!("constructor cursor overflowed"))?;
 
-        let mut pool_item = DECODE_POOL
-            .with(|pool| pool.borrow_mut().pop())
-            .unwrap_or_else(|| DecodePool {
-                handles: Vec::new(),
-                operand_extents: Vec::new(),
-            });
-
+        if pool.frames.len() <= depth {
+            pool.frames.resize_with(depth + 1, FrameBuffers::default);
+        }
         let target_len = selection.constructor.constructor_template.handles.len();
+        let frame = &mut pool.frames[depth];
 
-        pool_item.handles.clear();
-        pool_item.handles.resize_with(target_len, || None);
+        frame.handles.clear();
+        frame.handles.resize_with(target_len, || None);
 
-        pool_item.operand_extents.clear();
-        pool_item.operand_extents.resize(target_len, None);
+        frame.operand_extents.clear();
+        frame.operand_extents.resize(target_len, None);
 
         // Fixed per constructor, so computed on its first walk and kept. A
         // failure is not kept: it is computed again here to report it.
@@ -621,29 +662,6 @@ impl<'a, 'b> CompiledParserWalker<'a, 'b> {
             }
         };
 
-        let (inst_next_shared, owns_inst_next) = if let Some(shared) = parent_inst_next {
-            (shared, false)
-        } else {
-            let unbound_min = selection
-                .constructor
-                .constructor_template
-                .handles
-                .iter()
-                .map(|h| h.minimum_length as usize)
-                .sum();
-            (
-                Rc::new(InstNextShared {
-                    inst_address: ctx.address,
-                    inst_buf_start: ctx.cursor,
-                    bound_end: Cell::new(ctx.cursor),
-                    unbound_min: Cell::new(unbound_min),
-                    root_min_length: Cell::new(minimum_length),
-                    observed: Cell::new(false),
-                }),
-                true,
-            )
-        };
-
         Ok(Self {
             compiled,
             strategy,
@@ -653,10 +671,7 @@ impl<'a, 'b> CompiledParserWalker<'a, 'b> {
             context_register: ctx.context_register,
             context_known_mask: ctx.context_known_mask,
             cursor,
-            pool_guard: PoolGuard {
-                handles: pool_item.handles,
-                operand_extents: pool_item.operand_extents,
-            },
+            pool,
             handle_references,
             walker: spine::RuntimeParserWalker::new(ctx.cursor, opcode_len, target_len),
             inst_next_shared,
@@ -678,11 +693,31 @@ impl<'a, 'b> CompiledParserWalker<'a, 'b> {
             .inst_next_addr(local_end, local_construct_end))
     }
 
-    fn walk(mut self) -> Result<RuntimeConstructState> {
-        let _guard = WalkStackGuard::new(WalkFrame::Constructor(std::sync::Arc::clone(
-            self.selection.constructor,
-        )));
+    /// Push `frame` onto the parser path for the duration of `body`.
+    fn framed<T>(
+        &mut self,
+        frame: WalkFrame,
+        body: impl FnOnce(&mut Self) -> Result<T>,
+    ) -> Result<T> {
+        self.pool.walk_stack.push(frame);
+        let result = body(self);
+        self.pool.walk_stack.pop();
+        result
+    }
 
+    fn walk(mut self) -> Result<RuntimeConstructState> {
+        // The constructor's frame covers its context changes and operand
+        // steps: the binds under them are the only readers of the path.
+        let frame = WalkFrame::Constructor(std::sync::Arc::clone(self.selection.constructor));
+        if let Some(replaced) = self.framed(frame, Self::walk_steps)? {
+            return Ok(replaced);
+        }
+        self.finish()
+    }
+
+    /// The constructor's context changes and decode steps, or the state that
+    /// replaced it (a `replace_current` subtable).
+    fn walk_steps(&mut self) -> Result<Option<RuntimeConstructState>> {
         // `constructor` copies out the `&'a CompiledExecutableConstructor`
         // reference itself (a `Copy` type, independent of `self`'s borrow),
         // so the two loops below can iterate `constructor`'s fields by
@@ -750,7 +785,7 @@ impl<'a, 'b> CompiledParserWalker<'a, 'b> {
                                 .replaced_wrapper_patterns
                                 .push((wrapper_absolute_offset, pattern));
                         }
-                        return Ok(sub_state);
+                        return Ok(Some(sub_state));
                     }
                     self.context_register = sub_state.context_register;
                     self.context_known_mask = sub_state.context_known_mask;
@@ -758,6 +793,10 @@ impl<'a, 'b> CompiledParserWalker<'a, 'b> {
             }
         }
 
+        Ok(None)
+    }
+
+    fn finish(mut self) -> Result<RuntimeConstructState> {
         let mut handles = Vec::with_capacity(self.handles.len());
         for opt in &mut self.handles {
             let handle = opt
@@ -1063,7 +1102,16 @@ impl<'a, 'b> CompiledParserWalker<'a, 'b> {
             .get(operand_index)
             .ok_or_else(|| anyhow!("missing handle template {operand_index}"))?
             .clone();
-        let _guard = WalkStackGuard::new(WalkFrame::Operand(operand_index));
+        self.framed(WalkFrame::Operand(operand_index), |this| {
+            this.decode_operand_framed(operand_index, template)
+        })
+    }
+
+    fn decode_operand_framed(
+        &mut self,
+        operand_index: usize,
+        template: crate::compiler::CompiledHandleTemplate,
+    ) -> Result<()> {
         if self.owns_inst_next {
             // Active operand is counted via local construct/cursor progress; keep
             // only *later* operands in unbound_min.
@@ -1861,10 +1909,29 @@ impl<'a, 'b> CompiledParserWalker<'a, 'b> {
         operand_absolute_offset: Option<usize>,
     ) -> Result<RuntimeConstructState> {
         let subtable = self.compiled.subtables.get(table_name);
-        let _guard = WalkStackGuard::new(WalkFrame::Subtable(match subtable {
+        let frame = WalkFrame::Subtable(match subtable {
             Some(subtable) => subtable_shared_name(subtable, table_name),
             None => table_name.into(),
-        }));
+        });
+        self.framed(frame, |this| {
+            this.decode_subtable_framed(
+                subtable,
+                table_name,
+                reloffset,
+                offsetbase,
+                operand_absolute_offset,
+            )
+        })
+    }
+
+    fn decode_subtable_framed(
+        &mut self,
+        subtable: Option<&'a CompiledSubtableDefinition>,
+        table_name: &str,
+        reloffset: Option<i32>,
+        offsetbase: Option<i32>,
+        operand_absolute_offset: Option<usize>,
+    ) -> Result<RuntimeConstructState> {
         let depth = self.depth + 1;
         if depth > MAX_PARSE_DEPTH {
             bail!(
@@ -1933,8 +2000,9 @@ impl<'a, 'b> CompiledParserWalker<'a, 'b> {
             self.strategy,
             &sub_ctx,
             selection,
-            Some(Rc::clone(&self.inst_next_shared)),
+            Some(self.inst_next_shared),
             depth,
+            self.pool,
         )
     }
 }
@@ -2129,9 +2197,29 @@ fn pattern_shift_amount(value: i64) -> Result<u32> {
 }
 
 #[cfg(test)]
+impl<'a, 'b> CompiledParserWalker<'a, 'b, 'static> {
+    /// A root walk with its own scratch and `inst_next` estimate, for tests
+    /// that drive a walker directly. Both are leaked: tests only.
+    fn standalone(
+        compiled: &'a CompiledFrontend,
+        strategy: RuntimeDecodeStrategy,
+        ctx: &'a CompiledInstructionContext<'b>,
+        selection: RuntimeSelection<'a>,
+    ) -> Result<Self> {
+        let pool = Box::leak(Box::default());
+        let estimate = Box::leak(Box::new(InstNextShared::for_root(
+            ctx,
+            selection.constructor,
+        )));
+        Self::new(compiled, strategy, ctx, selection, estimate, true, 0, pool)
+    }
+}
+
+#[cfg(test)]
 mod sleigh_parity_gaps_tests {
     use super::*;
     use crate::compiler::{compile_x86_64_frontend, discovery};
+    use std::rc::Rc;
 
     #[test]
     fn instruction_probe_observation_is_shared_only_with_its_descendants() {
@@ -2173,28 +2261,46 @@ mod sleigh_parity_gaps_tests {
             .unwrap()
             .expect("selected instruction");
         let strategy = RuntimeDecodeStrategy::for_table();
-        let probe_walker =
-            CompiledParserWalker::new(compiled, strategy, &ctx, selection.clone(), None, 0)
-                .unwrap();
-        let estimate = Rc::clone(&probe_walker.inst_next_shared);
-        let probe = probe_walker.walk().expect("original probe");
+        let mut pool = DecodePool::default();
+        let estimate = InstNextShared::for_root(&ctx, selection.constructor);
+        let probe = CompiledParserWalker::new(
+            compiled,
+            strategy,
+            &ctx,
+            selection.clone(),
+            &estimate,
+            true,
+            0,
+            &mut pool,
+        )
+        .unwrap()
+        .walk()
+        .expect("original probe");
         let observed = estimate.observed.get();
         let full_len = probe
             .relative_length
             .max(probe.length.saturating_sub(ctx.cursor));
-        let shared = Rc::new(InstNextShared {
+        let shared = InstNextShared {
             inst_address: ctx.address,
             inst_buf_start: ctx.cursor,
             bound_end: Cell::new(ctx.cursor),
             unbound_min: Cell::new(0),
             root_min_length: Cell::new(full_len),
             observed: Cell::new(false),
-        });
-        let expected =
-            CompiledParserWalker::new(compiled, strategy, &ctx, selection.clone(), Some(shared), 0)
-                .unwrap()
-                .walk()
-                .expect("original second walk");
+        };
+        let expected = CompiledParserWalker::new(
+            compiled,
+            strategy,
+            &ctx,
+            selection.clone(),
+            &shared,
+            false,
+            0,
+            &mut pool,
+        )
+        .unwrap()
+        .walk()
+        .expect("original second walk");
         let actual = bind_instruction(compiled, strategy, &ctx, selection).expect("optimized bind");
         assert_eq!(format!("{actual:?}"), format!("{expected:?}"));
         if !observed {
@@ -2273,10 +2379,61 @@ mod sleigh_parity_gaps_tests {
             "Pool should have received the dropped walker vectors"
         );
 
-        let mut pool_item = DECODE_POOL.with(|p| p.borrow_mut().pop()).unwrap();
+        let pool_item = DECODE_POOL.with(|p| p.borrow_mut().pop()).unwrap();
+        assert!(pool_item.walk_stack.is_empty());
         assert!(
-            pool_item.handles.capacity() > 0,
+            pool_item.frames[0].handles.capacity() > 0,
             "Capacity of handles vector should be preserved"
+        );
+    }
+
+    /// One bind takes one scratch pool from the thread and hands it down to
+    /// every nested walk, each depth reusing its own buffers. Taking and
+    /// returning a pool per walk was thread-local traffic on every
+    /// constructor of every decode.
+    #[test]
+    fn a_bind_takes_one_pool_for_all_its_nested_walks() {
+        let compiled = compile_x86_64_frontend().expect("compile x86-64 frontend");
+        DECODE_POOL.with(|pool| pool.borrow_mut().clear());
+        // mov rax, [rbx + rcx*4 + 0x10]: instruction -> operand tables -> address tables
+        crate::runtime::spine::compiled_table::decode_instruction(
+            &compiled,
+            &[0x48, 0x8b, 0x44, 0x8b, 0x10],
+            0x1000,
+        )
+        .expect("decode mov");
+        let pools = DECODE_POOL.with(|pool| std::mem::take(&mut *pool.borrow_mut()));
+        assert_eq!(pools.len(), 1, "one pool per bind");
+        assert!(
+            pools[0].frames.len() > 2,
+            "nested walks reuse per-depth buffers"
+        );
+        assert!(pools[0].walk_stack.is_empty());
+    }
+
+    /// A bind that fails below the root names the path to the failure: the
+    /// enclosing constructors, operands and tables, outermost first.
+    #[test]
+    fn a_nested_bind_failure_names_its_parser_path() {
+        let compiled = compile_x86_64_frontend().expect("compile x86-64 frontend");
+        let bytes = [
+            0xff, 0xff, 0xff, 0xff, 0x25, 0xc2, 0x8f, 0x06, 0x00, 0x68, 0x01, 0x00,
+        ];
+        let error =
+            crate::runtime::spine::compiled_table::decode_instruction(&compiled, &bytes, 0x40103d)
+                .expect_err("addr64 has no match for these bytes");
+        let text = format!("{error:#}");
+        assert!(
+            text.starts_with("sleigh parser path: constructor(sla:instruction:"),
+            "{text}"
+        );
+        assert!(
+            text.contains("::inc) -> operand(2) -> subtable(m32) -> constructor(sla:m32:"),
+            "{text}"
+        );
+        assert!(
+            text.ends_with("::dword ptr) -> operand(0) -> subtable(Mem): DecodeNoMatch in subtable addr64 at 0x40103e"),
+            "{text}"
         );
     }
 
@@ -2325,13 +2482,11 @@ mod binding_address_witness_tests {
         let selection = candidate_selections(&compiled, &ctx, ctx.address)
             .unwrap()
             .remove(0);
-        let mut walker = CompiledParserWalker::new(
+        let mut walker = CompiledParserWalker::standalone(
             &compiled,
             RuntimeDecodeStrategy::for_table(),
             &ctx,
             selection,
-            None,
-            0,
         )
         .unwrap();
         let (value, witness) = super::super::binding_address_use::capture(|| {
@@ -2351,7 +2506,7 @@ mod binding_address_witness_tests {
 mod operand_expression_borrow_tests {
     use super::*;
 
-    impl<'a, 'b> CompiledParserWalker<'a, 'b> {
+    impl<'a, 'b, 'p> CompiledParserWalker<'a, 'b, 'p> {
         fn eval_operand_value_expression_legacy_owned(
             &mut self,
             operand_index: usize,
@@ -2476,7 +2631,7 @@ mod operand_expression_borrow_tests {
         }
     }
 
-    fn snapshot(walker: &CompiledParserWalker<'_, '_>) -> String {
+    fn snapshot(walker: &CompiledParserWalker<'_, '_, '_>) -> String {
         format!(
             "{:?} {:?} {} {:x} {:x} {:?}",
             walker.handles,
@@ -2496,22 +2651,18 @@ mod operand_expression_borrow_tests {
             .unwrap()
             .expect("selected instruction");
         let count = selection.constructor.constructor_template.handles.len();
-        let mut borrowed = CompiledParserWalker::new(
+        let mut borrowed = CompiledParserWalker::standalone(
             compiled,
             RuntimeDecodeStrategy::for_table(),
             &ctx,
             selection.clone(),
-            None,
-            0,
         )
         .unwrap();
-        let mut owned = CompiledParserWalker::new(
+        let mut owned = CompiledParserWalker::standalone(
             compiled,
             RuntimeDecodeStrategy::for_table(),
             &ctx,
             selection,
-            None,
-            0,
         )
         .unwrap();
         for index in 0..=count {
@@ -2542,13 +2693,11 @@ mod operand_expression_borrow_tests {
             .unwrap();
         let owner = &selection.constructor.constructor_template.handles[0].spec;
         let owners = std::sync::Arc::strong_count(owner);
-        let mut walker = CompiledParserWalker::new(
+        let mut walker = CompiledParserWalker::standalone(
             &compiled,
             RuntimeDecodeStrategy::for_table(),
             &ctx,
             selection,
-            None,
-            0,
         )
         .unwrap();
         let spec = walker.operand_spec_for_expression(0).unwrap();
@@ -2689,13 +2838,11 @@ mod operand_expression_borrow_tests {
         let bytes = [0xaa, 0x11, 0x07, 0x02];
         let ctx = CompiledInstructionContext::parse(&bytes, 0x1000).unwrap();
 
-        let mut walker = CompiledParserWalker::new(
+        let mut walker = CompiledParserWalker::standalone(
             &compiled,
             RuntimeDecodeStrategy::for_table(),
             &ctx,
             selection.clone(),
-            None,
-            0,
         )
         .unwrap();
         // OperandValue evaluation must also read operand 0 at reloffset=2 (0x07), not ctx.cursor=0 (0xaa).
