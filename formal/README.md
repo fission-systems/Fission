@@ -3,10 +3,13 @@
 Research prototype for #1348. Nothing in the product builds or reads this
 directory; ordinary `cargo` builds and the CLI do not need Lean.
 
-- `FissionFormal/PCode.lean` gives a meaning to each node of `fission-dir`'s
-  `PcodeNativeExpr`, the pure fixed-width fragment Verify reconstructs from
-  P-code. It is written to agree with `evaluate_expression`
-  (`crates/fission-dir/src/native.rs`); the agreement is tested, not proved.
+- `FissionFormal/PCode.lean` gives a meaning to each node of `BitExpr`
+  (`crates/fission-dir/src/formal/expr.rs`), the fixed-width integer
+  expressions `formal::lift` builds from straight-line P-code. It is written
+  to agree with `fission-emulator`'s P-code interpreter, the oracle ADR 0021
+  names; the agreement is tested on random programs over every lifted
+  opcode, not proved. The prototype does not use `fission-dir`'s retired
+  `product`/`native` code (ADR 0021).
 - `crates/fission-dir/src/formal.rs` states a claim about two such
   expressions as a Lean *challenge* and checks a proof of it with
   `lake comparator`.

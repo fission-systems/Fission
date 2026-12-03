@@ -7,18 +7,16 @@
 //! other than `~/.elan/bin/lake`.
 
 use super::*;
-use crate::native::evaluate_expression;
-use crate::product::{
-    CandidateSemantics, DirReconstructor, ObservedLocation, PcodeFoundation, PcodeNativeExpr as E,
-    PcodeNativeRegion, PcodeRegionSelection,
-};
+use crate::formal::expr::{BinaryOp, BitExpr as E, Location, lift};
+use fission_emulator::pcode::eval::StepResult;
+use fission_emulator::{Evaluator, MachineState};
 use fission_pcode_ir::pcode::optimizer::OptimizationRules;
-use fission_pcode_ir::{PcodeBasicBlock, PcodeFunction, PcodeOp, PcodeOpcode, Varnode};
+use fission_pcode_ir::{PcodeOp, PcodeOpcode, Varnode};
 use std::collections::BTreeMap;
 use std::sync::Mutex;
 use std::time::Instant;
 
-use PcodeNativeBinaryOp as B;
+use BinaryOp as B;
 
 fn input(index: usize, bits: u32) -> E {
     E::Input { index, bits }
@@ -26,13 +24,8 @@ fn input(index: usize, bits: u32) -> E {
 fn constant(value: u64, bits: u32) -> E {
     E::Constant { value, bits }
 }
-fn bin(op: PcodeNativeBinaryOp, left: E, right: E, bits: u32) -> E {
-    E::Binary {
-        op,
-        left: Box::new(left),
-        right: Box::new(right),
-        bits,
-    }
+fn bin(op: BinaryOp, left: E, right: E, bits: u32) -> E {
+    E::binary(op, left, right, bits)
 }
 fn mask(bits: u32) -> u64 {
     if bits >= 64 {
@@ -48,7 +41,7 @@ fn shift_is_multiply() -> ProofObligation {
         description: "x << 2 == x * 4".into(),
         input_bits: vec![32],
         lhs: bin(B::ShiftLeft, input(0, 32), constant(2, 32), 32),
-        rhs: bin(B::Multiply, input(0, 32), constant(4, 32), 32),
+        rhs: bin(B::Mul, input(0, 32), constant(4, 32), 32),
         artifact_digest: digest(b"shift_is_multiply"),
     }
 }
@@ -62,11 +55,11 @@ fn mixed_boolean_arithmetic() -> ProofObligation {
         input_bits: vec![32, 32],
         lhs: bin(
             B::Add,
-            bin(B::BitXor, x.clone(), y.clone(), 32),
+            bin(B::Xor, x.clone(), y.clone(), 32),
             bin(
-                B::Multiply,
+                B::Mul,
                 constant(2, 32),
-                bin(B::BitAnd, x.clone(), y.clone(), 32),
+                bin(B::And, x.clone(), y.clone(), 32),
                 32,
             ),
             32,
@@ -81,7 +74,7 @@ fn false_claim() -> ProofObligation {
     ProofObligation {
         description: "x | 0x80 == x".into(),
         input_bits: vec![8],
-        lhs: bin(B::BitOr, input(0, 8), constant(0x80, 8), 8),
+        lhs: bin(B::Or, input(0, 8), constant(0x80, 8), 8),
         rhs: input(0, 8),
         artifact_digest: digest(b"false_claim"),
     }
@@ -180,18 +173,6 @@ fn export_refuses_what_it_cannot_state() {
     };
     let cases = [
         (
-            with(
-                E::Unary {
-                    op: crate::product::PcodeNativeUnaryOp::PopCount,
-                    value: Box::new(input(0, 32)),
-                    bits: 32,
-                },
-                input(0, 32),
-                vec![32],
-            ),
-            ExportError::Unsupported("PopCount"),
-        ),
-        (
             with(input(0, 32), input(0, 32), vec![0]),
             ExportError::WidthRange(0),
         ),
@@ -266,7 +247,7 @@ fn a_stale_manifest_is_reported_before_any_tool_runs() {
     assert_eq!(checker.check(&moved, &manifest, &solution), Verdict::Stale);
 
     let mut changed = obligation.clone();
-    changed.rhs = bin(B::Multiply, input(0, 32), constant(5, 32), 32);
+    changed.rhs = bin(B::Mul, input(0, 32), constant(5, 32), 32);
     assert_eq!(
         checker.check(&changed, &manifest, &solution),
         Verdict::Stale
@@ -394,87 +375,129 @@ impl Rng {
     }
 }
 
-/// Widths the generator uses: byte widths as Verify produces them, plus the
-/// 1-bit width of comparisons and an odd width to exercise the masks.
-const WIDTHS: [u32; 6] = [1, 7, 8, 16, 32, 64];
+/// Every opcode [`lift`] admits; the random programs use each of them.
+const LIFTED_OPCODES: [PcodeOpcode; 27] = [
+    PcodeOpcode::Copy,
+    PcodeOpcode::IntAdd,
+    PcodeOpcode::IntSub,
+    PcodeOpcode::IntMult,
+    PcodeOpcode::IntAnd,
+    PcodeOpcode::IntOr,
+    PcodeOpcode::IntXor,
+    PcodeOpcode::IntEqual,
+    PcodeOpcode::IntNotEqual,
+    PcodeOpcode::IntLess,
+    PcodeOpcode::IntLessEqual,
+    PcodeOpcode::IntSLess,
+    PcodeOpcode::IntSLessEqual,
+    PcodeOpcode::IntLeft,
+    PcodeOpcode::IntRight,
+    PcodeOpcode::IntZExt,
+    PcodeOpcode::IntSExt,
+    PcodeOpcode::SubPiece,
+    PcodeOpcode::IntNegate,
+    PcodeOpcode::Int2Comp,
+    PcodeOpcode::BoolNegate,
+    PcodeOpcode::BoolAnd,
+    PcodeOpcode::BoolOr,
+    PcodeOpcode::BoolXor,
+    PcodeOpcode::IntCarry,
+    PcodeOpcode::IntSCarry,
+    PcodeOpcode::IntSBorrow,
+];
 
-/// A random well-formed expression of `bits` bits.
-fn random_expr(rng: &mut Rng, bits: u32, depth: u32, inputs: &mut Vec<u32>) -> E {
-    if depth == 0 || rng.below(4) == 0 {
-        let existing: Vec<usize> = (0..inputs.len()).filter(|&i| inputs[i] == bits).collect();
-        return if rng.below(2) == 0 && (!existing.is_empty() || inputs.len() < 3) {
-            let index = if existing.is_empty() || (inputs.len() < 3 && rng.below(3) == 0) {
-                inputs.push(bits);
-                inputs.len() - 1
-            } else {
-                existing[rng.below(existing.len() as u64) as usize]
-            };
-            input(index, bits)
+const SIZES: [u32; 4] = [1, 2, 4, 8];
+
+/// Registers of a random program: each slot has one size, so no two
+/// locations overlap.
+struct Registers(Vec<Varnode>);
+
+impl Registers {
+    fn fresh(&mut self, size: u32) -> Varnode {
+        let r = register(0x100 + 0x10 * self.0.len() as u64, size);
+        self.0.push(r.clone());
+        r
+    }
+    /// A register of `size` bytes, existing or new.
+    fn register(&mut self, rng: &mut Rng, size: u32) -> Varnode {
+        let existing: Vec<Varnode> = self.0.iter().filter(|r| r.size == size).cloned().collect();
+        if existing.is_empty() || rng.below(3) == 0 {
+            self.fresh(size)
         } else {
-            constant(rng.value(bits), bits)
-        };
+            existing[rng.below(existing.len() as u64) as usize].clone()
+        }
     }
-    let d = depth - 1;
-    match rng.below(4) {
-        0 => {
-            let op = rng.pick(&[
-                B::Add,
-                B::Subtract,
-                B::Multiply,
-                B::BitAnd,
-                B::BitOr,
-                B::BitXor,
-            ]);
-            bin(
-                op,
-                random_expr(rng, bits, d, inputs),
-                random_expr(rng, bits, d, inputs),
-                bits,
-            )
+    /// An operand of `size` bytes: a register or a constant.
+    fn operand(&mut self, rng: &mut Rng, size: u32) -> Varnode {
+        if rng.below(4) == 0 {
+            Varnode::constant(rng.value(size * 8) as i64, size)
+        } else {
+            self.register(rng, size)
         }
-        1 => {
-            let op = rng.pick(&[
-                B::Equal,
-                B::NotEqual,
-                B::UnsignedLess,
-                B::UnsignedLessEqual,
-                B::SignedLess,
-                B::SignedLessEqual,
-            ]);
-            let w = rng.pick(&WIDTHS);
-            bin(
-                op,
-                random_expr(rng, w, d, inputs),
-                random_expr(rng, w, d, inputs),
-                bits,
-            )
-        }
-        2 => {
-            let op = rng.pick(&[B::ShiftLeft, B::ShiftRightLogical]);
-            let w = rng.pick(&WIDTHS);
-            let count = if rng.below(2) == 0 {
-                constant(rng.below(u64::from(bits) + 3), w)
-            } else {
-                random_expr(rng, w, d, inputs)
-            };
-            bin(op, random_expr(rng, bits, d, inputs), count, bits)
-        }
-        _ => {
-            let w = rng.pick(&WIDTHS);
-            let op = match rng.below(3) {
-                0 => PcodeNativeConvertOp::ZeroExtend,
-                1 => PcodeNativeConvertOp::SignExtend,
-                _ => PcodeNativeConvertOp::Truncate {
-                    lsb_bits: rng.below(u64::from(w) + 2) as u32,
-                },
-            };
-            E::Convert {
-                op,
-                value: Box::new(random_expr(rng, w, d, inputs)),
-                bits,
+    }
+}
+
+/// A random straight-line program in the lifted fragment, and the register
+/// its last operation writes.
+fn random_program(rng: &mut Rng, length: usize) -> (Vec<PcodeOp>, Varnode) {
+    let mut regs = Registers(Vec::new());
+    let mut ops = Vec::new();
+    let mut output = None;
+    for _ in 0..length {
+        let opcode = rng.pick(&LIFTED_OPCODES);
+        let s = rng.pick(&SIZES);
+        let t = rng.pick(&SIZES);
+        let (inputs, out_size) = match opcode {
+            PcodeOpcode::Copy | PcodeOpcode::IntNegate | PcodeOpcode::Int2Comp => {
+                (vec![regs.operand(rng, s)], s)
             }
-        }
+            PcodeOpcode::IntLeft | PcodeOpcode::IntRight => {
+                let count = if rng.below(2) == 0 {
+                    Varnode::constant(rng.below(u64::from(s * 8) + 3) as i64, t)
+                } else {
+                    regs.operand(rng, t)
+                };
+                (vec![regs.operand(rng, s), count], s)
+            }
+            PcodeOpcode::IntZExt | PcodeOpcode::IntSExt => {
+                let (lo, hi) = (s.min(t), s.max(t));
+                (vec![regs.operand(rng, lo)], hi)
+            }
+            PcodeOpcode::SubPiece => {
+                let (lo, hi) = (s.min(t), s.max(t));
+                let offset = rng.below(u64::from(hi) + 1) as i64;
+                (
+                    vec![regs.operand(rng, hi), Varnode::constant(offset, 4)],
+                    lo,
+                )
+            }
+            PcodeOpcode::BoolNegate => (vec![regs.operand(rng, 1)], 1),
+            PcodeOpcode::BoolAnd | PcodeOpcode::BoolOr | PcodeOpcode::BoolXor => {
+                (vec![regs.operand(rng, 1), regs.operand(rng, 1)], 1)
+            }
+            PcodeOpcode::IntEqual
+            | PcodeOpcode::IntNotEqual
+            | PcodeOpcode::IntLess
+            | PcodeOpcode::IntLessEqual
+            | PcodeOpcode::IntSLess
+            | PcodeOpcode::IntSLessEqual
+            | PcodeOpcode::IntCarry
+            | PcodeOpcode::IntSCarry
+            | PcodeOpcode::IntSBorrow => (vec![regs.operand(rng, s), regs.operand(rng, s)], 1),
+            _ => (vec![regs.operand(rng, s), regs.operand(rng, s)], s),
+        };
+        let out = regs.register(rng, out_size);
+        ops.push(PcodeOp {
+            seq_num: ops.len() as u32,
+            opcode,
+            address: 0x401000,
+            output: Some(out.clone()),
+            inputs,
+            asm_mnemonic: None,
+        });
+        output = Some(out);
     }
+    (ops, output.expect("length is at least 1"))
 }
 
 const VALUE_SPACE: u64 = 2;
@@ -489,66 +512,103 @@ fn register(offset: u64, size: u32) -> Varnode {
     }
 }
 
-/// Verify's reconstruction of the single operation `op`.
-fn reconstruct(op: &PcodeOp) -> Result<PcodeNativeRegion, String> {
-    let out = op.output.clone().ok_or("no output")?;
-    let function = PcodeFunction {
-        blocks: vec![PcodeBasicBlock {
-            index: 0,
-            start_address: 0x401000,
-            successors: Vec::new(),
-            ops: vec![op.clone()],
-        }],
-    };
-    let selection = PcodeRegionSelection {
-        block_index: 0,
-        first_op: 0,
-        op_count: 1,
-        output: ObservedLocation {
-            space_id: out.space_id,
-            offset: out.offset,
-            size: out.size,
-        },
-    };
-    let foundation = PcodeFoundation::new(0x401000, function).map_err(|e| e.to_string())?;
-    let candidates = crate::native::PcodeNativeReconstructor::new(selection, [VALUE_SPACE])
-        .reconstruct(&foundation)
-        .map_err(|e| e.to_string())?;
-    match candidates.into_iter().next().map(|c| c.semantics) {
-        Some(CandidateSemantics::PcodeNativeRegion(region)) => Ok(region),
-        other => Err(format!("unexpected candidate {other:?}")),
+/// A one-byte operation writing the register at 0x40.
+fn byte_op(opcode: PcodeOpcode, inputs: Vec<Varnode>) -> PcodeOp {
+    PcodeOp {
+        seq_num: 0,
+        opcode,
+        address: 0x401000,
+        output: Some(register(0x40, 1)),
+        inputs,
+        asm_mnemonic: None,
     }
 }
 
-/// Renumber `expr`'s inputs through `map`.
-fn renumber(expr: &E, map: &[usize]) -> E {
-    match expr {
-        E::Input { index, bits } => input(map[*index], *bits),
-        E::Constant { .. } => expr.clone(),
-        E::Binary {
-            op,
-            left,
-            right,
-            bits,
-        } => bin(*op, renumber(left, map), renumber(right, map), *bits),
-        E::Convert { op, value, bits } => E::Convert {
-            op: *op,
-            value: Box::new(renumber(value, map)),
-            bits: *bits,
-        },
-        E::Unary { op, value, bits } => E::Unary {
-            op: *op,
-            value: Box::new(renumber(value, map)),
-            bits: *bits,
-        },
+/// The value `ops` leave in `output`, lifted.
+fn lift_ops(ops: &[PcodeOp], output: &Varnode) -> Result<Lifted, String> {
+    lift(ops, &[VALUE_SPACE], Location::of(output)).map_err(|e| e.to_string())
+}
+
+/// `fission-emulator`'s P-code interpreter: the oracle ADR 0021 names. One
+/// machine serves many runs; every run writes all its inputs first, and a
+/// straight-line program writes every other location before reading it.
+pub(super) struct Machine {
+    state: MachineState,
+    solver: fission_solver::Solver,
+}
+
+impl Machine {
+    pub(super) fn new() -> Self {
+        Self {
+            state: MachineState::new(),
+            solver: fission_solver::Solver::new(),
+        }
     }
+
+    /// What the interpreter leaves in `output` after running `ops` with
+    /// `inputs` holding `values`.
+    pub(super) fn run(
+        &mut self,
+        ops: &[PcodeOp],
+        inputs: &[Location],
+        values: &[u64],
+        output: Location,
+    ) -> Result<u64, String> {
+        for (location, value) in inputs.iter().zip(values) {
+            let bytes = value.to_le_bytes();
+            self.state
+                .write_space(
+                    location.space_id,
+                    location.offset,
+                    &bytes[..location.size as usize],
+                )
+                .map_err(|e| e.to_string())?;
+        }
+        let mut evaluator = Evaluator::concrete(&mut self.state, &mut self.solver);
+        for op in ops {
+            match evaluator.step(op).map_err(|e| e.to_string())? {
+                StepResult::Next => {}
+                _ => return Err(format!("{:?} changed control flow", op.opcode)),
+            }
+            if let Some(opcode) = evaluator.unimplemented {
+                return Err(format!("the interpreter does not implement {opcode:?}"));
+            }
+        }
+        let bytes = self
+            .state
+            .read_space(output.space_id, output.offset, output.size as usize)
+            .map_err(|e| e.to_string())?;
+        Ok(bytes
+            .iter()
+            .enumerate()
+            .fold(0, |v, (i, b)| v | (u64::from(*b) << (i * 8))))
+    }
+}
+
+/// [`Machine::run`] on a fresh machine.
+pub(super) fn execute(
+    ops: &[PcodeOp],
+    inputs: &[Location],
+    values: &[u64],
+    output: Location,
+) -> Result<u64, String> {
+    Machine::new().run(ops, inputs, values, output)
 }
 
 /// The obligation that `rewritten` computes what `original` computes, both
-/// reconstructed by Verify. The two share input numbering by location.
+/// lifted from P-code. The two share input numbering by location.
 fn rewrite_obligation(original: &PcodeOp, rewritten: &PcodeOp) -> Result<ProofObligation, String> {
-    let before = reconstruct(original)?;
-    let after = reconstruct(rewritten)?;
+    let before = lift_ops(
+        std::slice::from_ref(original),
+        original.output.as_ref().ok_or("no output")?,
+    )?;
+    let after = lift_ops(
+        std::slice::from_ref(rewritten),
+        rewritten.output.as_ref().ok_or("no output")?,
+    )?;
+    if before.output != after.output {
+        return Err("the rewrite writes another location".into());
+    }
     let map = after
         .inputs
         .iter()
@@ -556,8 +616,8 @@ fn rewrite_obligation(original: &PcodeOp, rewritten: &PcodeOp) -> Result<ProofOb
             before
                 .inputs
                 .iter()
-                .position(|b| b.location() == input.location())
-                .ok_or_else(|| format!("rewrite reads {} which the original does not", input.name))
+                .position(|b| b == input)
+                .ok_or_else(|| format!("rewrite reads {input:?} which the original does not"))
         })
         .collect::<Result<Vec<_>, _>>()?;
     let artifact = format!("{original:?} => {rewritten:?}");
@@ -566,9 +626,9 @@ fn rewrite_obligation(original: &PcodeOp, rewritten: &PcodeOp) -> Result<ProofOb
             "OptimizationRules::try_optimize: {:?} => {:?}",
             original.opcode, rewritten.opcode
         ),
-        input_bits: before.inputs.iter().map(|i| i.size() * 8).collect(),
-        lhs: before.expression,
-        rhs: renumber(&after.expression, &map),
+        input_bits: before.inputs.iter().map(|i| i.size * 8).collect(),
+        lhs: before.expr,
+        rhs: after.expr.renumber(&map),
         artifact_digest: digest(artifact.as_bytes()),
     })
 }
@@ -694,13 +754,24 @@ fn optimizer_rewrites() -> (Vec<(Rewrite, ProofObligation)>, BTreeMap<String, us
     (out, skipped)
 }
 
-/// Exhaustive at small widths, sampled otherwise: a counterexample if the
-/// evaluator finds one.
-fn counterexample(obligation: &ProofObligation, rng: &mut Rng) -> Option<Vec<u64>> {
-    let total: u32 = obligation.input_bits.iter().sum();
-    let check = |values: &[u64]| {
-        evaluate_expression(&obligation.lhs, values) != evaluate_expression(&obligation.rhs, values)
+/// Exhaustive at small widths, sampled otherwise: inputs on which the
+/// emulator's interpreter runs the two sides of `rewrite` to different
+/// values, if it finds any.
+fn counterexample(
+    rewrite: &Rewrite,
+    obligation: &ProofObligation,
+    rng: &mut Rng,
+) -> Option<Vec<u64>> {
+    let original = std::slice::from_ref(&rewrite.original);
+    let rewritten = std::slice::from_ref(&rewrite.rewritten);
+    let output = Location::of(rewrite.original.output.as_ref()?);
+    let inputs = lift(original, &[VALUE_SPACE], output).ok()?.inputs;
+    let mut machine = Machine::new();
+    let mut check = |values: &[u64]| {
+        machine.run(original, &inputs, values, output)
+            != machine.run(rewritten, &inputs, values, output)
     };
+    let total: u32 = obligation.input_bits.iter().sum();
     if total <= 16 {
         for packed in 0u64..(1u64 << total) {
             let mut shift = 0;
@@ -746,7 +817,7 @@ fn the_optimizer_corpus_is_stable_and_states_cleanly() {
     let mut rng = Rng(0x1348);
     let refuted: Vec<_> = rewrites
         .iter()
-        .filter_map(|(r, o)| counterexample(o, &mut rng).map(|cx| (r.original.clone(), cx)))
+        .filter_map(|(r, o)| counterexample(r, o, &mut rng).map(|cx| (r.original.clone(), cx)))
         .collect();
     eprintln!(
         "optimizer corpus: {} rewrites stated, {} refuted by the evaluator, skipped {skipped:?}",
@@ -755,6 +826,137 @@ fn the_optimizer_corpus_is_stable_and_states_cleanly() {
     );
     for (op, cx) in &refuted {
         eprintln!("  refuted: {:?} {:?} at {cx:x?}", op.opcode, op.inputs);
+    }
+}
+
+#[test]
+fn lift_follows_definitions_and_shares_inputs() {
+    // t = x + 1; out = t * x: x is read twice but is one input.
+    let x = register(0x10, 4);
+    let t = register(0x20, 4);
+    let out = register(0x30, 4);
+    let op = |opcode, inputs: Vec<Varnode>, output: &Varnode| PcodeOp {
+        seq_num: 0,
+        opcode,
+        address: 0x401000,
+        output: Some(output.clone()),
+        inputs,
+        asm_mnemonic: None,
+    };
+    let ops = [
+        op(
+            PcodeOpcode::IntAdd,
+            vec![x.clone(), Varnode::constant(1, 4)],
+            &t,
+        ),
+        op(PcodeOpcode::IntMult, vec![t.clone(), x.clone()], &out),
+    ];
+    let lifted = lift_ops(&ops, &out).unwrap();
+    assert_eq!(lifted.inputs, vec![Location::of(&x)]);
+    assert_eq!(
+        lifted.expr,
+        bin(
+            B::Mul,
+            bin(B::Add, input(0, 32), constant(1, 32), 32),
+            input(0, 32),
+            32
+        )
+    );
+    for values in [[0u64], [7], [0xffff_ffff]] {
+        let expected = (values[0].wrapping_add(1).wrapping_mul(values[0])) & mask(32);
+        assert_eq!(
+            execute(&ops, &lifted.inputs, &values, lifted.output),
+            Ok(expected)
+        );
+    }
+}
+
+#[test]
+fn lift_refuses_what_is_outside_the_fragment() {
+    let x = register(0x10, 4);
+    let out = register(0x30, 4);
+    let op = |opcode, inputs: Vec<Varnode>, output: Varnode| PcodeOp {
+        seq_num: 0,
+        opcode,
+        address: 0x401000,
+        output: Some(output),
+        inputs,
+        asm_mnemonic: None,
+    };
+    let memory = Varnode {
+        space_id: 1,
+        ..x.clone()
+    };
+    let refusal = |ops: &[PcodeOp], output: &Varnode| lift_ops(ops, output).unwrap_err();
+    let cases: Vec<(Vec<PcodeOp>, Varnode, &str)> = vec![
+        (
+            vec![op(PcodeOpcode::PopCount, vec![x.clone()], out.clone())],
+            out.clone(),
+            "PopCount is not in the fragment",
+        ),
+        (
+            vec![op(
+                PcodeOpcode::IntSRight,
+                vec![x.clone(), x.clone()],
+                out.clone(),
+            )],
+            out.clone(),
+            "IntSRight is not in the fragment",
+        ),
+        (
+            vec![op(PcodeOpcode::Copy, vec![memory], out.clone())],
+            out.clone(),
+            "space 1 is not a value space",
+        ),
+        (
+            vec![
+                op(PcodeOpcode::Copy, vec![register(0x12, 2)], out.clone()),
+                op(PcodeOpcode::Copy, vec![x.clone()], register(0x40, 4)),
+            ],
+            out.clone(),
+            "overlap",
+        ),
+        (
+            vec![op(
+                PcodeOpcode::IntAdd,
+                vec![x.clone(), register(0x20, 2)],
+                out.clone(),
+            )],
+            out.clone(),
+            "operand sizes differ",
+        ),
+        (
+            vec![op(PcodeOpcode::IntZExt, vec![x.clone()], register(0x40, 2))],
+            register(0x40, 2),
+            "extension narrows",
+        ),
+        (
+            vec![op(
+                PcodeOpcode::SubPiece,
+                vec![x.clone(), x.clone()],
+                register(0x40, 2),
+            )],
+            register(0x40, 2),
+            "SUBPIECE offset is not a constant",
+        ),
+        (
+            vec![op(
+                PcodeOpcode::Copy,
+                vec![register(0x50, 16)],
+                register(0x70, 16),
+            )],
+            register(0x70, 16),
+            "outside 1..=8 bytes",
+        ),
+        (
+            vec![op(PcodeOpcode::Copy, vec![x.clone()], out.clone())],
+            register(0x80, 4),
+            "no op writes the output",
+        ),
+    ];
+    for (ops, output, expected) in cases {
+        let message = refusal(&ops, &output).to_string();
+        assert!(message.contains(expected), "{expected}: got {message}");
     }
 }
 
@@ -809,26 +1011,33 @@ fn run_lean(checker: &LeanChecker, source: &str) -> (bool, String) {
     )
 }
 
-/// The library's meaning agrees with `evaluate_expression`, checked by the
-/// kernel (`decide`) on random expressions and inputs. Seeded wrong
+/// The lifted expressions mean in Lean what `fission-emulator`'s P-code
+/// interpreter computes: random straight-line programs over every lifted
+/// opcode are run in the interpreter, and the kernel (`decide`) checks the
+/// Lean term at the same inputs gives the same value. Seeded wrong
 /// expectations show the check is not vacuous: each must fail, and nothing
 /// else may.
 #[test]
 #[ignore = "needs Lean 4.36 (formal/README.md)"]
-fn lean_semantics_agree_with_the_evaluator() {
+fn lean_semantics_agree_with_the_emulator() {
     let checker = require_lean();
     let mut rng = Rng(0x5eed_1348);
     let mut source = String::from("import FissionFormal\n\nnamespace Fission.Correspondence\n\n");
     let mut wrong = Vec::new();
+    let mut seen = std::collections::BTreeSet::new();
     let cases = 4000;
     let mut line_of_case = BTreeMap::new();
     for case in 0..cases {
-        let bits = rng.pick(&WIDTHS);
-        let mut inputs = Vec::new();
-        let depth = 1 + rng.below(4) as u32;
-        let expr = random_expr(&mut rng, bits, depth, &mut inputs);
+        let length = 1 + rng.below(5) as usize;
+        let (ops, out) = random_program(&mut rng, length);
+        seen.extend(ops.iter().map(|op| format!("{:?}", op.opcode)));
+        let lifted = lift_ops(&ops, &out).expect("generated programs are in the fragment");
+        let (expr, bits) = (lifted.expr, out.size * 8);
+        let inputs: Vec<u32> = lifted.inputs.iter().map(|l| l.size * 8).collect();
         let values: Vec<u64> = inputs.iter().map(|&b| rng.value(b)).collect();
-        let mut expected = evaluate_expression(&expr, &values);
+        let mut expected = execute(&ops, &lifted.inputs, &values, lifted.output)
+            .expect("the emulator runs it")
+            & mask(bits);
         if case % 100 == 7 {
             expected = (expected ^ 1) & mask(bits);
             wrong.push(case);
@@ -871,6 +1080,7 @@ fn lean_semantics_agree_with_the_evaluator() {
         failed.len(),
         started.elapsed().as_secs_f64()
     );
+    assert_eq!(seen.len(), LIFTED_OPCODES.len(), "opcodes used: {seen:?}");
     assert_eq!(failed, wrong, "{output}");
     assert_eq!(errors, wrong.len(), "{output}");
 }
@@ -1011,7 +1221,18 @@ fn the_checker_accepts_proofs_and_refuses_everything_else() {
             prover.name()
         );
     }
-    assert_eq!(counterexample(&false_claim, &mut Rng(1)), Some(vec![0]));
+    let x = register(0x10, 1);
+    let false_rewrite = Rewrite {
+        original: byte_op(
+            PcodeOpcode::IntOr,
+            vec![x.clone(), Varnode::constant(0x80, 1)],
+        ),
+        rewritten: byte_op(PcodeOpcode::Copy, vec![x]),
+    };
+    assert_eq!(
+        counterexample(&false_rewrite, &false_claim, &mut Rng(1)),
+        Some(vec![0])
+    );
 
     // A solution that never finishes building.
     let spinning = LeanChecker {
@@ -1085,7 +1306,7 @@ fn optimizer_rewrites_through_the_checker() {
                         break;
                     };
                     let challenge = export_challenge(obligation).unwrap();
-                    let refuted = counterexample(obligation, &mut rng);
+                    let refuted = counterexample(rewrite, obligation, &mut rng);
                     let t = Instant::now();
                     let kernel = verdict_of(checker, obligation, &Prover::Kernel.solve(&challenge));
                     let kernel_seconds = t.elapsed().as_secs_f64();
@@ -1206,7 +1427,7 @@ fn optimizer_rewrites_through_the_checker() {
 }
 
 /// `refute` states that the two sides differ at `values`; the kernel
-/// decides it from the Lean definitions, independently of the evaluator
+/// decides it from the Lean definitions, independently of the emulator
 /// that found the values.
 fn refutation(challenge: &Challenge, obligation: &ProofObligation, values: &[u64]) -> String {
     let head = &challenge.source[..challenge.source.find("theorem obligation").unwrap()];
@@ -1220,7 +1441,7 @@ fn refutation(challenge: &Challenge, obligation: &ProofObligation, values: &[u64
 
 /// Wrong rewrites: real optimizer output with a defect put in, and one the
 /// optimizer makes that holds only for P-code booleans. None is accepted,
-/// and each counterexample the evaluator finds is reproduced by Lean's
+/// and each counterexample the emulator finds is reproduced by Lean's
 /// kernel from the library's definitions.
 #[test]
 #[ignore = "needs Lean 4.36 (formal/README.md)"]
@@ -1269,6 +1490,12 @@ fn wrong_rewrites_are_refused_and_their_counterexamples_reproduced() {
     ];
     for (name, (original, rewritten)) in cases {
         let obligation = rewrite_obligation(&original, &rewritten).expect(name);
+        let output = Location::of(original.output.as_ref().unwrap());
+        let inputs = lift(std::slice::from_ref(&original), &[VALUE_SPACE], output)
+            .unwrap()
+            .inputs;
+        let run =
+            |ops: &PcodeOp, vs: &[u64]| execute(std::slice::from_ref(ops), &inputs, vs, output);
         let challenge = export_challenge(&obligation).unwrap();
         for prover in [Prover::Kernel, Prover::NativeBitBlast] {
             let verdict = verdict_of(&checker, &obligation, &prover.solve(&challenge));
@@ -1278,17 +1505,19 @@ fn wrong_rewrites_are_refused_and_their_counterexamples_reproduced() {
                 prover.name()
             );
         }
-        let values = counterexample(&obligation, &mut Rng(7))
-            .unwrap_or_else(|| panic!("{name}: the evaluator finds no counterexample"));
+        let rewrite = Rewrite {
+            original: original.clone(),
+            rewritten: rewritten.clone(),
+        };
+        let values = counterexample(&rewrite, &obligation, &mut Rng(7))
+            .unwrap_or_else(|| panic!("{name}: the emulator finds no counterexample"));
         let (ok, output) = run_lean(&checker, &refutation(&challenge, &obligation, &values));
         assert!(ok && !output.contains("error"), "{name}: {output}");
         // And the refutation is not vacuous: at a point where the sides
         // agree (if there is one), the same check fails.
         if let Some(agree) = (0..=0xffu64)
             .map(|v| vec![v; obligation.input_bits.len()])
-            .find(|vs| {
-                evaluate_expression(&obligation.lhs, vs) == evaluate_expression(&obligation.rhs, vs)
-            })
+            .find(|vs| run(&original, vs) == run(&rewritten, vs))
         {
             let (ok, _) = run_lean(&checker, &refutation(&challenge, &obligation, &agree));
             assert!(
