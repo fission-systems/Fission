@@ -40,7 +40,7 @@ Do **not** copy RetDec logic into production paths to “paper over” semantic 
 
 | Item | Location | Upstream | License (summary) | Runtime vs reference |
 |------|-----------|----------|-------------------|----------------------|
-| DiE database / rules (subtree) | [`utils/signatures/die/detect-it-easy/`](./utils/signatures/die/detect-it-easy/) | [Detect It Easy](https://github.com/horsicq/Detect-It-Easy) | MIT (see bundled [`LICENSE`](./utils/signatures/die/detect-it-easy/LICENSE)) | **Runtime detector resource** where integrated; treat as versioned corpus data. |
+| DiE database / rules (subtree) | [`crates/fission-resources/data/signatures/die/detect-it-easy/`](./crates/fission-resources/data/signatures/die/detect-it-easy/) | [Detect It Easy](https://github.com/horsicq/Detect-It-Easy) | MIT (see bundled [`LICENSE`](./crates/fission-resources/data/signatures/die/detect-it-easy/LICENSE)) | **Runtime detector resource** where integrated; treat as versioned corpus data. |
 
 **Update procedure:** Refresh the subtree from upstream, re-run signature/die integration tests if present, and note the upstream tag or commit in the PR.
 

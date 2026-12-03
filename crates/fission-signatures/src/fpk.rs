@@ -185,6 +185,16 @@ impl FpkReader {
         Self::from_backing(Backing::Mapped(map))
     }
 
+    /// A resource that is either a file in a bundle or embedded in the binary.
+    pub fn open_resource(file: &fission_core::resources::ResourceFile) -> Result<Self, FpkError> {
+        match file {
+            fission_core::resources::ResourceFile::File(path) => Self::open(path),
+            fission_core::resources::ResourceFile::Embedded { bytes, .. } => {
+                Self::from_static(bytes)
+            }
+        }
+    }
+
     /// A pack compiled into the binary, read where it lies.
     ///
     /// Held to the same checks as [`FpkReader::open`]: being embedded says
@@ -1300,7 +1310,17 @@ mod tests {
                 }
             }
         }
-        assert!(opened > 200, "only {opened} packs found");
+        assert!(opened > 200, "only {opened} packs found on disk");
+        let mut embedded = 0usize;
+        for file in fission_core::resources::embedded_files() {
+            if file.file_name().ends_with(".fpk") {
+                if let Err(e) = FpkReader::open_resource(&file) {
+                    panic!("{}: {e}", file.describe());
+                }
+                embedded += 1;
+            }
+        }
+        assert!(embedded > 30, "only {embedded} embedded packs");
     }
 
     #[test]
@@ -1805,7 +1825,23 @@ mod tests {
                 checked += 1;
             }
         }
-        assert!(checked > 200, "only {checked} packs found");
+        assert!(checked > 200, "only {checked} packs found on disk");
+        let mut embedded = 0usize;
+        for file in fission_core::resources::embedded_files() {
+            if !file.file_name().ends_with(".fpk") {
+                continue;
+            }
+            let reader = FpkReader::open_resource(&file)
+                .unwrap_or_else(|e| panic!("{}: {e}", file.describe()));
+            reader
+                .verify_digests()
+                .unwrap_or_else(|e| panic!("{}: {e}", file.describe()));
+            reader
+                .read_all()
+                .unwrap_or_else(|e| panic!("{}: {e}", file.describe()));
+            embedded += 1;
+        }
+        assert!(embedded > 30, "only {embedded} embedded packs");
     }
 
     #[test]

@@ -338,17 +338,46 @@ fn push_probe(out: &mut Vec<ResourceRootProbe>, kind: &str, path: PathBuf) {
 pub fn resource_status_snapshot(build: BuildIdentity) -> ResourceStatusSnapshot {
     let cfg = PathConfig::detect();
     let roots = probe_resource_root_candidates();
-    let die_pe = cfg.get_die_signatures_path();
-    let die_corpus_present = cfg.die_dir.as_ref().is_some_and(|p| p.exists()) || die_pe.is_some();
-    let win_api = cfg.get_win_api_signatures_path();
-    let clib = cfg.get_generic_clib_signatures_path();
-    let clib64 = cfg.get_generic_clib_64_signatures_path();
-    let mac = cfg.get_mac_osx_signatures_path();
+    let provider = crate::resources::ResourceProvider::from_paths(cfg.clone());
+    // A file the configuration resolves, else the copy compiled into the binary.
+    let either = |found: Option<PathBuf>, rel: &str| -> Option<String> {
+        found
+            .map(|p| path_display(&p))
+            .or_else(|| provider.signature_file(rel).map(|f| f.describe()))
+    };
+    let die_pe = either(cfg.get_die_signatures_path(), "die/pe_signatures.json");
+    let die_corpus_present = cfg.die_dir.as_ref().is_some_and(|p| p.exists())
+        || die_pe.is_some()
+        || provider
+            .signature_file("die/detect-it-easy/die_signatures.fpk")
+            .is_some();
+    let win_api = either(
+        cfg.get_win_api_signatures_path(),
+        "typeinfo/win32/win_api_signatures.fpk",
+    );
+    let clib = either(
+        cfg.get_generic_clib_signatures_path(),
+        "typeinfo/generic/generic_clib_signatures.fpk",
+    );
+    let clib64 = either(
+        cfg.get_generic_clib_64_signatures_path(),
+        "typeinfo/generic/generic_clib_64_signatures.fpk",
+    );
+    let mac = either(
+        cfg.get_mac_osx_signatures_path(),
+        "typeinfo/mac_10.9/mac_osx_signatures.fpk",
+    );
+    let win32_typeinfo_dir = cfg.gdt_dir.as_ref().map(path_display).or_else(|| {
+        win_api
+            .as_ref()
+            .map(|_| "embedded:signatures/typeinfo/win32".to_owned())
+    });
     let resources = ResourceAvailability {
         signatures_base: cfg.signatures_base.as_ref().map(path_display),
         workspace_root: cfg.workspace_root.as_ref().map(path_display),
-        win32_typeinfo_dir: cfg.gdt_dir.as_ref().map(path_display),
-        win32_typeinfo_present: cfg.gdt_dir.as_ref().is_some_and(|p| p.exists()),
+        win32_typeinfo_present: cfg.gdt_dir.as_ref().is_some_and(|p| p.exists())
+            || win32_typeinfo_dir.is_some(),
+        win32_typeinfo_dir,
         fid_dir: cfg.fid_dir.as_ref().map(path_display),
         fid_present: cfg.fid_dir.as_ref().is_some_and(|p| p.exists()),
         fidb_java_dir: cfg.fidb_java_dir.as_ref().map(path_display),
@@ -357,16 +386,16 @@ pub fn resource_status_snapshot(build: BuildIdentity) -> ResourceStatusSnapshot 
         die_corpus_present,
         patterns_dir: cfg.patterns_dir.as_ref().map(path_display),
         patterns_present: cfg.patterns_dir.as_ref().is_some_and(|p| p.exists()),
-        die_pe_signatures_json: die_pe.as_ref().map(path_display),
         die_pe_json_present: die_pe.is_some(),
-        win_api_pipe_text: win_api.as_ref().map(path_display),
+        die_pe_signatures_json: die_pe,
         win_api_pipe_text_present: win_api.is_some(),
-        generic_clib_pipe_text: clib.as_ref().map(path_display),
+        win_api_pipe_text: win_api,
         generic_clib_pipe_text_present: clib.is_some(),
-        generic_clib_64_pipe_text: clib64.as_ref().map(path_display),
+        generic_clib_pipe_text: clib,
         generic_clib_64_pipe_text_present: clib64.is_some(),
-        mac_osx_pipe_text: mac.as_ref().map(path_display),
+        generic_clib_64_pipe_text: clib64,
         mac_osx_pipe_text_present: mac.is_some(),
+        mac_osx_pipe_text: mac,
     };
     let signature_paths = user_signature_dirs()
         .into_iter()

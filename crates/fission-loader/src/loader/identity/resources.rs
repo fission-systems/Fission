@@ -21,10 +21,21 @@ pub(super) fn summarize_identity_resources() -> IdentityResourceSummary {
 
 #[must_use]
 pub(super) fn summarize_identity_resources_for(paths: &PathConfig) -> IdentityResourceSummary {
-    let die_pe_json_present = paths.get_die_signatures_path().is_some();
+    // Files a bundle provides, else the copies compiled into the binary.
+    let resources = ResourceProvider::from_paths(paths.clone());
+    let embedded = |rel: &str| {
+        matches!(
+            resources.signature_file(rel),
+            Some(fission_core::resources::ResourceFile::Embedded { .. })
+        )
+    };
+    let die_pe_json_embedded =
+        paths.get_die_signatures_path().is_none() && embedded("die/pe_signatures.json");
+    let die_pe_json_present = paths.get_die_signatures_path().is_some() || die_pe_json_embedded;
 
-    let die_corpus_present =
-        paths.die_dir.as_ref().is_some_and(|p| p.exists()) || die_pe_json_present;
+    let die_corpus_present = paths.die_dir.as_ref().is_some_and(|p| p.exists())
+        || die_pe_json_present
+        || embedded("die/detect-it-easy/die_signatures.fpk");
 
     let die_corpus_root = paths
         .die_dir
@@ -35,7 +46,8 @@ pub(super) fn summarize_identity_resources_for(paths: &PathConfig) -> IdentityRe
                 .get_die_signatures_path()
                 .and_then(|p| p.parent().map(Path::to_path_buf))
                 .and_then(|p| workspace_relative(paths, &p))
-        });
+        })
+        .or_else(|| die_corpus_present.then(|| "embedded".to_owned()));
 
     let die_sg_file_count = die_sg_file_count_bounded(paths);
 
@@ -45,7 +57,10 @@ pub(super) fn summarize_identity_resources_for(paths: &PathConfig) -> IdentityRe
         n.min(MAX_PATTERN_JSON_REPORTED)
     });
 
-    let win_typeinfo_present = win_api_signatures_path(paths).is_some();
+    let win_typeinfo_present = win_api_signatures_path(paths).is_some()
+        || resources
+            .signature_file("typeinfo/win32/win_api_signatures.fpk")
+            .is_some();
 
     let fid_present = paths.fid_dir.as_ref().is_some_and(|p| p.exists());
     let fid_bf_count = paths

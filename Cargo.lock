@@ -588,6 +588,7 @@ name = "fission-core"
 version = "0.6.0"
 dependencies = [
  "anyhow",
+ "fission-resources",
  "fission-util",
  "rkyv",
  "serde",
@@ -848,6 +849,10 @@ dependencies = [
  "serde_json",
  "thiserror",
 ]
+
+[[package]]
+name = "fission-resources"
+version = "0.6.0"
 
 [[package]]
 name = "fission-script"

@@ -609,7 +609,7 @@ impl LoadedBinary {
         let detection = crate::detector::detect(self);
         let is_pe = self.format.to_ascii_uppercase().starts_with("PE");
         detection.compiler().map(|d| {
-            // DIE's DetectIt Easy signature DB (utils/signatures/die/) recognizes
+            // DIE's DetectIt Easy signature DB (compiled into the binary from `fission-resources`) recognizes
             // ~50 distinct compilers/languages by name (see the `meta("compiler", ...)`
             // declaration in each .sg detection script) -- this used to collapse
             // everything outside msvc/gcc/clang straight to "default", silently

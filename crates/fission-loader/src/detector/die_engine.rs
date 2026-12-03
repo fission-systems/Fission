@@ -12,6 +12,7 @@ use std::sync::{Arc, OnceLock};
 use super::{Confidence, Detection, DetectionResult, DetectionType};
 use crate::loader::{LoadedBinary, SectionInfo};
 use fission_core::PAGE_SIZE;
+use fission_core::resources::{ResourceFile, ResourceProvider};
 
 mod resources;
 mod rules;
@@ -29,6 +30,14 @@ pub struct SignatureDatabase {
 }
 
 impl SignatureDatabase {
+    /// Load the database from a bundle file or the copy in the binary.
+    fn load_resource(file: &ResourceFile) -> Result<Self, String> {
+        let content = file
+            .read_to_string()
+            .map_err(|e| format!("Failed to read signature file {}: {e}", file.describe()))?;
+        serde_json::from_str(&content).map_err(|e| format!("Failed to parse signature JSON: {}", e))
+    }
+
     /// Load signature database from JSON file
     pub fn load(path: &Path) -> Result<Self, String> {
         let content = fs::read_to_string(path)
@@ -49,7 +58,12 @@ impl SignatureDatabase {
         static PE_JSON_DB: OnceLock<Option<SignatureDatabase>> = OnceLock::new();
         PE_JSON_DB
             .get_or_init(|| {
-                let path = fission_core::PATHS.get_die_signatures_path()?;
+                let Some(path) = fission_core::PATHS.get_die_signatures_path() else {
+                    // No file on disk: the copy in the binary. It is one small
+                    // JSON document, so there is nothing a disk cache saves.
+                    let file = ResourceProvider::global().signature_file(PE_JSON)?;
+                    return Self::load_resource(&file).ok();
+                };
 
                 // Check disk cache
                 let cache_path = loader_cache_dir().map(|d| {
@@ -88,15 +102,28 @@ impl SignatureDatabase {
             .get_or_init(|| {
                 let path = fission_core::PATHS.get_die_signatures_path();
                 let mirror_root = detect_it_easy_mirror_root();
-
-                if path.is_none() && mirror_root.is_none() {
+                let resources = ResourceProvider::global();
+                // What the disk does not provide comes from the binary.
+                let json = path
+                    .clone()
+                    .map(ResourceFile::File)
+                    .or_else(|| resources.signature_file(PE_JSON));
+                let packed = if mirror_root.is_none() {
+                    resources.signature_file(PACKED_CORPUS)
+                } else {
+                    None
+                };
+                if json.is_none() && mirror_root.is_none() && packed.is_none() {
                     return None;
                 }
 
-                // Check disk cache
+                // Check disk cache. An embedded source has no modification
+                // time to compare, so its content hash goes into the cache's
+                // name: a binary with different data reads a different file.
+                let embedded_tag = embedded_content_tag(json.iter().chain(packed.iter()));
                 let cache_path = loader_cache_dir().map(|d| {
                     d.join(format!(
-                        "die_default_cache.v{SIGNATURE_PARSER_VERSION}.json"
+                        "die_default_cache.v{SIGNATURE_PARSER_VERSION}{embedded_tag}.json"
                     ))
                 });
                 let sources = default_cache_sources(path.as_deref(), mirror_root.as_deref());
@@ -107,22 +134,23 @@ impl SignatureDatabase {
                     return Some(db);
                 }
 
-                let mut db = if let Some(ref p) = path {
-                    Self::load(p).ok().unwrap_or_else(|| SignatureDatabase {
+                let mut db = json
+                    .as_ref()
+                    .and_then(|file| Self::load_resource(file).ok())
+                    .unwrap_or_else(|| SignatureDatabase {
                         format_version: "die-sg-v1".to_string(),
                         description: "Detect-It-Easy .sg signature mirror".to_string(),
                         source: "detect-it-easy-vendored".to_string(),
                         signatures: Vec::new(),
-                    })
-                } else {
-                    SignatureDatabase {
-                        format_version: "die-sg-v1".to_string(),
-                        description: "Detect-It-Easy .sg signature mirror".to_string(),
-                        source: "detect-it-easy-vendored".to_string(),
-                        signatures: Vec::new(),
-                    }
-                };
-                db.extend_from_detect_it_easy_mirror();
+                    });
+                if let Some(root) = mirror_root.as_deref() {
+                    db.extend_from_detect_it_easy_mirror(root);
+                } else if let Some(reader) = packed
+                    .as_ref()
+                    .and_then(|file| fission_signatures::fpk::FpkReader::open_resource(file).ok())
+                {
+                    db.extend_from_packed_reader(&reader);
+                }
 
                 if db.signatures.is_empty() {
                     None
@@ -145,6 +173,11 @@ impl SignatureDatabase {
         let Ok(reader) = fission_signatures::fpk::FpkReader::open(&packed) else {
             return false;
         };
+        self.extend_from_packed_reader(&reader)
+    }
+
+    /// Merge an already opened packed corpus; whether it added anything.
+    fn extend_from_packed_reader(&mut self, reader: &fission_signatures::fpk::FpkReader) -> bool {
         let Ok(lines) = reader.read_all() else {
             return false;
         };
@@ -185,10 +218,8 @@ impl SignatureDatabase {
         added > 0
     }
 
-    fn extend_from_detect_it_easy_mirror(&mut self) {
-        let Some(root) = detect_it_easy_mirror_root() else {
-            return;
-        };
+    fn extend_from_detect_it_easy_mirror(&mut self, root: &Path) {
+        let root = root.to_path_buf();
 
         // The packed corpus is the same parse, done once offline by
         // `bin/pack_die`. Reading it replaces opening 2,066 files, parsing
@@ -1575,6 +1606,28 @@ fn shannon_entropy(bytes: &[u8]) -> f64 {
 /// ignored.
 const SIGNATURE_PARSER_VERSION: u32 = 2;
 
+/// `signatures/`-relative paths of the DIE data compiled into the binary.
+const PE_JSON: &str = "die/pe_signatures.json";
+const PACKED_CORPUS: &str = "die/detect-it-easy/die_signatures.fpk";
+
+/// `.<hex>` naming the embedded sources' content, or `""` when every source
+/// is a file (those are checked by modification time instead).
+fn embedded_content_tag<'a>(files: impl Iterator<Item = &'a ResourceFile>) -> String {
+    let mut bytes = Vec::new();
+    for file in files {
+        if let ResourceFile::Embedded { path, bytes: data } = file {
+            bytes.extend_from_slice(path.as_bytes());
+            bytes.extend_from_slice(data);
+        }
+    }
+    if bytes.is_empty() {
+        return String::new();
+    }
+    let digest = fission_util::sha256::sha256(&bytes);
+    let hex: String = digest[..8].iter().map(|b| format!("{b:02x}")).collect();
+    format!(".{hex}")
+}
+
 /// Every file the default database is built from, for the cache check.
 ///
 /// The packed corpus beside the mirror is one of them: when it is present
@@ -2085,21 +2138,17 @@ mod packed_die_tests {
         }
     }
 
-    fn committed_mirror_root() -> PathBuf {
-        let root = detect_it_easy_mirror_root().expect("the DIE mirror root resolves");
-        assert!(
-            root.join("die_signatures.fpk").exists(),
-            "the packed DIE corpus is committed under utils/"
-        );
-        root
-    }
-
-    /// The committed packed corpus loads in full.
+    /// The packed corpus loads in full from wherever it resolves: a bundle
+    /// on disk, or the copy compiled into the binary.
     #[test]
     fn packed_corpus_loads() {
+        let file = ResourceProvider::global()
+            .signature_file(PACKED_CORPUS)
+            .expect("the packed DIE corpus resolves");
+        let reader = fission_signatures::fpk::FpkReader::open_resource(&file).unwrap();
         let mut packed = empty();
         assert!(
-            packed.extend_from_packed_die(&committed_mirror_root()),
+            packed.extend_from_packed_reader(&reader),
             "packed corpus present but yielded nothing"
         );
         assert!(
@@ -2118,7 +2167,10 @@ mod packed_die_tests {
     #[test]
     #[ignore = "needs the gitignored utils/source/ DIE .sg scripts; run with --ignored"]
     fn packed_and_sg_walk_agree() {
-        let root = committed_mirror_root();
+        // The upstream `detect-it-easy` tree, holding `db/` and the `.fpk`.
+        let root = std::env::var_os("FISSION_DIE_SOURCE")
+            .map(PathBuf::from)
+            .expect("set FISSION_DIE_SOURCE to the source detect-it-easy directory");
         let mut packed = empty();
         assert!(packed.extend_from_packed_die(&root));
 
