@@ -680,3 +680,123 @@ fn signed_compare_at_the_operands_own_width_still_promotes_it() {
     assert!(apply_use_driven_type_infer_pass(&mut func));
     assert_eq!(func.locals[1].ty, i8_ty);
 }
+
+#[test]
+fn signed_compare_against_a_wider_rhs_keeps_the_narrow_lhs_signedness() {
+    let u8_ty = NirType::Int {
+        bits: 8,
+        signed: false,
+    };
+    let i32_ty = NirType::Int {
+        bits: 32,
+        signed: true,
+    };
+    let body = vec![
+        PreHirStmt::Assign {
+            lhs: PreHirLValue::Var("x".to_owned()),
+            rhs: PreHirExpr::Load {
+                ptr: Box::new(PreHirExpr::Var("p".to_owned())),
+                ty: u8_ty.clone(),
+            },
+        },
+        PreHirStmt::If {
+            cond: PreHirExpr::Binary {
+                op: PreHirBinaryOp::SLt,
+                lhs: Box::new(PreHirExpr::Var("x".to_owned())),
+                rhs: Box::new(PreHirExpr::Var("local_4".to_owned())),
+                ty: NirType::Bool,
+            },
+            then_body: vec![].into(),
+            else_body: vec![].into(),
+        },
+    ];
+    let mut func = make_func(
+        vec![
+            make_typed_binding("local_4", i32_ty.clone(), NirBindingOrigin::Temp),
+            make_typed_binding("x", u8_ty.clone(), NirBindingOrigin::Temp),
+        ],
+        body,
+        NirType::Unknown,
+    );
+    apply_use_driven_type_infer_pass(&mut func);
+    assert_eq!(func.locals[0].ty, i32_ty);
+    assert_eq!(
+        func.locals[1].ty, u8_ty,
+        "the narrow LHS operand of a wider signed compare must keep its own signedness"
+    );
+}
+
+#[test]
+fn narrow_temp_assigned_wider_arithmetic_widens_before_compare() {
+    let u8_ty = NirType::Int {
+        bits: 8,
+        signed: false,
+    };
+    let i32_ty = NirType::Int {
+        bits: 32,
+        signed: true,
+    };
+    let body = vec![
+        PreHirStmt::Assign {
+            lhs: PreHirLValue::Var("iVar154".to_owned()),
+            rhs: PreHirExpr::Cast {
+                ty: u8_ty.clone(),
+                expr: Box::new(PreHirExpr::Var("b".to_owned())),
+            },
+        },
+        PreHirStmt::Assign {
+            lhs: PreHirLValue::Var("iVar154".to_owned()),
+            rhs: PreHirExpr::Binary {
+                op: PreHirBinaryOp::Sub,
+                lhs: Box::new(PreHirExpr::Var("iVar107".to_owned())),
+                rhs: Box::new(PreHirExpr::Const(2, i32_ty.clone())),
+                ty: i32_ty.clone(),
+            },
+        },
+        PreHirStmt::If {
+            cond: PreHirExpr::Binary {
+                op: PreHirBinaryOp::SLt,
+                lhs: Box::new(PreHirExpr::Var("iVar154".to_owned())),
+                rhs: Box::new(PreHirExpr::Const(0, i32_ty.clone())),
+                ty: NirType::Bool,
+            },
+            then_body: vec![].into(),
+            else_body: vec![].into(),
+        },
+        PreHirStmt::Assign {
+            lhs: PreHirLValue::Var("slot".to_owned()),
+            rhs: PreHirExpr::Binary {
+                op: PreHirBinaryOp::Sub,
+                lhs: Box::new(PreHirExpr::Var("iVar107".to_owned())),
+                rhs: Box::new(PreHirExpr::Const(1, i32_ty.clone())),
+                ty: i32_ty.clone(),
+            },
+        },
+        PreHirStmt::Assign {
+            lhs: PreHirLValue::Var("small".to_owned()),
+            rhs: PreHirExpr::Const(1, i32_ty.clone()),
+        },
+    ];
+    let mut func = make_func(
+        vec![
+            make_typed_binding("b", NirType::Bool, NirBindingOrigin::Temp),
+            make_typed_binding("iVar107", i32_ty.clone(), NirBindingOrigin::Temp),
+            make_typed_binding("iVar154", u8_ty.clone(), NirBindingOrigin::Temp),
+            make_typed_binding("slot", u8_ty.clone(), NirBindingOrigin::StackOffset(-8)),
+            make_typed_binding("small", u8_ty.clone(), NirBindingOrigin::Temp),
+        ],
+        body,
+        NirType::Unknown,
+    );
+
+    assert!(apply_use_driven_type_infer_pass(&mut func));
+    assert_eq!(func.locals[2].ty, i32_ty);
+    assert_eq!(
+        func.locals[3].ty, u8_ty,
+        "stack slots must keep their fixed narrow width"
+    );
+    assert_eq!(
+        func.locals[4].ty, u8_ty,
+        "small constants that fit in u8 must not widen"
+    );
+}

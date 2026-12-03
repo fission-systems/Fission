@@ -169,9 +169,22 @@ fn collect_byte_index_accumulator_evidence_stmt(
                 evidence,
             );
         }
-        PreHirStmt::Block(body)
-        | PreHirStmt::While { body, .. }
-        | PreHirStmt::DoWhile { body, .. } => {
+        PreHirStmt::Block(body) => {
+            collect_byte_index_accumulator_evidence(
+                body,
+                candidates,
+                known_binding_types,
+                evidence,
+            );
+        }
+        PreHirStmt::While { cond, body } | PreHirStmt::DoWhile { body, cond } => {
+            collect_byte_index_accumulator_evidence_expr(
+                cond,
+                candidates,
+                None,
+                known_binding_types,
+                evidence,
+            );
             collect_byte_index_accumulator_evidence(
                 body,
                 candidates,

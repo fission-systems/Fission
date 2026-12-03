@@ -267,3 +267,68 @@ fn byte_index_accumulator_evidence_excludes_only_the_self_referential_candidate(
     );
     assert_eq!(z_evidence.def_count, 0);
 }
+
+#[test]
+fn does_not_narrow_while_or_do_while_loop_counter_compared_in_condition() {
+    let u8_ty = NirType::Int {
+        bits: 8,
+        signed: false,
+    };
+    let u32_ty = wide_int_ty();
+    for use_do_while in [false, true] {
+        let cond = PreHirExpr::Binary {
+            op: PreHirBinaryOp::Lt,
+            lhs: Box::new(var("j")),
+            rhs: Box::new(PreHirExpr::Const(1000, u32_ty.clone())),
+            ty: NirType::Bool,
+        };
+        let loop_body = vec![
+            assign(
+                "cursor",
+                PreHirExpr::Binary {
+                    op: PreHirBinaryOp::Add,
+                    lhs: Box::new(var("p")),
+                    rhs: Box::new(var("j")),
+                    ty: byte_ptr_ty(),
+                },
+            ),
+            assign(
+                "j",
+                PreHirExpr::Binary {
+                    op: PreHirBinaryOp::Add,
+                    lhs: Box::new(var("j")),
+                    rhs: Box::new(PreHirExpr::Const(1, u32_ty.clone())),
+                    ty: u32_ty.clone(),
+                },
+            ),
+        ];
+        let loop_stmt = if use_do_while {
+            PreHirStmt::DoWhile {
+                body: loop_body.into(),
+                cond,
+            }
+        } else {
+            PreHirStmt::While {
+                cond,
+                body: loop_body.into(),
+            }
+        };
+        let body = vec![assign("j", PreHirExpr::Const(0, u32_ty.clone())), loop_stmt];
+        let mut func = make_func(
+            vec![
+                make_typed_binding("p", byte_ptr_ty(), NirBindingOrigin::TempPreserved),
+                make_typed_binding("cursor", byte_ptr_ty(), NirBindingOrigin::TempPreserved),
+                make_typed_binding("j", u32_ty.clone(), NirBindingOrigin::TempPreserved),
+            ],
+            body,
+            NirType::Unknown,
+        );
+        assert!(
+            !narrow_byte_index_accumulators(&mut func),
+            "must not narrow loop counter used in while/do-while condition (do_while={use_do_while})"
+        );
+        let j = func.locals.iter().find(|b| b.name == "j").unwrap();
+        assert_ne!(j.ty, u8_ty);
+        assert_eq!(j.ty, u32_ty);
+    }
+}
