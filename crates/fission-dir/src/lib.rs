@@ -40,6 +40,7 @@ pub mod ground_truth;
 pub mod initial_state;
 pub mod lower_sym;
 pub mod metamorphic;
+pub mod mutate;
 pub mod native;
 pub mod product;
 pub mod report;

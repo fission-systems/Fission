@@ -787,6 +787,35 @@ partition is trusted (`discharged_by_construction`); `--check-paths` has the
 solver re-check coverage and exclusivity, and `--check-reachability` asks
 whether each return path can be reached. Both cost solver time per path.
 
+Checking the checker (`--mutate`):
+
+```sh
+fission_cli verify ./a.out --all --mutate --mutate-sites 2 --runs 64
+```
+
+`--mutate` measures the verifier rather than the decompiler (ADR 0021,
+#1684). For every tier that calls a function `equivalent`, it re-runs that
+tier on deliberately broken copies of the printed tree and counts how many it
+catches. There are six operators: `flip_comparison` (`<` and `<=`, `==` and
+`!=`), `const_off_by_one`, `drop_store`, `swap_call_args`, `swap_extension`
+(zero- and sign-extension) and `remove_mask`. `--mutate-sites` (default 2)
+caps the mutants per operator per function; they are spread evenly over the
+body. Each function's JSON gains `mutation.tiers.<tier>.<operator>`, with
+`sites`, `mutants`, `killed`, `survived` and `inconclusive`, and
+`mutation.survivors`, which lists each `{tier, operator, site, address}`
+that was not caught. `address` is the instruction the edited statement was
+lowered from, the same address `decomp` maps that line to. A batch, or a single function without `--json`, prints a kill table
+on stderr.
+
+`diverged` and `suspect` count as killed. A mutant the tier refuses
+(`unsupported`, `inconclusive`, `harness`, or a ground-truth agreement over
+zero runs) counts as inconclusive. A survivor can be an *equivalent mutant*,
+an edit that does not change behavior (in `clamp`, `v < lo` and `v <= lo`
+return the same value), or a blind spot of the tier. Read the survivors
+before you call a kill rate good or bad. A mutant that one tier kills and
+another lets survive marks a blind spot of the second. Each mutant costs one
+more tier run, so lower `--runs` for a batch.
+
 ## Call Command
 
 `call` runs one function of the binary in the emulator with the arguments you
