@@ -213,8 +213,18 @@ fn fid_binding_retention_and_input_limits_keep_native_fallback() {
     assert!(retained_payload(&huge).is_none());
     let mut huge = base.clone();
     let handle = huge.handles.first_mut().unwrap();
-    handle.fixed.space.as_mut().unwrap().name = "x".repeat(ENTRY_LIMIT + 1);
+    handle.debug_value = Some(BoundOperand::NamedVarnode {
+        name: "x".repeat(ENTRY_LIMIT + 1).into(),
+        display_index: None,
+        size: 0,
+    });
     assert!(retained_payload(&huge).is_none());
+    // A space name is the frontend's own, shared by every handle in that
+    // space, so however long it is, an entry does not own it.
+    let mut shared = base.clone();
+    let handle = shared.handles.first_mut().unwrap();
+    handle.fixed.space.as_mut().unwrap().name = "x".repeat(ENTRY_LIMIT + 1).into();
+    assert!(retained_payload(&shared).is_some());
     // Total-budget clearing preserves accounting and the current entry.
     let state = Arc::new(base);
     let mut cache = Cache::default();

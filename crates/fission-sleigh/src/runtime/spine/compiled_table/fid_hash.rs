@@ -672,7 +672,7 @@ fn classify_handle(compiled: &CompiledFrontend, handle: &RuntimeFixedHandle) -> 
     if space.index == compiled.sla_register_space_index {
         return Some(OpObject::Register(handle.offset_offset));
     }
-    if space.name == "const" {
+    if &*space.name == "const" {
         // `new Scalar(size * 8, offset_offset, signed)` then
         // `getSignedValue()`, which sign-extends from that bit length.
         let bytes = if handle.size != 0 {
@@ -887,7 +887,11 @@ pub(crate) fn compute_fid_hashes(
                 fid_diag("no handle for display operand");
                 return None;
             };
-            let handle_space_is_ram = handle.fixed.space.as_ref().is_some_and(|s| s.name == "ram");
+            let handle_space_is_ram = handle
+                .fixed
+                .space
+                .as_ref()
+                .is_some_and(|s| &*s.name == "ram");
             // A memory-dereference address always lands in "ram" space (see
             // below) -- true across architectures, since it's the space the
             // *value* is read from/written to, not an addressing-mode
@@ -1116,12 +1120,12 @@ pub(crate) fn compute_fid_hashes(
                             .fixed
                             .space
                             .as_ref()
-                            .map_or("<none>", |sp| sp.name.as_str()),
+                            .map_or("<none>", |sp| &*sp.name),
                         handle
                             .fixed
                             .offset_space
                             .as_ref()
-                            .map_or("<none>", |sp| sp.name.as_str()),
+                            .map_or("<none>", |sp| &*sp.name),
                         handle.fixed.offset_offset,
                         handle.fixed.offset_size,
                         handle.fixed.size,
@@ -1137,7 +1141,7 @@ pub(crate) fn compute_fid_hashes(
                                         h.fixed
                                             .space
                                             .as_ref()
-                                            .map_or("<none>", |sp| sp.name.as_str()),
+                                            .map_or("<none>", |sp| &*sp.name),
                                         h.fixed.offset_offset,
                                         h.debug_value.is_some()
                                     ))

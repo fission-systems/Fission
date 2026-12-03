@@ -903,7 +903,7 @@ impl<'a, 'b> CompiledParserWalker<'a, 'b> {
         // Without this, register operands with const ptr_space incorrectly appear dynamic.
         let is_const_space = offset_space
             .as_ref()
-            .is_some_and(|s| s.index == 0 || s.name == "const");
+            .is_some_and(|s| s.index == 0 || &*s.name == "const");
         let (offset_space, offset_offset, offset_size, temp_space, temp_offset) = if is_const_space
         {
             // Convert constant offset_space to static handle: multiply offset by addressable unit
@@ -917,8 +917,8 @@ impl<'a, 'b> CompiledParserWalker<'a, 'b> {
                 .get(&space_ref.index)
                 .ok_or_else(|| anyhow!("static HandleTpl target space missing SLA metadata"))?;
             let addr_unit = if target_space.index == 0
-                || target_space.name == "const"
-                || target_space.name == "unique"
+                || &*target_space.name == "const"
+                || &*target_space.name == "unique"
             {
                 1
             } else if target_space.word_size == 0 {
@@ -1821,7 +1821,7 @@ impl<'a, 'b> CompiledParserWalker<'a, 'b> {
                     && fixed
                         .space
                         .as_ref()
-                        .is_some_and(|space| space.name == "const" || space.index == 0)
+                        .is_some_and(|space| &*space.name == "const" || space.index == 0)
                 {
                     return Ok(u64_to_i64_bits(fixed.offset_offset));
                 }
@@ -2439,7 +2439,7 @@ mod operand_expression_borrow_tests {
                         && fixed
                             .space
                             .as_ref()
-                            .is_some_and(|space| space.name == "const" || space.index == 0)
+                            .is_some_and(|space| &*space.name == "const" || space.index == 0)
                     {
                         return Ok(u64_to_i64_bits(fixed.offset_offset));
                     }
