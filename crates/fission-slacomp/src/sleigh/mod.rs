@@ -6,15 +6,10 @@ pub(crate) mod slghpatexpress;
 pub(crate) mod slghsymbol;
 pub(crate) mod semantics;
 pub(crate) mod pcodecompile;
-pub(crate) mod pcodeparse;
 pub(crate) mod sleigh;
 pub(crate) mod instructionbytes;
 pub(crate) mod handleview;
 pub(crate) mod expressionplan;
 pub(crate) mod sleighbase;
 pub(crate) mod slaformat;
-pub(crate) mod loadimage;
-pub(crate) mod ctxsnapshot;
-pub(crate) mod contextscope;
-pub(crate) mod sharedbytes;
 

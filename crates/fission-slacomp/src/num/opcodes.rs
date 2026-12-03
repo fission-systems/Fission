@@ -9,9 +9,9 @@
 //! formats here, where `OpCode` is defined: XML stores names, while packed
 //! streams store positive signed integers.
 
-use crate::base::error::{SlaError, SlaResult};
+use crate::base::error::SlaResult;
 use crate::base::marshal::{
-    AttributeId, Decoder, Encoder, PackedDecode, PackedEncode, XmlDecode, XmlEncode,
+    AttributeId, Decoder, Encoder, PackedEncode, XmlEncode,
 };
 
 /// \brief The op-code defining a specific p-code operation (PcodeOp)
@@ -310,93 +310,13 @@ static OPCODE_NAME: [&str; 75] = [
 
 const _: () = assert!(OPCODE_NAME.len() == OpCode::CPUI_MAX as usize);
 
-/// Indices ordered by wire name. Lookup skips the initial `BLANK` entry.
-#[rustfmt::skip]
-static OPCODE_INDICES: [i32; 75] = [
-     0, 39, 37, 40, 38,  4,  6, 60,  7,  8,  9, 64,  5, 57,  1, 68,
-    66, 61, 55, 52, 47, 48, 41, 43, 44, 49, 46, 51, 42, 53, 50, 58,
-    70, 54, 24, 19, 27, 21, 33, 11, 29, 15, 16, 32, 25, 12, 28, 35,
-    30, 23, 22, 34, 18, 13, 14, 36, 31, 20, 26, 17, 65,  2, 73, 69,
-    62, 72, 10, 59, 67, 74,  3, 63, 56, 45, 71,
-];
 
 /// Return an opcode's wire name. The `CPUI_MAX` sentinel panics.
 pub fn get_opname(opc: OpCode) -> &'static str {
     OPCODE_NAME[opc as usize] // cast: enum discriminant (1..=74 for real ops) as index
 }
 
-/// Resolve an exact wire name, returning `None` for unknown or reserved names.
-pub fn get_opcode(nm: &str) -> Option<OpCode> {
-    let mut min: i32 = 1; // Don't include BLANK
-    let mut max: i32 = OpCode::CPUI_MAX as i32 - 1;
 
-    while min <= max {
-        // Binary search
-        let cur = (min + max) / 2;
-        let ind = OPCODE_INDICES[cur as usize]; // Get opcode in cur's sort slot
-        // C++ compares `const char*` against std::string: byte-lexicographic,
-        // identical to Rust's str ordering.
-        let name = OPCODE_NAME[ind as usize]; // cast above: cur in 1..=74, in bounds
-        if name < nm {
-            min = cur + 1; // Everything equal or below cur is less
-        } else if name > nm {
-            max = cur - 1; // Everything equal or above cur is greater
-        } else {
-            // Found the match.  `"UNUSED1"` (slot 45) names no enum value:
-            // C++ would return the invalid in-range value (OpCode)45 here;
-            // from_i32 maps it to None ("name isn't an op").
-            return OpCode::from_i32(ind);
-        }
-    }
-    None // Name isn't an op
-}
-
-/// Return an opcode with the complementary result, or `CPUI_MAX` if undefined.
-/// For supported operations, write whether inputs must be swapped to `reorder`.
-/// Leave `reorder` unchanged when no complement is defined.
-/// Ordered float comparisons have no single-opcode complement: unordered
-/// operands make both `a < b` and `b <= a` false.
-pub fn get_booleanflip(opc: OpCode, reorder: &mut bool) -> OpCode {
-    match opc {
-        OpCode::CPUI_INT_EQUAL => {
-            *reorder = false;
-            OpCode::CPUI_INT_NOTEQUAL
-        }
-        OpCode::CPUI_INT_NOTEQUAL => {
-            *reorder = false;
-            OpCode::CPUI_INT_EQUAL
-        }
-        OpCode::CPUI_INT_SLESS => {
-            *reorder = true;
-            OpCode::CPUI_INT_SLESSEQUAL
-        }
-        OpCode::CPUI_INT_SLESSEQUAL => {
-            *reorder = true;
-            OpCode::CPUI_INT_SLESS
-        }
-        OpCode::CPUI_INT_LESS => {
-            *reorder = true;
-            OpCode::CPUI_INT_LESSEQUAL
-        }
-        OpCode::CPUI_INT_LESSEQUAL => {
-            *reorder = true;
-            OpCode::CPUI_INT_LESS
-        }
-        OpCode::CPUI_BOOL_NEGATE => {
-            *reorder = false;
-            OpCode::CPUI_COPY
-        }
-        OpCode::CPUI_FLOAT_EQUAL => {
-            *reorder = false;
-            OpCode::CPUI_FLOAT_NOTEQUAL
-        }
-        OpCode::CPUI_FLOAT_NOTEQUAL => {
-            *reorder = false;
-            OpCode::CPUI_FLOAT_EQUAL
-        }
-        _ => OpCode::CPUI_MAX,
-    }
-}
 
 // ---------------------------------------------------------------------------
 // Opcode marshaling protocol (C++ Decoder::readOpcode / Encoder::writeOpcode)
@@ -423,57 +343,9 @@ pub trait OpcodeEncoder: Encoder {
     fn write_opcode(&mut self, attrib_id: &AttributeId, opc: OpCode);
 }
 
-/// XML protocol: the opcode name string, resolved with `get_opcode`
-/// (marshal.cc `XmlDecode::readOpcode`).
-fn opcode_from_name_bytes(nm: &[u8]) -> SlaResult<OpCode> {
-    // The table names are pure ASCII, so a non-UTF-8 attribute value can
-    // never match one; rejecting it takes the same "Bad encoded OpCode"
-    // path the C++ byte comparison would end in.
-    let opc = std::str::from_utf8(nm).ok().and_then(get_opcode);
-    match opc {
-        Some(opc) => Ok(opc),
-        None => Err(SlaError::decoder("Bad encoded OpCode")),
-    }
-}
 
-impl OpcodeDecoder for XmlDecode<'_> {
-    fn read_opcode(&mut self) -> SlaResult<OpCode> {
-        let nm = self.read_string()?;
-        opcode_from_name_bytes(&nm)
-    }
 
-    fn read_opcode_id(&mut self, attrib_id: &AttributeId) -> SlaResult<OpCode> {
-        // C++ handles ATTRIB_CONTENT vs findMatchingAttribute exactly as
-        // readString(AttributeId) does.
-        let nm = self.read_string_id(attrib_id)?;
-        opcode_from_name_bytes(&nm)
-    }
-}
 
-/// Packed protocol: a positive signed integer holding the raw enum value
-/// (marshal.cc `PackedDecode::readOpcode`).
-fn opcode_from_packed_integer(raw: i64) -> SlaResult<OpCode> {
-    let val = raw as i32; // cast: C++ `(int4)readSignedInteger()` truncation
-    if val < 0 || val >= OpCode::CPUI_MAX as i32 {
-        return Err(SlaError::decoder("Bad encoded OpCode"));
-    }
-    // C++ returns the in-range but invalid enum values 0 and 45 unchecked;
-    // Rust cannot represent them (see OpCode::from_i32) and rejects them
-    // with the same error a genuinely out-of-range value gets.
-    OpCode::from_i32(val).ok_or_else(|| SlaError::decoder("Bad encoded OpCode"))
-}
-
-impl OpcodeDecoder for PackedDecode<'_> {
-    fn read_opcode(&mut self) -> SlaResult<OpCode> {
-        opcode_from_packed_integer(self.read_signed_integer()?)
-    }
-
-    fn read_opcode_id(&mut self, attrib_id: &AttributeId) -> SlaResult<OpCode> {
-        // C++: findMatchingAttribute + readOpcode + curPos restore — the
-        // same sequencing readSignedInteger(AttributeId) performs.
-        opcode_from_packed_integer(self.read_signed_integer_id(attrib_id)?)
-    }
-}
 
 impl OpcodeEncoder for XmlEncode<'_> {
     fn write_opcode(&mut self, attrib_id: &AttributeId, opc: OpCode) {

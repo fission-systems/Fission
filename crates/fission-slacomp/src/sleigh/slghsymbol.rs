@@ -39,9 +39,6 @@ use crate::sleigh::slghpatexpress::{
 use crate::sleigh::slghpattern::{DisjointPattern, Pattern};
 use crate::sleigh::semantics::{ConstTpl, ConstType, ConstructTpl, VarnodeTpl};
 
-#[path = "operandplan.rs"]
-pub(crate) mod operandplan;
-
 /// SLA IDs used by the symbol system.
 pub use crate::sleigh::slaformat::ids as sla;
 

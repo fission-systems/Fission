@@ -7,15 +7,10 @@ use std::io::Write;
 
 use crate::base::error::SlaResult;
 use crate::base::marshal::XmlEncode;
-use crate::num::opcodes::OpcodeEncoder;
 
 use crate::sleigh::slaformat::FormatEncode;
 use crate::sleigh::sleighbase::SleighBase;
 
-/// Emit the compiled spec's element stream through the supplied encoder.
-pub fn encode_sleigh(base: &SleighBase, encoder: &mut dyn OpcodeEncoder) -> SlaResult<()> {
-    base.encode(encoder)
-}
 
 /// Write the `sla\x04` header and compressed packed element stream.
 pub fn encode_to_sla_writer<W: Write>(base: &SleighBase, w: W) -> SlaResult<()> {

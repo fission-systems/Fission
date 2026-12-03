@@ -24,7 +24,7 @@ use crate::base::space::AddrSpace;
 use crate::base::types::Wrap;
 use crate::num::opcodes::OpCode;
 
-use crate::sleigh::semantics::{ConstTpl, ConstType, ConstructTpl, OpTpl, VField, VarnodeTpl, LABELBUILD};
+use crate::sleigh::semantics::{ConstTpl, ConstType, ConstructTpl, OpTpl, VField, VarnodeTpl};
 use crate::sleigh::slghsymbol::{SleighSymbol, UserOpSymbol};
 
 // ---------------------------------------------------------------------------
@@ -586,25 +586,13 @@ pub trait PcodeCompile {
     /// C++ `getDefaultSpace` (the `defaultspace` member; `None` is the C++
     /// null initial value).
     fn get_default_space(&self) -> Option<Rc<AddrSpace>>;
-    /// C++ `setDefaultSpace`.
-    fn set_default_space(&mut self, spc: Rc<AddrSpace>);
     /// C++ `getConstantSpace` (the `constantspace` member).
     fn get_constant_space(&self) -> Option<Rc<AddrSpace>>;
-    /// C++ `setConstantSpace`.
-    fn set_constant_space(&mut self, spc: Rc<AddrSpace>);
     /// The C++ `uniqspace` member (no C++ getter; used by
     /// `buildTemporary`).
     fn get_unique_space(&self) -> Option<Rc<AddrSpace>>;
-    /// C++ `setUniqueSpace`.
-    fn set_unique_space(&mut self, spc: Rc<AddrSpace>);
     /// The C++ `enforceLocalKey` member.
     fn is_enforce_local_key(&self) -> bool;
-    /// C++ `setEnforceLocalKey`.
-    fn set_enforce_local_key(&mut self, val: bool);
-    /// The C++ `local_labelcount` member.
-    fn local_label_count(&self) -> u32;
-    /// Setter for the C++ `local_labelcount` member.
-    fn set_local_label_count(&mut self, val: u32);
 
     // -- C++ pure virtuals -----------------------------------------------------
 
@@ -617,15 +605,9 @@ pub trait PcodeCompile {
     fn get_location(&self, symbol_name: &[u8]) -> Option<Location>;
     /// C++ pure virtual `reportError`.
     fn report_error(&mut self, loc: Option<&Location>, msg: &str);
-    /// C++ pure virtual `reportWarning`.
-    fn report_warning(&mut self, loc: Option<&Location>, msg: &str);
 
     // -- concrete C++ methods (pcodecompile.cc) ---------------------------------
 
-    /// C++ `resetLabelCount`.
-    fn reset_label_count(&mut self) {
-        self.set_local_label_count(0);
-    }
 
     /// C++ `buildTemporary`: build a temporary variable (with zerosize).
     fn build_temporary(&mut self) -> VarnodeTpl {
@@ -642,41 +624,7 @@ pub trait PcodeCompile {
         res
     }
 
-    /// C++ `defineLabel`: create a label symbol and add it to the local
-    /// scope.
-    fn define_label(&mut self, name: &[u8]) -> Rc<LabelSymbol> {
-        let count = self.local_label_count();
-        let labsym = Rc::new(LabelSymbol::new(name, count));
-        self.set_local_label_count(count.wadd(1)); // C++ local_labelcount++
-        self.add_symbol(PcodeCompileSymbol::Label(Rc::clone(&labsym)));
-        labsym
-    }
 
-    /// C++ `placeLabel`: create the placeholder OpTpl for a label.
-    fn place_label(&mut self, labsym: &Rc<LabelSymbol>) -> Vec<OpTpl> {
-        if labsym.is_placed() {
-            let loc = self.get_location(labsym.get_name());
-            let msg = format!(
-                "Label '{}' is placed more than once",
-                String::from_utf8_lossy(labsym.get_name())
-            );
-            self.report_error(loc.as_ref(), &msg);
-        }
-        labsym.set_placed();
-        let constantspace = self
-            .get_constant_space()
-            .expect("PcodeCompile constant space not set (C++ would store a null space)");
-        let mut res = Vec::new();
-        let mut op = OpTpl::new(LABELBUILD);
-        let idvn = VarnodeTpl::new(
-            ConstTpl::new_space(constantspace),
-            ConstTpl::new_real(ConstType::Real, u64::from(labsym.get_index())),
-            ConstTpl::new_real(ConstType::Real, 4),
-        );
-        op.add_input(idvn);
-        res.push(op);
-        res
-    }
 
     /// C++ `newOutput`: assign `rhs` to a fresh named temporary, define the
     /// symbol, and return the statement ops (C++ default `size = 0`).

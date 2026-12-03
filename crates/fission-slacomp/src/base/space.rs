@@ -2028,26 +2028,6 @@ impl JoinSpace {
     /// (C++ private MAX_PIECES)
     pub(crate) const MAX_PIECES: i32 = 64;
 
-    /// Construct the join space with its manager index and target endianness.
-    #[allow(clippy::new_ret_no_self)] // C++ subclass constructor
-    pub fn new(ind: i32, big_end: bool) -> AddrSpace {
-        let mut space = AddrSpace::new(
-            spacetype::IPTR_JOIN,
-            Self::NAME,
-            big_end,
-            4, // sizeof(uintm)
-            1,
-            ind,
-            0,
-            0,
-            0,
-        );
-        space.kind = AddrSpaceKind::Join { state: RefCell::new(JoinState::default()) };
-        // This is a virtual space; never heritaged, but does dead-code
-        // analysis
-        space.clear_flags(fl::heritaged);
-        space
-    }
 }
 
 /// \brief A virtual space \e stack space (translate.hh `SpacebaseSpace`)
@@ -2063,53 +2043,6 @@ impl JoinSpace {
 pub struct SpacebaseSpace;
 
 impl SpacebaseSpace {
-    /// Construct a virtual space.  This is usually used for the stack space,
-    /// which is indicated by the \b is_formal parameter, but multiple such
-    /// spaces are allowed.
-    ///
-    /// `big_end` replaces the C++ `t->isBigEndian()` consultation of the
-    /// (unstored) Translate back-pointer.
-    /// \param nm is the name of the space
-    /// \param ind is the integer identifier
-    /// \param sz is the size of the space
-    /// \param base is the containing space
-    /// \param dl is the heritage delay
-    /// \param is_formal is the formal stack space indicator
-    #[allow(clippy::new_ret_no_self)] // C++ subclass constructor
-    pub fn new(
-        nm: &str,
-        ind: i32,
-        sz: u32,
-        base: &Rc<AddrSpace>,
-        dl: i32,
-        is_formal: bool,
-        big_end: bool,
-    ) -> AddrSpace {
-        let mut space = AddrSpace::new(
-            spacetype::IPTR_SPACEBASE,
-            nm,
-            big_end,
-            sz,
-            base.get_word_size(),
-            ind,
-            0,
-            dl,
-            dl,
-        );
-        space.kind = AddrSpaceKind::Spacebase {
-            contain: Some(Rc::clone(base)),
-            state: RefCell::new(SpacebaseState {
-                hasbaseregister: false, // No base register assigned yet
-                is_negative_stack: true, // default stack growth
-                baseloc: VarnodeStorage::default(),
-                base_orig: VarnodeStorage::default(),
-            }),
-        };
-        if is_formal {
-            space.set_flags(fl::formal_stackspace);
-        }
-        space
-    }
 
     /// For use with decode.  This is a partial constructor, which must be
     /// followed up with decode in order to fill in the rest of the space's
@@ -2152,47 +2085,7 @@ impl OverlaySpace {
     }
 }
 
-/// \brief A special space for encoding FuncCallSpecs (declared in fspec.hh)
-///
-/// It is efficient and convenient to store the main subfunction object
-/// (FuncCallSpecs) in the pcode operation which is actually making the call.
-/// This address space allows a FuncCallSpecs to be encoded as an address
-/// which replaces the formally encoded address of the function being called,
-/// when manipulating the operation internally.  The space stored in the
-/// encoded address is this special \b fspec space, and the offset is the
-/// actual value of the pointer.
-pub struct FspecSpace;
 
-impl FspecSpace {
-    /// Reserved name for the fspec space
-    pub const NAME: &'static str = "fspec";
-
-    /// Constructor for the \b fspec space.  There is only one such space,
-    /// and it is considered internal to the model, i.e. the Translate engine
-    /// should never generate addresses in this space.
-    /// \param ind is the index associated with the space
-    #[allow(clippy::new_ret_no_self)] // C++ subclass constructor
-    pub fn new(ind: i32) -> AddrSpace {
-        let mut space = AddrSpace::new(
-            spacetype::IPTR_FSPEC,
-            Self::NAME,
-            false,
-            core::mem::size_of::<usize>() as u32, // sizeof(void *)
-            1,
-            ind,
-            0,
-            1,
-            1,
-        );
-        space.kind = AddrSpaceKind::Fspec;
-        space.clear_flags(fl::heritaged | fl::does_deadcode | fl::big_endian);
-        if HOST_ENDIAN == 1 {
-            // Endianness always set by host
-            space.set_flags(fl::big_endian);
-        }
-        space
-    }
-}
 
 // -----------------------------------------------------------------------------
 // FspecSpace call-spec registry (kuna rust port)
@@ -2228,64 +2121,14 @@ thread_local! {
         const { RefCell::new(BTreeMap::new()) };
 }
 
-/// Register the call-spec state for an \e fspec handle (the offset of the
-/// \e fspec address).  Called by the call-spec layer when it materializes a
-/// `FuncCallSpecs` annotation Varnode.
-pub fn fspec_register(handle: u64, info: FspecCallInfo) {
-    FSPEC_REGISTRY.with(|r| {
-        r.borrow_mut().insert(handle, info);
-    });
-}
 
-/// Drop a registered \e fspec handle.
-pub fn fspec_unregister(handle: u64) {
-    FSPEC_REGISTRY.with(|r| {
-        r.borrow_mut().remove(&handle);
-    });
-}
 
 /// Look up the call-spec info for an \e fspec handle, if registered.
 pub fn fspec_lookup(handle: u64) -> Option<FspecCallInfo> {
     FSPEC_REGISTRY.with(|r| r.borrow().get(&handle).cloned())
 }
 
-/// \brief Space for storing internal PcodeOp pointers as addresses (declared
-/// in op.hh)
-///
-/// It is convenient and efficient to replace the formally encoded branch
-/// target addresses with a pointer to the actual PcodeOp being branched to.
-/// This special \b iop space allows a PcodeOp pointer to be encoded as an
-/// address so it can be stored as part of an input varnode, in place of the
-/// target address, in a \e branching operation.
-pub struct IopSpace;
 
-impl IopSpace {
-    /// Reserved name for the iop space
-    pub const NAME: &'static str = "iop";
-
-    /// Constructor
-    #[allow(clippy::new_ret_no_self)] // C++ subclass constructor
-    pub fn new(ind: i32) -> AddrSpace {
-        let mut space = AddrSpace::new(
-            spacetype::IPTR_IOP,
-            Self::NAME,
-            false,
-            core::mem::size_of::<usize>() as u32, // sizeof(void *)
-            1,
-            ind,
-            0,
-            1,
-            1,
-        );
-        space.kind = AddrSpaceKind::Iop;
-        space.clear_flags(fl::heritaged | fl::does_deadcode | fl::big_endian);
-        if HOST_ENDIAN == 1 {
-            // Endianness always set to host
-            space.set_flags(fl::big_endian);
-        }
-        space
-    }
-}
 
 // ---------------------------------------------------------------------------
 // AddrSpaceManager (minimal lookup core from translate.hh/.cc)

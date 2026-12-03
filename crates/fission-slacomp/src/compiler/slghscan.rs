@@ -277,19 +277,6 @@ impl SleighScanner {
         self.state = state;
     }
 
-    /// Reset the lexer between files (`sleighlex_destroy`, slgh_compile.cc:3788).
-    pub fn destroy(&mut self) {
-        self.state = ScanState::Initial;
-        self.last_preproc = ScanState::Initial;
-        self.actionon = false;
-        self.withsection = false;
-        self.buffer.clear();
-        self.pos = 0;
-        self.at_line_start = true;
-        self.filebuffers.clear();
-        self.ifstack.clear();
-        self.negative_if = -1;
-    }
 
     // --- low-level buffer cursor ---
 

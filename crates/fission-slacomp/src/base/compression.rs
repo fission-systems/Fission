@@ -26,7 +26,7 @@
 
 use std::io::Write;
 
-use flate2::{FlushCompress, FlushDecompress, Status};
+use flate2::FlushCompress;
 
 use crate::base::error::{SlaError, SlaResult};
 
@@ -112,89 +112,8 @@ impl Compress {
     }
 }
 
-/// Wrapper for the inflate algorithm (C++ `Decompress`).
-///
-/// Initialize/free algorithm resources.  Provide successive arrays of
-/// compressed bytes via the [`Decompress::input`] method.  Compute successive
-/// arrays of uncompressed bytes via the [`Decompress::inflate`] method.
-pub struct Decompress {
-    /// The zlib inflate algorithm state (C++ `z_stream compStream`)
-    comp_stream: flate2::Decompress,
-    /// Set to true if the end of the compressed stream has been reached
-    stream_finished: bool,
-    /// Pending input bytes (see [`Compress::input`])
-    in_buf: Vec<u8>,
-    /// Number of bytes of `in_buf` already consumed by the decompressor
-    in_pos: usize,
-}
 
-impl Decompress {
-    /// Initialize the inflate algorithm state.
-    ///
-    /// C++ calls `inflateInit` and throws `LowlevelError` on failure; the
-    /// only failure mode there is memory exhaustion, which Rust treats as an
-    /// allocation abort, so construction is infallible here.
-    pub fn new() -> Self {
-        Decompress {
-            // true: expect the zlib header/trailer, as C++ inflateInit does
-            comp_stream: flate2::Decompress::new(true),
-            stream_finished: false,
-            in_buf: Vec::new(),
-            in_pos: 0,
-        }
-    }
 
-    /// Provide the next sequence of compressed bytes.
-    ///
-    /// `buffer` holds the compressed bytes (C++ passes `uint1 *buffer` and
-    /// `int4 sz`).
-    pub fn input(&mut self, buffer: &[u8]) {
-        self.in_buf.clear();
-        self.in_buf.extend_from_slice(buffer);
-        self.in_pos = 0;
-    }
-
-    /// Return true if the end of the compressed stream has been reached
-    /// (C++ `isFinished`).
-    pub fn is_finished(&self) -> bool {
-        self.stream_finished
-    }
-
-    /// Inflate as much as possible into the given buffer.
-    ///
-    /// Return the number of bytes of output space still available.  Output
-    /// may be limited by the amount of space in the output buffer or the
-    /// amount of data available in the current input buffer.
-    ///
-    /// * `buffer` is where uncompressed bytes are stored
-    ///
-    /// C++ throws `LowlevelError` on `Z_NEED_DICT`, `Z_DATA_ERROR`,
-    /// `Z_MEM_ERROR` and `Z_STREAM_ERROR` — exactly the conditions flate2
-    /// reports as `Err` — and sets `streamFinished` on `Z_STREAM_END`.
-    pub fn inflate(&mut self, buffer: &mut [u8]) -> SlaResult<i32> {
-        let before_in = self.comp_stream.total_in();
-        let before_out = self.comp_stream.total_out();
-        // C++ passes Z_NO_FLUSH
-        match self.comp_stream.decompress(&self.in_buf[self.in_pos..], buffer, FlushDecompress::None)
-        {
-            Err(_) => Err(SlaError::lowlevel("Error decompressing stream")),
-            Ok(status) => {
-                self.in_pos += (self.comp_stream.total_in() - before_in) as usize;
-                if matches!(status, Status::StreamEnd) {
-                    self.stream_finished = true;
-                }
-                let produced = (self.comp_stream.total_out() - before_out) as usize;
-                Ok((buffer.len() - produced) as i32)
-            }
-        }
-    }
-}
-
-impl Default for Decompress {
-    fn default() -> Self {
-        Decompress::new()
-    }
-}
 
 /// Number of bytes in the *input* buffer (C++ `static const int4`, value 4096)
 const IN_BUFFER_SIZE: usize = 4096;

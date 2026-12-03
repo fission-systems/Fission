@@ -29,10 +29,6 @@ use crate::base::error::{SlaError, SlaResult};
 use crate::compiler::slgh_compile::SleighCompile;
 use crate::compiler::slghscan::{ScannerHost, SleighScanner, Token, TokenKind, TokenValue};
 
-/// `actionon == 0`: parsing a pattern (the `actionon` global, slghparse.y:26).
-pub const ACTIONON_PATTERN: i32 = 0;
-/// `actionon == 1`: parsing inside a pattern action `[ ... ]` block.
-pub const ACTIONON_ACTION: i32 = 1;
 
 /// p-code opcodes the grammar names directly (the `CPUI_*` constants the bison
 /// actions pass to `pcode.createOp`).  Kept as a small enum so the trait stays
@@ -97,7 +93,6 @@ pub trait ParserActions {
     fn pop_with(&mut self);
     fn new_table(&mut self, nm: &[u8]) -> SymId;
     fn create_constructor(&mut self, sym: Option<SymId>) -> u32;
-    fn reset_constructors(&mut self);
     fn add_syntax(&mut self, ct: u32, syntax: &[u8]);
     fn new_operand(&mut self, ct: u32, nm: &[u8]);
     fn is_in_root(&self, ct: u32) -> bool;

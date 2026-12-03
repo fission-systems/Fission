@@ -3342,34 +3342,16 @@ impl PcodeCompile for SleighCompile {
             .clone()
             .or_else(|| self.base.default_code_space())
     }
-    fn set_default_space(&mut self, spc: Rc<AddrSpace>) {
-        self.default_space = Some(spc);
-    }
     fn get_constant_space(&self) -> Option<Rc<AddrSpace>> {
         self.constant_space
             .clone()
             .or_else(|| self.base.constant_space())
     }
-    fn set_constant_space(&mut self, spc: Rc<AddrSpace>) {
-        self.constant_space = Some(spc);
-    }
     fn get_unique_space(&self) -> Option<Rc<AddrSpace>> {
         self.unique_space.clone().or_else(|| self.base.unique_space())
     }
-    fn set_unique_space(&mut self, spc: Rc<AddrSpace>) {
-        self.unique_space = Some(spc);
-    }
     fn is_enforce_local_key(&self) -> bool {
         self.pcode.enforce_local_key
-    }
-    fn set_enforce_local_key(&mut self, val: bool) {
-        self.pcode.enforce_local_key = val;
-    }
-    fn local_label_count(&self) -> u32 {
-        self.pcode.local_labelcount
-    }
-    fn set_local_label_count(&mut self, val: u32) {
-        self.pcode.local_labelcount = val;
     }
     fn allocate_temp(&mut self) -> u32 {
         self.get_unique_addr()
@@ -3382,9 +3364,6 @@ impl PcodeCompile for SleighCompile {
     }
     fn report_error(&mut self, loc: Option<&Location>, msg: &str) {
         self.report_error_loc(loc, msg);
-    }
-    fn report_warning(&mut self, loc: Option<&Location>, msg: &str) {
-        self.report_warning_loc(loc, msg);
     }
 }
 
@@ -3520,9 +3499,6 @@ impl ParserActions for SleighCompile {
     }
     fn create_constructor(&mut self, sym: Option<SymbolId>) -> u32 {
         SleighCompile::create_constructor(self, sym)
-    }
-    fn reset_constructors(&mut self) {
-        SleighCompile::reset_constructors(self)
     }
     fn add_syntax(&mut self, ct: u32, syntax: &[u8]) {
         SleighCompile::add_syntax(self, ct, syntax)

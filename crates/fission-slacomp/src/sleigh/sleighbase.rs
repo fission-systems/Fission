@@ -31,7 +31,6 @@ use crate::sleigh::slaformat as sla;
 use crate::sleigh::slghpatexpress::PatternValue;
 use crate::sleigh::slghsymbol::{
     ConstructTplHandle, ContextChange, SleighBaseTrans, SleighSymbol, SymbolKind, SymbolTable,
-    SymbolType,
 };
 use crate::sleigh::translate::{storage_from_varnode_data, TranslateBase};
 
@@ -115,8 +114,6 @@ impl SourceFileIndexer {
     }
 }
 
-/// C++ `SleighBase::MAX_UNIQUE_SIZE`.
-pub const MAX_UNIQUE_SIZE: u32 = 256;
 
 /// C++ `SleighBase`: the common core of SLEIGH spec readers/writers.
 pub struct SleighBase {
@@ -246,27 +243,6 @@ impl SleighBase {
         Ok(())
     }
 
-    /// C++ `SleighBase::reregisterContext`.
-    pub(crate) fn reregister_context(
-        &self,
-        mut register_context: impl FnMut(&[u8], i32, i32) -> SlaResult<()>,
-    ) -> SlaResult<()> {
-        let glb = self
-            .symtab
-            .get_global_scope()
-            .ok_or_else(|| SlaError::sleigh("symbol table has no global scope"))?;
-        for sym_id in glb.symbol_ids() {
-            let sym = self
-                .symtab
-                .find_symbol_by_id(sym_id)
-                .ok_or_else(|| SlaError::sleigh("undefined global symbol"))?;
-            if sym.get_type() == SymbolType::Context {
-                let (sb, eb) = context_field_bits(sym)?;
-                register_context(sym.get_name(), sb, eb)?;
-            }
-        }
-        Ok(())
-    }
 
     /// C++ `SleighBase::getRegister(const string&)`.
     pub fn get_register(&self, nm: &[u8]) -> SlaResult<VarnodeData> {
@@ -676,55 +652,8 @@ pub(crate) fn exact_register_name_from_xref<'a>(
     xref.get(&key).map(Vec::as_slice).unwrap_or_default()
 }
 
-/// A standalone [`RegisterLookup`] snapshot built from the engine's register
-/// cross-reference (the `varnode_xref` location->name map).  This is installed
-/// on the engine's [`AddrSpaceManager`] (the kuna stand-in for the C++
-/// `AddrSpace::trans` back-pointer) so the `<context_data>`/`<tracked_set>`
-/// spec decode — and any later `Translate::getRegister`-by-name path — resolves
-/// register names without an `Rc` cycle back into the owning [`crate::sleigh::Sleigh`].
-///
-/// It resolves names exactly as [`SleighBase`] does (the same factored
-/// algorithms); the name->storage direction is the inverse of the same map.
-#[derive(Debug)]
-pub struct SnapshotRegisterLookup {
-    /// location -> register name (clone of the engine `varnode_xref`).
-    #[allow(clippy::mutable_key_type)]
-    xref: VarnodeXref,
-    /// register name -> storage (inverse of `xref`, for `getRegister`).
-    by_name: std::collections::BTreeMap<Vec<u8>, VarnodeStorage>,
-}
 
-impl SnapshotRegisterLookup {
-    /// Build the snapshot from a [`SleighBase`]'s register cross-reference.
-    #[allow(clippy::mutable_key_type)]
-    pub fn from_base(base: &SleighBase) -> SnapshotRegisterLookup {
-        let xref = base.get_all_registers().clone();
-        let mut by_name = std::collections::BTreeMap::new();
-        for (storage, name) in xref.iter() {
-            by_name.insert(name.clone(), storage.clone());
-        }
-        SnapshotRegisterLookup { xref, by_name }
-    }
-}
 
-impl RegisterLookup for SnapshotRegisterLookup {
-    fn get_register(&self, nm: &str) -> SlaResult<VarnodeStorage> {
-        // C++ `SleighBase::getRegister` throws SleighError on an unknown name.
-        self.by_name
-            .get(nm.as_bytes())
-            .cloned()
-            .ok_or_else(|| SlaError::sleigh(format!("Unknown register name: {nm}")))
-    }
-
-    fn get_register_name(&self, base: &Rc<AddrSpace>, off: u64, size: i32) -> String {
-        String::from_utf8_lossy(register_name_from_xref(&self.xref, base, off, size)).into_owned()
-    }
-
-    fn get_exact_register_name(&self, base: &Rc<AddrSpace>, off: u64, size: i32) -> String {
-        String::from_utf8_lossy(exact_register_name_from_xref(&self.xref, base, off, size))
-            .into_owned()
-    }
-}
 
 /// Decodes constructor templates into the arena during symbol-table restore.
 struct TemplateDecoder<'a> {
@@ -1027,62 +956,3 @@ impl SleighBase {
 // `<callotherfixup>`/`<callfixup>` body against the real loaded language.
 // ---------------------------------------------------------------------------
 
-impl crate::sleigh::pcodeparse::SnippetLanguage for SleighBase {
-    /// C++ `sleigh->findSymbol(name)`, classified by `PcodeSnippet::lex`'s
-    /// `switch(sym->getType())`.  Returns `None` for an unknown name (the lexer
-    /// then falls through to STRING) and for symbol kinds the snippet compiler
-    /// deliberately keeps invisible (the C++ `dummy_symbol`/`default` arms).
-    fn find_snippet_symbol(&self, name: &[u8]) -> Option<crate::sleigh::pcodeparse::SnippetSymbol> {
-        use crate::sleigh::pcodeparse::SnippetSymbol;
-        let sym = self.find_symbol(name)?;
-        match sym.kind() {
-            // case space_symbol: yylval.spacesym; return SPACESYM
-            SymbolKind::Space(s) => Some(SnippetSymbol::Space(Rc::clone(s.get_space()))),
-            // case userop_symbol: yylval.useropsym; return USEROPSYM
-            SymbolKind::UserOp(u) => Some(SnippetSymbol::UserOp(u.clone())),
-            // case varnode_symbol: yylval.varsym; return VARSYM
-            SymbolKind::Varnode(v) => Some(SnippetSymbol::Varnode(v.clone(), name.to_vec())),
-            // case operand_symbol: yylval.operandsym; return OPERANDSYM
-            SymbolKind::Operand(o) => Some(SnippetSymbol::Operand(o.get_index(), name.to_vec())),
-            // case start/end/next2/flowdest/flowref: return JUMPSYM
-            SymbolKind::Start(_) => Some(SnippetSymbol::Start(name.to_vec())),
-            SymbolKind::End(_) => Some(SnippetSymbol::End(name.to_vec())),
-            SymbolKind::Next2(_) => Some(SnippetSymbol::Next2(name.to_vec())),
-            SymbolKind::FlowDest(_) => Some(SnippetSymbol::FlowDest(name.to_vec())),
-            SymbolKind::FlowRef(_) => Some(SnippetSymbol::FlowRef(name.to_vec())),
-            // The translator may have other symbols (value/context/subtable/…)
-            // that the snippet compiler does not want visible: the C++ `default`
-            // arm falls through to STRING (no special symbol).
-            _ => None,
-        }
-    }
-
-    /// C++ `sleigh->getDefaultCodeSpace()`.
-    fn get_default_code_space(&self) -> Rc<AddrSpace> {
-        Rc::clone(
-            self.manager()
-                .get_default_code_space()
-                .expect("SnippetLanguage: no default code space"),
-        )
-    }
-
-    /// C++ `sleigh->getConstantSpace()`.
-    fn get_constant_space(&self) -> Rc<AddrSpace> {
-        Rc::clone(self.manager().get_constant_space().expect("SnippetLanguage: no constant space"))
-    }
-
-    /// C++ `sleigh->getUniqueSpace()`.
-    fn get_unique_space(&self) -> Rc<AddrSpace> {
-        Rc::clone(self.manager().get_unique_space().expect("SnippetLanguage: no unique space"))
-    }
-
-    /// C++ `sleigh->numSpaces()`.
-    fn num_spaces(&self) -> i32 {
-        self.manager().num_spaces()
-    }
-
-    /// C++ `sleigh->getSpace(i)`.
-    fn get_space(&self, i: i32) -> Option<Rc<AddrSpace>> {
-        self.manager().get_space(i).cloned()
-    }
-}
