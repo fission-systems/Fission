@@ -100,6 +100,57 @@ fn try_and_mask_does_not_reuse_pre_call_register_bits() {
 }
 
 #[test]
+fn try_and_mask_does_not_reuse_pre_store_memory_bits() {
+    let local = vn(0x100, 8);
+    let ram = Varnode {
+        space_id: 3,
+        offset: 0x404000,
+        ..local.clone()
+    };
+    let pointer = Varnode {
+        space_id: crate::space::RUST_SLEIGH_REGISTER_SPACE_ID,
+        offset: 0,
+        ..local.clone()
+    };
+    let out = vn(0x108, 8);
+    let store = PcodeOp {
+        seq_num: 1,
+        opcode: PcodeOpcode::Store,
+        address: 0x1001,
+        output: None,
+        inputs: vec![
+            Varnode::constant(3, 4),
+            pointer,
+            Varnode::constant(0x1ff, 8),
+        ],
+        asm_mnemonic: None,
+    };
+    for (value, must_keep_and) in [(ram, true), (local, false)] {
+        let ops = optimize_ops(vec![
+            op(
+                0,
+                PcodeOpcode::Copy,
+                value.clone(),
+                vec![Varnode::constant(0, 8)],
+            ),
+            store.clone(),
+            op(
+                2,
+                PcodeOpcode::IntAnd,
+                out.clone(),
+                vec![value, Varnode::constant(0xff, 8)],
+            ),
+            ret(3, out.clone()),
+        ]);
+        assert_eq!(
+            ops.iter().any(|op| op.opcode == PcodeOpcode::IntAnd),
+            must_keep_and,
+            "an indirect store can overwrite direct storage in the same space: {ops:?}"
+        );
+    }
+}
+
+#[test]
 fn try_and_mask_keeps_two_unknown_operands() {
     // Counterexample: x = 0x1234_5678, y = 0x0000_0000 => x & y = 0,
     // whereas the unsound COPY(x) rewrite produced 0x1234_5678.
