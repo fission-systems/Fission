@@ -168,10 +168,12 @@ pub(super) fn print_expr_prec_ctx(
         }
         HirExpr::Var(name) => (name.clone(), 120),
         HirExpr::Const(value, ty) => {
-            if let Some(name) = ctx.constant_name(*value) {
+            if !matches!(ty, NirType::Float { .. })
+                && let Some(name) = ctx.constant_name(*value)
+            {
                 (name.to_string(), 120)
             } else {
-                (print_integer_const(*value, ty), 120)
+                (print_const(*value, ty), 120)
             }
         }
         HirExpr::Cast { ty, expr } => {

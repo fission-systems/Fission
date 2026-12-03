@@ -7177,3 +7177,110 @@ fn signedness_view_wraps_signed_computed_operand() {
         unsigned_sum
     );
 }
+
+#[test]
+fn float_ops_retype_constant_operands_as_float_while_int2float_keeps_int() {
+    use crate::midend::{print_prehir_function, render_mlil_preview};
+
+    let xmm0 = register(0x5000, 8);
+    let xmm1 = register(0x5020, 8);
+    let cmp_out = register(0x200, 1);
+    let bound_bits = (2147483648.0_f64).to_bits() as i64;
+    let rax = register(0x0, 8);
+    let mut options = test_options();
+    options.calling_convention = CallingConvention::SystemVAmd64;
+    let pcode = pcode_function(vec![
+        block_at(
+            0x1000,
+            0,
+            vec![
+                op(
+                    0,
+                    PcodeOpcode::FloatLess,
+                    Some(cmp_out.clone()),
+                    vec![xmm0.clone(), Varnode::constant(bound_bits, 8)],
+                ),
+                op(
+                    1,
+                    PcodeOpcode::CBranch,
+                    None,
+                    vec![constant(0x1020), cmp_out],
+                ),
+            ],
+        ),
+        block_at(
+            0x1010,
+            1,
+            vec![
+                op(
+                    2,
+                    PcodeOpcode::Copy,
+                    Some(rax.clone()),
+                    vec![Varnode::constant(0, 8)],
+                ),
+                op(3, PcodeOpcode::Return, None, vec![rax.clone()]),
+            ],
+        ),
+        block_at(
+            0x1020,
+            2,
+            vec![
+                op(
+                    4,
+                    PcodeOpcode::FloatAdd,
+                    Some(xmm0.clone()),
+                    vec![
+                        xmm0.clone(),
+                        Varnode::constant((1.5_f64).to_bits() as i64, 8),
+                    ],
+                ),
+                op(
+                    5,
+                    PcodeOpcode::FloatInt2Float,
+                    Some(xmm1.clone()),
+                    vec![Varnode::constant(42, 4)],
+                ),
+                op(
+                    6,
+                    PcodeOpcode::FloatAdd,
+                    Some(xmm0.clone()),
+                    vec![xmm0.clone(), xmm1],
+                ),
+                op(7, PcodeOpcode::FloatTrunc, Some(rax.clone()), vec![xmm0]),
+                op(8, PcodeOpcode::Return, None, vec![rax]),
+            ],
+        ),
+    ]);
+    let mut builder = PreviewBuilder::new(&pcode, &options, None);
+    let func = builder
+        .build_hir("float_const_test", 0x1000)
+        .expect("build prehir");
+    let prehir = print_prehir_function(&func);
+    assert!(
+        prehir.contains("2147483648.0"),
+        "expected float literal 2147483648.0 in PreHIR:\n{prehir}"
+    );
+    assert!(
+        prehir.contains("1.5"),
+        "expected float literal 1.5 in PreHIR:\n{prehir}"
+    );
+    assert!(
+        prehir.contains("(double)42"),
+        "FloatInt2Float input must remain an integer literal in PreHIR:\n{prehir}"
+    );
+    assert!(
+        !prehir.contains("4746794007248502784"),
+        "integer bit pattern leaked into PreHIR:\n{prehir}"
+    );
+
+    let rendered =
+        render_mlil_preview(&pcode, "float_const_test", 0x1000, &options).expect("render");
+    assert!(
+        rendered.contains("2147483648.0") || rendered.contains("1.5"),
+        "expected rendered float literals:\n{rendered}"
+    );
+    assert!(
+        !rendered.contains("4746794007248502784"),
+        "integer bit pattern leaked into rendered C:\n{rendered}"
+    );
+}

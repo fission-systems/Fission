@@ -1127,3 +1127,84 @@ fn bitop_with_pointer_var_does_not_corrupt_member_or_prefixed_identifiers() {
         "compound pointer bitop must cast p at AST print time:\n{rendered}"
     );
 }
+
+#[test]
+fn float_typed_constants_render_as_round_tripping_floating_literals() {
+    let f64_ty = NirType::Float { bits: 64 };
+    let f32_ty = NirType::Float { bits: 32 };
+    let cases = [
+        // Range-test doubles from cvttsd2si (f64 -2^31-1 and 2^31)
+        (
+            (-2147483649.0_f64).to_bits() as i64,
+            &f64_ty,
+            "-2147483649.0",
+        ),
+        ((2147483648.0_f64).to_bits() as i64, &f64_ty, "2147483648.0"),
+        (
+            (-9223372036854775808.0_f64).to_bits() as i64,
+            &f64_ty,
+            "-9223372036854776000.0",
+        ),
+        (0_i64, &f64_ty, "0.0"),
+        (0x8000_0000_0000_0000_u64 as i64, &f64_ty, "-0.0"),
+        (0x7ff0_0000_0000_0000_u64 as i64, &f64_ty, "__builtin_inf()"),
+        (
+            0xfff0_0000_0000_0000_u64 as i64,
+            &f64_ty,
+            "-__builtin_inf()",
+        ),
+        (
+            0x7ff8_0000_0000_0000_u64 as i64,
+            &f64_ty,
+            "__builtin_nan(\"\")",
+        ),
+        (
+            0xfff8_0000_0000_0000_u64 as i64,
+            &f64_ty,
+            "-__builtin_nan(\"\")",
+        ),
+        (
+            0x7ff8_0000_0000_002a_u64 as i64,
+            &f64_ty,
+            "__builtin_nan(\"0x2a\")",
+        ),
+        (
+            0x7ff0_0000_0000_002a_u64 as i64,
+            &f64_ty,
+            "__builtin_nans(\"0x2a\")",
+        ),
+        ((1.5_f32).to_bits() as i64, &f32_ty, "1.5f"),
+        (0_i64, &f32_ty, "0.0f"),
+        (0x8000_0000_u32 as i64, &f32_ty, "-0.0f"),
+        (0x7f80_0000_u32 as i64, &f32_ty, "__builtin_inff()"),
+        (0xffc0_0000_u32 as i64, &f32_ty, "-__builtin_nanf(\"\")"),
+    ];
+    for (bits, ty, expected) in cases {
+        let rendered = print_expr(&HirExpr::Const(bits, ty.clone()));
+        assert_eq!(rendered, expected, "bits=0x{:x} ty={ty:?}", bits as u64);
+    }
+
+    // Symbol/global names must not replace float-typed bit patterns.
+    let hir = HirFunction {
+        name: "cmp_float_const".to_string(),
+        params: vec![NirBinding {
+            name: "x".to_string(),
+            ty: f64_ty.clone(),
+            surface_type_name: None,
+            origin: Some(NirBindingOrigin::ParamIndex(0)),
+            initializer: None,
+        }],
+        body: vec![HirStmt::Return(Some(HirExpr::Binary {
+            op: HirBinaryOp::Lt,
+            lhs: Box::new(HirExpr::Var("x".to_string())),
+            rhs: Box::new(HirExpr::Const((2147483648.0_f64).to_bits() as i64, f64_ty)),
+            ty: NirType::Bool,
+        }))],
+        ..HirFunction::default()
+    };
+    let rendered = print_hir_function(&hir);
+    assert!(
+        rendered.contains("x < 2147483648.0"),
+        "expected float literal comparison in:\n{rendered}"
+    );
+}
