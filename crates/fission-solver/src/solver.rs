@@ -969,7 +969,17 @@ impl Solver {
         });
         self.invalidate_model();
         self.last_oracle_scope = None;
-        let result = self.check_sat_inner(oracle, bindings, extra, oracle_epoch)?;
+        let recording = crate::record::enabled()
+            .then(|| (std::time::Instant::now(), self.sat.total_conflicts()));
+        let result = match self.check_sat_inner(oracle, bindings, extra, oracle_epoch) {
+            Ok(result) => result,
+            Err(error) => {
+                if let Some(started) = recording {
+                    self.record_query(started, oracle.is_some(), bindings, extra, Err(&error));
+                }
+                return Err(error);
+            }
+        };
         if result != SatResult::Sat {
             self.invalidate_model();
         }
@@ -979,7 +989,39 @@ impl Solver {
             })),
             _ => None,
         };
+        if let Some(started) = recording {
+            self.record_query(
+                started,
+                oracle.is_some(),
+                bindings,
+                extra,
+                Ok(result.clone()),
+            );
+        }
         Ok(result)
+    }
+
+    /// Write the query just answered to `FISSION_SOLVER_RECORD` (see
+    /// [`crate::record`]).
+    fn record_query(
+        &self,
+        (started, conflicts_before): (std::time::Instant, u64),
+        oracle: bool,
+        bindings: &[MemoryBinding],
+        extra: &[SymExpr],
+        verdict: std::result::Result<SatResult, &anyhow::Error>,
+    ) {
+        crate::record::record(&crate::record::Query {
+            assertions: &self.assertions,
+            extra,
+            oracle,
+            bindings: bindings.len(),
+            verdict: verdict.map_err(|error| format!("{error:#}")),
+            unknown: self.last_unknown.as_ref(),
+            elapsed: started.elapsed(),
+            conflicts: self.sat.total_conflicts().saturating_sub(conflicts_before),
+            aig_nodes: self.bv_theory.aig.node_count(),
+        });
     }
 
     fn check_sat_inner(
