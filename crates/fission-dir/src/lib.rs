@@ -41,6 +41,7 @@ pub mod initial_state;
 pub mod lower_sym;
 pub mod metamorphic;
 pub mod native;
+pub mod oracle_cross;
 pub mod product;
 pub mod report;
 pub(crate) mod scalar_semantics;

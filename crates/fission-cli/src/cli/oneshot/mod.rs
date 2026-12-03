@@ -460,7 +460,7 @@ fn run_verify(args: crate::cli::args::VerifyArgs) -> Result<()> {
 
     // One emulator per binary: building it loads the whole image, and every
     // call restores the same baseline, so functions cannot see each other.
-    let mut harness = if run_ground_truth {
+    let mut harness = if run_ground_truth || args.cross_check_oracle {
         Some(
             fission_dir::EmulatorHarness::build(&args.binary, Some(args.max_inst))
                 .map_err(|err| err.to_string()),
@@ -471,6 +471,7 @@ fn run_verify(args: crate::cli::args::VerifyArgs) -> Result<()> {
 
     let mut counts: std::collections::BTreeMap<(String, String), usize> = Default::default();
     let mut reasons: std::collections::BTreeMap<(String, String), usize> = Default::default();
+    let mut oracle_totals = OracleCrossTotals::default();
     for func in &functions {
         let mut out = serde_json::Map::new();
         if batch {
@@ -584,6 +585,35 @@ fn run_verify(args: crate::cli::args::VerifyArgs) -> Result<()> {
                 }
             }
         }
+        if args.cross_check_oracle {
+            let fields = match harness.as_mut() {
+                Some(Ok(harness)) => {
+                    match fission_dir::oracle_cross::cross_check_oracles(
+                        harness,
+                        &binary,
+                        func.address,
+                        &ground_truth_plan(&args),
+                    ) {
+                        Ok(report) => {
+                            oracle_totals.add(&report);
+                            oracle_cross_fields(&report)
+                        }
+                        Err(err) => {
+                            oracle_totals.add_setup_error();
+                            serde_json::json!({ "category": "setup_error", "reason": err })
+                        }
+                    }
+                }
+                Some(Err(err)) => {
+                    serde_json::json!({ "category": "harness", "reason": err.clone() })
+                }
+                None => serde_json::json!({ "category": "harness", "reason": "no emulator" }),
+            };
+            if !batch && !args.json {
+                eprintln!("oracle_cross: {fields}");
+            }
+            out.insert("oracle_cross".into(), fields);
+        }
         let mut structured = serde_json::Map::new();
         for (tier, category, desc, reason, fields) in tiers {
             let mut tier_obj = serde_json::Map::new();
@@ -634,7 +664,77 @@ fn run_verify(args: crate::cli::args::VerifyArgs) -> Result<()> {
             eprintln!("  {n:>6}  {tier:<13} {reason}");
         }
     }
+    if args.cross_check_oracle && batch {
+        oracle_totals.print();
+    }
     Ok(())
+}
+
+/// `--cross-check-oracle` counts over a batch.
+#[derive(Default)]
+struct OracleCrossTotals {
+    functions: std::collections::BTreeMap<&'static str, usize>,
+    runs_agreed: usize,
+    runs_disagreed: usize,
+    tiny_refused: std::collections::BTreeMap<String, usize>,
+    emulator_refused: std::collections::BTreeMap<String, usize>,
+}
+
+impl OracleCrossTotals {
+    fn add(&mut self, report: &fission_dir::oracle_cross::OracleCrossReport) {
+        *self.functions.entry(report.category()).or_default() += 1;
+        self.runs_agreed += report.agreed;
+        self.runs_disagreed += report.disagreed;
+        for (reason, n) in &report.tiny_refused {
+            *self.tiny_refused.entry(reason.clone()).or_default() += n;
+        }
+        for (reason, n) in &report.emulator_refused {
+            *self.emulator_refused.entry(reason.clone()).or_default() += n;
+        }
+    }
+
+    fn add_setup_error(&mut self) {
+        *self.functions.entry("setup_error").or_default() += 1;
+    }
+
+    fn print(&self) {
+        eprintln!("oracle cross-check (emulator vs independent p-code interpreter):");
+        for (category, n) in &self.functions {
+            eprintln!("  functions {category:<12} {n}");
+        }
+        eprintln!(
+            "  runs agreed {}, disagreed {}",
+            self.runs_agreed, self.runs_disagreed
+        );
+        for (side, reasons) in [
+            ("tiny model refused", &self.tiny_refused),
+            ("emulator refused", &self.emulator_refused),
+        ] {
+            let mut top: Vec<_> = reasons.iter().collect();
+            top.sort_by(|a, b| b.1.cmp(a.1).then_with(|| a.0.cmp(b.0)));
+            for (reason, n) in top.into_iter().take(10) {
+                eprintln!("  {n:>6}  {side}: {reason}");
+            }
+        }
+    }
+}
+
+/// One function's `oracle_cross` object.
+fn oracle_cross_fields(report: &fission_dir::oracle_cross::OracleCrossReport) -> serde_json::Value {
+    serde_json::json!({
+        "category": report.category(),
+        "planned_runs": report.planned_runs,
+        "agreed_runs": report.agreed,
+        "disagreed_runs": report.disagreed,
+        "disagreements": report
+            .disagreements
+            .iter()
+            .map(|d| serde_json::json!({ "seed": d.seed, "run": d.run, "detail": d.detail }))
+            .collect::<Vec<_>>(),
+        "tiny_model_refused": report.tiny_refused,
+        "emulator_refused": report.emulator_refused,
+        "compared_registers": report.compared_registers,
+    })
 }
 
 /// The ground-truth tier's runs: how many, and the seed their initial
