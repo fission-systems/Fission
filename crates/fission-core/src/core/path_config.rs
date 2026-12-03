@@ -52,16 +52,6 @@ const GDT_SEARCH_PREFIXES: &[&str] = &[
     "utils/signatures/typeinfo/win32/",
 ];
 
-/// Search directories for pattern signatures
-const PATTERN_SEARCH_DIRS: &[&str] = &[
-    "./signatures/patterns/",
-    "../signatures/patterns/",
-    "../../signatures/patterns/",
-    "./utils/signatures/patterns/",
-    "../utils/signatures/patterns/",
-    "../../utils/signatures/patterns/",
-];
-
 /// MSVC FID database filenames by version (x64)
 const MSVC_FID_FILES_X64: &[&str] = &[
     "vs2019_x64.fidbf",
@@ -348,11 +338,13 @@ impl PathConfig {
             .filter(|p| p.exists())
             .or_else(|| legacy_dir(legacy, DIE_SEARCH_DIRS));
 
+        // Patterns are compiled into the binary (ADR 0022): a bundle's copy
+        // overrides them, and there is no working-directory search to fall
+        // back to (`ResourceProvider::pattern_file`).
         let patterns_dir = signatures_base
             .as_ref()
             .map(|base| base.join("patterns"))
-            .filter(|p| p.exists())
-            .or_else(|| legacy_dir(legacy, PATTERN_SEARCH_DIRS));
+            .filter(|p| p.exists());
 
         Self {
             utils_root,
@@ -1196,34 +1188,12 @@ impl PathConfig {
     // Pattern Signatures Resolution
     // ========================================================================
 
-    /// Get pattern signature file path
+    /// `filename` in the resolved bundle's `patterns/` directory, if the
+    /// bundle has one and it holds the file. The copy compiled into the
+    /// binary is the fallback, through `ResourceProvider::pattern_file`.
     pub fn get_pattern_file(&self, filename: &str) -> Option<PathBuf> {
-        if let Some(ref patterns_dir) = self.patterns_dir {
-            let path = patterns_dir.join(filename);
-            if path.exists() {
-                return Some(path);
-            }
-        }
-        Self::find_file_in_dirs(PATTERN_SEARCH_DIRS, filename)
-    }
-
-    /// Get all available pattern signature files
-    pub fn get_all_pattern_files(&self) -> Vec<PathBuf> {
-        let patterns_dir = match &self.patterns_dir {
-            Some(dir) => dir,
-            None => return Vec::new(),
-        };
-
-        std::fs::read_dir(patterns_dir)
-            .ok()
-            .map(|entries| {
-                entries
-                    .filter_map(|e| e.ok())
-                    .map(|e| e.path())
-                    .filter(|p| p.extension().is_some_and(|ext| ext == "json"))
-                    .collect()
-            })
-            .unwrap_or_default()
+        let path = self.patterns_dir.as_ref()?.join(filename);
+        path.is_file().then_some(path)
     }
 
     // ========================================================================
