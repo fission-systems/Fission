@@ -62,6 +62,11 @@ pub struct PreparedBlock {
     facts: Vec<OpFacts>,
     /// Per op, its compact form when it has one (see [`CompactOp`]).
     compact: Vec<Option<CompactOp>>,
+    /// One instruction whose only op is an unconditional branch to itself:
+    /// x86 `hlt` (which SLEIGH lifts as `goto inst_start`) or `jmp .`. It
+    /// changes nothing but the instruction count, so only a budget or an
+    /// outside event ends it. See `Emulator::skip_self_loop`.
+    pub(crate) self_loop: bool,
 }
 
 /// Where a compact op's operand lives, resolved when the block is cached.
@@ -147,7 +152,7 @@ impl CompactOp {
 }
 
 impl crate::pcode::state::MachineState {
-    #[inline]
+    #[inline(always)]
     fn compact_load(&self, slot: Slot, size: u8) -> u64 {
         match slot {
             Slot::Const(value) => value,
@@ -158,7 +163,7 @@ impl crate::pcode::state::MachineState {
         }
     }
 
-    #[inline]
+    #[inline(always)]
     fn compact_store(&mut self, slot: Slot, size: u8, value: u64) {
         match slot {
             Slot::Reg(off) => crate::pcode::state::le_store(
@@ -254,6 +259,16 @@ impl PreparedBlock {
             .iter()
             .map(|op| CompactOp::of(op, register, unique))
             .collect();
+        let self_loop = insns.len() == 1
+            && flat.len() == 1
+            && flat[0].opcode == PcodeOpcode::Branch
+            && flat[0].inputs.first().is_some_and(|target| {
+                !target.is_constant
+                    && target.space_id != 0
+                    && target.space_id != register
+                    && target.space_id != unique
+                    && target.offset == entry_pc
+            });
         let facts = flat
             .iter()
             .map(|op| OpFacts {
@@ -272,6 +287,7 @@ impl PreparedBlock {
             dead,
             facts,
             compact,
+            self_loop,
         })
     }
 }
