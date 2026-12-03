@@ -520,59 +520,76 @@ pub fn linear_exit_from(
     if !visited.insert(idx) {
         return Ok(None);
     }
-    match host.lower_block_terminator(idx)? {
-        LoweredTerminator::Return(_, _) => Ok(Some(LinearExit::Return)),
-        LoweredTerminator::Fallthrough(Some(target)) | LoweredTerminator::Goto(target) => {
-            let Some(next_idx) = host.find_block_index_by_address(target) else {
-                return Ok(None);
-            };
-            if can_inline_linear_successor(host, idx, next_idx, visited) {
-                linear_exit_from(host, next_idx, visited, depth + 1, budget.as_deref_mut())
-            } else {
-                Ok(Some(LinearExit::Join(next_idx)))
+    let result = match host.lower_block_terminator(idx) {
+        Err(err) => {
+            visited.remove(&idx);
+            return Err(err);
+        }
+        Ok(LoweredTerminator::Return(_, _)) => Ok(Some(LinearExit::Return)),
+        Ok(LoweredTerminator::Fallthrough(Some(target)) | LoweredTerminator::Goto(target)) => {
+            match host.find_block_index_by_address(target) {
+                None => Ok(None),
+                Some(next_idx) => {
+                    if can_inline_linear_successor(host, idx, next_idx, visited) {
+                        linear_exit_from(host, next_idx, visited, depth + 1, budget.as_deref_mut())
+                    } else {
+                        Ok(Some(LinearExit::Join(next_idx)))
+                    }
+                }
             }
         }
-        LoweredTerminator::Fallthrough(None) => Ok(Some(LinearExit::End)),
-        LoweredTerminator::Cond {
+        Ok(LoweredTerminator::Fallthrough(None)) => Ok(Some(LinearExit::End)),
+        Ok(LoweredTerminator::Cond {
             true_target,
             false_target,
             ..
-        } => {
-            let Some(false_target) = false_target else {
-                return Ok(None);
-            };
-            let Some(true_idx) = host.find_block_index_by_address(true_target) else {
-                return Ok(None);
-            };
-            let Some(false_idx) = host.find_block_index_by_address(false_target) else {
-                return Ok(None);
-            };
-            let mut true_visited = visited.clone();
-            let mut false_visited = visited.clone();
-            let true_exit = linear_exit_from(
-                host,
-                true_idx,
-                &mut true_visited,
-                depth + 1,
-                budget.as_deref_mut(),
-            )?;
-            let false_exit = linear_exit_from(
-                host,
-                false_idx,
-                &mut false_visited,
-                depth + 1,
-                budget.as_deref_mut(),
-            )?;
-            if true_exit.is_some() && true_exit == false_exit {
-                Ok(true_exit)
-            } else if let (Some(t_exit), Some(f_exit)) = (true_exit, false_exit) {
-                Ok(merge_terminal_exits(host, t_exit, f_exit))
-            } else {
-                Ok(None)
+        }) => match false_target.and_then(|ft| {
+            host.find_block_index_by_address(true_target)
+                .zip(host.find_block_index_by_address(ft))
+        }) {
+            None => Ok(None),
+            Some((true_idx, false_idx)) => {
+                // `linear_exit_from` restores `visited` on exit (backtracking DFS),
+                // so both arms see the identical path prefix without cloning `visited`.
+                let true_exit = match linear_exit_from(
+                    host,
+                    true_idx,
+                    visited,
+                    depth + 1,
+                    budget.as_deref_mut(),
+                ) {
+                    Ok(v) => v,
+                    Err(err) => {
+                        visited.remove(&idx);
+                        return Err(err);
+                    }
+                };
+                let false_exit = match linear_exit_from(
+                    host,
+                    false_idx,
+                    visited,
+                    depth + 1,
+                    budget.as_deref_mut(),
+                ) {
+                    Ok(v) => v,
+                    Err(err) => {
+                        visited.remove(&idx);
+                        return Err(err);
+                    }
+                };
+                if true_exit.is_some() && true_exit == false_exit {
+                    Ok(true_exit)
+                } else if let (Some(t_exit), Some(f_exit)) = (true_exit, false_exit) {
+                    Ok(merge_terminal_exits(host, t_exit, f_exit))
+                } else {
+                    Ok(None)
+                }
             }
-        }
-        _ => Ok(None),
-    }
+        },
+        Ok(_) => Ok(None),
+    };
+    visited.remove(&idx);
+    result
 }
 
 /// Where the layout resumes after an `if` at `origin_idx` one of whose arms is

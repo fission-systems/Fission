@@ -1225,14 +1225,14 @@ impl<'a> PreviewBuilder<'a> {
         }
 
         let visit_key = (VarnodeKey::from(ptr), use_site);
-        if !visiting.insert(visit_key.clone()) {
+        if visiting.contains(&visit_key) {
             return None;
         }
-        let resolved = self
-            .lookup_def_site_at(ptr, Some(use_site))
-            .and_then(|(def_site, op)| {
-                self.resolve_fixed_frame_stack_address_of_op_at(op, def_site, visiting)
-            });
+        let Some((def_site, op)) = self.lookup_def_site_at(ptr, Some(use_site)) else {
+            return None;
+        };
+        visiting.insert(visit_key.clone());
+        let resolved = self.resolve_fixed_frame_stack_address_of_op_at(op, def_site, visiting);
         visiting.remove(&visit_key);
         resolved
     }
@@ -1866,20 +1866,20 @@ impl<'a> PreviewBuilder<'a> {
             return None;
         }
         let key = VarnodeKey::from(vn);
-        if !visiting.insert(key.clone()) {
+        if visiting.contains(&key) {
             return None;
         }
-        let resolved = match self.lookup_def_site_at(vn, use_site) {
-            Some((definition_site, op)) => match op.opcode {
-                PcodeOpcode::Copy
-                | PcodeOpcode::Cast
-                | PcodeOpcode::IntZExt
-                | PcodeOpcode::IntSExt => op.inputs.first().and_then(|input| {
+        let Some((definition_site, op)) = self.lookup_def_site_at(vn, use_site) else {
+            return None;
+        };
+        visiting.insert(key.clone());
+        let resolved = match op.opcode {
+            PcodeOpcode::Copy | PcodeOpcode::Cast | PcodeOpcode::IntZExt | PcodeOpcode::IntSExt => {
+                op.inputs.first().and_then(|input| {
                     self.resolve_constant_operand_at(input, Some(definition_site), visiting)
-                }),
-                _ => None,
-            },
-            None => None,
+                })
+            }
+            _ => None,
         };
         visiting.remove(&key);
         resolved
