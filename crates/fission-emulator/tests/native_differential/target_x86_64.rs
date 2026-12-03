@@ -333,6 +333,16 @@ const CURATED: &[(&str, &[u8])] = &[
         &[0xf2, 0x48, 0x0f, 0x2a, 0x06],
     ),
     ("cvtss2sd xmm0, dword ptr [rsi]", &[0xf3, 0x0f, 0x5a, 0x06]),
+    // Scalar VEX float-to-integer conversions (#1396): write only a GPR and
+    // leave upper YMM/ZMM halves untouched.
+    ("vcvtss2si eax, xmm1", &[0xc4, 0xe1, 0x7a, 0x2d, 0xc1]),
+    ("vcvtss2si rax, xmm1", &[0xc4, 0xe1, 0xfa, 0x2d, 0xc1]),
+    ("vcvttss2si eax, xmm1", &[0xc4, 0xe1, 0x7a, 0x2c, 0xc1]),
+    ("vcvttss2si rax, xmm1", &[0xc4, 0xe1, 0xfa, 0x2c, 0xc1]),
+    ("vcvtsd2si eax, xmm1", &[0xc4, 0xe1, 0x7b, 0x2d, 0xc1]),
+    ("vcvtsd2si rax, xmm1", &[0xc4, 0xe1, 0xfb, 0x2d, 0xc1]),
+    ("vcvttsd2si eax, xmm1", &[0xc4, 0xe1, 0x7b, 0x2c, 0xc1]),
+    ("vcvttsd2si rax, xmm1", &[0xc4, 0xe1, 0xfb, 0x2c, 0xc1]),
     ("minss xmm0, xmm1", &[0xf3, 0x0f, 0x5d, 0xc1]),
     ("maxss xmm0, xmm1", &[0xf3, 0x0f, 0x5f, 0xc1]),
     ("minsd xmm0, xmm1", &[0xf2, 0x0f, 0x5d, 0xc1]),
@@ -820,8 +830,20 @@ fn skip(bytes: &[u8], lifted: &Lifted, fission: &FissionMachine) -> Option<Strin
     while i < bytes.len() && (0x40..=0x4F).contains(&bytes[i]) {
         i += 1;
     }
+    let base = lifted
+        .mnemonic
+        .split_whitespace()
+        .last()
+        .unwrap_or("")
+        .trim_end_matches(".LOCK");
     match bytes.get(i) {
-        // VEX and EVEX touch YMM/ZMM state the harness does not carry.
+        // VEX and EVEX touch YMM/ZMM state the harness does not carry, except
+        // scalar VCVT*2SI which only read XMM and write a GPR (#1396).
+        Some(0xC4 | 0xC5)
+            if matches!(
+                base,
+                "VCVTSD2SI" | "VCVTSS2SI" | "VCVTTSD2SI" | "VCVTTSS2SI"
+            ) => {}
         Some(0xC4 | 0xC5 | 0x62) => return Some("vex/evex".into()),
         Some(0x8F) if bytes.get(i + 1).is_some_and(|m| (m >> 3) & 7 != 0) => {
             return Some("xop".into());
@@ -830,12 +852,6 @@ fn skip(bytes: &[u8], lifted: &Lifted, fission: &FissionMachine) -> Option<Strin
         Some(0x0F) if bytes.get(i + 1) == Some(&0x0F) => return Some("3dnow".into()),
         _ => {}
     }
-    let base = lifted
-        .mnemonic
-        .split_whitespace()
-        .last()
-        .unwrap_or("")
-        .trim_end_matches(".LOCK");
     if DENIED.contains(&base) {
         return Some(format!("denied:{base}"));
     }
