@@ -7055,15 +7055,53 @@ CMPSS_OPERAND: ", "^imm8 is imm8   { }
 
 :CVTPD2PI     mmxreg, m128        is vexMode=0 &  $(PRE_66) & byte=0x0F; byte=0x2D; mmxreg ... & m128
 {
+  # Fission: MXCSR rounding and the integer indefinite
     local m:16 = m128;
-    mmxreg[0,32] = trunc( m[0,64] );
-    mmxreg[32,32] = trunc( m[64,64] );
+    local cx0:8 = m[0,64];
+    local cf0:8 = floor(cx0);
+    local cd0:8 = cx0 f- cf0;
+    local ch0:8 = cf0 f* 0x3fe0000000000000:8;
+    local cu0:1 = (cd0 f> 0x3fe0000000000000:8) || ((cd0 f== 0x3fe0000000000000:8) && ((ch0 f- floor(ch0)) f!= 0:8));
+    local cr0:8 = cf0 f+ (zext(cu0) * 0x3ff0000000000000:8);
+    local cv0:1 = (cr0 f>= 0xc1e0000000000000:8) && (cr0 f< 0x41e0000000000000:8);
+    local ci0:4 = trunc(cr0);
+    local cm0:4 = 0 - zext(cv0);
+    mmxreg[0,32] = (ci0 & cm0) | (0x80000000:4 & ~cm0);
+    local cx1:8 = m[64,64];
+    local cf1:8 = floor(cx1);
+    local cd1:8 = cx1 f- cf1;
+    local ch1:8 = cf1 f* 0x3fe0000000000000:8;
+    local cu1:1 = (cd1 f> 0x3fe0000000000000:8) || ((cd1 f== 0x3fe0000000000000:8) && ((ch1 f- floor(ch1)) f!= 0:8));
+    local cr1:8 = cf1 f+ (zext(cu1) * 0x3ff0000000000000:8);
+    local cv1:1 = (cr1 f>= 0xc1e0000000000000:8) && (cr1 f< 0x41e0000000000000:8);
+    local ci1:4 = trunc(cr1);
+    local cm1:4 = 0 - zext(cv1);
+    mmxreg[32,32] = (ci1 & cm1) | (0x80000000:4 & ~cm1);
 }
 
 :CVTPD2PI     mmxreg1, XmmReg2    is vexMode=0 &  $(PRE_66) & byte=0x0F; byte=0x2D; xmmmod=3 & mmxreg1 & XmmReg2
 {
-    mmxreg1[0,32] = trunc( XmmReg2[0,64] );
-    mmxreg1[32,32] = trunc( XmmReg2[64,64] );
+  # Fission: MXCSR rounding and the integer indefinite
+    local cx0:8 = XmmReg2[0,64];
+    local cf0:8 = floor(cx0);
+    local cd0:8 = cx0 f- cf0;
+    local ch0:8 = cf0 f* 0x3fe0000000000000:8;
+    local cu0:1 = (cd0 f> 0x3fe0000000000000:8) || ((cd0 f== 0x3fe0000000000000:8) && ((ch0 f- floor(ch0)) f!= 0:8));
+    local cr0:8 = cf0 f+ (zext(cu0) * 0x3ff0000000000000:8);
+    local cv0:1 = (cr0 f>= 0xc1e0000000000000:8) && (cr0 f< 0x41e0000000000000:8);
+    local ci0:4 = trunc(cr0);
+    local cm0:4 = 0 - zext(cv0);
+    mmxreg1[0,32] = (ci0 & cm0) | (0x80000000:4 & ~cm0);
+    local cx1:8 = XmmReg2[64,64];
+    local cf1:8 = floor(cx1);
+    local cd1:8 = cx1 f- cf1;
+    local ch1:8 = cf1 f* 0x3fe0000000000000:8;
+    local cu1:1 = (cd1 f> 0x3fe0000000000000:8) || ((cd1 f== 0x3fe0000000000000:8) && ((ch1 f- floor(ch1)) f!= 0:8));
+    local cr1:8 = cf1 f+ (zext(cu1) * 0x3ff0000000000000:8);
+    local cv1:1 = (cr1 f>= 0xc1e0000000000000:8) && (cr1 f< 0x41e0000000000000:8);
+    local ci1:4 = trunc(cr1);
+    local cm1:4 = 0 - zext(cv1);
+    mmxreg1[32,32] = (ci1 & cm1) | (0x80000000:4 & ~cm1);
 }
 
 :CVTPD2PS     XmmReg, m128      is vexMode=0 &  $(PRE_66) & byte=0x0F; byte=0x5A; m128 & XmmReg ...
@@ -7216,16 +7254,54 @@ CMPSS_OPERAND: ", "^imm8 is imm8   { }
 
 :CVTPS2PI     mmxreg, m64         is vexMode=0 &  mandover=0 & byte=0x0F; byte=0x2D; mmxreg ... & m64
 {
+  # Fission: MXCSR rounding and the integer indefinite
   local m:8 = m64;
-  mmxreg[0,32] = round(m[0,32]);
-  mmxreg[32,32] = round(m[32,32]);
+  local cx0:4 = m[0,32];
+  local cf0:4 = floor(cx0);
+  local cd0:4 = cx0 f- cf0;
+  local ch0:4 = cf0 f* 0x3f000000:4;
+  local cu0:1 = (cd0 f> 0x3f000000:4) || ((cd0 f== 0x3f000000:4) && ((ch0 f- floor(ch0)) f!= 0:4));
+  local cr0:4 = cf0 f+ (zext(cu0) * 0x3f800000:4);
+  local cv0:1 = (cr0 f>= 0xcf000000:4) && (cr0 f< 0x4f000000:4);
+  local ci0:4 = trunc(cr0);
+  local cm0:4 = 0 - zext(cv0);
+  mmxreg[0,32] = (ci0 & cm0) | (0x80000000:4 & ~cm0);
+  local cx1:4 = m[32,32];
+  local cf1:4 = floor(cx1);
+  local cd1:4 = cx1 f- cf1;
+  local ch1:4 = cf1 f* 0x3f000000:4;
+  local cu1:1 = (cd1 f> 0x3f000000:4) || ((cd1 f== 0x3f000000:4) && ((ch1 f- floor(ch1)) f!= 0:4));
+  local cr1:4 = cf1 f+ (zext(cu1) * 0x3f800000:4);
+  local cv1:1 = (cr1 f>= 0xcf000000:4) && (cr1 f< 0x4f000000:4);
+  local ci1:4 = trunc(cr1);
+  local cm1:4 = 0 - zext(cv1);
+  mmxreg[32,32] = (ci1 & cm1) | (0x80000000:4 & ~cm1);
   FPUTagWord = 0x0000;         
 }
 
 :CVTPS2PI     mmxreg1, XmmReg2    is vexMode=0 &  mandover=0 & byte=0x0F; byte=0x2D; xmmmod=3 & mmxreg1 & XmmReg2
 {
-  mmxreg1[0,32] = round(XmmReg2[0,32]);
-  mmxreg1[32,32] = round(XmmReg2[32,32]);
+  # Fission: MXCSR rounding and the integer indefinite
+  local cx0:4 = XmmReg2[0,32];
+  local cf0:4 = floor(cx0);
+  local cd0:4 = cx0 f- cf0;
+  local ch0:4 = cf0 f* 0x3f000000:4;
+  local cu0:1 = (cd0 f> 0x3f000000:4) || ((cd0 f== 0x3f000000:4) && ((ch0 f- floor(ch0)) f!= 0:4));
+  local cr0:4 = cf0 f+ (zext(cu0) * 0x3f800000:4);
+  local cv0:1 = (cr0 f>= 0xcf000000:4) && (cr0 f< 0x4f000000:4);
+  local ci0:4 = trunc(cr0);
+  local cm0:4 = 0 - zext(cv0);
+  mmxreg1[0,32] = (ci0 & cm0) | (0x80000000:4 & ~cm0);
+  local cx1:4 = XmmReg2[32,32];
+  local cf1:4 = floor(cx1);
+  local cd1:4 = cx1 f- cf1;
+  local ch1:4 = cf1 f* 0x3f000000:4;
+  local cu1:1 = (cd1 f> 0x3f000000:4) || ((cd1 f== 0x3f000000:4) && ((ch1 f- floor(ch1)) f!= 0:4));
+  local cr1:4 = cf1 f+ (zext(cu1) * 0x3f800000:4);
+  local cv1:1 = (cr1 f>= 0xcf000000:4) && (cr1 f< 0x4f000000:4);
+  local ci1:4 = trunc(cr1);
+  local cm1:4 = 0 - zext(cv1);
+  mmxreg1[32,32] = (ci1 & cm1) | (0x80000000:4 & ~cm1);
   FPUTagWord = 0x0000;         
 }
 
@@ -7403,16 +7479,34 @@ CMPSS_OPERAND: ", "^imm8 is imm8   { }
                 
 :CVTTPD2PI    mmxreg, m128        is vexMode=0 &  $(PRE_66) & byte=0x0F; byte=0x2C; mmxreg ... & m128
 {
+  # Fission: MXCSR rounding and the integer indefinite
   local m:16 = m128;
-  mmxreg[0,32] = trunc(m[0,64]);
-  mmxreg[32,32] = trunc(m[64,64]);
+  local cx0:8 = m[0,64];
+  local cv0:1 = (cx0 f> 0xc1e0000000200000:8) && (cx0 f< 0x41e0000000000000:8);
+  local ci0:4 = trunc(cx0);
+  local cm0:4 = 0 - zext(cv0);
+  mmxreg[0,32] = (ci0 & cm0) | (0x80000000:4 & ~cm0);
+  local cx1:8 = m[64,64];
+  local cv1:1 = (cx1 f> 0xc1e0000000200000:8) && (cx1 f< 0x41e0000000000000:8);
+  local ci1:4 = trunc(cx1);
+  local cm1:4 = 0 - zext(cv1);
+  mmxreg[32,32] = (ci1 & cm1) | (0x80000000:4 & ~cm1);
   FPUTagWord = 0x0000;         
 }
 
 :CVTTPD2PI    mmxreg1, XmmReg2    is vexMode=0 &  $(PRE_66) & byte=0x0F; byte=0x2C; xmmmod=3 & mmxreg1 & XmmReg2
 {
-  mmxreg1[0,32] = trunc(XmmReg2[0,64]);
-  mmxreg1[32,32] = trunc(XmmReg2[64,64]);
+  # Fission: MXCSR rounding and the integer indefinite
+  local cx0:8 = XmmReg2[0,64];
+  local cv0:1 = (cx0 f> 0xc1e0000000200000:8) && (cx0 f< 0x41e0000000000000:8);
+  local ci0:4 = trunc(cx0);
+  local cm0:4 = 0 - zext(cv0);
+  mmxreg1[0,32] = (ci0 & cm0) | (0x80000000:4 & ~cm0);
+  local cx1:8 = XmmReg2[64,64];
+  local cv1:1 = (cx1 f> 0xc1e0000000200000:8) && (cx1 f< 0x41e0000000000000:8);
+  local ci1:4 = trunc(cx1);
+  local cm1:4 = 0 - zext(cv1);
+  mmxreg1[32,32] = (ci1 & cm1) | (0x80000000:4 & ~cm1);
   FPUTagWord = 0x0000;         
 }
 
@@ -7504,16 +7598,34 @@ CMPSS_OPERAND: ", "^imm8 is imm8   { }
 
 :CVTTPS2PI    mmxreg, m64         is vexMode=0 &  mandover=0 & byte=0x0F; byte=0x2C; mmxreg ... & m64
 {
+  # Fission: MXCSR rounding and the integer indefinite
   local m:8 = m64;
-  mmxreg[0,32] = trunc(m[0,32]);
-  mmxreg[32,32] = trunc(m[32,32]);
+  local cx0:4 = m[0,32];
+  local cv0:1 = (cx0 f>= 0xcf000000:4) && (cx0 f< 0x4f000000:4);
+  local ci0:4 = trunc(cx0);
+  local cm0:4 = 0 - zext(cv0);
+  mmxreg[0,32] = (ci0 & cm0) | (0x80000000:4 & ~cm0);
+  local cx1:4 = m[32,32];
+  local cv1:1 = (cx1 f>= 0xcf000000:4) && (cx1 f< 0x4f000000:4);
+  local ci1:4 = trunc(cx1);
+  local cm1:4 = 0 - zext(cv1);
+  mmxreg[32,32] = (ci1 & cm1) | (0x80000000:4 & ~cm1);
   FPUTagWord = 0x0000;         
 }
 
 :CVTTPS2PI    mmxreg1, XmmReg2    is vexMode=0 &  mandover=0 & byte=0x0F; byte=0x2C; xmmmod=3 & mmxreg1 & XmmReg2
 {
-  mmxreg1[0,32] = trunc(XmmReg2[0,32]);
-  mmxreg1[32,32] = trunc(XmmReg2[32,32]);
+  # Fission: MXCSR rounding and the integer indefinite
+  local cx0:4 = XmmReg2[0,32];
+  local cv0:1 = (cx0 f>= 0xcf000000:4) && (cx0 f< 0x4f000000:4);
+  local ci0:4 = trunc(cx0);
+  local cm0:4 = 0 - zext(cv0);
+  mmxreg1[0,32] = (ci0 & cm0) | (0x80000000:4 & ~cm0);
+  local cx1:4 = XmmReg2[32,32];
+  local cv1:1 = (cx1 f>= 0xcf000000:4) && (cx1 f< 0x4f000000:4);
+  local ci1:4 = trunc(cx1);
+  local cm1:4 = 0 - zext(cv1);
+  mmxreg1[32,32] = (ci1 & cm1) | (0x80000000:4 & ~cm1);
   FPUTagWord = 0x0000;         
 }
 
