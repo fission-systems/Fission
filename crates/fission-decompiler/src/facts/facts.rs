@@ -1480,19 +1480,32 @@ fn build_preview_callee_summaries(
     } else {
         super::single_flight::ExecutionMode::SingleFlight
     };
+    // The summary is shared through a process-wide cache, so whichever
+    // function asks first pays for it. Charged to that caller's work meter,
+    // a function's work would depend on which functions ran before it; it is
+    // charged to a meter of its own instead, with the caller's limits. A
+    // summary that runs out of that budget is no summary: its content then
+    // depends on the callee alone, whoever computes it.
+    let limits = fission_core::work_budget::current_work_meter()
+        .map(|meter| meter.limits())
+        .unwrap_or(fission_core::work_budget::StageWorkLimits::UNLIMITED);
     let build = || {
-        build_preview_callee_summaries_uncached(
-            binary,
-            target_addr,
-            target_name,
-            type_context,
-            function,
-            max_bytes,
-            instruction_limit,
-            next_function,
-            &decoded.pcode,
-            decoded.complete_decode,
-        )
+        let meter = fission_core::work_budget::WorkMeter::new(limits);
+        let summary = fission_core::work_budget::with_work_scope(meter.clone(), || {
+            build_preview_callee_summaries_uncached(
+                binary,
+                target_addr,
+                target_name,
+                type_context,
+                function,
+                max_bytes,
+                instruction_limit,
+                next_function,
+                &decoded.pcode,
+                decoded.complete_decode,
+            )
+        });
+        summary.filter(|_| meter.exhausted().is_none())
     };
     match CALLEE_SUMMARY_SINGLE_FLIGHT.get_or_try_compute(cache_key, mode, || Ok(build())) {
         Ok(summary) => summary,

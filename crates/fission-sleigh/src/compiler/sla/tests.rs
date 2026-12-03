@@ -418,7 +418,7 @@ fn sla_display_symbol_narrow_integer_fields_fail_closed() {
     spaces.insert(
         1,
         CompiledSpaceRef {
-            name: "register".to_string(),
+            name: "register".into(),
             index: 1,
             word_size: 1,
             addr_size: 8,

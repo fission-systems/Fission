@@ -210,6 +210,12 @@ pub fn run_pass_logged<P: Pass + ?Sized>(ctx: &mut PassCtx<'_, '_>, pass: &P) ->
     .entered();
 
     let (before_stmts, before_locals) = hir_shape(ctx.func);
+    // A pass visits at least every statement it is given; the statement
+    // count is already in hand, so this is the normalize stage's work unit.
+    fission_core::work_budget::charge(
+        fission_core::work_budget::WorkStage::Normalize,
+        before_stmts as u64,
+    );
     let start = Instant::now();
     let outcome = pass.run(ctx);
     let (after_stmts, after_locals) = hir_shape(ctx.func);

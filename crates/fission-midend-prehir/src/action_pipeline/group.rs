@@ -133,7 +133,7 @@ impl ActionGroup {
                         );
                     }
 
-                    if !round_changed {
+                    if !round_changed || fission_core::work_budget::is_exhausted() {
                         break;
                     }
                 }
@@ -152,6 +152,9 @@ impl ActionGroup {
     ) -> Result<bool, StructuralValidationReport> {
         let mut changed = false;
         for pass in &self.passes {
+            if fission_core::work_budget::is_exhausted() {
+                break;
+            }
             let contract = pass.contract();
             if mode == ValidationMode::VerifyEach && !contract.required.is_empty() {
                 let pre_label = format!("pre:{}", pass.name());
