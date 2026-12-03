@@ -1,4 +1,6 @@
-use super::record::{AbortedRenderKind, CliRustDecompileRecord, CliRustOutcome};
+use super::record::{
+    AbortedRenderKind, CliRustDecompileRecord, CliRustOutcome, InfrastructureFailureKind,
+};
 
 pub(crate) fn record_to_json(entry: &CliRustDecompileRecord, benchmark: bool) -> serde_json::Value {
     let addr_str = format!("0x{:x}", entry.func.address);
@@ -124,13 +126,22 @@ pub(crate) fn record_to_json(entry: &CliRustDecompileRecord, benchmark: bool) ->
                     obj["failure_domain"] = serde_json::json!("analysis");
                     obj["analysis_status"] = serde_json::json!("panicked");
                 }
-                AbortedRenderKind::AnalysisTimedOut => {
+                AbortedRenderKind::BudgetExhausted(exhausted) => {
                     obj["failure_domain"] = serde_json::json!("analysis");
-                    obj["analysis_status"] = serde_json::json!("timed_out");
+                    obj["analysis_status"] = serde_json::json!("budget_exhausted");
+                    obj["budget_exhausted"] = serde_json::json!({
+                        "stage": exhausted.stage.as_str(),
+                        "limit": exhausted.limit,
+                    });
                 }
                 AbortedRenderKind::Infrastructure(kind) => {
                     obj["failure_domain"] = serde_json::json!("job_infrastructure");
                     obj["job_status"] = serde_json::json!(kind.job_status());
+                    if *kind == InfrastructureFailureKind::TimedOut {
+                        // The structured signal a harness reads to tell its
+                        // own time limit from the tool's answer.
+                        obj["timed_out"] = serde_json::json!(true);
+                    }
                 }
             }
             if let Some(code) = assembly_fallback_code {

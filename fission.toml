@@ -12,7 +12,7 @@
  default_function_size = 4096
  max_function_size = 65536
  min_function_size = 16
- timeout_ms = 30000
+ timeout_ms = 300000
  enable_prefetch = true
  prefetch_count = 3
  sla_dir = ""
@@ -26,6 +26,9 @@
  # condition_recovery_subcalls = 512
  # sese_region_proof_calls = 20000
  # varnode_lowering_work = 20000
+ # nir_build_work = 10000000
+ # normalize_work = 10000000
+ # render_work = 2000000
 
  [analysis]
  max_string_search_size = 262144

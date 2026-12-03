@@ -11,6 +11,7 @@ pub mod cancellation;
 pub mod common;
 pub mod constants;
 pub mod core;
+pub mod work_budget;
 pub use crate::cancellation::{CancellationReason, CancellationScopeGuard, CancellationToken};
 pub use crate::core::config;
 pub use crate::core::config_store;

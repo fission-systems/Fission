@@ -33,6 +33,15 @@ pub(crate) fn format_cancellation_error(
     }
 }
 
+/// Fail the call once a stage work budget has run out. A render that ran out
+/// may still have produced a degraded fallback; it is never published.
+fn check_work_budget() -> Result<(), String> {
+    match fission_core::work_budget::current_exhaustion() {
+        Some(exhausted) => Err(exhausted.to_string()),
+        None => Ok(()),
+    }
+}
+
 fn check_pipeline_cancellation(stage: &str, timeout_ms: Option<u64>) -> Result<(), String> {
     check_current_cancellation()
         .map_err(|reason| format_cancellation_error(reason, stage, timeout_ms))
@@ -167,6 +176,15 @@ pub fn decompile_with_rust_sleigh_with_facts(
         None => CancellationToken::with_deadline(timeout_duration.map(|d| start + d)),
     };
     let _cancel_guard = enter_cancellation_scope(request_token);
+    // Stage work budgets: a caller that wants to read the outcome binds its
+    // own meter; otherwise this call gets one with the configured limits.
+    let _work_guard = fission_core::work_budget::current_work_meter()
+        .is_none()
+        .then(|| {
+            fission_core::work_budget::enter_work_scope(fission_core::work_budget::WorkMeter::new(
+                config.resource_limits.stage_limits(),
+            ))
+        });
     check_pipeline_cancellation("before_setup", stage_timeout)?;
 
     let entry_address = binary
@@ -256,11 +274,13 @@ pub fn decompile_with_rust_sleigh_with_facts(
     ) {
         Ok(result) => {
             check_pipeline_cancellation("after_nir_render", stage_timeout)?;
+            check_work_budget()?;
             Ok(result)
         }
         Err(err)
             if config.continue_past_indirect_branch
                 && !is_current_cancelled()
+                && !fission_core::work_budget::is_exhausted()
                 && !err.contains("nir_timeout")
                 && !err.contains("nir_cancelled")
                 && should_retry_with_strict_indirect_stop(&err) =>
@@ -305,7 +325,7 @@ pub fn decompile_with_rust_sleigh_with_facts(
                 .pipeline_stage_status
                 .insert("decode_strict_retry".into(), "ok".into());
 
-            finish_rust_sleigh_render(
+            let retried = finish_rust_sleigh_render(
                 binary,
                 facts,
                 entry_address,
@@ -314,8 +334,13 @@ pub fn decompile_with_rust_sleigh_with_facts(
                 &strict_pcode,
                 strict_userops,
                 &mut evidence,
-            )
+            );
+            check_work_budget()?;
+            retried
         }
-        Err(err) => Err(err),
+        Err(err) => {
+            check_work_budget()?;
+            Err(err)
+        }
     }
 }
