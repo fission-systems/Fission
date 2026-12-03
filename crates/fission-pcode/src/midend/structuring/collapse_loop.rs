@@ -156,6 +156,7 @@ mod tests {
             sla_register_map: None,
             cspec_return_offset: None,
             cspec_float_return_offset: None,
+            cspec_return_live_outs: None,
             cspec_return_target: None,
             cspec_alloca_probe_targets: Vec::new(),
             pspec_programcounter: None,

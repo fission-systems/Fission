@@ -366,8 +366,8 @@ jobs:
 
   # One Linux `fission_cli` per run for every job that only runs it: the
   # fixture smokes and the verify gate used to compile the same release CLI
-  # in each job (5.5 min median each, fat LTO). quick-release is release
-  # without fat LTO: the same optimized code, built in a fraction of the time.
+  # in each job (5.5 min median each, thin LTO). quick-release is release
+  # without LTO: the same optimized code, built in a fraction of the time.
   # It is not a shipping build; release artifacts and benchmark measurements
   # still use [profile.release]. Overflow checks and debug assertions stay on,
   # as in the fixture job before (a plain release build hid real overflows).

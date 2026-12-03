@@ -39,5 +39,5 @@ boundary with injected faults (#1254).
   non-zero if either condition breaks.
 
 - **Rust comparator & CLI serialization matrix:**
-  - `crates/fission-dir/tests/oracle_calibration.rs`
+  - `crates/fission-dir/tests/integration/oracle_calibration.rs`
   - `verify_fields_tests` in `crates/fission-cli/src/cli/oneshot/mod.rs`

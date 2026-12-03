@@ -1,6 +1,6 @@
 # ADR 0014: Dual reconstruction paths — product DIR vs pre-structure substrate
 
-**Status:** Accepted  
+**Status:** Accepted; the DIR-product parts are superseded by [ADR 0021](0021-dir-is-a-verification-tool.md) (DIR is a verification tool, not an output surface)  
 **Last verified:** 2026-07-26
 
 ## Context

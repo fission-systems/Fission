@@ -11,13 +11,13 @@ fn workspace_edges(manifest: &str) -> Vec<&str> {
 
 #[test]
 fn the_contract_crate_depends_only_on_the_leaf_util_crate() {
-    let edges = workspace_edges(include_str!("../Cargo.toml"));
+    let edges = workspace_edges(include_str!("../../Cargo.toml"));
     assert_eq!(edges, vec!["fission-util = { path = \"../fission-util\" }"]);
 }
 
 #[test]
 fn the_util_crate_has_no_workspace_dependency() {
-    let util = include_str!("../../fission-util/Cargo.toml");
+    let util = include_str!("../../../fission-util/Cargo.toml");
     let edges: Vec<&str> = workspace_edges(util)
         .into_iter()
         .filter(|line| !line.trim_start().starts_with("name = "))

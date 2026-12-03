@@ -3,7 +3,7 @@ pub mod manager;
 pub mod state;
 
 pub use manager::{SimulationManager, SolvedInput};
-pub use state::{SimState, SimStateHistory};
+pub use state::{CONCOLIC_PATH_STATE_VERSION, ConcolicPathState, SimState, SimStateHistory};
 
 /// Alias for CLI compatibility — `SymbolicExecutor` is the public-facing name
 /// for the TTD-backed concolic exploration engine (internally `SimulationManager`).

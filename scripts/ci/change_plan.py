@@ -20,7 +20,8 @@ DECOMPILER = (
 DEBUGGER = (
     "crates/fission-dynamic/", "crates/fission-loader/src/loader/elf/",
     "crates/fission-cli/src/cli/args/debug", "crates/fission-cli/src/cli/oneshot/debug",
-    "crates/fission-cli/tests/debug_", "scripts/macos/",
+    "crates/fission-cli/tests/debug_", "crates/fission-cli/tests/integration/debug_",
+    "scripts/macos/",
 )
 RELEASE = (
     ".github/workflows/cd.yml", ".github/workflows/release-",
