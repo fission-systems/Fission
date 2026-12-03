@@ -216,12 +216,14 @@ impl<'a> PreviewBuilder<'a> {
             })
             .map(|phi| phi.output)
             .collect();
+        // ABI return reads do not appear among the raw Return inputs.
+        // Admit the storage for every phi the plan has agreed to transport.
         let mut candidates: BTreeSet<_> = self
             .scalar_ssa
             .phis
             .values()
             .flat_map(|phis| phis.iter())
-            .filter(|phi| operand_live.contains(&phi.output))
+            .filter(|phi| self.ssa_emission.transported_phis.contains(&phi.output))
             .map(|phi| phi.storage)
             .collect();
         // Entry and later definitions have distinct identities even without
@@ -607,12 +609,16 @@ impl<'a> PreviewBuilder<'a> {
             reject!();
         }
         let has_calls = self.pcode.blocks.iter().any(|block| {
-            block.ops.iter().any(|op| {
-                matches!(
-                    op.opcode,
-                    PcodeOpcode::Call | PcodeOpcode::CallInd | PcodeOpcode::CallOther
-                )
-            })
+            block
+                .ops
+                .iter()
+                .enumerate()
+                .any(|(idx, op)| match op.opcode {
+                    PcodeOpcode::Call | PcodeOpcode::CallInd => true,
+                    // Return-target bookkeeping does not clobber ABI slots.
+                    PcodeOpcode::CallOther => !self.call_is_return_target_artifact(block, idx),
+                    _ => false,
+                })
         });
         if has_calls {
             let preserved = self

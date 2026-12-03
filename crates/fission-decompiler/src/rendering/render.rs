@@ -1066,6 +1066,15 @@ mod tests {
                 abi: None,
                 raw_machine: "aarch64".into(),
             }
+        } else if lang.starts_with("ARM:") {
+            ArchitectureDescriptor {
+                processor: "ARM".into(),
+                endian: "little".into(),
+                bitness: 32,
+                variant: "v8".into(),
+                abi: None,
+                raw_machine: "arm".into(),
+            }
         } else {
             ArchitectureDescriptor {
                 processor: "x86".into(),
@@ -1087,12 +1096,13 @@ mod tests {
             source: "test".to_string(),
         };
         let code_len = code.len() as u64;
+        let is_64bit = architecture.bitness == 64;
         LoadedBinaryBuilder::new(name.to_string(), DataBuffer::Heap(code))
             .format("ELF")
             .architecture(architecture)
             .image_base(0x1000)
             .entry_point(0x1000)
-            .is_64bit(true)
+            .is_64bit(is_64bit)
             .load_spec(load_spec)
             .add_section(SectionInfo {
                 name: ".text".to_string(),
@@ -1218,6 +1228,47 @@ mod tests {
             code.contains("return 5;"),
             "expected `return 5;` for AArch64 snippet, got:\n{code}"
         );
+    }
+
+    #[test]
+    fn thumb_guarded_write_reaches_implicit_return_slot() {
+        use fission_sleigh::runtime::{DecodeContract, DecodeMemoryContext, RuntimeSleighFrontend};
+
+        const LANGUAGE: &str = "ARM:LE:32:v8";
+        // cmp r1,#0; itt eq; moveq r0,#0; bxeq lr; movs r0,#42; bx lr
+        let code = vec![0, 0x29, 4, 0xbf, 0, 0x20, 0x70, 0x47, 42, 0x20, 0x70, 0x47];
+        let frontend = RuntimeSleighFrontend::new_for_language(LANGUAGE).expect("ARM runtime");
+        let entry = frontend.normalize_low_bit_code_address(0x1001);
+        let lifted = frontend
+            .lift_raw_pcode_function_with_context_and_memory_context(
+                &code,
+                entry.address,
+                DecodeContract::strict_function(32),
+                &DecodeMemoryContext::default(),
+                entry.context_override,
+            )
+            .expect("lift Thumb function");
+        assert_eq!(lifted.function.blocks.len(), 5);
+        let binary = test_binary_with_code("thumb_return.elf", LANGUAGE, code);
+        let mut options = nir_options_with_recovery(&binary, false, false);
+        options.pe_x64_only = false;
+        let output = render_nir_with_context_output(
+            &lifted.function,
+            "choose",
+            entry.address,
+            &options,
+            None,
+            None,
+        )
+        .expect("render Thumb function");
+        assert!(output.code.contains("return 42;"), "{}", output.code);
+        let zero_reaches_return = output.code.contains("return 0;")
+            || output.code.lines().any(|line| {
+                line.trim()
+                    .strip_suffix(" = 0;")
+                    .is_some_and(|name| output.code.contains(&format!("return {name};")))
+            });
+        assert!(zero_reaches_return, "{}", output.code);
     }
 
     #[test]
