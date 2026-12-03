@@ -200,8 +200,8 @@ fn load_raw_image(
 }
 
 /// Print a one-time stderr warning when the DIE detection engine
-/// (`fission_loader::detect`, backed by the full `utils/signatures/die/`
-/// mirror) finds a Packer/Protector/SFX on this binary at Medium+
+/// (`fission_loader::detect`, backed by the full DIE corpus compiled in from
+/// `fission-resources`) finds a Packer/Protector/SFX on this binary at Medium+
 /// confidence.
 ///
 /// This data was already being computed for every binary load (`fission_cli

@@ -414,32 +414,41 @@ impl ApiTypeDatabase {
     }
 
     pub fn from_utils_signatures_for_bitness(is_64bit: bool) -> Result<Self, ApiTypeError> {
-        let mut db = Self::default();
-        if let Some(path) = ResourceProvider::global().win_api_signatures_txt() {
-            db.merge_path(&path)?;
-        }
-        if let Some(path) = ResourceProvider::global().ntoskrnl_signatures_txt() {
-            db.merge_path(&path)?;
-        }
-        if let Some(path) = ResourceProvider::global().wdk_signatures_txt() {
-            db.merge_path(&path)?;
-        }
+        // Merge order matters: a later table wins a tie (see `merge_candidates`).
+        let mut tables = vec![
+            "typeinfo/win32/win_api_signatures.fpk",
+            "typeinfo/win32/ntoskrnl_signatures.fpk",
+            "typeinfo/win32/wdk_signatures.fpk",
+            "typeinfo/generic/generic_clib_signatures.fpk",
+        ];
         if is_64bit {
-            if let Some(path) = ResourceProvider::global().generic_clib_signatures_txt() {
-                db.merge_path(&path)?;
-            }
-            if let Some(path) = ResourceProvider::global().generic_clib_64_signatures_txt() {
-                db.merge_path(&path)?;
-            }
-        } else {
-            if let Some(path) = ResourceProvider::global().generic_clib_signatures_txt() {
-                db.merge_path(&path)?;
-            }
+            tables.push("typeinfo/generic/generic_clib_64_signatures.fpk");
         }
-        if let Some(path) = ResourceProvider::global().mac_osx_signatures_txt() {
-            db.merge_path(&path)?;
+        tables.push("typeinfo/mac_10.9/mac_osx_signatures.fpk");
+
+        let resources = ResourceProvider::global();
+        let mut db = Self::default();
+        for table in tables {
+            if let Some(file) = resources.signature_file(table) {
+                db.merge_resource(&file)?;
+            }
         }
         Ok(db)
+    }
+
+    /// Merge a packed table from a bundle or from the binary.
+    pub fn merge_resource(
+        &mut self,
+        file: &fission_core::resources::ResourceFile,
+    ) -> Result<(), ApiTypeError> {
+        let reader =
+            crate::fpk::FpkReader::open_resource(file).map_err(|e| ApiTypeError::Read {
+                path: PathBuf::from(file.describe()),
+                source: std::io::Error::other(e.to_string()),
+            })?;
+        // Kept unread, as in `merge_path`: a lookup decodes one block.
+        self.packed.push(reader);
+        Ok(())
     }
 
     pub fn from_path(path: &Path) -> Result<Self, ApiTypeError> {

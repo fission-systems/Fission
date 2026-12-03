@@ -9,7 +9,7 @@ use crate::{
     RegisterNamer, infer_entry_register_param_arity,
 };
 use fission_analysis_db::SymbolKind;
-use fission_core::PATHS;
+
 use fission_core::core::ghidra_no_return::{
     binary_format_to_ghidra_format, ghidra_no_return_index,
 };
@@ -64,10 +64,9 @@ fn get_well_known_function_hints(name: &str) -> Option<NirFunctionHints> {
 
 fn get_go_function_hints(name: &str, binary: &LoadedBinary) -> Option<NirFunctionHints> {
     let go_ver = binary.go_version.as_deref()?;
-    let typeinfo_dir = PATHS.get_golang_typeinfo_dir()?;
     let goos = GoTypeinfoDatabase::goos_from_format(&binary.format);
     let goarch = GoTypeinfoDatabase::goarch_from_spec(binary.is_64bit, &binary.arch_spec);
-    let db = GoTypeinfoDatabase::get_cached(go_ver, goos, goarch, &typeinfo_dir)?;
+    let db = GoTypeinfoDatabase::get_cached(go_ver, goos, goarch)?;
     let sig = db.get_func(name)?;
 
     let mut param_names = Vec::new();
@@ -2595,9 +2594,9 @@ pub fn name_keyed_call_param_rules_for_bitness(is_64bit: bool) -> Vec<NirCallPar
 /// what the file buys is not having to read 151,408 signatures to rediscover
 /// 716 rules.
 static PRECOMPUTED_RULES: LazyLock<Option<Vec<NirCallParamRule>>> = LazyLock::new(|| {
-    let path = fission_core::resources::ResourceProvider::global()
-        .win32_typeinfo_json_path("call_param_rules.json")?;
-    let text = std::fs::read_to_string(path).ok()?;
+    let file = fission_core::resources::ResourceProvider::global()
+        .win32_typeinfo_file("call_param_rules.json")?;
+    let text = file.read_to_string().ok()?;
     serde_json::from_str(&text).ok()
 });
 
