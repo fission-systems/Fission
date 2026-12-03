@@ -31,7 +31,7 @@ pub(crate) fn record_to_json(entry: &CliRustDecompileRecord, benchmark: bool) ->
                 "globals": globals,
                 "frame": frame,
                 "declared_callees": declared_callees,
-                "line_mapping_source": "fission_ssa_assignment_definition",
+                "line_mapping_source": "fission_statement_origin",
             "call_mapping_source": "fission_pcode_call_operation",
             });
             // Absent for C, so a default run's JSON is unchanged; present

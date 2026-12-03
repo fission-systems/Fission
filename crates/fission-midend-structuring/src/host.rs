@@ -106,6 +106,13 @@ pub trait StructuringHost {
     /// `None` when it is not: lowering it now would mint names and record
     /// bindings (see `lower_isolated`), so a caller that must not change the
     /// host cannot learn the answer. Hosts without a memo answer `None`.
+    /// The instruction that ends `block_idx` (its branch, dispatch or
+    /// return), read without lowering anything. A statement standing for that
+    /// transfer -- a `return` emitted where a jump reaches a return block --
+    /// takes it as its origin. Hosts that cannot tell answer `NONE`.
+    fn block_terminator_origin(&self, _block_idx: usize) -> fission_midend_core::ir::StmtOrigin {
+        fission_midend_core::ir::StmtOrigin::NONE
+    }
     fn cached_block_terminator(&self, _block_idx: usize) -> Option<LoweredTerminator> {
         None
     }

@@ -42,7 +42,7 @@ pub(super) fn fold_seed_while_to_for(stmts: &mut Vec<HirStmt>) -> bool {
             continue;
         };
         let ind_name = ind_name.to_string();
-        let HirStmt::While { cond, body } = &stmts[i + 1] else {
+        let HirStmt::While { cond, body, .. } = &stmts[i + 1] else {
             i += 1;
             continue;
         };
@@ -75,12 +75,16 @@ pub(super) fn fold_seed_while_to_for(stmts: &mut Vec<HirStmt>) -> bool {
         }
 
         let init_stmt = stmts[i].clone();
-        let HirStmt::While { cond, body } = stmts[i + 1].clone() else {
+        let HirStmt::While {
+            cond, body, origin, ..
+        } = stmts[i + 1].clone()
+        else {
             unreachable!();
         };
         let update_stmt = body.last().cloned().unwrap();
         let for_body: Vec<HirStmt> = body[..body.len() - 1].to_vec();
         stmts[i] = HirStmt::For {
+            origin,
             init: Some(Box::new(init_stmt)),
             cond: Some(cond),
             update: Some(Box::new(update_stmt)),
@@ -176,7 +180,7 @@ pub(super) fn fold_while_true_break_guard(stmts: &mut Vec<HirStmt>) -> bool {
     }
 
     for stmt in stmts.iter_mut() {
-        let HirStmt::While { cond, body } = stmt else {
+        let HirStmt::While { cond, body, .. } = stmt else {
             continue;
         };
         if !expr_is_constant_true(cond) {
@@ -191,6 +195,7 @@ pub(super) fn fold_while_true_break_guard(stmts: &mut Vec<HirStmt>) -> bool {
                 cond: g,
                 then_body,
                 else_body,
+                ..
             } if else_body.is_empty() && matches!(then_body.as_slice(), [HirStmt::Break]) => {
                 g.clone()
             }

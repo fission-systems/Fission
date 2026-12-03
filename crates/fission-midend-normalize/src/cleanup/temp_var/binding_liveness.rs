@@ -102,6 +102,7 @@ fn collect_names_assigned_from_side_effecting_exprs<'a>(
             PreHirStmt::Assign {
                 lhs: PreHirLValue::Var(lhs_name),
                 rhs,
+                ..
             } => {
                 if expr_has_side_effects(rhs) {
                     out.insert(lhs_name.as_str());
@@ -145,10 +146,10 @@ fn collect_names_assigned_from_side_effecting_exprs<'a>(
             }
             PreHirStmt::Assign { .. }
             | PreHirStmt::VaStart { .. }
-            | PreHirStmt::Expr(_)
+            | PreHirStmt::Expr(_, _)
             | PreHirStmt::Label(_)
             | PreHirStmt::Goto(_)
-            | PreHirStmt::Return(_)
+            | PreHirStmt::Return(_, _)
             | PreHirStmt::Break
             | PreHirStmt::Continue => {}
         }
@@ -166,6 +167,7 @@ fn stmt_assigns_var_from_side_effecting_expr(stmt: &PreHirStmt, name: &str) -> b
         PreHirStmt::Assign {
             lhs: PreHirLValue::Var(lhs_name),
             rhs,
+            ..
         } => lhs_name == name && expr_has_side_effects(rhs),
         PreHirStmt::Block(stmts)
         | PreHirStmt::While { body: stmts, .. }
@@ -198,10 +200,10 @@ fn stmt_assigns_var_from_side_effecting_expr(stmt: &PreHirStmt, name: &str) -> b
         }
         PreHirStmt::Assign { .. }
         | PreHirStmt::VaStart { .. }
-        | PreHirStmt::Expr(_)
+        | PreHirStmt::Expr(_, _)
         | PreHirStmt::Label(_)
         | PreHirStmt::Goto(_)
-        | PreHirStmt::Return(_)
+        | PreHirStmt::Return(_, _)
         | PreHirStmt::Break
         | PreHirStmt::Continue => false,
     }

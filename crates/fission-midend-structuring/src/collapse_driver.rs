@@ -428,14 +428,21 @@ pub(crate) fn split_return_joins(
         let keep = (own.len() == preds.len()).then(|| own.remove(0));
         for (pred, value) in own {
             if graph
-                .split_exit_for(join, pred, vec![PreHirStmt::Return(Some(value))])
+                .split_exit_for(
+                    join,
+                    pred,
+                    vec![PreHirStmt::Return(Some(value), Default::default())],
+                )
                 .is_some()
             {
                 given += 1;
             }
         }
         if let Some((_, value)) = keep {
-            graph.set_body(join, vec![PreHirStmt::Return(Some(value))]);
+            graph.set_body(
+                join,
+                vec![PreHirStmt::Return(Some(value), Default::default())],
+            );
             graph.set_governing_block(join, None);
             given += 1;
         }
@@ -446,7 +453,7 @@ pub(crate) fn split_return_joins(
 /// Whether `body` is assignments to variables, none making a call that
 /// could have an effect, followed by its `return`.
 fn is_register_move_return(body: &[PreHirStmt]) -> bool {
-    let Some((PreHirStmt::Return(_), rest)) = body.split_last() else {
+    let Some((PreHirStmt::Return(_, _), rest)) = body.split_last() else {
         return false;
     };
     rest.iter().all(|stmt| {
@@ -454,8 +461,7 @@ fn is_register_move_return(body: &[PreHirStmt]) -> bool {
             stmt,
             PreHirStmt::Assign {
                 lhs: fission_midend_prehir::PreHirLValue::Var(_),
-                rhs,
-            } if !expr_has_side_effecting_call(rhs)
+                rhs, .. } if !expr_has_side_effecting_call(rhs)
         )
     })
 }
@@ -498,7 +504,9 @@ pub(crate) fn node_statements(
     let mut stmts = host.lower_block_stmts(block)?;
     match host.lower_block_terminator(block)? {
         // No edge carries a return, so it has to become a statement here.
-        LoweredTerminator::Return(expr) if terminal => stmts.push(PreHirStmt::Return(expr)),
+        LoweredTerminator::Return(expr, _) if terminal => {
+            stmts.push(PreHirStmt::Return(expr, Default::default()))
+        }
         // Running off the end of the function places nothing; an internal
         // fallthrough target on a successor-less block lost its CFG edge and
         // must not be dropped silently.
@@ -552,7 +560,13 @@ pub(crate) fn condition_towards(
     entry: NodeId,
     taken: NodeId,
     other: NodeId,
-) -> Result<Option<fission_midend_prehir::PreHirExpr>, MlilPreviewError> {
+) -> Result<
+    Option<(
+        fission_midend_prehir::PreHirExpr,
+        fission_midend_core::ir::StmtOrigin,
+    )>,
+    MlilPreviewError,
+> {
     let Some(node) = graph.node(entry) else {
         return Ok(None);
     };
@@ -566,6 +580,7 @@ pub(crate) fn condition_towards(
         cond,
         true_target,
         false_target,
+        origin,
     } = host.lower_block_terminator(governing)?
     else {
         return Ok(None);
@@ -574,10 +589,10 @@ pub(crate) fn condition_towards(
         return Ok(None);
     };
     if node_is_at(graph, host, taken, true_target) && node_is_at(graph, host, other, false_target) {
-        return Ok(Some(cond));
+        return Ok(Some((cond, origin)));
     }
     if node_is_at(graph, host, taken, false_target) && node_is_at(graph, host, other, true_target) {
-        return Ok(Some(negate_expr(cond)));
+        return Ok(Some((negate_expr(cond), origin)));
     }
     Ok(None)
 }
@@ -613,7 +628,7 @@ pub(crate) fn lower_shape(
             let Some(other) = shape.follow else {
                 return Ok(None);
             };
-            let Some(cond) = condition_towards(host, graph, n, clause, other)? else {
+            let Some((cond, origin)) = condition_towards(host, graph, n, clause, other)? else {
                 return Ok(None);
             };
             let (Some(mut body), Some(then_body)) = (
@@ -623,6 +638,7 @@ pub(crate) fn lower_shape(
                 return Ok(None);
             };
             body.push(PreHirStmt::If {
+                origin,
                 cond,
                 then_body: std::rc::Rc::new(then_body),
                 else_body: std::rc::Rc::new(Vec::new()),
@@ -633,7 +649,7 @@ pub(crate) fn lower_shape(
             let [n, t, e] = shape.members[..] else {
                 return Ok(None);
             };
-            let Some(cond) = condition_towards(host, graph, n, t, e)? else {
+            let Some((cond, origin)) = condition_towards(host, graph, n, t, e)? else {
                 return Ok(None);
             };
             let (Some(mut body), Some(then_body), Some(else_body)) = (
@@ -644,6 +660,7 @@ pub(crate) fn lower_shape(
                 return Ok(None);
             };
             body.push(PreHirStmt::If {
+                origin,
                 cond,
                 then_body: std::rc::Rc::new(then_body),
                 else_body: std::rc::Rc::new(else_body),
@@ -657,7 +674,7 @@ pub(crate) fn lower_shape(
             let Some(exit) = shape.follow else {
                 return Ok(None);
             };
-            let Some(cond) = condition_towards(host, graph, n, inner, exit)? else {
+            let Some((cond, origin)) = condition_towards(host, graph, n, inner, exit)? else {
                 return Ok(None);
             };
             let (Some(test_stmts), Some(body)) = (
@@ -668,13 +685,18 @@ pub(crate) fn lower_shape(
             };
             if test_stmts.is_empty() {
                 return Ok(Some(vec![PreHirStmt::While {
+                    origin,
                     cond,
                     body: std::rc::Rc::new(body),
                 }]));
             }
-            if let Some(rotated) =
+            if let Some(mut rotated) =
                 rotate_while_test_to_preheader_latch(&test_stmts, cond.clone(), body.clone())
             {
+                // The rotated `while` tests the same branch.
+                if let Some(test) = rotated.last_mut() {
+                    test.fill_origin(origin);
+                }
                 return Ok(Some(rotated));
             }
             // The test block computes something every iteration, so it belongs
@@ -690,12 +712,14 @@ pub(crate) fn lower_shape(
             // uncommon case, not the common one.
             let mut loop_body = test_stmts;
             loop_body.push(PreHirStmt::If {
+                origin,
                 cond: negate_expr(cond),
                 then_body: std::rc::Rc::new(vec![PreHirStmt::Break]),
                 else_body: std::rc::Rc::new(Vec::new()),
             });
             loop_body.extend(body);
             Ok(Some(vec![PreHirStmt::While {
+                origin: Default::default(),
                 cond: crate::reaching_conditions::always(),
                 body: std::rc::Rc::new(loop_body),
             }]))
@@ -707,7 +731,7 @@ pub(crate) fn lower_shape(
             let Some(exit) = shape.follow else {
                 return Ok(None);
             };
-            let Some(cond) = condition_towards(host, graph, cond_node, n, exit)? else {
+            let Some((cond, origin)) = condition_towards(host, graph, cond_node, n, exit)? else {
                 return Ok(None);
             };
             let (Some(mut body), Some(tail)) = (
@@ -718,6 +742,7 @@ pub(crate) fn lower_shape(
             };
             body.extend(tail);
             Ok(Some(vec![PreHirStmt::DoWhile {
+                origin,
                 body: std::rc::Rc::new(body),
                 cond,
             }]))
@@ -779,7 +804,7 @@ pub(crate) fn lower_shape(
                 let Some(exit) = exit else {
                     continue;
                 };
-                let Some(cond) = condition_towards(host, graph, m, exit, next)? else {
+                let Some((cond, origin)) = condition_towards(host, graph, m, exit, next)? else {
                     return Ok(None);
                 };
                 // A vestibule runs on the way out, inside the loop, before the
@@ -795,12 +820,14 @@ pub(crate) fn lower_shape(
                 };
                 taken.push(PreHirStmt::Break);
                 loop_body.push(PreHirStmt::If {
+                    origin,
                     cond,
                     then_body: std::rc::Rc::new(taken),
                     else_body: std::rc::Rc::new(Vec::new()),
                 });
             }
             Ok(Some(vec![PreHirStmt::While {
+                origin: Default::default(),
                 cond: crate::reaching_conditions::always(),
                 body: std::rc::Rc::new(loop_body),
             }]))
@@ -814,6 +841,7 @@ pub(crate) fn lower_shape(
                 body.extend(stmts);
             }
             Ok(Some(vec![PreHirStmt::While {
+                origin: Default::default(),
                 cond: crate::reaching_conditions::always(),
                 body: std::rc::Rc::new(body),
             }]))
@@ -835,13 +863,14 @@ pub(crate) fn lower_shape(
             // so a region that loops back to itself after folding stays
             // refused -- its test lives inside the body and cannot be lifted
             // out.
-            let Some(cond) = condition_towards(host, graph, n, n, exit)? else {
+            let Some((cond, origin)) = condition_towards(host, graph, n, n, exit)? else {
                 return Ok(None);
             };
             let Some(body) = node_statements(host, graph, n)? else {
                 return Ok(None);
             };
             Ok(Some(vec![PreHirStmt::DoWhile {
+                origin,
                 body: std::rc::Rc::new(body),
                 cond,
             }]))
@@ -865,7 +894,7 @@ fn rotate_while_test_to_preheader_latch(
     if test_stmts.is_empty()
         || !test_stmts
             .iter()
-            .all(|stmt| matches!(stmt, PreHirStmt::Assign { .. } | PreHirStmt::Expr(_)))
+            .all(|stmt| matches!(stmt, PreHirStmt::Assign { .. } | PreHirStmt::Expr(_, _)))
         || !test_stmts
             .iter()
             .any(test_stmt_requires_scheduled_evaluation)
@@ -876,6 +905,7 @@ fn rotate_while_test_to_preheader_latch(
     body.extend(test_stmts.iter().cloned());
     let mut out = test_stmts.to_vec();
     out.push(PreHirStmt::While {
+        origin: Default::default(),
         cond,
         body: std::rc::Rc::new(body),
     });
@@ -884,11 +914,11 @@ fn rotate_while_test_to_preheader_latch(
 
 fn test_stmt_requires_scheduled_evaluation(stmt: &PreHirStmt) -> bool {
     match stmt {
-        PreHirStmt::Assign { lhs, rhs } => {
+        PreHirStmt::Assign { lhs, rhs, .. } => {
             !matches!(lhs, fission_midend_prehir::PreHirLValue::Var(_))
                 || expr_observes_runtime_state(rhs)
         }
-        PreHirStmt::Expr(expr) => expr_observes_runtime_state(expr),
+        PreHirStmt::Expr(expr, _) => expr_observes_runtime_state(expr),
         _ => false,
     }
 }
@@ -964,6 +994,7 @@ mod tests {
     #[test]
     fn while_test_preheader_latch_rotates_ordered_linear_statements() {
         let first_test = PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: fission_midend_prehir::PreHirLValue::Var("item".to_string()),
             rhs: PreHirExpr::Call {
                 origin: None,
@@ -973,11 +1004,13 @@ mod tests {
             },
         };
         let second_test = PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: fission_midend_prehir::PreHirLValue::Var("ready".to_string()),
             rhs: PreHirExpr::Var("item".to_string()),
         };
         let cond = PreHirExpr::Var("item".to_string());
-        let body_stmt = PreHirStmt::Expr(PreHirExpr::Var("consume".to_string()));
+        let body_stmt =
+            PreHirStmt::Expr(PreHirExpr::Var("consume".to_string()), Default::default());
         let tests = vec![first_test, second_test];
 
         let rotated =
@@ -986,7 +1019,7 @@ mod tests {
         assert_eq!(&rotated[..tests.len()], tests.as_slice());
         assert!(matches!(
             rotated.last(),
-            Some(PreHirStmt::While { cond: actual_cond, body })
+            Some(PreHirStmt::While { cond: actual_cond, body, .. })
                 if actual_cond == &cond
                     && body.as_slice()[0] == body_stmt
                     && &body.as_slice()[1..] == tests.as_slice()
@@ -1002,13 +1035,17 @@ mod tests {
         );
         assert!(
             rotate_while_test_to_preheader_latch(
-                &[PreHirStmt::Expr(PreHirExpr::Var("test".to_string()))],
+                &[PreHirStmt::Expr(
+                    PreHirExpr::Var("test".to_string()),
+                    Default::default()
+                )],
                 cond,
                 vec![PreHirStmt::Continue],
             )
             .is_none()
         );
         let pure_test = PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: fission_midend_prehir::PreHirLValue::Var("value".to_string()),
             rhs: PreHirExpr::Binary {
                 op: fission_midend_prehir::PreHirBinaryOp::Ne,

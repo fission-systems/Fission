@@ -126,10 +126,10 @@ pub(super) fn count_uses_in_bindings(bindings: &[PreHirBinding], name: &str) -> 
 
 pub(super) fn count_var_uses_in_stmt(stmt: &PreHirStmt, name: &str) -> usize {
     match stmt {
-        PreHirStmt::Assign { lhs, rhs } => {
+        PreHirStmt::Assign { lhs, rhs, .. } => {
             count_var_uses_in_lvalue(lhs, name) + count_var_uses(rhs, name)
         }
-        PreHirStmt::Expr(expr) => count_var_uses(expr, name),
+        PreHirStmt::Expr(expr, _) => count_var_uses(expr, name),
         PreHirStmt::Block(stmts) => stmts
             .iter()
             .map(|stmt| count_var_uses_in_stmt(stmt, name))
@@ -138,6 +138,7 @@ pub(super) fn count_var_uses_in_stmt(stmt: &PreHirStmt, name: &str) -> usize {
             expr,
             cases,
             default,
+            ..
         } => {
             count_var_uses(expr, name)
                 + cases
@@ -158,6 +159,7 @@ pub(super) fn count_var_uses_in_stmt(stmt: &PreHirStmt, name: &str) -> usize {
             cond,
             then_body,
             else_body,
+            ..
         } => {
             count_var_uses(cond, name)
                 + then_body
@@ -169,14 +171,14 @@ pub(super) fn count_var_uses_in_stmt(stmt: &PreHirStmt, name: &str) -> usize {
                     .map(|stmt| count_var_uses_in_stmt(stmt, name))
                     .sum::<usize>()
         }
-        PreHirStmt::While { cond, body } => {
+        PreHirStmt::While { cond, body, .. } => {
             count_var_uses(cond, name)
                 + body
                     .iter()
                     .map(|stmt| count_var_uses_in_stmt(stmt, name))
                     .sum::<usize>()
         }
-        PreHirStmt::DoWhile { body, cond } => {
+        PreHirStmt::DoWhile { body, cond, .. } => {
             body.iter()
                 .map(|stmt| count_var_uses_in_stmt(stmt, name))
                 .sum::<usize>()
@@ -187,6 +189,7 @@ pub(super) fn count_var_uses_in_stmt(stmt: &PreHirStmt, name: &str) -> usize {
             cond,
             update,
             body,
+            ..
         } => {
             let mut total = 0;
             if let Some(i) = init {
@@ -204,11 +207,11 @@ pub(super) fn count_var_uses_in_stmt(stmt: &PreHirStmt, name: &str) -> usize {
                 .sum::<usize>();
             total
         }
-        PreHirStmt::Return(Some(expr)) => count_var_uses(expr, name),
+        PreHirStmt::Return(Some(expr), _) => count_var_uses(expr, name),
         PreHirStmt::VaStart { va_list, .. } => count_var_uses(va_list, name),
         PreHirStmt::Label(_)
         | PreHirStmt::Goto(_)
-        | PreHirStmt::Return(None)
+        | PreHirStmt::Return(None, _)
         | PreHirStmt::Break
         | PreHirStmt::Continue => 0,
     }
@@ -291,9 +294,10 @@ pub(super) fn stmt_assigns_var(stmt: &PreHirStmt, name: &str) -> bool {
 
 pub(super) fn stmt_may_bypass_following_stmts(stmt: &PreHirStmt) -> bool {
     match stmt {
-        PreHirStmt::Goto(_) | PreHirStmt::Return(_) | PreHirStmt::Break | PreHirStmt::Continue => {
-            true
-        }
+        PreHirStmt::Goto(_)
+        | PreHirStmt::Return(_, _)
+        | PreHirStmt::Break
+        | PreHirStmt::Continue => true,
         PreHirStmt::Block(body)
         | PreHirStmt::While { body, .. }
         | PreHirStmt::DoWhile { body, .. }
@@ -384,12 +388,12 @@ pub(super) fn expr_contains_var(expr: &PreHirExpr, name: &str) -> bool {
 
 pub(super) fn replace_var_in_stmt(stmt: &mut PreHirStmt, name: &str, replacement: &PreHirExpr) {
     match stmt {
-        PreHirStmt::Assign { lhs, rhs } => {
+        PreHirStmt::Assign { lhs, rhs, .. } => {
             replace_var_in_lvalue(lhs, name, replacement);
             replace_var_in_expr(rhs, name, replacement);
         }
         PreHirStmt::VaStart { va_list, .. } => replace_var_in_expr(va_list, name, replacement),
-        PreHirStmt::Expr(expr) => replace_var_in_expr(expr, name, replacement),
+        PreHirStmt::Expr(expr, _) => replace_var_in_expr(expr, name, replacement),
         PreHirStmt::Block(stmts) => {
             for stmt in std::rc::Rc::<Vec<PreHirStmt>>::make_mut(stmts) {
                 replace_var_in_stmt(stmt, name, replacement);
@@ -399,6 +403,7 @@ pub(super) fn replace_var_in_stmt(stmt: &mut PreHirStmt, name: &str, replacement
             expr,
             cases,
             default,
+            ..
         } => {
             replace_var_in_expr(expr, name, replacement);
             for case in cases {
@@ -414,6 +419,7 @@ pub(super) fn replace_var_in_stmt(stmt: &mut PreHirStmt, name: &str, replacement
             cond,
             then_body,
             else_body,
+            ..
         } => {
             replace_var_in_expr(cond, name, replacement);
             for stmt in std::rc::Rc::<Vec<PreHirStmt>>::make_mut(then_body) {
@@ -423,13 +429,13 @@ pub(super) fn replace_var_in_stmt(stmt: &mut PreHirStmt, name: &str, replacement
                 replace_var_in_stmt(stmt, name, replacement);
             }
         }
-        PreHirStmt::While { cond, body } => {
+        PreHirStmt::While { cond, body, .. } => {
             replace_var_in_expr(cond, name, replacement);
             for stmt in std::rc::Rc::<Vec<PreHirStmt>>::make_mut(body) {
                 replace_var_in_stmt(stmt, name, replacement);
             }
         }
-        PreHirStmt::DoWhile { body, cond } => {
+        PreHirStmt::DoWhile { body, cond, .. } => {
             for stmt in std::rc::Rc::<Vec<PreHirStmt>>::make_mut(body) {
                 replace_var_in_stmt(stmt, name, replacement);
             }
@@ -440,6 +446,7 @@ pub(super) fn replace_var_in_stmt(stmt: &mut PreHirStmt, name: &str, replacement
             cond,
             update,
             body,
+            ..
         } => {
             if let Some(init_stmt) = init {
                 replace_var_in_stmt(init_stmt, name, replacement);
@@ -454,10 +461,10 @@ pub(super) fn replace_var_in_stmt(stmt: &mut PreHirStmt, name: &str, replacement
                 replace_var_in_stmt(stmt, name, replacement);
             }
         }
-        PreHirStmt::Return(Some(expr)) => replace_var_in_expr(expr, name, replacement),
+        PreHirStmt::Return(Some(expr), _) => replace_var_in_expr(expr, name, replacement),
         PreHirStmt::Label(_)
         | PreHirStmt::Goto(_)
-        | PreHirStmt::Return(None)
+        | PreHirStmt::Return(None, _)
         | PreHirStmt::Break
         | PreHirStmt::Continue => {}
     }
@@ -530,8 +537,8 @@ pub(super) fn var_is_assigned_in_stmt(stmt: &PreHirStmt, name: &str) -> bool {
         } => lhs_name == name,
         PreHirStmt::Assign { .. }
         | PreHirStmt::VaStart { .. }
-        | PreHirStmt::Expr(_)
-        | PreHirStmt::Return(_)
+        | PreHirStmt::Expr(_, _)
+        | PreHirStmt::Return(_, _)
         | PreHirStmt::Label(_)
         | PreHirStmt::Goto(_)
         | PreHirStmt::Break
@@ -607,9 +614,9 @@ pub(super) fn collect_stmt_referenced_labels(stmt: &PreHirStmt, referenced: &mut
         }
         PreHirStmt::Assign { .. }
         | PreHirStmt::VaStart { .. }
-        | PreHirStmt::Expr(_)
+        | PreHirStmt::Expr(_, _)
         | PreHirStmt::Label(_)
-        | PreHirStmt::Return(_)
+        | PreHirStmt::Return(_, _)
         | PreHirStmt::Break
         | PreHirStmt::Continue => {}
     }
@@ -655,9 +662,9 @@ pub(super) fn collect_stmt_referenced_label_counts(
         }
         PreHirStmt::Assign { .. }
         | PreHirStmt::VaStart { .. }
-        | PreHirStmt::Expr(_)
+        | PreHirStmt::Expr(_, _)
         | PreHirStmt::Label(_)
-        | PreHirStmt::Return(_)
+        | PreHirStmt::Return(_, _)
         | PreHirStmt::Break
         | PreHirStmt::Continue => {}
     }
@@ -714,9 +721,9 @@ fn collect_stmt_defined_labels(stmt: &PreHirStmt, labels: &mut Vec<String>) {
         }
         PreHirStmt::Assign { .. }
         | PreHirStmt::VaStart { .. }
-        | PreHirStmt::Expr(_)
+        | PreHirStmt::Expr(_, _)
         | PreHirStmt::Goto(_)
-        | PreHirStmt::Return(_)
+        | PreHirStmt::Return(_, _)
         | PreHirStmt::Break
         | PreHirStmt::Continue => {}
     }

@@ -9,6 +9,7 @@ fn tail_goto_condition(stmt: &PreHirStmt, label: &str) -> Option<PreHirExpr> {
         cond,
         then_body,
         else_body,
+        ..
     } = stmt
     else {
         return None;
@@ -130,11 +131,14 @@ fn try_tail_label_loop_to_for(
 
         let mut body = body_slice.to_vec();
         body.push(PreHirStmt::If {
+            // The tail `if (..) goto head` whose test this is.
+            origin: stmts[tail_idx].origin(),
             cond: invert_condition(continue_cond),
             then_body: vec![PreHirStmt::Break].into(),
             else_body: Vec::new().into(),
         });
         let replacement = PreHirStmt::For {
+            origin: Default::default(),
             init: None,
             cond: None,
             update: None,

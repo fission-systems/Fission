@@ -69,11 +69,12 @@ impl Program {
             .map(|t| match t {
                 Term::Goto(j) => LoweredTerminator::Goto(addr(*j)),
                 Term::Cond(c, a, b) => LoweredTerminator::Cond {
+                    origin: Default::default(),
                     cond: c.clone(),
                     true_target: addr(*a),
                     false_target: Some(addr(*b)),
                 },
-                Term::Ret(e) => LoweredTerminator::Return(e.clone()),
+                Term::Ret(e) => LoweredTerminator::Return(e.clone(), Default::default()),
             })
             .collect();
         let mut host = MockRotatedLoopHost::new(
@@ -170,12 +171,14 @@ fn call(target: &str, args: Vec<PreHirExpr>) -> PreHirExpr {
 }
 fn set(name: &str, rhs: PreHirExpr) -> PreHirStmt {
     PreHirStmt::Assign {
+        origin: Default::default(),
         lhs: PreHirLValue::Var(name.to_string()),
         rhs,
     }
 }
 fn store(cell: PreHirExpr, rhs: PreHirExpr) -> PreHirStmt {
     PreHirStmt::Assign {
+        origin: Default::default(),
         lhs: PreHirLValue::Deref {
             ptr: Box::new(cell),
             ty: NirType::Int {
@@ -308,7 +311,7 @@ fn burn(st: &mut State) -> bool {
 
 fn exec_effect(s: &PreHirStmt, st: &mut State) {
     match s {
-        PreHirStmt::Assign { lhs, rhs } => {
+        PreHirStmt::Assign { lhs, rhs, .. } => {
             let value = eval(rhs, st);
             match lhs {
                 PreHirLValue::Var(n) => {
@@ -321,7 +324,7 @@ fn exec_effect(s: &PreHirStmt, st: &mut State) {
                 other => panic!("fixture interpreter: unsupported lvalue {other:?}"),
             }
         }
-        PreHirStmt::Expr(e) => {
+        PreHirStmt::Expr(e, _) => {
             eval(e, st);
         }
         other => panic!("not an effect statement: {other:?}"),
@@ -427,10 +430,10 @@ fn exec_stmt(s: &PreHirStmt, st: &mut State, seek: &mut Option<String>) -> Flow 
             Flow::Normal
         }
         PreHirStmt::Goto(l) => Flow::Goto(l.clone()),
-        PreHirStmt::Return(e) => Flow::Return(e.as_ref().map(|e| eval(e, st))),
+        PreHirStmt::Return(e, _) => Flow::Return(e.as_ref().map(|e| eval(e, st))),
         PreHirStmt::Break => Flow::Break,
         PreHirStmt::Continue => Flow::Continue,
-        PreHirStmt::Assign { .. } | PreHirStmt::Expr(_) => {
+        PreHirStmt::Assign { .. } | PreHirStmt::Expr(_, _) => {
             if !burn(st) {
                 return Flow::OutOfFuel;
             }
@@ -442,6 +445,7 @@ fn exec_stmt(s: &PreHirStmt, st: &mut State, seek: &mut Option<String>) -> Flow 
             cond,
             then_body,
             else_body,
+            ..
         } => {
             if let Some(label) = seek.clone() {
                 return if contains_label(then_body, &label) {
@@ -456,7 +460,7 @@ fn exec_stmt(s: &PreHirStmt, st: &mut State, seek: &mut Option<String>) -> Flow 
                 exec_list(else_body, st, seek)
             }
         }
-        PreHirStmt::While { cond, body } => {
+        PreHirStmt::While { cond, body, .. } => {
             if seek.is_some() {
                 if let Some(flow) = loop_body(body, st, seek) {
                     return flow;
@@ -471,7 +475,7 @@ fn exec_stmt(s: &PreHirStmt, st: &mut State, seek: &mut Option<String>) -> Flow 
                 }
             }
         }
-        PreHirStmt::DoWhile { body, cond } => loop {
+        PreHirStmt::DoWhile { body, cond, .. } => loop {
             if let Some(flow) = loop_body(body, st, seek) {
                 return flow;
             }
@@ -484,6 +488,7 @@ fn exec_stmt(s: &PreHirStmt, st: &mut State, seek: &mut Option<String>) -> Flow 
             cond,
             update,
             body,
+            ..
         } => {
             let entered_by_goto = seek.is_some();
             if !entered_by_goto {
@@ -602,7 +607,7 @@ fn count_returns(stmts: &[PreHirStmt]) -> usize {
     stmts
         .iter()
         .map(|s| match s {
-            PreHirStmt::Return(_) => 1,
+            PreHirStmt::Return(_, _) => 1,
             PreHirStmt::If {
                 then_body,
                 else_body,
@@ -681,7 +686,10 @@ fn random_program(seed: u64) -> Program {
             // effect (must never be copied).
             match rng.below(4) {
                 0 => body.push(set("r", random_value(&mut rng))),
-                1 => body.push(PreHirStmt::Expr(call("effect", vec![v("r")]))),
+                1 => body.push(PreHirStmt::Expr(
+                    call("effect", vec![v("r")]),
+                    Default::default(),
+                )),
                 _ => {}
             }
             let value = match rng.below(3) {
@@ -697,7 +705,7 @@ fn random_program(seed: u64) -> Program {
             body.push(match rng.below(4) {
                 0 => set(VARS[rng.below(4)], random_value(&mut rng)),
                 1 => store(v(VARS[rng.below(4)]), random_value(&mut rng)),
-                2 => PreHirStmt::Expr(call("log", vec![v(VARS[rng.below(4)])])),
+                2 => PreHirStmt::Expr(call("log", vec![v(VARS[rng.below(4)])]), Default::default()),
                 _ => set("r", random_value(&mut rng)),
             });
         }
@@ -726,7 +734,7 @@ fn random_program(seed: u64) -> Program {
     for x in first_exit..n {
         let moves_only = stmts[x]
             .iter()
-            .all(|s| matches!(s, PreHirStmt::Assign { lhs: PreHirLValue::Var(_), rhs } if !matches!(rhs, PreHirExpr::Call { .. })));
+            .all(|s| matches!(s, PreHirStmt::Assign { lhs: PreHirLValue::Var(_), rhs, .. } if !matches!(rhs, PreHirExpr::Call { .. })));
         let ways_in: Vec<usize> = terms
             .iter()
             .enumerate()
@@ -811,7 +819,10 @@ fn phi_diamond_with_memory_return() -> Program {
             vec![tick(), set("r", v("a")), store(c(2), v("b"))],
             vec![tick(), store(c(2), c(7))],
             vec![tick(), set("r", v("b"))],
-            vec![tick(), PreHirStmt::Expr(call("log", vec![v("r")]))],
+            vec![
+                tick(),
+                PreHirStmt::Expr(call("log", vec![v("r")]), Default::default()),
+            ],
             vec![tick()],
         ],
         terms: vec![
@@ -842,7 +853,10 @@ fn a_split_return_keeps_each_predecessors_values_and_memory() {
 fn a_return_with_a_call_is_not_copied_and_stays_equivalent() {
     let mut p = phi_diamond_with_memory_return();
     let r = p.stmts.len() - 1;
-    p.stmts[r].push(PreHirStmt::Expr(call("effect", vec![v("r")])));
+    p.stmts[r].push(PreHirStmt::Expr(
+        call("effect", vec![v("r")]),
+        Default::default(),
+    ));
     if let Some(body) = check(&p, 11) {
         assert_eq!(count_returns(&body), 1, "{body:#?}");
     }

@@ -169,7 +169,7 @@ fn region_is_relocatable(region: &[PreHirStmt]) -> bool {
     }
     if !matches!(
         region.last(),
-        Some(PreHirStmt::Return(_)) | Some(PreHirStmt::Goto(_))
+        Some(PreHirStmt::Return(_, _)) | Some(PreHirStmt::Goto(_))
     ) {
         return false;
     }
@@ -350,7 +350,7 @@ mod tests {
         PreHirExpr::Var(name.to_string())
     }
     fn expr_stmt(name: &str) -> PreHirStmt {
-        PreHirStmt::Expr(var(name))
+        PreHirStmt::Expr(var(name), Default::default())
     }
 
     fn count_gotos(stmts: &[PreHirStmt]) -> usize {
@@ -375,14 +375,15 @@ mod tests {
         // return y;
         let body = vec![
             PreHirStmt::If {
+                origin: Default::default(),
                 cond: var("a"),
                 then_body: vec![PreHirStmt::Goto("L".into())].into(),
                 else_body: Vec::new().into(),
             },
-            PreHirStmt::Return(Some(var("x"))),
+            PreHirStmt::Return(Some(var("x")), Default::default()),
             PreHirStmt::Label("L".into()),
             expr_stmt("cleanup"),
-            PreHirStmt::Return(Some(var("y"))),
+            PreHirStmt::Return(Some(var("y")), Default::default()),
         ];
         let before = count_gotos(&body);
         let (out, removed) = relocate_jump_only_joins(body, &HashSet::default());
@@ -397,7 +398,7 @@ mod tests {
             &[
                 PreHirStmt::Label("L".into()),
                 expr_stmt("cleanup"),
-                PreHirStmt::Return(Some(var("y"))),
+                PreHirStmt::Return(Some(var("y")), Default::default()),
             ]
         );
         assert_eq!(out.len(), 2);
@@ -409,18 +410,20 @@ mod tests {
         // its jump, so exactly one goto is retired.
         let body = vec![
             PreHirStmt::If {
+                origin: Default::default(),
                 cond: var("a"),
                 then_body: vec![PreHirStmt::Goto("L".into())].into(),
                 else_body: Vec::new().into(),
             },
             PreHirStmt::If {
+                origin: Default::default(),
                 cond: var("b"),
                 then_body: vec![PreHirStmt::Goto("L".into())].into(),
                 else_body: Vec::new().into(),
             },
-            PreHirStmt::Return(Some(var("x"))),
+            PreHirStmt::Return(Some(var("x")), Default::default()),
             PreHirStmt::Label("L".into()),
-            PreHirStmt::Return(Some(var("y"))),
+            PreHirStmt::Return(Some(var("y")), Default::default()),
         ];
         let before = count_gotos(&body);
         let (out, removed) = relocate_jump_only_joins(body, &HashSet::default());
@@ -436,13 +439,14 @@ mod tests {
         // Control falls into L, so it already spends its one free adjacency.
         let body = vec![
             PreHirStmt::If {
+                origin: Default::default(),
                 cond: var("a"),
                 then_body: vec![PreHirStmt::Goto("L".into())].into(),
                 else_body: Vec::new().into(),
             },
             expr_stmt("falls_in"),
             PreHirStmt::Label("L".into()),
-            PreHirStmt::Return(Some(var("y"))),
+            PreHirStmt::Return(Some(var("y")), Default::default()),
         ];
         let (out, removed) = relocate_jump_only_joins(body.clone(), &HashSet::default());
         assert_eq!(removed, 0);
@@ -455,11 +459,12 @@ mod tests {
         // after it at the destination.
         let body = vec![
             PreHirStmt::If {
+                origin: Default::default(),
                 cond: var("a"),
                 then_body: vec![PreHirStmt::Goto("L".into())].into(),
                 else_body: Vec::new().into(),
             },
-            PreHirStmt::Return(Some(var("x"))),
+            PreHirStmt::Return(Some(var("x")), Default::default()),
             PreHirStmt::Label("L".into()),
             expr_stmt("no_terminator"),
         ];
@@ -471,14 +476,16 @@ mod tests {
     #[test]
     fn refuses_region_containing_break() {
         let body = vec![PreHirStmt::While {
+            origin: Default::default(),
             cond: var("w"),
             body: vec![
                 PreHirStmt::If {
+                    origin: Default::default(),
                     cond: var("a"),
                     then_body: vec![PreHirStmt::Goto("L".into())].into(),
                     else_body: Vec::new().into(),
                 },
-                PreHirStmt::Return(Some(var("x"))),
+                PreHirStmt::Return(Some(var("x")), Default::default()),
                 PreHirStmt::Label("L".into()),
                 PreHirStmt::Break,
             ]
@@ -494,13 +501,14 @@ mod tests {
         let protected: HashSet<String> = ["L".to_string()].into_iter().collect();
         let body = vec![
             PreHirStmt::If {
+                origin: Default::default(),
                 cond: var("a"),
                 then_body: vec![PreHirStmt::Goto("L".into())].into(),
                 else_body: Vec::new().into(),
             },
-            PreHirStmt::Return(Some(var("x"))),
+            PreHirStmt::Return(Some(var("x")), Default::default()),
             PreHirStmt::Label("L".into()),
-            PreHirStmt::Return(Some(var("y"))),
+            PreHirStmt::Return(Some(var("y")), Default::default()),
         ];
         let (out, removed) = relocate_jump_only_joins(body.clone(), &protected);
         assert_eq!(removed, 0);
@@ -513,13 +521,14 @@ mod tests {
         // revive the statements behind it.
         let body = vec![
             PreHirStmt::If {
+                origin: Default::default(),
                 cond: var("a"),
                 then_body: vec![PreHirStmt::Goto("L".into()), expr_stmt("after")].into(),
                 else_body: Vec::new().into(),
             },
-            PreHirStmt::Return(Some(var("x"))),
+            PreHirStmt::Return(Some(var("x")), Default::default()),
             PreHirStmt::Label("L".into()),
-            PreHirStmt::Return(Some(var("y"))),
+            PreHirStmt::Return(Some(var("y")), Default::default()),
         ];
         let (out, removed) = relocate_jump_only_joins(body.clone(), &HashSet::default());
         assert_eq!(removed, 0);

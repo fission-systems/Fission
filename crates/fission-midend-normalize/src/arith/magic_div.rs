@@ -118,15 +118,15 @@ fn recognize_in_stmts_with(
             | PreHirStmt::Goto(_)
             | PreHirStmt::Break
             | PreHirStmt::Continue => live.clear(),
-            PreHirStmt::Return(Some(expr)) => {
+            PreHirStmt::Return(Some(expr), _) => {
                 changed |= rewrite_expr(expr, live, ctx);
                 live.clear();
             }
-            PreHirStmt::Return(None) => live.clear(),
-            PreHirStmt::Expr(expr) => {
+            PreHirStmt::Return(None, _) => live.clear(),
+            PreHirStmt::Expr(expr, _) => {
                 changed |= rewrite_expr(expr, live, ctx);
             }
-            PreHirStmt::Assign { lhs, rhs } => {
+            PreHirStmt::Assign { lhs, rhs, .. } => {
                 changed |= rewrite_expr(rhs, live, ctx);
                 if let PreHirLValue::Var(name) = lhs {
                     let resolved = resolve(rhs, live, ctx);
@@ -908,6 +908,7 @@ mod tests {
 
     fn assign(name: &str, rhs: PreHirExpr) -> PreHirStmt {
         PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var(name.to_string()),
             rhs,
         }
@@ -979,7 +980,7 @@ mod tests {
                         w32.clone(),
                     ),
                 ),
-                PreHirStmt::Return(Some(var("t"))),
+                PreHirStmt::Return(Some(var("t")), Default::default()),
             ],
         )
     }
@@ -992,6 +993,7 @@ mod tests {
                 PreHirStmt::Assign {
                     lhs: PreHirLValue::Var(n),
                     rhs,
+                    ..
                 } if n == name => Some(rhs.clone()),
                 _ => None,
             })
@@ -1085,16 +1087,19 @@ mod tests {
                         w64.clone(),
                     ),
                 ),
-                PreHirStmt::Return(Some(bin(
-                    PreHirBinaryOp::Div,
-                    var("t"),
-                    konst(1 << 35, i(64, false)),
-                    i(64, false),
-                ))),
+                PreHirStmt::Return(
+                    Some(bin(
+                        PreHirBinaryOp::Div,
+                        var("t"),
+                        konst(1 << 35, i(64, false)),
+                        i(64, false),
+                    )),
+                    Default::default(),
+                ),
             ],
         );
         assert!(recognize_magic_division_in_function(&mut func));
-        let PreHirStmt::Return(Some(expr)) = func.body.last().unwrap() else {
+        let PreHirStmt::Return(Some(expr), _) = func.body.last().unwrap() else {
             panic!()
         };
         assert_is_div(expr, 10, false);
@@ -1105,12 +1110,15 @@ mod tests {
         let mut func = signed_chain(1717986919, 33);
         func.body.insert(
             0,
-            PreHirStmt::Expr(PreHirExpr::Call {
-                origin: None,
-                target: "f".into(),
-                args: vec![PreHirExpr::AddressOfLocal("t".into())],
-                ty: i(32, true),
-            }),
+            PreHirStmt::Expr(
+                PreHirExpr::Call {
+                    origin: None,
+                    target: "f".into(),
+                    args: vec![PreHirExpr::AddressOfLocal("t".into())],
+                    ty: i(32, true),
+                },
+                Default::default(),
+            ),
         );
         assert!(!recognize_magic_division_in_function(&mut func));
     }
@@ -1159,7 +1167,7 @@ mod tests {
                     "t",
                     bin(PreHirBinaryOp::Sub, var("t"), var("s"), w32.clone()),
                 ),
-                PreHirStmt::Return(Some(var("t"))),
+                PreHirStmt::Return(Some(var("t")), Default::default()),
             ],
         )
     }
@@ -1222,7 +1230,7 @@ mod tests {
                         w32.clone(),
                     ),
                 ),
-                PreHirStmt::Return(Some(var("t"))),
+                PreHirStmt::Return(Some(var("t")), Default::default()),
             ],
         );
         assert!(recognize_magic_division_in_function(&mut func));
@@ -1264,7 +1272,7 @@ mod tests {
                         w64.clone(),
                     ),
                 ),
-                PreHirStmt::Return(Some(var("t"))),
+                PreHirStmt::Return(Some(var("t")), Default::default()),
             ],
         )
     }
@@ -1349,7 +1357,7 @@ mod tests {
                         u64t.clone(),
                     ),
                 ),
-                PreHirStmt::Return(Some(var("t"))),
+                PreHirStmt::Return(Some(var("t")), Default::default()),
             ],
         )
     }
@@ -1597,7 +1605,7 @@ mod tests {
                         w64.clone(),
                     ),
                 ),
-                PreHirStmt::Return(Some(var("s"))),
+                PreHirStmt::Return(Some(var("s")), Default::default()),
             ],
         );
         assert!(recognize_magic_division_in_function(&mut func));
@@ -1641,7 +1649,7 @@ mod tests {
                         w64.clone(),
                     ),
                 ),
-                PreHirStmt::Return(Some(var("s"))),
+                PreHirStmt::Return(Some(var("s")), Default::default()),
             ],
         );
         assert!(recognize_magic_division_in_function(&mut func));
@@ -1677,7 +1685,7 @@ mod tests {
                         s64,
                     ),
                 ),
-                PreHirStmt::Return(Some(var("t"))),
+                PreHirStmt::Return(Some(var("t")), Default::default()),
             ],
         );
         assert!(!recognize_magic_division_in_function(&mut func));

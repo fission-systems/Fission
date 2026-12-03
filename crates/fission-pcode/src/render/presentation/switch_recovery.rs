@@ -80,11 +80,11 @@ fn recover_switch_from_lowered_if_chain_in_stmt(stmt: &mut HirStmt) -> bool {
             changed
         }
         HirStmt::Assign { .. }
-        | HirStmt::Expr(_)
+        | HirStmt::Expr(_, _)
         | HirStmt::VaStart { .. }
         | HirStmt::Label(_)
         | HirStmt::Goto(_)
-        | HirStmt::Return(_)
+        | HirStmt::Return(_, _)
         | HirStmt::Break
         | HirStmt::Continue => false,
     }
@@ -115,6 +115,7 @@ fn try_build_switch_from_if_chain(stmt: &HirStmt) -> Option<HirStmt> {
         cond,
         then_body,
         else_body,
+        ..
     } = stmt
     else {
         return None;
@@ -135,6 +136,7 @@ fn try_build_switch_from_if_chain(stmt: &HirStmt) -> Option<HirStmt> {
                 cond: next_cond,
                 then_body: next_then,
                 else_body: next_else,
+                ..
             },
         ] = tail.as_slice()
         else {
@@ -167,6 +169,7 @@ fn try_build_switch_from_if_chain(stmt: &HirStmt) -> Option<HirStmt> {
         return None;
     }
     Some(HirStmt::Switch {
+        origin: Default::default(),
         expr: switch_expr.clone(),
         cases,
         default: tail.clone(),
@@ -194,11 +197,11 @@ fn has_break_to_enclosing_construct(stmts: &[HirStmt]) -> bool {
         | HirStmt::For { .. }
         | HirStmt::Switch { .. } => false,
         HirStmt::Assign { .. }
-        | HirStmt::Expr(_)
+        | HirStmt::Expr(_, _)
         | HirStmt::VaStart { .. }
         | HirStmt::Label(_)
         | HirStmt::Goto(_)
-        | HirStmt::Return(_)
+        | HirStmt::Return(_, _)
         | HirStmt::Continue => false,
     })
 }
@@ -279,11 +282,11 @@ fn recover_switch_from_select_decision_tree_in_stmt(stmt: &mut HirStmt) -> bool 
             changed
         }
         HirStmt::Assign { .. }
-        | HirStmt::Expr(_)
+        | HirStmt::Expr(_, _)
         | HirStmt::VaStart { .. }
         | HirStmt::Label(_)
         | HirStmt::Goto(_)
-        | HirStmt::Return(_)
+        | HirStmt::Return(_, _)
         | HirStmt::Break
         | HirStmt::Continue => false,
     }
@@ -615,7 +618,7 @@ fn subtree_has_real_case_boundary(expr: &HirExpr, switch_var: &HirExpr) -> bool 
 }
 
 fn try_build_switch_from_select_tree(stmt: &HirStmt) -> Option<HirStmt> {
-    let HirStmt::Return(Some(root)) = stmt else {
+    let HirStmt::Return(Some(root), origin) = stmt else {
         return None;
     };
     let HirExpr::Select { cond, .. } = root else {
@@ -669,13 +672,17 @@ fn try_build_switch_from_select_tree(stmt: &HirStmt) -> Option<HirStmt> {
             values.sort_unstable();
             HirSwitchCase {
                 values,
-                body: vec![HirStmt::Return(Some(result.clone()))],
+                body: vec![HirStmt::Return(Some(result.clone()), *origin)],
             }
         })
         .collect();
     Some(HirStmt::Switch {
+        origin: Default::default(),
         expr: switch_var.clone(),
         cases,
-        default: vec![HirStmt::Return(Some(default_expr.clone()))],
+        default: vec![HirStmt::Return(
+            Some(default_expr.clone()),
+            Default::default(),
+        )],
     })
 }

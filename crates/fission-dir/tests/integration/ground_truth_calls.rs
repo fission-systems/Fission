@@ -97,7 +97,7 @@ fn a_copy_carried_across_a_call_differs() {
             .body
             .iter()
             .position(|stmt| {
-                matches!(stmt, HirStmt::Assign { lhs: HirLValue::Var(_), rhs: HirExpr::Var(g) } if g == "g_value")
+                matches!(stmt, HirStmt::Assign { lhs: HirLValue::Var(_), rhs: HirExpr::Var(g), .. } if g == "g_value")
             })
             .expect("the copy of g_value taken before the call");
         let HirStmt::Assign {
@@ -109,7 +109,7 @@ fn a_copy_carried_across_a_call_differs() {
         };
         for stmt in hir.body.iter_mut() {
             match stmt {
-                HirStmt::Expr(expr) | HirStmt::Return(Some(expr)) => {
+                HirStmt::Expr(expr, _) | HirStmt::Return(Some(expr), _) => {
                     rename_reads(expr, &saved, "g_value")
                 }
                 HirStmt::Assign { rhs, .. } => rename_reads(rhs, &saved, "g_value"),

@@ -37,6 +37,7 @@ fn varexpr(name: &str) -> PreHirExpr {
 
 fn assign(name: &str, rhs: PreHirExpr) -> PreHirStmt {
     PreHirStmt::Assign {
+        origin: Default::default(),
         lhs: PreHirLValue::Var(name.to_string()),
         rhs,
     }
@@ -63,7 +64,7 @@ fn preserved_temp_binding(name: &str, bits: u32) -> PreHirBinding {
 }
 
 fn return_expr(expr: PreHirExpr) -> PreHirStmt {
-    PreHirStmt::Return(Some(expr))
+    PreHirStmt::Return(Some(expr), Default::default())
 }
 
 fn make_func(name: &str, locals: Vec<PreHirBinding>, body: Vec<PreHirStmt>) -> PreHirFunction {
@@ -191,6 +192,7 @@ fn normalize_collapses_if_else_with_identical_returns() {
         "test_redundant_if_else_return",
         vec![],
         vec![PreHirStmt::If {
+            origin: Default::default(),
             cond: varexpr("cond"),
             then_body: vec![return_expr(const_expr(7, 32))].into(),
             else_body: vec![return_expr(const_expr(7, 32))].into(),
@@ -216,6 +218,7 @@ fn normalize_collapses_guarded_return_followed_by_same_return() {
         vec![],
         vec![
             PreHirStmt::If {
+                origin: Default::default(),
                 cond: varexpr("cond"),
                 then_body: vec![return_expr(const_expr(5, 32))].into(),
                 else_body: Vec::new().into(),
@@ -263,6 +266,7 @@ fn normalize_canonicalizes_minmax_return_after_type_recovery() {
         surface_return_type_name: None,
         body: vec![
             PreHirStmt::If {
+                origin: Default::default(),
                 cond: PreHirExpr::Binary {
                     op: PreHirBinaryOp::SLt,
                     lhs: Box::new(varexpr("param_1")),
@@ -295,6 +299,7 @@ fn normalize_preserves_side_effect_in_redundant_conditional_return() {
         "test_redundant_if_side_effect",
         vec![],
         vec![PreHirStmt::If {
+            origin: Default::default(),
             cond: PreHirExpr::Call {
                 origin: None,
                 target: "check".to_string(),
@@ -375,10 +380,12 @@ fn normalize_inlines_pure_copy_before_sle_zero_in_while() {
         surface_return_type_name: None,
         body: vec![
             PreHirStmt::While {
+                origin: Default::default(),
                 cond: PreHirExpr::Const(1, int(32)),
                 body: vec![
                     assign("iVar36", varexpr("param_18")),
                     PreHirStmt::If {
+                        origin: Default::default(),
                         cond: PreHirExpr::Binary {
                             op: PreHirBinaryOp::SLe,
                             lhs: Box::new(varexpr("iVar36")),
@@ -428,6 +435,7 @@ fn normalize_preserves_loop_assigned_temp_used_after_loop() {
         surface_return_type_name: None,
         body: vec![
             PreHirStmt::DoWhile {
+                origin: Default::default(),
                 body: vec![
                     assign(
                         "xVar27",
@@ -484,6 +492,7 @@ fn normalize_preserves_preheader_temp_used_inside_loop() {
         body: vec![
             assign("xVar10", const_expr(0, 32)),
             PreHirStmt::DoWhile {
+                origin: Default::default(),
                 body: vec![
                     assign("uVar21", varexpr("param_1")),
                     assign(
@@ -532,6 +541,7 @@ fn normalize_preserves_preheader_loop_carried_self_update() {
         body: vec![
             assign("xVar10", const_expr(0, 64)),
             PreHirStmt::DoWhile {
+                origin: Default::default(),
                 body: vec![
                     assign("uVar21", varexpr("param_1")),
                     assign(
@@ -616,6 +626,7 @@ fn normalize_preserves_preheader_copy_chain_with_loop_carried_self_update() {
                 },
             ),
             PreHirStmt::DoWhile {
+                origin: Default::default(),
                 body: vec![
                     assign("uVar21", varexpr("param_1")),
                     assign(
@@ -682,6 +693,7 @@ fn normalize_preserves_loop_carried_initializer_after_predicate_use() {
                 },
             ),
             PreHirStmt::If {
+                origin: Default::default(),
                 cond: PreHirExpr::Binary {
                     op: PreHirBinaryOp::Eq,
                     lhs: Box::new(PreHirExpr::Cast {
@@ -695,6 +707,7 @@ fn normalize_preserves_loop_carried_initializer_after_predicate_use() {
                 else_body: Vec::new().into(),
             },
             PreHirStmt::DoWhile {
+                origin: Default::default(),
                 body: vec![
                     assign(
                         "uVar22",
@@ -763,6 +776,7 @@ fn normalize_sccp_does_not_fold_loop_carried_zero_into_loop_body() {
         surface_return_type_name: None,
         body: vec![
             PreHirStmt::If {
+                origin: Default::default(),
                 cond: PreHirExpr::Binary {
                     op: PreHirBinaryOp::Eq,
                     lhs: Box::new(varexpr("param_2")),
@@ -774,6 +788,7 @@ fn normalize_sccp_does_not_fold_loop_carried_zero_into_loop_body() {
             },
             assign("xVar10", const_expr(0, 64)),
             PreHirStmt::DoWhile {
+                origin: Default::default(),
                 body: vec![
                     assign("uVar21", varexpr("param_1")),
                     assign(
@@ -850,6 +865,7 @@ fn normalize_preserves_preheader_copy_chain_used_inside_loop() {
                 },
             ),
             PreHirStmt::DoWhile {
+                origin: Default::default(),
                 body: vec![
                     assign("uVar21", varexpr("param_1")),
                     assign(
@@ -943,6 +959,7 @@ fn normalize_stabilizes_repeated_nontrivial_pure_expr_in_if_condition() {
         "test_stabilize_repeated_if_expr",
         vec![],
         vec![PreHirStmt::If {
+            origin: Default::default(),
             cond: PreHirExpr::Binary {
                 op: PreHirBinaryOp::LogicalOr,
                 lhs: Box::new(PreHirExpr::Binary {
@@ -992,6 +1009,7 @@ fn normalize_keeps_builder_preserved_temp_in_if_condition() {
                 },
             ),
             PreHirStmt::If {
+                origin: Default::default(),
                 cond: PreHirExpr::Binary {
                     op: PreHirBinaryOp::LogicalOr,
                     lhs: Box::new(PreHirExpr::Binary {
@@ -1041,6 +1059,7 @@ fn normalize_does_not_materialize_low_value_single_input_repeated_expr() {
         "test_skip_single_input_repeat",
         vec![],
         vec![PreHirStmt::If {
+            origin: Default::default(),
             cond: PreHirExpr::Binary {
                 op: PreHirBinaryOp::Lt,
                 lhs: Box::new(repeated.clone()),
@@ -1212,13 +1231,26 @@ fn copy_propagation_eliminates_trivial_copy_chain() {
 #[test]
 fn consecutive_shr_merges_in_normalize_stmt() {
     // Shr(Shr(param_1, 8), 4)  →  Shr(param_1, 12)
-    let mut stmt = PreHirStmt::Return(Some(PreHirExpr::Binary {
-        op: PreHirBinaryOp::Shr,
-        lhs: Box::new(PreHirExpr::Binary {
+    let mut stmt = PreHirStmt::Return(
+        Some(PreHirExpr::Binary {
             op: PreHirBinaryOp::Shr,
-            lhs: Box::new(PreHirExpr::Var("param_1".to_string())),
+            lhs: Box::new(PreHirExpr::Binary {
+                op: PreHirBinaryOp::Shr,
+                lhs: Box::new(PreHirExpr::Var("param_1".to_string())),
+                rhs: Box::new(PreHirExpr::Const(
+                    8,
+                    NirType::Int {
+                        bits: 64,
+                        signed: false,
+                    },
+                )),
+                ty: NirType::Int {
+                    bits: 64,
+                    signed: false,
+                },
+            }),
             rhs: Box::new(PreHirExpr::Const(
-                8,
+                4,
                 NirType::Int {
                     bits: 64,
                     signed: false,
@@ -1229,18 +1261,8 @@ fn consecutive_shr_merges_in_normalize_stmt() {
                 signed: false,
             },
         }),
-        rhs: Box::new(PreHirExpr::Const(
-            4,
-            NirType::Int {
-                bits: 64,
-                signed: false,
-            },
-        )),
-        ty: NirType::Int {
-            bits: 64,
-            signed: false,
-        },
-    }));
+        Default::default(),
+    );
     normalize_stmt(&mut stmt);
     let rendered = print_dir_stmt(&stmt);
     // After merging shifts 8+4=12, recognize_mod_div_power_of_two converts Shr(x,12) → x / 4096.
@@ -1265,39 +1287,42 @@ fn subpiece_cast_shr_cast_chain_simplifies() {
     // With Cast(Int32, param_1) as source (bits=32), Cast(Int64) widens to 64,
     // Shr by 8 gives byte 1.  The inner widening cast should be eliminated:
     // → Cast(Int8, Shr(Cast(Int32, param_1), 8))
-    let mut stmt = PreHirStmt::Return(Some(PreHirExpr::Cast {
-        ty: NirType::Int {
-            bits: 8,
-            signed: false,
-        },
-        expr: Box::new(PreHirExpr::Binary {
-            op: PreHirBinaryOp::Shr,
-            lhs: Box::new(PreHirExpr::Cast {
+    let mut stmt = PreHirStmt::Return(
+        Some(PreHirExpr::Cast {
+            ty: NirType::Int {
+                bits: 8,
+                signed: false,
+            },
+            expr: Box::new(PreHirExpr::Binary {
+                op: PreHirBinaryOp::Shr,
+                lhs: Box::new(PreHirExpr::Cast {
+                    ty: NirType::Int {
+                        bits: 64,
+                        signed: false,
+                    },
+                    expr: Box::new(PreHirExpr::Cast {
+                        ty: NirType::Int {
+                            bits: 32,
+                            signed: false,
+                        },
+                        expr: Box::new(PreHirExpr::Var("param_1".to_string())),
+                    }),
+                }),
+                rhs: Box::new(PreHirExpr::Const(
+                    8,
+                    NirType::Int {
+                        bits: 64,
+                        signed: false,
+                    },
+                )),
                 ty: NirType::Int {
                     bits: 64,
                     signed: false,
                 },
-                expr: Box::new(PreHirExpr::Cast {
-                    ty: NirType::Int {
-                        bits: 32,
-                        signed: false,
-                    },
-                    expr: Box::new(PreHirExpr::Var("param_1".to_string())),
-                }),
             }),
-            rhs: Box::new(PreHirExpr::Const(
-                8,
-                NirType::Int {
-                    bits: 64,
-                    signed: false,
-                },
-            )),
-            ty: NirType::Int {
-                bits: 64,
-                signed: false,
-            },
         }),
-    }));
+        Default::default(),
+    );
     normalize_stmt(&mut stmt);
     let rendered = print_dir_stmt(&stmt);
     // The intermediate Cast(Int64) widening should be gone.
@@ -1356,29 +1381,32 @@ fn wide_integer_recombine_double_cast_piece_pattern() {
             expr: Box::new(x64.clone()),
         }),
     };
-    let mut stmt = PreHirStmt::Return(Some(PreHirExpr::Binary {
-        op: PreHirBinaryOp::Or,
-        lhs: Box::new(PreHirExpr::Binary {
-            op: PreHirBinaryOp::Shl,
-            lhs: Box::new(hi),
-            rhs: Box::new(PreHirExpr::Const(
-                32,
-                NirType::Int {
+    let mut stmt = PreHirStmt::Return(
+        Some(PreHirExpr::Binary {
+            op: PreHirBinaryOp::Or,
+            lhs: Box::new(PreHirExpr::Binary {
+                op: PreHirBinaryOp::Shl,
+                lhs: Box::new(hi),
+                rhs: Box::new(PreHirExpr::Const(
+                    32,
+                    NirType::Int {
+                        bits: 64,
+                        signed: false,
+                    },
+                )),
+                ty: NirType::Int {
                     bits: 64,
                     signed: false,
                 },
-            )),
+            }),
+            rhs: Box::new(lo),
             ty: NirType::Int {
                 bits: 64,
                 signed: false,
             },
         }),
-        rhs: Box::new(lo),
-        ty: NirType::Int {
-            bits: 64,
-            signed: false,
-        },
-    }));
+        Default::default(),
+    );
     normalize_stmt(&mut stmt);
     let rendered = print_dir_stmt(&stmt);
     // The entire Piece(SubPiece(x64,4,4), SubPiece(x64,0,4)) should collapse to x64

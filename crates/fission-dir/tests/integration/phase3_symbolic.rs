@@ -76,9 +76,10 @@ fn corrupted_hir_yields_a_real_counterexample() {
     let pair = decompile_one(&binary, &facts, &func).expect("decompile_one");
     let mut corrupted_hir = pair.hir.clone();
     let first_param = corrupted_hir.params[0].name.clone();
-    corrupted_hir.body = vec![fission_midend_core::ir::HirStmt::Return(Some(
-        fission_midend_core::ir::HirExpr::Var(first_param),
-    ))];
+    corrupted_hir.body = vec![fission_midend_core::ir::HirStmt::Return(
+        Some(fission_midend_core::ir::HirExpr::Var(first_param)),
+        Default::default(),
+    )];
 
     match check_symbolic_equivalence(&pair.prehir, &corrupted_hir) {
         SymbolicOutcome::Diverged(cx) => {
@@ -132,7 +133,7 @@ fn swap_first_branch_pair(stmts: &mut [fission_midend_core::ir::HirStmt]) -> boo
                 std::mem::swap(then_body, else_body);
                 true
             }
-            HirStmt::Return(Some(expr)) | HirStmt::Expr(expr) => in_expr(expr),
+            HirStmt::Return(Some(expr), _) | HirStmt::Expr(expr, _) => in_expr(expr),
             HirStmt::Assign { rhs, .. } => in_expr(rhs),
             HirStmt::Block(inner) => swap_first_branch_pair(inner),
             _ => false,
@@ -244,9 +245,10 @@ fn clamp_report_records_input_correspondence_and_return_only_scope() {
 
     let mut corrupted_hir = pair.hir.clone();
     let first_param = corrupted_hir.params[0].name.clone();
-    corrupted_hir.body = vec![fission_midend_core::ir::HirStmt::Return(Some(
-        fission_midend_core::ir::HirExpr::Var(first_param),
-    ))];
+    corrupted_hir.body = vec![fission_midend_core::ir::HirStmt::Return(
+        Some(fission_midend_core::ir::HirExpr::Var(first_param)),
+        Default::default(),
+    )];
     let bad_report = check_symbolic_equivalence_report(&pair.prehir, &corrupted_hir);
     assert!(matches!(bad_report.outcome, SymbolicOutcome::Diverged(_)));
     assert_eq!(bad_report.verdict, ValidationVerdict::Counterexample);

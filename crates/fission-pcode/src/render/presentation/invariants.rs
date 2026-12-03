@@ -231,20 +231,20 @@ fn collect_var_uses_in_stmts(stmts: &[HirStmt], out: &mut HashSet<String>) {
 
 fn collect_var_uses_in_stmt(stmt: &HirStmt, out: &mut HashSet<String>) {
     match stmt {
-        HirStmt::Assign { lhs, rhs } => {
+        HirStmt::Assign { lhs, rhs, .. } => {
             collect_var_uses_in_lvalue(lhs, out);
             collect_var_uses_in_expr(rhs, out);
         }
-        HirStmt::Expr(e) | HirStmt::Return(Some(e)) | HirStmt::VaStart { va_list: e, .. } => {
+        HirStmt::Expr(e, _) | HirStmt::Return(Some(e), _) | HirStmt::VaStart { va_list: e, .. } => {
             collect_var_uses_in_expr(e, out);
         }
-        HirStmt::Return(None)
+        HirStmt::Return(None, _)
         | HirStmt::Label(_)
         | HirStmt::Goto(_)
         | HirStmt::Break
         | HirStmt::Continue => {}
         HirStmt::Block(body) => collect_var_uses_in_stmts(body, out),
-        HirStmt::While { cond, body } | HirStmt::DoWhile { body, cond } => {
+        HirStmt::While { cond, body, .. } | HirStmt::DoWhile { body, cond, .. } => {
             collect_var_uses_in_expr(cond, out);
             collect_var_uses_in_stmts(body, out);
         }
@@ -252,6 +252,7 @@ fn collect_var_uses_in_stmt(stmt: &HirStmt, out: &mut HashSet<String>) {
             cond,
             then_body,
             else_body,
+            ..
         } => {
             collect_var_uses_in_expr(cond, out);
             collect_var_uses_in_stmts(then_body, out);
@@ -262,6 +263,7 @@ fn collect_var_uses_in_stmt(stmt: &HirStmt, out: &mut HashSet<String>) {
             cond,
             update,
             body,
+            ..
         } => {
             if let Some(c) = cond {
                 collect_var_uses_in_expr(c, out);
@@ -278,6 +280,7 @@ fn collect_var_uses_in_stmt(stmt: &HirStmt, out: &mut HashSet<String>) {
             expr,
             cases,
             default,
+            ..
         } => {
             collect_var_uses_in_expr(expr, out);
             for case in cases {
@@ -362,7 +365,7 @@ fn count_real_calls_in_stmts(stmts: &[HirStmt]) -> usize {
 fn count_real_calls_in_stmt(stmt: &HirStmt) -> usize {
     match stmt {
         HirStmt::Assign { rhs, .. } => count_real_calls_in_expr(rhs),
-        HirStmt::Expr(e) | HirStmt::Return(Some(e)) => count_real_calls_in_expr(e),
+        HirStmt::Expr(e, _) | HirStmt::Return(Some(e), _) => count_real_calls_in_expr(e),
         HirStmt::Block(b) | HirStmt::While { body: b, .. } | HirStmt::DoWhile { body: b, .. } => {
             count_real_calls_in_stmts(b)
         }
@@ -370,6 +373,7 @@ fn count_real_calls_in_stmt(stmt: &HirStmt) -> usize {
             cond,
             then_body,
             else_body,
+            ..
         } => {
             count_real_calls_in_expr(cond)
                 + count_real_calls_in_stmts(then_body)
@@ -380,6 +384,7 @@ fn count_real_calls_in_stmt(stmt: &HirStmt) -> usize {
             cond,
             update,
             body,
+            ..
         } => {
             init.as_ref().map_or(0, |s| count_real_calls_in_stmt(s))
                 + cond.as_ref().map_or(0, |e| count_real_calls_in_expr(e))
@@ -390,6 +395,7 @@ fn count_real_calls_in_stmt(stmt: &HirStmt) -> usize {
             expr,
             cases,
             default,
+            ..
         } => {
             count_real_calls_in_expr(expr)
                 + cases
@@ -447,7 +453,7 @@ fn count_loads_in_stmts(stmts: &[HirStmt]) -> usize {
 fn count_loads_in_stmt(stmt: &HirStmt) -> usize {
     match stmt {
         HirStmt::Assign { rhs, .. } => count_loads_in_expr(rhs),
-        HirStmt::Expr(e) | HirStmt::Return(Some(e)) => count_loads_in_expr(e),
+        HirStmt::Expr(e, _) | HirStmt::Return(Some(e), _) => count_loads_in_expr(e),
         HirStmt::Block(b) | HirStmt::While { body: b, .. } | HirStmt::DoWhile { body: b, .. } => {
             count_loads_in_stmts(b)
         }
@@ -455,6 +461,7 @@ fn count_loads_in_stmt(stmt: &HirStmt) -> usize {
             cond,
             then_body,
             else_body,
+            ..
         } => {
             count_loads_in_expr(cond)
                 + count_loads_in_stmts(then_body)
@@ -465,6 +472,7 @@ fn count_loads_in_stmt(stmt: &HirStmt) -> usize {
             cond,
             update,
             body,
+            ..
         } => {
             init.as_ref().map_or(0, |s| count_loads_in_stmt(s))
                 + cond.as_ref().map_or(0, |e| count_loads_in_expr(e))
@@ -475,6 +483,7 @@ fn count_loads_in_stmt(stmt: &HirStmt) -> usize {
             expr,
             cases,
             default,
+            ..
         } => {
             count_loads_in_expr(expr)
                 + cases
@@ -615,10 +624,11 @@ mod tests {
             locals: vec![local("x")],
             body: vec![
                 HirStmt::Assign {
+                    origin: Default::default(),
                     lhs: HirLValue::Var("x".into()),
                     rhs: HirExpr::Const(1, int_ty(32, true)),
                 },
-                HirStmt::Return(Some(HirExpr::Var("x".into()))),
+                HirStmt::Return(Some(HirExpr::Var("x".into())), Default::default()),
             ],
             return_type: int_ty(32, true),
             ..Default::default()
@@ -627,7 +637,10 @@ mod tests {
             name: "f".into(),
             params: vec![param("param_1")],
             locals: vec![local("x")],
-            body: vec![HirStmt::Return(Some(HirExpr::Var("x".into())))],
+            body: vec![HirStmt::Return(
+                Some(HirExpr::Var("x".into())),
+                Default::default(),
+            )],
             return_type: int_ty(32, true),
             ..Default::default()
         };
@@ -644,7 +657,10 @@ mod tests {
             name: "f".into(),
             params: vec![param("param_1")],
             locals: vec![local("x")],
-            body: vec![HirStmt::Return(Some(HirExpr::Var("x".into())))],
+            body: vec![HirStmt::Return(
+                Some(HirExpr::Var("x".into())),
+                Default::default(),
+            )],
             return_type: int_ty(32, true),
             ..Default::default()
         };
@@ -666,10 +682,11 @@ mod tests {
             locals: vec![local("x")],
             body: vec![
                 HirStmt::Assign {
+                    origin: Default::default(),
                     lhs: HirLValue::Var("x".into()),
                     rhs: call.clone(),
                 },
-                HirStmt::Return(Some(HirExpr::Var("x".into()))),
+                HirStmt::Return(Some(HirExpr::Var("x".into())), Default::default()),
             ],
             return_type: int_ty(32, true),
             ..Default::default()
@@ -678,12 +695,15 @@ mod tests {
             name: "f".into(),
             params: vec![],
             locals: vec![],
-            body: vec![HirStmt::Return(Some(HirExpr::Binary {
-                op: HirBinaryOp::Add,
-                lhs: Box::new(call.clone()),
-                rhs: Box::new(call),
-                ty: int_ty(32, true),
-            }))],
+            body: vec![HirStmt::Return(
+                Some(HirExpr::Binary {
+                    op: HirBinaryOp::Add,
+                    lhs: Box::new(call.clone()),
+                    rhs: Box::new(call),
+                    ty: int_ty(32, true),
+                }),
+                Default::default(),
+            )],
             return_type: int_ty(32, true),
             ..Default::default()
         };
@@ -709,10 +729,13 @@ mod tests {
                     offset: 1,
                 }),
             }],
-            body: vec![HirStmt::Return(Some(HirExpr::Load {
-                ptr: Box::new(HirExpr::Var("slot_1".into())),
-                ty: int_ty(8, false),
-            }))],
+            body: vec![HirStmt::Return(
+                Some(HirExpr::Load {
+                    ptr: Box::new(HirExpr::Var("slot_1".into())),
+                    ty: int_ty(8, false),
+                }),
+                Default::default(),
+            )],
             return_type: int_ty(32, true),
             ..Default::default()
         };

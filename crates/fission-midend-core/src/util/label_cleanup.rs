@@ -49,10 +49,10 @@ mod tests {
     #[test]
     fn cleanup_preserves_adjacent_alias_referenced_outside_current_body() {
         let body = vec![
-            HirStmt::Return(None),
+            HirStmt::Return(None, Default::default()),
             HirStmt::Label("dream_L9".to_string()),
             HirStmt::Label("block_401000".to_string()),
-            HirStmt::Return(None),
+            HirStmt::Return(None, Default::default()),
         ];
         let global_refs = HashSet::from(["dream_L9".to_string()]);
 
@@ -66,16 +66,17 @@ mod tests {
     fn cleanup_prunes_unreferenced_leading_label() {
         let body = vec![
             HirStmt::Label("unreferenced_entry".to_string()),
-            HirStmt::Return(None),
+            HirStmt::Return(None, Default::default()),
         ];
         let cleaned = cleanup_redundant_labels(body, None);
-        assert_eq!(cleaned, vec![HirStmt::Return(None)]);
+        assert_eq!(cleaned, vec![HirStmt::Return(None, Default::default())]);
     }
 
     #[test]
     fn collect_and_cleanup_preserve_labels_referenced_in_for_init_and_update() {
         let body = vec![
             HirStmt::For {
+                origin: Default::default(),
                 init: Some(Box::new(HirStmt::Goto("init_target".to_string()))),
                 cond: None,
                 update: Some(Box::new(HirStmt::Goto("update_target".to_string()))),
@@ -83,7 +84,7 @@ mod tests {
             },
             HirStmt::Label("init_target".to_string()),
             HirStmt::Label("update_target".to_string()),
-            HirStmt::Return(None),
+            HirStmt::Return(None, Default::default()),
         ];
         let refs = collect_referenced_labels(&body);
         assert!(refs.contains("init_target"));
@@ -151,7 +152,9 @@ fn rewrite_stmt_label(stmt: HirStmt, aliases: &HashMap<String, String>) -> HirSt
             expr,
             cases,
             default,
+            origin,
         } => HirStmt::Switch {
+            origin,
             expr,
             cases: cases
                 .into_iter()
@@ -166,16 +169,20 @@ fn rewrite_stmt_label(stmt: HirStmt, aliases: &HashMap<String, String>) -> HirSt
             cond,
             then_body,
             else_body,
+            origin,
         } => HirStmt::If {
+            origin,
             cond,
             then_body: rewrite_stmt_labels(then_body, aliases),
             else_body: rewrite_stmt_labels(else_body, aliases),
         },
-        HirStmt::While { cond, body } => HirStmt::While {
+        HirStmt::While { cond, body, origin } => HirStmt::While {
+            origin,
             cond,
             body: rewrite_stmt_labels(body, aliases),
         },
-        HirStmt::DoWhile { body, cond } => HirStmt::DoWhile {
+        HirStmt::DoWhile { body, cond, origin } => HirStmt::DoWhile {
+            origin,
             body: rewrite_stmt_labels(body, aliases),
             cond,
         },
@@ -184,7 +191,9 @@ fn rewrite_stmt_label(stmt: HirStmt, aliases: &HashMap<String, String>) -> HirSt
             cond,
             update,
             body,
+            origin,
         } => HirStmt::For {
+            origin,
             init: init.map(|s| {
                 Box::new(
                     rewrite_stmt_labels(vec![*s], aliases)
@@ -265,9 +274,9 @@ fn collect_stmt_referenced_labels(stmt: &HirStmt, referenced: &mut HashSet<Strin
         }
         HirStmt::Assign { .. }
         | HirStmt::VaStart { .. }
-        | HirStmt::Expr(_)
+        | HirStmt::Expr(_, _)
         | HirStmt::Label(_)
-        | HirStmt::Return(_)
+        | HirStmt::Return(_, _)
         | HirStmt::Break
         | HirStmt::Continue => {}
     }

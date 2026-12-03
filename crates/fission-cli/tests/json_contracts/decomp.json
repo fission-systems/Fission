@@ -27,7 +27,17 @@
         },
         "line_mapping_source": "string",
         "line_mappings": {
-          "array": "empty"
+          "array": {
+            "object": {
+              "addresses": {
+                "array": "number"
+              },
+              "defined_variables": {
+                "array": "empty"
+              },
+              "line_number": "number"
+            }
+          }
         },
         "name": "string",
         "preview_build_stats": {

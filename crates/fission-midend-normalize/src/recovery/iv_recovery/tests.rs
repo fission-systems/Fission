@@ -50,6 +50,7 @@ fn guarded_pointer_dowhile_upgrades_to_for() {
         surface_return_type_name: None,
         body: vec![
             PreHirStmt::If {
+                origin: Default::default(),
                 cond: PreHirExpr::Binary {
                     op: PreHirBinaryOp::SLe,
                     lhs: Box::new(var("len")),
@@ -60,12 +61,15 @@ fn guarded_pointer_dowhile_upgrades_to_for() {
                 else_body: Vec::new().into(),
             },
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("end".to_string()),
                 rhs: add(var("ptr"), var("len"), ptr_u32()),
             },
             PreHirStmt::DoWhile {
+                origin: Default::default(),
                 body: vec![
                     PreHirStmt::Assign {
+                        origin: Default::default(),
                         lhs: PreHirLValue::Var("value".to_string()),
                         rhs: PreHirExpr::Load {
                             ptr: Box::new(var("ptr")),
@@ -73,6 +77,7 @@ fn guarded_pointer_dowhile_upgrades_to_for() {
                         },
                     },
                     PreHirStmt::Assign {
+                        origin: Default::default(),
                         lhs: PreHirLValue::Var("ptr".to_string()),
                         rhs: add(var("ptr"), const_i(1), ptr_u32()),
                     },
@@ -81,7 +86,7 @@ fn guarded_pointer_dowhile_upgrades_to_for() {
                 cond: ne(var("ptr"), var("end")),
             },
             PreHirStmt::Label("exit".to_string()),
-            PreHirStmt::Return(None),
+            PreHirStmt::Return(None, Default::default()),
         ],
         ..Default::default()
     };
@@ -92,6 +97,7 @@ fn guarded_pointer_dowhile_upgrades_to_for() {
         cond,
         update,
         body,
+        ..
     } = &func.body[2]
     else {
         panic!("expected guarded do-while to become for");
@@ -118,8 +124,7 @@ fn guarded_pointer_dowhile_upgrades_to_for() {
                     base,
                     index,
                     elem_ty
-                },
-        } if name == "value"
+                }, .. } if name == "value"
             && matches!(base.as_ref(), PreHirExpr::Var(name) if name == "ptr")
             && matches!(index.as_ref(), PreHirExpr::Var(name) if name == "iVar0")
             && *elem_ty == int(32, false)
@@ -143,11 +148,14 @@ fn unguarded_pointer_dowhile_stays_dowhile() {
         surface_return_type_name: None,
         body: vec![
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("end".to_string()),
                 rhs: add(var("ptr"), var("len"), ptr_u32()),
             },
             PreHirStmt::DoWhile {
+                origin: Default::default(),
                 body: vec![PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("ptr".to_string()),
                     rhs: add(var("ptr"), const_i(1), ptr_u32()),
                 }]
@@ -173,26 +181,30 @@ fn early_return_guarded_pointer_dowhile_upgrades_to_indexed_for() {
         surface_return_type_name: None,
         body: vec![
             PreHirStmt::If {
+                origin: Default::default(),
                 cond: PreHirExpr::Binary {
                     op: PreHirBinaryOp::SLe,
                     lhs: Box::new(var("len")),
                     rhs: Box::new(const_i(0)),
                     ty: NirType::Bool,
                 },
-                then_body: vec![PreHirStmt::Return(Some(PreHirExpr::Const(
-                    0,
-                    int(32, false),
-                )))]
+                then_body: vec![PreHirStmt::Return(
+                    Some(PreHirExpr::Const(0, int(32, false))),
+                    Default::default(),
+                )]
                 .into(),
                 else_body: Vec::new().into(),
             },
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("end".to_string()),
                 rhs: add(var("ptr"), var("len"), ptr_u32()),
             },
             PreHirStmt::DoWhile {
+                origin: Default::default(),
                 body: vec![
                     PreHirStmt::Assign {
+                        origin: Default::default(),
                         lhs: PreHirLValue::Var("sum".to_string()),
                         rhs: PreHirExpr::Binary {
                             op: PreHirBinaryOp::Add,
@@ -205,6 +217,7 @@ fn early_return_guarded_pointer_dowhile_upgrades_to_indexed_for() {
                         },
                     },
                     PreHirStmt::Assign {
+                        origin: Default::default(),
                         lhs: PreHirLValue::Var("ptr".to_string()),
                         rhs: add(var("ptr"), const_i(1), ptr_u32()),
                     },
@@ -212,7 +225,7 @@ fn early_return_guarded_pointer_dowhile_upgrades_to_indexed_for() {
                 .into(),
                 cond: ne(var("ptr"), var("end")),
             },
-            PreHirStmt::Return(Some(var("sum"))),
+            PreHirStmt::Return(Some(var("sum")), Default::default()),
         ],
         ..Default::default()
     };
@@ -260,24 +273,28 @@ fn tail_label_counted_loop_becomes_break_guarded_for() {
         surface_return_type_name: None,
         body: vec![
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("i".to_string()),
                 rhs: const_i(0),
             },
             PreHirStmt::Label("head".to_string()),
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("sum".to_string()),
                 rhs: add(var("sum"), var("i"), int(64, true)),
             },
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("i".to_string()),
                 rhs: add(var("i"), const_i(1), int(64, true)),
             },
             PreHirStmt::If {
+                origin: Default::default(),
                 cond: ne(var("i"), var("n")),
                 then_body: vec![PreHirStmt::Goto("head".to_string())].into(),
                 else_body: Vec::new().into(),
             },
-            PreHirStmt::Return(None),
+            PreHirStmt::Return(None, Default::default()),
         ],
         ..Default::default()
     };
@@ -289,6 +306,7 @@ fn tail_label_counted_loop_becomes_break_guarded_for() {
         cond,
         update,
         body,
+        ..
     } = &func.body[1]
     else {
         panic!("expected tail label loop to become for");
@@ -308,13 +326,12 @@ fn tail_label_counted_loop_becomes_break_guarded_for() {
                     ..
                 },
             then_body,
-            else_body,
-        }) if matches!(lhs.as_ref(), PreHirExpr::Var(name) if name == "i")
+            else_body, .. }) if matches!(lhs.as_ref(), PreHirExpr::Var(name) if name == "i")
             && matches!(rhs.as_ref(), PreHirExpr::Var(name) if name == "n")
             && matches!(then_body.as_slice(), [PreHirStmt::Break])
             && else_body.is_empty()
     ));
-    assert!(matches!(func.body[2], PreHirStmt::Return(None)));
+    assert!(matches!(func.body[2], PreHirStmt::Return(None, _)));
     assert!(
         !func
             .body
@@ -335,20 +352,24 @@ fn tail_label_loop_allows_body_local_goto() {
         body: vec![
             PreHirStmt::Label("head".to_string()),
             PreHirStmt::If {
+                origin: Default::default(),
                 cond: var("flag"),
                 then_body: vec![PreHirStmt::Goto("inside".to_string())].into(),
                 else_body: Vec::new().into(),
             },
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("sum".to_string()),
                 rhs: add(var("sum"), const_i(1), int(64, true)),
             },
             PreHirStmt::Label("inside".to_string()),
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("i".to_string()),
                 rhs: add(var("i"), const_i(1), int(64, true)),
             },
             PreHirStmt::If {
+                origin: Default::default(),
                 cond: ne(var("i"), var("n")),
                 then_body: vec![PreHirStmt::Goto("head".to_string())].into(),
                 else_body: Vec::new().into(),
@@ -379,15 +400,18 @@ fn tail_label_loop_rejects_nonlocal_body_goto() {
         body: vec![
             PreHirStmt::Label("head".to_string()),
             PreHirStmt::If {
+                origin: Default::default(),
                 cond: var("flag"),
                 then_body: vec![PreHirStmt::Goto("exit".to_string())].into(),
                 else_body: Vec::new().into(),
             },
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("i".to_string()),
                 rhs: add(var("i"), const_i(1), int(64, true)),
             },
             PreHirStmt::If {
+                origin: Default::default(),
                 cond: ne(var("i"), var("n")),
                 then_body: vec![PreHirStmt::Goto("head".to_string())].into(),
                 else_body: Vec::new().into(),
@@ -413,15 +437,18 @@ fn tail_label_loop_rejects_multiple_backedges_to_head() {
         body: vec![
             PreHirStmt::Label("head".to_string()),
             PreHirStmt::If {
+                origin: Default::default(),
                 cond: var("retry"),
                 then_body: vec![PreHirStmt::Goto("head".to_string())].into(),
                 else_body: Vec::new().into(),
             },
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("i".to_string()),
                 rhs: add(var("i"), const_i(1), int(64, true)),
             },
             PreHirStmt::If {
+                origin: Default::default(),
                 cond: ne(var("i"), var("n")),
                 then_body: vec![PreHirStmt::Goto("head".to_string())].into(),
                 else_body: Vec::new().into(),
@@ -452,10 +479,12 @@ fn for_loop_dataflow_simple() {
         surface_return_type_name: None,
         body: vec![
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("i".to_string()),
                 rhs: const_i(0),
             },
             PreHirStmt::While {
+                origin: Default::default(),
                 cond: PreHirExpr::Binary {
                     op: PreHirBinaryOp::Lt,
                     lhs: Box::new(var("i")),
@@ -464,10 +493,12 @@ fn for_loop_dataflow_simple() {
                 },
                 body: vec![
                     PreHirStmt::Assign {
+                        origin: Default::default(),
                         lhs: PreHirLValue::Var("t".to_string()),
                         rhs: add(var("i"), const_i(1), int(64, true)),
                     },
                     PreHirStmt::Assign {
+                        origin: Default::default(),
                         lhs: PreHirLValue::Var("i".to_string()),
                         rhs: var("t"),
                     },
@@ -484,6 +515,7 @@ fn for_loop_dataflow_simple() {
         cond,
         update,
         body,
+        ..
     } = &func.body[0]
     else {
         panic!("Expected loop to become a For loop!");
@@ -519,10 +551,12 @@ fn for_loop_dataflow_invalid_no_loop_var() {
         surface_return_type_name: None,
         body: vec![
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("i".to_string()),
                 rhs: const_i(0),
             },
             PreHirStmt::While {
+                origin: Default::default(),
                 cond: PreHirExpr::Binary {
                     op: PreHirBinaryOp::Lt,
                     lhs: Box::new(var("i")),
@@ -531,10 +565,12 @@ fn for_loop_dataflow_invalid_no_loop_var() {
                 },
                 body: vec![
                     PreHirStmt::Assign {
+                        origin: Default::default(),
                         lhs: PreHirLValue::Var("t".to_string()),
                         rhs: const_i(42),
                     },
                     PreHirStmt::Assign {
+                        origin: Default::default(),
                         lhs: PreHirLValue::Var("i".to_string()),
                         rhs: var("t"),
                     },
@@ -578,10 +614,12 @@ fn make_infinite_for_with_tail(
         let mut b = work_stmts;
         b.push(PreHirStmt::Label(update_label.to_string()));
         b.push(PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var(iter_var.to_string()),
             rhs: add(var(iter_var), const_i(1), ty.clone()),
         });
         b.push(PreHirStmt::If {
+            origin: Default::default(),
             cond: eq_expr(var(iter_var), var(limit)),
             then_body: vec![PreHirStmt::Break].into(),
             else_body: vec![].into(),
@@ -590,10 +628,12 @@ fn make_infinite_for_with_tail(
     };
     let stmts = vec![
         PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var(iter_var.to_string()),
             rhs: const_i(0),
         },
         PreHirStmt::For {
+            origin: Default::default(),
             init: None,
             cond: None,
             update: None,
@@ -608,7 +648,10 @@ fn upgrades_infinite_for_with_tail_update_no_inner_goto() {
     // Simple case: for(;;) body has no goto to the update label.
     // Expected: for (i = 0; i != limit; i = i + 1) { work }
     let (mut stmts, _ty) = make_infinite_for_with_tail(
-        vec![PreHirStmt::Expr(PreHirExpr::Const(42, int(64, false)))],
+        vec![PreHirStmt::Expr(
+            PreHirExpr::Const(42, int(64, false)),
+            Default::default(),
+        )],
         "i",
         "limit",
         "update_lbl",
@@ -622,6 +665,7 @@ fn upgrades_infinite_for_with_tail_update_no_inner_goto() {
         cond,
         update,
         body,
+        ..
     } = &stmts[0]
     else {
         panic!("expected For");
@@ -650,11 +694,12 @@ fn upgrades_infinite_for_and_replaces_inner_goto_with_continue() {
     // for(;;) body contains `if (early) goto update_lbl` — should become `continue`.
     let work_stmts = vec![
         PreHirStmt::If {
+            origin: Default::default(),
             cond: var("early"),
             then_body: vec![PreHirStmt::Goto("update_lbl".to_string())].into(),
             else_body: vec![].into(),
         },
-        PreHirStmt::Expr(PreHirExpr::Const(99, int(64, false))),
+        PreHirStmt::Expr(PreHirExpr::Const(99, int(64, false)), Default::default()),
     ];
     let (mut stmts, _ty) = make_infinite_for_with_tail(work_stmts, "i", "limit", "update_lbl");
 
@@ -681,18 +726,21 @@ fn does_not_upgrade_infinite_for_when_no_init_before_loop() {
     let body = vec![
         PreHirStmt::Label("lbl".to_string()),
         PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var("i".to_string()),
             rhs: add(var("i"), const_i(1), int(64, false)),
         },
         PreHirStmt::If {
+            origin: Default::default(),
             cond: eq_expr(var("i"), var("limit")),
             then_body: vec![PreHirStmt::Break].into(),
             else_body: vec![].into(),
         },
     ];
     let mut stmts = vec![
-        PreHirStmt::Expr(PreHirExpr::Const(0, int(64, false))), // unrelated stmt, not an init for i
+        PreHirStmt::Expr(PreHirExpr::Const(0, int(64, false)), Default::default()), // unrelated stmt, not an init for i
         PreHirStmt::For {
+            origin: Default::default(),
             init: None,
             cond: None,
             update: None,
@@ -708,7 +756,7 @@ fn does_not_upgrade_when_body_has_explicit_continue() {
     // An existing `continue` in the body blocks the transformation.
     let work_stmts = vec![
         PreHirStmt::Continue, // existing continue — safety check must reject
-        PreHirStmt::Expr(PreHirExpr::Const(1, int(64, false))),
+        PreHirStmt::Expr(PreHirExpr::Const(1, int(64, false)), Default::default()),
     ];
     let (mut stmts, _) = make_infinite_for_with_tail(work_stmts, "i", "limit", "update_lbl");
 
@@ -719,16 +767,19 @@ fn does_not_upgrade_when_body_has_explicit_continue() {
 fn splits_merged_dual_iv_tail_on_infinite_for() {
     let ty = int(64, false);
     let body = vec![
-        PreHirStmt::Expr(PreHirExpr::Const(1, ty.clone())),
+        PreHirStmt::Expr(PreHirExpr::Const(1, ty.clone()), Default::default()),
         PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var("off".to_string()),
             rhs: add(var("off"), const_i(1), ty.clone()),
         },
         PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var("off".to_string()),
             rhs: add(var("off"), var("cols"), ty.clone()),
         },
         PreHirStmt::If {
+            origin: Default::default(),
             cond: eq_expr(var("rows"), var("off")),
             then_body: vec![PreHirStmt::Break].into(),
             else_body: vec![].into(),
@@ -736,10 +787,12 @@ fn splits_merged_dual_iv_tail_on_infinite_for() {
     ];
     let mut stmts = vec![
         PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var("off".to_string()),
             rhs: const_i(0),
         },
         PreHirStmt::For {
+            origin: Default::default(),
             init: None,
             cond: None,
             update: None,
@@ -774,6 +827,7 @@ fn recovers_row_stride_fill_inner_loop_in_infinite_for() {
     let u32_ty = int(32, false);
     let body = vec![
         PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var("tmp".to_string()),
             rhs: PreHirExpr::Cast {
                 ty: ty.clone(),
@@ -781,18 +835,22 @@ fn recovers_row_stride_fill_inner_loop_in_infinite_for() {
             },
         },
         PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var("cursor".to_string()),
             rhs: add(var("matrix"), var("tmp"), ptr_u32()),
         },
         PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var("tmp".to_string()),
             rhs: add(var("tmp"), var("cols"), ty.clone()),
         },
         PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var("end".to_string()),
             rhs: add(var("matrix"), var("tmp"), ptr_u32()),
         },
         PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var("end".to_string()),
             rhs: PreHirExpr::Binary {
                 op: PreHirBinaryOp::Sub,
@@ -802,6 +860,7 @@ fn recovers_row_stride_fill_inner_loop_in_infinite_for() {
             },
         },
         PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var("end".to_string()),
             rhs: PreHirExpr::Binary {
                 op: PreHirBinaryOp::And,
@@ -815,6 +874,7 @@ fn recovers_row_stride_fill_inner_loop_in_infinite_for() {
         },
         PreHirStmt::Label("inner".to_string()),
         PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Deref {
                 ptr: Box::new(var("cursor")),
                 ty: u32_ty.clone(),
@@ -822,19 +882,23 @@ fn recovers_row_stride_fill_inner_loop_in_infinite_for() {
             rhs: var("value"),
         },
         PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var("cursor".to_string()),
             rhs: add(var("cursor"), const_i(1), ptr_u32()),
         },
         PreHirStmt::Goto("inner".to_string()),
         PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var("row".to_string()),
             rhs: add(var("row"), const_i(1), ty.clone()),
         },
         PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var("row_off".to_string()),
             rhs: add(var("row_off"), var("cols"), ty.clone()),
         },
         PreHirStmt::If {
+            origin: Default::default(),
             cond: eq_expr(var("rows"), var("row")),
             then_body: vec![PreHirStmt::Break].into(),
             else_body: vec![].into(),
@@ -848,6 +912,7 @@ fn recovers_row_stride_fill_inner_loop_in_infinite_for() {
         return_type: NirType::Unknown,
         surface_return_type_name: None,
         body: vec![PreHirStmt::For {
+            origin: Default::default(),
             init: None,
             cond: None,
             update: None,
@@ -873,6 +938,7 @@ fn recovers_row_stride_fill_inner_loop_in_infinite_for() {
                 cond,
                 update,
                 body: inner_body,
+                ..
             } = stmt
             {
                 Some((
@@ -896,14 +962,17 @@ fn recovers_multiple_breaks_in_loop() {
         name: "test_multi_break".to_string(),
         body: vec![
             PreHirStmt::While {
+                origin: Default::default(),
                 cond: PreHirExpr::Const(1, NirType::Bool),
                 body: vec![
                     PreHirStmt::If {
+                        origin: Default::default(),
                         cond: PreHirExpr::Var("cond1".to_string()),
                         then_body: vec![PreHirStmt::Goto("loop_end".to_string())].into(),
                         else_body: vec![].into(),
                     },
                     PreHirStmt::If {
+                        origin: Default::default(),
                         cond: PreHirExpr::Var("cond2".to_string()),
                         then_body: vec![PreHirStmt::Goto("loop_end".to_string())].into(),
                         else_body: vec![].into(),
@@ -912,7 +981,7 @@ fn recovers_multiple_breaks_in_loop() {
                 .into(),
             },
             PreHirStmt::Label("loop_end".to_string()),
-            PreHirStmt::Return(None),
+            PreHirStmt::Return(None, Default::default()),
         ],
         ..Default::default()
     };
@@ -948,6 +1017,7 @@ fn substitution_reaches_every_call_argument() {
 
 fn goto_if(cond: &str, label: &str) -> PreHirStmt {
     PreHirStmt::If {
+        origin: Default::default(),
         cond: PreHirExpr::Var(cond.to_string()),
         then_body: vec![PreHirStmt::Goto(label.to_string())].into(),
         else_body: vec![].into(),
@@ -960,17 +1030,21 @@ fn goto_past_code_after_loop_is_not_a_break() {
     let mut func = PreHirFunction {
         body: vec![
             PreHirStmt::While {
+                origin: Default::default(),
                 cond: PreHirExpr::Const(1, NirType::Bool),
                 body: vec![goto_if("c", "skip")].into(),
             },
-            PreHirStmt::Expr(PreHirExpr::Call {
-                origin: None,
-                target: "side_effect".to_string(),
-                args: vec![],
-                ty: NirType::Unknown,
-            }),
+            PreHirStmt::Expr(
+                PreHirExpr::Call {
+                    origin: None,
+                    target: "side_effect".to_string(),
+                    args: vec![],
+                    ty: NirType::Unknown,
+                },
+                Default::default(),
+            ),
             PreHirStmt::Label("skip".to_string()),
-            PreHirStmt::Return(None),
+            PreHirStmt::Return(None, Default::default()),
         ],
         ..Default::default()
     };
@@ -985,10 +1059,11 @@ fn goto_to_label_before_do_while_is_not_a_continue() {
         body: vec![
             PreHirStmt::Label("top".to_string()),
             PreHirStmt::DoWhile {
+                origin: Default::default(),
                 body: vec![goto_if("c", "top")].into(),
                 cond: PreHirExpr::Var("more".to_string()),
             },
-            PreHirStmt::Return(None),
+            PreHirStmt::Return(None, Default::default()),
         ],
         ..Default::default()
     };
@@ -1009,17 +1084,21 @@ fn scev_does_not_hoist_non_final_update_past_break_or_rhs_dep_or_while_cond() {
     let mut f_break = PreHirFunction {
         body: vec![
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("i".to_string()),
                 rhs: const_i(0),
             },
             PreHirStmt::While {
+                origin: Default::default(),
                 cond: cond("i"),
                 body: vec![
                     PreHirStmt::Assign {
+                        origin: Default::default(),
                         lhs: PreHirLValue::Var("i".to_string()),
                         rhs: add(var("i"), const_i(1), i32_ty.clone()),
                     },
                     PreHirStmt::If {
+                        origin: Default::default(),
                         cond: var("done"),
                         then_body: vec![PreHirStmt::Break].into(),
                         else_body: vec![].into(),
@@ -1036,17 +1115,21 @@ fn scev_does_not_hoist_non_final_update_past_break_or_rhs_dep_or_while_cond() {
     let mut f_dep = PreHirFunction {
         body: vec![
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("i".to_string()),
                 rhs: const_i(0),
             },
             PreHirStmt::While {
+                origin: Default::default(),
                 cond: cond("i"),
                 body: vec![
                     PreHirStmt::Assign {
+                        origin: Default::default(),
                         lhs: PreHirLValue::Var("i".to_string()),
                         rhs: add(var("i"), var("step"), i32_ty.clone()),
                     },
                     PreHirStmt::Assign {
+                        origin: Default::default(),
                         lhs: PreHirLValue::Var("step".to_string()),
                         rhs: const_i(2),
                     },
@@ -1062,17 +1145,21 @@ fn scev_does_not_hoist_non_final_update_past_break_or_rhs_dep_or_while_cond() {
     let mut f_while_cond = PreHirFunction {
         body: vec![
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("i".to_string()),
                 rhs: const_i(0),
             },
             PreHirStmt::While {
+                origin: Default::default(),
                 cond: cond("i"),
                 body: vec![
                     PreHirStmt::Assign {
+                        origin: Default::default(),
                         lhs: PreHirLValue::Var("i".to_string()),
                         rhs: add(var("i"), const_i(1), i32_ty),
                     },
                     PreHirStmt::While {
+                        origin: Default::default(),
                         cond: cond("i"),
                         body: vec![PreHirStmt::Break].into(),
                     },

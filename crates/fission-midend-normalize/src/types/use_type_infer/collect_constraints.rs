@@ -26,7 +26,7 @@ fn collect_constraints_stmt(
     out: &mut HashMap<String, Vec<UseConstraint>>,
 ) {
     match stmt {
-        PreHirStmt::Assign { lhs, rhs } => {
+        PreHirStmt::Assign { lhs, rhs, .. } => {
             // Use-site on the lhs: Deref/Index require the base to be a pointer.
             collect_constraints_lvalue(lhs, out);
             collect_assignment_copy_constraints(lhs, rhs, known_binding_types, out);
@@ -35,7 +35,7 @@ fn collect_constraints_stmt(
             // Recurse into rhs for nested uses.
             collect_constraints_expr(rhs, return_type, known_binding_types, out);
         }
-        PreHirStmt::Expr(expr) => {
+        PreHirStmt::Expr(expr, _) => {
             collect_constraints_expr(expr, return_type, known_binding_types, out);
         }
         PreHirStmt::Block(body) => {
@@ -45,16 +45,17 @@ fn collect_constraints_stmt(
             cond,
             then_body,
             else_body,
+            ..
         } => {
             collect_constraints_expr(cond, return_type, known_binding_types, out);
             collect_constraints(then_body, return_type, known_binding_types, out);
             collect_constraints(else_body, return_type, known_binding_types, out);
         }
-        PreHirStmt::While { cond, body } => {
+        PreHirStmt::While { cond, body, .. } => {
             collect_constraints_expr(cond, return_type, known_binding_types, out);
             collect_constraints(body, return_type, known_binding_types, out);
         }
-        PreHirStmt::DoWhile { body, cond } => {
+        PreHirStmt::DoWhile { body, cond, .. } => {
             collect_constraints(body, return_type, known_binding_types, out);
             collect_constraints_expr(cond, return_type, known_binding_types, out);
         }
@@ -63,6 +64,7 @@ fn collect_constraints_stmt(
             cond,
             update,
             body,
+            ..
         } => {
             if let Some(i) = init {
                 collect_constraints_stmt(i, return_type, known_binding_types, out);
@@ -79,6 +81,7 @@ fn collect_constraints_stmt(
             expr,
             cases,
             default,
+            ..
         } => {
             collect_constraints_expr(expr, return_type, known_binding_types, out);
             for case in cases {
@@ -86,7 +89,7 @@ fn collect_constraints_stmt(
             }
             collect_constraints(default, return_type, known_binding_types, out);
         }
-        PreHirStmt::Return(Some(expr)) => {
+        PreHirStmt::Return(Some(expr), _) => {
             // If the function's return type is already known and the expression
             // is a bare variable, constrain that variable to the return type.
             if *return_type != NirType::Unknown {

@@ -350,7 +350,7 @@ pub fn canonicalize_interleaved_local_aliases(
                 matches!(
                     stmt,
                     PreHirStmt::Goto(_)
-                        | PreHirStmt::Return(_)
+                        | PreHirStmt::Return(_, _)
                         | PreHirStmt::Break
                         | PreHirStmt::Continue
                 )
@@ -374,7 +374,7 @@ pub fn canonicalize_interleaved_local_aliases(
             matches!(
                 stmt,
                 PreHirStmt::Goto(_)
-                    | PreHirStmt::Return(_)
+                    | PreHirStmt::Return(_, _)
                     | PreHirStmt::Break
                     | PreHirStmt::Continue
             )
@@ -622,7 +622,7 @@ pub fn canonicalize_guarded_tail_segment(
                     saw_gap_after_payload = true;
                 }
             }
-            PreHirStmt::Return(_) => {
+            PreHirStmt::Return(_, _) => {
                 if saw_payload {
                     if trailing_has_non_ignorable {
                         return Err(GuardedTailCanonicalizationFailure::NestedTailEscape);
@@ -1435,15 +1435,19 @@ pub fn execute_guarded_tail_plan(
     let mut else_body = Vec::new();
     for merge in &plan.synthetic_merges {
         then_body.push(PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var(merge.replacement_target.clone()),
             rhs: merge.then_value.clone(),
         });
         else_body.push(PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var(merge.replacement_target.clone()),
             rhs: merge.else_value.clone(),
         });
     }
     let replacement = PreHirStmt::If {
+        // The guard being promoted is the `if` at `idx`; its test is the same.
+        origin: body.get(idx).map(PreHirStmt::origin).unwrap_or_default(),
         cond: if trial.witness.keep_middle_when_cond_true {
             cond
         } else {
@@ -1518,10 +1522,10 @@ pub fn discover_guarded_tail_candidates_in_body(
             }
             PreHirStmt::Assign { .. }
             | PreHirStmt::VaStart { .. }
-            | PreHirStmt::Expr(_)
+            | PreHirStmt::Expr(_, _)
             | PreHirStmt::Label(_)
             | PreHirStmt::Goto(_)
-            | PreHirStmt::Return(_)
+            | PreHirStmt::Return(_, _)
             | PreHirStmt::Break
             | PreHirStmt::Continue => {}
         }
@@ -1607,6 +1611,7 @@ pub fn collect_guarded_tail_exported_bindings(
         let PreHirStmt::Assign {
             lhs: PreHirLValue::Var(binding_name),
             rhs,
+            ..
         } = stmt
         else {
             continue;

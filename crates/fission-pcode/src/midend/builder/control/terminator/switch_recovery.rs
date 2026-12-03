@@ -1218,6 +1218,7 @@ impl<'a> PreviewBuilder<'a> {
                 cond,
                 true_target,
                 false_target,
+                ..
             } = self.lower_block_terminator(pred_idx).ok()?
             else {
                 return None;

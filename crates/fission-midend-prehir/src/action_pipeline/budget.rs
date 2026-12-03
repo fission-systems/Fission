@@ -170,13 +170,15 @@ mod tests {
 
     #[test]
     fn shared_rc_block_dag_does_not_multiply_count() {
-        let shared_leaf = Rc::new(vec![PreHirStmt::Return(None)]);
+        let shared_leaf = Rc::new(vec![PreHirStmt::Return(None, Default::default())]);
         let branch1 = PreHirStmt::If {
+            origin: Default::default(),
             cond: PreHirExpr::Const(1, crate::ir::NirType::Bool),
             then_body: shared_leaf.clone(),
             else_body: shared_leaf.clone(),
         };
         let branch2 = PreHirStmt::If {
+            origin: Default::default(),
             cond: PreHirExpr::Const(1, crate::ir::NirType::Bool),
             then_body: shared_leaf.clone(),
             else_body: shared_leaf.clone(),

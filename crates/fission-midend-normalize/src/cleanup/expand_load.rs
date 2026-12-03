@@ -51,7 +51,7 @@ fn expand_load_in_stmt(stmt: &mut PreHirStmt, is_big_endian: bool) -> bool {
     let mut changed = false;
     match stmt {
         PreHirStmt::Assign { rhs, .. } => changed |= expand_load_in_expr(rhs, is_big_endian),
-        PreHirStmt::Expr(expr) | PreHirStmt::Return(Some(expr)) => {
+        PreHirStmt::Expr(expr, _) | PreHirStmt::Return(Some(expr), _) => {
             changed |= expand_load_in_expr(expr, is_big_endian)
         }
         PreHirStmt::Block(body)
@@ -66,6 +66,7 @@ fn expand_load_in_stmt(stmt: &mut PreHirStmt, is_big_endian: bool) -> bool {
             update,
             cond,
             body,
+            ..
         } => {
             if let Some(s) = init {
                 changed |= expand_load_in_stmt(s, is_big_endian);
@@ -84,6 +85,7 @@ fn expand_load_in_stmt(stmt: &mut PreHirStmt, is_big_endian: bool) -> bool {
             cond,
             then_body,
             else_body,
+            ..
         } => {
             changed |= expand_load_in_expr(cond, is_big_endian);
             for s in std::rc::Rc::<Vec<PreHirStmt>>::make_mut(then_body).iter_mut() {
@@ -97,6 +99,7 @@ fn expand_load_in_stmt(stmt: &mut PreHirStmt, is_big_endian: bool) -> bool {
             expr,
             cases,
             default,
+            ..
         } => {
             changed |= expand_load_in_expr(expr, is_big_endian);
             for case in cases.iter_mut() {
@@ -340,6 +343,7 @@ mod tests {
     fn narrow_cast_of_load_is_collapsed() {
         // Cast<u8>(Load<u32>(ptr))  →  Load<u8>(ptr)
         let stmt = PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var("x".to_string()),
             rhs: cast_expr(u8(), load_expr(u32())),
         };
@@ -369,6 +373,7 @@ mod tests {
     fn no_transform_when_load_is_already_narrow() {
         // Cast<u8>(Load<u8>(ptr)) — no change because bits are equal
         let stmt = PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var("x".to_string()),
             rhs: cast_expr(u8(), load_expr(u8())),
         };
@@ -381,6 +386,7 @@ mod tests {
     fn no_transform_when_cast_widens() {
         // Cast<u32>(Load<u8>(ptr)) — this would widen, not narrow; no change
         let stmt = PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var("x".to_string()),
             rhs: cast_expr(u32(), load_expr(u8())),
         };
@@ -405,11 +411,11 @@ mod tests {
             rhs: Box::new(PreHirExpr::Const(5, u8())),
             ty: NirType::Bool,
         };
-        let stmt = PreHirStmt::Expr(cmp_expr);
+        let stmt = PreHirStmt::Expr(cmp_expr, Default::default());
         let mut func = empty_func_with_body(vec![stmt]);
         let changed = apply_expand_load_pass(&mut func);
         assert!(changed, "expected transformation in AND-comparison form");
-        if let PreHirStmt::Expr(PreHirExpr::Binary { lhs, rhs, .. }) = &func.body[0] {
+        if let PreHirStmt::Expr(PreHirExpr::Binary { lhs, rhs, .. }, _) = &func.body[0] {
             // rhs (cmp const) should now have wider type
             assert!(
                 matches!(
@@ -455,6 +461,7 @@ mod tests {
     fn narrow_cast_of_u16_load_u32_collapsed() {
         // Cast<u16>(Load<u32>(ptr)) → Load<u16>(ptr)
         let stmt = PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var("x".to_string()),
             rhs: cast_expr(u16(), load_expr(u32())),
         };
@@ -481,6 +488,7 @@ mod tests {
     #[test]
     fn big_endian_skips_narrowing_load_collapse() {
         let mut func = empty_func_with_body(vec![PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var("x".to_string()),
             rhs: cast_expr(u8(), load_expr(u32())),
         }]);
@@ -510,7 +518,8 @@ mod tests {
             rhs: Box::new(PreHirExpr::Const(2, i8_ty)),
             ty: NirType::Bool,
         };
-        let mut signed_func = empty_func_with_body(vec![PreHirStmt::Expr(signed_cmp)]);
+        let mut signed_func =
+            empty_func_with_body(vec![PreHirStmt::Expr(signed_cmp, Default::default())]);
         assert!(!apply_expand_load_pass(&mut signed_func));
 
         // Unsigned narrow cast with sign-extended negative mask (-2_i64 on u8 -> 0xFE_u32).
@@ -526,9 +535,10 @@ mod tests {
             rhs: Box::new(PreHirExpr::Const(2, u8())),
             ty: NirType::Bool,
         };
-        let mut neg_func = empty_func_with_body(vec![PreHirStmt::Expr(neg_mask_cmp)]);
+        let mut neg_func =
+            empty_func_with_body(vec![PreHirStmt::Expr(neg_mask_cmp, Default::default())]);
         assert!(apply_expand_load_pass(&mut neg_func));
-        let PreHirStmt::Expr(PreHirExpr::Binary { lhs, .. }) = &neg_func.body[0] else {
+        let PreHirStmt::Expr(PreHirExpr::Binary { lhs, .. }, _) = &neg_func.body[0] else {
             panic!("expected cmp");
         };
         let PreHirExpr::Binary { rhs: and_rhs, .. } = lhs.as_ref() else {

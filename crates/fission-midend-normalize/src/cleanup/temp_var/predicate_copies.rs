@@ -101,6 +101,7 @@ fn collapse_adjacent_pure_copy_into_if_linear(
             PreHirStmt::Assign {
                 lhs: PreHirLValue::Var(t),
                 rhs,
+                ..
             } if is_trivial_temp_name(t) && expr_is_pure_copy_rhs(rhs) => (t.clone(), rhs.clone()),
             _ => {
                 i += 1;
