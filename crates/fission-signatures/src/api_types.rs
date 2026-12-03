@@ -508,20 +508,11 @@ impl ApiTypeDatabase {
             candidates.push(eager.clone());
         }
         for reader in &self.packed {
-            let Ok(Some(block)) = reader.block_for(name) else {
+            let Ok(Some(line)) = reader.first_record_for(name) else {
                 continue;
             };
-            for line in block.lines() {
-                let Some(rest) = line.strip_prefix(name) else {
-                    continue;
-                };
-                if !rest.starts_with('|') {
-                    continue;
-                }
-                if let Ok(record) = parse_record(line) {
-                    candidates.push(record);
-                }
-                break;
+            if let Ok(record) = parse_record(&line) {
+                candidates.push(record);
             }
         }
 
@@ -885,5 +876,74 @@ mod tests {
         assert!(db.get("foo_poison").is_none());
         assert!(!db.resolved.lock().unwrap().contains_key("foo_poison"));
         let _ = std::fs::remove_file(path);
+    }
+
+    /// `get` searches each packed block instead of scanning it, which is only
+    /// right while every shipped table is sorted by name inside its blocks.
+    /// Checks that order, and the search against a scan, on the real packs.
+    #[test]
+    fn shipped_packs_answer_lookups_like_a_block_scan() {
+        let db = ApiTypeDatabase::from_utils_signatures().expect("bundled signatures load");
+        assert!(
+            db.packed.len() >= 5,
+            "expected the bundled packed tables, found {}",
+            db.packed.len()
+        );
+        let mut probed = 0usize;
+        for reader in &db.packed {
+            for index in 0..reader.block_count() {
+                let block = reader.block_at(index).unwrap();
+                let lines: Vec<&str> = block.lines().collect();
+                let key_of = |line: &str| line.split('|').next().unwrap_or(line).to_owned();
+                for pair in lines.windows(2) {
+                    assert!(
+                        key_of(pair[0]) <= key_of(pair[1]),
+                        "block {index} is out of order: {:?} then {:?}",
+                        pair[0],
+                        pair[1]
+                    );
+                }
+                // A sorted block lets one pass give every present key's answer.
+                let mut first_by_key: HashMap<String, &str> = HashMap::new();
+                for line in &lines {
+                    if line.contains('|') {
+                        first_by_key.entry(key_of(line)).or_insert(line);
+                    }
+                }
+                for (row, line) in lines.iter().enumerate() {
+                    let key = key_of(line);
+                    assert_eq!(
+                        reader.first_record_for(&key).unwrap().as_deref(),
+                        first_by_key.get(&key).copied(),
+                        "key {key:?}"
+                    );
+                    probed += 1;
+                    if row % 16 != 0 {
+                        continue;
+                    }
+                    let mut absent = vec![format!("{key}_"), format!("{key}~")];
+                    if key.len() > 1 && key.is_char_boundary(key.len() - 1) {
+                        absent.push(key[..key.len() - 1].to_owned());
+                    }
+                    for probe in absent {
+                        let scanned = reader.block_for(&probe).unwrap().and_then(|b| {
+                            b.lines()
+                                .find(|l| {
+                                    l.strip_prefix(probe.as_str())
+                                        .is_some_and(|rest| rest.starts_with('|'))
+                                })
+                                .map(str::to_owned)
+                        });
+                        assert_eq!(
+                            reader.first_record_for(&probe).unwrap(),
+                            scanned,
+                            "probe {probe:?}"
+                        );
+                        probed += 1;
+                    }
+                }
+            }
+        }
+        assert!(probed > 10_000, "only {probed} probes ran");
     }
 }
