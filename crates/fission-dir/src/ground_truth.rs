@@ -48,6 +48,22 @@ const MAX_SAMPLE_WITNESSES: usize = 8;
 /// Maximum synthetic unmapped addresses sampled per interpreter run.
 const MAX_INTERP_SYNTHETIC_SAMPLES: usize = 16;
 
+/// Runs a synthetic suite attempts before it stops because every one of them
+/// ran a step budget out.
+///
+/// A run that exhausts the emulator's or the interpreter's budget is Unknown
+/// and costs the whole budget, so a function that never finishes (an entry
+/// point that calls `exit`, a loop over a sampled count) spends the suite's
+/// entire CPU on runs that cannot say anything. The first runs are the ones
+/// most likely to finish -- the uniform and edge runs fix every word to 0, 1,
+/// -1 or a small count -- so when those and the drawn runs after them all ran
+/// out, the suite stops and reports the runs it did not attempt
+/// ([`GroundTruthDenominators::budget_stopped_runs`]). Four times
+/// [`crate::initial_state::EDGE_RUNS`]: 48 drawn runs on top of the edge
+/// runs, so an input that finishes one drawn run in sixteen is still seen
+/// with probability above 95%.
+pub const BUDGET_STOP_RUNS: usize = 4 * crate::initial_state::EDGE_RUNS as usize;
+
 /// What the comparison needs from outside the two trees and the emulator.
 #[derive(Debug, Clone, Default)]
 pub struct Grounding {
@@ -286,6 +302,11 @@ pub struct GroundTruthDenominators {
     /// implies (a callee-saved register changed across the return).
     pub abi_violation_runs: usize,
     pub prehir_skipped_runs: usize,
+    /// Planned runs never attempted because every run attempted before them
+    /// exhausted a step budget ([`BUDGET_STOP_RUNS`]). Zero unless the suite
+    /// stopped early; then `attempted_runs + budget_stopped_runs ==
+    /// planned_runs` and nothing was checked.
+    pub budget_stopped_runs: usize,
 }
 
 impl GroundTruthDenominators {
@@ -329,6 +350,20 @@ impl GroundTruthDenominators {
                 "attempted {} > planned {}",
                 self.attempted_runs, self.planned_runs
             ));
+        }
+        if self.budget_stopped_runs > 0 {
+            if self.attempted_runs + self.budget_stopped_runs != self.planned_runs {
+                return Some(format!(
+                    "attempted {} + budget-stopped {} != planned {}",
+                    self.attempted_runs, self.budget_stopped_runs, self.planned_runs
+                ));
+            }
+            if self.checked_runs > 0 || self.unknown_runs != self.attempted_runs {
+                return Some(format!(
+                    "stopped on budgets with {} checked and {} unknown of {} attempted",
+                    self.checked_runs, self.unknown_runs, self.attempted_runs
+                ));
+            }
         }
         None
     }
@@ -902,9 +937,18 @@ fn run_ground_truth_suite(
     let mut first_emulator_error: Option<String> = None;
 
     let strict_native = matches!(suite, RunSuiteKind::NativeCase(_));
+    // Runs that ended Unknown because a step budget ran out on either side.
+    let mut budget_unknown_runs = 0usize;
 
     for run_idx in 0..planned_runs {
         if divergences.len() >= MAX_REPORTED_DIVERGENCES {
+            break;
+        }
+        if !strict_native
+            && denominators.attempted_runs >= BUDGET_STOP_RUNS
+            && budget_unknown_runs == denominators.attempted_runs
+        {
+            denominators.budget_stopped_runs = planned_runs - run_idx;
             break;
         }
         denominators.attempted_runs += 1;
@@ -1204,6 +1248,7 @@ fn run_ground_truth_suite(
                  budget is not a termination difference"
                 .to_string();
             denominators.unknown_runs += 1;
+            budget_unknown_runs += 1;
             first_unknown.get_or_insert_with(|| msg.clone());
             push_witness_bounded(
                 &mut witnesses,
@@ -1276,6 +1321,11 @@ fn run_ground_truth_suite(
                 if treat_as_fault {
                     if let Some(msg) = unknown_termination_reason(&m_term, &hir_term) {
                         denominators.unknown_runs += 1;
+                        if m_term == TerminationKind::HitBudget
+                            || hir_term == TerminationKind::HitBudget
+                        {
+                            budget_unknown_runs += 1;
+                        }
                         first_unknown.get_or_insert_with(|| msg.clone());
                         push_witness_bounded(
                             &mut witnesses,
@@ -1504,6 +1554,10 @@ fn run_ground_truth_suite(
         // does not model the machine's trap.
         if let Some(msg) = unknown_termination_reason(&machine_term, &hir_term) {
             denominators.unknown_runs += 1;
+            if machine_term == TerminationKind::HitBudget || hir_term == TerminationKind::HitBudget
+            {
+                budget_unknown_runs += 1;
+            }
             first_unknown.get_or_insert_with(|| msg.clone());
             push_witness_bounded(
                 &mut witnesses,
@@ -2093,6 +2147,18 @@ fn run_ground_truth_suite(
             ),
         });
     }
+    if denominators.budget_stopped_runs > 0 {
+        unresolved_effects.push(UnresolvedEffect {
+            kind: UnresolvedEffectKind::PathBudget,
+            description: format!(
+                "stopped after {} run(s) that all exhausted a step budget; {} of {} planned \
+                 run(s) were not attempted",
+                denominators.attempted_runs,
+                denominators.budget_stopped_runs,
+                denominators.planned_runs
+            ),
+        });
+    }
     debug_assert_eq!(
         denominators.consistency_error(),
         None,
@@ -2104,9 +2170,18 @@ fn run_ground_truth_suite(
     } else if !suspects.is_empty() {
         VerifyOutcome::Suspect(suspects)
     } else if denominators.checked_runs == 0 && denominators.unknown_runs > 0 {
+        let stopped = if denominators.budget_stopped_runs > 0 {
+            format!(
+                "; stopped early, {} of {} planned runs not attempted after every run \
+                 exhausted a step budget",
+                denominators.budget_stopped_runs, denominators.planned_runs
+            )
+        } else {
+            String::new()
+        };
         VerifyOutcome::Inconclusive {
             reason: format!(
-                "both sides read state nothing defined, or frame exclusion was unjustified, in {} runs; first: {}",
+                "both sides read state nothing defined, or frame exclusion was unjustified, in {} runs; first: {}{stopped}",
                 denominators.unknown_runs,
                 first_unknown.unwrap_or_default()
             ),
@@ -2919,6 +2994,33 @@ mod tests {
             ..ok
         };
         assert!(missing.consistency_error().is_some());
+    }
+
+    #[test]
+    fn a_budget_stop_must_account_for_every_planned_run() {
+        let stopped = GroundTruthDenominators {
+            planned_runs: 256,
+            attempted_runs: 64,
+            unknown_runs: 64,
+            budget_stopped_runs: 192,
+            ..GroundTruthDenominators::default()
+        };
+        assert_eq!(stopped.consistency_error(), None);
+        // Runs neither attempted nor reported as stopped.
+        let lost = GroundTruthDenominators {
+            budget_stopped_runs: 100,
+            ..stopped
+        };
+        assert!(lost.consistency_error().is_some());
+        // A stop is only for suites where nothing was checked.
+        let checked = GroundTruthDenominators {
+            checked_runs: 1,
+            agreed_runs: 1,
+            synthetic_model_runs: 1,
+            unknown_runs: 63,
+            ..stopped
+        };
+        assert!(checked.consistency_error().is_some());
     }
 
     #[test]

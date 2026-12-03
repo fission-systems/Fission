@@ -756,8 +756,12 @@ what it rests on:
   `attempted_runs`, `checked_runs`, `agreed_runs`, `diverged_runs`,
   `suspect_runs`, `asymmetric_fault_runs`, `unknown_runs` (with
   `abi_violation_runs` and `unjustified_frame_runs` among them), runs skipped
-  because the interpreter or the emulator failed, and `consistency_error`
-  (`null` when every run sits in exactly one bucket). `agreed_runs` splits into
+  because the interpreter or the emulator failed, `budget_stopped_runs`
+  (planned runs not attempted because the first 64 runs all exhausted a step
+  budget and nothing was checked; the verdict is then `inconclusive`, and
+  `attempted_runs + budget_stopped_runs == planned_runs`), and
+  `consistency_error` (`null` when every run sits in exactly one bucket).
+  `agreed_runs` splits into
   `native_admissible_runs` (a state the machine code could really be called
   with) and `synthetic_model_runs`; `native_admissible_divergences` and
   `synthetic_divergences` count the divergences the same way. `assumptions`
