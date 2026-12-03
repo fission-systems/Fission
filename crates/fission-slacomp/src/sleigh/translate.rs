@@ -14,10 +14,8 @@
 //! text. [`register_translate_ids`] registers the translation marshal identifiers,
 //! including the identifiers shared with `kuna-base` and `kuna-num`.
 
-
 use crate::base::marshal::{AttributeId, ElementId, IdRegistry};
-use crate::num::float::FloatFormat;
-use crate::num::pcoderaw::{VarnodeData};
+use crate::num::pcoderaw::VarnodeData;
 
 // Names from translate.hh whose port lives in kuna-base (see module docs);
 // re-exported so the C++ header maps onto this module.
@@ -63,22 +61,17 @@ pub fn register_translate_ids(registry: &mut IdRegistry) {
     registry.register_element(&ELEM_TRUNCATE_SPACE);
 }
 
-
 /// Convert a kuna-num `VarnodeData` into the kuna-base storage triple.
 pub fn storage_from_varnode_data(vd: &VarnodeData) -> VarnodeStorage {
-    VarnodeStorage { space: vd.space.clone(), offset: vd.offset, size: vd.size }
+    VarnodeStorage {
+        space: vd.space.clone(),
+        offset: vd.offset,
+        size: vd.size,
+    }
 }
 
-
-
-
-
-
-
-
-
 /// The concrete data members of the C++ abstract class `Translate`
-/// (`target_isbigendian`, `unique_base`, `alignment`, `floatformats`) plus
+/// (`target_isbigendian`, `unique_base`, `alignment`) plus
 /// their non-virtual methods.  An engine implementing [`Translate`] embeds
 /// one and exposes it through [`Translate::translate_base`].
 #[derive(Debug)]
@@ -90,8 +83,6 @@ pub struct TranslateBase {
     /// Byte modulo on which instructions are aligned (C++ protected; same
     /// crate access for the engine)
     pub(crate) alignment: i32,
-    /// Floating point formats utilized by the processor (C++ protected)
-    pub(crate) floatformats: Vec<FloatFormat>,
 }
 
 impl TranslateBase {
@@ -105,7 +96,6 @@ impl TranslateBase {
             target_isbigendian: false,
             unique_base: 0,
             alignment: 1,
-            floatformats: Vec::new(),
         }
     }
 
@@ -131,14 +121,10 @@ impl TranslateBase {
         }
     }
 
-
     /// Is the processor big endian?
     pub fn is_big_endian(&self) -> bool {
         self.target_isbigendian
     }
-
-
-
 
     /// Get the base offset for new temporary registers.
     ///
@@ -148,7 +134,6 @@ impl TranslateBase {
     pub fn get_unique_base(&self) -> u32 {
         self.unique_base
     }
-
 }
 
 impl Default for TranslateBase {
@@ -156,5 +141,3 @@ impl Default for TranslateBase {
         Self::new()
     }
 }
-
-

@@ -1,7 +1,5 @@
 //! Packed instruction reads with the parser's zero-filled buffer tail.
 
-
-
 #[inline]
 pub(crate) fn little_endian(value: i64, size: i32) -> i64 {
     match size {
@@ -17,4 +15,3 @@ pub(crate) fn little_endian(value: i64, size: i32) -> i64 {
         }
     }
 }
-

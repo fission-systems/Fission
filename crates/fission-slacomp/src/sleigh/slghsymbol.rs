@@ -32,13 +32,13 @@ use crate::num::pcoderaw::VarnodeData;
 
 use crate::sleigh::context::{FixedHandle, Token};
 use crate::sleigh::fdlibm_log;
+use crate::sleigh::semantics::{ConstTpl, ConstType, ConstructTpl, VarnodeTpl};
 use crate::sleigh::slghpatexpress::{
     ConstantValue, ContextField, EndInstructionValue, EqId, EquationArena, Next2InstructionValue,
     OperandResolve, OperandResolveSink, OperandValue, OperandValueResolver, PatternExpression,
     PatternExpressionContext, PatternValue, StartInstructionValue, TokenPattern,
 };
 use crate::sleigh::slghpattern::{DisjointPattern, Pattern};
-use crate::sleigh::semantics::{ConstTpl, ConstType, ConstructTpl, VarnodeTpl};
 
 /// SLA IDs used by the symbol system.
 pub use crate::sleigh::slaformat::ids as sla;
@@ -1594,8 +1594,8 @@ impl Constructor {
             } else if subel == sla::ELEM_OPPRINT {
                 decoder.open_element()?;
                 let index = decoder.read_signed_integer_id(&sla::ATTRIB_ID)? as i32; // C++ implicit intb -> int4
-                // C++ `operstring[1] = ('A' + index)`: int -> char
-                // truncation
+                                                                                     // C++ `operstring[1] = ('A' + index)`: int -> char
+                                                                                     // truncation
                 let operstring = vec![b'\n', (i32::from(b'A') + index) as u8];
                 ct.printpiece.push(operstring);
                 decoder.close_element(subel)?;
@@ -1736,7 +1736,9 @@ impl DecisionNode {
     /// C++ `DecisionNode::addConstructorPair`.
     fn add_constructor_pair(&mut self, pat: &DisjointPattern, ct: u32) {
         let Pattern::Disjoint(pattern) = pat.simplify_clone() else {
-            panic!("addConstructorPair: simplifyClone of a DisjointPattern is not disjoint (C++ UB)");
+            panic!(
+                "addConstructorPair: simplifyClone of a DisjointPattern is not disjoint (C++ UB)"
+            );
         };
         self.list.push((pattern, ct));
         self.num += 1;
@@ -1864,10 +1866,15 @@ impl DecisionNode {
 
     /// Compatible branch values in ascending order (`DecisionNode::consistentValues`).
     fn consistent_values(&self, pat: &DisjointPattern) -> impl Iterator<Item = u32> {
-        let mut m: u32 = if self.bitsize == 32 { 0 } else { 1u32 << self.bitsize };
+        let mut m: u32 = if self.bitsize == 32 {
+            0
+        } else {
+            1u32 << self.bitsize
+        };
         m = m.wrapping_sub(1);
         let common_mask = m & pat.get_mask(self.startbit, self.bitsize, self.contextdecision);
-        let common_value = common_mask & pat.get_value(self.startbit, self.bitsize, self.contextdecision);
+        let common_value =
+            common_mask & pat.get_value(self.startbit, self.bitsize, self.contextdecision);
         let dont_care_mask = m ^ common_mask;
 
         (0..=dont_care_mask)
@@ -1955,7 +1962,9 @@ impl DecisionNode {
         }
         let mut original: Vec<_> = self.list.drain(..).map(Some).collect();
         self.list.extend(order.into_iter().map(|index| {
-            original[index].take().expect("each pattern is ordered once")
+            original[index]
+                .take()
+                .expect("each pattern is ordered once")
         }));
     }
 
@@ -2380,10 +2389,7 @@ impl SleighSymbol {
 
     /// C++ `ValueSymbol(const string &nm,PatternValue *pv)`.
     pub fn new_value(nm: &[u8], pv: PatternValue) -> SleighSymbol {
-        SleighSymbol::new(
-            nm,
-            SymbolKind::Value(ValueSymbol { patval: Some(pv) }),
-        )
+        SleighSymbol::new(nm, SymbolKind::Value(ValueSymbol { patval: Some(pv) }))
     }
 
     /// C++ `ValueMapSymbol(const string &nm,PatternValue *pv,const
@@ -2881,7 +2887,7 @@ impl SleighSymbol {
                 // valid index (C++ indexes unchecked: panic on violation)
                 hand.space = Some(walker.get_const_space());
                 hand.offset_space = None; // Not a dynamic value
-                // C++ `(uintb)valuetable[ind]`: intb -> uintb reinterpret
+                                          // C++ `(uintb)valuetable[ind]`: intb -> uintb reinterpret
                 hand.offset_offset = v.valuetable[ind as usize] as u64;
                 hand.size = 0; // Cannot provide size
             }
@@ -2933,18 +2939,21 @@ impl SleighSymbol {
             }
             SymbolKind::FlowDest(f) => {
                 let ref_addr = walker.get_dest_addr()?;
-                hand.space = Some(f.const_space.clone().ok_or_else(|| {
-                    SlaError::sleigh("flowdest symbol has no constant space")
-                })?);
+                hand.space =
+                    Some(f.const_space.clone().ok_or_else(|| {
+                        SlaError::sleigh("flowdest symbol has no constant space")
+                    })?);
                 hand.offset_space = None;
                 hand.offset_offset = ref_addr.get_offset();
                 hand.size = ref_addr.get_addr_size() as u32; // C++ implicit int4 -> uint4
             }
             SymbolKind::FlowRef(f) => {
                 let ref_addr = walker.get_ref_addr()?;
-                hand.space = Some(f.const_space.clone().ok_or_else(|| {
-                    SlaError::sleigh("flowref symbol has no constant space")
-                })?);
+                hand.space = Some(
+                    f.const_space
+                        .clone()
+                        .ok_or_else(|| SlaError::sleigh("flowref symbol has no constant space"))?,
+                );
                 hand.offset_space = None;
                 hand.offset_offset = ref_addr.get_offset();
                 hand.size = ref_addr.get_addr_size() as u32; // C++ implicit int4 -> uint4
@@ -3523,7 +3532,9 @@ impl SymbolTable {
     /// Look up a symbol id for mutation. Returns `None` for an out-of-range id
     /// or an empty slot.
     pub fn find_symbol_by_id_mut(&mut self, id: u32) -> Option<&mut SleighSymbol> {
-        self.symbollist.get_mut(id as usize).and_then(|s| s.as_mut())
+        self.symbollist
+            .get_mut(id as usize)
+            .and_then(|s| s.as_mut())
     }
 
     /// `findSymbol(id)` at sites where C++ dereferences the result
@@ -3635,7 +3646,9 @@ impl SymbolTable {
             SymbolKind::FlowDest(s) => {
                 self.jump_varnode(s.const_space.as_ref(), ConstType::JFlowdest)
             }
-            SymbolKind::FlowRef(s) => self.jump_varnode(s.const_space.as_ref(), ConstType::JFlowref),
+            SymbolKind::FlowRef(s) => {
+                self.jump_varnode(s.const_space.as_ref(), ConstType::JFlowref)
+            }
             SymbolKind::Operand(op) => {
                 if op.defexp.is_some() {
                     // Definite constant handle.
@@ -3806,9 +3819,7 @@ impl SymbolTable {
                 self.subtable_symbol_mut(table_id)?.errors = true;
             }
         }
-        let mut acc = self
-            .subtable_symbol(table_id)?
-            .construct[0]
+        let mut acc = self.subtable_symbol(table_id)?.construct[0]
             .pattern
             .clone()
             .unwrap_or_else(TokenPattern::new_true);
@@ -3821,9 +3832,7 @@ impl SymbolTable {
                     self.subtable_symbol_mut(table_id)?.errors = true;
                 }
             }
-            acc = self
-                .subtable_symbol(table_id)?
-                .construct[i]
+            acc = self.subtable_symbol(table_id)?.construct[i]
                 .pattern
                 .as_ref()
                 .unwrap_or(&TokenPattern::new_true())
@@ -3878,8 +3887,7 @@ impl SymbolTable {
         for &opid in &operand_ids {
             let operand = self.operand_symbol(opid)?;
             let sympat: TokenPattern = if let Some(tripid) = operand.get_defining_symbol() {
-                let is_subtable =
-                    self.symbol(tripid)?.get_type() == SymbolType::Subtable;
+                let is_subtable = self.symbol(tripid)?.get_type() == SymbolType::Subtable;
                 if is_subtable {
                     if self.subtable_symbol(tripid)?.is_being_built() {
                         // Detected recursion
@@ -3979,7 +3987,8 @@ impl SymbolTable {
                 offset += bop.get_relative_offset() as i32;
                 base = bbase;
                 if base < 0 {
-                    self.operand_symbol_mut(opid)?.set_offset(base, offset as u32);
+                    self.operand_symbol_mut(opid)?
+                        .set_offset(base, offset as u32);
                 }
             }
         }
@@ -4050,13 +4059,12 @@ impl SymbolTable {
                     continue; // expression operands come last
                 }
                 let base = op.get_offset_base();
-                let base_marked = base != -1
-                    && self
-                        .operand_symbol(operand_ids[base as usize])?
-                        .is_marked();
+                let base_marked =
+                    base != -1 && self.operand_symbol(operand_ids[base as usize])?.is_marked();
                 if base == -1 || !base_marked {
                     neworder.push(idx);
-                    self.operand_symbol_mut(operand_ids[idx as usize])?.clear_mark();
+                    self.operand_symbol_mut(operand_ids[idx as usize])?
+                        .clear_mark();
                 }
             }
             if neworder.len() == lastsize {
@@ -4070,7 +4078,8 @@ impl SymbolTable {
                 .is_offset_irrelevant()
             {
                 neworder.push(idx);
-                self.operand_symbol_mut(operand_ids[idx as usize])?.clear_mark();
+                self.operand_symbol_mut(operand_ids[idx as usize])?
+                    .clear_mark();
             }
         }
 
@@ -4103,7 +4112,10 @@ impl SymbolTable {
         }
 
         // Reorder the constructor's operand id vector + fix printpiece refs.
-        let new_operand_ids: Vec<u32> = neworder.iter().map(|&idx| operand_ids[idx as usize]).collect();
+        let new_operand_ids: Vec<u32> = neworder
+            .iter()
+            .map(|&idx| operand_ids[idx as usize])
+            .collect();
         // Remap operand-value indices embedded in each operand's defining
         // expression (`op << 8 | op` etc.) through the handmap (C++ shares the
         // operand `localexp` pointers; the kuna port clones them).  Done before
@@ -4179,7 +4191,11 @@ impl SymbolTable {
             let a = self.symbol(a_id)?;
             (a.name.clone(), a.scopeid)
         };
-        if let Some(scope) = self.table.get_mut(scopeid as usize).and_then(|s| s.as_mut()) {
+        if let Some(scope) = self
+            .table
+            .get_mut(scopeid as usize)
+            .and_then(|s| s.as_mut())
+        {
             b.id = a_id;
             b.scopeid = scopeid;
             scope.tree.insert(name, a_id);
@@ -4234,7 +4250,10 @@ impl SymbolTable {
         }
         // Remove any empty scopes (except the global scope 0).
         for i in 1..self.table.len() {
-            let empty = self.table[i].as_ref().map(|s| s.is_empty()).unwrap_or(false);
+            let empty = self.table[i]
+                .as_ref()
+                .map(|s| s.is_empty())
+                .unwrap_or(false);
             if empty {
                 self.table[i] = None;
             }
@@ -4320,7 +4339,11 @@ impl SymbolTable {
         }
         self.table = newtable;
         self.symbollist = newsymbol;
-        self.curscope = self.table.first().and_then(|s| s.as_ref()).map(|s| s.get_id());
+        self.curscope = self
+            .table
+            .first()
+            .and_then(|s| s.as_ref())
+            .map(|s| s.get_id());
     }
 
     /// C++ `SymbolTable::encode`.
@@ -4350,9 +4373,9 @@ impl SymbolTable {
         }
         // First save the headers
         for sym in &self.symbollist {
-            let sym = sym.as_ref().ok_or_else(|| {
-                SlaError::sleigh("undefined symbol (C++ dereferences unchecked)")
-            })?;
+            let sym = sym
+                .as_ref()
+                .ok_or_else(|| SlaError::sleigh("undefined symbol (C++ dereferences unchecked)"))?;
             sym.encode_header(encoder);
         }
         // Now save the content of each symbol (must save IN ORDER)
@@ -4389,7 +4412,7 @@ impl SymbolTable {
             // Decode the scopes
             let subel = decoder.open_element_id(&sla::ELEM_SCOPE)?;
             let id = decoder.read_unsigned_integer_id(&sla::ATTRIB_ID)? as u32; // C++ implicit uintb -> uintm
-            // C++ `id >= table.size()`: uintm vs size_t (id zero-extends)
+                                                                                // C++ `id >= table.size()`: uintm vs size_t (id zero-extends)
             if u64::from(id) >= self.table.len() as u64 {
                 return Err(SlaError::sleigh(
                     "Bad symbol scope id: exceeds symbol scope table size",
@@ -4432,7 +4455,7 @@ impl SymbolTable {
         while decoder.peek_element()? != 0 {
             decoder.open_element()?;
             let id = decoder.read_unsigned_integer_id(&sla::ATTRIB_ID)? as u32; // C++ implicit uintb -> uintm
-            // C++ findSymbol(id)->decode(...): unchecked symbollist[id]
+                                                                                // C++ findSymbol(id)->decode(...): unchecked symbollist[id]
             self.decode_symbol_content(decoder, trans, id)?;
             // Tag closed by the per-kind decode
         }
@@ -4475,7 +4498,7 @@ impl SymbolTable {
         };
         let mut sym = SleighSymbol::new(b"", kind);
         sym.decode_header(decoder)?; // Restore basic elements of symbol
-        // C++ `sym->id >= symbollist.size()`: uintm vs size_t (zero-extends)
+                                     // C++ `sym->id >= symbollist.size()`: uintm vs size_t (zero-extends)
         if u64::from(sym.id) >= self.symbollist.len() as u64 {
             return Err(SlaError::sleigh("Bad symbol id: exceeds symbollist size"));
         }
@@ -4619,7 +4642,7 @@ impl SymbolTable {
                 let space = decoder.read_space_id(&sla::ATTRIB_SPACE)?;
                 let offset = decoder.read_unsigned_integer_id(&sla::ATTRIB_OFF)?;
                 let size = decoder.read_signed_integer_id(&sla::ATTRIB_SIZE)? as u32; // C++ implicit intb -> uint4
-                // PatternlessSymbol does not need restoring
+                                                                                      // PatternlessSymbol does not need restoring
                 decoder.close_element(sla::ELEM_VARNODE_SYM.get_id())?;
                 if let SymbolKind::Varnode(v) = &mut self.kind_of_mut(id) {
                     v.fix = VarnodeData {
@@ -4755,15 +4778,14 @@ impl SymbolTable {
                     };
                     // C++ (OperandValue*)decodeExpression(...): unchecked
                     // cast (UB on a non-operand expression); an error here
-                    let localexp =
-                        match PatternExpression::decode_expression(decoder, &resolver)? {
-                            PatternExpression::Value(PatternValue::OperandValue(ov)) => ov,
-                            _ => {
-                                return Err(SlaError::decoder(
-                                    "Expecting operand expression (C++ casts unchecked)",
-                                ))
-                            }
-                        };
+                    let localexp = match PatternExpression::decode_expression(decoder, &resolver)? {
+                        PatternExpression::Value(PatternValue::OperandValue(ov)) => ov,
+                        _ => {
+                            return Err(SlaError::decoder(
+                                "Expecting operand expression (C++ casts unchecked)",
+                            ))
+                        }
+                    };
                     let defexp = if decoder.peek_element()? != 0 {
                         Some(PatternExpression::decode_expression(decoder, &resolver)?)
                     } else {
@@ -4914,4 +4936,3 @@ fn decode_subtable_content(
     decoder.close_element(sla::ELEM_SUBTABLE_SYM.get_id())?;
     Ok((construct, decisiontree))
 }
-

@@ -10,11 +10,8 @@ use crate::sleigh::slghsymbol::{Constructor, SymbolKind};
 
 use crate::compiler::slgh_compile::SymbolId;
 
-#[expect(
-    clippy::disallowed_types,
-    reason = "Only visited membership is observed; operand and constructor order drive traversal"
-)]
-type VisitedSymbols = std::collections::HashSet<SymbolId>;
+/// Only membership is observed; operand and constructor order drive traversal.
+type VisitedSymbols = std::collections::BTreeSet<SymbolId>;
 
 pub(crate) fn find_collision(base: &SleighBase, ct: &Constructor) -> Option<(SymbolId, SymbolId)> {
     let template = base.templates().get(ct.get_templ()?)?;

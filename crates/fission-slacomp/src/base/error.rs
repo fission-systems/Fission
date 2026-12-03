@@ -149,7 +149,10 @@ impl SlaError {
 
     /// `throw UnimplError(s, l)`
     pub fn unimpl(s: impl Into<String>, instruction_length: i32) -> Self {
-        SlaError::Unimpl { explain: s.into(), instruction_length }
+        SlaError::Unimpl {
+            explain: s.into(),
+            instruction_length,
+        }
     }
 
     /// `throw BadDataError(s)`
@@ -179,7 +182,10 @@ impl SlaError {
 
     /// `throw JavaError(tp, message)`
     pub fn java(type_name: impl Into<String>, s: impl Into<String>) -> Self {
-        SlaError::Java { type_name: type_name.into(), explain: s.into() }
+        SlaError::Java {
+            type_name: type_name.into(),
+            explain: s.into(),
+        }
     }
 
     /// The explanatory string — C++ `LowlevelError::explain` /
@@ -209,4 +215,3 @@ impl SlaError {
         !matches!(self, SlaError::Decoder { .. })
     }
 }
-

@@ -272,11 +272,7 @@ enum VtSlot {
 
 /// The propagation loop of C++ `PcodeCompile::force_size`: set `size` on
 /// every local-temp varnode in `ops` whose offset matches `vt_offset`.
-fn force_size_propagate(
-    vt_offset: &ConstTpl,
-    size: &ConstTpl,
-    ops: &mut [OpTpl],
-) -> SlaResult<()> {
+fn force_size_propagate(vt_offset: &ConstTpl, size: &ConstTpl, ops: &mut [OpTpl]) -> SlaResult<()> {
     for op in ops.iter_mut() {
         if let Some(vn) = op.get_out_mut() {
             if vn.is_local_temp() && *vn.get_offset() == *vt_offset {
@@ -608,7 +604,6 @@ pub trait PcodeCompile {
 
     // -- concrete C++ methods (pcodecompile.cc) ---------------------------------
 
-
     /// C++ `buildTemporary`: build a temporary variable (with zerosize).
     fn build_temporary(&mut self) -> VarnodeTpl {
         let uniqspace = self
@@ -623,8 +618,6 @@ pub trait PcodeCompile {
         res.set_unnamed(true);
         res
     }
-
-
 
     /// C++ `newOutput`: assign `rhs` to a fresh named temporary, define the
     /// symbol, and return the statement ops (C++ default `size = 0`).
@@ -1281,4 +1274,3 @@ pub trait PcodeCompile {
         // (C++ deletes var; the by-value parameter drops here)
     }
 }
-

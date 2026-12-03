@@ -124,7 +124,11 @@ impl PatternBlock {
                 self.valvec[n - 1] = self.valvec[n - 1].wshl((suboff * 8) as u32);
             }
 
-            let end = self.maskvec.iter().rposition(|&word| word != 0).map_or(0, |i| i + 1);
+            let end = self
+                .maskvec
+                .iter()
+                .rposition(|&word| word != 0)
+                .map_or(0, |i| i + 1);
             self.maskvec.truncate(end);
             self.valvec.truncate(end);
         }
@@ -268,7 +272,11 @@ impl PatternBlock {
         let shift = (ustart % 32) as i32;
         let wordnum2 = ((startbit + size - 1) as i64 as u64 / 32) as i32;
 
-        let mut res = words.get(wordnum1 as usize).copied().unwrap_or(0).wshl(shift as u32);
+        let mut res = words
+            .get(wordnum1 as usize)
+            .copied()
+            .unwrap_or(0)
+            .wshl(shift as u32);
         if wordnum1 != wordnum2 {
             let next = words.get(wordnum2 as usize).copied().unwrap_or(0);
             res |= next.wshr((32 - shift) as u32);
@@ -306,7 +314,10 @@ impl PatternBlock {
     }
 
     /// C++ `PatternBlock::isContextMatch`.
-    pub fn is_context_match(&self, walker: &(impl PatternExpressionContext + ?Sized)) -> SlaResult<bool> {
+    pub fn is_context_match(
+        &self,
+        walker: &(impl PatternExpressionContext + ?Sized),
+    ) -> SlaResult<bool> {
         if self.nonzerosize <= 0 {
             return Ok(self.nonzerosize == 0);
         }
@@ -720,7 +731,11 @@ impl DisjointPattern {
     /// C++ `DisjointPattern::resolvesIntersect`: equal to the intersection of `op1` and `op2`.
     pub fn resolves_intersect(&self, op1: &DisjointPattern, op2: &DisjointPattern) -> bool {
         [false, true].into_iter().all(|context| {
-            resolve_intersect_block(op1.get_block(context), op2.get_block(context), self.get_block(context))
+            resolve_intersect_block(
+                op1.get_block(context),
+                op2.get_block(context),
+                self.get_block(context),
+            )
         })
     }
 
@@ -872,7 +887,9 @@ impl OrPattern {
     /// Require every alternative to leave instruction bits unconstrained
     /// (`OrPattern::alwaysInstructionTrue`).
     pub fn always_instruction_true(&self) -> bool {
-        self.orlist.iter().all(DisjointPattern::always_instruction_true)
+        self.orlist
+            .iter()
+            .all(DisjointPattern::always_instruction_true)
     }
 
     /// C++ `OrPattern::simplifyClone`: look for alwaysTrue, eliminate
@@ -1037,7 +1054,9 @@ fn do_and_view(a: PatView<'_>, b: PatView<'_>, sa: i32) -> Pattern {
             // C++ falls through to `(const InstructionPattern *)b`
             let b4 = match b {
                 PatView::Instruction(x) => x,
-                _ => panic!("InstructionPattern::doAnd: operand is not an InstructionPattern (C++ UB cast)"),
+                _ => panic!(
+                    "InstructionPattern::doAnd: operand is not an InstructionPattern (C++ UB cast)"
+                ),
             };
             let respattern = if sa == 0 {
                 a_ip.maskvalue.intersect(&b4.maskvalue)
@@ -1070,17 +1089,29 @@ fn do_and_view(a: PatView<'_>, b: PatView<'_>, sa: i32) -> Pattern {
             }
             if let PatView::Combine(b2) = b {
                 let c = expect_context(
-                    do_and_view(PatView::Context(&a_cb.context), PatView::Context(&b2.context), 0),
+                    do_and_view(
+                        PatView::Context(&a_cb.context),
+                        PatView::Context(&b2.context),
+                        0,
+                    ),
                     "CombinePattern::doAnd",
                 );
                 let i = expect_instruction(
-                    do_and_view(PatView::Instruction(&a_cb.instr), PatView::Instruction(&b2.instr), sa),
+                    do_and_view(
+                        PatView::Instruction(&a_cb.instr),
+                        PatView::Instruction(&b2.instr),
+                        sa,
+                    ),
                     "CombinePattern::doAnd",
                 );
                 Pattern::Disjoint(DisjointPattern::Combine(CombinePattern::new(c, i)))
             } else if let PatView::Instruction(b3) = b {
                 let i = expect_instruction(
-                    do_and_view(PatView::Instruction(&a_cb.instr), PatView::Instruction(b3), sa),
+                    do_and_view(
+                        PatView::Instruction(&a_cb.instr),
+                        PatView::Instruction(b3),
+                        sa,
+                    ),
                     "CombinePattern::doAnd",
                 );
                 Pattern::Disjoint(DisjointPattern::Combine(CombinePattern::new(
@@ -1211,7 +1242,8 @@ fn common_sub_view(a: PatView<'_>, b: PatView<'_>, sa: i32) -> Pattern {
                 sa = 0;
             }
             for pat in &a_or.orlist[1..] {
-                let next = common_sub_view(PatView::of_disjoint(pat), PatView::of_pattern(&res), sa);
+                let next =
+                    common_sub_view(PatView::of_disjoint(pat), PatView::of_pattern(&res), sa);
                 res = next;
             }
             res
@@ -1388,4 +1420,3 @@ impl Pattern {
         }
     }
 }
-

@@ -18,15 +18,15 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::btree_map::Entry;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::fmt;
 use std::rc::Rc;
 
-use crate::base::address::{calc_mask, Address, AddrSpacePtr};
+use crate::base::address::{calc_mask, AddrSpacePtr, Address};
 use crate::base::error::{SlaError, SlaResult};
 use crate::base::marshal::{
     cxx_strtoul, AttributeId, Decoder, ElementId, Encoder, ATTRIB_BIGENDIAN, ATTRIB_INDEX,
-    ATTRIB_NAME, ATTRIB_OFFSET, ATTRIB_SIZE, ATTRIB_SPACE, ATTRIB_UNKNOWN, ATTRIB_WORDSIZE,
+    ATTRIB_NAME, ATTRIB_OFFSET, ATTRIB_SIZE, ATTRIB_SPACE, ATTRIB_WORDSIZE,
 };
 use crate::base::types::{Wrap, HOST_ENDIAN};
 
@@ -324,276 +324,6 @@ pub trait AddressResolver {
 // JoinRecord (translate.hh/.cc)
 // ---------------------------------------------------------------------------
 
-/// \brief A record describing how logical values are split
-///
-/// The decompiler can describe a logical value that is stored split across
-/// multiple physical memory locations.  This record describes such a split.
-/// The pieces must be listed from \e most \e significant to \e least
-/// \e significant.
-#[derive(Debug)]
-pub struct JoinRecord {
-    /// All the physical pieces of the symbol, most significant to least
-    pieces: Vec<VarnodeStorage>,
-    /// Special entry representing entire symbol in one chunk
-    unified: VarnodeStorage,
-}
-
-impl JoinRecord {
-    /// Get number of pieces in this record
-    pub fn num_pieces(&self) -> i32 {
-        self.pieces.len() as i32 // cast: C++ returns int4 from vector::size()
-    }
-
-    /// Does this record extend a float varnode
-    pub fn is_float_extension(&self) -> bool {
-        self.pieces.len() == 1
-    }
-
-    /// Get the i-th piece (panics when out of range, where C++ reads out of
-    /// bounds)
-    pub fn get_piece(&self, i: i32) -> &VarnodeStorage {
-        &self.pieces[i as usize] // cast: int4 index, C++ UB when out of range
-    }
-
-    /// Get the Varnode whole
-    pub fn get_unified(&self) -> &VarnodeStorage {
-        &self.unified
-    }
-
-    /// Given offset in \e join space, get equivalent address of piece.
-    ///
-    /// The \e join space range maps to the underlying pieces in a natural
-    /// endian aware way.  Given an offset in the range, figure out what
-    /// address it is mapping to.  The particular piece is passed back as an
-    /// index (`pos`), and the Address is returned (invalid when the offset
-    /// falls outside the record, like the C++ default `Address()`).
-    pub fn get_equivalent_address(&self, offset: u64, pos: &mut i32) -> Address {
-        if offset < self.unified.offset {
-            return Address::new_invalid(); // offset comes before this range
-        }
-        // int4 smallOff = (int4)(offset - unified.offset): truncating cast
-        let mut small_off = offset.wsub(self.unified.offset) as i32;
-        // C++ indexes pieces[0] unconditionally: an empty record is UB
-        let big_endian = self.pieces[0]
-            .space
-            .as_ref()
-            .expect("JoinRecord::get_equivalent_address: null piece space (C++ UB)")
-            .is_big_endian();
-        let num = self.pieces.len() as i32; // cast: int4 loop bound
-        if big_endian {
-            *pos = 0;
-            while *pos < num {
-                let piece_size = self.pieces[*pos as usize].size as i32; // cast: uint4 -> int4
-                if small_off < piece_size {
-                    break;
-                }
-                small_off -= piece_size;
-                *pos += 1;
-            }
-            if *pos == num {
-                return Address::new_invalid(); // offset comes after this range
-            }
-        } else {
-            *pos = num - 1;
-            while *pos >= 0 {
-                let piece_size = self.pieces[*pos as usize].size as i32; // cast: uint4 -> int4
-                if small_off < piece_size {
-                    break;
-                }
-                small_off -= piece_size;
-                *pos -= 1;
-            }
-            if *pos < 0 {
-                return Address::new_invalid(); // offset comes after this range
-            }
-        }
-        let piece = &self.pieces[*pos as usize];
-        Address::new(
-            Rc::clone(
-                piece
-                    .space
-                    .as_ref()
-                    .expect("JoinRecord::get_equivalent_address: null piece space (C++ UB)"),
-            ),
-            // pieces[pos].offset + smallOff: uintb + int4 sign-extends
-            piece.offset.wadd(small_off as i64 as u64),
-        )
-    }
-
-    /// Merge any contiguous ranges in a sequence (C++ static
-    /// `JoinRecord::mergeSequence`).
-    ///
-    /// Assuming the given list of triples go from most significant to least
-    /// significant, merge any contiguous elements in the list.  Varnodes
-    /// that are not in the \e stack address space are only merged if the
-    /// resulting byte range has a formal register name.
-    /// \param seq is the given list of triples
-    /// \param trans is the language to use for register names
-    pub fn merge_sequence(seq: &mut Vec<VarnodeStorage>, trans: &dyn RegisterLookup) {
-        let mut i: usize = 1;
-        while i < seq.len() {
-            let hi = &seq[i - 1];
-            let lo = &seq[i];
-            if hi.is_contiguous(lo) {
-                break;
-            }
-            i += 1;
-        }
-        if i >= seq.len() {
-            return;
-        }
-        let mut res: Vec<VarnodeStorage> = Vec::new();
-        i = 1;
-        res.push(seq.first().expect("mergeSequence on empty sequence (C++ UB)").clone());
-        let mut last_is_informal = false;
-        while i < seq.len() {
-            let lo = seq[i].clone();
-            let hi = res.last_mut().expect("res starts non-empty");
-            if hi.is_contiguous(&lo) {
-                let hi_space = hi
-                    .space
-                    .as_ref()
-                    .expect("mergeSequence: null space pointer (C++ UB)");
-                hi.offset = if hi_space.is_big_endian() { hi.offset } else { lo.offset };
-                hi.size = hi.size.wadd(lo.size);
-                if hi_space.get_type() != spacetype::IPTR_SPACEBASE {
-                    let hi_space = Rc::clone(hi_space);
-                    last_is_informal =
-                        trans.get_exact_register_name(&hi_space, hi.offset, hi.size as i32) // cast: uint4 size -> int4 parameter
-                            .is_empty();
-                }
-            } else {
-                if last_is_informal {
-                    break;
-                }
-                res.push(lo);
-            }
-            i += 1;
-        }
-        if last_is_informal {
-            // If the merge contains an informal register,
-            return; // throw it out and keep the original sequence
-        }
-        *seq = res;
-    }
-}
-
-impl PartialEq for JoinRecord {
-    /// Set-equivalence under the C++ `JoinRecordCompare` (C++ defines no
-    /// `operator==` for JoinRecord).
-    fn eq(&self, op2: &JoinRecord) -> bool {
-        self.cmp(op2) == std::cmp::Ordering::Equal
-    }
-}
-impl Eq for JoinRecord {}
-
-impl Ord for JoinRecord {
-    /// C++ `JoinRecord::operator<`: compare records lexigraphically by
-    /// pieces.  Allows sorting on JoinRecords so that a collection of pieces
-    /// can be quickly mapped to its logical whole, specified with a join
-    /// address.
-    fn cmp(&self, op2: &JoinRecord) -> std::cmp::Ordering {
-        // Some joins may have same piece but different unified size
-        // (floating point)
-        if self.unified.size != op2.unified.size {
-            // Compare size first
-            return self.unified.size.cmp(&op2.unified.size);
-        }
-        // Lexigraphic sort on pieces
-        let mut i: usize = 0;
-        loop {
-            if self.pieces.len() == i {
-                // If more pieces in op2, it is bigger; if same number
-                // this == op2
-                return if op2.pieces.len() > i {
-                    std::cmp::Ordering::Less
-                } else {
-                    std::cmp::Ordering::Equal
-                };
-            }
-            if op2.pieces.len() == i {
-                // More pieces in -this-, so it is bigger
-                return std::cmp::Ordering::Greater;
-            }
-            if self.pieces[i] != op2.pieces[i] {
-                return self.pieces[i].cmp(&op2.pieces[i]);
-            }
-            i += 1;
-        }
-    }
-}
-
-impl PartialOrd for JoinRecord {
-    fn partial_cmp(&self, op2: &JoinRecord) -> Option<std::cmp::Ordering> {
-        Some(self.cmp(op2))
-    }
-}
-
-/// The mutable join-record table of the C++ `AddrSpaceManager`
-/// (`joinallocate`/`splitset`/`splitlist`).  In the Rust port it lives
-/// behind a `RefCell` inside the join space's kind, so the `JoinSpace`
-/// virtual methods can reach it without the C++ `manage` back-pointer.
-#[derive(Debug, Default)]
-struct JoinState {
-    /// Next offset to be allocated in join space (C++ `joinallocate`)
-    joinallocate: u64,
-    /// Different splits that have been defined in join space (C++
-    /// `set<JoinRecord *,JoinRecordCompare> splitset`; the comparator is
-    /// `JoinRecord`'s `Ord`)
-    splitset: BTreeSet<Rc<JoinRecord>>,
-    /// JoinRecords indexed by join address (C++ `splitlist`)
-    splitlist: Vec<Rc<JoinRecord>>,
-}
-
-impl JoinState {
-    /// C++ `AddrSpaceManager::findJoinInternal`: find the JoinRecord that
-    /// contains \e offset, as a range in the \e join address space.  If
-    /// there is no existing record, None is returned.
-    fn find_join_internal(&self, offset: u64) -> Option<Rc<JoinRecord>> {
-        let mut min: i32 = 0;
-        let mut max: i32 = self.splitlist.len() as i32 - 1; // cast: int4 in C++
-        while min <= max {
-            // Binary search
-            let mid = (min + max) / 2;
-            let rec = &self.splitlist[mid as usize];
-            let val = rec.unified.offset;
-            // val + rec->unified.size: uintb + uint4 zero-extends and wraps
-            if val.wadd(u64::from(rec.unified.size)) <= offset {
-                min = mid + 1;
-            } else if val > offset {
-                max = mid - 1;
-            } else {
-                return Some(Rc::clone(rec));
-            }
-        }
-        None
-    }
-
-    /// C++ `AddrSpaceManager::findJoin`: find the JoinRecord whose unified
-    /// range starts exactly at \e offset.  The offset must originally have
-    /// come from a JoinRecord returned by `find_add_join`, otherwise this
-    /// method errs.
-    fn find_join(&self, offset: u64) -> SlaResult<Rc<JoinRecord>> {
-        let mut min: i32 = 0;
-        let mut max: i32 = self.splitlist.len() as i32 - 1; // cast: int4 in C++
-        while min <= max {
-            // Binary search
-            let mid = (min + max) / 2;
-            let rec = &self.splitlist[mid as usize];
-            let val = rec.unified.offset;
-            if val == offset {
-                return Ok(Rc::clone(rec));
-            }
-            if val < offset {
-                min = mid + 1;
-            } else {
-                max = mid - 1;
-            }
-        }
-        Err(SlaError::lowlevel("Unlinked join address"))
-    }
-}
-
 /// The mutable base-register data of a `SpacebaseSpace` (translate.hh).
 /// C++ mutates these through the manager's friend access after the space is
 /// registered, hence the `RefCell` in the kind.
@@ -621,13 +351,6 @@ enum AddrSpaceKind {
     Other,
     /// `UniqueSpace`
     Unique,
-    /// `JoinSpace`, carrying the manager's join-record table (see
-    /// [`JoinState`])
-    Join {
-        /// The join-record table (C++ manager members
-        /// `joinallocate`/`splitset`/`splitlist`)
-        state: RefCell<JoinState>,
-    },
     /// `SpacebaseSpace` (translate.hh)
     Spacebase {
         /// Containing space (C++ `contain`; null until decode for the
@@ -637,10 +360,6 @@ enum AddrSpaceKind {
         /// `hasbaseregister`/`isNegativeStack`/`baseloc`/`baseOrig`)
         state: RefCell<SpacebaseState>,
     },
-    /// `FspecSpace` (declared in fspec.hh)
-    Fspec,
-    /// `IopSpace` (declared in op.hh)
-    Iop,
     /// `OverlaySpace`, with the space being overlayed (C++ `baseSpace`,
     /// set during decode)
     Overlay {
@@ -745,9 +464,11 @@ impl AddrSpace {
             // These are the flags we allow to be set from constructor;
             // heritaged/does_deadcode are always on unless explicitly turned
             // off in a derived constructor
-            flags: Cell::new((flags & fl::hasphysical)
-                | if big_end { fl::big_endian } else { 0 }
-                | (fl::heritaged | fl::does_deadcode)),
+            flags: Cell::new(
+                (flags & fl::hasphysical)
+                    | if big_end { fl::big_endian } else { 0 }
+                    | (fl::heritaged | fl::does_deadcode),
+            ),
             highest: Cell::new(0),
             pointer_lower_bound: Cell::new(0),
             pointer_upper_bound: Cell::new(0),
@@ -795,10 +516,16 @@ impl AddrSpace {
     /// This also calculates the default pointerLowerBound
     fn calc_scale_mask(&self) {
         let mut highest = calc_mask(self.address_size.get() as i32); // Maximum address
-        // Maximum byte address (wrapping like the C++ unsigned arithmetic)
-        highest = highest.wmul(self.wordsize as u64).wadd((self.wordsize as u64).wsub(1));
+                                                                     // Maximum byte address (wrapping like the C++ unsigned arithmetic)
+        highest = highest
+            .wmul(self.wordsize as u64)
+            .wadd((self.wordsize as u64).wsub(1));
         self.highest.set(highest);
-        let buffer_size: u64 = if self.address_size.get() < 3 { 0x100 } else { 0x1000 };
+        let buffer_size: u64 = if self.address_size.get() < 3 {
+            0x100
+        } else {
+            0x1000
+        };
         self.pointer_lower_bound.set(buffer_size);
         self.pointer_upper_bound.set(highest.wsub(buffer_size));
     }
@@ -1156,24 +883,6 @@ impl AddrSpace {
         }
     }
 
-    /// The join-record table when \b this is the join space.
-    fn join_state(&self) -> Option<&RefCell<JoinState>> {
-        match &self.kind {
-            AddrSpaceKind::Join { state } => Some(state),
-            _ => None,
-        }
-    }
-
-    /// Look up the join record whose unified range starts at `offset`.
-    /// Uses this space's join table, as does [`Self::overlap_join`].
-    /// Returns an error for other space kinds or an unlinked offset.
-    pub fn find_join(&self, offset: u64) -> SlaResult<Rc<JoinRecord>> {
-        match self.join_state() {
-            Some(state) => state.borrow().find_join(offset),
-            None => Err(SlaError::lowlevel("find_join on a non-join space")),
-        }
-    }
-
     /// \brief Determine if a given point is contained in an address range in
     /// \b this address space
     ///
@@ -1198,68 +907,13 @@ impl AddrSpace {
         match &self.kind {
             // ConstantSpace::overlapJoin always reports no overlap
             AddrSpaceKind::Constant => Ok(-1),
-            // JoinSpace::overlapJoin
-            AddrSpaceKind::Join { state } => {
-                let (point_space, point_offset): (Option<Rc<AddrSpace>>, u64) =
-                    if std::ptr::eq(self as *const AddrSpace, Rc::as_ptr(point_space)) {
-                        // If the point is in the join space, translate the
-                        // point into the piece address space
-                        let piece_record = state.borrow().find_join(point_off)?;
-                        let mut pos: i32 = 0;
-                        // pointOffset + pointSkip: int4 sign-extends to uintb
-                        let addr = piece_record.get_equivalent_address(
-                            point_off.wadd(point_skip as i64 as u64),
-                            &mut pos,
-                        );
-                        // (an invalid address leaves a null pointSpace in
-                        // C++, which the pointer compares below tolerate)
-                        (addr.get_space().cloned(), addr.get_offset())
-                    } else {
-                        if point_space.get_type() == spacetype::IPTR_CONSTANT {
-                            return Ok(-1);
-                        }
-                        (
-                            Some(Rc::clone(point_space)),
-                            point_space.wrap_offset(point_off.wadd(point_skip as i64 as u64)),
-                        )
-                    };
-                let join_record = state.borrow().find_join(offset)?;
-                // Set up so we traverse pieces in data order
-                let (start_piece, end_piece, dir): (i32, i32, i32) = if self.is_big_endian() {
-                    (0, join_record.num_pieces(), 1)
-                } else {
-                    (join_record.num_pieces() - 1, -1, -1)
-                };
-                let mut bytes_accum: i32 = 0;
-                let mut i = start_piece;
-                while i != end_piece {
-                    let v_data = join_record.get_piece(i);
-                    // vData.offset + (vData.size-1): uint4 wrap zero-extends
-                    // into the uintb add
-                    if space_opt_ptr_eq(&v_data.space, &point_space)
-                        && point_offset >= v_data.offset
-                        && point_offset <= v_data.offset.wadd(u64::from(v_data.size.wsub(1)))
-                    {
-                        // (int4)(pointOffset - vData.offset) + bytesAccum
-                        let res = ((point_offset.wsub(v_data.offset)) as i32).wadd(bytes_accum);
-                        if res >= size {
-                            return Ok(-1);
-                        }
-                        return Ok(res);
-                    }
-                    bytes_accum = bytes_accum.wadd(v_data.size as i32); // cast: int4 += uint4
-                    i += dir;
-                }
-                Ok(-1)
-            }
             _ => {
                 if !std::ptr::eq(self as *const AddrSpace, Rc::as_ptr(point_space)) {
                     return Ok(-1);
                 }
                 // pointOff + pointSkip - offset: int4 pointSkip sign-extends
                 // to uintb in the C++ arithmetic
-                let dist =
-                    self.wrap_offset(point_off.wadd(point_skip as i64 as u64).wsub(offset));
+                let dist = self.wrap_offset(point_off.wadd(point_skip as i64 as u64).wsub(offset));
                 // mixed comparison: uintb dist vs int4 size (size converted
                 // up, sign-extended)
                 if dist >= size as i64 as u64 {
@@ -1277,63 +931,6 @@ impl AddrSpace {
     /// details pertaining to this particular space.
     pub fn encode_attributes(&self, encoder: &mut dyn Encoder, offset: u64) -> SlaResult<()> {
         match &self.kind {
-            // JoinSpace::encodeAttributes: encode a \e join address to the
-            // stream.  This method in the interface only outputs attributes
-            // for a single element, so we are forced to encode what should
-            // probably be recursive elements into an attribute.
-            AddrSpaceKind::Join { state } => {
-                let rec = state.borrow().find_join(offset)?; // Record must already exist
-                encoder.write_space(&ATTRIB_SPACE, self);
-                let num = rec.num_pieces();
-                if num > JoinSpace::MAX_PIECES {
-                    return Err(SlaError::lowlevel(
-                        "Exceeded maximum pieces in one join address",
-                    ));
-                }
-                let mut i: i32 = 0;
-                while i < num {
-                    let vdata = rec.get_piece(i);
-                    let spc = vdata
-                        .space
-                        .as_ref()
-                        .expect("JoinSpace::encodeAttributes: null piece space (C++ UB)");
-                    // ostringstream: space name, ":0x", hex offset, ':',
-                    // decimal size
-                    let t = format!("{}:0x{:x}:{}", spc.get_name(), vdata.offset, vdata.size);
-                    encoder.write_string_indexed(&ATTRIB_PIECE, i as u32, t.as_bytes()); // cast: int4 loop index as the attribute index
-                    i += 1;
-                }
-                if num == 1 {
-                    encoder.write_unsigned_integer(
-                        &ATTRIB_LOGICALSIZE,
-                        u64::from(rec.get_unified().size),
-                    );
-                }
-                Ok(())
-            }
-            // FspecSpace::encodeAttributes (unsized): if the callee entry is
-            // invalid, emit space="fspec"; otherwise the entry's space + offset.
-            AddrSpaceKind::Fspec => {
-                let info = fspec_lookup(offset).ok_or_else(|| {
-                    SlaError::lowlevel("FspecSpace::encodeAttributes: unregistered fspec handle")
-                })?;
-                if info.entry.is_invalid() {
-                    encoder.write_string(&ATTRIB_SPACE, b"fspec");
-                } else {
-                    let id = info
-                        .entry
-                        .get_space()
-                        .expect("FspecSpace::encodeAttributes: entry not invalid yet null space");
-                    encoder.write_space(&ATTRIB_SPACE, id);
-                    encoder.write_unsigned_integer(&ATTRIB_OFFSET, info.entry.get_offset());
-                }
-                Ok(())
-            }
-            AddrSpaceKind::Iop => {
-                // IopSpace::encodeAttributes
-                encoder.write_string(&ATTRIB_SPACE, b"iop");
-                Ok(())
-            }
             _ => {
                 encoder.write_space(&ATTRIB_SPACE, self);
                 encoder.write_unsigned_integer(&ATTRIB_OFFSET, offset);
@@ -1354,32 +951,6 @@ impl AddrSpace {
         size: i32,
     ) -> SlaResult<()> {
         match &self.kind {
-            // JoinSpace ignores the size and defers to the unsized variant
-            AddrSpaceKind::Join { .. } => self.encode_attributes(encoder, offset),
-            // FspecSpace::encodeAttributes (sized): same as the unsized arm but
-            // also emits ATTRIB_SIZE on the valid-entry branch.
-            AddrSpaceKind::Fspec => {
-                let info = fspec_lookup(offset).ok_or_else(|| {
-                    SlaError::lowlevel("FspecSpace::encodeAttributes: unregistered fspec handle")
-                })?;
-                if info.entry.is_invalid() {
-                    encoder.write_string(&ATTRIB_SPACE, b"fspec");
-                } else {
-                    let id = info
-                        .entry
-                        .get_space()
-                        .expect("FspecSpace::encodeAttributes: entry not invalid yet null space");
-                    encoder.write_space(&ATTRIB_SPACE, id);
-                    encoder.write_unsigned_integer(&ATTRIB_OFFSET, info.entry.get_offset());
-                    encoder.write_signed_integer(&ATTRIB_SIZE, size as i64);
-                }
-                Ok(())
-            }
-            AddrSpaceKind::Iop => {
-                // IopSpace::encodeAttributes
-                encoder.write_string(&ATTRIB_SPACE, b"iop");
-                Ok(())
-            }
             _ => {
                 encoder.write_space(&ATTRIB_SPACE, self);
                 encoder.write_unsigned_integer(&ATTRIB_OFFSET, offset);
@@ -1397,100 +968,6 @@ impl AddrSpace {
     /// (C++ fills a by-reference argument).
     pub fn decode_attributes(&self, decoder: &mut dyn Decoder, size: &mut u32) -> SlaResult<u64> {
         match &self.kind {
-            // JoinSpace::decodeAttributes: parse the current element as a
-            // join address.  Pieces of the join are encoded as a sequence of
-            // ATTRIB_PIECE attributes; "piece1" corresponds to the most
-            // significant piece.  `findAddJoin` is used to construct a
-            // logical address within the join space.  (C++ reaches the
-            // manager through the `manage` back-pointer; the decoder carries
-            // the same manager here.)
-            AddrSpaceKind::Join { .. } => {
-                let mut pieces: Vec<VarnodeStorage> = Vec::new();
-                // C++ accumulates `sizesum` but never reads it; kept for the
-                // line-against-line review
-                let mut _sizesum: u32 = 0;
-                let mut logicalsize: u32 = 0;
-                loop {
-                    let mut attrib_id = decoder.get_next_attribute_id()?;
-                    if attrib_id == 0 {
-                        break;
-                    }
-                    if attrib_id == ATTRIB_LOGICALSIZE {
-                        logicalsize = decoder.read_unsigned_integer()? as u32; // cast: uintb -> uint4 member
-                        continue;
-                    } else if attrib_id == ATTRIB_UNKNOWN {
-                        attrib_id = decoder.get_indexed_attribute_id(&ATTRIB_PIECE)?;
-                    }
-                    if attrib_id < ATTRIB_PIECE.get_id() {
-                        continue;
-                    }
-                    // (int4)(attribId - ATTRIB_PIECE.getId()): uint4 wrap,
-                    // then truncate to int4
-                    let pos = attrib_id.wsub(ATTRIB_PIECE.get_id()) as i32;
-                    if pos > JoinSpace::MAX_PIECES {
-                        continue;
-                    }
-                    while pieces.len() <= pos as usize {
-                        // cast: int4 -> index, non-negative here
-                        pieces.push(VarnodeStorage::default());
-                    }
-                    let attr_val = decoder.read_string()?;
-                    let offpos = attr_val.iter().position(|&c| c == b':');
-                    let vdat: VarnodeStorage = match offpos {
-                        None => {
-                            // Register-name piece: C++
-                            // `getTrans()->getRegister(attrVal)`
-                            let lookup = decoder
-                                .get_addr_space_manager()
-                                .register_lookup()
-                                .cloned()
-                                .ok_or_else(no_register_lookup_err)?;
-                            lookup.get_register(&String::from_utf8_lossy(&attr_val))?
-                        }
-                        Some(offpos) => {
-                            let szpos = attr_val[offpos + 1..]
-                                .iter()
-                                .position(|&c| c == b':')
-                                .map(|p| p + offpos + 1);
-                            let szpos = match szpos {
-                                Some(szpos) => szpos,
-                                None => {
-                                    return Err(SlaError::lowlevel(
-                                        "join address piece attribute is malformed",
-                                    ))
-                                }
-                            };
-                            let spcname = String::from_utf8_lossy(&attr_val[..offpos]);
-                            // (C++ silently stores a null space pointer for
-                            // an unknown name; comparing such a piece later
-                            // is UB there and panics here)
-                            let space = decoder
-                                .get_addr_space_manager()
-                                .get_space_by_name(&spcname)
-                                .cloned();
-                            // istringstream with unsetf(dec|hex|oct):
-                            // base-0 detection, like strtoul
-                            let offset = cxx_strtoul(&attr_val[offpos + 1..]).0;
-                            // extraction into a uint4 saturates on overflow
-                            // (num_get stores UINT_MAX)
-                            let size64 = cxx_strtoul(&attr_val[szpos + 1..]).0;
-                            let size = if size64 > u64::from(u32::MAX) {
-                                u32::MAX
-                            } else {
-                                size64 as u32 // cast: checked above
-                            };
-                            VarnodeStorage { space, offset, size }
-                        }
-                    };
-                    _sizesum = _sizesum.wadd(vdat.size);
-                    pieces[pos as usize] = vdat; // cast: int4 -> index
-                }
-                let rec = decoder
-                    .get_addr_space_manager()
-                    .find_add_join(&pieces, logicalsize)?;
-                *size = rec.get_unified().size;
-                Ok(rec.get_unified().offset)
-            }
             _ => {
                 let mut offset: u64 = 0;
                 let mut foundoffset = false;
@@ -1529,49 +1006,6 @@ impl AddrSpace {
                 s.push_str(&format!("0x{offset:x}"));
                 Ok(())
             }
-            // JoinSpace::printRaw
-            AddrSpaceKind::Join { state } => {
-                let rec = state.borrow().find_join(offset)?;
-                let mut szsum: i32 = 0;
-                let num = rec.num_pieces();
-                s.push('{');
-                let mut i: i32 = 0;
-                while i < num {
-                    let vdat = rec.get_piece(i);
-                    szsum = szsum.wadd(vdat.size as i32); // cast: int4 += uint4
-                    if i != 0 {
-                        s.push(',');
-                    }
-                    vdat.space
-                        .as_ref()
-                        .expect("JoinSpace::printRaw: null piece space (C++ UB)")
-                        .print_raw(s, vdat.offset)?;
-                    i += 1;
-                }
-                if num == 1 {
-                    szsum = rec.get_unified().size as i32; // cast: uint4 -> int4
-                    s.push(':');
-                    s.push_str(&szsum.to_string());
-                }
-                s.push('}');
-                Ok(())
-            }
-            // FspecSpace::printRaw: the offset is a registered call-spec
-            // handle; the call-spec layer has already resolved the display
-            // name (the C++ name/`func_`/`sub_` branch, decided where the
-            // `Architecture` is visible).
-            AddrSpaceKind::Fspec => match fspec_lookup(offset) {
-                Some(info) => {
-                    s.push_str(&info.printed_name);
-                    Ok(())
-                }
-                None => Err(SlaError::lowlevel(
-                    "FspecSpace::printRaw: unregistered fspec handle",
-                )),
-            },
-            AddrSpaceKind::Iop => Err(SlaError::lowlevel(
-                "kuna rust port: IopSpace::printRaw requires PcodeOp (op wave)",
-            )),
             _ => {
                 let mut sz = self.get_addr_size() as i32;
                 if sz > 4 {
@@ -1620,57 +1054,6 @@ impl AddrSpace {
     /// caller is the console's address parser, where a swallowed one resurfaces
     /// as a hex-parse rejection of the same token.
     pub fn read(&self, s: &str, size: &mut i32, manage: &AddrSpaceManager) -> SlaResult<u64> {
-        // JoinSpace::read: parse a comma-separated sequence of register
-        // names / shortcut-prefixed offsets into a join record.
-        if let AddrSpaceKind::Join { .. } = self.kind {
-            let bytes = s.as_bytes();
-            let mut pieces: Vec<VarnodeStorage> = Vec::new();
-            let mut szsum: i32 = 0;
-            let mut i: usize = 0;
-            while i < bytes.len() {
-                let mut token: Vec<u8> = Vec::new();
-                while i < bytes.len() && bytes[i] != b',' {
-                    token.push(bytes[i]);
-                    i += 1;
-                }
-                i += 1; // Skip the comma
-                // try { getRegister(token) } catch(LowlevelError): name
-                // doesn't exist (no installed lookup == always throwing)
-                let piece: Option<VarnodeStorage> = manage
-                    .register_lookup()
-                    .and_then(|lookup| lookup.probe_register(&String::from_utf8_lossy(&token)));
-                let piece = match piece {
-                    Some(piece) => piece,
-                    None => {
-                        // (an empty token reads '\0' through C++'s
-                        // operator[](size()), which never names a space)
-                        let try_shortcut = token.first().copied().unwrap_or(0);
-                        let spc = match manage.get_space_by_shortcut(try_shortcut) {
-                            Some(spc) => Rc::clone(spc),
-                            None => {
-                                return Err(SlaError::lowlevel("Could not parse join string"))
-                            }
-                        };
-                        let mut subsize: i32 = 0;
-                        let offset = spc.read(
-                            &String::from_utf8_lossy(&token[1..]),
-                            &mut subsize,
-                            manage,
-                        )?;
-                        VarnodeStorage {
-                            space: Some(spc),
-                            offset,
-                            size: subsize as u32, // cast: int4 -> uint4 member
-                        }
-                    }
-                };
-                szsum = szsum.wadd(piece.size as i32); // cast: int4 += uint4
-                pieces.push(piece);
-            }
-            let rec = manage.find_add_join(&pieces, 0)?;
-            *size = szsum;
-            return Ok(rec.get_unified().offset);
-        }
         let bytes = s.as_bytes();
         let append = bytes.iter().position(|&c| c == b':' || c == b'+');
         // try { getRegister } catch(LowlevelError) { absolute offset }
@@ -1742,7 +1125,8 @@ impl AddrSpace {
             } else if attrib_id == ATTRIB_DELAY {
                 self.delay = decoder.read_signed_integer()? as i32;
             } else if attrib_id == ATTRIB_DEADCODEDELAY {
-                self.deadcodedelay.set(decoder.read_signed_integer()? as i32);
+                self.deadcodedelay
+                    .set(decoder.read_signed_integer()? as i32);
             } else if attrib_id == ATTRIB_PHYSICAL {
                 if decoder.read_bool()? {
                     self.flags.set(self.flags.get() | fl::hasphysical);
@@ -1765,15 +1149,6 @@ impl AddrSpace {
             // decoded either.
             AddrSpaceKind::Constant => {
                 Err(SlaError::lowlevel("Should never decode the constant space"))
-            }
-            AddrSpaceKind::Join { .. } => {
-                Err(SlaError::lowlevel("Should never decode join space"))
-            }
-            AddrSpaceKind::Fspec => {
-                Err(SlaError::lowlevel("Should never decode fspec space from stream"))
-            }
-            AddrSpaceKind::Iop => {
-                Err(SlaError::lowlevel("Should never decode iop space from stream"))
             }
             AddrSpaceKind::Overlay { .. } => self.decode_overlay(decoder),
             AddrSpaceKind::Spacebase { .. } => self.decode_spacebase(decoder),
@@ -1819,7 +1194,9 @@ impl AddrSpace {
         if base_space.has_physical() {
             self.set_flags(fl::hasphysical);
         }
-        self.kind = AddrSpaceKind::Overlay { base_space: Some(base_space) };
+        self.kind = AddrSpaceKind::Overlay {
+            base_space: Some(base_space),
+        };
         Ok(())
     }
 
@@ -2024,10 +1401,6 @@ pub struct JoinSpace;
 impl JoinSpace {
     /// Reserved name for the join space
     pub const NAME: &'static str = "join";
-    /// Maximum number of pieces that can be marshaled in one \e join address
-    /// (C++ private MAX_PIECES)
-    pub(crate) const MAX_PIECES: i32 = 64;
-
 }
 
 /// \brief A virtual space \e stack space (translate.hh `SpacebaseSpace`)
@@ -2043,7 +1416,6 @@ impl JoinSpace {
 pub struct SpacebaseSpace;
 
 impl SpacebaseSpace {
-
     /// For use with decode.  This is a partial constructor, which must be
     /// followed up with decode in order to fill in the rest of the space's
     /// attributes.
@@ -2085,51 +1457,6 @@ impl OverlaySpace {
     }
 }
 
-
-
-// -----------------------------------------------------------------------------
-// FspecSpace call-spec registry (kuna rust port)
-//
-// In C++ the offset of an \e fspec address *is* the raw `FuncCallSpecs *`, so
-// `FspecSpace::printRaw`/`encodeAttributes` simply cast the offset back to a
-// `FuncCallSpecs *` and read its name / entry address.  kuna-base sits below
-// kuna-decomp (where `FuncCallSpecs` lives), so it cannot hold that pointer.
-// Instead the call-spec layer registers the small slice of state these two
-// arms read ([`FspecCallInfo`]) under an integer handle, and the handle is the
-// offset of the \e fspec address (`Funcdata::newVarnodeCallSpecs` takes the
-// same handle).  This is the faithful equivalent of the pointer cast: the arms
-// recover exactly the fields `FspecSpace::printRaw`/`encodeAttributes` read.
-// -----------------------------------------------------------------------------
-
-/// The slice of `FuncCallSpecs` state that `FspecSpace::printRaw` /
-/// `encodeAttributes` read (C++ `fc->getName()` and `fc->getEntryAddress()`).
-#[derive(Clone, Debug)]
-pub struct FspecCallInfo {
-    /// The display name to print (already resolved by the call-spec layer,
-    /// which owns the naming policy — C++ `printRaw`'s name/`func_`/`sub_`
-    /// branch is decided where the `Architecture` is visible).
-    pub printed_name: String,
-    /// The callee entry address (C++ `fc->getEntryAddress()`); invalid (no
-    /// space) selects the `writeString(ATTRIB_SPACE,"fspec")` branch.
-    pub entry: Address,
-}
-
-thread_local! {
-    /// Handle -> call-spec info side table.  Process(thread)-local because the
-    /// C++ offset is a process pointer; the call-spec layer owns the lifetime.
-    static FSPEC_REGISTRY: RefCell<BTreeMap<u64, FspecCallInfo>> =
-        const { RefCell::new(BTreeMap::new()) };
-}
-
-
-
-/// Look up the call-spec info for an \e fspec handle, if registered.
-pub fn fspec_lookup(handle: u64) -> Option<FspecCallInfo> {
-    FSPEC_REGISTRY.with(|r| r.borrow().get(&handle).cloned())
-}
-
-
-
 // ---------------------------------------------------------------------------
 // AddrSpaceManager (minimal lookup core from translate.hh/.cc)
 // ---------------------------------------------------------------------------
@@ -2154,7 +1481,9 @@ struct RegisterLookupSlot(Option<Rc<dyn RegisterLookup>>);
 
 impl fmt::Debug for RegisterLookupSlot {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_tuple("RegisterLookupSlot").field(&self.0.is_some()).finish()
+        f.debug_tuple("RegisterLookupSlot")
+            .field(&self.0.is_some())
+            .finish()
     }
 }
 
@@ -2327,7 +1656,8 @@ impl AddrSpaceManager {
                 spc.get_name()
             )));
         }
-        self.name2space.insert(spc.get_name().to_string(), Rc::clone(&spc));
+        self.name2space
+            .insert(spc.get_name().to_string(), Rc::clone(&spc));
 
         self.baselist[index] = Some(Rc::clone(&spc));
         spc.refcount.set(spc.refcount.get() + 1);
@@ -2545,7 +1875,11 @@ impl AddrSpaceManager {
     /// has not been registered — C++ would build an Address around null).
     pub fn get_constant(&self, val: u64) -> Address {
         Address::new(
-            Rc::clone(self.constantspace.as_ref().expect("constant space not registered")),
+            Rc::clone(
+                self.constantspace
+                    .as_ref()
+                    .expect("constant space not registered"),
+            ),
             val,
         )
     }
@@ -2560,7 +1894,11 @@ impl AddrSpaceManager {
     /// `crate::num::pcoderaw` (losses ledger LOSS-015).
     pub fn create_const_from_space(&self, spc: &Rc<AddrSpace>) -> Address {
         Address::new(
-            Rc::clone(self.constantspace.as_ref().expect("constant space not registered")),
+            Rc::clone(
+                self.constantspace
+                    .as_ref()
+                    .expect("constant space not registered"),
+            ),
             spc.get_index() as u64, // cast: non-negative space index (LOSS-015)
         )
     }
@@ -2720,7 +2058,10 @@ impl AddrSpaceManager {
     /// \param rsolv is the new resolver object
     pub fn insert_resolver(&mut self, spc: &AddrSpace, rsolv: Box<dyn AddressResolver>) {
         // A negative index would index out of bounds in C++ (UB) => panic
-        assert!(spc.get_index() >= 0, "insertResolver: AddrSpace with negative index");
+        assert!(
+            spc.get_index() >= 0,
+            "insertResolver: AddrSpace with negative index"
+        );
         let ind = spc.get_index() as usize;
         while self.resolvelist.0.len() <= ind {
             self.resolvelist.0.push(None);
@@ -2766,358 +2107,6 @@ impl AddrSpaceManager {
         let val = AddrSpace::address_to_byte(val, spc.get_word_size());
         let val = spc.wrap_offset(val);
         Ok(Address::new(Rc::clone(spc), val))
-    }
-
-    /// The join-record table, reached through the registered join space (in
-    /// C++ the table lives directly on the manager).
-    fn join_records(&self) -> SlaResult<&RefCell<JoinState>> {
-        self.joinspace
-            .as_ref()
-            .and_then(|spc| spc.join_state())
-            .ok_or_else(|| {
-                SlaError::lowlevel(
-                    "kuna rust port: join-record request without a registered join space",
-                )
-            })
-    }
-
-    /// Get (or create) JoinRecord for \e pieces (C++ `findAddJoin`).
-    ///
-    /// Given a list of memory locations, the \e pieces, either find a
-    /// pre-existing JoinRecord or create a JoinRecord that represents the
-    /// logical joining of the pieces.  The pieces must be in order from most
-    /// significant to least significant.
-    /// \param pieces is the list of memory locations to be joined
-    /// \param logicalsize is the size of a \e single \e piece join, or zero
-    /// \return the JoinRecord
-    pub fn find_add_join(
-        &self,
-        pieces: &[VarnodeStorage],
-        logicalsize: u32,
-    ) -> SlaResult<Rc<JoinRecord>> {
-        // Find a pre-existing split record, or create a new one
-        // corresponding to the input -pieces-.  If -logicalsize- is 0,
-        // calculate logical size as sum of pieces
-        if pieces.is_empty() {
-            return Err(SlaError::lowlevel("Cannot create a join without pieces"));
-        }
-        if pieces.len() == 1 && logicalsize == 0 {
-            return Err(SlaError::lowlevel(
-                "Cannot create a single piece join without a logical size",
-            ));
-        }
-
-        let totalsize: u32 = if logicalsize != 0 {
-            if pieces.len() != 1 {
-                return Err(SlaError::lowlevel(
-                    "Cannot specify logical size for multiple piece join",
-                ));
-            }
-            logicalsize
-        } else {
-            // Calculate sum of the sizes of all pieces (uint4 arithmetic)
-            let mut sum: u32 = 0;
-            for piece in pieces {
-                sum = sum.wadd(piece.size);
-            }
-            if sum == 0 {
-                return Err(SlaError::lowlevel("Cannot create a zero size join"));
-            }
-            sum
-        };
-
-        let state = self.join_records()?;
-        let testnode = JoinRecord {
-            pieces: pieces.to_vec(),
-            // C++ leaves testnode.unified.space/offset default; only the
-            // size participates in the comparator
-            unified: VarnodeStorage { space: None, offset: 0, size: totalsize },
-        };
-        if let Some(rec) = state.borrow().splitset.get(&testnode) {
-            // If already in the set
-            return Ok(Rc::clone(rec));
-        }
-
-        // Next biggest multiple of 16 (uint4 arithmetic)
-        let roundsize: u32 = totalsize.wadd(15) & !0xfu32;
-
-        let mut state = state.borrow_mut();
-        let newjoin = Rc::new(JoinRecord {
-            pieces: pieces.to_vec(),
-            unified: VarnodeStorage {
-                space: self.joinspace.clone(),
-                offset: state.joinallocate,
-                size: totalsize,
-            },
-        });
-        // joinallocate += roundsize: uintb += uint4
-        state.joinallocate = state.joinallocate.wadd(u64::from(roundsize));
-        state.splitset.insert(Rc::clone(&newjoin));
-        state.splitlist.push(Rc::clone(&newjoin));
-        Ok(newjoin)
-    }
-
-    /// Find JoinRecord for \e offset in the join space (C++ protected
-    /// `findJoinInternal`): recover the JoinRecord that *contains* the
-    /// offset, as a range in the \e join address space, or `None`.
-    fn find_join_internal(&self, offset: u64) -> SlaResult<Option<Rc<JoinRecord>>> {
-        Ok(self.join_records()?.borrow().find_join_internal(offset))
-    }
-
-    /// Find JoinRecord for \e offset in the join space (C++ `findJoin`).
-    ///
-    /// The offset must originally have come from a JoinRecord returned by
-    /// `find_add_join`, otherwise this method errs.
-    pub fn find_join(&self, offset: u64) -> SlaResult<Rc<JoinRecord>> {
-        self.join_records()?.borrow().find_join(offset)
-    }
-
-    /// \brief Build a logically lower precision storage location for a
-    /// bigger floating point register (C++
-    /// `constructFloatExtensionAddress`)
-    ///
-    /// This handles the situation where we need to find a logical address to
-    /// hold the lower precision floating-point value that is stored in a
-    /// bigger register.  If the logicalsize (precision) requested matches
-    /// the -realsize- of the register just return the real address.
-    /// Otherwise construct a join address to hold the logical value.
-    /// \param realaddr is the address of the real floating-point register
-    /// \param realsize is the size of the real floating-point register
-    /// \param logicalsize is the size (lower precision) of the logical value
-    pub fn construct_float_extension_address(
-        &self,
-        realaddr: &Address,
-        realsize: i32,
-        logicalsize: i32,
-    ) -> SlaResult<Address> {
-        if logicalsize == realsize {
-            return Ok(realaddr.clone());
-        }
-        let pieces = vec![VarnodeStorage {
-            space: realaddr.get_space().cloned(),
-            offset: realaddr.get_offset(),
-            size: realsize as u32, // cast: int4 -> uint4 member
-        }];
-        let join = self.find_add_join(&pieces, logicalsize as u32)?; // cast: int4 -> uint4 parameter
-        Ok(join.get_unified().get_addr())
-    }
-
-    /// \brief Build a logical whole from register pairs (C++
-    /// `constructJoinAddress`)
-    ///
-    /// This handles the common case, of trying to find a join address given
-    /// a high location and a low location. This may not return an address in
-    /// the \e join address space.  It checks for the case where the two
-    /// pieces are contiguous locations in a mappable space, in which case it
-    /// just returns the containing address.
-    /// \param translate is the `RegisterLookup` used to find registers (the
-    ///        C++ `Translate *`)
-    /// \param hiaddr is the address of the most significant piece to be joined
-    /// \param hisz is the size of the most significant piece
-    /// \param loaddr is the address of the least significant piece
-    /// \param losz is the size of the least significant piece
-    /// \return an address representing the start of the joined range
-    pub fn construct_join_address(
-        &self,
-        translate: &dyn RegisterLookup,
-        hiaddr: &Address,
-        hisz: i32,
-        loaddr: &Address,
-        losz: i32,
-    ) -> SlaResult<Address> {
-        // C++ dereferences the space pointers unconditionally (null is UB)
-        let hispace = hiaddr
-            .get_space()
-            .expect("constructJoinAddress: invalid hiaddr (C++ UB)");
-        let lospace = loaddr
-            .get_space()
-            .expect("constructJoinAddress: invalid loaddr (C++ UB)");
-        let hitp = hispace.get_type();
-        let lotp = lospace.get_type();
-        let mut usejoinspace = true;
-        if ((hitp != spacetype::IPTR_SPACEBASE) && (hitp != spacetype::IPTR_PROCESSOR))
-            || ((lotp != spacetype::IPTR_SPACEBASE) && (lotp != spacetype::IPTR_PROCESSOR))
-        {
-            // (sic: the C++ message reads "in appropriate")
-            return Err(SlaError::lowlevel("Trying to join in appropriate locations"));
-        }
-        let default_code_eq = |spc: &Rc<AddrSpace>| -> bool {
-            match self.get_default_code_space() {
-                Some(def) => Rc::ptr_eq(spc, def),
-                None => false, // C++ compares against a null pointer
-            }
-        };
-        if (hitp == spacetype::IPTR_SPACEBASE)
-            || (lotp == spacetype::IPTR_SPACEBASE)
-            || default_code_eq(hispace)
-            || default_code_eq(lospace)
-        {
-            usejoinspace = false;
-        }
-        if hiaddr.is_contiguous(hisz, loaddr, losz) {
-            // If we are contiguous
-            if !usejoinspace {
-                // and in a mappable space, just return the earliest address
-                if hiaddr.is_big_endian() {
-                    return Ok(hiaddr.clone());
-                }
-                return Ok(loaddr.clone());
-            } else {
-                // If we are in a non-mappable (register) space, check to see
-                // if a parent register exists
-                if hiaddr.is_big_endian() {
-                    if !translate
-                        .get_register_name(hispace, hiaddr.get_offset(), hisz + losz)
-                        .is_empty()
-                    {
-                        return Ok(hiaddr.clone());
-                    }
-                } else if !translate
-                    .get_register_name(lospace, loaddr.get_offset(), hisz + losz)
-                    .is_empty()
-                {
-                    return Ok(loaddr.clone());
-                }
-            }
-        }
-        // Otherwise construct a formal JoinRecord
-        let pieces = vec![
-            VarnodeStorage {
-                space: Some(Rc::clone(hispace)),
-                offset: hiaddr.get_offset(),
-                size: hisz as u32, // cast: int4 -> uint4 member
-            },
-            VarnodeStorage {
-                space: Some(Rc::clone(lospace)),
-                offset: loaddr.get_offset(),
-                size: losz as u32, // cast: int4 -> uint4 member
-            },
-        ];
-        let join = self.find_add_join(&pieces, 0)?;
-        Ok(join.get_unified().get_addr())
-    }
-
-    /// \brief Make sure a possibly offset \e join address has a proper
-    /// JoinRecord (C++ `renormalizeJoinAddress`)
-    ///
-    /// If an Address in the \e join AddressSpace is shifted from its
-    /// original offset, it may no longer have a valid JoinRecord.  The shift
-    /// or size change may even make the address of one of the pieces a more
-    /// natural representation.  Given a new Address and size, this method
-    /// decides if there is a matching JoinRecord. If not it either
-    /// constructs a new JoinRecord or computes the address within the
-    /// containing piece.  The given Address is changed if necessary either
-    /// to the offset corresponding to the new JoinRecord or to a normal
-    /// \e non-join Address.
-    /// \param addr is the given Address
-    /// \param size is the size of the range in bytes
-    pub fn renormalize_join_address(&self, addr: &mut Address, size: i32) -> SlaResult<()> {
-        let join_record = match self.find_join_internal(addr.get_offset())? {
-            Some(rec) => rec,
-            None => {
-                return Err(SlaError::lowlevel("Join address not covered by a JoinRecord"))
-            }
-        };
-        // size == unified.size: int4 converts up to uint4 in C++
-        if addr.get_offset() == join_record.unified.offset
-            && size as u32 == join_record.unified.size
-        {
-            return Ok(()); // JoinRecord matches perfectly, no change necessary
-        }
-        let mut pos1: i32 = 0;
-        let addr1 = join_record.get_equivalent_address(addr.get_offset(), &mut pos1);
-        let mut pos2: i32 = 0;
-        // addr.getOffset() + (size-1): int4 sign-extends to uintb
-        let addr2 = join_record
-            .get_equivalent_address(addr.get_offset().wadd((size - 1) as i64 as u64), &mut pos2);
-        if addr2.is_invalid() {
-            return Err(SlaError::lowlevel("Join address range not covered"));
-        }
-        if pos1 == pos2 {
-            *addr = addr1;
-            return Ok(());
-        }
-        let mut new_pieces: Vec<VarnodeStorage> = Vec::new();
-        // (int4)(addr1.getOffset() - pieces[pos1].offset): truncating cast
-        let size_trunc1 = addr1
-            .get_offset()
-            .wsub(join_record.pieces[pos1 as usize].offset) as i32;
-        // pieces[pos2].size - (int4)(...) - 1: the int4 converts back up to
-        // uint4 for the subtraction; the uint4 result is assigned to int4
-        let size_trunc2 = join_record.pieces[pos2 as usize]
-            .size
-            .wsub(addr2.get_offset().wsub(join_record.pieces[pos2 as usize].offset) as u32)
-            .wsub(1) as i32;
-
-        if pos2 < pos1 {
-            // Little endian
-            new_pieces.push(join_record.pieces[pos2 as usize].clone());
-            pos2 += 1;
-            while pos2 <= pos1 {
-                new_pieces.push(join_record.pieces[pos2 as usize].clone());
-                pos2 += 1;
-            }
-            let back = new_pieces.last_mut().expect("non-empty");
-            back.offset = addr1.get_offset();
-            back.size = back.size.wsub(size_trunc1 as u32); // cast: uint4 -= int4
-            let front = new_pieces.first_mut().expect("non-empty");
-            front.size = front.size.wsub(size_trunc2 as u32); // cast: uint4 -= int4
-        } else {
-            new_pieces.push(join_record.pieces[pos1 as usize].clone());
-            pos1 += 1;
-            while pos1 <= pos2 {
-                new_pieces.push(join_record.pieces[pos1 as usize].clone());
-                pos1 += 1;
-            }
-            let front = new_pieces.first_mut().expect("non-empty");
-            front.offset = addr1.get_offset();
-            front.size = front.size.wsub(size_trunc1 as u32); // cast: uint4 -= int4
-            let back = new_pieces.last_mut().expect("non-empty");
-            back.size = back.size.wsub(size_trunc2 as u32); // cast: uint4 -= int4
-        }
-        let new_join_record = self.find_add_join(&new_pieces, 0)?;
-        *addr = match &new_join_record.unified.space {
-            Some(spc) => Address::new(Rc::clone(spc), new_join_record.unified.offset),
-            // C++ would build the Address around a null space pointer
-            None => Address::from_space_ptr(AddrSpacePtr::Null, new_join_record.unified.offset),
-        };
-        Ok(())
-    }
-
-    /// \brief Create an Address by stripping a piece from a JoinRecord (C++
-    /// `stripJoinPiece`)
-    ///
-    /// If only 1 piece remains, the VarnodeStorage of that piece is
-    /// returned.  Otherwise a new JoinRecord is created and its unified
-    /// VarnodeStorage is returned.  (C++ returns a `const VarnodeData &`;
-    /// the Rust port returns a clone of the triple.)
-    /// \param join is the JoinRecord to strip
-    /// \param index is the index of the piece to strip, which must be at the
-    ///        front or back
-    /// \return the storage triple corresponding to the remaining piece(s)
-    pub fn strip_join_piece(&self, join: &JoinRecord, index: i32) -> SlaResult<VarnodeStorage> {
-        let start: i32;
-        let end: i32;
-        if index == 0 {
-            start = 1;
-            end = join.num_pieces() - 1;
-        } else if index == join.num_pieces() - 1 {
-            start = 0;
-            end = join.num_pieces() - 2;
-        } else {
-            return Err(SlaError::lowlevel("Stripping middle piece from JoinRecord"));
-        }
-        if start == end {
-            return Ok(join.get_piece(start).clone());
-        }
-        let mut new_pieces: Vec<VarnodeStorage> = Vec::new();
-        let mut i = start;
-        while i <= end {
-            new_pieces.push(join.get_piece(i).clone());
-            i += 1;
-        }
-        let new_join_record = self.find_add_join(&new_pieces, 0)?;
-        Ok(new_join_record.get_unified().clone())
     }
 
     /// \brief Parse a string with just an \e address \e space name and a hex
@@ -3288,4 +2277,3 @@ fn cxx_istream_hex_u64(bytes: &[u8]) -> u64 {
 // ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------
-

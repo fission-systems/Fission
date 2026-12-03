@@ -55,7 +55,14 @@ pub fn compile_slaspec(slaspec: &Path) -> Result<Vec<u8>, CompileError> {
     compiler.set_base_dir(dir);
     match compiler.compile_to_bytes(name) {
         Ok(Some(bytes)) => Ok(bytes),
-        Ok(None) => Err(CompileError(format!("{} did not compile", slaspec.display()))),
-        Err(e) => Err(CompileError(format!("{}: {}", slaspec.display(), e.explain()))),
+        Ok(None) => Err(CompileError(format!(
+            "{} did not compile",
+            slaspec.display()
+        ))),
+        Err(e) => Err(CompileError(format!(
+            "{}: {}",
+            slaspec.display(),
+            e.explain()
+        ))),
     }
 }

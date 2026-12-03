@@ -6,9 +6,7 @@
 
 use crate::base::deflate::zlib_compress;
 use crate::base::error::{SlaError, SlaResult};
-use crate::base::marshal::{
-    IdRegistry, PackedEncode,
-};
+use crate::base::marshal::{IdRegistry, PackedEncode};
 use std::io::Write;
 
 /// C++ `sla::FORMAT_VERSION` — current version of the `.sla` file.
@@ -26,7 +24,6 @@ pub fn register_sla_ids(registry: &mut IdRegistry) {
         registry.register_element(element);
     }
 }
-
 
 /// Write a valid header, including the format version number, to the writer.
 pub fn write_sla_header<W: Write>(s: &mut W) -> std::io::Result<()> {
@@ -56,7 +53,11 @@ impl<W: Write> FormatEncode<W> {
     /// the constructor). The stream is compressed as zlib's default level
     /// compresses it, the only level Ghidra's compilers use.
     pub fn new(out: W) -> FormatEncode<W> {
-        FormatEncode { buffer: Vec::new(), out, header_written: false }
+        FormatEncode {
+            buffer: Vec::new(),
+            out,
+            header_written: false,
+        }
     }
 
     /// Borrow the accumulating packed buffer as a [`PackedEncode`] for the
@@ -80,9 +81,3 @@ impl<W: Write> FormatEncode<W> {
         Ok(())
     }
 }
-
-
-
-
-
-

@@ -30,18 +30,9 @@ const SEPARATOR: char = '/';
 /// A list of paths to search for files, plus static path utilities
 /// (C++ `FileManage`).
 #[derive(Debug, Clone, Default)]
-pub struct FileManage {
-    /// List of paths to search for files
-    pathlist: Vec<String>,
-}
+pub struct FileManage;
 
 impl FileManage {
-
-
-
-
-
-
     /// Look through files in a directory for those matching `match_`,
     /// appending `dirfinal + name` for each hit.  (POSIX branch of C++
     /// `matchListDir`.)
@@ -111,7 +102,9 @@ impl FileManage {
                     } else if ft.is_symlink() {
                         // C++ ignores a stat failure, leaving stbuf garbage;
                         // practically a dangling link is "not a directory"
-                        fs::metadata(entry.path()).map(|m| m.is_dir()).unwrap_or(false)
+                        fs::metadata(entry.path())
+                            .map(|m| m.is_dir())
+                            .unwrap_or(false)
                     } else {
                         false
                     }
@@ -131,12 +124,4 @@ impl FileManage {
             }
         }
     }
-
-
-
-
-
-
-
 }
-

@@ -64,7 +64,10 @@ fn check(specs: &Path, sla: &Path) -> Outcome {
         .strip_prefix(specs.join("compiled"))
         .expect("entry under compiled/");
     let entry = relative.with_extension("").display().to_string();
-    let slaspec = specs.join("languages").join(relative).with_extension("slaspec");
+    let slaspec = specs
+        .join("languages")
+        .join(relative)
+        .with_extension("slaspec");
     let expected = std::fs::read(sla).expect("read checked-in .sla");
     let start = Instant::now();
     let produced = fission_slacomp::compile_slaspec(&slaspec);

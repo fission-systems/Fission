@@ -352,7 +352,10 @@ impl ConstTpl {
     /// C++ `fixSpace`: get the value of the ConstTpl in context when we
     /// know it is a space.  `Option` mirrors the nullable C++ result
     /// pointer; `Err` mirrors the C++ `LowlevelError`.
-    pub fn fix_space(&self, walker: &(impl SymbolWalker + ?Sized)) -> SlaResult<Option<Rc<AddrSpace>>> {
+    pub fn fix_space(
+        &self,
+        walker: &(impl SymbolWalker + ?Sized),
+    ) -> SlaResult<Option<Rc<AddrSpace>>> {
         match self.type_ {
             ConstType::JCurspace => return Ok(Some(walker.get_cur_space())),
             ConstType::Handle => {
@@ -943,7 +946,11 @@ impl HandleTpl {
     }
 
     /// C++ `fix`: resolve this template into `hand` against the walker.
-    pub fn fix(&self, hand: &mut FixedHandle, walker: &(impl SymbolWalker + ?Sized)) -> SlaResult<()> {
+    pub fn fix(
+        &self,
+        hand: &mut FixedHandle,
+        walker: &(impl SymbolWalker + ?Sized),
+    ) -> SlaResult<()> {
         if self.ptrspace.get_type() == ConstType::Real {
             // The export is unstarred, but this doesn't mean the varnode
             // being exported isn't dynamic
@@ -1486,4 +1493,3 @@ pub trait PcodeBuilder {
         Ok(())
     }
 }
-

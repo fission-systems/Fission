@@ -10,9 +10,7 @@
 //! streams store positive signed integers.
 
 use crate::base::error::SlaResult;
-use crate::base::marshal::{
-    AttributeId, Decoder, Encoder, PackedEncode, XmlEncode,
-};
+use crate::base::marshal::{AttributeId, Decoder, Encoder, PackedEncode, XmlEncode};
 
 /// \brief The op-code defining a specific p-code operation (PcodeOp)
 ///
@@ -310,13 +308,10 @@ static OPCODE_NAME: [&str; 75] = [
 
 const _: () = assert!(OPCODE_NAME.len() == OpCode::CPUI_MAX as usize);
 
-
 /// Return an opcode's wire name. The `CPUI_MAX` sentinel panics.
 pub fn get_opname(opc: OpCode) -> &'static str {
     OPCODE_NAME[opc as usize] // cast: enum discriminant (1..=74 for real ops) as index
 }
-
-
 
 // ---------------------------------------------------------------------------
 // Opcode marshaling protocol (C++ Decoder::readOpcode / Encoder::writeOpcode)
@@ -343,10 +338,6 @@ pub trait OpcodeEncoder: Encoder {
     fn write_opcode(&mut self, attrib_id: &AttributeId, opc: OpCode);
 }
 
-
-
-
-
 impl OpcodeEncoder for XmlEncode<'_> {
     fn write_opcode(&mut self, attrib_id: &AttributeId, opc: OpCode) {
         // C++ writes get_opname(opc) without xml_escape; opcode names contain
@@ -364,4 +355,3 @@ impl OpcodeEncoder for PackedEncode<'_> {
         self.write_signed_integer(attrib_id, opc as i64); // cast: enum discriminant, non-negative
     }
 }
-

@@ -417,9 +417,6 @@ fn cxx_strtoull_core(bytes: &[u8]) -> (u64, usize, bool, bool) {
     (val, i, neg, overflow)
 }
 
-
-
-
 /// `strtoul(s, &endptr, 0)` returning the value and the consumed byte count
 /// (the `endptr` offset).  Used by `AddrSpace::read` and `get_offset_size`.
 pub(crate) fn cxx_strtoul(bytes: &[u8]) -> (u64, usize) {
@@ -705,7 +702,8 @@ impl<'a> XmlEncode<'a> {
         if num_spaces > XML_ENCODE_MAX_SPACES {
             num_spaces = XML_ENCODE_MAX_SPACES;
         }
-        self.out_stream.extend_from_slice(&XML_ENCODE_SPACES[..num_spaces as usize]);
+        self.out_stream
+            .extend_from_slice(&XML_ENCODE_SPACES[..num_spaces as usize]);
     }
 }
 
@@ -718,7 +716,8 @@ impl Encoder for XmlEncode<'_> {
         }
         self.new_line();
         self.out_stream.push(b'<');
-        self.out_stream.extend_from_slice(elem_id.get_name().as_bytes());
+        self.out_stream
+            .extend_from_slice(elem_id.get_name().as_bytes());
         self.depth += 1;
     }
 
@@ -735,7 +734,8 @@ impl Encoder for XmlEncode<'_> {
             self.tag_status = xml_tag_status::TAG_STOP;
         }
         self.out_stream.extend_from_slice(b"</");
-        self.out_stream.extend_from_slice(elem_id.get_name().as_bytes());
+        self.out_stream
+            .extend_from_slice(elem_id.get_name().as_bytes());
         self.out_stream.push(b'>');
     }
 
@@ -762,7 +762,8 @@ impl Encoder for XmlEncode<'_> {
             if self.tag_status == xml_tag_status::TAG_START {
                 self.out_stream.push(b'>');
             }
-            self.out_stream.extend_from_slice(format!("{val}").as_bytes());
+            self.out_stream
+                .extend_from_slice(format!("{val}").as_bytes());
             self.tag_status = xml_tag_status::TAG_CONTENT;
             return;
         }
@@ -775,7 +776,8 @@ impl Encoder for XmlEncode<'_> {
             if self.tag_status == xml_tag_status::TAG_START {
                 self.out_stream.push(b'>');
             }
-            self.out_stream.extend_from_slice(format!("0x{val:x}").as_bytes());
+            self.out_stream
+                .extend_from_slice(format!("0x{val:x}").as_bytes());
             self.tag_status = xml_tag_status::TAG_CONTENT;
             return;
         }
@@ -797,9 +799,11 @@ impl Encoder for XmlEncode<'_> {
 
     fn write_string_indexed(&mut self, attrib_id: &AttributeId, index: u32, val: &[u8]) {
         self.out_stream.push(b' ');
-        self.out_stream.extend_from_slice(attrib_id.get_name().as_bytes());
+        self.out_stream
+            .extend_from_slice(attrib_id.get_name().as_bytes());
         // C++ `<< dec << index + 1` is uint4 arithmetic: wraps at UINT_MAX
-        self.out_stream.extend_from_slice(format!("{}", index.wadd(1)).as_bytes());
+        self.out_stream
+            .extend_from_slice(format!("{}", index.wadd(1)).as_bytes());
         self.out_stream.extend_from_slice(b"=\"");
         xml::xml_escape(self.out_stream, val);
         self.out_stream.push(b'"');
@@ -815,17 +819,17 @@ impl Encoder for XmlEncode<'_> {
             self.tag_status = xml_tag_status::TAG_CONTENT;
             return;
         }
-        xml::a_v(self.out_stream, attrib_id.get_name(), spc.get_name().as_bytes());
+        xml::a_v(
+            self.out_stream,
+            attrib_id.get_name(),
+            spc.get_name().as_bytes(),
+        );
     }
 }
 
 // ---------------------------------------------------------------------------
 // XmlDecode
 // ---------------------------------------------------------------------------
-
-
-
-
 
 // ---------------------------------------------------------------------------
 // PackedFormat
@@ -911,10 +915,6 @@ use packed_format as pf;
 // ---------------------------------------------------------------------------
 // PackedDecode
 // ---------------------------------------------------------------------------
-
-
-
-
 
 // ---------------------------------------------------------------------------
 // PackedEncode
@@ -1115,4 +1115,3 @@ impl Encoder for PackedEncode<'_> {
 // ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------
-

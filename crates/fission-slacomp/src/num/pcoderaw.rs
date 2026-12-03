@@ -12,12 +12,11 @@
 use std::cmp::Ordering;
 use std::rc::Rc;
 
-use crate::base::address::{Address, AddrSpacePtr};
+use crate::base::address::{AddrSpacePtr, Address};
 use crate::base::error::SlaResult;
 use crate::base::marshal::{AttributeId, Decoder, ElementId, ATTRIB_NAME, ATTRIB_SPACE};
 use crate::base::space::{AddrSpace, AddrSpaceManager};
 use crate::base::types::Wrap;
-
 
 // Translation IDs shared with the SLEIGH layer; values are fixed by the wire format.
 
@@ -221,8 +220,10 @@ impl VarnodeData {
             return false;
         }
         // C++ dereferences the space pointer below: null is UB -> panic
-        let space =
-            self.space.as_ref().expect("VarnodeData::is_contiguous: null space pointer (C++ UB)");
+        let space = self
+            .space
+            .as_ref()
+            .expect("VarnodeData::is_contiguous: null space pointer (C++ UB)");
         if space.is_big_endian() {
             let nextoff = space.wrap_offset(self.offset.wadd(u64::from(self.size)));
             if nextoff == lo.offset {
@@ -237,6 +238,3 @@ impl VarnodeData {
         false
     }
 }
-
-
-

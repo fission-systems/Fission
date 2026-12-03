@@ -132,6 +132,9 @@ mod tests {
         assert!(log(-1.0).is_nan());
         assert_eq!(log(f64::INFINITY), f64::INFINITY);
         // Subnormal input: 2^-1024.
-        assert_eq!(log(f64::MIN_POSITIVE / 4.0), -1024.0 * std::f64::consts::LN_2);
+        assert_eq!(
+            log(f64::MIN_POSITIVE / 4.0),
+            -1024.0 * std::f64::consts::LN_2
+        );
     }
 }

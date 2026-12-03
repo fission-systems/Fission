@@ -308,7 +308,7 @@ impl PcodeBuilder for MacroBuilder<'_> {
     fn set_label(&mut self, op: &OpTpl) -> SlaResult<()> {
         let mut clone = OpTpl::new(op.get_opcode());
         let mut v_clone = op.get_in(0).clone(); // Clone the label index
-        // Make adjustment to macro local value so that it is parent local.
+                                                // Make adjustment to macro local value so that it is parent local.
         let val = v_clone
             .get_offset()
             .get_real()
@@ -324,4 +324,3 @@ impl PcodeBuilder for MacroBuilder<'_> {
         self.dump(bld)
     }
 }
-

@@ -11,7 +11,6 @@ use crate::base::marshal::XmlEncode;
 use crate::sleigh::slaformat::FormatEncode;
 use crate::sleigh::sleighbase::SleighBase;
 
-
 /// Write the `sla\x04` header and compressed packed element stream.
 pub fn encode_to_sla_writer<W: Write>(base: &SleighBase, w: W) -> SlaResult<()> {
     if let Ok(path) = std::env::var("KUNA_DUMP_XML") {

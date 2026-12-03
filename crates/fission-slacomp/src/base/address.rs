@@ -21,9 +21,7 @@ use std::cmp::Ordering;
 use std::rc::Rc;
 
 use crate::base::error::{SlaError, SlaResult};
-use crate::base::marshal::{
-    AttributeId, Decoder, ElementId, Encoder, ATTRIB_NAME, ATTRIB_SPACE,
-};
+use crate::base::marshal::{AttributeId, Decoder, ElementId, Encoder, ATTRIB_NAME, ATTRIB_SPACE};
 use crate::base::space::{spacetype, AddrSpace, AddrSpaceManager};
 use crate::base::types::Wrap;
 
@@ -96,7 +94,10 @@ impl Default for Address {
     /// C++ `Address(void)`: a deliberately invalid address.  (The C++
     /// leaves `offset` uninitialized; it is zeroed here.)
     fn default() -> Self {
-        Address { base: AddrSpacePtr::Null, offset: 0 }
+        Address {
+            base: AddrSpacePtr::Null,
+            offset: 0,
+        }
     }
 }
 
@@ -105,7 +106,10 @@ impl Address {
     /// \param id is the space containing the address
     /// \param off is the offset of the address
     pub fn new(id: Rc<AddrSpace>, off: u64) -> Address {
-        Address { base: AddrSpacePtr::Spc(id), offset: off }
+        Address {
+            base: AddrSpacePtr::Spc(id),
+            offset: off,
+        }
     }
 
     /// A copyable ordering key: (sentinel rank, space index, byte offset).
@@ -133,9 +137,15 @@ impl Address {
     /// \param ex is either \e m_minimal or \e m_maximal
     pub fn new_extreme(ex: mach_extreme) -> Address {
         if ex == mach_extreme::m_minimal {
-            Address { base: AddrSpacePtr::Null, offset: 0 }
+            Address {
+                base: AddrSpacePtr::Null,
+                offset: 0,
+            }
         } else {
-            Address { base: AddrSpacePtr::Max, offset: u64::MAX }
+            Address {
+                base: AddrSpacePtr::Max,
+                offset: u64::MAX,
+            }
         }
     }
 
@@ -302,7 +312,8 @@ impl Address {
     /// \e join space can be considered overlapped with its constituent
     /// pieces.
     pub fn overlap_join(&self, skip: i32, op: &Address, size: i32) -> SlaResult<i32> {
-        op.space().overlap_join(op.get_offset(), size, self.space(), self.offset, skip)
+        op.space()
+            .overlap_join(op.get_offset(), size, self.space(), self.offset, skip)
     }
 
     /// Does \e this form a contiguous range with \e loaddr.
@@ -335,21 +346,6 @@ impl Address {
     /// \e space.
     pub fn is_constant(&self) -> bool {
         self.space().get_type() == spacetype::IPTR_CONSTANT
-    }
-
-    /// Make sure there is a backing JoinRecord if \b this is in the \e join
-    /// space.
-    ///
-    /// If \b this is (originally) a \e join address, reevaluate it in terms
-    /// of its new \e offset and \e size, changing the space and offset if
-    /// necessary.  The `manage` parameter replaces the C++
-    /// `base->getManager()` back-pointer.
-    /// \param size is the new size in bytes of the underlying object
-    pub fn renormalize(&mut self, size: i32, manage: &AddrSpaceManager) -> SlaResult<()> {
-        if self.space().get_type() == spacetype::IPTR_JOIN {
-            manage.renormalize_join_address(self, size)?;
-        }
-        Ok(())
     }
 
     /// Is this a \e join \e value (a set of joined memory locations).
@@ -449,8 +445,7 @@ fn decode_varnode_attributes(
                 .register_lookup()
                 .cloned()
                 .ok_or_else(crate::base::space::no_register_lookup_err)?;
-            let point =
-                lookup.get_register(&String::from_utf8_lossy(&decoder.read_string()?))?;
+            let point = lookup.get_register(&String::from_utf8_lossy(&decoder.read_string()?))?;
             space = point.space.clone();
             offset = point.offset;
             size = point.size;
@@ -521,7 +516,10 @@ impl core::ops::Add<i64> for &Address {
     type Output = Address;
     fn add(self, off: i64) -> Address {
         let base = self.space();
-        Address::new(Rc::clone(base), base.wrap_offset(self.offset.wadd(off as u64)))
+        Address::new(
+            Rc::clone(base),
+            base.wrap_offset(self.offset.wadd(off as u64)),
+        )
     }
 }
 
@@ -530,18 +528,16 @@ impl core::ops::Sub<i64> for &Address {
     type Output = Address;
     fn sub(self, off: i64) -> Address {
         let base = self.space();
-        Address::new(Rc::clone(base), base.wrap_offset(self.offset.wsub(off as u64)))
+        Address::new(
+            Rc::clone(base),
+            base.wrap_offset(self.offset.wsub(off as u64)),
+        )
     }
 }
 
 // ---------------------------------------------------------------------------
 // SeqNum
 // ---------------------------------------------------------------------------
-
-
-
-
-
 
 // ---------------------------------------------------------------------------
 // Range / RangeProperties / RangeList
@@ -566,7 +562,11 @@ impl Range {
     /// \param f is the offset of the first byte in the range
     /// \param l is the offset of the last byte in the range
     pub fn new(s: Rc<AddrSpace>, f: u64, l: u64) -> Range {
-        Range { spc: s, first: f, last: l }
+        Range {
+            spc: s,
+            first: f,
+            last: l,
+        }
     }
 
     /// Construct range out of basic properties
@@ -748,7 +748,9 @@ impl Range {
         let spc = match spc {
             Some(spc) => spc,
             None => {
-                return Err(SlaError::lowlevel("No address space indicated in range tag"))
+                return Err(SlaError::lowlevel(
+                    "No address space indicated in range tag",
+                ))
             }
         };
         if !seen_last {
@@ -840,14 +842,9 @@ impl RangeProperties {
     }
 }
 
-
-
 // ---------------------------------------------------------------------------
 // BitRange
 // ---------------------------------------------------------------------------
-
-
-
 
 // ---------------------------------------------------------------------------
 // calc_mask and the other helper functions
@@ -876,12 +873,6 @@ pub fn calc_mask(size: i32) -> u64 {
     uintbmasks[if (size as u32) < 8 { size as usize } else { 8 }]
 }
 
-
-
-
-
-
-
 /// \brief Sign extend above given bit
 ///
 /// Sign extend \b val starting at \b bit
@@ -902,10 +893,6 @@ pub fn zero_extend(val: i64, bit: i32) -> i64 {
     ((val as u64).wshl(sa as u32).wshr(sa as u32)) as i64
 }
 
-
-
-
-
 /// Swap bytes in the given value (C++ `void byte_swap(intb &,int4)`).
 /// Swap the least significant \b size bytes in \b val.
 pub fn byte_swap_inplace(val: &mut i64, mut size: i32) {
@@ -919,14 +906,6 @@ pub fn byte_swap_inplace(val: &mut i64, mut size: i32) {
     *val = res;
 }
 
-
-
-
-
-
-
-
 // ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------
-

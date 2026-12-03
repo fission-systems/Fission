@@ -22,7 +22,6 @@
 //!
 //! NOTE the C++ names `uint8`/`int8` are **64-bit** ("8 bytes", not 8 bits).
 
-
 /// Host byte order: 0 for little-endian, 1 for big-endian.
 pub const HOST_ENDIAN: i32 = if cfg!(target_endian = "big") { 1 } else { 0 };
 
@@ -74,4 +73,3 @@ macro_rules! impl_wrap {
 }
 
 impl_wrap!(u8, u16, u32, u64, usize, i8, i16, i32, i64);
-
