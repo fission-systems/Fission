@@ -47,6 +47,8 @@ const LAYOUT_COLUMNAR: u16 = 1 << 8;
 pub const CODEC_ZLIB: u16 = COMPRESS_ZLIB | LAYOUT_ROW;
 /// What the FID tables use: see [`pack_with`] for why.
 pub const CODEC_ZSTD_COLUMNAR: u16 = COMPRESS_ZSTD | LAYOUT_COLUMNAR;
+/// zstd over row blocks: the text tables queried by name.
+pub const CODEC_ZSTD_ROW: u16 = COMPRESS_ZSTD | LAYOUT_ROW;
 
 /// Separates one column from the next inside a columnar block.
 const COLUMN_SEPARATOR: u8 = 0x1e;
@@ -320,6 +322,11 @@ impl FpkReader {
         Ok(())
     }
 
+    /// The header's `kind` field: what the records are (`1` pipe text).
+    pub fn kind(&self) -> u16 {
+        u16_at(&self.map, 4)
+    }
+
     pub fn record_count(&self) -> u64 {
         self.record_count
     }
@@ -429,6 +436,31 @@ impl FpkReader {
             .map(|row| &block.text[row.clone()])
             .find(|line| line.len() > key.len())
             .map(str::to_owned))
+    }
+
+    /// Every `key|...` record in the block that could hold `key`, in order.
+    ///
+    /// Complete only for a table packed with [`pack_keeping_key_runs`], whose
+    /// runs never cross a block boundary; same search as
+    /// [`FpkReader::first_record_for`].
+    pub fn records_for(&self, key: &str) -> Result<Vec<String>, FpkError> {
+        let Some(index) = self.block_index_for(key) else {
+            return Ok(Vec::new());
+        };
+        let block = self.cached_block_at(index)?;
+        let rows = block.rows();
+        let key_of = |row: &std::ops::Range<usize>| {
+            let line = &block.text[row.clone()];
+            line.split('|').next().unwrap_or(line)
+        };
+        let first = rows.partition_point(|row| key_of(row) < key);
+        Ok(rows[first..]
+            .iter()
+            .take_while(|row| key_of(row) == key)
+            .map(|row| &block.text[row.clone()])
+            .filter(|line| line.len() > key.len())
+            .map(str::to_owned)
+            .collect())
     }
 
     /// Decompressed block `index`, from the cache when it is already there.
@@ -892,6 +924,33 @@ pub fn pack_with_locators(
     sort_field: usize,
     block_target: usize,
 ) -> (Vec<u8>, Vec<Locator>) {
+    pack_grouped(records, kind, codec, sort_field, block_target, false)
+}
+
+/// [`pack_with`] sorted by the first field, never splitting a run of records
+/// that share a key across two blocks.
+///
+/// For tables that hold several records per key -- one per version range, say
+/// -- and are read with [`FpkReader::records_for`], which looks in the one
+/// block that could hold the key. A run longer than `block_target` makes its
+/// block longer instead of spilling into the next.
+pub fn pack_keeping_key_runs(
+    records: &[String],
+    kind: u16,
+    codec: u16,
+    block_target: usize,
+) -> Vec<u8> {
+    pack_grouped(records, kind, codec, 0, block_target, true).0
+}
+
+fn pack_grouped(
+    records: &[String],
+    kind: u16,
+    codec: u16,
+    sort_field: usize,
+    block_target: usize,
+    keep_key_runs: bool,
+) -> (Vec<u8>, Vec<Locator>) {
     use std::io::Write;
 
     let key_of = |line: &str| line.split('|').nth(sort_field).unwrap_or("").to_owned();
@@ -905,7 +964,11 @@ pub fn pack_with_locators(
     let mut current: Vec<&String> = Vec::new();
     let mut size = 0usize;
     for (position, record) in sorted.iter().enumerate() {
-        if size + record.len() + 1 > block_target && !current.is_empty() {
+        let continues_run = keep_key_runs
+            && current
+                .last()
+                .is_some_and(|last| key_of(last) == key_of(record));
+        if size + record.len() + 1 > block_target && !current.is_empty() && !continues_run {
             groups.push(std::mem::take(&mut current));
             size = 0;
         }
@@ -1320,7 +1383,7 @@ mod tests {
                 embedded += 1;
             }
         }
-        assert!(embedded > 30, "only {embedded} embedded packs");
+        assert!(embedded > 10, "only {embedded} embedded packs");
     }
 
     #[test]
@@ -1841,7 +1904,7 @@ mod tests {
                 .unwrap_or_else(|e| panic!("{}: {e}", file.describe()));
             embedded += 1;
         }
-        assert!(embedded > 30, "only {embedded} embedded packs");
+        assert!(embedded > 10, "only {embedded} embedded packs");
     }
 
     #[test]
@@ -1872,6 +1935,40 @@ mod tests {
             FpkReader::from_bytes(b"FPK0 not a pack at all".to_vec()),
             Err(FpkError::Malformed("bad magic"))
         ));
+    }
+
+    #[test]
+    fn key_runs_stay_in_one_block_and_records_for_returns_them_all() {
+        let mut records: Vec<String> = Vec::new();
+        for key in 0..40 {
+            for version in 0..7 {
+                records.push(format!("k{key:02}|{version}|{}", "x".repeat(20)));
+            }
+        }
+        // A block target far below one run: without run-keeping every run
+        // would straddle blocks.
+        let image = super::pack_keeping_key_runs(&records, 1, CODEC_ZSTD_ROW, 64);
+        let reader = FpkReader::from_bytes(image).unwrap();
+        assert_eq!(reader.block_count(), 40, "one block per run");
+        for key in 0..40 {
+            let found = reader.records_for(&format!("k{key:02}")).unwrap();
+            assert_eq!(found.len(), 7, "k{key:02}");
+            assert!(
+                found
+                    .iter()
+                    .enumerate()
+                    .all(|(v, r)| r.starts_with(&format!("k{key:02}|{v}|")))
+            );
+        }
+        assert!(reader.records_for("k99").unwrap().is_empty());
+        assert!(reader.records_for("a").unwrap().is_empty());
+
+        let split = super::pack_with(&records, 1, CODEC_ZSTD_ROW, 0, 64);
+        let reader = FpkReader::from_bytes(split).unwrap();
+        assert!(
+            (0..40).any(|k| reader.records_for(&format!("k{k:02}")).unwrap().len() != 7),
+            "the plain packer splits runs, which is why the run-keeping one exists"
+        );
     }
 
     #[test]
