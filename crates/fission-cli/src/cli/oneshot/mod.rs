@@ -1055,6 +1055,7 @@ fn ground_truth_report_fields(report: &fission_dir::GroundTruthReport) -> serde_
             "unjustified_frame_runs": d.unjustified_frame_runs,
             "abi_violation_runs": d.abi_violation_runs,
             "prehir_skipped_runs": d.prehir_skipped_runs,
+            "budget_stopped_runs": d.budget_stopped_runs,
             // `null` when every run sits in exactly one bucket.
             "consistency_error": d.consistency_error(),
         }),
