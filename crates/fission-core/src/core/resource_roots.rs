@@ -602,6 +602,62 @@ mod resource_bundle_tests {
     }
 
     #[test]
+    fn a_kind_the_bundle_lacks_does_not_come_from_the_working_directory() {
+        let _guard = DETECT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        // A bundle with typeinfo only, and a working directory that looks like
+        // a checkout: `utils/signatures/{fid,die,patterns}` and a bare
+        // `signatures/fid/`, as could sit beside a sample being analysed.
+        let bundle = fission_util::tempdir::tempdir().unwrap();
+        fs::create_dir_all(bundle.path().join("signatures/typeinfo/win32")).unwrap();
+        let cwd = fission_util::tempdir::tempdir().unwrap();
+        for kind in ["fid", "die", "patterns", "typeinfo/win32"] {
+            let dir = cwd.path().join("utils/signatures").join(kind);
+            fs::create_dir_all(&dir).unwrap();
+        }
+        fs::create_dir_all(cwd.path().join("signatures/fid")).unwrap();
+        touch(
+            &cwd.path().join("utils/signatures/fid"),
+            &[
+                "planted.fn.fpk",
+                "fid_vs2019_x64.fidbf",
+                "fid_vs2019_x86.fidbf",
+            ],
+        );
+        touch(
+            &cwd.path().join("utils/signatures/die"),
+            &["pe_signatures.json"],
+        );
+        touch(
+            &cwd.path().join("utils/signatures/typeinfo/win32"),
+            &["windows_vs12_64.gdt"],
+        );
+
+        let previous = std::env::current_dir().unwrap();
+        set_cli_resource_bundle_root(Some(bundle.path().to_path_buf()));
+        std::env::set_current_dir(cwd.path()).unwrap();
+        let cfg = PathConfig::detect();
+        std::env::set_current_dir(previous).unwrap();
+        set_cli_resource_bundle_root(None);
+
+        assert_eq!(
+            cfg.signatures_base,
+            Some(bundle.path().join("signatures")),
+            "the explicit bundle resolves"
+        );
+        assert_eq!(cfg.fid_dir, None);
+        assert_eq!(cfg.die_dir, None);
+        assert_eq!(cfg.patterns_dir, None);
+        assert_eq!(cfg.get_fid_path(true, Some("windows")), None);
+        assert_eq!(cfg.find_fid_file("fid_vs2019_x64.fidbf"), None);
+        assert_eq!(cfg.get_die_signatures_path(), None);
+        assert!(
+            cfg.all_fid_database_paths().is_empty(),
+            "{:?}",
+            cfg.all_fid_database_paths()
+        );
+    }
+
+    #[test]
     fn env_fission_resource_root_selects_bundle() {
         let _guard = DETECT_LOCK.lock().expect("detect lock poisoned");
 
