@@ -1794,7 +1794,7 @@ fn collect_stmt_provenance(
 ) {
     for stmt in stmts {
         match stmt {
-            PreHirStmt::Assign { lhs, rhs } => match lhs {
+            PreHirStmt::Assign { lhs, rhs, .. } => match lhs {
                 PreHirLValue::Var(name) => {
                     *def_counts.entry(name.clone()).or_insert(0) += 1;
                     single_def.insert(name.clone(), rhs.clone());
@@ -1874,7 +1874,7 @@ fn collect_stmt_provenance(
             PreHirStmt::VaStart { va_list, .. } => {
                 mark_all_local_refs_escaped(va_list, directly_address_taken, directly_escaped);
             }
-            PreHirStmt::Return(Some(expr)) => {
+            PreHirStmt::Return(Some(expr), _) => {
                 mark_pointer_escape_from_stored_rhs(expr, directly_address_taken, directly_escaped);
                 collect_address_escapes_in_expr(
                     expr,
@@ -1883,7 +1883,7 @@ fn collect_stmt_provenance(
                     directly_escaped,
                 );
             }
-            PreHirStmt::Expr(expr) => {
+            PreHirStmt::Expr(expr, _) => {
                 collect_address_escapes_in_expr(
                     expr,
                     false,
@@ -1903,6 +1903,7 @@ fn collect_stmt_provenance(
                 cond,
                 then_body,
                 else_body,
+                ..
             } => {
                 collect_address_escapes_in_expr(
                     cond,
@@ -1927,7 +1928,7 @@ fn collect_stmt_provenance(
                     directly_escaped,
                 );
             }
-            PreHirStmt::While { cond, body } | PreHirStmt::DoWhile { body, cond } => {
+            PreHirStmt::While { cond, body, .. } | PreHirStmt::DoWhile { body, cond, .. } => {
                 collect_address_escapes_in_expr(
                     cond,
                     false,
@@ -1948,6 +1949,7 @@ fn collect_stmt_provenance(
                 cond,
                 update,
                 body,
+                ..
             } => {
                 if let Some(init) = init {
                     collect_stmt_provenance(
@@ -1990,6 +1992,7 @@ fn collect_stmt_provenance(
                 expr,
                 cases,
                 default,
+                ..
             } => {
                 collect_address_escapes_in_expr(
                     expr,
@@ -2018,7 +2021,7 @@ fn collect_stmt_provenance(
             }
             PreHirStmt::Label(_)
             | PreHirStmt::Goto(_)
-            | PreHirStmt::Return(None)
+            | PreHirStmt::Return(None, _)
             | PreHirStmt::Break
             | PreHirStmt::Continue => {}
         }
@@ -2314,12 +2317,12 @@ fn hash_stmts(h: &mut Fnv1a64, stmts: &[PreHirStmt]) {
     h.write_u32(stmts.len() as u32);
     for stmt in stmts {
         match stmt {
-            PreHirStmt::Assign { lhs, rhs } => {
+            PreHirStmt::Assign { lhs, rhs, .. } => {
                 h.write_u8(1);
                 hash_lvalue(h, lhs);
                 hash_expr(h, rhs);
             }
-            PreHirStmt::Expr(e) => {
+            PreHirStmt::Expr(e, _) => {
                 h.write_u8(2);
                 hash_expr(h, e);
             }
@@ -2339,6 +2342,7 @@ fn hash_stmts(h: &mut Fnv1a64, stmts: &[PreHirStmt]) {
                 expr,
                 cases,
                 default,
+                ..
             } => {
                 h.write_u8(5);
                 hash_expr(h, expr);
@@ -2356,18 +2360,19 @@ fn hash_stmts(h: &mut Fnv1a64, stmts: &[PreHirStmt]) {
                 cond,
                 then_body,
                 else_body,
+                ..
             } => {
                 h.write_u8(6);
                 hash_expr(h, cond);
                 hash_stmts(h, then_body);
                 hash_stmts(h, else_body);
             }
-            PreHirStmt::While { cond, body } => {
+            PreHirStmt::While { cond, body, .. } => {
                 h.write_u8(7);
                 hash_expr(h, cond);
                 hash_stmts(h, body);
             }
-            PreHirStmt::DoWhile { body, cond } => {
+            PreHirStmt::DoWhile { body, cond, .. } => {
                 h.write_u8(8);
                 hash_stmts(h, body);
                 hash_expr(h, cond);
@@ -2377,6 +2382,7 @@ fn hash_stmts(h: &mut Fnv1a64, stmts: &[PreHirStmt]) {
                 cond,
                 update,
                 body,
+                ..
             } => {
                 h.write_u8(9);
                 if let Some(s) = init {
@@ -2407,11 +2413,11 @@ fn hash_stmts(h: &mut Fnv1a64, stmts: &[PreHirStmt]) {
                 h.write_u8(11);
                 h.write_str(l);
             }
-            PreHirStmt::Return(Some(e)) => {
+            PreHirStmt::Return(Some(e), _) => {
                 h.write_u8(12);
                 hash_expr(h, e);
             }
-            PreHirStmt::Return(None) => h.write_u8(13),
+            PreHirStmt::Return(None, _) => h.write_u8(13),
             PreHirStmt::Break => h.write_u8(14),
             PreHirStmt::Continue => h.write_u8(15),
         }

@@ -59,6 +59,7 @@ pub fn try_lower_short_circuit_and(
 ) -> Result<Option<(PreHirStmt, usize)>, MlilPreviewError> {
     let diag = structuring_diag_enabled();
     let mut conds = Vec::new();
+    let mut chain_origin = fission_midend_core::ir::StmtOrigin::NONE;
     let mut current_idx = idx;
     let mut join_idx: Option<usize> = None;
     let mut first_prefix: Vec<PreHirStmt> = Vec::new();
@@ -91,10 +92,12 @@ pub fn try_lower_short_circuit_and(
             cond,
             true_target,
             false_target,
+            origin,
         } = host.lower_block_terminator(current_idx)?
         else {
             return Ok(None);
         };
+        chain_origin = chain_origin.or(origin);
         let Some(cond) = fold_checked_condition_prefix(host, current_idx, &chain_prefix, cond)?
         else {
             return Ok(None);
@@ -142,6 +145,7 @@ pub fn try_lower_short_circuit_and(
         host.bump_condition_fold_and(conds.len() - 1);
 
         let stmt = PreHirStmt::If {
+            origin: chain_origin,
             cond: simplify_logical_expr(fold_logical_chain(conds, PreHirBinaryOp::LogicalAnd)),
             then_body,
             else_body: std::rc::Rc::new(Vec::new()),
@@ -167,6 +171,7 @@ pub fn try_lower_short_circuit_and_else(
 ) -> Result<Option<(PreHirStmt, usize)>, MlilPreviewError> {
     let diag = structuring_diag_enabled();
     let mut conds = Vec::new();
+    let mut chain_origin = fission_midend_core::ir::StmtOrigin::NONE;
     let mut current_idx = idx;
     let mut else_idx: Option<usize> = None;
     let mut first_prefix: Vec<PreHirStmt> = Vec::new();
@@ -195,10 +200,12 @@ pub fn try_lower_short_circuit_and_else(
             cond,
             true_target,
             false_target,
+            origin,
         } = host.lower_block_terminator(current_idx)?
         else {
             return Ok(None);
         };
+        chain_origin = chain_origin.or(origin);
         let Some(cond) = fold_checked_condition_prefix(host, current_idx, &chain_prefix, cond)?
         else {
             return Ok(None);
@@ -255,6 +262,7 @@ pub fn try_lower_short_circuit_and_else(
         host.bump_condition_fold_and(conds.len() - 1);
 
         let stmt = PreHirStmt::If {
+            origin: chain_origin,
             cond: simplify_logical_expr(fold_logical_chain(conds, PreHirBinaryOp::LogicalAnd)),
             then_body,
             else_body,
@@ -290,6 +298,7 @@ pub fn try_lower_short_circuit_or(
         cond,
         true_target,
         false_target,
+        origin,
     } = host.lower_block_terminator(idx)?
     else {
         return Ok(None);
@@ -340,6 +349,7 @@ pub fn try_lower_short_circuit_or(
                 };
 
                 let stmt = PreHirStmt::If {
+                    origin,
                     cond: conds[0].clone(),
                     then_body,
                     else_body: std::rc::Rc::new(Vec::new()),
@@ -379,6 +389,7 @@ pub fn try_lower_short_circuit_or(
 
             host.bump_condition_fold_or(conds.len() - 1);
             let stmt = PreHirStmt::If {
+                origin,
                 cond: simplify_logical_expr(fold_logical_chain(conds, PreHirBinaryOp::LogicalOr)),
                 then_body,
                 else_body: std::rc::Rc::new(Vec::new()),
@@ -1015,7 +1026,7 @@ mod tests {
             _evidence: fission_midend_core::ir::UnsupportedControlEvidence,
             _target_expr: Option<PreHirExpr>,
         ) -> PreHirStmt {
-            PreHirStmt::Return(None)
+            PreHirStmt::Return(None, Default::default())
         }
     }
 
@@ -1055,6 +1066,7 @@ mod tests {
 
     fn assign_var(name: &str, rhs: PreHirExpr) -> PreHirStmt {
         PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var(name.to_string()),
             rhs,
         }
@@ -1074,17 +1086,19 @@ mod tests {
         )];
         let terminators = vec![
             LoweredTerminator::Cond {
+                origin: Default::default(),
                 cond: eqz(var("p")),
                 true_target: 0x1030,
                 false_target: Some(0x1010),
             },
             LoweredTerminator::Cond {
+                origin: Default::default(),
                 cond: eqz(var("eax")),
                 true_target: 0x1030,
                 false_target: Some(0x1020),
             },
             LoweredTerminator::Fallthrough(Some(0x1030)),
-            LoweredTerminator::Return(Some(var("eax"))),
+            LoweredTerminator::Return(Some(var("eax")), Default::default()),
         ];
         // Live in then_body (block 2)
         let mut live_in_then = MockShortCircuitHost::new(
@@ -1093,8 +1107,8 @@ mod tests {
             vec![
                 Vec::new(),
                 prefix.clone(),
-                vec![PreHirStmt::Return(Some(var("eax")))],
-                vec![PreHirStmt::Return(None)],
+                vec![PreHirStmt::Return(Some(var("eax")), Default::default())],
+                vec![PreHirStmt::Return(None, Default::default())],
             ],
             terminators.clone(),
             std::collections::BTreeMap::new(),
@@ -1130,13 +1144,13 @@ mod tests {
                 Vec::new(),
                 prefix,
                 vec![assign_var("out", PreHirExpr::Const(1, NirType::Bool))],
-                vec![PreHirStmt::Return(None)],
+                vec![PreHirStmt::Return(None, Default::default())],
             ],
             vec![
                 terminators[0].clone(),
                 terminators[1].clone(),
                 terminators[2].clone(),
-                LoweredTerminator::Return(None),
+                LoweredTerminator::Return(None, Default::default()),
             ],
             std::collections::BTreeMap::new(),
         );
@@ -1174,18 +1188,20 @@ mod tests {
             ],
             vec![
                 LoweredTerminator::Cond {
+                    origin: Default::default(),
                     cond: eqz(var("p")),
                     true_target: 0x1030,
                     false_target: Some(0x1010),
                 },
                 LoweredTerminator::Cond {
+                    origin: Default::default(),
                     cond: eqz(var("t")),
                     true_target: 0x1030,
                     false_target: Some(0x1020),
                 },
                 LoweredTerminator::Fallthrough(Some(0x1040)),
                 LoweredTerminator::Goto(0x1040),
-                LoweredTerminator::Return(None),
+                LoweredTerminator::Return(None, Default::default()),
             ],
             shared,
         );
@@ -1210,18 +1226,20 @@ mod tests {
             ],
             vec![
                 LoweredTerminator::Cond {
+                    origin: Default::default(),
                     cond: nz(var("a")),
                     true_target: 0x1030,
                     false_target: Some(0x1010),
                 },
                 LoweredTerminator::Cond {
+                    origin: Default::default(),
                     cond: nz(var("t")),
                     true_target: 0x1030,
                     false_target: Some(0x1020),
                 },
                 LoweredTerminator::Fallthrough(Some(0x1040)),
                 LoweredTerminator::Goto(0x1040),
-                LoweredTerminator::Return(None),
+                LoweredTerminator::Return(None, Default::default()),
             ],
             shared_or,
         );

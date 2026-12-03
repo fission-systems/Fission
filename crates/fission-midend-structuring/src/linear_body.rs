@@ -206,12 +206,14 @@ pub fn lower_linear_body_with_depth_detailed(
                 cond,
                 true_target,
                 false_target,
+                origin,
             } = terminator
         {
             let tail_lowering = lower_conditional_tail(
                 host,
                 idx,
                 cond,
+                origin,
                 true_target,
                 false_target,
                 exit,
@@ -243,8 +245,8 @@ pub fn lower_linear_body_with_depth_detailed(
 
         body.extend(host.lower_block_stmts(idx)?);
         match terminator {
-            LoweredTerminator::Return(expr) => {
-                body.push(PreHirStmt::Return(expr));
+            LoweredTerminator::Return(expr, origin) => {
+                body.push(PreHirStmt::Return(expr, origin));
                 return Ok(LinearBodyLoweringOutcome::Lowered((Rc::new(body), idx + 1)));
             }
             LoweredTerminator::Fallthrough(Some(target)) | LoweredTerminator::Goto(target) => {
@@ -257,7 +259,10 @@ pub fn lower_linear_body_with_depth_detailed(
                     if let Some(expr) =
                         host.lower_return_join_expr_for_predecessor(idx, next_idx)?
                     {
-                        body.push(PreHirStmt::Return(Some(expr)));
+                        body.push(PreHirStmt::Return(
+                            Some(expr),
+                            host.block_terminator_origin(next_idx),
+                        ));
                     }
                     return Ok(LinearBodyLoweringOutcome::Lowered((
                         Rc::new(body),
@@ -308,11 +313,13 @@ pub fn lower_linear_body_with_depth_detailed(
                 cond,
                 true_target,
                 false_target,
+                origin,
             } => {
                 let tail_lowering = lower_conditional_tail(
                     host,
                     idx,
                     cond,
+                    origin,
                     true_target,
                     false_target,
                     exit,
@@ -514,7 +521,7 @@ pub fn linear_exit_from(
         return Ok(None);
     }
     match host.lower_block_terminator(idx)? {
-        LoweredTerminator::Return(_) => Ok(Some(LinearExit::Return)),
+        LoweredTerminator::Return(_, _) => Ok(Some(LinearExit::Return)),
         LoweredTerminator::Fallthrough(Some(target)) | LoweredTerminator::Goto(target) => {
             let Some(next_idx) = host.find_block_index_by_address(target) else {
                 return Ok(None);
@@ -660,6 +667,7 @@ pub fn lower_conditional_tail(
     host: &mut impl StructuringHost,
     origin_idx: usize,
     cond: PreHirExpr,
+    origin: fission_midend_core::ir::StmtOrigin,
     true_target: u64,
     false_target: Option<u64>,
     exit: LinearExit,
@@ -740,6 +748,7 @@ pub fn lower_conditional_tail(
         {
             return Ok(ConditionalTailLoweringResult::Lowered((
                 PreHirStmt::If {
+                    origin,
                     cond: negate_expr(cond.clone()),
                     then_body: false_body,
                     else_body: Rc::new(Vec::new()),
@@ -761,6 +770,7 @@ pub fn lower_conditional_tail(
         {
             return Ok(ConditionalTailLoweringResult::Lowered((
                 PreHirStmt::If {
+                    origin,
                     cond: cond.clone(),
                     then_body: true_body,
                     else_body: Rc::new(Vec::new()),
@@ -829,6 +839,7 @@ pub fn lower_conditional_tail(
                         )? {
                             LinearBodyLoweringOutcome::Lowered((shared_tail_body, shared_skip)) => {
                                 let mut block_stmts = vec![PreHirStmt::If {
+                                    origin,
                                     cond: cond.clone(),
                                     then_body,
                                     else_body,
@@ -895,6 +906,7 @@ pub fn lower_conditional_tail(
                 };
                 Ok(ConditionalTailLoweringResult::Lowered((
                     PreHirStmt::If {
+                        origin,
                         cond,
                         then_body,
                         else_body,

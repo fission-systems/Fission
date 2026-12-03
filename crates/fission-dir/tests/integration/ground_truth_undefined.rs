@@ -83,7 +83,7 @@ fn only_the_decompiled_side_reading_garbage_differs() {
             .iter_mut()
             .rev()
             .find_map(|stmt| match stmt {
-                HirStmt::Return(Some(expr)) => Some(expr),
+                HirStmt::Return(Some(expr), _) => Some(expr),
                 _ => None,
             })
             .expect("a return");

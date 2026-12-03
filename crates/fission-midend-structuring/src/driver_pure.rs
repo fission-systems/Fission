@@ -22,14 +22,14 @@ pub fn is_switch_scaffold_stmt(stmt: &PreHirStmt) -> bool {
         PreHirStmt::Block(body) => body.iter().all(is_switch_scaffold_stmt),
         PreHirStmt::Label(_)
         | PreHirStmt::Assign { .. }
-        | PreHirStmt::Expr(_)
+        | PreHirStmt::Expr(_, _)
         | PreHirStmt::VaStart { .. }
         | PreHirStmt::If { .. }
         | PreHirStmt::Switch { .. }
         | PreHirStmt::While { .. }
         | PreHirStmt::DoWhile { .. }
         | PreHirStmt::For { .. }
-        | PreHirStmt::Return(_)
+        | PreHirStmt::Return(_, _)
         | PreHirStmt::Break
         | PreHirStmt::Continue => false,
     }
@@ -55,11 +55,11 @@ pub fn region_kind_for_stmt(stmt: &PreHirStmt) -> Option<RegionKind> {
         }
         PreHirStmt::Block(_) => Some(RegionKind::Sequence),
         PreHirStmt::Assign { .. }
-        | PreHirStmt::Expr(_)
+        | PreHirStmt::Expr(_, _)
         | PreHirStmt::VaStart { .. }
         | PreHirStmt::Label(_)
         | PreHirStmt::Goto(_)
-        | PreHirStmt::Return(_)
+        | PreHirStmt::Return(_, _)
         | PreHirStmt::Break
         | PreHirStmt::Continue => None,
     }
@@ -74,11 +74,11 @@ pub fn region_selector_or_condition(stmt: &PreHirStmt) -> Option<String> {
         PreHirStmt::For { cond, .. } => cond.as_ref().map(format_expr_key),
         PreHirStmt::Block(_)
         | PreHirStmt::Assign { .. }
-        | PreHirStmt::Expr(_)
+        | PreHirStmt::Expr(_, _)
         | PreHirStmt::VaStart { .. }
         | PreHirStmt::Label(_)
         | PreHirStmt::Goto(_)
-        | PreHirStmt::Return(_)
+        | PreHirStmt::Return(_, _)
         | PreHirStmt::Break
         | PreHirStmt::Continue => None,
     }

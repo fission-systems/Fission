@@ -77,7 +77,9 @@ fn nested_fallthrough_removal(
                 cond,
                 then_body,
                 else_body,
+                origin,
             } => PreHirStmt::If {
+                origin,
                 cond,
                 then_body: std::rc::Rc::new(nested_fallthrough_removal(
                     then_body.as_ref().clone(),
@@ -90,7 +92,8 @@ fn nested_fallthrough_removal(
                     changed,
                 )),
             },
-            PreHirStmt::While { cond, body } => PreHirStmt::While {
+            PreHirStmt::While { cond, body, origin } => PreHirStmt::While {
+                origin,
                 cond,
                 body: std::rc::Rc::new(nested_fallthrough_removal(
                     body.as_ref().clone(),
@@ -98,7 +101,8 @@ fn nested_fallthrough_removal(
                     changed,
                 )),
             },
-            PreHirStmt::DoWhile { body, cond } => PreHirStmt::DoWhile {
+            PreHirStmt::DoWhile { body, cond, origin } => PreHirStmt::DoWhile {
+                origin,
                 body: std::rc::Rc::new(nested_fallthrough_removal(
                     body.as_ref().clone(),
                     None,
@@ -111,7 +115,9 @@ fn nested_fallthrough_removal(
                 cond,
                 update,
                 body,
+                origin,
             } => PreHirStmt::For {
+                origin,
                 init,
                 cond,
                 update,
@@ -125,7 +131,9 @@ fn nested_fallthrough_removal(
                 expr,
                 cases,
                 default,
+                origin,
             } => PreHirStmt::Switch {
+                origin,
                 expr,
                 cases: cases
                     .into_iter()
@@ -279,6 +287,7 @@ fn enters_unconditionally_at(stmt: &PreHirStmt, label: &str) -> bool {
         PreHirStmt::While {
             cond: PreHirExpr::Const(value, _),
             body,
+            ..
         } => *value != 0 && body_starts_at(body),
         _ => false,
     }
@@ -365,6 +374,7 @@ fn cond_goto_inversion(stmts: Vec<PreHirStmt>, changed: &mut bool) -> Vec<PreHir
             cond,
             then_body,
             else_body,
+            ..
         } = &stmts[i]
         {
             if else_body.is_empty() {
@@ -375,7 +385,7 @@ fn cond_goto_inversion(stmts: Vec<PreHirStmt>, changed: &mut bool) -> Vec<PreHir
                             if goto_label == label && ref_counts.get(label).copied() == Some(1) {
                                 *changed = true;
                                 if expr_has_call_or_load(cond) {
-                                    out.push(PreHirStmt::Expr(cond.clone()));
+                                    out.push(PreHirStmt::Expr(cond.clone(), Default::default()));
                                 }
                                 i += 2;
                                 continue;
@@ -419,6 +429,8 @@ fn guard_clause_promotion(stmts: Vec<PreHirStmt>, changed: &mut bool) -> Vec<Pre
             cond,
             then_body,
             else_body,
+            origin,
+            ..
         } = &stmts[i]
         {
             if else_body.is_empty() {
@@ -446,6 +458,7 @@ fn guard_clause_promotion(stmts: Vec<PreHirStmt>, changed: &mut bool) -> Vec<Pre
                             if !stmts_may_fall_through(code) && is_promotable_guard_tail(&tail) {
                                 *changed = true;
                                 out.push(PreHirStmt::If {
+                                    origin: *origin,
                                     cond: cond.clone(),
                                     then_body: std::rc::Rc::new(tail),
                                     else_body: std::rc::Rc::new(Vec::new()),
@@ -487,9 +500,10 @@ fn stmts_may_fall_through(stmts: &[PreHirStmt]) -> bool {
 
 fn stmt_may_fall_through(stmt: &PreHirStmt) -> bool {
     match stmt {
-        PreHirStmt::Return(_) | PreHirStmt::Goto(_) | PreHirStmt::Break | PreHirStmt::Continue => {
-            false
-        }
+        PreHirStmt::Return(_, _)
+        | PreHirStmt::Goto(_)
+        | PreHirStmt::Break
+        | PreHirStmt::Continue => false,
         PreHirStmt::Block(body) => stmts_may_fall_through(body),
         PreHirStmt::If {
             then_body,
@@ -503,6 +517,7 @@ fn stmt_may_fall_through(stmt: &PreHirStmt) -> bool {
         PreHirStmt::While {
             cond: PreHirExpr::Const(v, _),
             body,
+            ..
         } if *v != 0 => loop_body_has_reachable_break(body),
         // Anything else (a non-infinite `While`, `DoWhile`, `For`, `Switch`,
         // or a plain statement) is conservatively assumed fall-through.
@@ -539,13 +554,13 @@ fn is_promotable_guard_tail(tail: &[PreHirStmt]) -> bool {
     }
     // Last statement must be a Return.
     let last = &tail[tail.len() - 1];
-    if !matches!(last, PreHirStmt::Return(_)) {
+    if !matches!(last, PreHirStmt::Return(_, _)) {
         return false;
     }
     // All preceding statements must be simple assignments or expressions.
     tail[..tail.len() - 1]
         .iter()
-        .all(|s| matches!(s, PreHirStmt::Assign { .. } | PreHirStmt::Expr(_)))
+        .all(|s| matches!(s, PreHirStmt::Assign { .. } | PreHirStmt::Expr(_, _)))
 }
 
 /// Apply `goto_elim_pass` to fixpoint (convergence when no rule fires).
@@ -577,16 +592,20 @@ mod loop_entry_jump_tests {
     use super::*;
 
     fn effect(n: i64) -> PreHirStmt {
-        PreHirStmt::Expr(PreHirExpr::Call {
-            origin: None,
-            target: format!("effect{n}"),
-            args: Vec::new(),
-            ty: NirType::Unknown,
-        })
+        PreHirStmt::Expr(
+            PreHirExpr::Call {
+                origin: None,
+                target: format!("effect{n}"),
+                args: Vec::new(),
+                ty: NirType::Unknown,
+            },
+            Default::default(),
+        )
     }
 
     fn loop_from(label: &str, cond: PreHirExpr) -> PreHirStmt {
         PreHirStmt::While {
+            origin: Default::default(),
             cond,
             body: std::rc::Rc::new(vec![
                 PreHirStmt::Label(label.to_string()),

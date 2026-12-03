@@ -50,7 +50,7 @@ pub fn prune_unreachable_after_terminal(
 fn is_unconditional_terminal(stmt: &PreHirStmt) -> bool {
     matches!(
         stmt,
-        PreHirStmt::Return(_) | PreHirStmt::Goto(_) | PreHirStmt::Break | PreHirStmt::Continue
+        PreHirStmt::Return(_, _) | PreHirStmt::Goto(_) | PreHirStmt::Break | PreHirStmt::Continue
     )
 }
 
@@ -87,8 +87,8 @@ fn stmt_contains_referenced_label(stmt: &PreHirStmt, referenced_labels: &HashSet
         }
         PreHirStmt::Assign { .. }
         | PreHirStmt::VaStart { .. }
-        | PreHirStmt::Expr(_)
-        | PreHirStmt::Return(_)
+        | PreHirStmt::Expr(_, _)
+        | PreHirStmt::Return(_, _)
         | PreHirStmt::Goto(_)
         | PreHirStmt::Break
         | PreHirStmt::Continue => false,
@@ -108,6 +108,8 @@ pub fn simplify_empty_and_constant_ifs(
                 cond,
                 then_body,
                 else_body,
+                origin,
+                ..
             } => {
                 let constant = match &cond {
                     PreHirExpr::Const(value, _) => Some(*value != 0),
@@ -137,6 +139,7 @@ pub fn simplify_empty_and_constant_ifs(
                         continue;
                     }
                     rewritten.push(PreHirStmt::If {
+                        origin,
                         cond,
                         then_body,
                         else_body,
@@ -147,7 +150,7 @@ pub fn simplify_empty_and_constant_ifs(
                 if then_body.is_empty() && else_body.is_empty() {
                     changed = true;
                     if expr_has_side_effects(&cond) {
-                        rewritten.push(PreHirStmt::Expr(cond));
+                        rewritten.push(PreHirStmt::Expr(cond, Default::default()));
                     }
                     continue;
                 }
@@ -155,6 +158,7 @@ pub fn simplify_empty_and_constant_ifs(
                 if then_body.is_empty() && !else_body.is_empty() {
                     changed = true;
                     rewritten.push(PreHirStmt::If {
+                        origin,
                         cond: negate_expr(cond),
                         then_body: else_body,
                         else_body: Vec::new().into(),
@@ -163,6 +167,7 @@ pub fn simplify_empty_and_constant_ifs(
                 }
 
                 rewritten.push(PreHirStmt::If {
+                    origin,
                     cond,
                     then_body,
                     else_body,
@@ -247,10 +252,10 @@ pub fn simplify_empty_and_constant_ifs_recursive(
             }
             PreHirStmt::Assign { .. }
             | PreHirStmt::VaStart { .. }
-            | PreHirStmt::Expr(_)
+            | PreHirStmt::Expr(_, _)
             | PreHirStmt::Label(_)
             | PreHirStmt::Goto(_)
-            | PreHirStmt::Return(_)
+            | PreHirStmt::Return(_, _)
             | PreHirStmt::Break
             | PreHirStmt::Continue => {}
         }
@@ -276,6 +281,7 @@ pub fn simplify_fallthrough_edges(stmts: &mut Vec<PreHirStmt>) -> bool {
                 cond,
                 then_body,
                 else_body,
+                ..
             } if next_label
                 .as_deref()
                 .is_some_and(|label| matches_single_goto(&then_body, label))
@@ -283,13 +289,14 @@ pub fn simplify_fallthrough_edges(stmts: &mut Vec<PreHirStmt>) -> bool {
             {
                 changed = true;
                 if expr_has_side_effects(&cond) {
-                    rewritten.push(PreHirStmt::Expr(cond));
+                    rewritten.push(PreHirStmt::Expr(cond, Default::default()));
                 }
             }
             PreHirStmt::If {
                 cond,
                 then_body,
                 else_body,
+                ..
             } if next_label
                 .as_deref()
                 .is_some_and(|label| matches_single_goto(&else_body, label))
@@ -297,13 +304,15 @@ pub fn simplify_fallthrough_edges(stmts: &mut Vec<PreHirStmt>) -> bool {
             {
                 changed = true;
                 if expr_has_side_effects(&cond) {
-                    rewritten.push(PreHirStmt::Expr(cond));
+                    rewritten.push(PreHirStmt::Expr(cond, Default::default()));
                 }
             }
             PreHirStmt::If {
                 cond,
                 then_body,
                 else_body,
+                origin,
+                ..
             } => {
                 let then_target = single_goto_target(&then_body);
                 let else_target = single_goto_target(&else_body);
@@ -314,7 +323,7 @@ pub fn simplify_fallthrough_edges(stmts: &mut Vec<PreHirStmt>) -> bool {
                     {
                         changed = true;
                         if expr_has_side_effects(&cond) {
-                            rewritten.push(PreHirStmt::Expr(cond));
+                            rewritten.push(PreHirStmt::Expr(cond, Default::default()));
                         }
                     }
                     (Some(_next), Some(then_target), Some(else_target))
@@ -322,13 +331,14 @@ pub fn simplify_fallthrough_edges(stmts: &mut Vec<PreHirStmt>) -> bool {
                     {
                         changed = true;
                         if expr_has_side_effects(&cond) {
-                            rewritten.push(PreHirStmt::Expr(cond));
+                            rewritten.push(PreHirStmt::Expr(cond, Default::default()));
                         }
                         rewritten.push(PreHirStmt::Goto(then_target.to_string()));
                     }
                     (Some(next), Some(then_target), Some(else_target)) if then_target == next => {
                         changed = true;
                         rewritten.push(PreHirStmt::If {
+                            origin,
                             cond: negate_expr(cond),
                             then_body: vec![PreHirStmt::Goto(else_target.to_string())].into(),
                             else_body: Vec::new().into(),
@@ -337,12 +347,14 @@ pub fn simplify_fallthrough_edges(stmts: &mut Vec<PreHirStmt>) -> bool {
                     (Some(next), Some(then_target), Some(else_target)) if else_target == next => {
                         changed = true;
                         rewritten.push(PreHirStmt::If {
+                            origin,
                             cond,
                             then_body: vec![PreHirStmt::Goto(then_target.to_string())].into(),
                             else_body: Vec::new().into(),
                         });
                     }
                     _ => rewritten.push(PreHirStmt::If {
+                        origin,
                         cond,
                         then_body,
                         else_body,
@@ -410,7 +422,7 @@ pub fn fuse_single_predecessor_boundaries(stmts: &mut Vec<PreHirStmt>) -> bool {
         }
 
         let fused_segment: Vec<PreHirStmt> = stmts.drain(idx + 1..label_idx).collect();
-        let PreHirStmt::If { cond, .. } = &stmts[idx] else {
+        let PreHirStmt::If { cond, origin, .. } = &stmts[idx] else {
             unreachable!("lone_goto_guard only accepts an `if`");
         };
         let cond = if negate {
@@ -419,6 +431,7 @@ pub fn fuse_single_predecessor_boundaries(stmts: &mut Vec<PreHirStmt>) -> bool {
             cond.clone()
         };
         stmts[idx] = PreHirStmt::If {
+            origin: *origin,
             cond,
             then_body: fused_segment.into(),
             else_body: Vec::new().into(),
@@ -457,9 +470,9 @@ fn stmt_is_fuseable_linear(stmt: &PreHirStmt) -> bool {
         // Return is linear for if-goto inversion: the statements between
         // `if (c) goto L;` and `L:` may include early returns (saturating_add).
         PreHirStmt::Assign { .. }
-        | PreHirStmt::Expr(_)
+        | PreHirStmt::Expr(_, _)
         | PreHirStmt::VaStart { .. }
-        | PreHirStmt::Return(_) => true,
+        | PreHirStmt::Return(_, _) => true,
         PreHirStmt::Block(body) => stmts_are_fuseable_linear_segment(body),
         PreHirStmt::If {
             then_body,
@@ -490,11 +503,13 @@ pub fn promote_guarded_jump_target_tail(stmts: &mut Vec<PreHirStmt>) -> bool {
                 cond: first_cond,
                 then_body: first_then,
                 else_body: first_else,
+                ..
             },
             PreHirStmt::If {
                 cond: second_cond,
                 then_body: second_then,
                 else_body: second_else,
+                ..
             },
         ) = (&stmts[idx], &stmts[idx + 1])
         else {
@@ -545,6 +560,7 @@ pub fn promote_guarded_jump_target_tail(stmts: &mut Vec<PreHirStmt>) -> bool {
             PreHirBinaryOp::LogicalOr,
         );
         stmts[idx] = PreHirStmt::If {
+            origin: stmts[idx].origin(),
             cond: combined_cond,
             then_body: body_segment.into(),
             else_body: Vec::new().into(),
@@ -589,6 +605,7 @@ pub fn collapse_common_exit_guard_chain(stmts: &mut Vec<PreHirStmt>) -> bool {
         let guarded_body = stmts[idx + guard_count..exit_idx].to_vec();
         let exit_cond = simplify_logical_expr(fold_logical_chain(conds, PreHirBinaryOp::LogicalOr));
         stmts[idx] = PreHirStmt::If {
+            origin: stmts[idx].origin(),
             cond: negate_expr(exit_cond),
             then_body: guarded_body.into(),
             else_body: Vec::new().into(),
@@ -614,6 +631,7 @@ fn common_exit_guard_chain(
             cond,
             then_body,
             else_body,
+            ..
         } = stmt
         else {
             break;
@@ -683,7 +701,7 @@ fn should_preserve_unreferenced_leading_labels(stmts: &[PreHirStmt]) -> bool {
         .position(|stmt| !matches!(stmt, PreHirStmt::Label(_)));
     match first_non_label {
         None => true,
-        Some(idx) => matches!(stmts.get(idx..), Some([PreHirStmt::Return(_)])),
+        Some(idx) => matches!(stmts.get(idx..), Some([PreHirStmt::Return(_, _)])),
     }
 }
 
@@ -940,6 +958,7 @@ fn guarded_infinite_loop_entry_label(stmt: &PreHirStmt) -> Option<&str> {
     let PreHirStmt::While {
         cond: PreHirExpr::Const(value, _),
         body,
+        ..
     } = solitary_while
     else {
         return None;

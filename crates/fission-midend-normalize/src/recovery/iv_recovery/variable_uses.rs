@@ -4,25 +4,25 @@ use crate::prelude::*;
 
 pub(super) fn count_var_uses_in_stmt(stmt: &PreHirStmt, name: &str) -> usize {
     match stmt {
-        PreHirStmt::Assign { lhs, rhs } => {
+        PreHirStmt::Assign { lhs, rhs, .. } => {
             count_var_uses_in_lvalue(lhs, name) + count_var_uses(rhs, name)
         }
-        PreHirStmt::VaStart { va_list, .. } | PreHirStmt::Expr(va_list) => {
+        PreHirStmt::VaStart { va_list, .. } | PreHirStmt::Expr(va_list, _) => {
             count_var_uses(va_list, name)
         }
-        PreHirStmt::Return(Some(expr)) => count_var_uses(expr, name),
+        PreHirStmt::Return(Some(expr), _) => count_var_uses(expr, name),
         PreHirStmt::Block(body) => body
             .iter()
             .map(|stmt| count_var_uses_in_stmt(stmt, name))
             .sum(),
-        PreHirStmt::While { cond, body } => {
+        PreHirStmt::While { cond, body, .. } => {
             count_var_uses(cond, name)
                 + body
                     .iter()
                     .map(|stmt| count_var_uses_in_stmt(stmt, name))
                     .sum::<usize>()
         }
-        PreHirStmt::DoWhile { body, cond } => {
+        PreHirStmt::DoWhile { body, cond, .. } => {
             body.iter()
                 .map(|stmt| count_var_uses_in_stmt(stmt, name))
                 .sum::<usize>()
@@ -33,6 +33,7 @@ pub(super) fn count_var_uses_in_stmt(stmt: &PreHirStmt, name: &str) -> usize {
             cond,
             update,
             body,
+            ..
         } => {
             init.as_deref()
                 .map_or(0, |stmt| count_var_uses_in_stmt(stmt, name))
@@ -49,6 +50,7 @@ pub(super) fn count_var_uses_in_stmt(stmt: &PreHirStmt, name: &str) -> usize {
             cond,
             then_body,
             else_body,
+            ..
         } => {
             count_var_uses(cond, name)
                 + then_body
@@ -64,6 +66,7 @@ pub(super) fn count_var_uses_in_stmt(stmt: &PreHirStmt, name: &str) -> usize {
             expr,
             cases,
             default,
+            ..
         } => {
             count_var_uses(expr, name)
                 + cases
@@ -80,7 +83,7 @@ pub(super) fn count_var_uses_in_stmt(stmt: &PreHirStmt, name: &str) -> usize {
                     .map(|stmt| count_var_uses_in_stmt(stmt, name))
                     .sum::<usize>()
         }
-        PreHirStmt::Return(None)
+        PreHirStmt::Return(None, _)
         | PreHirStmt::Label(_)
         | PreHirStmt::Goto(_)
         | PreHirStmt::Break
@@ -149,16 +152,18 @@ fn collect_names_in_lvalue(lhs: &PreHirLValue, out: &mut HashSet<String>) {
 
 fn collect_names_in_stmt(stmt: &PreHirStmt, out: &mut HashSet<String>) {
     match stmt {
-        PreHirStmt::Assign { lhs, rhs } => {
+        PreHirStmt::Assign { lhs, rhs, .. } => {
             collect_names_in_lvalue(lhs, out);
             expr_vars(rhs, out);
         }
-        PreHirStmt::VaStart { va_list, .. } | PreHirStmt::Expr(va_list) => expr_vars(va_list, out),
-        PreHirStmt::Return(Some(expr)) => expr_vars(expr, out),
+        PreHirStmt::VaStart { va_list, .. } | PreHirStmt::Expr(va_list, _) => {
+            expr_vars(va_list, out)
+        }
+        PreHirStmt::Return(Some(expr), _) => expr_vars(expr, out),
         PreHirStmt::Block(body) | PreHirStmt::While { body, .. } => {
             collect_names_in_stmts(body, out);
         }
-        PreHirStmt::DoWhile { body, cond } => {
+        PreHirStmt::DoWhile { body, cond, .. } => {
             collect_names_in_stmts(body, out);
             expr_vars(cond, out);
         }
@@ -167,6 +172,7 @@ fn collect_names_in_stmt(stmt: &PreHirStmt, out: &mut HashSet<String>) {
             cond,
             update,
             body,
+            ..
         } => {
             if let Some(init) = init {
                 collect_names_in_stmt(init, out);
@@ -183,6 +189,7 @@ fn collect_names_in_stmt(stmt: &PreHirStmt, out: &mut HashSet<String>) {
             cond,
             then_body,
             else_body,
+            ..
         } => {
             expr_vars(cond, out);
             collect_names_in_stmts(then_body, out);
@@ -192,6 +199,7 @@ fn collect_names_in_stmt(stmt: &PreHirStmt, out: &mut HashSet<String>) {
             expr,
             cases,
             default,
+            ..
         } => {
             expr_vars(expr, out);
             for case in cases {
@@ -199,7 +207,7 @@ fn collect_names_in_stmt(stmt: &PreHirStmt, out: &mut HashSet<String>) {
             }
             collect_names_in_stmts(default, out);
         }
-        PreHirStmt::Return(None)
+        PreHirStmt::Return(None, _)
         | PreHirStmt::Label(_)
         | PreHirStmt::Goto(_)
         | PreHirStmt::Break

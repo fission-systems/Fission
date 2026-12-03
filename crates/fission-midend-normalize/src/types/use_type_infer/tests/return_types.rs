@@ -4,15 +4,18 @@ use crate::prelude::*;
 
 #[test]
 fn unknown_call_only_value_returns_promote_native_word_return_type() {
-    let body = vec![PreHirStmt::Return(Some(PreHirExpr::Call {
-        origin: None,
-        target: "param_1".to_owned(),
-        args: vec![
-            PreHirExpr::Var("param_2".to_owned()),
-            PreHirExpr::Var("param_3".to_owned()),
-        ],
-        ty: NirType::Unknown,
-    }))];
+    let body = vec![PreHirStmt::Return(
+        Some(PreHirExpr::Call {
+            origin: None,
+            target: "param_1".to_owned(),
+            args: vec![
+                PreHirExpr::Var("param_2".to_owned()),
+                PreHirExpr::Var("param_3".to_owned()),
+            ],
+            ty: NirType::Unknown,
+        }),
+        Default::default(),
+    )];
     let mut func = make_func(Vec::new(), body, NirType::Unknown);
     func.is_64bit = false;
 
@@ -29,17 +32,22 @@ fn unknown_call_only_value_returns_promote_native_word_return_type() {
 #[test]
 fn unknown_call_return_promotion_requires_all_value_returns_to_be_calls() {
     let body = vec![PreHirStmt::If {
+        origin: Default::default(),
         cond: PreHirExpr::Var("flag".to_owned()),
-        then_body: vec![PreHirStmt::Return(Some(PreHirExpr::Call {
-            origin: None,
-            target: "param_1".to_owned(),
-            args: Vec::new(),
-            ty: NirType::Unknown,
-        }))]
+        then_body: vec![PreHirStmt::Return(
+            Some(PreHirExpr::Call {
+                origin: None,
+                target: "param_1".to_owned(),
+                args: Vec::new(),
+                ty: NirType::Unknown,
+            }),
+            Default::default(),
+        )]
         .into(),
-        else_body: vec![PreHirStmt::Return(Some(PreHirExpr::Var(
-            "fallback".to_owned(),
-        )))]
+        else_body: vec![PreHirStmt::Return(
+            Some(PreHirExpr::Var("fallback".to_owned())),
+            Default::default(),
+        )]
         .into(),
     }];
     let mut func = make_func(Vec::new(), body, NirType::Unknown);
@@ -69,12 +77,15 @@ fn wrapping_return_use_narrows_wide_integer_params() {
         locals: vec![],
         return_type: u32_ty.clone(),
         surface_return_type_name: None,
-        body: vec![PreHirStmt::Return(Some(PreHirExpr::Binary {
-            op: PreHirBinaryOp::Add,
-            lhs: Box::new(PreHirExpr::Var("param_1".to_owned())),
-            rhs: Box::new(PreHirExpr::Var("param_2".to_owned())),
-            ty: u64_ty,
-        }))],
+        body: vec![PreHirStmt::Return(
+            Some(PreHirExpr::Binary {
+                op: PreHirBinaryOp::Add,
+                lhs: Box::new(PreHirExpr::Var("param_1".to_owned())),
+                rhs: Box::new(PreHirExpr::Var("param_2".to_owned())),
+                ty: u64_ty,
+            }),
+            Default::default(),
+        )],
         ..Default::default()
     };
 
@@ -105,13 +116,19 @@ fn wrapping_return_use_does_not_narrow_param_with_unconstrained_use() {
         return_type: u32_ty,
         surface_return_type_name: None,
         body: vec![
-            PreHirStmt::Expr(PreHirExpr::Call {
-                origin: None,
-                target: "observe64".to_owned(),
-                args: vec![PreHirExpr::Var("param_1".to_owned())],
-                ty: NirType::Unknown,
-            }),
-            PreHirStmt::Return(Some(PreHirExpr::Var("param_1".to_owned()))),
+            PreHirStmt::Expr(
+                PreHirExpr::Call {
+                    origin: None,
+                    target: "observe64".to_owned(),
+                    args: vec![PreHirExpr::Var("param_1".to_owned())],
+                    ty: NirType::Unknown,
+                },
+                Default::default(),
+            ),
+            PreHirStmt::Return(
+                Some(PreHirExpr::Var("param_1".to_owned())),
+                Default::default(),
+            ),
         ],
         ..Default::default()
     };
@@ -123,7 +140,10 @@ fn wrapping_return_use_does_not_narrow_param_with_unconstrained_use() {
 /// Return(Var("r")) + known return_type → r gets return_type
 #[test]
 fn infers_type_from_return_context() {
-    let body = vec![PreHirStmt::Return(Some(PreHirExpr::Var("r".to_owned())))];
+    let body = vec![PreHirStmt::Return(
+        Some(PreHirExpr::Var("r".to_owned())),
+        Default::default(),
+    )];
     let ret_ty = NirType::Int {
         bits: 32,
         signed: true,

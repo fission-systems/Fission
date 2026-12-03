@@ -179,11 +179,11 @@ fn optimize_stmt(
 ) -> bool {
     let mut changed = false;
     match stmt {
-        PreHirStmt::Assign { lhs, rhs } => {
+        PreHirStmt::Assign { lhs, rhs, .. } => {
             changed |= optimize_lvalue(lhs, type_map, nz_masks);
             changed |= optimize_expr(rhs, type_map, nz_masks);
         }
-        PreHirStmt::Expr(expr) | PreHirStmt::Return(Some(expr)) => {
+        PreHirStmt::Expr(expr, _) | PreHirStmt::Return(Some(expr), _) => {
             changed |= optimize_expr(expr, type_map, nz_masks);
         }
         PreHirStmt::VaStart { va_list, .. } => {
@@ -196,7 +196,7 @@ fn optimize_stmt(
                 nz_masks,
             );
         }
-        PreHirStmt::While { cond, body } => {
+        PreHirStmt::While { cond, body, .. } => {
             changed |= optimize_expr(cond, type_map, nz_masks);
             changed |= optimize_stmts(
                 std::rc::Rc::<Vec<PreHirStmt>>::make_mut(body),
@@ -204,7 +204,7 @@ fn optimize_stmt(
                 nz_masks,
             );
         }
-        PreHirStmt::DoWhile { body, cond } => {
+        PreHirStmt::DoWhile { body, cond, .. } => {
             changed |= optimize_stmts(
                 std::rc::Rc::<Vec<PreHirStmt>>::make_mut(body),
                 type_map,
@@ -217,6 +217,7 @@ fn optimize_stmt(
             cond,
             update,
             body,
+            ..
         } => {
             if let Some(i) = init {
                 changed |= optimize_stmt(i.as_mut(), type_map, nz_masks);
@@ -237,6 +238,7 @@ fn optimize_stmt(
             cond,
             then_body,
             else_body,
+            ..
         } => {
             changed |= optimize_expr(cond, type_map, nz_masks);
             changed |= optimize_stmts(
@@ -254,6 +256,7 @@ fn optimize_stmt(
             expr,
             cases,
             default,
+            ..
         } => {
             changed |= optimize_expr(expr, type_map, nz_masks);
             for case in cases {
@@ -269,7 +272,7 @@ fn optimize_stmt(
                 nz_masks,
             );
         }
-        PreHirStmt::Return(None)
+        PreHirStmt::Return(None, _)
         | PreHirStmt::Label(_)
         | PreHirStmt::Goto(_)
         | PreHirStmt::Break
@@ -689,6 +692,7 @@ mod tests {
         let mut func = PreHirFunction {
             name: "while_test".into(),
             body: vec![PreHirStmt::While {
+                origin: Default::default(),
                 cond: PreHirExpr::Cast {
                     ty: u64_ty(),
                     expr: Box::new(PreHirExpr::Const(42, u32_ty())),

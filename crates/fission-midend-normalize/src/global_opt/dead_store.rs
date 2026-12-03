@@ -421,6 +421,7 @@ mod tests {
 
     fn dead_stack_store(name: &str, value: i64) -> PreHirStmt {
         PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Deref {
                 ptr: Box::new(PreHirExpr::Var(name.to_string())),
                 ty: NirType::Int {
@@ -470,6 +471,7 @@ mod tests {
     #[test]
     fn dead_store_elimination_keeps_a_write_whose_address_reaches_a_callee() {
         let store = PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Deref {
                 ptr: Box::new(PreHirExpr::AddressOfLocal("local_18".to_string())),
                 ty: NirType::Int {
@@ -485,12 +487,15 @@ mod tests {
                 },
             ),
         };
-        let call = PreHirStmt::Expr(PreHirExpr::Call {
-            origin: None,
-            target: "callee".to_string(),
-            args: vec![PreHirExpr::AddressOfLocal("local_18".to_string())],
-            ty: NirType::Unknown,
-        });
+        let call = PreHirStmt::Expr(
+            PreHirExpr::Call {
+                origin: None,
+                target: "callee".to_string(),
+                args: vec![PreHirExpr::AddressOfLocal("local_18".to_string())],
+                ty: NirType::Unknown,
+            },
+            Default::default(),
+        );
         let mut func = base_func(vec![store, call], vec![ptr_binding("local_18")]);
         apply_dead_store_elimination(&mut func);
         assert_eq!(
@@ -508,6 +513,7 @@ mod tests {
     #[test]
     fn dead_store_elimination_keeps_a_write_through_a_variable_named_after_a_slot() {
         let through_slot_name = || PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Deref {
                 ptr: Box::new(PreHirExpr::PtrOffset {
                     base: Box::new(PreHirExpr::Var("local_18".to_string())),
@@ -533,6 +539,7 @@ mod tests {
         assert!(slot.body.is_empty(), "{:?}", slot.body);
 
         let assign = PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var("local_18".to_string()),
             rhs: PreHirExpr::Var("param_1".to_string()),
         };
@@ -586,6 +593,7 @@ mod tests {
         };
         let mut func = base_func(
             vec![PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Deref {
                     ptr: Box::new(addr_expr),
                     ty: NirType::Int {
@@ -628,6 +636,7 @@ mod tests {
         // its pointee, not the stack slot `local_18` lives in.
         let mut func = base_func(
             vec![PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::FieldAccess {
                     base: Box::new(PreHirExpr::Var("local_18".to_string())),
                     field_name: "field_1a04".to_string(),
@@ -662,6 +671,7 @@ mod tests {
     fn dead_store_elimination_keeps_index_store_through_stack_spilled_pointer() {
         let mut func = base_func(
             vec![PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Index {
                     base: Box::new(PreHirExpr::Var("local_18".to_string())),
                     index: Box::new(PreHirExpr::Var("i".to_string())),
@@ -698,6 +708,7 @@ mod tests {
     fn dead_store_elimination_still_removes_genuinely_dead_local_write() {
         let mut func = base_func(
             vec![PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Deref {
                     ptr: Box::new(PreHirExpr::Var("local_10".to_string())),
                     ty: NirType::Int {
@@ -729,6 +740,7 @@ mod tests {
     fn dead_store_elimination_removes_for_init_and_update_writes() {
         let mut func = base_func(
             vec![PreHirStmt::For {
+                origin: Default::default(),
                 init: Some(Box::new(dead_stack_store("local_init", 1))),
                 cond: Some(PreHirExpr::Const(1, NirType::Bool)),
                 update: Some(Box::new(dead_stack_store("local_update", 2))),
@@ -751,6 +763,7 @@ mod tests {
     fn dead_store_elimination_removes_dead_store_in_switch() {
         let mut func = base_func(
             vec![PreHirStmt::Switch {
+                origin: Default::default(),
                 expr: PreHirExpr::Var("sel".to_string()),
                 cases: vec![PreHirSwitchCase {
                     values: vec![1],
@@ -777,6 +790,7 @@ mod tests {
         };
         let addr = PreHirExpr::Var("local_18".into());
         let store = PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Deref {
                 ptr: Box::new(addr.clone()),
                 ty: ty.clone(),
@@ -784,16 +798,20 @@ mod tests {
             rhs: PreHirExpr::Const(7, ty.clone()),
         };
         let unknown_store = PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Deref {
                 ptr: Box::new(PreHirExpr::Var("p".into())),
                 ty: ty.clone(),
             },
             rhs: PreHirExpr::Const(9, ty.clone()),
         };
-        let read = PreHirStmt::Return(Some(PreHirExpr::Load {
-            ptr: Box::new(addr),
-            ty,
-        }));
+        let read = PreHirStmt::Return(
+            Some(PreHirExpr::Load {
+                ptr: Box::new(addr),
+                ty,
+            }),
+            Default::default(),
+        );
         let mut func = base_func(
             vec![store.clone(), unknown_store, read],
             vec![ptr_binding("local_18")],
@@ -818,6 +836,7 @@ mod tests {
 
     fn slot_load_into(var: &str) -> PreHirStmt {
         PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var(var.to_string()),
             rhs: PreHirExpr::Load {
                 ptr: Box::new(PreHirExpr::Var("local_10".to_string())),
@@ -847,18 +866,22 @@ mod tests {
     fn dead_store_elimination_keeps_a_store_read_by_the_next_iteration() {
         let body = vec![
             slot_load_into("v"),
-            PreHirStmt::Expr(PreHirExpr::Call {
-                origin: None,
-                target: "use".to_string(),
-                args: vec![PreHirExpr::Var("v".to_string())],
-                ty: NirType::Unknown,
-            }),
+            PreHirStmt::Expr(
+                PreHirExpr::Call {
+                    origin: None,
+                    target: "use".to_string(),
+                    args: vec![PreHirExpr::Var("v".to_string())],
+                    ty: NirType::Unknown,
+                },
+                Default::default(),
+            ),
             slot_store(5),
         ];
         let mut func = base_func(
             vec![
                 slot_store(0),
                 PreHirStmt::While {
+                    origin: Default::default(),
                     cond: PreHirExpr::Var("c".to_string()),
                     body: Rc::new(body),
                 },
@@ -885,6 +908,7 @@ mod tests {
         let mut func = base_func(
             vec![
                 PreHirStmt::If {
+                    origin: Default::default(),
                     cond: PreHirExpr::Var("c".to_string()),
                     then_body: Rc::new(vec![slot_store(1)]),
                     else_body: Rc::new(Vec::new()),
@@ -908,6 +932,7 @@ mod tests {
         let mut func = base_func(
             vec![
                 PreHirStmt::If {
+                    origin: Default::default(),
                     cond: PreHirExpr::Var("c".to_string()),
                     then_body: Rc::new(vec![slot_store(1)]),
                     else_body: Rc::new(Vec::new()),
@@ -925,6 +950,7 @@ mod tests {
 
     fn mem_store(name: &str) -> PreHirStmt {
         PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Deref {
                 ptr: Box::new(PreHirExpr::Var(name.to_string())),
                 ty: NirType::Int {
@@ -944,6 +970,7 @@ mod tests {
 
     fn if_with(then: Vec<PreHirStmt>) -> PreHirStmt {
         PreHirStmt::If {
+            origin: Default::default(),
             cond: PreHirExpr::Var("c".to_string()),
             then_body: Rc::new(then),
             else_body: Rc::new(Vec::new()),
@@ -957,14 +984,14 @@ mod tests {
     fn a_removal_path_never_deletes_a_statement_that_is_not_a_store() {
         let mut body = vec![
             if_with(vec![
-                PreHirStmt::Expr(PreHirExpr::Var("x".to_string())),
+                PreHirStmt::Expr(PreHirExpr::Var("x".to_string()), Default::default()),
                 PreHirStmt::Label("L".to_string()),
-                PreHirStmt::Expr(PreHirExpr::Var("y".to_string())),
+                PreHirStmt::Expr(PreHirExpr::Var("y".to_string()), Default::default()),
             ]),
             if_with(vec![
-                PreHirStmt::Expr(PreHirExpr::Var("a".to_string())),
+                PreHirStmt::Expr(PreHirExpr::Var("a".to_string()), Default::default()),
                 mem_store("p"),
-                PreHirStmt::Expr(PreHirExpr::Var("b".to_string())),
+                PreHirStmt::Expr(PreHirExpr::Var("b".to_string()), Default::default()),
             ]),
         ];
         remove_dead_stores(&mut body, &[StmtPath(vec![1, 0, 1])]);
@@ -992,9 +1019,9 @@ mod tests {
 
     #[test]
     fn a_removal_path_still_removes_the_store_it_names() {
-        let mut body = vec![mem_store("p"), PreHirStmt::Return(None)];
+        let mut body = vec![mem_store("p"), PreHirStmt::Return(None, Default::default())];
         remove_dead_stores(&mut body, &[StmtPath(vec![0])]);
-        assert_eq!(body, vec![PreHirStmt::Return(None)]);
+        assert_eq!(body, vec![PreHirStmt::Return(None, Default::default())]);
     }
 
     /// A path names one statement: `[1, 0, 1]` is statement 1 of the top-level
@@ -1004,14 +1031,14 @@ mod tests {
     fn a_nested_removal_touches_only_the_statement_its_path_names() {
         let mut body = vec![
             if_with(vec![
-                PreHirStmt::Expr(PreHirExpr::Var("a1".to_string())),
+                PreHirStmt::Expr(PreHirExpr::Var("a1".to_string()), Default::default()),
                 mem_store("p"),
-                PreHirStmt::Expr(PreHirExpr::Var("a3".to_string())),
+                PreHirStmt::Expr(PreHirExpr::Var("a3".to_string()), Default::default()),
             ]),
             if_with(vec![
-                PreHirStmt::Expr(PreHirExpr::Var("b1".to_string())),
+                PreHirStmt::Expr(PreHirExpr::Var("b1".to_string()), Default::default()),
                 mem_store("q"),
-                PreHirStmt::Expr(PreHirExpr::Var("b3".to_string())),
+                PreHirStmt::Expr(PreHirExpr::Var("b3".to_string()), Default::default()),
             ]),
         ];
         remove_dead_stores(&mut body, &[StmtPath(vec![1, 0, 1])]);
@@ -1039,9 +1066,9 @@ mod tests {
         let mut body = vec![
             mem_store("dead"),
             if_with(vec![
-                PreHirStmt::Expr(PreHirExpr::Var("keep".to_string())),
+                PreHirStmt::Expr(PreHirExpr::Var("keep".to_string()), Default::default()),
                 mem_store("q"),
-                PreHirStmt::Expr(PreHirExpr::Var("keep_too".to_string())),
+                PreHirStmt::Expr(PreHirExpr::Var("keep_too".to_string()), Default::default()),
             ]),
         ];
         remove_dead_stores(&mut body, &[StmtPath(vec![0]), StmtPath(vec![1, 0, 1])]);
@@ -1063,6 +1090,7 @@ mod tests {
         };
         let mut func = base_func(
             vec![PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Deref {
                     ptr: Box::new(PreHirExpr::Binary {
                         op: PreHirBinaryOp::Add,
@@ -1099,6 +1127,7 @@ mod tests {
         };
         let mut func = base_func(
             vec![PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Index {
                     base: Box::new(PreHirExpr::Var("local_18".to_string())),
                     index: Box::new(PreHirExpr::Const(1, u32_ty.clone())),
@@ -1118,6 +1147,7 @@ mod tests {
         // stack write and is removed when nothing reads it.
         let mut func = base_func(
             vec![PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Index {
                     base: Box::new(PreHirExpr::AddressOfLocal("local_18".to_string())),
                     index: Box::new(PreHirExpr::Const(
@@ -1190,6 +1220,7 @@ mod tests {
             signed: false,
         };
         let store_plus_4 = PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Deref {
                 ptr: Box::new(PreHirExpr::PtrOffset {
                     base: Box::new(PreHirExpr::Var("local_20".to_string())),
@@ -1244,7 +1275,10 @@ mod tests {
             ("aggregate copy", agg_copy),
         ] {
             let mut func = base_func(
-                vec![store_plus_4.clone(), PreHirStmt::Return(Some(read_expr))],
+                vec![
+                    store_plus_4.clone(),
+                    PreHirStmt::Return(Some(read_expr), Default::default()),
+                ],
                 vec![],
             );
             let changed = apply_dead_store_elimination(&mut func);

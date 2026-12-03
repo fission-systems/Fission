@@ -66,7 +66,7 @@ fn collect_addr_taken_in_expr(expr: &PreHirExpr, out: &mut HashSet<String>) {
 fn collect_addr_taken_in_stmts(stmts: &[PreHirStmt], out: &mut HashSet<String>) {
     for stmt in stmts {
         match stmt {
-            PreHirStmt::Assign { lhs, rhs } => {
+            PreHirStmt::Assign { lhs, rhs, .. } => {
                 match lhs {
                     PreHirLValue::Var(_) => {}
                     PreHirLValue::Deref { ptr, .. } => collect_addr_taken_in_expr(ptr, out),
@@ -80,11 +80,11 @@ fn collect_addr_taken_in_stmts(stmts: &[PreHirStmt], out: &mut HashSet<String>) 
                 }
                 collect_addr_taken_in_expr(rhs, out);
             }
-            PreHirStmt::Expr(expr)
-            | PreHirStmt::Return(Some(expr))
+            PreHirStmt::Expr(expr, _)
+            | PreHirStmt::Return(Some(expr), _)
             | PreHirStmt::VaStart { va_list: expr, .. } => collect_addr_taken_in_expr(expr, out),
             PreHirStmt::Block(body) => collect_addr_taken_in_stmts(body, out),
-            PreHirStmt::While { cond, body } | PreHirStmt::DoWhile { body, cond } => {
+            PreHirStmt::While { cond, body, .. } | PreHirStmt::DoWhile { body, cond, .. } => {
                 collect_addr_taken_in_expr(cond, out);
                 collect_addr_taken_in_stmts(body, out);
             }
@@ -92,6 +92,7 @@ fn collect_addr_taken_in_stmts(stmts: &[PreHirStmt], out: &mut HashSet<String>) 
                 cond,
                 then_body,
                 else_body,
+                ..
             } => {
                 collect_addr_taken_in_expr(cond, out);
                 collect_addr_taken_in_stmts(then_body, out);
@@ -102,6 +103,7 @@ fn collect_addr_taken_in_stmts(stmts: &[PreHirStmt], out: &mut HashSet<String>) 
                 cond,
                 update,
                 body,
+                ..
             } => {
                 if let Some(init) = init {
                     collect_addr_taken_in_stmts(std::slice::from_ref(init.as_ref()), out);
@@ -118,6 +120,7 @@ fn collect_addr_taken_in_stmts(stmts: &[PreHirStmt], out: &mut HashSet<String>) 
                 expr,
                 cases,
                 default,
+                ..
             } => {
                 collect_addr_taken_in_expr(expr, out);
                 for case in cases {
@@ -125,7 +128,7 @@ fn collect_addr_taken_in_stmts(stmts: &[PreHirStmt], out: &mut HashSet<String>) 
                 }
                 collect_addr_taken_in_stmts(default, out);
             }
-            PreHirStmt::Return(None)
+            PreHirStmt::Return(None, _)
             | PreHirStmt::Label(_)
             | PreHirStmt::Goto(_)
             | PreHirStmt::Break
@@ -180,7 +183,7 @@ fn collect_modified_in_stmt(
     out: &mut HashSet<String>,
 ) {
     match stmt {
-        PreHirStmt::Assign { lhs, rhs } => {
+        PreHirStmt::Assign { lhs, rhs, .. } => {
             match lhs {
                 PreHirLValue::Var(name) => {
                     out.insert(name.clone());
@@ -220,13 +223,13 @@ fn collect_modified_in_stmt(
             }
             out.extend(addr_taken.iter().cloned());
         }
-        PreHirStmt::Expr(expr) | PreHirStmt::Return(Some(expr)) => {
+        PreHirStmt::Expr(expr, _) | PreHirStmt::Return(Some(expr), _) => {
             if expr_has_call_pa(expr) {
                 out.extend(addr_taken.iter().cloned());
             }
         }
         PreHirStmt::Block(body) => collect_modified_in_stmts(body, addr_taken, out),
-        PreHirStmt::While { cond, body } | PreHirStmt::DoWhile { body, cond } => {
+        PreHirStmt::While { cond, body, .. } | PreHirStmt::DoWhile { body, cond, .. } => {
             if expr_has_call_pa(cond) {
                 out.extend(addr_taken.iter().cloned());
             }
@@ -236,6 +239,7 @@ fn collect_modified_in_stmt(
             cond,
             then_body,
             else_body,
+            ..
         } => {
             if expr_has_call_pa(cond) {
                 out.extend(addr_taken.iter().cloned());
@@ -248,6 +252,7 @@ fn collect_modified_in_stmt(
             cond,
             update,
             body,
+            ..
         } => {
             if let Some(init) = init {
                 collect_modified_in_stmt(init, addr_taken, out);
@@ -266,6 +271,7 @@ fn collect_modified_in_stmt(
             expr,
             cases,
             default,
+            ..
         } => {
             if expr_has_call_pa(expr) {
                 out.extend(addr_taken.iter().cloned());
@@ -275,7 +281,7 @@ fn collect_modified_in_stmt(
             }
             collect_modified_in_stmts(default, addr_taken, out);
         }
-        PreHirStmt::Return(None)
+        PreHirStmt::Return(None, _)
         | PreHirStmt::Label(_)
         | PreHirStmt::Goto(_)
         | PreHirStmt::Break
@@ -319,7 +325,7 @@ fn stabilize_stmt(
 ) -> bool {
     let mut changed = false;
     match stmt {
-        PreHirStmt::Assign { lhs, rhs } => {
+        PreHirStmt::Assign { lhs, rhs, .. } => {
             if let PreHirLValue::Var(name) = lhs {
                 if expr_has_call_pa(rhs) {
                     invalidate_vars(reps, addr_taken);
@@ -345,6 +351,7 @@ fn stabilize_stmt(
             cond,
             then_body,
             else_body,
+            ..
         } => {
             changed |= stabilize_expr(cond, reps);
             if expr_has_call_pa(cond) {
@@ -364,7 +371,7 @@ fn stabilize_stmt(
             );
             reps.clear();
         }
-        PreHirStmt::While { cond, body } => {
+        PreHirStmt::While { cond, body, .. } => {
             let mut modified = HashSet::default();
             if expr_has_call_pa(cond) {
                 modified.extend(addr_taken.iter().cloned());
@@ -383,7 +390,7 @@ fn stabilize_stmt(
             );
             reps.clear();
         }
-        PreHirStmt::DoWhile { body, cond } => {
+        PreHirStmt::DoWhile { body, cond, .. } => {
             let mut modified = HashSet::default();
             if expr_has_call_pa(cond) {
                 modified.extend(addr_taken.iter().cloned());
@@ -404,6 +411,7 @@ fn stabilize_stmt(
             cond,
             update,
             body,
+            ..
         } => {
             if let Some(init) = init {
                 changed |= stabilize_stmt(init, reps, addr_taken);
@@ -440,6 +448,7 @@ fn stabilize_stmt(
             expr,
             cases,
             default,
+            ..
         } => {
             changed |= stabilize_expr(expr, reps);
             if expr_has_call_pa(expr) {
@@ -476,7 +485,7 @@ fn stabilize_stmt(
             }
             invalidate_vars(reps, addr_taken);
         }
-        PreHirStmt::Expr(expr) | PreHirStmt::Return(Some(expr)) => {
+        PreHirStmt::Expr(expr, _) | PreHirStmt::Return(Some(expr), _) => {
             changed |= stabilize_expr(expr, reps);
             if expr_has_call_pa(expr) {
                 invalidate_vars(reps, addr_taken);
@@ -484,7 +493,7 @@ fn stabilize_stmt(
         }
         PreHirStmt::Label(_)
         | PreHirStmt::Goto(_)
-        | PreHirStmt::Return(None)
+        | PreHirStmt::Return(None, _)
         | PreHirStmt::Break
         | PreHirStmt::Continue => {
             reps.clear();
@@ -592,7 +601,9 @@ mod tests {
             int_param_offsets: Vec::new(),
             return_type: NirType::Unknown,
             body: vec![PreHirStmt::DoWhile {
+                origin: Default::default(),
                 body: vec![PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("p".to_string()),
                     rhs: PreHirExpr::Binary {
                         op: PreHirBinaryOp::Add,
@@ -635,6 +646,7 @@ mod tests {
             return_type: NirType::Unknown,
             body: vec![
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("i".to_string()),
                     rhs: PreHirExpr::Binary {
                         op: PreHirBinaryOp::Add,
@@ -644,6 +656,7 @@ mod tests {
                     },
                 },
                 PreHirStmt::If {
+                    origin: Default::default(),
                     cond: PreHirExpr::Binary {
                         op: PreHirBinaryOp::Sub,
                         lhs: Box::new(var("rows")),
@@ -678,6 +691,7 @@ mod tests {
             name: "test_post_assign_invalidation".to_string(),
             body: vec![
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("r".to_string()),
                     rhs: PreHirExpr::Binary {
                         op: PreHirBinaryOp::Add,
@@ -688,18 +702,20 @@ mod tests {
                 },
                 // r is reassigned
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("r".to_string()),
                     rhs: PreHirExpr::Const(10, int(32)),
                 },
                 // if (a + b) must NOT be rewritten to if (r)
                 PreHirStmt::If {
+                    origin: Default::default(),
                     cond: PreHirExpr::Binary {
                         op: PreHirBinaryOp::Add,
                         lhs: Box::new(var("a")),
                         rhs: Box::new(var("b")),
                         ty: int(32),
                     },
-                    then_body: vec![PreHirStmt::Return(None)].into(),
+                    then_body: vec![PreHirStmt::Return(None, Default::default())].into(),
                     else_body: vec![].into(),
                 },
             ],
@@ -725,10 +741,12 @@ mod tests {
             name: "test_post_assign_while_invalidation".to_string(),
             body: vec![
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("r".to_string()),
                     rhs: add_ab.clone(),
                 },
                 PreHirStmt::While {
+                    origin: Default::default(),
                     cond: PreHirExpr::Binary {
                         op: PreHirBinaryOp::Lt,
                         lhs: Box::new(add_ab),
@@ -736,6 +754,7 @@ mod tests {
                         ty: NirType::Bool,
                     },
                     body: vec![PreHirStmt::Assign {
+                        origin: Default::default(),
                         lhs: PreHirLValue::Var("a".to_string()),
                         rhs: PreHirExpr::Binary {
                             op: PreHirBinaryOp::Add,
@@ -778,12 +797,15 @@ mod tests {
             name: "test_post_assign_do_for_invalidation".to_string(),
             body: vec![
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("r".to_string()),
                     rhs: add_ab.clone(),
                 },
                 PreHirStmt::DoWhile {
+                    origin: Default::default(),
                     body: vec![
                         PreHirStmt::If {
+                            origin: Default::default(),
                             cond: PreHirExpr::Binary {
                                 op: PreHirBinaryOp::Lt,
                                 lhs: Box::new(add_ab.clone()),
@@ -794,6 +816,7 @@ mod tests {
                             else_body: vec![].into(),
                         },
                         PreHirStmt::Assign {
+                            origin: Default::default(),
                             lhs: PreHirLValue::Var("a".to_string()),
                             rhs: PreHirExpr::Binary {
                                 op: PreHirBinaryOp::Add,
@@ -807,10 +830,12 @@ mod tests {
                     cond: PreHirExpr::Const(1, int(32)),
                 },
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("r2".to_string()),
                     rhs: add_ab.clone(),
                 },
                 PreHirStmt::For {
+                    origin: Default::default(),
                     init: None,
                     cond: Some(PreHirExpr::Binary {
                         op: PreHirBinaryOp::Lt,
@@ -819,6 +844,7 @@ mod tests {
                         ty: NirType::Bool,
                     }),
                     update: Some(Box::new(PreHirStmt::Assign {
+                        origin: Default::default(),
                         lhs: PreHirLValue::Var("b".to_string()),
                         rhs: PreHirExpr::Binary {
                             op: PreHirBinaryOp::Add,

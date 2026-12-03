@@ -205,7 +205,7 @@ fn split_fallthrough_return_tails(
 
         let tail: Vec<PreHirStmt> = rest[idx + 1..].to_vec();
         let cost: usize = tail.iter().map(statement_count).sum();
-        let is_pure_return_tail = matches!(tail.as_slice(), [PreHirStmt::Return(_)]);
+        let is_pure_return_tail = matches!(tail.as_slice(), [PreHirStmt::Return(_, _)]);
         let admissible = !tail.is_empty()
             && region_leaves(&tail)
             && region_is_relocatable(&tail, false)
@@ -264,12 +264,15 @@ fn append_tail_to_last_if(stmt: PreHirStmt, tail: &[PreHirStmt]) -> Result<PreHi
             cond,
             then_body,
             else_body,
+            origin,
+            ..
         } => {
             let mut then_next = then_body.as_ref().clone();
             then_next.extend(tail.iter().cloned());
             let mut else_next = else_body.as_ref().clone();
             else_next.extend(tail.iter().cloned());
             Ok(PreHirStmt::If {
+                origin,
                 cond,
                 then_body: std::rc::Rc::new(then_next),
                 else_body: std::rc::Rc::new(else_next),
@@ -295,7 +298,10 @@ fn append_tail_to_last_if(stmt: PreHirStmt, tail: &[PreHirStmt]) -> Result<PreHi
 fn region_leaves(region: &[PreHirStmt]) -> bool {
     match region.last() {
         Some(
-            PreHirStmt::Return(_) | PreHirStmt::Goto(_) | PreHirStmt::Break | PreHirStmt::Continue,
+            PreHirStmt::Return(_, _)
+            | PreHirStmt::Goto(_)
+            | PreHirStmt::Break
+            | PreHirStmt::Continue,
         ) => true,
         Some(PreHirStmt::If {
             then_body,
@@ -400,7 +406,7 @@ fn collect_reads_and_defs(
         }
     };
     match stmt {
-        PreHirStmt::Assign { lhs, rhs } => {
+        PreHirStmt::Assign { lhs, rhs, .. } => {
             note_expr(rhs, defined, free);
             match lhs {
                 PreHirLValue::Var(name) => {
@@ -410,8 +416,8 @@ fn collect_reads_and_defs(
                 _ => {}
             }
         }
-        PreHirStmt::Expr(expr) => note_expr(expr, defined, free),
-        PreHirStmt::Return(Some(expr)) => note_expr(expr, defined, free),
+        PreHirStmt::Expr(expr, _) => note_expr(expr, defined, free),
+        PreHirStmt::Return(Some(expr), _) => note_expr(expr, defined, free),
         PreHirStmt::Block(inner) => {
             for s in inner.iter() {
                 collect_reads_and_defs(s, defined, free);
@@ -496,7 +502,7 @@ fn duplicable_region_at(
             return None;
         }
         let terminal = match stmt {
-            PreHirStmt::Return(_) => true,
+            PreHirStmt::Return(_, _) => true,
             PreHirStmt::Goto(target) => {
                 // Threading its own label back into itself would delete the
                 // very jump the rewrite depends on finding.
@@ -650,7 +656,7 @@ fn region_end_after(stmts: &[PreHirStmt], idx: usize) -> Option<usize> {
     for (offset, stmt) in stmts[idx + 1..].iter().enumerate() {
         match stmt {
             PreHirStmt::Label(_) => return None,
-            PreHirStmt::Return(_) | PreHirStmt::Goto(_) => return Some(idx + offset + 2),
+            PreHirStmt::Return(_, _) | PreHirStmt::Goto(_) => return Some(idx + offset + 2),
             _ => {}
         }
     }
@@ -695,7 +701,7 @@ mod tests {
     }
 
     fn expr_stmt(name: &str) -> PreHirStmt {
-        PreHirStmt::Expr(var(name))
+        PreHirStmt::Expr(var(name), Default::default())
     }
 
     #[test]
@@ -706,13 +712,14 @@ mod tests {
         // return b;
         let body = vec![
             PreHirStmt::If {
+                origin: Default::default(),
                 cond: var("c"),
                 then_body: vec![PreHirStmt::Goto("L".into())].into(),
                 else_body: Vec::new().into(),
             },
-            PreHirStmt::Return(Some(var("a"))),
+            PreHirStmt::Return(Some(var("a")), Default::default()),
             PreHirStmt::Label("L".into()),
-            PreHirStmt::Return(Some(var("b"))),
+            PreHirStmt::Return(Some(var("b")), Default::default()),
         ];
         let (out, removed) = duplicate_terminal_tails(body, &HashSet::default());
         assert_eq!(removed, 1);
@@ -722,11 +729,12 @@ mod tests {
             out,
             vec![
                 PreHirStmt::If {
+                    origin: Default::default(),
                     cond: var("c"),
-                    then_body: vec![PreHirStmt::Return(Some(var("b")))].into(),
+                    then_body: vec![PreHirStmt::Return(Some(var("b")), Default::default())].into(),
                     else_body: Vec::new().into(),
                 },
-                PreHirStmt::Return(Some(var("a"))),
+                PreHirStmt::Return(Some(var("a")), Default::default()),
             ]
         );
     }
@@ -739,21 +747,25 @@ mod tests {
         // return b;
         let body = vec![
             PreHirStmt::If {
+                origin: Default::default(),
                 cond: var("c"),
                 then_body: vec![PreHirStmt::Goto("L".into())].into(),
                 else_body: Vec::new().into(),
             },
             expr_stmt("x"),
             PreHirStmt::Label("L".into()),
-            PreHirStmt::Return(Some(var("b"))),
+            PreHirStmt::Return(Some(var("b")), Default::default()),
         ];
         let (out, removed) = duplicate_terminal_tails(body, &HashSet::default());
         assert_eq!(removed, 1);
         // Tail copied into the goto site, original retained for fallthrough.
         assert!(matches!(&out[0], PreHirStmt::If { then_body, .. }
-            if matches!(then_body.as_slice(), [PreHirStmt::Return(_)])));
+            if matches!(then_body.as_slice(), [PreHirStmt::Return(_, _)])));
         assert!(out.contains(&PreHirStmt::Label("L".into())));
-        assert_eq!(out.last(), Some(&PreHirStmt::Return(Some(var("b")))));
+        assert_eq!(
+            out.last(),
+            Some(&PreHirStmt::Return(Some(var("b")), Default::default()))
+        );
     }
 
     #[test]
@@ -762,12 +774,13 @@ mod tests {
         // label site and the goto site.
         let body = vec![
             PreHirStmt::While {
+                origin: Default::default(),
                 cond: var("c"),
                 body: vec![PreHirStmt::Goto("L".into())].into(),
             },
             PreHirStmt::Label("L".into()),
             PreHirStmt::Break,
-            PreHirStmt::Return(Some(var("b"))),
+            PreHirStmt::Return(Some(var("b")), Default::default()),
         ];
         let (out, removed) = duplicate_terminal_tails(body.clone(), &HashSet::default());
         assert_eq!(removed, 0);
@@ -779,6 +792,7 @@ mod tests {
         // Region falls through into the next label instead of returning.
         let body = vec![
             PreHirStmt::If {
+                origin: Default::default(),
                 cond: var("c"),
                 then_body: vec![PreHirStmt::Goto("L".into())].into(),
                 else_body: Vec::new().into(),
@@ -786,7 +800,7 @@ mod tests {
             PreHirStmt::Label("L".into()),
             expr_stmt("x"),
             PreHirStmt::Label("M".into()),
-            PreHirStmt::Return(Some(var("b"))),
+            PreHirStmt::Return(Some(var("b")), Default::default()),
         ];
         let (out, removed) = duplicate_terminal_tails(body.clone(), &HashSet::default());
         assert_eq!(removed, 0);
@@ -798,13 +812,14 @@ mod tests {
         let protected: HashSet<String> = ["L".to_string()].into_iter().collect();
         let body = vec![
             PreHirStmt::If {
+                origin: Default::default(),
                 cond: var("c"),
                 then_body: vec![PreHirStmt::Goto("L".into())].into(),
                 else_body: Vec::new().into(),
             },
-            PreHirStmt::Return(Some(var("a"))),
+            PreHirStmt::Return(Some(var("a")), Default::default()),
             PreHirStmt::Label("L".into()),
-            PreHirStmt::Return(Some(var("b"))),
+            PreHirStmt::Return(Some(var("b")), Default::default()),
         ];
         let (out, removed) = duplicate_terminal_tails(body.clone(), &protected);
         assert_eq!(removed, 0);
@@ -822,16 +837,17 @@ mod tests {
         // return b;
         let body = vec![
             PreHirStmt::If {
+                origin: Default::default(),
                 cond: var("c"),
                 then_body: vec![PreHirStmt::Goto("L".into())].into(),
                 else_body: Vec::new().into(),
             },
-            PreHirStmt::Return(Some(var("a"))),
+            PreHirStmt::Return(Some(var("a")), Default::default()),
             PreHirStmt::Label("L".into()),
             expr_stmt("x"),
             PreHirStmt::Goto("M".into()),
             PreHirStmt::Label("M".into()),
-            PreHirStmt::Return(Some(var("b"))),
+            PreHirStmt::Return(Some(var("b")), Default::default()),
         ];
         let (out, removed) = duplicate_terminal_tails(body, &HashSet::default());
         // L's region relocates to its sole reference and the original goes
@@ -865,6 +881,7 @@ mod tests {
         // Cloning here would clone the trailing jump instead of retiring one.
         let body = vec![
             PreHirStmt::If {
+                origin: Default::default(),
                 cond: var("c"),
                 then_body: vec![PreHirStmt::Goto("L".into())].into(),
                 else_body: Vec::new().into(),
@@ -884,16 +901,18 @@ mod tests {
     fn refuses_goto_tail_with_multiple_references() {
         let body = vec![
             PreHirStmt::If {
+                origin: Default::default(),
                 cond: var("c"),
                 then_body: vec![PreHirStmt::Goto("L".into())].into(),
                 else_body: Vec::new().into(),
             },
             PreHirStmt::If {
+                origin: Default::default(),
                 cond: var("d"),
                 then_body: vec![PreHirStmt::Goto("L".into())].into(),
                 else_body: Vec::new().into(),
             },
-            PreHirStmt::Return(Some(var("a"))),
+            PreHirStmt::Return(Some(var("a")), Default::default()),
             PreHirStmt::Label("L".into()),
             expr_stmt("x"),
             PreHirStmt::Goto("M".into()),
@@ -908,11 +927,12 @@ mod tests {
     fn refuses_self_targeting_goto_tail() {
         let body = vec![
             PreHirStmt::If {
+                origin: Default::default(),
                 cond: var("c"),
                 then_body: vec![PreHirStmt::Goto("L".into())].into(),
                 else_body: Vec::new().into(),
             },
-            PreHirStmt::Return(Some(var("a"))),
+            PreHirStmt::Return(Some(var("a")), Default::default()),
             PreHirStmt::Label("L".into()),
             expr_stmt("x"),
             PreHirStmt::Goto("L".into()),
@@ -923,11 +943,12 @@ mod tests {
 
     #[test]
     fn respects_reference_cap() {
-        let mut body = vec![PreHirStmt::Return(Some(var("a")))];
+        let mut body = vec![PreHirStmt::Return(Some(var("a")), Default::default())];
         for _ in 0..(MAX_TAIL_REFS + 1) {
             body.insert(
                 0,
                 PreHirStmt::If {
+                    origin: Default::default(),
                     cond: var("c"),
                     then_body: vec![PreHirStmt::Goto("L".into())].into(),
                     else_body: Vec::new().into(),
@@ -935,7 +956,7 @@ mod tests {
             );
         }
         body.push(PreHirStmt::Label("L".into()));
-        body.push(PreHirStmt::Return(Some(var("b"))));
+        body.push(PreHirStmt::Return(Some(var("b")), Default::default()));
         let (_, removed) = duplicate_terminal_tails(body, &HashSet::default());
         assert_eq!(removed, 0, "over-referenced tail must not be duplicated");
     }
@@ -949,21 +970,23 @@ mod tests {
         // admission rule.
         let body = vec![
             PreHirStmt::If {
+                origin: Default::default(),
                 cond: var("c"),
                 then_body: vec![PreHirStmt::Goto("L".into())].into(),
                 else_body: Vec::new().into(),
             },
             PreHirStmt::If {
+                origin: Default::default(),
                 cond: var("d"),
                 then_body: vec![PreHirStmt::Goto("L".into())].into(),
                 else_body: Vec::new().into(),
             },
-            PreHirStmt::Return(Some(var("a"))),
+            PreHirStmt::Return(Some(var("a")), Default::default()),
             PreHirStmt::Label("L".into()),
             expr_stmt("x"),
             PreHirStmt::Goto("R".into()),
             PreHirStmt::Label("R".into()),
-            PreHirStmt::Return(Some(var("b"))),
+            PreHirStmt::Return(Some(var("b")), Default::default()),
         ];
 
         let protected = HashSet::default();
@@ -983,8 +1006,8 @@ mod tests {
             [
                 PreHirStmt::If { then_body: first, .. },
                 PreHirStmt::If { then_body: second, .. },
-                PreHirStmt::Return(_),
-            ] if first.as_slice() == [expr_stmt("x"), PreHirStmt::Return(Some(var("b")))]
+                PreHirStmt::Return(_, _),
+            ] if first.as_slice() == [expr_stmt("x"), PreHirStmt::Return(Some(var("b")), Default::default())]
                 && second.as_slice() == first.as_slice()
         ));
     }
@@ -1002,11 +1025,12 @@ mod tests {
         );
         let body = vec![
             PreHirStmt::If {
+                origin: Default::default(),
                 cond: var("c"),
                 then_body: vec![expr_stmt("a")].into(),
                 else_body: vec![expr_stmt("b")].into(),
             },
-            PreHirStmt::Return(Some(const_zero.clone())),
+            PreHirStmt::Return(Some(const_zero.clone()), Default::default()),
             PreHirStmt::Label("unused_or_other".into()),
         ];
         // Wait: tail must end in Return, so test without trailing label first,
@@ -1014,21 +1038,30 @@ mod tests {
         // traverses past `counts.is_empty()`.
         let simple_body = vec![
             PreHirStmt::If {
+                origin: Default::default(),
                 cond: var("c"),
                 then_body: vec![expr_stmt("a")].into(),
                 else_body: vec![expr_stmt("b")].into(),
             },
-            PreHirStmt::Return(Some(const_zero.clone())),
+            PreHirStmt::Return(Some(const_zero.clone()), Default::default()),
         ];
         let (out, count) = duplicate_terminal_tails(simple_body, &HashSet::default());
         assert_eq!(count, 1);
         assert_eq!(
             out,
             vec![PreHirStmt::If {
+                origin: Default::default(),
                 cond: var("c"),
-                then_body: vec![expr_stmt("a"), PreHirStmt::Return(Some(const_zero.clone()))]
-                    .into(),
-                else_body: vec![expr_stmt("b"), PreHirStmt::Return(Some(const_zero))].into(),
+                then_body: vec![
+                    expr_stmt("a"),
+                    PreHirStmt::Return(Some(const_zero.clone()), Default::default())
+                ]
+                .into(),
+                else_body: vec![
+                    expr_stmt("b"),
+                    PreHirStmt::Return(Some(const_zero), Default::default())
+                ]
+                .into(),
             }]
         );
         let _ = body;
@@ -1040,20 +1073,25 @@ mod tests {
         // it must return `None` without corrupting caller state, and `split_fallthrough_return_tails`
         // must preserve all statements when recursion occurs.
         assert_eq!(
-            append_tail_to_last_if(expr_stmt("keep_me"), &[PreHirStmt::Return(None)]),
+            append_tail_to_last_if(
+                expr_stmt("keep_me"),
+                &[PreHirStmt::Return(None, Default::default())]
+            ),
             Err(expr_stmt("keep_me"))
         );
 
         let body = vec![
             PreHirStmt::While {
+                origin: Default::default(),
                 cond: var("w"),
                 body: vec![
                     PreHirStmt::If {
+                        origin: Default::default(),
                         cond: var("c"),
                         then_body: vec![expr_stmt("a")].into(),
                         else_body: vec![expr_stmt("b")].into(),
                     },
-                    PreHirStmt::Return(None),
+                    PreHirStmt::Return(None, Default::default()),
                 ]
                 .into(),
             },
@@ -1071,16 +1109,20 @@ mod tests {
     }
 
     fn canary_call() -> PreHirStmt {
-        PreHirStmt::Expr(PreHirExpr::Call {
-            origin: None,
-            target: "__stack_chk_fail".to_string(),
-            args: Vec::new(),
-            ty: fission_midend_core::ir::NirType::Unknown,
-        })
+        PreHirStmt::Expr(
+            PreHirExpr::Call {
+                origin: None,
+                target: "__stack_chk_fail".to_string(),
+                args: Vec::new(),
+                ty: fission_midend_core::ir::NirType::Unknown,
+            },
+            Default::default(),
+        )
     }
 
     fn assign(name: &str, rhs: &str) -> PreHirStmt {
         PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var(name.to_string()),
             rhs: var(rhs),
         }
@@ -1088,6 +1130,7 @@ mod tests {
 
     fn goto_if(cond: &str, label: &str) -> PreHirStmt {
         PreHirStmt::If {
+            origin: Default::default(),
             cond: var(cond),
             then_body: vec![PreHirStmt::Goto(label.into())].into(),
             else_body: Vec::new().into(),
@@ -1097,6 +1140,7 @@ mod tests {
     /// `if (d) { e; }` -- a decision the program makes.
     fn deciding_stmt() -> PreHirStmt {
         PreHirStmt::If {
+            origin: Default::default(),
             cond: var("d"),
             then_body: vec![expr_stmt("e")].into(),
             else_body: Vec::new().into(),
@@ -1123,12 +1167,13 @@ mod tests {
         // return x;
         let body = vec![
             PreHirStmt::If {
+                origin: Default::default(),
                 cond: var("c"),
                 then_body: vec![expr_stmt("a")].into(),
                 else_body: vec![expr_stmt("b")].into(),
             },
             deciding_stmt(),
-            PreHirStmt::Return(Some(var("x"))),
+            PreHirStmt::Return(Some(var("x")), Default::default()),
         ];
         let (out, count) = duplicate_terminal_tails(body.clone(), &HashSet::default());
         assert_eq!(count, 0, "a tail with a branch must not be split");
@@ -1140,8 +1185,12 @@ mod tests {
         // if (c) { a; } else { b; }
         // y = z;
         // return y;
-        let tail = [assign("y", "z"), PreHirStmt::Return(Some(var("y")))];
+        let tail = [
+            assign("y", "z"),
+            PreHirStmt::Return(Some(var("y")), Default::default()),
+        ];
         let mut body = vec![PreHirStmt::If {
+            origin: Default::default(),
             cond: var("c"),
             then_body: vec![expr_stmt("a")].into(),
             else_body: vec![expr_stmt("b")].into(),
@@ -1162,12 +1211,14 @@ mod tests {
         // x = canary_diff;
         // if (x) { __stack_chk_fail(); return; } else { return rax; }
         let check = PreHirStmt::If {
+            origin: Default::default(),
             cond: var("x"),
-            then_body: vec![canary_call(), PreHirStmt::Return(None)].into(),
-            else_body: vec![PreHirStmt::Return(Some(var("rax")))].into(),
+            then_body: vec![canary_call(), PreHirStmt::Return(None, Default::default())].into(),
+            else_body: vec![PreHirStmt::Return(Some(var("rax")), Default::default())].into(),
         };
         let body = vec![
             PreHirStmt::If {
+                origin: Default::default(),
                 cond: var("c"),
                 then_body: vec![expr_stmt("a")].into(),
                 else_body: vec![expr_stmt("b")].into(),
@@ -1191,10 +1242,10 @@ mod tests {
         let body = vec![
             goto_if("c1", "L"),
             goto_if("c2", "L"),
-            PreHirStmt::Return(Some(var("a"))),
+            PreHirStmt::Return(Some(var("a")), Default::default()),
             PreHirStmt::Label("L".into()),
             deciding_stmt(),
-            PreHirStmt::Return(Some(var("b"))),
+            PreHirStmt::Return(Some(var("b")), Default::default()),
         ];
         let (out, removed) = duplicate_terminal_tails(body.clone(), &HashSet::default());
         assert_eq!(removed, 0, "a tail with a branch must not be copied twice");
@@ -1207,10 +1258,10 @@ mod tests {
         let body = vec![
             goto_if("c1", "L"),
             goto_if("c2", "L"),
-            PreHirStmt::Return(Some(var("a"))),
+            PreHirStmt::Return(Some(var("a")), Default::default()),
             PreHirStmt::Label("L".into()),
             assign("y", "z"),
-            PreHirStmt::Return(Some(var("y"))),
+            PreHirStmt::Return(Some(var("y")), Default::default()),
         ];
         let (out, removed) = duplicate_terminal_tails(body, &HashSet::default());
         assert_eq!(removed, 2);
@@ -1230,10 +1281,10 @@ mod tests {
         // and still appears once, so its branch is no obstacle.
         let body = vec![
             goto_if("c", "L"),
-            PreHirStmt::Return(Some(var("a"))),
+            PreHirStmt::Return(Some(var("a")), Default::default()),
             PreHirStmt::Label("L".into()),
             deciding_stmt(),
-            PreHirStmt::Return(Some(var("b"))),
+            PreHirStmt::Return(Some(var("b")), Default::default()),
         ];
         let (out, removed) = duplicate_terminal_tails(body, &HashSet::default());
         assert_eq!(removed, 1);
@@ -1252,6 +1303,7 @@ mod tests {
         // if (x) { __stack_chk_fail(); }
         // return rax;
         let check = PreHirStmt::If {
+            origin: Default::default(),
             cond: var("x"),
             then_body: vec![canary_call()].into(),
             else_body: Vec::new().into(),
@@ -1259,11 +1311,11 @@ mod tests {
         let body = vec![
             goto_if("c1", "L"),
             goto_if("c2", "L"),
-            PreHirStmt::Return(Some(var("a"))),
+            PreHirStmt::Return(Some(var("a")), Default::default()),
             PreHirStmt::Label("L".into()),
             assign("x", "canary_diff"),
             check.clone(),
-            PreHirStmt::Return(Some(var("rax"))),
+            PreHirStmt::Return(Some(var("rax")), Default::default()),
         ];
         let (out, removed) = duplicate_terminal_tails(body, &HashSet::default());
         assert_eq!(
@@ -1288,19 +1340,20 @@ mod tests {
         // inside it. The last `return` is the lifter's: at this point in the
         // pipeline nothing has said the handler does not come back.
         let check = PreHirStmt::If {
+            origin: Default::default(),
             cond: var("ok"),
-            then_body: vec![PreHirStmt::Return(Some(var("rax")))].into(),
+            then_body: vec![PreHirStmt::Return(Some(var("rax")), Default::default())].into(),
             else_body: Vec::new().into(),
         };
         let body = vec![
             goto_if("c1", "L"),
             goto_if("c2", "L"),
-            PreHirStmt::Return(Some(var("a"))),
+            PreHirStmt::Return(Some(var("a")), Default::default()),
             PreHirStmt::Label("L".into()),
             assign("x", "canary_diff"),
             check.clone(),
             canary_call(),
-            PreHirStmt::Return(None),
+            PreHirStmt::Return(None, Default::default()),
         ];
         let (out, removed) = duplicate_terminal_tails(body, &HashSet::default());
         assert_eq!(
@@ -1319,9 +1372,14 @@ mod tests {
         //
         // Seeing through the check must not hide what the pass arm decides.
         let check = PreHirStmt::If {
+            origin: Default::default(),
             cond: var("x"),
             then_body: vec![canary_call()].into(),
-            else_body: vec![deciding_stmt(), PreHirStmt::Return(Some(var("rax")))].into(),
+            else_body: vec![
+                deciding_stmt(),
+                PreHirStmt::Return(Some(var("rax")), Default::default()),
+            ]
+            .into(),
         };
         assert!(!region_is_straight_line(&[check]));
     }
