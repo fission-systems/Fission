@@ -1,0 +1,14 @@
+{
+  "accepts": [
+    "gatekeep-06"
+  ],
+  "rejects": [
+    "gatekeep-07",
+    "gate-8f",
+    "gatekeep-zz",
+    "gatekeep",
+    ""
+  ],
+  "success_text": "checksum ok",
+  "note": "name is 4-8 lowercase letters; hh = CRC-8 (poly 0x2f, init 0xff, xorout 0xff) of 'fsn:' + name, chained"
+}

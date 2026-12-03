@@ -10,7 +10,7 @@ as your only analysis tool. You have two jobs, and the second matters more:
 
 ## Your environment
 
-- `challenge.elf` is a stripped Linux x86-64 executable. You cannot run it
+- `challenge.elf` is a stripped Linux executable (x86-64 or AArch64; the CLI knows which). You cannot run it
   directly, and you have no compiler, debugger, shell utilities or web access.
 - Your only command is `./fission <subcommand> challenge.elf [options]`. Start
   with `./fission --help`, then `./fission <subcommand> --help` (the real CLI's help).

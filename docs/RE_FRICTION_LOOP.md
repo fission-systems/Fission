@@ -47,19 +47,75 @@ Script Checks job).
 
 ## Targets
 
-Four programs written for this loop, not taken from any dataset: a license-key
-check (`serial_check`), a passphrase decrypted at run time (`vault`), a framed
-protocol parser with a checksum and a command switch (`frame_parser`), and a
-bytecode VM whose embedded program checks the input (`tiny_vm`).
-`scripts/repipe/targets/build.sh` cross-compiles them with `zig cc` to stripped
-**Linux x86-64** executables and pins each sha256 in `manifest.json`;
-`build.sh --check` rebuilds them and confirms the bytes are reproducible. A
-probe pointed at a target whose sha256 no longer matches refuses to run rather
-than returning a verdict about different bytes.
+Thirteen programs written for this loop, not taken from any dataset. Round 1's
+four: a license-key check (`serial_check`), a passphrase decrypted at run time
+(`vault`), a framed protocol parser with a checksum and a command switch
+(`frame_parser`), and a bytecode VM whose embedded program checks the input
+(`tiny_vm`). Round 2 adds nine, each aimed at something real RE needs:
 
-Adding a target: write the C file, add it to `build.sh`, its data and answer key
-to `gen_data.py`, its task statement to `tasks.json`, then run `build.sh` and
-`repipe.py targets-check`. External datasets need the user's approval first.
+| Program | Exercises |
+|---|---|
+| `switch_router` | a 16-way dense `switch` lowered to a jump table, run over an accumulator |
+| `dispatch_table` | a table of `{function pointer, constant}` records indexed by the input |
+| `struct_union` | a `struct` overlaid on raw bytes through a `union`, validated by pointer: offsets, sizes, byte order |
+| `float_gate` | `double` arithmetic, int/double conversions and tolerance compares (no libm) |
+| `recursion` | three recursions (an iteration count, a bit count, gcd) that must agree |
+| `strobf` | every string obfuscated (repeating XOR key, then a rolling subtract), plus a decoy that trips a trap |
+| `crc_gate` | a CRC-8 whose table is generated at run time, over a salt plus the name |
+| `state_machine` | a table-driven DFA with a side counter in the acceptance condition |
+| `multi_fn` | `main` -> `check_credentials` -> `split`/`valid_user`/`parse_hex4`/`derive` -> `hash_user`/`stretch` -> `mix` -> `rotl16` |
+
+Each has a task statement (`tasks.json`), an answer key with known-wrong inputs
+(`answer.json`, written by `gen_data.py`, which also generates the embedded
+tables) and is solved by static analysis plus Fission's emulator. Any input the
+program accepts is a valid answer; the key's `accepts` entry is a witness.
+
+### The build matrix
+
+`scripts/repipe/targets/build.sh` cross-compiles with `zig cc` to stripped Linux
+ELF and pins every sha256 in `manifest.json`:
+
+- `<program>` (four entries): round 1's builds, x86-64, one optimization level
+  each, byte-for-byte what they were. The needs in `docs/re-needs/` name them.
+- `<program>.<opt>.<arch>` (78 entries): every program at `-O0`, `-O2` and `-Os`
+  for `x86_64` and `aarch64` (Linux, glibc 2.28 ABI).
+
+`build.sh --check` rebuilds all 82 and fails on any byte that differs. A probe
+pointed at an entry whose sha256 no longer matches refuses to run. The matrix
+flags add `-fno-sanitize=undefined` (zig turns UBSan on at `-O0`) and
+`-Xclang -stack-protector -Xclang 0` (zig turns the stack protector on at `-O0`
+and ignores `-fno-stack-protector`; on AArch64 the canary is read from
+`__stack_chk_guard`, which the emulator does not provide, and every `-O0`
+AArch64 program faulted 34 instructions in). The matrix varies optimization,
+not those.
+
+**Calibration.** `repipe.py targets-check` rebuilds, then runs every entry's
+answer and every wrong input in the emulator: the right answer must be accepted
+and each wrong input rejected, or the entry must be listed in
+`targets/ungradeable.json` and still fail. The list is checked in both
+directions, so an entry that starts to calibrate has to be taken off it.
+Current result: 81 of 82 calibrate. The one that does not,
+`crc_gate.O2.aarch64`, runs to a clean exit but the emulator rejects its right
+answer: at `-O2` the
+compiler vectorizes the CRC table fill into NEON code and the table stays zero
+in the emulator, so it rejects the right answer. A round skips it unless given
+`--include-ungradeable`.
+
+Two emulator gaps surfaced while building the matrix and were routed around in
+the targets, not fixed: `strchr` is an unimplemented HLE stub (it returns a
+synthetic fallback, so a program using it is silently wrong in the emulator;
+`multi_fn` scans for the colon by hand), and the AArch64 stack-protector canary
+above. Both are Fission needs a tester that runs these programs may well report.
+
+**ARMv7 is not in the matrix.** Grading is emulator-based, and `fission_cli
+sandbox` refuses a 32-bit ELF (`Unsupported binary format for sandbox loader:
+ELF32`); checked with `arm-linux-gnueabihf` builds of two programs. Adding
+ARMv7 needs 32-bit ELF support in the sandbox loader first.
+
+Adding a target: write the C file, add its name to `bases` in `build.sh`, its
+data and answer key to `gen_data.py`, its task statement to `tasks.json`, then
+run `build.sh` and `repipe.py targets-check`. External datasets need the user's
+approval first.
 
 ## Containment
 
@@ -77,9 +133,13 @@ none of which relies on the prompt:
    `sandbox-exec` with no network, no writes outside the arena, no `exec` of
    anything except `fission_cli`, and no reads of `scripts/repipe/` or
    `docs/re-needs/`, where the sources and answer keys live.
-3. **The targets.** They are Linux x86-64 ELF files; the macOS arm64 kernel
-   cannot execute them. "Never run a target natively" holds even if both layers
-   above failed. Dynamic analysis runs in Fission's emulator (`sandbox`, `call`,
+3. **The targets.** They are Linux ELF files (x86-64 and AArch64); the macOS
+   arm64 kernel cannot execute them: it runs Mach-O, not ELF, whatever the ISA,
+   so an AArch64 Linux binary is no more runnable on an Apple Silicon host than
+   an x86-64 one. `MatrixTests.test_no_target_can_run_natively_on_macos` checks
+   every manifest entry's header (ELF magic, System V ABI byte, machine 62 or
+   183) and that none carries a Mach-O, fat or PE magic; no Mach-O target may be
+   added. "Never run a target natively" holds even if both layers above failed. Dynamic analysis runs in Fission's emulator (`sandbox`, `call`,
    `verify`), which interprets the target in-process, and grading does the same.
 
 `arena.preflight` refuses a non-macOS host instead of running with less
@@ -91,15 +151,28 @@ containment than documented. A transcript tripwire also marks a tester
 ```bash
 cargo build -p fission-cli --release
 python3 scripts/repipe/repipe.py preflight
-python3 scripts/repipe/repipe.py targets-check        # reproducible + grader calibrated
+python3 scripts/repipe/repipe.py targets-check        # reproducible + every entry calibrated
 python3 scripts/repipe/repipe.py round --round 1 --usd-per-tester 1.00
 ```
 
-Without `--confirm`, `round` prints the plan -- targets, model, the per-tester
-cap and the round total -- and spends nothing. With it, one tester per target
-runs once (sequentially unless `--parallel N`, at most 4), each capped by
-`--max-budget-usd` and a wall-clock `--timeout`. The cap is hard-limited to
-USD 5 per tester in code. Then, on the same build:
+Without `--confirm`, `round` prints the plan -- the testers, model, auth mode,
+the per-tester cap, the round total and the estimate -- and spends nothing. With
+it, one tester per selected entry runs once (sequentially unless `--parallel N`;
+N is 1 to 4 and anything else is refused), each capped by `--max-budget-usd` and
+a wall-clock `--timeout`. The cap is hard-limited to USD 5 per tester in code.
+
+Selection:
+
+| Flag | Meaning |
+|---|---|
+| `--targets` | `all`, or a comma list of program names (`vault`) and/or matrix keys (`vault.O2.aarch64`). Default: round 1's four |
+| `--variants` | `base` (round 1's builds, the default), `O0`, `O2`, `Os`, or `all` |
+| `--arch` | `x86_64`, `aarch64` or `all`; default `x86_64` |
+| `--include-ungradeable` | also select entries the emulator cannot grade |
+| `--model` | default `haiku` |
+| `--max-round-usd N` | a hard cap: the plan is refused if testers x `--usd-per-tester` exceeds it |
+
+Then, on the same build:
 
 ```bash
 python3 scripts/repipe/repipe.py gate    --round 1     # replay both arms
@@ -110,6 +183,46 @@ python3 scripts/repipe/repipe.py report  --round 1     # rounds/001/README.md
 Commit `docs/re-needs/` (records, probes, `rounds/<NNN>/`). Arenas and
 transcripts stay in `~/.cache/fission-repipe` (`FISSION_REPIPE_STATE`) and are
 not committed.
+
+### Paying from an API key
+
+`--auth login` (the default) is round 1's setup: the tester inherits HOME, so the
+operator's `claude` login is used and the round is paid from that plan.
+
+`--auth keychain` pays from a dedicated Anthropic API key and requires
+`--max-round-usd`. Create the item yourself; this prompts for the value, which
+never goes into a chat, a file or a shell history:
+
+```bash
+security add-generic-password -a "$USER" -s fission-repipe-anthropic -w
+```
+
+How the key is handled:
+
+- `tester_env()` reads it with `security find-generic-password -s
+  fission-repipe-anthropic -w` when a tester starts, and puts it as
+  `ANTHROPIC_API_KEY` in that tester's subprocess environment only. The
+  environment is built from scratch; the shim inside the arena builds its own
+  and forwards nothing, so `fission_cli` never sees it either.
+- The tester is run as `claude --bare`. Measured on `claude` 2.1.334 with no
+  spend: under `--bare` Anthropic auth is strictly `ANTHROPIC_API_KEY`, and with
+  the key unset the same command fails with "Not logged in" although the
+  operator's login is present. A missing or wrong key can therefore never fall
+  back to the login's bill. `--bare` also skips hooks, plugin sync, auto-memory
+  and CLAUDE.md discovery, which a tester does not need.
+- The key is not in the plan, `command_template`, `testers.json`, exception text
+  or `stderr_tail`. Everything that can carry tool output is passed through
+  `scrub()`, which removes the key and anything shaped like `sk-ant-...`, and the
+  transcript is rewritten without it as defence in depth (`transcript_scrubbed`
+  records that it had to be). `AuthTests.test_the_key_is_in_no_recorded_artifact`
+  runs a fake `claude` that prints the key into its transcript and stderr and
+  searches everything the run wrote.
+- A dry run says `"auth": "keychain"` and whether the item exists
+  (`keychain_item`, checked without reading the secret, so no prompt). With
+  `--confirm`, a missing or empty item stops the round before any arena exists
+  and prints the command above.
+- Round-level spend is bounded by the caps, not the estimate: the plan is
+  refused when testers x `--usd-per-tester` exceeds `--max-round-usd`.
 
 ### The report schema
 
@@ -273,3 +386,23 @@ to judge):
   instead.
 
 **Not built yet.** Phase 2 (builders) has not run. Every need is `open`.
+
+## Round 2 plan
+
+Not run; this is the dry run, and it spends nothing. Haiku across the whole
+matrix, paid from the API key:
+
+```bash
+python3 scripts/repipe/repipe.py round --round 2 --usd-per-tester 0.10 --max-round-usd 8 \
+  --targets all --variants O0,O2,Os --arch x86_64,aarch64 --model haiku --auth keychain --parallel 4
+```
+
+That selects 77 testers (13 programs x 3 levels x 2 ISAs, less the one entry the
+emulator cannot grade). The worst case is the caps: 77 x USD 0.10 = USD 7.70.
+The estimate is **USD 1.54**, which is round 1's measured cost (about USD 0.02
+per haiku tester, USD 0.019-0.023 over four small x86-64 targets) times 77. The
+new targets are harder and `-O0`/AArch64 code is longer, so expect it to run
+above that; the USD 0.10 cap, 5x round 1's mean, is what bounds it. The same
+solve-rate caveat as round 1 applies: the main output of a round is its gated
+reports, and the first thing to look at is whether the harder targets and the
+non-x86 rows produce reports that the gate admits.
