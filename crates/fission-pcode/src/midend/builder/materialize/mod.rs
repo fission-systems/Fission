@@ -206,6 +206,7 @@ impl<'a> PreviewBuilder<'a> {
         // statements came from that op's instruction.
         let mut stamped = 0;
         let mut stamp = StmtOrigin::NONE;
+        let mut visiting = HashSet::default();
         while op_idx < end_idx {
             let op = &block.ops[op_idx];
             fill_stmt_origins(&mut body[stamped..], stamp);
@@ -243,7 +244,8 @@ impl<'a> PreviewBuilder<'a> {
                     })
             {
                 let cond = self.with_lowering_site(site, |this| {
-                    this.lower_varnode(&op.inputs[1], &mut HashSet::default())
+                    visiting.clear();
+                    this.lower_varnode(&op.inputs[1], &mut visiting)
                 })?;
                 body.push(PreHirStmt::If {
                     origin: Default::default(),
@@ -259,7 +261,8 @@ impl<'a> PreviewBuilder<'a> {
                 && let Some(name) = self.instruction_loop_var(block_idx, op.address, output)
             {
                 let rhs = self.with_lowering_site(site, |this| {
-                    this.lower_def_op(op, &mut HashSet::default())
+                    visiting.clear();
+                    this.lower_def_op(op, &mut visiting)
                 })?;
                 body.push(PreHirStmt::Assign {
                     origin: Default::default(),
@@ -309,7 +312,8 @@ impl<'a> PreviewBuilder<'a> {
                     // later cmov in the same block.
                     let site = LoweringSite { block_idx, op_idx };
                     let cond = self.with_lowering_site(site, |this| {
-                        this.lower_varnode(&op.inputs[1], &mut HashSet::default())
+                        visiting.clear();
+                        this.lower_varnode(&op.inputs[1], &mut visiting)
                     })?;
                     let inverted_cond = PreHirExpr::Unary {
                         op: PreHirUnaryOp::Not,
@@ -362,7 +366,7 @@ impl<'a> PreviewBuilder<'a> {
             let maybe_stmt = self.with_lowering_site(
                 site,
                 |this| -> Result<Option<PreHirStmt>, MlilPreviewError> {
-                    let mut visiting = HashSet::default();
+                    visiting.clear();
                     match op.opcode {
                         PcodeOpcode::Store => {
                             if op.inputs.len() < 3 {
@@ -399,12 +403,8 @@ impl<'a> PreviewBuilder<'a> {
                             } else {
                                 PreHirLValue::Deref {
                                     ptr: Box::new(
-                                        this.lower_memory_pointer(
-                                            &op.inputs[1],
-                                            &mut HashSet::default(),
-                                        )
-                                        .map_err(
-                                            |err| {
+                                        this.lower_memory_pointer(&op.inputs[1], &mut visiting)
+                                            .map_err(|err| {
                                                 this.debug_lowering_error(
                                                     "store_ptr",
                                                     block.start_address,
@@ -413,8 +413,7 @@ impl<'a> PreviewBuilder<'a> {
                                                     &err,
                                                 );
                                                 err
-                                            },
-                                        )?,
+                                            })?,
                                     ),
                                     ty: store_ty.clone(),
                                 }
@@ -437,7 +436,8 @@ impl<'a> PreviewBuilder<'a> {
                             {
                                 expr
                             } else {
-                                this.lower_varnode(&op.inputs[2], &mut HashSet::default())
+                                visiting.clear();
+                                this.lower_varnode(&op.inputs[2], &mut visiting)
                                     .map_err(|err| {
                                         this.debug_lowering_error(
                                             "store_rhs",
