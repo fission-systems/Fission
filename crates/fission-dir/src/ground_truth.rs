@@ -2196,6 +2196,17 @@ fn run_ground_truth_suite(
                 first_interpreter_error.unwrap_or_else(|| "no runs".to_string()),
             ))
         }
+    } else if denominators.checked_runs < denominators.planned_runs {
+        VerifyOutcome::Inconclusive {
+            reason: format!(
+                "partial sampled agreement: {} of {} planned runs checked ({} unknown, {} interpreter errors, {} emulator errors)",
+                denominators.checked_runs,
+                denominators.planned_runs,
+                denominators.unknown_runs,
+                denominators.skipped_interpreter_errors,
+                denominators.skipped_emulator_errors,
+            ),
+        }
     } else {
         VerifyOutcome::Equivalent {
             checked: denominators.checked_runs,
@@ -3201,13 +3212,12 @@ mod tests {
             policy: InitialStatePolicy::synthetic_default(),
             observation_scope: ConcreteObservationScope::for_function(32, true),
             denominators: GroundTruthDenominators {
-                planned_runs: 20,
-                attempted_runs: 20,
+                planned_runs: 16,
+                attempted_runs: 16,
                 checked_runs: 16,
                 agreed_runs: 16,
                 synthetic_model_runs: 12,
                 native_admissible_runs: 4,
-                skipped_emulator_errors: 4,
                 ..GroundTruthDenominators::default()
             },
             assumptions: build_report_assumptions(
