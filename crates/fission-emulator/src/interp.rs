@@ -51,12 +51,26 @@ pub struct PreparedBlock {
     /// the next one. Taking just the first, or just the last, loses a real
     /// instruction from the count and from anything watching.
     starts_at: Vec<Vec<(u64, u32)>>,
-    instruction_fallthroughs: std::collections::HashMap<u64, u64>,
+    instruction_fallthroughs: crate::block_cache::PcHashMap<u64, u64>,
     /// The registers each instruction that can fault writes, by its PC.
-    checkpoints: std::collections::HashMap<u64, Vec<(u64, u32)>>,
+    checkpoints: crate::block_cache::PcHashMap<u64, Vec<(u64, u32)>>,
     /// Ops whose result is overwritten before anything can read it
     /// ([`dead_value_ops`]); skipped, not removed, so branch indices hold.
     dead: Vec<bool>,
+    /// Per op of `flat`, what the run loop would otherwise work out again
+    /// every time the op runs.
+    facts: Vec<OpFacts>,
+}
+
+/// Facts about one cached op that do not change between executions.
+#[derive(Clone, Copy, Default)]
+struct OpFacts {
+    /// [`Evaluator::may_step_wide`]: the wide path has to be offered it.
+    wide: bool,
+    /// Some varnode of the op names memory directly (not a register, a
+    /// temporary or a constant). Only such an op can be a direct memory
+    /// access to report or a write into code.
+    memory_varnode: bool,
 }
 
 impl PreparedBlock {
@@ -73,7 +87,7 @@ impl PreparedBlock {
             let last = &insns[insns.len() - 1];
             last.pc.wrapping_add(u64::from(last.len))
         };
-        let mut checkpoints = std::collections::HashMap::new();
+        let mut checkpoints = crate::block_cache::PcHashMap::default();
         for insn in &insns {
             if crate::block::insn_may_fault(&insn.ops, register, unique) {
                 checkpoints.insert(
@@ -102,6 +116,16 @@ impl PreparedBlock {
             starts_at.push(Vec::new());
         }
         let dead = dead_value_ops(&flat, register, unique);
+        let memory = |vn: &Varnode| {
+            !vn.is_constant && vn.space_id != 0 && vn.space_id != register && vn.space_id != unique
+        };
+        let facts = flat
+            .iter()
+            .map(|op| OpFacts {
+                wide: Evaluator::may_step_wide(op),
+                memory_varnode: op.output.iter().any(memory) || op.inputs.iter().any(memory),
+            })
+            .collect();
         Ok(Self {
             insns,
             entry_pc,
@@ -111,6 +135,7 @@ impl PreparedBlock {
             instruction_fallthroughs,
             checkpoints,
             dead,
+            facts,
         })
     }
 }
@@ -290,6 +315,7 @@ impl Emulator {
             }
 
             let op = &flat[idx];
+            let facts = block.facts[idx];
 
             // A memory access, for anything watching. The JIT reported these
             // from its read/write callbacks; the interpreter has to read the
@@ -328,6 +354,7 @@ impl Emulator {
             // untouched. Reads are reported now, with the values the op is
             // about to read; the write after the op.
             let direct_mem = if self.observe.mem
+                && facts.memory_varnode
                 && !matches!(op.opcode, PcodeOpcode::Load | PcodeOpcode::Store)
             {
                 let ram = self.state.ram_space();
@@ -372,17 +399,23 @@ impl Emulator {
                     .spaces_layout
                     .is_ram(op.inputs[0].constant_val as u64)
                     .then(|| (self.varnode_value(&op.inputs[1]), op.inputs[2].size))
-            } else {
+            } else if facts.memory_varnode {
                 op.output
                     .as_ref()
                     .filter(|out| self.state.spaces_layout.is_ram(out.space_id))
                     .map(|out| (out.offset, out.size))
+            } else {
+                None
             };
 
             let (step, unimplemented) = {
                 let mut evaluator = Evaluator::concrete(&mut self.state, &mut self.solver)
                     .with_nan_policy(self.arch.nan_policy);
-                let step = evaluator.step(op)?;
+                let step = if facts.wide {
+                    evaluator.step(op)?
+                } else {
+                    evaluator.step_narrow(op)?
+                };
                 (step, evaluator.unimplemented)
             };
             if let Some(opcode) = unimplemented {

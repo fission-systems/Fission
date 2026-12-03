@@ -20,8 +20,7 @@ use fission_emulator::{
 use fission_loader::loader::LoadedBinary;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 /// A sentinel return address never mapped by the ELF/PE loaders. If control
 /// ever reaches it unexpectedly (a bug in the call-setup below, or the
@@ -314,7 +313,9 @@ struct ActiveRunObservers {
     first_undefined_read: Option<u64>,
     writes: Vec<(u64, u32)>,
     read_pages: BTreeMap<u64, u64>,
-    instructions: Arc<BTreeSet<u64>>,
+    /// The function's instruction addresses, hashed: `on_block` tests one
+    /// per block.
+    instructions: fission_emulator::block_cache::PcHashSet,
     stray: Option<u64>,
 }
 
@@ -322,9 +323,13 @@ struct ActiveRunObservers {
 ///
 /// Keeping one observer registered keeps `ObserveMask` constant across runs so
 /// `Emulator::block_cache` stays hot instead of flushing twice per call.
+///
+/// It owns the state of the run in progress (`None` between runs), and the
+/// harness reaches it through `Emulator::observers_mut`. It used to share it
+/// behind an `Arc<Mutex>`, and the lock taken on every block and memory
+/// access cost 13% of an emulation-bound `verify`.
 struct HarnessObserver {
-    active: Arc<AtomicBool>,
-    state: Arc<Mutex<Option<ActiveRunObservers>>>,
+    run: Option<ActiveRunObservers>,
 }
 
 impl fission_emulator::observe::Observer for HarnessObserver {
@@ -337,11 +342,7 @@ impl fission_emulator::observe::Observer for HarnessObserver {
     }
 
     fn on_mem(&mut self, addr: u64, size: u32, write: bool, _value: u64) {
-        if !self.active.load(Ordering::Relaxed) {
-            return;
-        }
-        let mut guard = self.state.lock().expect("harness observer");
-        let Some(run) = guard.as_mut() else {
+        let Some(run) = self.run.as_mut() else {
             return;
         };
 
@@ -383,11 +384,7 @@ impl fission_emulator::observe::Observer for HarnessObserver {
     }
 
     fn on_block(&mut self, pc: u64) {
-        if !self.active.load(Ordering::Relaxed) {
-            return;
-        }
-        let mut guard = self.state.lock().expect("harness observer");
-        let Some(run) = guard.as_mut() else {
+        let Some(run) = self.run.as_mut() else {
             return;
         };
         if pc != SENTINEL_RET && !run.instructions.is_empty() && !run.instructions.contains(&pc) {
@@ -397,6 +394,10 @@ impl fission_emulator::observe::Observer for HarnessObserver {
 
     fn as_any(&self) -> &dyn std::any::Any {
         self
+    }
+
+    fn as_any_mut(&mut self) -> Option<&mut dyn std::any::Any> {
+        Some(self)
     }
 }
 
@@ -495,8 +496,6 @@ pub struct EmulatorHarness {
     scratch: Option<(u64, usize)>,
     lazy_memory_active: bool,
     last_call_args: Vec<u64>,
-    observer_active: Arc<AtomicBool>,
-    observer_state: Arc<Mutex<Option<ActiveRunObservers>>>,
 }
 
 fn collect_memory_access_audit(
@@ -786,12 +785,7 @@ impl EmulatorHarness {
             emu.apply_windows_image(info)?;
         }
 
-        let observer_active = Arc::new(AtomicBool::new(false));
-        let observer_state = Arc::new(Mutex::new(None));
-        emu.add_observer(Box::new(HarnessObserver {
-            active: Arc::clone(&observer_active),
-            state: Arc::clone(&observer_state),
-        }));
+        emu.add_observer(Box::new(HarnessObserver { run: None }));
 
         let baseline_state = emu.state.clone();
         let baseline_pc = emu.pc;
@@ -802,8 +796,6 @@ impl EmulatorHarness {
             scratch: None,
             lazy_memory_active: false,
             last_call_args: Vec::new(),
-            observer_active,
-            observer_state,
         })
     }
 
@@ -1193,18 +1185,16 @@ impl EmulatorHarness {
         let below_entry = frame_spec.private_below.clone();
         let instructions_arc = Arc::new(flow.instructions.clone());
         {
-            let mut guard = self.observer_state.lock().expect("harness observer");
-            *guard = Some(ActiveRunObservers {
+            self.harness_observer().run = Some(ActiveRunObservers {
                 below_entry: below_entry.clone(),
                 frame_written: BTreeSet::new(),
                 first_undefined_read: None,
                 writes: Vec::new(),
                 read_pages: BTreeMap::new(),
-                instructions: Arc::clone(&instructions_arc),
+                instructions: instructions_arc.iter().copied().collect(),
                 stray: None,
             });
         }
-        self.observer_active.store(true, Ordering::Release);
         self.emu.set_allowed_code_pcs(
             (!instructions_arc.is_empty()).then(|| Arc::clone(&instructions_arc)),
         );
@@ -1263,11 +1253,10 @@ impl EmulatorHarness {
                         wrote_frame_addrs.push(addr);
                     }
                 }
-                if !wrote_frame_addrs.is_empty() {
-                    let mut guard = self.observer_state.lock().expect("harness observer");
-                    if let Some(run) = guard.as_mut() {
-                        run.frame_written.extend(wrote_frame_addrs);
-                    }
+                if !wrote_frame_addrs.is_empty()
+                    && let Some(run) = self.harness_observer().run.as_mut()
+                {
+                    run.frame_written.extend(wrote_frame_addrs);
                 }
                 if let Some(clobber) = stub.clobber {
                     for (index, reg) in killed.iter().enumerate() {
@@ -1300,10 +1289,11 @@ impl EmulatorHarness {
             // below can only fire if the emulator-side layers are bypassed;
             // no test can reach them independently. They are kept as
             // defensive redundancy, not as the primary mechanism.
-            let stray = {
-                let guard = self.observer_state.lock().expect("harness observer");
-                guard.as_ref().and_then(|run| run.stray)
-            };
+            let stray = self
+                .harness_observer()
+                .run
+                .as_ref()
+                .and_then(|run| run.stray);
             if let Some(pc) = stray {
                 break StubbedEnd::LeftDecodedCode(pc);
             }
@@ -1472,9 +1462,17 @@ impl EmulatorHarness {
 
     /// Undo what [`Self::run_prepared`] armed for one run without flushing the block cache.
     fn release_run(&mut self) -> Option<ActiveRunObservers> {
-        self.observer_active.store(false, Ordering::Release);
         self.emu.set_allowed_code_pcs(None);
-        self.observer_state.lock().expect("harness observer").take()
+        self.harness_observer().run.take()
+    }
+
+    /// The observer [`Self::build`] installed.
+    fn harness_observer(&mut self) -> &mut HarnessObserver {
+        self.emu
+            .observers_mut()
+            .iter_mut()
+            .find_map(|o| o.as_any_mut()?.downcast_mut::<HarnessObserver>())
+            .expect("EmulatorHarness::build installs a HarnessObserver")
     }
 
     fn finish_outcome(&mut self, outcome: RunOutcome) -> Result<CallOutcome> {
