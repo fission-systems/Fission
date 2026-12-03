@@ -124,8 +124,31 @@ impl CachedPayloadBlock {
     }
 }
 
+/// Where a reader's bytes live. Every check and every lookup sees the same
+/// `&[u8]`; only the owner differs.
+enum Backing {
+    /// A file on disk: the bundle, an installed pack or a user's database.
+    Mapped(Mmap),
+    /// A pack compiled into the binary.
+    Static(&'static [u8]),
+    /// Bytes handed over by a caller, such as a fuzzer or a test.
+    Owned(Box<[u8]>),
+}
+
+impl std::ops::Deref for Backing {
+    type Target = [u8];
+
+    fn deref(&self) -> &[u8] {
+        match self {
+            Self::Mapped(map) => map,
+            Self::Static(bytes) => bytes,
+            Self::Owned(bytes) => bytes,
+        }
+    }
+}
+
 pub struct FpkReader {
-    map: Mmap,
+    map: Backing,
     blocks: Vec<BlockRef>,
     record_count: u64,
     codec: u16,
@@ -159,6 +182,23 @@ impl FpkReader {
         // SAFETY: the bundle is read-only data shipped alongside the binary.
         // A concurrent writer would be a packaging bug, not a runtime state.
         let map = unsafe { Mmap::map(&file) }.map_err(FpkError::Io)?;
+        Self::from_backing(Backing::Mapped(map))
+    }
+
+    /// A pack compiled into the binary, read where it lies.
+    ///
+    /// Held to the same checks as [`FpkReader::open`]: being embedded says
+    /// where the bytes came from, not that they are well formed.
+    pub fn from_static(bytes: &'static [u8]) -> Result<Self, FpkError> {
+        Self::from_backing(Backing::Static(bytes))
+    }
+
+    /// A pack already in memory, owned by the reader.
+    pub fn from_bytes(bytes: impl Into<Box<[u8]>>) -> Result<Self, FpkError> {
+        Self::from_backing(Backing::Owned(bytes.into()))
+    }
+
+    fn from_backing(map: Backing) -> Result<Self, FpkError> {
         if map.len() < HEADER_LEN || &map[0..4] != MAGIC {
             return Err(FpkError::Malformed("bad magic"));
         }
@@ -1766,6 +1806,36 @@ mod tests {
             }
         }
         assert!(checked > 200, "only {checked} packs found");
+    }
+
+    #[test]
+    fn in_memory_readers_answer_like_a_mapped_one_and_are_checked_alike() {
+        let records: Vec<String> = (0..300).map(|i| format!("k{i:03}|v{i}")).collect();
+        let image = super::pack_with(&records, 1, CODEC_ZLIB, 0, 512);
+        let path = write_temp(&image);
+        let mapped = FpkReader::open(&path).unwrap();
+        let leaked: &'static [u8] = Box::leak(image.clone().into_boxed_slice());
+        let embedded = FpkReader::from_static(leaked).unwrap();
+        let owned = FpkReader::from_bytes(image.clone()).unwrap();
+        let all = mapped.read_all().unwrap();
+        assert_eq!(embedded.read_all().unwrap(), all);
+        assert_eq!(owned.read_all().unwrap(), all);
+        for key in ["k000", "k150", "k299", "k300", "a"] {
+            assert_eq!(
+                embedded.block_for(key).unwrap(),
+                mapped.block_for(key).unwrap()
+            );
+        }
+        embedded.verify_digests().unwrap();
+        std::fs::remove_file(&path).ok();
+
+        let mut truncated = image.clone();
+        truncated.truncate(image.len() - 3);
+        assert!(FpkReader::from_bytes(truncated).is_err());
+        assert!(matches!(
+            FpkReader::from_bytes(b"FPK0 not a pack at all".to_vec()),
+            Err(FpkError::Malformed("bad magic"))
+        ));
     }
 
     #[test]
