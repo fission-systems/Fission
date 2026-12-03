@@ -181,12 +181,14 @@ impl LoadedBinary {
                             || {
                                 let dwarf_analyzer = dwarf::DwarfAnalyzer::new(binary_ref);
                                 if dwarf_analyzer.has_debug_info() {
-                                    let types = dwarf_analyzer.analyze_types();
-                                    let function_types = dwarf_analyzer.analyze_function_types();
-                                    let pointer_types = dwarf_analyzer.analyze_pointer_types();
-                                    let funcs = dwarf_analyzer.analyze_functions();
+                                    let dwarf::DwarfAnalysis {
+                                        types,
+                                        function_types,
+                                        pointer_types,
+                                        functions,
+                                    } = dwarf_analyzer.analyze_all();
                                     let lines = dwarf_analyzer.analyze_lines();
-                                    (types, function_types, pointer_types, funcs, lines)
+                                    (types, function_types, pointer_types, functions, lines)
                                 } else {
                                     (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new())
                                 }
