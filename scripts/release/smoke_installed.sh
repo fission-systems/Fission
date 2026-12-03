@@ -9,7 +9,8 @@
 #   * `--version` runs (and names FISSION_BUILD_TAG when that is set);
 #   * `resources status` resolves the bundle at <expected-share-dir> (its
 #     manifest is the one read), i.e. the channel's own share/fission, not a
-#     checkout or a user dir, and the function-start patterns are embedded;
+#     checkout or a user dir, and the function-start patterns resolve (the
+#     embedded copy, unless the bundle predates ADR 0022 and has signatures/);
 #   * `decomp --name sel_two` and `decomp --all` produce code, and nothing
 #     says "no Ghidra language definitions were loaded".
 #
@@ -75,10 +76,19 @@ case "$(lower "$got")" in
     fail "resources resolved to '$got', not $want"
     ;;
 esac
-echo "$status" | grep -q '"patterns_dir": *"embedded:signatures/patterns"' || {
+echo "$status" | grep -q '"patterns_present": *true' || {
   echo "$status" >&2
-  fail "function-start patterns are not the embedded copy"
+  fail "function-start patterns did not resolve"
 }
+# An ADR 0022 bundle has no signatures/: the patterns must then be the copy
+# compiled into the binary. A published release before it (distribution-smoke
+# installs one) still carries them on disk.
+if [ ! -d "$share/signatures" ]; then
+  echo "$status" | grep -q '"patterns_dir": *"embedded:signatures/patterns"' || {
+    echo "$status" >&2
+    fail "function-start patterns are not the embedded copy"
+  }
+fi
 echo "$status" | grep -q '"state": *"match"' || {
   echo "$status" >&2
   fail "resource manifest does not match the binary"
