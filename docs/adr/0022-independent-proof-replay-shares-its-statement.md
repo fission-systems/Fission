@@ -64,7 +64,7 @@ More kernels do not reduce trust in anything upstream of the export:
 The kernels guard against one failure: a kernel accepting an ill-typed proof
 term. On the 24 sampled optimizer rewrites and three replayed real rewrites
 they never disagreed (see the proposal), so their measured value here is zero
-findings, at a cost of about 4.4× in latency under `--paranoid`.
+findings, at a cost of about 4× in latency under `--paranoid`.
 
 Outside the theorem altogether: whether P-code models the instruction,
 whether the lifted expression models the P-code (ADR 0017), and

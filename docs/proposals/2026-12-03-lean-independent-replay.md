@@ -104,9 +104,9 @@ cores:
 
 | Profile | Established | Latency p50 | p90 | max |
 |---|---|---|---|---|
-| `lean` | 24 / 24 | 4.46 s | 4.88 s | 6.75 s |
-| `independent` (+ nanoda) | 24 / 24 | 4.32 s | 4.91 s | 5.65 s |
-| `paranoid` (all six) | 24 / 24 | 19.51 s | 21.44 s | 25.27 s |
+| `lean` | 24 / 24 | 4.67 s | 4.90 s | 5.92 s |
+| `independent` (+ nanoda) | 24 / 24 | 4.09 s | 5.09 s | 5.44 s |
+| `paranoid` (all six) | 24 / 24 | 19.01 s | 19.68 s | 22.73 s |
 
 Every kernel accepted all 24 under every profile that ran it. **No kernel
 ever disagreed.**
@@ -117,15 +117,15 @@ Peak RSS is `VmHWM` sampled every 2 ms:
 | Kernel | Mode | Time | Peak RSS |
 |---|---|---|---|
 | nanoda | default | 0.27 s | 11 MiB |
-| con-leche | `--verified` | 5.95 s | 82 MiB |
-| con-leche | `--trusted` | 6.20 s | 82 MiB |
-| con-ron | `--verified` | 9.32 s | 137 MiB |
-| con-ron | `--trusted` | 9.12 s | 123 MiB |
+| con-leche | `--verified` | 5.63 s | 82 MiB |
+| con-leche | `--trusted` | 5.83 s | 82 MiB |
+| con-ron | `--verified` | 9.06 s | 137 MiB |
+| con-ron | `--trusted` | 8.77 s | 123 MiB |
 
 Each kernel also rejects a truncated export (a negative control for the
 direct runs).
 
-A cache lookup costs about 0.02 ms (144 lookups in 3.1 ms). The second
+A cache lookup costs about 0.02 ms (144 lookups in 3.3 ms). The second
 pass hit all 72 checked claims, and none of the 72 lookups for the solution
 that was not checked.
 
@@ -133,15 +133,15 @@ that was not checked.
 
 - nanoda costs nothing measurable at this size; the `independent` profile
   is as fast as `lean`.
-- `--paranoid` costs about 4.4×. Most of that is con-ron and con-leche
+- `--paranoid` costs about 4× the `lean` profile's latency. Most of that is con-ron and con-leche
   re-checking the whole `BitVec` closure for every obligation.
-- con-ron's `--verified` mode costs no more than `--trusted`, so there is
-  no reason to choose the unchecked mode.
+- con-ron's `--verified` mode costs within 4% of `--trusted` (con-leche's
+  is no slower), so there is no reason to choose the unchecked mode.
 
 ### con-ron (acceptance 2)
 
 - **Mode and version:** `--verified`, from the 4.36.0 toolchain, identity
-  `4e5616d9…`.
+  `f4b7f69d…`.
 - **Compatibility:** it accepted every export in this work; no unsupported
   export or version mismatch occurred.
 - **Failures seen:** it rejects a truncated export. Its only other failure
@@ -211,7 +211,7 @@ lists the components every kernel shares:
 
 Independent kernels address only one risk: a kernel accepting an ill-typed
 term. On this corpus no kernel disagreed, so the measured benefit is zero
-findings, at about 4.4× the latency under `--paranoid`.
+findings, at about 4× the latency under `--paranoid`.
 
 ## 7. Decision (acceptance 6)
 
