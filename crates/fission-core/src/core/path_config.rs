@@ -1357,6 +1357,9 @@ mod tests {
 
     #[test]
     fn library_fid_paths_resolve_for_known_libraries() {
+        if crate::test_inputs::installed_fid_dir().is_none() {
+            return;
+        }
         let config = PathConfig::detect();
         for (name, expect_hit) in [
             ("OpenSSL", true),
@@ -1385,6 +1388,9 @@ mod tests {
     /// since it links a different C runtime (msvcrt/ucrt), not glibc.
     #[test]
     fn preferred_fid_paths_include_libc_for_gcc_but_not_mingw() {
+        if crate::test_inputs::installed_fid_dir().is_none() {
+            return;
+        }
         let config = PathConfig::detect();
 
         let gcc_paths = config.get_preferred_fid_paths(true, Some("ELF"), Some("gcc"), None);
@@ -1416,6 +1422,9 @@ mod tests {
     /// matching for them entirely before this fix).
     #[test]
     fn preferred_fid_paths_select_arm_databases_for_arm_processor() {
+        if crate::test_inputs::installed_fid_dir().is_none() {
+            return;
+        }
         let config = PathConfig::detect();
 
         let arm32_paths =

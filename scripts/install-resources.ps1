@@ -57,13 +57,24 @@ try {
             continue
         }
         $file = Join-Path $work "$($e.Name).tar.gz"
+        # FISSION_RESOURCES_CACHE keeps downloaded archives and reuses one whose
+        # hash still matches the lock (CI caches that directory).
+        $cached = if ($env:FISSION_RESOURCES_CACHE) { Join-Path $env:FISSION_RESOURCES_CACHE "$($e.Name)-$($e.Version).tar.gz" } else { $null }
         if ($Archive) { Copy-Item -LiteralPath $Archive -Destination $file }
+        elseif ($cached -and (Test-Path -LiteralPath $cached) -and ((Get-FileHash -Algorithm SHA256 -LiteralPath $cached).Hash.ToLowerInvariant() -eq $e.Sha)) {
+            Write-Host "using cached $($e.Name) $($e.Version)"
+            Copy-Item -LiteralPath $cached -Destination $file
+        }
         else {
             Write-Host "downloading $($e.Name) $($e.Version)"
             Invoke-WebRequest -Uri $e.Url -OutFile $file -UseBasicParsing
         }
         $got = (Get-FileHash -Algorithm SHA256 -LiteralPath $file).Hash.ToLowerInvariant()
         if ($got -ne $e.Sha) { Fail "$($e.Name): archive sha256 $got, lock pins $($e.Sha); not installing" }
+        if ($cached -and -not (Test-Path -LiteralPath $cached)) {
+            New-Item -ItemType Directory -Force -Path $env:FISSION_RESOURCES_CACHE | Out-Null
+            Copy-Item -LiteralPath $file -Destination $cached
+        }
 
         # tar.exe ships with Windows 10 1803 and later.
         $members = & tar.exe -tzf $file

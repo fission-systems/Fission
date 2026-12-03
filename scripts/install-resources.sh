@@ -14,6 +14,9 @@
 #   --force         reinstall even if the pinned version is already there
 #   NAME            resources to install (default: every line of the lock)
 #
+# FISSION_RESOURCES_CACHE=DIR keeps downloaded archives there and reuses one
+# whose hash still matches the lock (CI caches that directory).
+#
 # Every archive is checked against the SHA-256 pinned in the lock before
 # anything is unpacked, and every pack against the archive's own SHA256SUMS
 # before it replaces what is installed. Nothing is executed from the archive.
@@ -83,14 +86,21 @@ echo "$lines" | while read -r name version sha url; do
   fi
 
   file="$work/$name.tar.gz"
+  cached="${FISSION_RESOURCES_CACHE:+$FISSION_RESOURCES_CACHE/$name-$version.tar.gz}"
   if [ -n "$archive" ]; then
     cp "$archive" "$file"
+  elif [ -n "$cached" ] && [ -f "$cached" ] && [ "$(sha256_of "$cached")" = "$sha" ]; then
+    echo "using cached $name $version"
+    cp "$cached" "$file"
   else
     echo "downloading $name $version"
     fetch "$url" "$file"
   fi
   got=$(sha256_of "$file")
   [ "$got" = "$sha" ] || die "$name: archive sha256 $got, lock pins $sha; not installing"
+  if [ -n "$cached" ] && [ ! -f "$cached" ]; then
+    mkdir -p "$FISSION_RESOURCES_CACHE" && cp "$file" "$cached"
+  fi
 
   unpack="$work/$name"
   mkdir -p "$unpack"
