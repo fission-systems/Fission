@@ -597,3 +597,170 @@ fn an_extract_reaches_up_to_the_top_bit_and_no_further() {
         "bits 5..9 of an 8-bit value"
     );
 }
+
+fn select(array: SymExpr, index: SymExpr) -> SymExpr {
+    SymExpr::ArraySelect {
+        array: Box::new(array),
+        index: Box::new(index),
+    }
+}
+
+fn store(array: SymExpr, index: SymExpr, value: SymExpr) -> SymExpr {
+    SymExpr::ArrayStore {
+        array: Box::new(array),
+        index: Box::new(index),
+        value: Box::new(value),
+    }
+}
+
+/// After `Sat`, every view of the model agrees on a forced value.
+#[test]
+fn every_view_of_a_model_reports_the_forced_value() {
+    use fission_solver::sat::LBool;
+    use fission_solver::solver::{ModelLookup, ModelValue};
+    let x = SymExpr::new_var("x", 8);
+    let mut solver = Solver::new();
+    let id = solver.register_node(x.clone());
+    solver.assert(SymExpr::new_eq(x.clone(), SymExpr::new_const(0x5a, 8)));
+    assert_eq!(solver.check_sat().expect("check_sat"), SatResult::Sat);
+    assert_eq!(
+        solver.get_model_value(id),
+        ModelLookup::Value(ModelValue::Assigned(0x5a))
+    );
+    assert_eq!(solver.model().get(&id), Some(&0x5a));
+    let published = solver.published_model().expect("a model after Sat");
+    assert_eq!(
+        published.get_model_value(id),
+        Some(ModelValue::Assigned(0x5a))
+    );
+    assert!(ModelValue::Assigned(0).is_assigned());
+    assert!(!ModelValue::DefaultCompleted(0x5a).is_assigned());
+    assert!(
+        (1..=64).any(|v| solver.sat().get_var_value(v) != LBool::Undef),
+        "the SAT core the solver exposes is the one it solved with"
+    );
+}
+
+/// Array reads in a query's own assumptions get their axioms too.
+#[test]
+fn array_axioms_hold_for_query_assumptions_and_evaluation() {
+    let mem = SymExpr::new_array_var("mem", 8, 8);
+    let i = SymExpr::new_var("i", 8);
+    let v = SymExpr::new_var("v", 8);
+    let read = select(store(mem.clone(), i.clone(), v.clone()), i.clone());
+    let mut solver = Solver::new();
+    solver.assert(SymExpr::new_eq(v.clone(), SymExpr::new_const(7, 8)));
+    let same = SymExpr::Eq(Box::new(read.clone()), Box::new(v.clone()));
+    let differs = SymExpr::Neq(Box::new(read.clone()), Box::new(v.clone()));
+    assert_eq!(
+        solver.check_sat_with_oracle(None, &[same]).unwrap(),
+        SatResult::Sat
+    );
+    assert_eq!(
+        solver.check_sat_with_oracle(None, &[differs]).unwrap(),
+        SatResult::Unsat
+    );
+    assert_eq!(solver.eval(&read, 2), [7]);
+    assert!(solver.array_theory().select_terms().count() > 0);
+}
+
+/// A read through an `ite` of arrays reads the chosen array.
+#[test]
+fn a_read_through_an_array_ite_reads_the_chosen_branch() {
+    let mem = SymExpr::new_array_var("mem", 8, 8);
+    let i = SymExpr::new_var("i", 8);
+    let c = SymExpr::new_var("c", 1);
+    let chosen = SymExpr::Ite {
+        cond: Box::new(c.clone()),
+        t: Box::new(store(mem.clone(), i.clone(), SymExpr::new_const(1, 8))),
+        f: Box::new(store(mem, i.clone(), SymExpr::new_const(2, 8))),
+    };
+    let read = select(chosen, i);
+    for (value, want) in [
+        (1, SatResult::Sat),
+        (2, SatResult::Sat),
+        (3, SatResult::Unsat),
+    ] {
+        let mut solver = Solver::new();
+        solver.assert(SymExpr::new_eq(read.clone(), SymExpr::new_const(value, 8)));
+        assert_eq!(solver.check_sat().unwrap(), want, "read == {value}");
+    }
+    let mut solver = Solver::new();
+    solver.assert(SymExpr::new_eq(c, SymExpr::new_const(1, 1)));
+    solver.assert(SymExpr::new_eq(read, SymExpr::new_const(2, 8)));
+    assert_eq!(solver.check_sat().unwrap(), SatResult::Unsat);
+}
+
+/// The array lemma cap survives the backend rebuild an edit causes.
+#[test]
+fn the_array_lemma_cap_survives_a_rebuild() {
+    let mem = SymExpr::new_array_var("mem", 8, 8);
+    let (i, v) = (SymExpr::new_var("i", 8), SymExpr::new_var("v", 8));
+    let differs = SymExpr::Neq(
+        Box::new(select(store(mem, i.clone(), v.clone()), i)),
+        Box::new(v),
+    );
+    let mut solver = Solver::new();
+    solver.set_max_array_lemmas(0);
+    solver.assert(differs.clone());
+    assert_eq!(solver.check_sat().unwrap(), SatResult::Unknown);
+    solver.replace_assertion(0, differs);
+    assert_eq!(
+        solver.check_sat().unwrap(),
+        SatResult::Unknown,
+        "after a rebuild"
+    );
+}
+
+/// An array is not a value: evaluating one is refused as ill-formed.
+#[test]
+fn evaluating_an_array_is_an_invalid_expression() {
+    use fission_solver::solver::UnknownReason;
+    let mut solver = Solver::new();
+    solver.assert(SymExpr::new_eq(
+        SymExpr::new_var("x", 8),
+        SymExpr::new_const(1, 8),
+    ));
+    assert_eq!(solver.check_sat().unwrap(), SatResult::Sat);
+    assert!(solver
+        .eval(&SymExpr::new_array_var("mem", 8, 8), 2)
+        .is_empty());
+    assert!(
+        matches!(
+            solver.last_unknown(),
+            Some(UnknownReason::InvalidExpression(_))
+        ),
+        "{:?}",
+        solver.last_unknown()
+    );
+}
+
+#[test]
+fn queries_are_validated_with_the_assertions() {
+    let mut solver = Solver::new();
+    let x8 = SymExpr::Var {
+        id: 7_200_001,
+        name: "x".into(),
+        sort: fission_solver::Sort::BitVector(8),
+    };
+    let x4 = SymExpr::Var {
+        id: 7_200_001,
+        name: "x".into(),
+        sort: fission_solver::Sort::BitVector(4),
+    };
+    solver.assert(SymExpr::new_eq(x8.clone(), SymExpr::new_const(1, 8)));
+    let summary = solver.validate_assertions().expect("well formed");
+    assert_eq!(summary.vars.len(), 1);
+    assert!(!summary.has_arrays);
+    let clash = SymExpr::new_eq(x4, SymExpr::new_const(1, 4));
+    assert!(solver.validate_query(&[clash]).is_err());
+    let fine = SymExpr::new_eq(x8, SymExpr::new_const(2, 8));
+    assert_eq!(
+        solver
+            .validate_query(&[fine])
+            .expect("well formed")
+            .vars
+            .len(),
+        1
+    );
+}

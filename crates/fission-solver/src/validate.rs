@@ -695,16 +695,7 @@ impl ValidatedDag {
         self.sync_env_bindings(env)?;
         let prior_nodes_len = self.nodes.len();
         let mut new_vars: Vec<SymNodeId> = Vec::new();
-        let mut ptr_cache: HashMap<*const SymExpr, DagNodeId> = HashMap::new();
-
-        let res = self.intern_inner(
-            expr,
-            env,
-            budget,
-            pure_bv_only,
-            &mut new_vars,
-            &mut ptr_cache,
-        );
+        let res = self.intern_inner(expr, env, budget, pure_bv_only, &mut new_vars);
         match res {
             Ok(root_id) => {
                 self.verified_env = Some((env.env_id(), env.rollback_count()));
@@ -724,7 +715,6 @@ impl ValidatedDag {
         budget: ValidationBudget,
         pure_bv_only: bool,
         new_vars: &mut Vec<SymNodeId>,
-        ptr_cache: &mut HashMap<*const SymExpr, DagNodeId>,
     ) -> Result<DagNodeId, ValidationError> {
         let mut visits = 0usize;
         let mut stack = vec![DagWalkFrame {
@@ -755,39 +745,9 @@ impl ValidatedDag {
                     });
                 }
 
-                let ptr = std::ptr::from_ref(cur);
-                if let Some(&cached_id) = ptr_cache.get(&ptr) {
-                    let (height, cached_pure_bv, cached_sort) = {
-                        let cached = self.node(cached_id);
-                        (cached.height, cached.is_pure_bv, cached.sort.clone())
-                    };
-                    let deepest = cur_depth.saturating_add(height);
-                    if deepest > budget.max_depth {
-                        return Err(ValidationError::DepthExceeded {
-                            limit: budget.max_depth,
-                        });
-                    }
-                    if deepest > self.stats.max_depth_seen {
-                        self.stats.max_depth_seen = deepest;
-                    }
-                    self.stats.cache_hits += 1;
-                    if pure_bv_only && !cached_pure_bv {
-                        return Err(ValidationError::NonScalarOperand {
-                            op: "pure-BV",
-                            sort: cached_sort,
-                        });
-                    }
-                    stack.pop();
-                    if let Some(parent) = stack.last_mut() {
-                        let slot = (parent.next_child - 1) as usize;
-                        parent.children[slot] = Some(cached_id);
-                    } else {
-                        return Ok(cached_id);
-                    }
-                    continue;
-                }
-
-                // Leaf / immediate checks before child recursion.
+                // No cache keyed by address: every child is its own `Box`, so
+                // one walk never meets an address twice; `push_interned`
+                // shares equal subterms instead.
                 match cur {
                     SymExpr::Const { val, size } => {
                         if pure_bv_only {
@@ -812,7 +772,6 @@ impl ValidatedDag {
                             0,
                             budget,
                         )?;
-                        ptr_cache.insert(ptr, id);
                         stack.pop();
                         if let Some(parent) = stack.last_mut() {
                             let slot = (parent.next_child - 1) as usize;
@@ -860,7 +819,6 @@ impl ValidatedDag {
                             0,
                             budget,
                         )?;
-                        ptr_cache.insert(ptr, node_id);
                         stack.pop();
                         if let Some(parent) = stack.last_mut() {
                             let slot = (parent.next_child - 1) as usize;
@@ -1012,7 +970,6 @@ impl ValidatedDag {
             // All children for this frame are ready: elaborate node bottom-up.
             let done = stack.pop().expect("active frame");
             let id = self.finalize_node(&done, budget, pure_bv_only)?;
-            ptr_cache.insert(std::ptr::from_ref(done.expr), id);
             if let Some(parent) = stack.last_mut() {
                 let slot = (parent.next_child - 1) as usize;
                 parent.children[slot] = Some(id);
