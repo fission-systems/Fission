@@ -38,6 +38,10 @@
 //!   of a global or local, and a global read by name stay refused, so nothing
 //!   the function does changes what a later read sees. Without a pointer
 //!   width, pointers and memory are refused outright.
+//! - **Calls only to the pure flag intrinsics**: `__carry`, `__scarry`,
+//!   `__sborrow` and `__popcount` are exact bit-vector terms by the shared
+//!   contract ([`crate::scalar_semantics::Intrinsic`]); any other call target
+//!   is refused, as it has no model of what the callee returns or writes.
 //!
 //! # Semantics
 //!
@@ -485,7 +489,7 @@ macro_rules! define_lower_sym {
                 PATH_EXPLORE_BUDGET, SharedMemory, SymEnv, SymbolicExitKind, SymbolicPathLeaf,
                 and, checked_scalar_type, checked_scalar_width, resize, sym_const,
             };
-            use crate::scalar_semantics::{ShiftKind, shift_sym};
+            use crate::scalar_semantics::{Intrinsic, ShiftKind, shift_sym};
             use super::super::eval::is_signed;
 
             type LowerResult<T> = std::result::Result<T, LowerSymError>;
@@ -607,6 +611,9 @@ macro_rules! define_lower_sym {
                     | $Expr::FieldAccess { ty, .. } => Ok(ty.clone()),
                     // `p[i]` is the element, as the printer writes it.
                     $Expr::Index { elem_ty, .. } => Ok(elem_ty.clone()),
+                    $Expr::Call { target, ty, .. } if Intrinsic::from_target(target).is_some() => {
+                        Ok(ty.clone())
+                    }
                     // An address is an address, whatever it points at -- the
                     // concrete tier's type for it.
                     $Expr::PtrOffset { .. } => Ok(address_ty(memory(env, "PtrOffset")?)),
@@ -793,11 +800,50 @@ macro_rules! define_lower_sym {
                         let address = offset_address(address, *offset as i64, memory);
                         read(ty, address, env, guard, memory)
                     }
+                    $Expr::Call { target, args, ty, .. } => match Intrinsic::from_target(target) {
+                        Some(op) => eval_intrinsic(op, target, args, ty, env, guard),
+                        None => Err(LowerSymError::UnsupportedConstruct(format!(
+                            "lower_sym: call to '{target}' -- no call model at the symbolic tier"
+                        ))),
+                    },
                     other => Err(LowerSymError::UnsupportedConstruct(format!(
                         "lower_sym: unsupported expr {other:?} -- no store/call/div/mod model at \
                          the symbolic tier, see module docs"
                     ))),
                 }
+            }
+
+            /// A pure flag intrinsic, by the shared contract
+            /// ([`crate::scalar_semantics::Intrinsic`]): both operands at the
+            /// first one's width, the result converted to the call's type.
+            fn eval_intrinsic(
+                op: Intrinsic,
+                target: &str,
+                args: &[$Expr],
+                ty: &NirType,
+                env: &SymEnv,
+                guard: &SymExpr,
+            ) -> LowerResult<SymExpr> {
+                if args.len() != op.arity() {
+                    return Err(LowerSymError::UnsupportedConstruct(format!(
+                        "lower_sym: {target} takes {} operand(s), given {}",
+                        op.arity(),
+                        args.len()
+                    )));
+                }
+                let (l, l_ty) = eval_typed(&args[0], env, guard)?;
+                let bits = checked_width(&l_ty, env)?;
+                let r = match args.get(1) {
+                    Some(arg) => {
+                        let (r, r_ty) = eval_typed(arg, env, guard)?;
+                        convert(r, &r_ty, &l_ty, env)?
+                    }
+                    None => SymExpr::Const { val: 0, size: bits },
+                };
+                let result_bits = checked_width(ty, env)?;
+                let out = op.apply_sym(l, r, bits, result_bits);
+                let out_bits = bit_width(&out)?;
+                convert_bits(out, out_bits, false, ty, env)
             }
 
             fn eval_binary(
