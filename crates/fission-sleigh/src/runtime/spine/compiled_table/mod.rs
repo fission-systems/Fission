@@ -69,6 +69,8 @@ use token::*;
 use walker::*;
 
 #[cfg(test)]
+mod reference_selection_tests;
+#[cfg(test)]
 mod tests;
 
 use std::cell::RefCell;
