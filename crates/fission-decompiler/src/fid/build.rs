@@ -39,8 +39,8 @@
 //! judgements over a curated corpus and are never set.
 
 use super::{FidFunctionFacts, FidIdentifier};
-use fission_loader::loader::LoadedBinary;
 use fission_loader::loader::containers::archive::{ArchiveMemberKind, archive_members};
+use fission_loader::loader::{LoadedBinary, LoaderSymbolKind};
 use fission_signatures::fidbf::{
     FidbfDatabase, FidbfFunction, FidbfLibrary, FidbfRelation, FidbfRelationType, relation_smash,
 };
@@ -84,7 +84,9 @@ pub struct FidInputReport {
     /// Named functions the hasher declined: too short to identify, an operand
     /// shape it does not support, or a decode failure.
     pub not_hashed: usize,
-    /// Further names of an address already taken (one record per function).
+    /// Further names of a recorded function's address -- a second function
+    /// entry at the address, or an alias the loader kept. One record per
+    /// function; the aliases only resolve calls.
     pub aliases: usize,
     /// Why nothing could be taken from this input, when that is the case.
     pub skipped: Option<String>,
@@ -123,7 +125,9 @@ enum Callee {
 #[derive(Debug, Clone)]
 struct PendingFunction {
     record: FidbfFunction,
-    global: bool,
+    /// Every name another object can link against: the function's own when
+    /// it is global, and its global aliases.
+    exported_names: Vec<String>,
     callees: Vec<Callee>,
 }
 
@@ -262,11 +266,30 @@ impl FidDatabaseBuilder {
             .enumerate()
             .map(|(i, (function, _))| (function.address, base + i))
             .collect();
-        let by_name: HashMap<&str, usize> = hashed
-            .iter()
-            .enumerate()
-            .map(|(i, (function, _))| (function.name.as_str(), base + i))
-            .collect();
+        // Code inside a library calls hidden aliases (`__GI_memcpy`), not the
+        // name the function's own entry carries, so every name of a recorded
+        // function's address resolves to it.
+        let mut aliases: HashMap<u64, Vec<(&str, bool)>> = HashMap::new();
+        for symbol in &binary.loader_symbols {
+            if let LoaderSymbolKind::FunctionAlias { exported } = symbol.kind {
+                if by_address.contains_key(&symbol.address) {
+                    aliases
+                        .entry(symbol.address)
+                        .or_default()
+                        .push((symbol.name.as_str(), exported));
+                }
+            }
+        }
+        report.aliases += aliases.values().map(Vec::len).sum::<usize>();
+        let mut by_name: HashMap<&str, usize> = HashMap::new();
+        for (i, (function, _)) in hashed.iter().enumerate() {
+            by_name.entry(function.name.as_str()).or_insert(base + i);
+        }
+        for (address, names) in &aliases {
+            for (name, _) in names {
+                by_name.entry(name).or_insert(by_address[address]);
+            }
+        }
 
         for (function, facts) in &hashed {
             let callees = facts
@@ -308,7 +331,19 @@ impl FidDatabaseBuilder {
                     force_specific: false,
                     force_relation: false,
                 },
-                global: function.is_export,
+                exported_names: function
+                    .is_export
+                    .then(|| function.name.clone())
+                    .into_iter()
+                    .chain(
+                        aliases
+                            .get(&function.address)
+                            .into_iter()
+                            .flatten()
+                            .filter(|(_, exported)| *exported)
+                            .map(|(name, _)| name.to_string()),
+                    )
+                    .collect(),
                 callees,
             });
         }
@@ -335,9 +370,9 @@ impl FidDatabaseBuilder {
 
         let mut global_definitions: HashMap<&str, Vec<usize>> = HashMap::new();
         for (index, function) in functions.iter().enumerate() {
-            if function.global {
+            for name in &function.exported_names {
                 global_definitions
-                    .entry(function.record.name.as_str())
+                    .entry(name.as_str())
                     .or_default()
                     .push(index);
             }
@@ -499,14 +534,17 @@ mod tests {
             "one report per object member: {reports:?}"
         );
         assert!(reports.iter().all(|r| r.skipped.is_none()), "{reports:?}");
+        // `__fid_count_char_internal`, the hidden alias the other member calls.
+        assert_eq!(reports.iter().map(|r| r.aliases).sum::<usize>(), 1);
 
         let (database, summary) = builder.finish("fid_library.fidbf".to_string());
         let recorded: BTreeSet<&str> = database.functions.iter().map(|f| f.name.as_str()).collect();
         assert_eq!(recorded, LIBRARY_FUNCTIONS.into_iter().collect());
         assert_eq!(database.libraries.len(), 1);
         assert_eq!(database.libraries[0].language_id, "x86:LE:64:default");
-        // `fid_checksum_string` calls into the other member by name: both
-        // calls resolve, each giving a superior and an inferior relation.
+        // `fid_checksum_string` calls into the other member by name, once
+        // through a hidden alias: both calls resolve, each giving a superior
+        // and an inferior relation.
         assert_eq!(summary.calls_to_undefined_names, 0, "{summary:?}");
         assert_eq!(summary.relations, 4, "{summary:?}");
         let caller = database
@@ -580,7 +618,7 @@ mod tests {
                 force_specific: false,
                 force_relation: false,
             },
-            global: true,
+            exported_names: vec![name.to_string()],
             callees: Vec::new(),
         }
     }
