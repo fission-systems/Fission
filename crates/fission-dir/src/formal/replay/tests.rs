@@ -9,6 +9,21 @@ use crate::formal::tests::{
 use crate::formal::{ComparatorOptions, Prover, Rejection, export_challenge, solution_with_proof};
 use std::collections::BTreeSet;
 
+#[test]
+fn hashing_an_export_file_matches_hashing_its_bytes() {
+    let dir = fission_util::tempdir::tempdir().unwrap();
+    let path = dir.path().join("solution.ndjson");
+    let mut bytes = vec![b' '; 80 * 1024 + 3];
+    for end in [b'\n', b'}'] {
+        *bytes.last_mut().unwrap() = end;
+        std::fs::write(&path, &bytes).unwrap();
+        assert_eq!(
+            ReplayInput::export_file(&path).unwrap(),
+            ReplayInput::export(&bytes)
+        );
+    }
+}
+
 /// The tail of a real `lake comparator --paranoid` run that accepted.
 const PARANOID_ACCEPTS: &str = "\
 Running Lean paranoid kernel on solution

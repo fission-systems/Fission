@@ -31,6 +31,7 @@ use super::{
     SEMANTICS_VERSION, THEOREM, Verdict, digest, export_challenge,
 };
 use std::collections::BTreeMap;
+use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
@@ -500,16 +501,17 @@ impl LeanChecker {
         let (input, export_copy) = match solution_export {
             None => (ReplayInput::source(solution), None),
             Some(export) => {
-                let copied = std::fs::read(export).and_then(|bytes| {
+                let copied = (|| -> std::io::Result<_> {
                     let dir = fission_util::tempdir::tempdir()?;
                     let path = dir.path().join("solution.ndjson");
-                    std::fs::write(&path, &bytes)?;
-                    Ok((bytes, dir, path))
-                });
+                    std::fs::copy(export, &path)?;
+                    let input = ReplayInput::export_file(&path)?;
+                    Ok((input, dir, path))
+                })();
                 match copied {
-                    Ok((bytes, dir, path)) => {
+                    Ok((input, dir, path)) => {
                         _export_dir = Some(dir);
-                        (ReplayInput::export(&bytes), Some(path))
+                        (input, Some(path))
                     }
                     Err(e) => {
                         let verdict = Verdict::CheckerError(format!("reading the export: {e}"));
@@ -588,6 +590,22 @@ impl ReplayInput {
     pub fn export(bytes: &[u8]) -> Self {
         ReplayInput::Export {
             export_digest: digest(bytes),
+        }
+    }
+
+    /// Identify an export file using fixed-size reads.
+    pub fn export_file(path: &Path) -> std::io::Result<Self> {
+        let mut file = std::fs::File::open(path)?;
+        let mut hash = fission_util::sha256::Sha256::new();
+        let mut buffer = [0; 32 * 1024];
+        loop {
+            let count = file.read(&mut buffer)?;
+            if count == 0 {
+                return Ok(Self::Export {
+                    export_digest: super::hex(&hash.finalize()),
+                });
+            }
+            hash.update(&buffer[..count]);
         }
     }
 
