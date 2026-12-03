@@ -936,13 +936,16 @@ impl FactStore {
         drop(decode_seeds);
 
         // Relation records are keyed by a candidate function id and a
-        // neighbouring function's FID full hash.  Build the canonical static
-        // call graph only when a matched hash actually contains a forced
-        // relation candidate; ordinary FID scans keep their previous cost.
+        // neighbouring function's FID full hash, and every candidate is
+        // scored with them (Ghidra's `FidProgramSeeker` does the same). Build
+        // the canonical static call graph only when some function has a
+        // candidate that could be returned; a binary no database knows keeps
+        // its previous cost.
         let needs_relation_context = hashed_functions.iter().any(|function| {
-            databases.iter().any(|db| {
-                db.has_force_relation_candidate(function.full_hash, function.specific_hash)
-            })
+            function.eligible_for_name
+                && databases
+                    .iter()
+                    .any(|db| db.has_eligible_candidate(function.full_hash, function.specific_hash))
         });
         let call_graph = needs_relation_context.then(|| {
             let xrefs = XrefDatabase::build_from_binary(binary);
