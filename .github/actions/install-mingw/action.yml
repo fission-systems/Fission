@@ -17,8 +17,8 @@ description: >
 #    so each retry continues where the last attempt stopped.
 # 3. The image's existing package index is tried first; `apt-get update` runs
 #    only after a failed attempt (a stale index 404s fast).
-# 4. The archives are cached (actions/cache, keyed on the runner image
-#    version). A hit never touches the mirror. Caches are only saved from main
+# 4. The archives are cached (actions/cache, keyed on the runner OS and
+#    ISO week). A hit never touches the mirror. Caches are only saved from main
 #    or a manual dispatch, because a PR or merge-queue ref cannot share its
 #    cache with the others; those runs restore main's entry. A miss, or a
 #    cache outage, falls back to the bounded download (ADR 0016: caches fail
@@ -43,12 +43,19 @@ inputs:
 runs:
   using: composite
   steps:
-    - name: Key the MinGW .deb cache on the runner image
+    - name: Key the MinGW .deb cache
       id: image
       shell: bash
-      # ImageVersion is an OS variable on GitHub-hosted runners, not part of
-      # the `env` expression context, so it has to be read in a shell.
-      run: echo "key=${ImageOS:-unknown}-${ImageVersion:-unknown}" >> "${GITHUB_OUTPUT}"
+      # Not the runner ImageVersion: consecutive jobs land on different image
+      # builds (observed 20261122.9.1 and 20261129.15.1 minutes apart), which
+      # split the cache into entries that never meet. apt picks a cached .deb
+      # by name and version and checks it against the index, so a stale file is
+      # only ignored, never wrong. The ISO week makes main re-save weekly so
+      # the entry follows the mirror; restore-keys serves the previous one
+      # meanwhile.
+      run: |
+        echo "prefix=mingw-debs-v1-${ImageOS:-unknown}-" >> "${GITHUB_OUTPUT}"
+        echo "key=mingw-debs-v1-${ImageOS:-unknown}-$(date -u +%G-W%V)" >> "${GITHUB_OUTPUT}"
 
     - name: Restore MinGW .deb cache
       id: cache
@@ -57,7 +64,8 @@ runs:
         # Not /var/cache/apt/archives: that is root-owned and the cache
         # action runs as the runner user. apt is pointed here instead.
         path: ${{ runner.temp }}/mingw-debs
-        key: mingw-debs-v1-${{ steps.image.outputs.key }}
+        key: ${{ steps.image.outputs.key }}
+        restore-keys: ${{ steps.image.outputs.prefix }}
 
     - name: Download and install gcc-mingw-w64 (bounded)
       shell: bash
@@ -129,4 +137,4 @@ runs:
       uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
       with:
         path: ${{ runner.temp }}/mingw-debs
-        key: mingw-debs-v1-${{ steps.image.outputs.key }}
+        key: ${{ steps.image.outputs.key }}
