@@ -211,16 +211,8 @@ fn retained_payload(state: &RuntimeConstructState) -> Option<usize> {
             Some(())
         }
         fn handle(&mut self, handle: &RuntimeHandle) -> Option<()> {
-            for space in [
-                &handle.fixed.space,
-                &handle.fixed.offset_space,
-                &handle.fixed.temp_space,
-            ]
-            .into_iter()
-            .flatten()
-            {
-                self.add(space.name.capacity())?;
-            }
+            // Space names are shared with the compiled frontend's space table
+            // (`Arc<str>`), so they are not payload this entry owns.
             if let Some(value) = &handle.debug_value {
                 self.operand(value)?;
             }

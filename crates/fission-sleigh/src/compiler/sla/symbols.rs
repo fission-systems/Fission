@@ -217,7 +217,7 @@ pub(super) fn decode_spaces(root: &PackedElement) -> Result<SlaSpaceDecodeResult
     spaces.insert(
         0,
         CompiledSpaceRef {
-            name: "const".to_string(),
+            name: "const".into(),
             index: 0,
             word_size: 0,
             addr_size: 0,
@@ -253,7 +253,7 @@ pub(super) fn decode_spaces(root: &PackedElement) -> Result<SlaSpaceDecodeResult
         spaces.insert(
             index,
             CompiledSpaceRef {
-                name: name.to_string(),
+                name: name.into(),
                 index,
                 word_size,
                 addr_size,
@@ -278,7 +278,7 @@ pub(super) fn decode_spaces(root: &PackedElement) -> Result<SlaSpaceDecodeResult
         spaces.insert(
             index,
             CompiledSpaceRef {
-                name: name.to_string(),
+                name: name.into(),
                 index,
                 word_size: 0,
                 addr_size,
