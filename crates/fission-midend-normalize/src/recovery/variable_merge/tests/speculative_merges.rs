@@ -2,6 +2,56 @@ use super::super::apply_variable_merge_pass;
 use crate::prelude::*;
 
 #[test]
+fn disjoint_merges_rewrite_all_references_to_the_surviving_binding() {
+    let early = "temp_early";
+    let middle = "temp_middle";
+    let late = "temp_late";
+    let ty = NirType::Int {
+        bits: 32,
+        signed: true,
+    };
+    // The local order considers late -> middle before middle -> early.
+    let locals = [middle, late, early]
+        .into_iter()
+        .map(|name| PreHirBinding {
+            name: name.to_owned(),
+            ty: ty.clone(),
+            surface_type_name: None,
+            origin: Some(NirBindingOrigin::Temp),
+            initializer: None,
+        })
+        .collect();
+    let mut body: Vec<_> = [(early, 64), (middle, 17), (late, -2)]
+        .into_iter()
+        .map(|(name, value)| PreHirStmt::Assign {
+            lhs: PreHirLValue::Var(name.to_owned()),
+            rhs: PreHirExpr::Const(value, ty.clone()),
+        })
+        .collect();
+    body.push(PreHirStmt::Return(Some(PreHirExpr::Var(late.to_owned()))));
+    let mut func = PreHirFunction {
+        locals,
+        body,
+        ..Default::default()
+    };
+
+    assert!(apply_variable_merge_pass(&mut func));
+    assert_eq!(func.locals.len(), 1);
+    assert_eq!(func.locals[0].name, early);
+    assert_eq!(func.locals[0].ty, ty);
+    for stmt in &func.body[..3] {
+        assert!(
+            matches!(stmt, PreHirStmt::Assign { lhs: PreHirLValue::Var(name), .. } if name == early),
+            "{stmt:?}"
+        );
+    }
+    assert!(matches!(
+        func.body.last(),
+        Some(PreHirStmt::Return(Some(PreHirExpr::Var(name)))) if name == early
+    ));
+}
+
+#[test]
 fn test_speculative_disjoint_merge_type_unification() {
     let b1 = PreHirBinding {
         name: "temp_1".to_string(),

@@ -56,7 +56,6 @@ use use_promotions::{
     narrow_integer_params_from_truncating_reads, narrow_integer_params_from_wrapping_return_uses,
     promote_return_signedness_from_returns, promote_store_value_only_aggregate_bindings,
     promote_store_value_only_unsigned_params, promote_unknown_call_return_type,
-    widen_integer_temps_from_wider_defs,
 };
 
 type TypeStateSignature = (NirType, Vec<(String, NirType)>, Vec<(String, NirType)>);
@@ -126,7 +125,7 @@ pub fn apply_use_driven_type_infer_pass(func: &mut PreHirFunction) -> bool {
         role.non_pointer_value_definition = false;
     }
     let scalar_induction = super::type_infer::scalar_induction_evidence(func);
-    let mut flow_changed = widen_integer_temps_from_wider_defs(func);
+    let mut flow_changed = false;
     // Iterate to convergence (alias chains may require multiple rounds).
     for _ in 0..4 {
         let current_flow_changed = super::type_flow::apply_type_flow_pass(func);

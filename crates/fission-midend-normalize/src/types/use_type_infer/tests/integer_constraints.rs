@@ -727,76 +727,36 @@ fn signed_compare_against_a_wider_rhs_keeps_the_narrow_lhs_signedness() {
 }
 
 #[test]
-fn narrow_temp_assigned_wider_arithmetic_widens_before_compare() {
-    let u8_ty = NirType::Int {
+fn wide_arithmetic_does_not_erase_a_narrow_temp_assignment() {
+    let byte_type = NirType::Int {
         bits: 8,
         signed: false,
     };
-    let i32_ty = NirType::Int {
+    let word_type = NirType::Int {
         bits: 32,
-        signed: true,
+        signed: false,
     };
     let body = vec![
         PreHirStmt::Assign {
-            lhs: PreHirLValue::Var("iVar154".to_owned()),
-            rhs: PreHirExpr::Cast {
-                ty: u8_ty.clone(),
-                expr: Box::new(PreHirExpr::Var("b".to_owned())),
-            },
-        },
-        PreHirStmt::Assign {
-            lhs: PreHirLValue::Var("iVar154".to_owned()),
+            lhs: PreHirLValue::Var("byte".to_owned()),
             rhs: PreHirExpr::Binary {
-                op: PreHirBinaryOp::Sub,
-                lhs: Box::new(PreHirExpr::Var("iVar107".to_owned())),
-                rhs: Box::new(PreHirExpr::Const(2, i32_ty.clone())),
-                ty: i32_ty.clone(),
+                op: PreHirBinaryOp::Add,
+                lhs: Box::new(PreHirExpr::Var("input".to_owned())),
+                rhs: Box::new(PreHirExpr::Const(1, word_type.clone())),
+                ty: word_type.clone(),
             },
         },
-        PreHirStmt::If {
-            cond: PreHirExpr::Binary {
-                op: PreHirBinaryOp::SLt,
-                lhs: Box::new(PreHirExpr::Var("iVar154".to_owned())),
-                rhs: Box::new(PreHirExpr::Const(0, i32_ty.clone())),
-                ty: NirType::Bool,
-            },
-            then_body: vec![].into(),
-            else_body: vec![].into(),
-        },
-        PreHirStmt::Assign {
-            lhs: PreHirLValue::Var("slot".to_owned()),
-            rhs: PreHirExpr::Binary {
-                op: PreHirBinaryOp::Sub,
-                lhs: Box::new(PreHirExpr::Var("iVar107".to_owned())),
-                rhs: Box::new(PreHirExpr::Const(1, i32_ty.clone())),
-                ty: i32_ty.clone(),
-            },
-        },
-        PreHirStmt::Assign {
-            lhs: PreHirLValue::Var("small".to_owned()),
-            rhs: PreHirExpr::Const(1, i32_ty.clone()),
-        },
+        PreHirStmt::Return(Some(PreHirExpr::Var("byte".to_owned()))),
     ];
     let mut func = make_func(
         vec![
-            make_typed_binding("b", NirType::Bool, NirBindingOrigin::Temp),
-            make_typed_binding("iVar107", i32_ty.clone(), NirBindingOrigin::Temp),
-            make_typed_binding("iVar154", u8_ty.clone(), NirBindingOrigin::Temp),
-            make_typed_binding("slot", u8_ty.clone(), NirBindingOrigin::StackOffset(-8)),
-            make_typed_binding("small", u8_ty.clone(), NirBindingOrigin::Temp),
+            make_typed_binding("input", word_type, NirBindingOrigin::Temp),
+            make_typed_binding("byte", byte_type.clone(), NirBindingOrigin::Temp),
         ],
         body,
         NirType::Unknown,
     );
 
-    assert!(apply_use_driven_type_infer_pass(&mut func));
-    assert_eq!(func.locals[2].ty, i32_ty);
-    assert_eq!(
-        func.locals[3].ty, u8_ty,
-        "stack slots must keep their fixed narrow width"
-    );
-    assert_eq!(
-        func.locals[4].ty, u8_ty,
-        "small constants that fit in u8 must not widen"
-    );
+    apply_use_driven_type_infer_pass(&mut func);
+    assert_eq!(func.locals[1].ty, byte_type);
 }
