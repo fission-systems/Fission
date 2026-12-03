@@ -53,7 +53,8 @@ pub use ir::{
     CompiledSemanticTemplate, CompiledSlaConstructorIdentity, CompiledSlaDecodeStatus,
     CompiledSpaceRef, CompiledSpaceTpl, CompiledSpecDefinition, CompiledSubtable,
     CompiledSubtableDefinition, CompiledTemplateSource, CompiledTokenField, CompiledVarnodeTpl,
-    ControlFlowClass, PatternConstraint,
+    ConstructorDecodeError, ControlFlowClass, ExecutableConstructors, LazyConstructorEntry,
+    PatternConstraint,
 };
 pub use preprocessor::{expand_entry_spec, ExpandedSpec, IncludeManifestEntry, PreprocessedLine};
 pub use sla::{
@@ -630,6 +631,54 @@ fn compile_frontend_for_entry_spec_in(
     Ok(compiled)
 }
 
+/// What a frontend for an entry is built from, for a caller that keeps its
+/// own artifact of it (the runtime's lazily decoded one): the entry id, the
+/// checked-in `.sla` and its content key.
+#[derive(Debug, Clone)]
+pub struct FrontendSources {
+    pub entry_id: String,
+    pub sla_path: PathBuf,
+    pub sla_bytes: Vec<u8>,
+    pub sla_key: u64,
+}
+
+/// Read the sources [`compile_frontend_for_entry_spec`] builds `entry_spec`
+/// from.
+pub fn frontend_sources(entry_spec: &Path) -> Result<FrontendSources> {
+    let sla_path = discovery::require_packaged_sla_for_entry_spec(entry_spec)?;
+    let entry_id = entry_id_from_path(entry_spec)?;
+    let sla_bytes = fs::read(&sla_path)
+        .with_context(|| format!("read compiled SLEIGH artifact {}", sla_path.display()))?;
+    let sla_key = content_fingerprint(&[&sla_bytes]);
+    Ok(FrontendSources {
+        entry_id,
+        sla_path,
+        sla_bytes,
+        sla_key,
+    })
+}
+
+/// The frontend [`compile_frontend_for_entry_spec`] returns for `entry_spec`,
+/// compiled from `sources` without reading or writing the compiler's cache.
+pub fn compile_frontend_from_sources(
+    entry_spec: &Path,
+    sources: &FrontendSources,
+) -> Result<CompiledFrontend> {
+    compile_frontend_uncached(entry_spec, |compiled| {
+        apply_sla_overlay(compiled, &sources.sla_path, &sources.sla_bytes)
+    })
+}
+
+/// The fingerprint of every source a frontend of `entry_spec` was built from
+/// (see [`frontend_source_key`]); `None` if a source cannot be read.
+pub fn frontend_source_fingerprint(
+    entry_spec: &Path,
+    include_manifest: &[String],
+    sla_key: u64,
+) -> Option<u64> {
+    frontend_source_key(entry_spec, include_manifest, sla_key)
+}
+
 /// A fingerprint of everything a cached frontend was compiled from: the
 /// `.sla` (by its content key), the entry spec and each file it includes,
 /// in the order the compile recorded them. `None` if one cannot be read.
@@ -659,7 +708,9 @@ fn frontend_source_key(
 /// is the user's own). Eight bytes per step and each part's length folded
 /// in, so a part boundary that moves changes the result; every step is a
 /// bijection of the state, so changing any one word always changes it.
-fn content_fingerprint(parts: &[&[u8]]) -> u64 {
+/// A 64-bit content fingerprint (not cryptographic): every byte and every
+/// part boundary changes it.
+pub fn content_fingerprint(parts: &[&[u8]]) -> u64 {
     const K: u64 = 0x9e37_79b9_7f4a_7c15;
     let mut state: u64 = 0x5149_5f53_4c45_4947; // "QI_SLEIG"
     let mut mix = |word: u64| {
@@ -827,10 +878,13 @@ pub fn write_all_generated_artifacts(output_root: &Path) -> Result<FrontendCompi
                     constructor_count: compiled.constructors.len(),
                     pcodeop_count: compiled.pcode_ops.len(),
                     include_count: compiled.include_manifest.len(),
-                    runtime_ready: compiled
-                        .subtables
-                        .values()
-                        .any(|subtable| subtable.constructors.iter().any(|c| c.runtime_ready)),
+                    runtime_ready: compiled.subtables.values().any(|subtable| {
+                        subtable
+                            .constructors
+                            .expect_built()
+                            .iter()
+                            .any(|c| c.runtime_ready)
+                    }),
                     decision_node_count: compiled
                         .subtables
                         .values()
@@ -844,7 +898,7 @@ pub fn write_all_generated_artifacts(output_root: &Path) -> Result<FrontendCompi
                     unsupported_template_count: compiled
                         .subtables
                         .values()
-                        .flat_map(|s| &s.constructors)
+                        .flat_map(|s| s.constructors.expect_built())
                         .filter(|constructor| !constructor.runtime_ready)
                         .count(),
                     compile_status: "ok".to_string(),

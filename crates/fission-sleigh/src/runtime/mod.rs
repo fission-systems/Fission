@@ -7,6 +7,7 @@ mod decode_parallel_tests;
 mod diagnostics;
 mod engine;
 mod frontend;
+mod frontend_artifact;
 mod function;
 mod instruction_reuse;
 mod intrinsics;
@@ -259,6 +260,12 @@ pub enum RuntimeSleighError {
         language: String,
         reason: String,
     },
+    /// A constructor of a validated runtime artifact did not decode at first
+    /// use: an internal error, never a constructor silently left out.
+    CorruptRuntimeArtifact {
+        table: String,
+        reason: String,
+    },
 }
 
 impl fmt::Display for RuntimeSleighError {
@@ -277,6 +284,9 @@ impl fmt::Display for RuntimeSleighError {
             }
             Self::InvalidPcodeShape { language, reason } => {
                 write!(f, "InvalidPcodeShape: {language}: {reason}")
+            }
+            Self::CorruptRuntimeArtifact { table, reason } => {
+                write!(f, "CorruptRuntimeArtifact: table {table}: {reason}")
             }
         }
     }

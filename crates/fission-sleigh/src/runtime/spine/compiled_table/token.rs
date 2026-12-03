@@ -185,7 +185,8 @@ fn subtable_primary_sla_token_span_with_stack(
         .ok_or_else(|| anyhow!("missing subtable {table_name} for SLA token span"))?;
     visiting.push(table_name.to_string());
     let mut span: Option<SlaTokenByteSpan> = None;
-    for constructor in &subtable.constructors {
+    for constructor in subtable.constructors.iter() {
+        let constructor = constructor.map_err(|e| constructor_decode_error(table_name, e))?;
         for handle in &constructor.constructor_template.handles {
             if let Some(handle_span) = operand_spec_primary_sla_token_span_with_stack(
                 compiled,
@@ -345,7 +346,8 @@ fn subtable_consumes_sequential_bytes_with_stack(
         .get(table_name)
         .ok_or_else(|| anyhow!("missing subtable {table_name} for sequential-byte analysis"))?;
     visiting.push(table_name.to_string());
-    for constructor in &subtable.constructors {
+    for constructor in subtable.constructors.iter() {
+        let constructor = constructor.map_err(|e| constructor_decode_error(table_name, e))?;
         if constructor_consumes_sequential_operand_bytes_with_depth(
             compiled,
             constructor,
@@ -663,7 +665,8 @@ mod derived_sequential_bytes_tests {
                 if fresh.is_some() {
                     assert_eq!(subtable.consumes_sequential_bytes.get(), fresh);
                 }
-                for constructor in &subtable.constructors {
+                for constructor in subtable.constructors.iter() {
+                    let constructor = constructor.expect("constructor decodes");
                     let fresh = constructor
                         .constructor_template
                         .handles
@@ -696,4 +699,16 @@ mod derived_sequential_bytes_tests {
         let json = serde_json::to_string(subtable).unwrap();
         assert!(!json.contains("consumes_sequential_bytes"));
     }
+}
+
+/// A runtime artifact constructor that did not decode, as the typed runtime
+/// error the decode path reports.
+pub(crate) fn constructor_decode_error(
+    table_name: &str,
+    error: crate::compiler::ConstructorDecodeError,
+) -> anyhow::Error {
+    anyhow::Error::new(crate::runtime::RuntimeSleighError::CorruptRuntimeArtifact {
+        table: table_name.to_string(),
+        reason: error.to_string(),
+    })
 }
