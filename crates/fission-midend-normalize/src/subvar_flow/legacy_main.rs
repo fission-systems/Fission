@@ -62,6 +62,7 @@ fn collect_assignments(
             PreHirStmt::Assign {
                 lhs: PreHirLValue::Var(name),
                 rhs,
+                ..
             } => {
                 if assigns.iter().any(|a| &a.lhs == name) {
                     multi_def.insert(name.clone());
@@ -74,6 +75,7 @@ fn collect_assignments(
             PreHirStmt::Assign {
                 lhs: PreHirLValue::Deref { ptr, .. },
                 rhs,
+                ..
             } => {
                 collect_expr_assigns(ptr, assigns, multi_def);
                 collect_expr_assigns(rhs, assigns, multi_def);
@@ -81,6 +83,7 @@ fn collect_assignments(
             PreHirStmt::Assign {
                 lhs: PreHirLValue::Index { base, index, .. },
                 rhs,
+                ..
             } => {
                 collect_expr_assigns(base, assigns, multi_def);
                 collect_expr_assigns(index, assigns, multi_def);
@@ -89,11 +92,12 @@ fn collect_assignments(
             PreHirStmt::Assign {
                 lhs: PreHirLValue::FieldAccess { base, .. },
                 rhs,
+                ..
             } => {
                 collect_expr_assigns(base, assigns, multi_def);
                 collect_expr_assigns(rhs, assigns, multi_def);
             }
-            PreHirStmt::Expr(expr) | PreHirStmt::Return(Some(expr)) => {
+            PreHirStmt::Expr(expr, _) | PreHirStmt::Return(Some(expr), _) => {
                 collect_expr_assigns(expr, assigns, multi_def);
             }
             PreHirStmt::VaStart { va_list, .. } => {
@@ -109,6 +113,7 @@ fn collect_assignments(
                 cond,
                 update,
                 body,
+                ..
             } => {
                 if let Some(i) = init {
                     collect_assignments(std::slice::from_ref(i.as_ref()), assigns, multi_def);
@@ -125,6 +130,7 @@ fn collect_assignments(
                 cond,
                 then_body,
                 else_body,
+                ..
             } => {
                 collect_expr_assigns(cond, assigns, multi_def);
                 collect_assignments(then_body, assigns, multi_def);
@@ -134,6 +140,7 @@ fn collect_assignments(
                 expr,
                 cases,
                 default,
+                ..
             } => {
                 collect_expr_assigns(expr, assigns, multi_def);
                 for case in cases {
@@ -228,17 +235,18 @@ fn find_uses(stmts: &[PreHirStmt], var_name: &str, uses: &mut Vec<UseInfo>) {
             PreHirStmt::Assign {
                 lhs: PreHirLValue::Var(dest),
                 rhs,
+                ..
             } => {
                 analyze_expr_use(rhs, var_name, Some(dest), uses);
             }
-            PreHirStmt::Assign { lhs, rhs } => {
+            PreHirStmt::Assign { lhs, rhs, .. } => {
                 analyze_lvalue_use(lhs, var_name, uses);
                 analyze_expr_use(rhs, var_name, None, uses);
             }
-            PreHirStmt::Expr(expr) => {
+            PreHirStmt::Expr(expr, _) => {
                 analyze_expr_use(expr, var_name, None, uses);
             }
-            PreHirStmt::Return(Some(expr)) => {
+            PreHirStmt::Return(Some(expr), _) => {
                 if expr_contains_var(expr, var_name) {
                     if let PreHirExpr::Var(name) = expr {
                         if name == var_name {
@@ -253,15 +261,15 @@ fn find_uses(stmts: &[PreHirStmt], var_name: &str, uses: &mut Vec<UseInfo>) {
                     });
                 }
             }
-            PreHirStmt::Return(None) => {}
+            PreHirStmt::Return(None, _) => {}
             PreHirStmt::Block(body) => {
                 find_uses(body, var_name, uses);
             }
-            PreHirStmt::While { cond, body } => {
+            PreHirStmt::While { cond, body, .. } => {
                 analyze_expr_use(cond, var_name, None, uses);
                 find_uses(body, var_name, uses);
             }
-            PreHirStmt::DoWhile { body, cond } => {
+            PreHirStmt::DoWhile { body, cond, .. } => {
                 find_uses(body, var_name, uses);
                 analyze_expr_use(cond, var_name, None, uses);
             }
@@ -270,6 +278,7 @@ fn find_uses(stmts: &[PreHirStmt], var_name: &str, uses: &mut Vec<UseInfo>) {
                 cond,
                 update,
                 body,
+                ..
             } => {
                 if let Some(i) = init {
                     find_uses(std::slice::from_ref(i.as_ref()), var_name, uses);
@@ -286,6 +295,7 @@ fn find_uses(stmts: &[PreHirStmt], var_name: &str, uses: &mut Vec<UseInfo>) {
                 cond,
                 then_body,
                 else_body,
+                ..
             } => {
                 analyze_expr_use(cond, var_name, None, uses);
                 find_uses(then_body, var_name, uses);
@@ -295,6 +305,7 @@ fn find_uses(stmts: &[PreHirStmt], var_name: &str, uses: &mut Vec<UseInfo>) {
                 expr,
                 cases,
                 default,
+                ..
             } => {
                 analyze_expr_use(expr, var_name, None, uses);
                 for case in cases {
@@ -1016,11 +1027,11 @@ fn rewrite_lvalue(lhs: &mut PreHirLValue, varmap: &HashMap<String, ReplaceVar>) 
 
 fn rewrite_stmt(stmt: &mut PreHirStmt, varmap: &HashMap<String, ReplaceVar>) {
     match stmt {
-        PreHirStmt::Assign { lhs, rhs } => {
+        PreHirStmt::Assign { lhs, rhs, .. } => {
             rewrite_lvalue(lhs, varmap);
             rewrite_expr(rhs, varmap);
         }
-        PreHirStmt::Expr(expr) | PreHirStmt::Return(Some(expr)) => {
+        PreHirStmt::Expr(expr, _) | PreHirStmt::Return(Some(expr), _) => {
             rewrite_expr(expr, varmap);
         }
         PreHirStmt::VaStart { va_list, .. } => {
@@ -1029,11 +1040,11 @@ fn rewrite_stmt(stmt: &mut PreHirStmt, varmap: &HashMap<String, ReplaceVar>) {
         PreHirStmt::Block(body) => {
             rewrite_stmts(std::rc::Rc::<Vec<PreHirStmt>>::make_mut(body), varmap);
         }
-        PreHirStmt::While { cond, body } => {
+        PreHirStmt::While { cond, body, .. } => {
             rewrite_expr(cond, varmap);
             rewrite_stmts(std::rc::Rc::<Vec<PreHirStmt>>::make_mut(body), varmap);
         }
-        PreHirStmt::DoWhile { body, cond } => {
+        PreHirStmt::DoWhile { body, cond, .. } => {
             rewrite_stmts(std::rc::Rc::<Vec<PreHirStmt>>::make_mut(body), varmap);
             rewrite_expr(cond, varmap);
         }
@@ -1042,6 +1053,7 @@ fn rewrite_stmt(stmt: &mut PreHirStmt, varmap: &HashMap<String, ReplaceVar>) {
             cond,
             update,
             body,
+            ..
         } => {
             if let Some(i) = init {
                 rewrite_stmt(i.as_mut(), varmap);
@@ -1058,6 +1070,7 @@ fn rewrite_stmt(stmt: &mut PreHirStmt, varmap: &HashMap<String, ReplaceVar>) {
             cond,
             then_body,
             else_body,
+            ..
         } => {
             rewrite_expr(cond, varmap);
             rewrite_stmts(std::rc::Rc::<Vec<PreHirStmt>>::make_mut(then_body), varmap);
@@ -1067,6 +1080,7 @@ fn rewrite_stmt(stmt: &mut PreHirStmt, varmap: &HashMap<String, ReplaceVar>) {
             expr,
             cases,
             default,
+            ..
         } => {
             rewrite_expr(expr, varmap);
             for case in cases {

@@ -543,7 +543,7 @@ impl<'a> PreviewBuilder<'a> {
                 let expr = match &terminators[block] {
                     LoweredTerminator::Cond { cond, .. } => Some(cond),
                     LoweredTerminator::Switch { expr, .. } => Some(expr),
-                    LoweredTerminator::Return(expr) => expr.as_ref(),
+                    LoweredTerminator::Return(expr, _) => expr.as_ref(),
                     LoweredTerminator::Unsupported { target_expr, .. } => target_expr.as_ref(),
                     _ => None,
                 };
@@ -774,6 +774,7 @@ impl<'a> PreviewBuilder<'a> {
                 cond,
                 true_target,
                 false_target: Some(false_target),
+                ..
             }) = self.lower_block_terminator(block)
             else {
                 return false;
@@ -819,6 +820,7 @@ impl<'a> PreviewBuilder<'a> {
             self.terminator_cache.insert(
                 block,
                 LoweredTerminator::Cond {
+                    origin: Default::default(),
                     cond: PreHirExpr::Var(snapshot),
                     true_target,
                     false_target: Some(false_target),
@@ -1254,6 +1256,7 @@ impl<'a> PreviewBuilder<'a> {
                     }
                 };
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var(self.ssa_emission.bindings[&piece.value].clone()),
                     rhs: ssa_piece_view(shifted, value.storage.size),
                 }
@@ -1349,10 +1352,12 @@ impl<'a> PreviewBuilder<'a> {
             let then_body = self.ssa_edge_copy_stmts(block, branch.true_successor);
             let else_body = self.ssa_edge_copy_stmts(block, branch.false_successor);
             body.push(PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var(branch.snapshot.clone()),
                 rhs: branch.condition,
             });
             body.push(PreHirStmt::If {
+                origin: Default::default(),
                 cond: PreHirExpr::Var(branch.snapshot),
                 then_body: then_body.into(),
                 else_body: else_body.into(),
@@ -1488,7 +1493,7 @@ fn ssa_transfer_definitions(
 ) -> bool {
     for stmt in body {
         match stmt {
-            PreHirStmt::Assign { lhs, rhs } => {
+            PreHirStmt::Assign { lhs, rhs, .. } => {
                 if check_reads && !ssa_expr_initialized(rhs, state, tracked) {
                     return false;
                 }
@@ -1518,6 +1523,7 @@ fn ssa_transfer_definitions(
                 cond,
                 then_body,
                 else_body,
+                ..
             } => {
                 if check_reads && !ssa_expr_initialized(cond, state, tracked) {
                     return false;
@@ -1557,14 +1563,14 @@ fn ssa_transfer_definitions(
                     *state = then_state;
                 }
             }
-            PreHirStmt::Expr(expr)
-            | PreHirStmt::Return(Some(expr))
+            PreHirStmt::Expr(expr, _)
+            | PreHirStmt::Return(Some(expr), _)
             | PreHirStmt::VaStart { va_list: expr, .. } => {
                 if check_reads && !ssa_expr_initialized(expr, state, tracked) {
                     return false;
                 }
             }
-            PreHirStmt::Return(None) => {}
+            PreHirStmt::Return(None, _) => {}
             // Block lowering should not contain independent nonlocal control;
             // those shapes need their own edge correspondence proof.
             _ => return false,
@@ -1583,6 +1589,7 @@ mod initialization_tests {
 
     fn assign(name: &str, rhs: PreHirExpr) -> PreHirStmt {
         PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var(name.into()),
             rhs,
         }
@@ -1617,6 +1624,7 @@ mod initialization_tests {
         let tracked = SsaTrackedNames::new(&tracked);
         let input = tracked.state_of(&["decision".to_string()]);
         let body = vec![PreHirStmt::If {
+            origin: Default::default(),
             cond: PreHirExpr::Var("decision".into()),
             then_body: vec![assign("carrier", PreHirExpr::Const(7, NirType::Unknown))].into(),
             else_body: Vec::new().into(),
@@ -1738,6 +1746,7 @@ pub(crate) fn validate_parallel_copy_schedule(
         let PreHirStmt::Assign {
             lhs: PreHirLValue::Var(lhs),
             rhs: PreHirExpr::Var(rhs),
+            ..
         } = stmt
         else {
             return Err(StructuralViolation::new(
@@ -1797,6 +1806,7 @@ fn schedule_parallel_copies(
         }) {
             let (destination, source, _) = copies.remove(index);
             body.push(PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var(destination),
                 rhs: PreHirExpr::Var(source),
             });
@@ -1805,6 +1815,7 @@ fn schedule_parallel_copies(
             let saved = destination.clone();
             let temporary = fresh(ty);
             body.push(PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var(temporary.clone()),
                 rhs: PreHirExpr::Var(saved.clone()),
             });
@@ -1984,6 +1995,7 @@ mod tests {
             let PreHirStmt::Assign {
                 lhs: PreHirLValue::Var(lhs),
                 rhs: PreHirExpr::Var(rhs),
+                ..
             } = stmt
             else {
                 panic!("copy only");
@@ -1998,6 +2010,7 @@ mod tests {
     #[test]
     fn parallel_copy_schedule_validator_accepts_valid_and_rejects_malformed() {
         let var_copy = |dst: &str, src: &str| PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var(dst.into()),
             rhs: PreHirExpr::Var(src.into()),
         };
@@ -2437,6 +2450,7 @@ mod parallel_copy_property_tests {
             let PreHirStmt::Assign {
                 lhs: PreHirLValue::Var(lhs),
                 rhs: PreHirExpr::Var(rhs),
+                ..
             } = stmt
             else {
                 return Err(format!("step {step_idx}: non-var-copy stmt {stmt:?}"));
@@ -2604,6 +2618,7 @@ mod parallel_copy_property_tests {
                 copies
                     .into_iter()
                     .map(|(d, s, _)| PreHirStmt::Assign {
+                        origin: Default::default(),
                         lhs: PreHirLValue::Var(d),
                         rhs: PreHirExpr::Var(s),
                     })
@@ -2630,6 +2645,7 @@ mod parallel_copy_property_tests {
                     .into_iter()
                     .filter(|(_, s, _)| seen_src.insert(s.clone()))
                     .map(|(d, s, _)| PreHirStmt::Assign {
+                        origin: Default::default(),
                         lhs: PreHirLValue::Var(d),
                         rhs: PreHirExpr::Var(s),
                     })

@@ -26,9 +26,13 @@ fn disjoint_merges_rewrite_all_references_to_the_surviving_binding() {
         .map(|(name, value)| PreHirStmt::Assign {
             lhs: PreHirLValue::Var(name.to_owned()),
             rhs: PreHirExpr::Const(value, ty.clone()),
+            origin: Default::default(),
         })
         .collect();
-    body.push(PreHirStmt::Return(Some(PreHirExpr::Var(late.to_owned()))));
+    body.push(PreHirStmt::Return(
+        Some(PreHirExpr::Var(late.to_owned())),
+        Default::default(),
+    ));
     let mut func = PreHirFunction {
         locals,
         body,
@@ -47,7 +51,7 @@ fn disjoint_merges_rewrite_all_references_to_the_surviving_binding() {
     }
     assert!(matches!(
         func.body.last(),
-        Some(PreHirStmt::Return(Some(PreHirExpr::Var(name)))) if name == early
+        Some(PreHirStmt::Return(Some(PreHirExpr::Var(name)), _)) if name == early
     ));
 }
 
@@ -82,6 +86,7 @@ fn test_speculative_disjoint_merge_type_unification() {
         body: vec![
             // Disjoint live ranges: temp_1 is used and then dead before temp_2 is used
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("temp_1".to_string()),
                 rhs: PreHirExpr::Const(
                     1,
@@ -92,6 +97,7 @@ fn test_speculative_disjoint_merge_type_unification() {
                 ),
             },
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("temp_2".to_string()),
                 rhs: PreHirExpr::Const(
                     2,
@@ -151,6 +157,7 @@ fn test_speculative_merging_symbolic_priority_guard() {
         locals: vec![b1, b2],
         body: vec![
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("result".to_string()),
                 rhs: PreHirExpr::Const(
                     1,
@@ -161,6 +168,7 @@ fn test_speculative_merging_symbolic_priority_guard() {
                 ),
             },
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("retval".to_string()),
                 rhs: PreHirExpr::Const(
                     2,
@@ -211,6 +219,7 @@ fn test_speculative_merging_disjoint_domain_guard() {
         locals: vec![b1, b2],
         body: vec![
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("local_10".to_string()),
                 rhs: PreHirExpr::Const(
                     1,
@@ -221,6 +230,7 @@ fn test_speculative_merging_disjoint_domain_guard() {
                 ),
             },
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("local_20".to_string()),
                 rhs: PreHirExpr::Const(
                     2,
@@ -272,6 +282,7 @@ fn test_speculative_merging_control_flow_boundary_guard() {
         body: vec![
             // temp_1 defined before the loop
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("temp_1".to_string()),
                 rhs: PreHirExpr::Const(
                     1,
@@ -282,10 +293,12 @@ fn test_speculative_merging_control_flow_boundary_guard() {
                 ),
             },
             PreHirStmt::While {
+                origin: Default::default(),
                 cond: PreHirExpr::Const(1, NirType::Bool),
                 body: vec![
                     // temp_2 defined inside the loop
                     PreHirStmt::Assign {
+                        origin: Default::default(),
                         lhs: PreHirLValue::Var("temp_2".to_string()),
                         rhs: PreHirExpr::Const(
                             2,
@@ -344,14 +357,17 @@ fn variable_merge_preserves_cooccurring_hw_gprs_in_add() {
         locals: vec![bind("ecx"), bind("edx"), bind("eax")],
         body: vec![
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("ecx".to_string()),
                 rhs: PreHirExpr::Var("param_1".to_string()),
             },
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("edx".to_string()),
                 rhs: PreHirExpr::Var("param_2".to_string()),
             },
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("eax".to_string()),
                 rhs: PreHirExpr::Binary {
                     op: PreHirBinaryOp::Add,
@@ -361,20 +377,21 @@ fn variable_merge_preserves_cooccurring_hw_gprs_in_add() {
                 },
             },
             PreHirStmt::If {
+                origin: Default::default(),
                 cond: PreHirExpr::Binary {
                     op: PreHirBinaryOp::SLt,
                     lhs: Box::new(PreHirExpr::Var("eax".to_string())),
                     rhs: Box::new(PreHirExpr::Var("ecx".to_string())),
                     ty: NirType::Bool,
                 },
-                then_body: vec![PreHirStmt::Return(Some(PreHirExpr::Const(
-                    2147483647,
-                    i32_ty.clone(),
-                )))]
+                then_body: vec![PreHirStmt::Return(
+                    Some(PreHirExpr::Const(2147483647, i32_ty.clone())),
+                    Default::default(),
+                )]
                 .into(),
                 else_body: vec![].into(),
             },
-            PreHirStmt::Return(Some(PreHirExpr::Var("eax".to_string()))),
+            PreHirStmt::Return(Some(PreHirExpr::Var("eax".to_string())), Default::default()),
         ],
         return_type: i32_ty,
         ..Default::default()
@@ -427,15 +444,20 @@ fn speculative_merge_cannot_reuse_hw_register_for_disjoint_temp_range() {
         ],
         body: vec![
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("edx".to_string()),
                 rhs: PreHirExpr::Const(1, i32_ty.clone()),
             },
-            PreHirStmt::Expr(PreHirExpr::Var("edx".to_string())),
+            PreHirStmt::Expr(PreHirExpr::Var("edx".to_string()), Default::default()),
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("uVar1".to_string()),
                 rhs: PreHirExpr::Const(2, i32_ty.clone()),
             },
-            PreHirStmt::Return(Some(PreHirExpr::Var("uVar1".to_string()))),
+            PreHirStmt::Return(
+                Some(PreHirExpr::Var("uVar1".to_string())),
+                Default::default(),
+            ),
         ],
         return_type: i32_ty,
         ..Default::default()
@@ -468,31 +490,40 @@ fn speculative_merge_respects_blocked_pairs_across_transitive_groups() {
         ],
         body: vec![
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("temp_early".to_string()),
                 rhs: PreHirExpr::Const(0, i32_ty.clone()),
             },
-            PreHirStmt::Expr(PreHirExpr::Var("temp_early".to_string())),
+            PreHirStmt::Expr(
+                PreHirExpr::Var("temp_early".to_string()),
+                Default::default(),
+            ),
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("temp_left".to_string()),
                 rhs: PreHirExpr::Const(7, i32_ty.clone()),
             },
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("temp_right".to_string()),
                 rhs: PreHirExpr::Const(3, i32_ty.clone()),
             },
-            PreHirStmt::Return(Some(PreHirExpr::Binary {
-                op: PreHirBinaryOp::Sub,
-                lhs: Box::new(PreHirExpr::Var("temp_left".to_string())),
-                rhs: Box::new(PreHirExpr::Var("temp_right".to_string())),
-                ty: i32_ty.clone(),
-            })),
+            PreHirStmt::Return(
+                Some(PreHirExpr::Binary {
+                    op: PreHirBinaryOp::Sub,
+                    lhs: Box::new(PreHirExpr::Var("temp_left".to_string())),
+                    rhs: Box::new(PreHirExpr::Var("temp_right".to_string())),
+                    ty: i32_ty.clone(),
+                }),
+                Default::default(),
+            ),
         ],
         return_type: i32_ty,
         ..Default::default()
     };
 
     assert!(apply_variable_merge_pass(&mut func));
-    let PreHirStmt::Return(Some(PreHirExpr::Binary { lhs, rhs, .. })) = &func.body[4] else {
+    let PreHirStmt::Return(Some(PreHirExpr::Binary { lhs, rhs, .. }), _) = &func.body[4] else {
         panic!("expected binary return");
     };
     assert_ne!(lhs, rhs, "co-occurring group members were merged");

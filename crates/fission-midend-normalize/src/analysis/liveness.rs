@@ -31,7 +31,7 @@ impl Default for LivenessTransfer {
 impl LivenessTransfer {
     pub fn for_stmt(stmt: &PreHirStmt) -> Self {
         match stmt {
-            PreHirStmt::Assign { lhs, rhs } => {
+            PreHirStmt::Assign { lhs, rhs, .. } => {
                 let mut uses = HashSet::default();
                 collect_lvalue_reads(lhs, &mut uses);
                 collect_expr_vars(rhs, &mut uses);
@@ -45,7 +45,7 @@ impl LivenessTransfer {
                     ..Self::default()
                 }
             }
-            PreHirStmt::Expr(expr) => {
+            PreHirStmt::Expr(expr, _) => {
                 let mut uses = HashSet::default();
                 collect_expr_vars(expr, &mut uses);
                 Self {
@@ -53,7 +53,7 @@ impl LivenessTransfer {
                     ..Self::default()
                 }
             }
-            PreHirStmt::Return(Some(expr)) => {
+            PreHirStmt::Return(Some(expr), _) => {
                 let mut uses = HashSet::default();
                 collect_expr_vars(expr, &mut uses);
                 Self {
@@ -71,7 +71,7 @@ impl LivenessTransfer {
                     ..Self::default()
                 }
             }
-            PreHirStmt::Return(None) => Self {
+            PreHirStmt::Return(None, _) => Self {
                 may_diverge: true,
                 may_fall_through: false,
                 ..Self::default()
@@ -86,6 +86,7 @@ impl LivenessTransfer {
                 cond,
                 then_body,
                 else_body,
+                ..
             } => {
                 let mut uses = HashSet::default();
                 collect_expr_vars(cond, &mut uses);
@@ -114,7 +115,7 @@ impl LivenessTransfer {
                         || else_transfer.may_fall_through,
                 }
             }
-            PreHirStmt::While { cond, body } => {
+            PreHirStmt::While { cond, body, .. } => {
                 let mut uses = HashSet::default();
                 collect_expr_vars(cond, &mut uses);
                 let body_transfer = Self::for_stmts(body);
@@ -126,7 +127,7 @@ impl LivenessTransfer {
                     may_fall_through: true,
                 }
             }
-            PreHirStmt::DoWhile { body, cond } => {
+            PreHirStmt::DoWhile { body, cond, .. } => {
                 let body_transfer = Self::for_stmts(body);
                 let mut cond_uses = HashSet::default();
                 collect_expr_vars(cond, &mut cond_uses);
@@ -142,6 +143,7 @@ impl LivenessTransfer {
                 cond,
                 update,
                 body,
+                ..
             } => {
                 let init_transfer = init.as_deref().map(Self::for_stmt).unwrap_or_default();
                 let mut loop_uses = HashSet::default();
@@ -164,6 +166,7 @@ impl LivenessTransfer {
                 expr,
                 cases,
                 default,
+                ..
             } => {
                 let mut uses = HashSet::default();
                 collect_expr_vars(expr, &mut uses);
@@ -277,6 +280,7 @@ mod tests {
 
     fn assign(name: &str, rhs: PreHirExpr) -> PreHirStmt {
         PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var(name.to_string()),
             rhs,
         }
@@ -294,10 +298,12 @@ mod tests {
     #[test]
     fn inner_definition_hides_structured_use_from_entry() {
         let stmt = PreHirStmt::While {
+            origin: Default::default(),
             cond: PreHirExpr::Const(1, NirType::Bool),
             body: vec![
                 assign("cf", lt("value", "limit")),
                 PreHirStmt::If {
+                    origin: Default::default(),
                     cond: var("cf"),
                     then_body: Vec::new().into(),
                     else_body: Vec::new().into(),
@@ -313,9 +319,11 @@ mod tests {
     #[test]
     fn structured_use_before_definition_remains_live_in() {
         let stmt = PreHirStmt::While {
+            origin: Default::default(),
             cond: PreHirExpr::Const(1, NirType::Bool),
             body: vec![
                 PreHirStmt::If {
+                    origin: Default::default(),
                     cond: var("cf"),
                     then_body: Vec::new().into(),
                     else_body: Vec::new().into(),
@@ -332,13 +340,22 @@ mod tests {
     #[test]
     fn returning_if_arms_stop_liveness_before_unreachable_tail() {
         let stmt = PreHirStmt::If {
+            origin: Default::default(),
             cond: var("condition"),
-            then_body: vec![PreHirStmt::Return(Some(var("then_value")))].into(),
-            else_body: vec![PreHirStmt::Return(Some(var("else_value")))].into(),
+            then_body: vec![PreHirStmt::Return(
+                Some(var("then_value")),
+                Default::default(),
+            )]
+            .into(),
+            else_body: vec![PreHirStmt::Return(
+                Some(var("else_value")),
+                Default::default(),
+            )]
+            .into(),
         };
         let transfer = LivenessTransfer::for_stmts(&[
             stmt,
-            PreHirStmt::Return(Some(var("unreachable_value"))),
+            PreHirStmt::Return(Some(var("unreachable_value")), Default::default()),
         ]);
         let live_out = ["after".to_string()].into_iter().collect();
         let live_in = transfer.live_in_from(&live_out);
@@ -365,8 +382,13 @@ mod tests {
     #[test]
     fn returning_branch_keeps_live_out_for_fallthrough_sibling() {
         let stmt = PreHirStmt::If {
+            origin: Default::default(),
             cond: var("condition"),
-            then_body: vec![PreHirStmt::Return(Some(var("return_value")))].into(),
+            then_body: vec![PreHirStmt::Return(
+                Some(var("return_value")),
+                Default::default(),
+            )]
+            .into(),
             else_body: Vec::new().into(),
         };
         let transfer = LivenessTransfer::for_stmt(&stmt);

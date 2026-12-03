@@ -117,7 +117,7 @@ fn collect_byte_index_accumulator_evidence_stmt(
     evidence: &mut HashMap<String, ByteIndexAccumulatorEvidence>,
 ) {
     match stmt {
-        PreHirStmt::Assign { lhs, rhs } => {
+        PreHirStmt::Assign { lhs, rhs, .. } => {
             let self_def_name = match lhs {
                 PreHirLValue::Var(lhs_name) if candidates.contains(lhs_name) => {
                     Some(lhs_name.as_str())
@@ -160,7 +160,7 @@ fn collect_byte_index_accumulator_evidence_stmt(
                 );
             }
         }
-        PreHirStmt::Expr(expr) | PreHirStmt::Return(Some(expr)) => {
+        PreHirStmt::Expr(expr, _) | PreHirStmt::Return(Some(expr), _) => {
             collect_byte_index_accumulator_evidence_expr(
                 expr,
                 candidates,
@@ -177,7 +177,7 @@ fn collect_byte_index_accumulator_evidence_stmt(
                 evidence,
             );
         }
-        PreHirStmt::While { cond, body } | PreHirStmt::DoWhile { body, cond } => {
+        PreHirStmt::While { cond, body, .. } | PreHirStmt::DoWhile { body, cond, .. } => {
             collect_byte_index_accumulator_evidence_expr(
                 cond,
                 candidates,
@@ -196,6 +196,7 @@ fn collect_byte_index_accumulator_evidence_stmt(
             cond,
             then_body,
             else_body,
+            ..
         } => {
             collect_byte_index_accumulator_evidence_expr(
                 cond,
@@ -222,6 +223,7 @@ fn collect_byte_index_accumulator_evidence_stmt(
             cond,
             update,
             body,
+            ..
         } => {
             if let Some(init) = init {
                 collect_byte_index_accumulator_evidence_stmt(
@@ -259,6 +261,7 @@ fn collect_byte_index_accumulator_evidence_stmt(
             expr,
             cases,
             default,
+            ..
         } => {
             collect_byte_index_accumulator_evidence_expr(
                 expr,
@@ -293,7 +296,7 @@ fn collect_byte_index_accumulator_evidence_stmt(
         }
         PreHirStmt::Label(_)
         | PreHirStmt::Goto(_)
-        | PreHirStmt::Return(None)
+        | PreHirStmt::Return(None, _)
         | PreHirStmt::Break
         | PreHirStmt::Continue => {}
     }

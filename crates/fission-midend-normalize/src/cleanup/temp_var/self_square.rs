@@ -90,6 +90,7 @@ fn collapse_temp_self_square_linear(stmts: &mut Vec<PreHirStmt>) -> bool {
             continue;
         }
         stmts[i] = PreHirStmt::Assign {
+            origin: stmts[i].origin(),
             lhs: PreHirLValue::Var(a_name.clone()),
             rhs: PreHirExpr::Binary {
                 op: PreHirBinaryOp::Mul,
@@ -112,6 +113,7 @@ fn match_temp_self_square_window(
     let PreHirStmt::Assign {
         lhs: PreHirLValue::Var(t1),
         rhs: PreHirExpr::Var(a1),
+        ..
     } = &stmts[i]
     else {
         return None;
@@ -125,6 +127,7 @@ fn match_temp_self_square_window(
                 rhs,
                 ty,
             },
+        ..
     } = &stmts[i + 1]
     else {
         return None;
@@ -132,6 +135,7 @@ fn match_temp_self_square_window(
     let PreHirStmt::Assign {
         lhs: PreHirLValue::Var(a2),
         rhs: PreHirExpr::Var(t3),
+        ..
     } = &stmts[i + 2]
     else {
         return None;

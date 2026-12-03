@@ -15,6 +15,7 @@ struct PlainIfCandidate {
     body_idx: usize,
     exit: LinearExit,
     block_addr: u64,
+    origin: fission_midend_core::ir::StmtOrigin,
 }
 
 fn classify_plain_if_candidate(
@@ -44,6 +45,7 @@ fn classify_plain_if_candidate(
         cond,
         true_target,
         false_target,
+        origin,
     } = host.lower_block_terminator(idx)?
     else {
         log_try_lower_if_reject_diag(diag, idx, block_addr, "rejected_not_conditional");
@@ -97,6 +99,7 @@ fn classify_plain_if_candidate(
     };
 
     Ok(Some(PlainIfCandidate {
+        origin,
         cond_prefix,
         cond,
         body_idx,
@@ -162,6 +165,7 @@ pub fn try_lower_if(
         };
 
         let stmt = PreHirStmt::If {
+            origin: candidate.origin,
             cond: candidate.cond,
             then_body: body,
             else_body: std::rc::Rc::new(Vec::new()),

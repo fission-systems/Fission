@@ -78,10 +78,10 @@ mod tests {
     #[test]
     fn cleanup_preserves_adjacent_alias_referenced_outside_current_body() {
         let body = vec![
-            PreHirStmt::Return(None),
+            PreHirStmt::Return(None, Default::default()),
             PreHirStmt::Label("dream_L9".to_string()),
             PreHirStmt::Label("block_401000".to_string()),
-            PreHirStmt::Return(None),
+            PreHirStmt::Return(None, Default::default()),
         ];
         let global_refs = HashSet::from(["dream_L9".to_string()]);
 
@@ -157,7 +157,9 @@ fn rewrite_stmt_label(
             expr,
             cases,
             default,
+            origin,
         } => PreHirStmt::Switch {
+            origin,
             expr,
             cases: cases
                 .into_iter()
@@ -180,7 +182,9 @@ fn rewrite_stmt_label(
             cond,
             then_body,
             else_body,
+            origin,
         } => PreHirStmt::If {
+            origin,
             cond,
             then_body: Rc::new(rewrite_stmt_labels(
                 Rc::unwrap_or_clone(then_body),
@@ -193,7 +197,8 @@ fn rewrite_stmt_label(
                 changed,
             )),
         },
-        PreHirStmt::While { cond, body } => PreHirStmt::While {
+        PreHirStmt::While { cond, body, origin } => PreHirStmt::While {
+            origin,
             cond,
             body: Rc::new(rewrite_stmt_labels(
                 Rc::unwrap_or_clone(body),
@@ -201,7 +206,8 @@ fn rewrite_stmt_label(
                 changed,
             )),
         },
-        PreHirStmt::DoWhile { body, cond } => PreHirStmt::DoWhile {
+        PreHirStmt::DoWhile { body, cond, origin } => PreHirStmt::DoWhile {
+            origin,
             body: Rc::new(rewrite_stmt_labels(
                 Rc::unwrap_or_clone(body),
                 aliases,
@@ -214,7 +220,9 @@ fn rewrite_stmt_label(
             cond,
             update,
             body,
+            origin,
         } => PreHirStmt::For {
+            origin,
             init: init.map(|s| {
                 Box::new(
                     rewrite_stmt_labels(vec![*s], aliases, changed)
@@ -297,9 +305,9 @@ fn collect_stmt_referenced_labels(stmt: &PreHirStmt, referenced: &mut HashSet<St
         }
         PreHirStmt::Assign { .. }
         | PreHirStmt::VaStart { .. }
-        | PreHirStmt::Expr(_)
+        | PreHirStmt::Expr(_, _)
         | PreHirStmt::Label(_)
-        | PreHirStmt::Return(_)
+        | PreHirStmt::Return(_, _)
         | PreHirStmt::Break
         | PreHirStmt::Continue => {}
     }

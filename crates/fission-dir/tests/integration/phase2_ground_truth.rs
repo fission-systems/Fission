@@ -109,9 +109,13 @@ fn corrupted_hir_is_caught_against_real_machine_code() {
 
     let pair = decompile_one(&binary, &facts, &func).expect("decompile_one");
     let mut corrupted_hir = pair.hir.clone();
-    corrupted_hir.body = vec![HirStmt::Return(Some(
-        fission_midend_core::ir::HirExpr::Const(0, corrupted_hir.return_type.clone()),
-    ))];
+    corrupted_hir.body = vec![HirStmt::Return(
+        Some(fission_midend_core::ir::HirExpr::Const(
+            0,
+            corrupted_hir.return_type.clone(),
+        )),
+        Default::default(),
+    )];
 
     let samples = RunPlan::default();
     let mut harness = EmulatorHarness::build(&path, Some(200_000)).expect("build emulator");

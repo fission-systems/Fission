@@ -141,6 +141,7 @@ fn elide_popcount_in_stmts(stmts: &mut Vec<PreHirStmt>, use_map: &DefUseMap, cha
         if let PreHirStmt::Assign {
             lhs: PreHirLValue::Var(name),
             rhs,
+            ..
         } = stmt
         {
             let uses = use_map.use_count.get(name.as_str()).copied().unwrap_or(0);
@@ -170,18 +171,21 @@ fn rhs_contains_popcount(expr: &PreHirExpr) -> bool {
 fn has_popcount(stmt: &PreHirStmt) -> bool {
     match stmt {
         PreHirStmt::Assign { rhs, .. } => rhs_contains_popcount(rhs),
-        PreHirStmt::Expr(expr) | PreHirStmt::Return(Some(expr)) => rhs_contains_popcount(expr),
+        PreHirStmt::Expr(expr, _) | PreHirStmt::Return(Some(expr), _) => {
+            rhs_contains_popcount(expr)
+        }
         PreHirStmt::Block(body) => body.iter().any(has_popcount),
         PreHirStmt::If {
             cond,
             then_body,
             else_body,
+            ..
         } => {
             rhs_contains_popcount(cond)
                 || then_body.iter().any(has_popcount)
                 || else_body.iter().any(has_popcount)
         }
-        PreHirStmt::While { cond, body } | PreHirStmt::DoWhile { cond, body } => {
+        PreHirStmt::While { cond, body, .. } | PreHirStmt::DoWhile { cond, body, .. } => {
             rhs_contains_popcount(cond) || body.iter().any(has_popcount)
         }
         PreHirStmt::For {
@@ -189,6 +193,7 @@ fn has_popcount(stmt: &PreHirStmt) -> bool {
             cond,
             update,
             body,
+            ..
         } => {
             init.as_deref().is_some_and(has_popcount)
                 || cond.as_ref().is_some_and(rhs_contains_popcount)
@@ -199,6 +204,7 @@ fn has_popcount(stmt: &PreHirStmt) -> bool {
             expr,
             cases,
             default,
+            ..
         } => {
             rhs_contains_popcount(expr)
                 || cases.iter().any(|c| c.body.iter().any(has_popcount))

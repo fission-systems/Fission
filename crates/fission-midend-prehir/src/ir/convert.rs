@@ -21,11 +21,12 @@ pub fn prehir_stmts_to_hir_stmts(stmts: Vec<PreHirStmt>) -> Vec<HirStmt> {
 
 pub fn prehir_stmt_to_hir_stmt(stmt: PreHirStmt) -> HirStmt {
     match stmt {
-        PreHirStmt::Assign { lhs, rhs } => HirStmt::Assign {
+        PreHirStmt::Assign { lhs, rhs, origin } => HirStmt::Assign {
+            origin,
             lhs: prehir_lvalue_to_hir_lvalue(lhs),
             rhs: prehir_expr_to_hir_expr(rhs),
         },
-        PreHirStmt::Expr(e) => HirStmt::Expr(prehir_expr_to_hir_expr(e)),
+        PreHirStmt::Expr(e, origin) => HirStmt::Expr(prehir_expr_to_hir_expr(e), origin),
         PreHirStmt::VaStart {
             va_list,
             last_named_param,
@@ -40,7 +41,9 @@ pub fn prehir_stmt_to_hir_stmt(stmt: PreHirStmt) -> HirStmt {
             expr,
             cases,
             default,
+            origin,
         } => HirStmt::Switch {
+            origin,
             expr: prehir_expr_to_hir_expr(expr),
             cases: cases
                 .into_iter()
@@ -55,16 +58,20 @@ pub fn prehir_stmt_to_hir_stmt(stmt: PreHirStmt) -> HirStmt {
             cond,
             then_body,
             else_body,
+            origin,
         } => HirStmt::If {
+            origin,
             cond: prehir_expr_to_hir_expr(cond),
             then_body: prehir_stmts_to_hir_stmts(std::rc::Rc::unwrap_or_clone(then_body)),
             else_body: prehir_stmts_to_hir_stmts(std::rc::Rc::unwrap_or_clone(else_body)),
         },
-        PreHirStmt::While { cond, body } => HirStmt::While {
+        PreHirStmt::While { cond, body, origin } => HirStmt::While {
+            origin,
             cond: prehir_expr_to_hir_expr(cond),
             body: prehir_stmts_to_hir_stmts(std::rc::Rc::unwrap_or_clone(body)),
         },
-        PreHirStmt::DoWhile { body, cond } => HirStmt::DoWhile {
+        PreHirStmt::DoWhile { body, cond, origin } => HirStmt::DoWhile {
+            origin,
             body: prehir_stmts_to_hir_stmts(std::rc::Rc::unwrap_or_clone(body)),
             cond: prehir_expr_to_hir_expr(cond),
         },
@@ -73,7 +80,9 @@ pub fn prehir_stmt_to_hir_stmt(stmt: PreHirStmt) -> HirStmt {
             cond,
             update,
             body,
+            origin,
         } => HirStmt::For {
+            origin,
             init: init.map(|s| Box::new(prehir_stmt_to_hir_stmt(*s))),
             cond: cond.map(prehir_expr_to_hir_expr),
             update: update.map(|s| Box::new(prehir_stmt_to_hir_stmt(*s))),
@@ -81,7 +90,7 @@ pub fn prehir_stmt_to_hir_stmt(stmt: PreHirStmt) -> HirStmt {
         },
         PreHirStmt::Label(l) => HirStmt::Label(l),
         PreHirStmt::Goto(l) => HirStmt::Goto(l),
-        PreHirStmt::Return(e) => HirStmt::Return(e.map(prehir_expr_to_hir_expr)),
+        PreHirStmt::Return(e, origin) => HirStmt::Return(e.map(prehir_expr_to_hir_expr), origin),
         PreHirStmt::Break => HirStmt::Break,
         PreHirStmt::Continue => HirStmt::Continue,
     }
@@ -237,11 +246,12 @@ pub fn hir_stmts_to_prehir_stmts(stmts: Vec<HirStmt>) -> Vec<PreHirStmt> {
 
 pub fn hir_stmt_to_prehir_stmt(stmt: HirStmt) -> PreHirStmt {
     match stmt {
-        HirStmt::Assign { lhs, rhs } => PreHirStmt::Assign {
+        HirStmt::Assign { lhs, rhs, origin } => PreHirStmt::Assign {
+            origin,
             lhs: hir_lvalue_to_prehir_lvalue(lhs),
             rhs: hir_expr_to_prehir_expr(rhs),
         },
-        HirStmt::Expr(e) => PreHirStmt::Expr(hir_expr_to_prehir_expr(e)),
+        HirStmt::Expr(e, origin) => PreHirStmt::Expr(hir_expr_to_prehir_expr(e), origin),
         HirStmt::VaStart {
             va_list,
             last_named_param,
@@ -256,7 +266,9 @@ pub fn hir_stmt_to_prehir_stmt(stmt: HirStmt) -> PreHirStmt {
             expr,
             cases,
             default,
+            origin,
         } => PreHirStmt::Switch {
+            origin,
             expr: hir_expr_to_prehir_expr(expr),
             cases: cases
                 .into_iter()
@@ -271,16 +283,20 @@ pub fn hir_stmt_to_prehir_stmt(stmt: HirStmt) -> PreHirStmt {
             cond,
             then_body,
             else_body,
+            origin,
         } => PreHirStmt::If {
+            origin,
             cond: hir_expr_to_prehir_expr(cond),
             then_body: std::rc::Rc::new(hir_stmts_to_prehir_stmts(then_body)),
             else_body: std::rc::Rc::new(hir_stmts_to_prehir_stmts(else_body)),
         },
-        HirStmt::While { cond, body } => PreHirStmt::While {
+        HirStmt::While { cond, body, origin } => PreHirStmt::While {
+            origin,
             cond: hir_expr_to_prehir_expr(cond),
             body: std::rc::Rc::new(hir_stmts_to_prehir_stmts(body)),
         },
-        HirStmt::DoWhile { body, cond } => PreHirStmt::DoWhile {
+        HirStmt::DoWhile { body, cond, origin } => PreHirStmt::DoWhile {
+            origin,
             body: std::rc::Rc::new(hir_stmts_to_prehir_stmts(body)),
             cond: hir_expr_to_prehir_expr(cond),
         },
@@ -289,7 +305,9 @@ pub fn hir_stmt_to_prehir_stmt(stmt: HirStmt) -> PreHirStmt {
             cond,
             update,
             body,
+            origin,
         } => PreHirStmt::For {
+            origin,
             init: init.map(|s| Box::new(hir_stmt_to_prehir_stmt(*s))),
             cond: cond.map(hir_expr_to_prehir_expr),
             update: update.map(|s| Box::new(hir_stmt_to_prehir_stmt(*s))),
@@ -297,7 +315,7 @@ pub fn hir_stmt_to_prehir_stmt(stmt: HirStmt) -> PreHirStmt {
         },
         HirStmt::Label(l) => PreHirStmt::Label(l),
         HirStmt::Goto(l) => PreHirStmt::Goto(l),
-        HirStmt::Return(e) => PreHirStmt::Return(e.map(hir_expr_to_prehir_expr)),
+        HirStmt::Return(e, origin) => PreHirStmt::Return(e.map(hir_expr_to_prehir_expr), origin),
         HirStmt::Break => PreHirStmt::Break,
         HirStmt::Continue => PreHirStmt::Continue,
     }

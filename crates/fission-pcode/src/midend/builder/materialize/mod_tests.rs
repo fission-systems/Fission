@@ -3773,6 +3773,7 @@ fn same_instruction_callother_does_not_steal_arm_call_args_or_result() {
         PreHirStmt::Assign {
             lhs: PreHirLValue::Var(result),
             rhs: PreHirExpr::Call { args, .. },
+            ..
         } if matches!(args.as_slice(), [PreHirExpr::Const(7, _)]) => Some(result.as_str()),
         _ => None,
     });
@@ -3832,12 +3833,10 @@ fn lower_block_stmts_uses_block_index_for_duplicate_start_addresses() {
             [
                 PreHirStmt::Assign {
                     lhs: PreHirLValue::Var(def),
-                    rhs: PreHirExpr::Const(7, _),
-                },
+                    rhs: PreHirExpr::Const(7, _), .. },
                 PreHirStmt::Assign {
                     lhs: PreHirLValue::Deref { .. },
-                    rhs: PreHirExpr::Cast { expr, .. },
-                },
+                    rhs: PreHirExpr::Cast { expr, .. }, .. },
             ] if matches!(expr.as_ref(), PreHirExpr::Var(used) if used == def)
         ),
         "duplicate-address block did not retain its own definition: {stmts:?}"
@@ -5167,13 +5166,11 @@ fn sat_o2_cmov_tail_renders_int_min_through_epilogue() {
             inner,
             PreHirStmt::Assign {
                 lhs: PreHirLValue::Var(name),
-                rhs: PreHirExpr::Const(v, _),
-            } if name == "eax" && (*v == i64::from(i32::MIN) as i64 || *v == 2147483648i64 || *v == -2147483648i64)
+                rhs: PreHirExpr::Const(v, _), .. } if name == "eax" && (*v == i64::from(i32::MIN) as i64 || *v == 2147483648i64 || *v == -2147483648i64)
         )),
         PreHirStmt::Assign {
             lhs: PreHirLValue::Var(name),
-            rhs: PreHirExpr::Const(v, _),
-        } if name == "eax" && (*v == i64::from(i32::MIN) as i64 || *v == 2147483648i64 || *v == -2147483648i64) => true,
+            rhs: PreHirExpr::Const(v, _), .. } if name == "eax" && (*v == i64::from(i32::MIN) as i64 || *v == 2147483648i64 || *v == -2147483648i64) => true,
         _ => false,
     });
     assert!(
@@ -5670,14 +5667,14 @@ fn ssa_phi_emission_initializes_entry_and_backedge_with_proven_coalescing() {
     assert!(entry_body.iter().any(|stmt| matches!(stmt, PreHirStmt::Assign { lhs: PreHirLValue::Var(lhs), .. } if *lhs == name)));
     if name != entry_name {
         assert!(
-            matches!(entry_body.last(), Some(PreHirStmt::Assign { lhs: PreHirLValue::Var(lhs), rhs: PreHirExpr::Var(rhs) }) if *lhs == name && *rhs == entry_name)
+            matches!(entry_body.last(), Some(PreHirStmt::Assign { lhs: PreHirLValue::Var(lhs), rhs: PreHirExpr::Var(rhs), .. }) if *lhs == name && *rhs == entry_name)
         );
     }
     let latch_body = builder.lower_block_stmts(&pcode.blocks[2]).unwrap();
     assert!(latch_body.iter().any(|stmt| matches!(stmt, PreHirStmt::Assign { lhs: PreHirLValue::Var(lhs), .. } if *lhs == name)));
     if name != latch_name {
         assert!(
-            matches!(latch_body.last(), Some(PreHirStmt::Assign { lhs: PreHirLValue::Var(lhs), rhs: PreHirExpr::Var(rhs) }) if *lhs == name && *rhs == latch_name)
+            matches!(latch_body.last(), Some(PreHirStmt::Assign { lhs: PreHirLValue::Var(lhs), rhs: PreHirExpr::Var(rhs), .. }) if *lhs == name && *rhs == latch_name)
         );
     }
     let read = builder
@@ -5730,6 +5727,7 @@ fn ssa_fixture_execute(body: &[PreHirStmt], values: &mut std::collections::BTree
             PreHirStmt::Assign {
                 lhs: PreHirLValue::Var(lhs),
                 rhs,
+                ..
             } => {
                 let value = ssa_fixture_eval(rhs, values);
                 values.insert(lhs.clone(), value);
@@ -5739,6 +5737,7 @@ fn ssa_fixture_execute(body: &[PreHirStmt], values: &mut std::collections::BTree
                 cond,
                 then_body,
                 else_body,
+                ..
             } => {
                 let taken = ssa_fixture_eval(cond, values) != 0;
                 ssa_fixture_execute(if taken { then_body } else { else_body }, values);

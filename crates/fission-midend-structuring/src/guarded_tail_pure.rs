@@ -166,24 +166,24 @@ pub fn replace_var_in_lvalue(lhs: &mut PreHirLValue, name: &str, replacement: &P
 
 pub fn replace_var_in_stmt(stmt: &mut PreHirStmt, name: &str, replacement: &PreHirExpr) {
     match stmt {
-        PreHirStmt::Assign { lhs, rhs } => {
+        PreHirStmt::Assign { lhs, rhs, .. } => {
             replace_var_in_lvalue(lhs, name, replacement);
             replace_var_in_expr(rhs, name, replacement);
         }
         PreHirStmt::VaStart { va_list, .. } => replace_var_in_expr(va_list, name, replacement),
-        PreHirStmt::Expr(expr) => replace_var_in_expr(expr, name, replacement),
+        PreHirStmt::Expr(expr, _) => replace_var_in_expr(expr, name, replacement),
         PreHirStmt::Block(stmts) => {
             for stmt in std::rc::Rc::<Vec<PreHirStmt>>::make_mut(stmts) {
                 replace_var_in_stmt(stmt, name, replacement);
             }
         }
-        PreHirStmt::While { cond, body } => {
+        PreHirStmt::While { cond, body, .. } => {
             replace_var_in_expr(cond, name, replacement);
             for stmt in std::rc::Rc::<Vec<PreHirStmt>>::make_mut(body) {
                 replace_var_in_stmt(stmt, name, replacement);
             }
         }
-        PreHirStmt::DoWhile { body, cond } => {
+        PreHirStmt::DoWhile { body, cond, .. } => {
             for stmt in std::rc::Rc::<Vec<PreHirStmt>>::make_mut(body) {
                 replace_var_in_stmt(stmt, name, replacement);
             }
@@ -193,6 +193,7 @@ pub fn replace_var_in_stmt(stmt: &mut PreHirStmt, name: &str, replacement: &PreH
             expr,
             cases,
             default,
+            ..
         } => {
             replace_var_in_expr(expr, name, replacement);
             for case in cases {
@@ -208,6 +209,7 @@ pub fn replace_var_in_stmt(stmt: &mut PreHirStmt, name: &str, replacement: &PreH
             cond,
             then_body,
             else_body,
+            ..
         } => {
             replace_var_in_expr(cond, name, replacement);
             for stmt in std::rc::Rc::<Vec<PreHirStmt>>::make_mut(then_body) {
@@ -222,6 +224,7 @@ pub fn replace_var_in_stmt(stmt: &mut PreHirStmt, name: &str, replacement: &PreH
             cond,
             update,
             body,
+            ..
         } => {
             if let Some(init_stmt) = init {
                 replace_var_in_stmt(init_stmt, name, replacement);
@@ -236,10 +239,10 @@ pub fn replace_var_in_stmt(stmt: &mut PreHirStmt, name: &str, replacement: &PreH
                 replace_var_in_stmt(stmt, name, replacement);
             }
         }
-        PreHirStmt::Return(Some(expr)) => replace_var_in_expr(expr, name, replacement),
+        PreHirStmt::Return(Some(expr), _) => replace_var_in_expr(expr, name, replacement),
         PreHirStmt::Label(_)
         | PreHirStmt::Goto(_)
-        | PreHirStmt::Return(None)
+        | PreHirStmt::Return(None, _)
         | PreHirStmt::Break
         | PreHirStmt::Continue => {}
     }
@@ -416,10 +419,10 @@ fn count_var_defs_stmt_uncached(
                     .sum::<usize>()
         }
         PreHirStmt::VaStart { .. }
-        | PreHirStmt::Expr(_)
+        | PreHirStmt::Expr(_, _)
         | PreHirStmt::Label(_)
         | PreHirStmt::Goto(_)
-        | PreHirStmt::Return(_)
+        | PreHirStmt::Return(_, _)
         | PreHirStmt::Break
         | PreHirStmt::Continue => 0,
     }
@@ -500,16 +503,16 @@ fn count_var_reads_stmt_uncached(
     memo: &mut crate::stmt_dag::StmtMemo<usize>,
 ) -> usize {
     match stmt {
-        PreHirStmt::Assign { lhs, rhs } => {
+        PreHirStmt::Assign { lhs, rhs, .. } => {
             count_var_reads_lvalue(lhs, name) + count_var_reads_expr(rhs, name)
         }
         PreHirStmt::VaStart { va_list, .. } => count_var_reads_expr(va_list, name),
-        PreHirStmt::Expr(expr) => count_var_reads_expr(expr, name),
+        PreHirStmt::Expr(expr, _) => count_var_reads_expr(expr, name),
         PreHirStmt::Block(stmts) | PreHirStmt::While { body: stmts, .. } => stmts
             .iter()
             .map(|stmt| count_var_reads_stmt_memo(stmt, name, memo))
             .sum(),
-        PreHirStmt::DoWhile { body, cond } => {
+        PreHirStmt::DoWhile { body, cond, .. } => {
             body.iter()
                 .map(|stmt| count_var_reads_stmt_memo(stmt, name, memo))
                 .sum::<usize>()
@@ -519,6 +522,7 @@ fn count_var_reads_stmt_uncached(
             expr,
             cases,
             default,
+            ..
         } => {
             count_var_reads_expr(expr, name)
                 + cases
@@ -539,6 +543,7 @@ fn count_var_reads_stmt_uncached(
             cond,
             then_body,
             else_body,
+            ..
         } => {
             count_var_reads_expr(cond, name)
                 + then_body
@@ -555,6 +560,7 @@ fn count_var_reads_stmt_uncached(
             cond,
             update,
             body,
+            ..
         } => {
             init.iter()
                 .map(|stmt| count_var_reads_stmt_memo(stmt, name, memo))
@@ -572,10 +578,10 @@ fn count_var_reads_stmt_uncached(
                     .map(|stmt| count_var_reads_stmt_memo(stmt, name, memo))
                     .sum::<usize>()
         }
-        PreHirStmt::Return(Some(expr)) => count_var_reads_expr(expr, name),
+        PreHirStmt::Return(Some(expr), _) => count_var_reads_expr(expr, name),
         PreHirStmt::Label(_)
         | PreHirStmt::Goto(_)
-        | PreHirStmt::Return(None)
+        | PreHirStmt::Return(None, _)
         | PreHirStmt::Break
         | PreHirStmt::Continue => 0,
     }
@@ -600,6 +606,7 @@ mod dag_walk_tests {
         for _ in 0..levels {
             let shared = Rc::new(body);
             body = vec![PreHirStmt::If {
+                origin: Default::default(),
                 cond: PreHirExpr::Var("c".to_string()),
                 then_body: Rc::clone(&shared),
                 else_body: shared,
@@ -610,6 +617,7 @@ mod dag_walk_tests {
 
     fn assign(lhs: &str, rhs: &str) -> PreHirStmt {
         PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var(lhs.to_string()),
             rhs: PreHirExpr::Var(rhs.to_string()),
         }

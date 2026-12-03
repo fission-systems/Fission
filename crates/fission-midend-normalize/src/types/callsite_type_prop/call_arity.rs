@@ -47,6 +47,7 @@ fn has_droppable_receiver_candidate(stmts: &[PreHirStmt], protected: &HashSet<St
         PreHirStmt::Assign {
             lhs: PreHirLValue::Var(name),
             rhs,
+            ..
         } => !protected.contains(name) && expr_is_known_api_call_result(rhs),
         PreHirStmt::Block(body) => has_droppable_receiver_candidate(body, protected),
         PreHirStmt::If {
@@ -129,6 +130,7 @@ fn drop_unused_call_receivers_in_stmts(
             PreHirStmt::Assign {
                 lhs: PreHirLValue::Var(name),
                 rhs,
+                ..
             } if !protected.contains(name)
                 && !live.contains(name)
                 && expr_is_known_api_call_result(rhs) =>
@@ -138,7 +140,7 @@ fn drop_unused_call_receivers_in_stmts(
             _ => None,
         };
         if let Some(call) = receiver {
-            stmts[index] = PreHirStmt::Expr(call);
+            stmts[index] = PreHirStmt::Expr(call, stmts[index].origin());
             dropped += 1;
         }
         live = crate::analysis::liveness::LivenessTransfer::for_stmt(&stmts[index])
@@ -194,6 +196,7 @@ mod unused_receiver_tests {
 
     fn assign_call(name: &str) -> PreHirStmt {
         PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var(name.to_string()),
             rhs: side_effecting_call(),
         }
@@ -210,7 +213,7 @@ mod unused_receiver_tests {
         assert_eq!(drop_unused_call_receivers(&mut func), 1);
         assert!(matches!(
             func.body.as_slice(),
-            [PreHirStmt::Expr(PreHirExpr::Call { target, .. })] if target == "setvbuf"
+            [PreHirStmt::Expr(PreHirExpr::Call { target, .. }, _)] if target == "setvbuf"
         ));
     }
 
@@ -220,7 +223,7 @@ mod unused_receiver_tests {
             locals: vec![temp("eax")],
             body: vec![
                 assign_call("eax"),
-                PreHirStmt::Return(Some(PreHirExpr::Var("eax".to_string()))),
+                PreHirStmt::Return(Some(PreHirExpr::Var("eax".to_string())), Default::default()),
             ],
             ..Default::default()
         };
@@ -235,11 +238,12 @@ mod unused_receiver_tests {
             locals: vec![temp("eax")],
             body: vec![
                 PreHirStmt::If {
+                    origin: Default::default(),
                     cond: PreHirExpr::Const(1, NirType::Bool),
                     then_body: vec![assign_call("eax")].into(),
                     else_body: Vec::new().into(),
                 },
-                PreHirStmt::Return(Some(PreHirExpr::Var("eax".to_string()))),
+                PreHirStmt::Return(Some(PreHirExpr::Var("eax".to_string())), Default::default()),
             ],
             ..Default::default()
         };
@@ -278,7 +282,7 @@ mod unused_receiver_tests {
         assert_eq!(drop_unused_call_receivers(&mut func), 1);
         assert!(matches!(
             func.body.as_slice(),
-            [PreHirStmt::Expr(PreHirExpr::Call { target, .. })] if target == "setvbuf"
+            [PreHirStmt::Expr(PreHirExpr::Call { target, .. }, _)] if target == "setvbuf"
         ));
     }
 
@@ -295,7 +299,7 @@ mod unused_receiver_tests {
         assert_eq!(drop_unused_call_receivers(&mut func), 1);
         assert!(matches!(
             func.body.as_slice(),
-            [PreHirStmt::Expr(PreHirExpr::Call { target, .. })] if target == "setvbuf"
+            [PreHirStmt::Expr(PreHirExpr::Call { target, .. }, _)] if target == "setvbuf"
         ));
     }
 
@@ -306,12 +310,15 @@ mod unused_receiver_tests {
         let mut func = PreHirFunction {
             locals: vec![local],
             body: vec![
-                PreHirStmt::Expr(PreHirExpr::Call {
-                    origin: None,
-                    target: "escape".to_string(),
-                    args: vec![PreHirExpr::AddressOfLocal("local".to_string())],
-                    ty: NirType::Unknown,
-                }),
+                PreHirStmt::Expr(
+                    PreHirExpr::Call {
+                        origin: None,
+                        target: "escape".to_string(),
+                        args: vec![PreHirExpr::AddressOfLocal("local".to_string())],
+                        ty: NirType::Unknown,
+                    },
+                    Default::default(),
+                ),
                 assign_call("local"),
             ],
             ..Default::default()
@@ -328,6 +335,7 @@ mod unused_receiver_tests {
         let mut func = PreHirFunction {
             locals: vec![receiver],
             body: vec![PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("eax".to_string()),
                 rhs: PreHirExpr::Call {
                     origin: None,
@@ -361,19 +369,29 @@ mod unused_receiver_tests {
             body: vec![PreHirStmt::Block(
                 vec![
                     PreHirStmt::If {
+                        origin: Default::default(),
                         cond: PreHirExpr::Var("fp".to_string()),
-                        then_body: vec![PreHirStmt::Return(Some(PreHirExpr::Const(
-                            0,
-                            NirType::Ptr(Box::new(NirType::Unknown)),
-                        )))]
+                        then_body: vec![PreHirStmt::Return(
+                            Some(PreHirExpr::Const(
+                                0,
+                                NirType::Ptr(Box::new(NirType::Unknown)),
+                            )),
+                            Default::default(),
+                        )]
                         .into(),
                         else_body: vec![
                             assign_call("eax"),
-                            PreHirStmt::Return(Some(PreHirExpr::Var("fp".to_string()))),
+                            PreHirStmt::Return(
+                                Some(PreHirExpr::Var("fp".to_string())),
+                                Default::default(),
+                            ),
                         ]
                         .into(),
                     },
-                    PreHirStmt::Return(Some(PreHirExpr::Var("eax".to_string()))),
+                    PreHirStmt::Return(
+                        Some(PreHirExpr::Var("eax".to_string())),
+                        Default::default(),
+                    ),
                 ]
                 .into(),
             )],
@@ -389,7 +407,7 @@ mod unused_receiver_tests {
         };
         assert!(matches!(
             else_body.as_slice(),
-            [PreHirStmt::Expr(PreHirExpr::Call { target, .. }), PreHirStmt::Return(Some(_))]
+            [PreHirStmt::Expr(PreHirExpr::Call { target, .. }, _), PreHirStmt::Return(Some(_), _)]
                 if target == "setvbuf"
         ));
     }
@@ -484,7 +502,7 @@ pub(super) fn drop_void_call_receivers(
                             .get(target)
                             .is_some_and(|summary| summary.prototype.returns_void))
                 {
-                    *stmt = PreHirStmt::Expr(rhs.clone());
+                    *stmt = PreHirStmt::Expr(rhs.clone(), Default::default());
                     dropped += 1;
                 }
             }
@@ -537,8 +555,8 @@ pub(super) fn prune_known_api_call_args_stmts(
     for stmt in stmts {
         match stmt {
             PreHirStmt::Assign { rhs, .. }
-            | PreHirStmt::Expr(rhs)
-            | PreHirStmt::Return(Some(rhs)) => {
+            | PreHirStmt::Expr(rhs, _)
+            | PreHirStmt::Return(Some(rhs), _) => {
                 pruned += prune_known_api_call_args_expr(rhs, summaries);
             }
             PreHirStmt::VaStart { va_list, .. } => {
@@ -557,6 +575,7 @@ pub(super) fn prune_known_api_call_args_stmts(
                 expr,
                 cases,
                 default,
+                ..
             } => {
                 pruned += prune_known_api_call_args_expr(expr, summaries);
                 for case in cases {
@@ -574,6 +593,7 @@ pub(super) fn prune_known_api_call_args_stmts(
                 cond,
                 then_body,
                 else_body,
+                ..
             } => {
                 pruned += prune_known_api_call_args_expr(cond, summaries);
                 pruned += prune_known_api_call_args_stmts(
@@ -587,7 +607,7 @@ pub(super) fn prune_known_api_call_args_stmts(
             }
             PreHirStmt::Label(_)
             | PreHirStmt::Goto(_)
-            | PreHirStmt::Return(None)
+            | PreHirStmt::Return(None, _)
             | PreHirStmt::Break
             | PreHirStmt::Continue => {}
         }
@@ -656,8 +676,8 @@ pub(super) fn prune_self_call_args_stmts(
     for stmt in stmts {
         match stmt {
             PreHirStmt::Assign { rhs, .. }
-            | PreHirStmt::Expr(rhs)
-            | PreHirStmt::Return(Some(rhs)) => {
+            | PreHirStmt::Expr(rhs, _)
+            | PreHirStmt::Return(Some(rhs), _) => {
                 pruned += prune_self_call_args_expr(rhs, func_name, arity);
             }
             PreHirStmt::VaStart { va_list, .. } => {
@@ -677,6 +697,7 @@ pub(super) fn prune_self_call_args_stmts(
                 expr,
                 cases,
                 default,
+                ..
             } => {
                 pruned += prune_self_call_args_expr(expr, func_name, arity);
                 for case in cases {
@@ -696,6 +717,7 @@ pub(super) fn prune_self_call_args_stmts(
                 cond,
                 then_body,
                 else_body,
+                ..
             } => {
                 pruned += prune_self_call_args_expr(cond, func_name, arity);
                 pruned += prune_self_call_args_stmts(
@@ -711,7 +733,7 @@ pub(super) fn prune_self_call_args_stmts(
             }
             PreHirStmt::Label(_)
             | PreHirStmt::Goto(_)
-            | PreHirStmt::Return(None)
+            | PreHirStmt::Return(None, _)
             | PreHirStmt::Break
             | PreHirStmt::Continue => {}
         }
@@ -807,17 +829,20 @@ mod variadic_arity_tests {
     fn explicit_defined_variadic_contract_keeps_observed_call_tail() {
         let mut summaries = indexmap::IndexMap::new();
         summaries.insert("defined_helper".to_string(), summary(Some(1)));
-        let mut stmts = vec![PreHirStmt::Expr(PreHirExpr::Call {
-            origin: None,
-            target: "defined_helper".to_string(),
-            args: (0..4)
-                .map(|value| PreHirExpr::Const(value, NirType::Unknown))
-                .collect(),
-            ty: NirType::Unknown,
-        })];
+        let mut stmts = vec![PreHirStmt::Expr(
+            PreHirExpr::Call {
+                origin: None,
+                target: "defined_helper".to_string(),
+                args: (0..4)
+                    .map(|value| PreHirExpr::Const(value, NirType::Unknown))
+                    .collect(),
+                ty: NirType::Unknown,
+            },
+            Default::default(),
+        )];
 
         assert_eq!(prune_known_api_call_args_stmts(&mut stmts, &summaries), 0);
-        let PreHirStmt::Expr(PreHirExpr::Call { args, .. }) = &stmts[0] else {
+        let PreHirStmt::Expr(PreHirExpr::Call { args, .. }, _) = &stmts[0] else {
             panic!("expected call expression");
         };
         assert_eq!(args.len(), 4);
@@ -826,7 +851,7 @@ mod variadic_arity_tests {
         fixed.prototype.locked_exact_arity = Some(1);
         summaries.insert("defined_helper".to_string(), fixed);
         assert_eq!(prune_known_api_call_args_stmts(&mut stmts, &summaries), 3);
-        let PreHirStmt::Expr(PreHirExpr::Call { args, .. }) = &stmts[0] else {
+        let PreHirStmt::Expr(PreHirExpr::Call { args, .. }, _) = &stmts[0] else {
             panic!("expected call expression");
         };
         assert_eq!(args.len(), 1);
@@ -844,21 +869,24 @@ mod variadic_arity_tests {
             "wsprintfA",
             "__isoc99_sscanf",
         ] {
-            let mut stmts = vec![PreHirStmt::Expr(PreHirExpr::Call {
-                origin: None,
-                target: target.to_string(),
-                args: (0..4)
-                    .map(|value| PreHirExpr::Const(value, NirType::Unknown))
-                    .collect(),
-                ty: NirType::Unknown,
-            })];
+            let mut stmts = vec![PreHirStmt::Expr(
+                PreHirExpr::Call {
+                    origin: None,
+                    target: target.to_string(),
+                    args: (0..4)
+                        .map(|value| PreHirExpr::Const(value, NirType::Unknown))
+                        .collect(),
+                    ty: NirType::Unknown,
+                },
+                Default::default(),
+            )];
 
             assert_eq!(
                 prune_known_api_call_args_stmts(&mut stmts, &summaries),
                 0,
                 "variadic target {target} should not prune arguments"
             );
-            let PreHirStmt::Expr(PreHirExpr::Call { args, .. }) = &stmts[0] else {
+            let PreHirStmt::Expr(PreHirExpr::Call { args, .. }, _) = &stmts[0] else {
                 panic!("expected call expression");
             };
             assert_eq!(

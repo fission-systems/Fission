@@ -4,14 +4,19 @@ use super::*;
 fn eliminate_redundant_var_assigns_removes_adjacent_duplicate_assign() {
     let mut stmts = vec![
         PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var("uVar84".to_string()),
             rhs: PreHirExpr::Const(0, int(64)),
         },
         PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var("uVar84".to_string()),
             rhs: PreHirExpr::Const(0, int(64)),
         },
-        PreHirStmt::Return(Some(PreHirExpr::Var("uVar84".to_string()))),
+        PreHirStmt::Return(
+            Some(PreHirExpr::Var("uVar84".to_string())),
+            Default::default(),
+        ),
     ];
 
     assert!(eliminate_redundant_var_assigns(&mut stmts));
@@ -20,8 +25,7 @@ fn eliminate_redundant_var_assigns_removes_adjacent_duplicate_assign() {
         &stmts[0],
         PreHirStmt::Assign {
             lhs: PreHirLValue::Var(name),
-            rhs: PreHirExpr::Const(0, _),
-        } if name == "uVar84"
+            rhs: PreHirExpr::Const(0, _), .. } if name == "uVar84"
     ));
 }
 
@@ -35,10 +39,12 @@ fn eliminate_redundant_var_assigns_keeps_self_dependent_duplicate() {
     };
     let mut stmts = vec![
         PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var("sum".to_string()),
             rhs: rhs.clone(),
         },
         PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var("sum".to_string()),
             rhs,
         },
@@ -52,18 +58,23 @@ fn eliminate_redundant_var_assigns_keeps_self_dependent_duplicate() {
 fn eliminate_redundant_var_assigns_removes_exact_self_assign() {
     let mut stmts = vec![
         PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var("xVar29".to_string()),
             rhs: PreHirExpr::Var("xVar29".to_string()),
         },
-        PreHirStmt::Return(Some(PreHirExpr::Var("xVar29".to_string()))),
+        PreHirStmt::Return(
+            Some(PreHirExpr::Var("xVar29".to_string())),
+            Default::default(),
+        ),
     ];
 
     assert!(eliminate_redundant_var_assigns(&mut stmts));
     assert_eq!(
         stmts,
-        vec![PreHirStmt::Return(Some(PreHirExpr::Var(
-            "xVar29".to_string()
-        )))]
+        vec![PreHirStmt::Return(
+            Some(PreHirExpr::Var("xVar29".to_string())),
+            Default::default()
+        )]
     );
 }
 
@@ -75,14 +86,19 @@ fn eliminate_redundant_var_assigns_recurses_into_nested_block() {
     let mut stmts = vec![PreHirStmt::Block(
         vec![
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("uVar1".to_string()),
                 rhs: PreHirExpr::Var("param_1".to_string()),
             },
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("uVar1".to_string()),
                 rhs: PreHirExpr::Var("uVar1".to_string()),
             },
-            PreHirStmt::Return(Some(PreHirExpr::Var("uVar1".to_string()))),
+            PreHirStmt::Return(
+                Some(PreHirExpr::Var("uVar1".to_string())),
+                Default::default(),
+            ),
         ]
         .into(),
     )];
@@ -100,8 +116,7 @@ fn eliminate_redundant_var_assigns_recurses_into_nested_block() {
                     s,
                     PreHirStmt::Assign {
                         lhs: PreHirLValue::Var(a),
-                        rhs: PreHirExpr::Var(b),
-                    } if a == b
+                        rhs: PreHirExpr::Var(b), .. } if a == b
                 )),
                 "no pure identity assign should remain: {body:?}"
             );
@@ -113,6 +128,7 @@ fn eliminate_redundant_var_assigns_recurses_into_nested_block() {
 #[test]
 fn eliminate_dead_temp_assigns_removes_dead_preserved_temp() {
     let mut stmts = vec![PreHirStmt::Assign {
+        origin: Default::default(),
         lhs: PreHirLValue::Var("uVar0".to_string()),
         rhs: PreHirExpr::Binary {
             op: PreHirBinaryOp::Add,
@@ -133,6 +149,7 @@ fn eliminate_dead_temp_assigns_removes_dead_preserved_temp() {
 fn eliminate_dead_temp_assigns_removes_unused_reg_flag_artifact() {
     let mut stmts = vec![
         PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var("reg".to_string()),
             rhs: PreHirExpr::Call {
                 origin: None,
@@ -144,13 +161,16 @@ fn eliminate_dead_temp_assigns_removes_unused_reg_flag_artifact() {
                 ty: NirType::Bool,
             },
         },
-        PreHirStmt::Return(Some(PreHirExpr::Var("rsp".to_string()))),
+        PreHirStmt::Return(Some(PreHirExpr::Var("rsp".to_string())), Default::default()),
     ];
 
     assert!(eliminate_dead_temp_assigns(&mut stmts, &HashSet::default()));
     assert_eq!(
         stmts,
-        vec![PreHirStmt::Return(Some(PreHirExpr::Var("rsp".to_string())))]
+        vec![PreHirStmt::Return(
+            Some(PreHirExpr::Var("rsp".to_string())),
+            Default::default()
+        )]
     );
 }
 
@@ -158,6 +178,7 @@ fn eliminate_dead_temp_assigns_removes_unused_reg_flag_artifact() {
 fn eliminate_dead_temp_assigns_keeps_used_reg_flag_artifact() {
     let mut stmts = vec![
         PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var("reg".to_string()),
             rhs: PreHirExpr::Call {
                 origin: None,
@@ -170,9 +191,18 @@ fn eliminate_dead_temp_assigns_keeps_used_reg_flag_artifact() {
             },
         },
         PreHirStmt::If {
+            origin: Default::default(),
             cond: PreHirExpr::Var("reg".to_string()),
-            then_body: vec![PreHirStmt::Return(Some(PreHirExpr::Const(1, int(32))))].into(),
-            else_body: vec![PreHirStmt::Return(Some(PreHirExpr::Const(0, int(32))))].into(),
+            then_body: vec![PreHirStmt::Return(
+                Some(PreHirExpr::Const(1, int(32))),
+                Default::default(),
+            )]
+            .into(),
+            else_body: vec![PreHirStmt::Return(
+                Some(PreHirExpr::Const(0, int(32))),
+                Default::default(),
+            )]
+            .into(),
         },
     ];
 
@@ -199,7 +229,10 @@ fn prune_unused_temp_bindings_removes_dead_preserved_temp() {
         locals: vec![preserved_temp_binding("uVar0", 32)],
         return_type: int(32),
         surface_return_type_name: None,
-        body: vec![PreHirStmt::Return(Some(PreHirExpr::Const(0, int(32))))],
+        body: vec![PreHirStmt::Return(
+            Some(PreHirExpr::Const(0, int(32))),
+            Default::default(),
+        )],
         ..Default::default()
     };
 
@@ -216,7 +249,10 @@ fn prune_unused_temp_bindings_removes_dead_plain_temp_with_nontrivial_name() {
         locals: vec![temp_binding("rcx", 64)],
         return_type: int(32),
         surface_return_type_name: None,
-        body: vec![PreHirStmt::Return(Some(PreHirExpr::Const(0, int(32))))],
+        body: vec![PreHirStmt::Return(
+            Some(PreHirExpr::Const(0, int(32))),
+            Default::default(),
+        )],
         ..Default::default()
     };
 
@@ -233,7 +269,10 @@ fn prune_unused_temp_bindings_removes_dead_preserved_temp_with_nontrivial_name()
         locals: vec![preserved_temp_binding("rcx", 64)],
         return_type: int(32),
         surface_return_type_name: None,
-        body: vec![PreHirStmt::Return(Some(PreHirExpr::Const(0, int(32))))],
+        body: vec![PreHirStmt::Return(
+            Some(PreHirExpr::Const(0, int(32))),
+            Default::default(),
+        )],
         ..Default::default()
     };
 
@@ -250,7 +289,10 @@ fn prune_unused_temp_bindings_keeps_used_plain_temp_with_nontrivial_name() {
         locals: vec![temp_binding("rcx", 64)],
         return_type: int(64),
         surface_return_type_name: None,
-        body: vec![PreHirStmt::Return(Some(PreHirExpr::Var("rcx".to_string())))],
+        body: vec![PreHirStmt::Return(
+            Some(PreHirExpr::Var("rcx".to_string())),
+            Default::default(),
+        )],
         ..Default::default()
     };
 
@@ -269,6 +311,7 @@ fn prune_unused_temp_bindings_keeps_side_effect_assignment_target() {
         return_type: int(32),
         surface_return_type_name: None,
         body: vec![PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var("xVar30".to_string()),
             rhs: PreHirExpr::Call {
                 origin: None,

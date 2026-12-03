@@ -44,6 +44,8 @@ pub enum LoweredTerminator {
         cond: PreHirExpr,
         true_target: u64,
         false_target: Option<u64>,
+        /// The conditional branch; the `if`/loop test built from it.
+        origin: fission_midend_core::ir::StmtOrigin,
     },
     Switch {
         expr: PreHirExpr,
@@ -53,12 +55,37 @@ pub enum LoweredTerminator {
         /// (e.g. `sel = orig - min_val`). Zero when unknown/unrecovered.
         min_val: i64,
         proof: Option<DispatcherProofUnit>,
+        /// The indirect branch the `switch` dispatches through.
+        origin: fission_midend_core::ir::StmtOrigin,
     },
-    Return(Option<PreHirExpr>),
+    /// The returned value and the return instruction.
+    Return(Option<PreHirExpr>, fission_midend_core::ir::StmtOrigin),
     Unsupported {
         evidence: UnsupportedControlEvidence,
         target_expr: Option<PreHirExpr>,
     },
+}
+
+impl LoweredTerminator {
+    /// The instruction a statement built from this terminator stands for.
+    pub fn origin(&self) -> fission_midend_core::ir::StmtOrigin {
+        match self {
+            Self::Cond { origin, .. } | Self::Switch { origin, .. } | Self::Return(_, origin) => {
+                *origin
+            }
+            _ => fission_midend_core::ir::StmtOrigin::NONE,
+        }
+    }
+
+    /// Record the terminator instruction, unless one is already recorded.
+    pub fn fill_origin(&mut self, fill: fission_midend_core::ir::StmtOrigin) {
+        match self {
+            Self::Cond { origin, .. } | Self::Switch { origin, .. } | Self::Return(_, origin) => {
+                *origin = origin.or(fill)
+            }
+            _ => {}
+        }
+    }
 }
 
 /// Cache key for linear body lowering outcomes.

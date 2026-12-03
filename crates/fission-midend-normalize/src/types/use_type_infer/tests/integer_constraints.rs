@@ -6,6 +6,7 @@ use crate::prelude::*;
 #[test]
 fn infers_signed_from_slt() {
     let body = vec![PreHirStmt::If {
+        origin: Default::default(),
         cond: PreHirExpr::Binary {
             op: PreHirBinaryOp::SLt,
             lhs: Box::new(PreHirExpr::Var("a".to_owned())),
@@ -39,14 +40,23 @@ fn signed_compare_promotes_unsigned_params_and_return() {
         signed: false,
     };
     let body = vec![PreHirStmt::If {
+        origin: Default::default(),
         cond: PreHirExpr::Binary {
             op: PreHirBinaryOp::SLt,
             lhs: Box::new(PreHirExpr::Var("a".to_owned())),
             rhs: Box::new(PreHirExpr::Var("b".to_owned())),
             ty: NirType::Bool,
         },
-        then_body: vec![PreHirStmt::Return(Some(PreHirExpr::Var("b".to_owned())))].into(),
-        else_body: vec![PreHirStmt::Return(Some(PreHirExpr::Var("a".to_owned())))].into(),
+        then_body: vec![PreHirStmt::Return(
+            Some(PreHirExpr::Var("b".to_owned())),
+            Default::default(),
+        )]
+        .into(),
+        else_body: vec![PreHirStmt::Return(
+            Some(PreHirExpr::Var("a".to_owned())),
+            Default::default(),
+        )]
+        .into(),
     }];
     let mut func = PreHirFunction {
         name: "signed_max".to_owned(),
@@ -81,6 +91,7 @@ fn logical_shr_demotes_signed_param_to_unsigned() {
         signed: true,
     };
     let body = vec![PreHirStmt::Assign {
+        origin: Default::default(),
         lhs: PreHirLValue::Var("x".to_owned()),
         rhs: PreHirExpr::Binary {
             op: PreHirBinaryOp::Shr,
@@ -140,6 +151,7 @@ fn logical_shr_through_the_builders_unsigned_view_still_demotes_the_param() {
         signed: false,
     };
     let body = vec![PreHirStmt::Assign {
+        origin: Default::default(),
         lhs: PreHirLValue::Var("x".to_owned()),
         rhs: PreHirExpr::Binary {
             op: PreHirBinaryOp::Shr,
@@ -184,6 +196,7 @@ fn logical_shr_through_a_view_of_another_width_does_not_demote() {
         signed: false,
     };
     let body = vec![PreHirStmt::Assign {
+        origin: Default::default(),
         lhs: PreHirLValue::Var("x".to_owned()),
         rhs: PreHirExpr::Binary {
             op: PreHirBinaryOp::Shr,
@@ -276,10 +289,12 @@ fn logical_shr_view_does_not_demote_a_local_that_a_signed_compare_also_uses() {
         signed: true,
     };
     let shift = PreHirStmt::Assign {
+        origin: Default::default(),
         lhs: PreHirLValue::Var("y".to_owned()),
         rhs: view_shr_of("x", &i32_ty),
     };
     let sign_test = PreHirStmt::Assign {
+        origin: Default::default(),
         lhs: PreHirLValue::Var("flag".to_owned()),
         rhs: signed_test_of("x"),
     };
@@ -314,14 +329,17 @@ fn logical_shr_view_on_a_copy_alias_does_not_demote_the_signed_source() {
     };
     let body = vec![
         PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var("r".to_owned()),
             rhs: PreHirExpr::Var("x".to_owned()),
         },
         PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var("y".to_owned()),
             rhs: view_shr_of("r", &i32_ty),
         },
         PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var("flag".to_owned()),
             rhs: signed_test_of("x"),
         },
@@ -352,10 +370,12 @@ fn logical_shr_unsigned_constraint_reaches_param_through_copy_alias() {
     };
     let body = vec![
         PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var("shifted".into()),
             rhs: PreHirExpr::Var("count".into()),
         },
         PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var("shifted".into()),
             rhs: PreHirExpr::Binary {
                 op: PreHirBinaryOp::Shr,
@@ -397,12 +417,15 @@ fn signed_neutral_arithmetic_result_promotes_operand_signedness() {
         bits: 32,
         signed: true,
     };
-    let body = vec![PreHirStmt::Return(Some(PreHirExpr::Binary {
-        op: PreHirBinaryOp::Add,
-        lhs: Box::new(PreHirExpr::Var("a".to_owned())),
-        rhs: Box::new(PreHirExpr::Var("b".to_owned())),
-        ty: i32_ty.clone(),
-    }))];
+    let body = vec![PreHirStmt::Return(
+        Some(PreHirExpr::Binary {
+            op: PreHirBinaryOp::Add,
+            lhs: Box::new(PreHirExpr::Var("a".to_owned())),
+            rhs: Box::new(PreHirExpr::Var("b".to_owned())),
+            ty: i32_ty.clone(),
+        }),
+        Default::default(),
+    )];
     let mut func = PreHirFunction {
         name: "add".to_owned(),
         int_param_offsets: Vec::new(),
@@ -432,15 +455,18 @@ fn signed_casted_arithmetic_result_promotes_operand_signedness() {
         bits: 32,
         signed: true,
     };
-    let body = vec![PreHirStmt::Return(Some(PreHirExpr::Cast {
-        ty: i32_ty.clone(),
-        expr: Box::new(PreHirExpr::Binary {
-            op: PreHirBinaryOp::Add,
-            lhs: Box::new(PreHirExpr::Var("a".to_owned())),
-            rhs: Box::new(PreHirExpr::Var("b".to_owned())),
-            ty: u32_ty.clone(),
+    let body = vec![PreHirStmt::Return(
+        Some(PreHirExpr::Cast {
+            ty: i32_ty.clone(),
+            expr: Box::new(PreHirExpr::Binary {
+                op: PreHirBinaryOp::Add,
+                lhs: Box::new(PreHirExpr::Var("a".to_owned())),
+                rhs: Box::new(PreHirExpr::Var("b".to_owned())),
+                ty: u32_ty.clone(),
+            }),
         }),
-    }))];
+        Default::default(),
+    )];
     let mut func = PreHirFunction {
         name: "add".to_owned(),
         int_param_offsets: Vec::new(),
@@ -485,6 +511,7 @@ fn store_value_only_unsigned_param_defaults_to_signed_int() {
         return_type: NirType::Unknown,
         surface_return_type_name: None,
         body: vec![PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Deref {
                 ptr: Box::new(PreHirExpr::Var("param_1".to_owned())),
                 ty: u32_ty.clone(),
@@ -520,6 +547,7 @@ fn store_value_param_keeps_unsigned_when_used_in_unsigned_comparison() {
         surface_return_type_name: None,
         body: vec![
             PreHirStmt::If {
+                origin: Default::default(),
                 cond: PreHirExpr::Binary {
                     op: PreHirBinaryOp::Lt,
                     lhs: Box::new(PreHirExpr::Var("param_2".to_owned())),
@@ -530,6 +558,7 @@ fn store_value_param_keeps_unsigned_when_used_in_unsigned_comparison() {
                 else_body: Vec::new().into(),
             },
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Deref {
                     ptr: Box::new(PreHirExpr::Var("param_1".to_owned())),
                     ty: u32_ty.clone(),
@@ -547,6 +576,7 @@ fn store_value_param_keeps_unsigned_when_used_in_unsigned_comparison() {
 #[test]
 fn signed_compare_without_width_evidence_does_not_invent_type() {
     let body = vec![PreHirStmt::If {
+        origin: Default::default(),
         cond: PreHirExpr::Binary {
             op: PreHirBinaryOp::SLt,
             lhs: Box::new(PreHirExpr::Var("a".to_owned())),
@@ -569,6 +599,7 @@ fn signed_compare_without_width_evidence_does_not_invent_type() {
 #[test]
 fn signed_compare_uses_constant_width_evidence() {
     let body = vec![PreHirStmt::If {
+        origin: Default::default(),
         cond: PreHirExpr::Binary {
             op: PreHirBinaryOp::SLt,
             lhs: Box::new(PreHirExpr::Var("a".to_owned())),
@@ -614,6 +645,7 @@ fn signed_compare_against_a_wider_operand_keeps_the_narrow_operands_signedness()
     };
     let body = vec![
         PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var("x".to_owned()),
             rhs: PreHirExpr::Load {
                 ptr: Box::new(PreHirExpr::Var("p".to_owned())),
@@ -621,6 +653,7 @@ fn signed_compare_against_a_wider_operand_keeps_the_narrow_operands_signedness()
             },
         },
         PreHirStmt::If {
+            origin: Default::default(),
             cond: PreHirExpr::Binary {
                 op: PreHirBinaryOp::SLt,
                 lhs: Box::new(PreHirExpr::Var("local_4".to_owned())),
@@ -660,6 +693,7 @@ fn signed_compare_at_the_operands_own_width_still_promotes_it() {
         signed: true,
     };
     let body = vec![PreHirStmt::If {
+        origin: Default::default(),
         cond: PreHirExpr::Binary {
             op: PreHirBinaryOp::SLt,
             lhs: Box::new(PreHirExpr::Var("a".to_owned())),
@@ -698,6 +732,7 @@ fn signed_compare_against_a_wider_rhs_keeps_the_narrow_lhs_signedness() {
                 ptr: Box::new(PreHirExpr::Var("p".to_owned())),
                 ty: u8_ty.clone(),
             },
+            origin: Default::default(),
         },
         PreHirStmt::If {
             cond: PreHirExpr::Binary {
@@ -708,6 +743,7 @@ fn signed_compare_against_a_wider_rhs_keeps_the_narrow_lhs_signedness() {
             },
             then_body: vec![].into(),
             else_body: vec![].into(),
+            origin: Default::default(),
         },
     ];
     let mut func = make_func(
@@ -745,8 +781,9 @@ fn wide_arithmetic_does_not_erase_a_narrow_temp_assignment() {
                 rhs: Box::new(PreHirExpr::Const(1, word_type.clone())),
                 ty: word_type.clone(),
             },
+            origin: Default::default(),
         },
-        PreHirStmt::Return(Some(PreHirExpr::Var("byte".to_owned()))),
+        PreHirStmt::Return(Some(PreHirExpr::Var("byte".to_owned())), Default::default()),
     ];
     let mut func = make_func(
         vec![

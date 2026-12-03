@@ -890,7 +890,7 @@ macro_rules! define_interp {
             fn exec_stmt(stmt: &$Stmt, env: &mut Env) -> Result<Flow> {
                 charge(env)?;
                 match stmt {
-                    $Stmt::Assign { lhs, rhs } => {
+                    $Stmt::Assign { lhs, rhs, .. } => {
                         // Stores go to memory; only a plain variable falls
                         // through to the environment below.
                         if let Some((addr, bits)) = eval_store_target(lhs, env)? {
@@ -925,7 +925,7 @@ macro_rules! define_interp {
                         env.set(name, v);
                         Ok(Flow::Normal)
                     }
-                    $Stmt::Expr(e) => {
+                    $Stmt::Expr(e, _) => {
                         eval_expr(e, env)?;
                         Ok(Flow::Normal)
                     }
@@ -936,8 +936,7 @@ macro_rules! define_interp {
                     $Stmt::Switch {
                         expr,
                         cases,
-                        default,
-                    } => {
+                        default, .. } => {
                         let v = eval_expr(expr, env)?;
                         let body = cases
                             .iter()
@@ -955,15 +954,14 @@ macro_rules! define_interp {
                     $Stmt::If {
                         cond,
                         then_body,
-                        else_body,
-                    } => {
+                        else_body, .. } => {
                         if eval_expr(cond, env)? != 0 {
                             exec_block(then_body, env)
                         } else {
                             exec_block(else_body, env)
                         }
                     }
-                    $Stmt::While { cond, body } => loop {
+                    $Stmt::While { cond, body, .. } => loop {
                         charge(env)?;
                         if eval_expr(cond, env)? == 0 {
                             return Ok(Flow::Normal);
@@ -974,7 +972,7 @@ macro_rules! define_interp {
                             other => return Ok(other),
                         }
                     },
-                    $Stmt::DoWhile { body, cond } => loop {
+                    $Stmt::DoWhile { body, cond, .. } => loop {
                         charge(env)?;
                         match exec_block(body, env)? {
                             Flow::Normal | Flow::Continue => {}
@@ -989,8 +987,7 @@ macro_rules! define_interp {
                         init,
                         cond,
                         update,
-                        body,
-                    } => {
+                        body, .. } => {
                         if let Some(init) = init {
                             match exec_stmt(init, env)? {
                                 Flow::Normal => {}
@@ -1019,7 +1016,7 @@ macro_rules! define_interp {
                     }
                     $Stmt::Label(_) => Ok(Flow::Normal),
                     $Stmt::Goto(label) => Ok(Flow::Goto(label.clone())),
-                    $Stmt::Return(expr) => match expr {
+                    $Stmt::Return(expr, _) => match expr {
                         Some(e) => Ok(Flow::Return(Some(eval_expr(e, env)?))),
                         None => Ok(Flow::Return(None)),
                     },
@@ -1154,7 +1151,7 @@ macro_rules! define_interp {
                 addressed: &mut Vec<String>,
             ) {
                 match stmt {
-                    $Stmt::Assign { lhs, rhs } => {
+                    $Stmt::Assign { lhs, rhs, .. } => {
                         match lhs {
                             $LValue::Var(name) => {
                                 if !name.is_empty() && !assigned.contains(name) {
@@ -1174,7 +1171,7 @@ macro_rules! define_interp {
                         }
                         collect_expr_reads(rhs, reads, addressed);
                     }
-                    $Stmt::Expr(e) => {
+                    $Stmt::Expr(e, _) => {
                         collect_expr_reads(e, reads, addressed);
                     }
                     $Stmt::Block(stmts) => {
@@ -1182,7 +1179,7 @@ macro_rules! define_interp {
                             collect_stmt_names(s, reads, assigned, addressed);
                         }
                     }
-                    $Stmt::Switch { expr, cases, default } => {
+                    $Stmt::Switch { expr, cases, default, .. } => {
                         collect_expr_reads(expr, reads, addressed);
                         for c in cases {
                             for s in c.body.iter() {
@@ -1193,7 +1190,7 @@ macro_rules! define_interp {
                             collect_stmt_names(s, reads, assigned, addressed);
                         }
                     }
-                    $Stmt::If { cond, then_body, else_body } => {
+                    $Stmt::If { cond, then_body, else_body, .. } => {
                         collect_expr_reads(cond, reads, addressed);
                         for s in then_body.iter() {
                             collect_stmt_names(s, reads, assigned, addressed);
@@ -1202,19 +1199,19 @@ macro_rules! define_interp {
                             collect_stmt_names(s, reads, assigned, addressed);
                         }
                     }
-                    $Stmt::While { cond, body } => {
+                    $Stmt::While { cond, body, .. } => {
                         collect_expr_reads(cond, reads, addressed);
                         for s in body.iter() {
                             collect_stmt_names(s, reads, assigned, addressed);
                         }
                     }
-                    $Stmt::DoWhile { body, cond } => {
+                    $Stmt::DoWhile { body, cond, .. } => {
                         for s in body.iter() {
                             collect_stmt_names(s, reads, assigned, addressed);
                         }
                         collect_expr_reads(cond, reads, addressed);
                     }
-                    $Stmt::For { init, cond, update, body } => {
+                    $Stmt::For { init, cond, update, body, .. } => {
                         if let Some(init) = init {
                             collect_stmt_names(init, reads, assigned, addressed);
                         }
@@ -1228,7 +1225,7 @@ macro_rules! define_interp {
                             collect_stmt_names(s, reads, assigned, addressed);
                         }
                     }
-                    $Stmt::Return(Some(e)) => {
+                    $Stmt::Return(Some(e), _) => {
                         collect_expr_reads(e, reads, addressed);
                     }
                     _ => {}
@@ -1495,12 +1492,10 @@ mod tests {
         let zero = u32_const(0);
         let eval = |op| {
             interpret_hir(
-                &[HirStmt::Return(Some(binary(
-                    op,
-                    int_min.clone(),
-                    zero.clone(),
-                    boolean.clone(),
-                )))],
+                &[HirStmt::Return(
+                    Some(binary(op, int_min.clone(), zero.clone(), boolean.clone())),
+                    Default::default(),
+                )],
                 &[],
                 &[],
                 &[],
@@ -1516,12 +1511,15 @@ mod tests {
         // opposite, and a small positive pair is unaffected.
         assert_eq!(eval(HirBinaryOp::Gt), Some(1));
         let small = interpret_hir(
-            &[HirStmt::Return(Some(binary(
-                HirBinaryOp::SLt,
-                u32_const(1),
-                u32_const(2),
-                boolean,
-            )))],
+            &[HirStmt::Return(
+                Some(binary(
+                    HirBinaryOp::SLt,
+                    u32_const(1),
+                    u32_const(2),
+                    boolean,
+                )),
+                Default::default(),
+            )],
             &[],
             &[],
             &[],
@@ -1538,12 +1536,15 @@ mod tests {
         };
         // 0x80000000 >> 4 arithmetically, as a 32-bit value, is 0xF8000000.
         let value = interpret_hir(
-            &[HirStmt::Return(Some(binary(
-                HirBinaryOp::Sar,
-                u32_const(0x8000_0000),
-                u32_const(4),
-                result_ty,
-            )))],
+            &[HirStmt::Return(
+                Some(binary(
+                    HirBinaryOp::Sar,
+                    u32_const(0x8000_0000),
+                    u32_const(4),
+                    result_ty,
+                )),
+                Default::default(),
+            )],
             &[],
             &[],
             &[],
@@ -1574,7 +1575,10 @@ mod tests {
         };
         let eval = |op, value: HirExpr, count: HirExpr, ty: &NirType| {
             interpret_hir(
-                &[HirStmt::Return(Some(binary(op, value, count, ty.clone())))],
+                &[HirStmt::Return(
+                    Some(binary(op, value, count, ty.clone())),
+                    Default::default(),
+                )],
                 &[],
                 &[],
                 &[],
@@ -1616,12 +1620,15 @@ mod tests {
             signed: false,
         };
         let value = interpret_hir(
-            &[HirStmt::Return(Some(binary(
-                HirBinaryOp::Shr,
-                HirExpr::Const(0x0100, u16_ty.clone()),
-                HirExpr::Const(1, u16_ty),
-                u8_ty,
-            )))],
+            &[HirStmt::Return(
+                Some(binary(
+                    HirBinaryOp::Shr,
+                    HirExpr::Const(0x0100, u16_ty.clone()),
+                    HirExpr::Const(1, u16_ty),
+                    u8_ty,
+                )),
+                Default::default(),
+            )],
             &[],
             &[],
             &[],
@@ -1649,7 +1656,10 @@ mod tests {
                 },
             )),
         }];
-        let body = vec![HirStmt::Return(Some(HirExpr::Var("x".to_string())))];
+        let body = vec![HirStmt::Return(
+            Some(HirExpr::Var("x".to_string())),
+            Default::default(),
+        )];
         let val = interpret_hir(&body, &[], &locals, &[]).expect("interpret");
         assert_eq!(val, Some(-1));
     }
@@ -1681,6 +1691,7 @@ mod tests {
         };
         let body = vec![
             HirStmt::Assign {
+                origin: Default::default(),
                 lhs: HirLValue::Index {
                     base: Box::new(HirExpr::Var("base".to_string())),
                     index: Box::new(HirExpr::Const(
@@ -1694,17 +1705,20 @@ mod tests {
                 },
                 rhs: HirExpr::Const(42, elem_ty.clone()),
             },
-            HirStmt::Return(Some(HirExpr::Index {
-                base: Box::new(HirExpr::Var("base".to_string())),
-                index: Box::new(HirExpr::Const(
-                    2,
-                    NirType::Int {
-                        bits: 32,
-                        signed: true,
-                    },
-                )),
-                elem_ty,
-            })),
+            HirStmt::Return(
+                Some(HirExpr::Index {
+                    base: Box::new(HirExpr::Var("base".to_string())),
+                    index: Box::new(HirExpr::Const(
+                        2,
+                        NirType::Int {
+                            bits: 32,
+                            signed: true,
+                        },
+                    )),
+                    elem_ty,
+                }),
+                Default::default(),
+            ),
         ];
         let val = interpret_hir(&body, &[], &locals, &[]).expect("interpret");
         assert_eq!(val, Some(42));
@@ -1734,6 +1748,7 @@ mod tests {
         };
         let body = vec![
             HirStmt::Assign {
+                origin: Default::default(),
                 lhs: HirLValue::FieldAccess {
                     base: Box::new(HirExpr::Var("st".to_string())),
                     field_name: "field".to_string(),
@@ -1742,12 +1757,15 @@ mod tests {
                 },
                 rhs: HirExpr::Const(99, ty.clone()),
             },
-            HirStmt::Return(Some(HirExpr::FieldAccess {
-                base: Box::new(HirExpr::Var("st".to_string())),
-                field_name: "field".to_string(),
-                offset: 16,
-                ty,
-            })),
+            HirStmt::Return(
+                Some(HirExpr::FieldAccess {
+                    base: Box::new(HirExpr::Var("st".to_string())),
+                    field_name: "field".to_string(),
+                    offset: 16,
+                    ty,
+                }),
+                Default::default(),
+            ),
         ];
         let val = interpret_hir(&body, &[], &locals, &[]).expect("interpret");
         assert_eq!(val, Some(99));
@@ -1783,6 +1801,7 @@ mod world_tests {
     fn a_global_is_memory_read_from_the_image_and_stored_back() {
         let body = vec![
             HirStmt::Assign {
+                origin: Default::default(),
                 lhs: HirLValue::Var("g".to_string()),
                 rhs: HirExpr::Binary {
                     op: fission_midend_core::ir::HirBinaryOp::Add,
@@ -1791,7 +1810,7 @@ mod world_tests {
                     ty: u32_ty(),
                 },
             },
-            HirStmt::Return(Some(HirExpr::Var("g".to_string()))),
+            HirStmt::Return(Some(HirExpr::Var("g".to_string())), Default::default()),
         ];
         let image_byte = |addr: u64| (addr == 0x5000).then_some(41u8).or(Some(0));
         let globals: HashMap<String, u64> = [("g".to_string(), 0x5000)].into_iter().collect();
@@ -1817,14 +1836,17 @@ mod world_tests {
         let one = || HirExpr::Const(1, u32_ty());
         let loops = vec![
             HirStmt::While {
+                origin: Default::default(),
                 cond: one(),
                 body: vec![],
             },
             HirStmt::DoWhile {
+                origin: Default::default(),
                 body: vec![HirStmt::Continue],
                 cond: one(),
             },
             HirStmt::For {
+                origin: Default::default(),
                 init: None,
                 cond: None,
                 update: None,
@@ -1834,7 +1856,10 @@ mod world_tests {
         for stmt in loops {
             let (tx, rx) = std::sync::mpsc::channel();
             std::thread::spawn(move || {
-                let body = vec![stmt, HirStmt::Return(Some(HirExpr::Const(0, u32_ty())))];
+                let body = vec![
+                    stmt,
+                    HirStmt::Return(Some(HirExpr::Const(0, u32_ty())), Default::default()),
+                ];
                 let _ = tx.send(run_hir(&body, &[], &[], &[], &World::default()).is_err());
             });
             let refused = rx
@@ -1853,10 +1878,12 @@ mod world_tests {
         let i = || HirExpr::Var("i".to_string());
         let body = vec![
             HirStmt::Assign {
+                origin: Default::default(),
                 lhs: HirLValue::Var("i".to_string()),
                 rhs: HirExpr::Const(0, u32_ty()),
             },
             HirStmt::While {
+                origin: Default::default(),
                 cond: HirExpr::Binary {
                     op: HirBinaryOp::Lt,
                     lhs: Box::new(i()),
@@ -1864,6 +1891,7 @@ mod world_tests {
                     ty: NirType::Bool,
                 },
                 body: vec![HirStmt::Assign {
+                    origin: Default::default(),
                     lhs: HirLValue::Var("i".to_string()),
                     rhs: HirExpr::Binary {
                         op: HirBinaryOp::Add,
@@ -1873,7 +1901,7 @@ mod world_tests {
                     },
                 }],
             },
-            HirStmt::Return(Some(i())),
+            HirStmt::Return(Some(i()), Default::default()),
         ];
         let run = run_hir(&body, &[], &[local("i")], &[], &World::default())
             .expect("a 300k-iteration loop terminates within the step fuel");
@@ -1896,15 +1924,19 @@ mod world_tests {
         };
         let body = vec![
             HirStmt::Assign {
+                origin: Default::default(),
                 lhs: HirLValue::Var("x".to_string()),
                 rhs: call(0x100, "f", HirExpr::Const(7, u32_ty())),
             },
-            HirStmt::Return(Some(HirExpr::Binary {
-                op: fission_midend_core::ir::HirBinaryOp::Add,
-                lhs: Box::new(HirExpr::Var("x".to_string())),
-                rhs: Box::new(call(0x108, "g", HirExpr::Var("x".to_string()))),
-                ty: u32_ty(),
-            })),
+            HirStmt::Return(
+                Some(HirExpr::Binary {
+                    op: fission_midend_core::ir::HirBinaryOp::Add,
+                    lhs: Box::new(HirExpr::Var("x".to_string())),
+                    rhs: Box::new(call(0x108, "g", HirExpr::Var("x".to_string()))),
+                    ty: u32_ty(),
+                }),
+                Default::default(),
+            ),
         ];
         let returns = |n: usize| [10u64, 20][n];
         let world = World {
@@ -1966,21 +1998,27 @@ mod world_tests {
             ..World::default()
         };
         for (op, left, value) in [(LogicalAnd, 0, 0), (LogicalOr, 1, 1)] {
-            let body = vec![HirStmt::Return(Some(binary(
-                op,
-                HirExpr::Const(left, u32_ty()),
-                call_at(0x100, "f"),
-            )))];
+            let body = vec![HirStmt::Return(
+                Some(binary(
+                    op,
+                    HirExpr::Const(left, u32_ty()),
+                    call_at(0x100, "f"),
+                )),
+                Default::default(),
+            )];
             let run = run_hir(&body, &[], &[], &[], &world).expect("run");
             assert_eq!(run.ret, Some(value));
             assert!(run.calls.is_empty(), "{op:?}: {:?}", run.calls);
         }
         // Control: when the left operand does not decide, the call runs.
-        let body = vec![HirStmt::Return(Some(binary(
-            LogicalAnd,
-            HirExpr::Const(1, u32_ty()),
-            call_at(0x100, "f"),
-        )))];
+        let body = vec![HirStmt::Return(
+            Some(binary(
+                LogicalAnd,
+                HirExpr::Const(1, u32_ty()),
+                call_at(0x100, "f"),
+            )),
+            Default::default(),
+        )];
         assert_eq!(
             run_hir(&body, &[], &[], &[], &world)
                 .expect("run")
@@ -1999,11 +2037,14 @@ mod world_tests {
             fission_midend_core::ir::HirBinaryOp::Mod,
             fission_midend_core::ir::HirBinaryOp::Div,
         ] {
-            let body = vec![HirStmt::Return(Some(binary(
-                op,
-                HirExpr::Const(5, u32_ty()),
-                HirExpr::Const(0x1_0000_0000, u32_ty()),
-            )))];
+            let body = vec![HirStmt::Return(
+                Some(binary(
+                    op,
+                    HirExpr::Const(5, u32_ty()),
+                    HirExpr::Const(0x1_0000_0000, u32_ty()),
+                )),
+                Default::default(),
+            )];
             let outcome = std::panic::catch_unwind(|| {
                 run_hir(&body, &[], &[], &[], &World::default()).is_err()
             });
@@ -2025,11 +2066,14 @@ mod world_tests {
             (fission_midend_core::ir::HirBinaryOp::Mod, 5),
             (fission_midend_core::ir::HirBinaryOp::Div, 0),
         ] {
-            let body = vec![HirStmt::Return(Some(binary(
-                op,
-                HirExpr::Const(5, u32_ty()),
-                HirExpr::Const(0x1_0000_0003, wide.clone()),
-            )))];
+            let body = vec![HirStmt::Return(
+                Some(binary(
+                    op,
+                    HirExpr::Const(5, u32_ty()),
+                    HirExpr::Const(0x1_0000_0003, wide.clone()),
+                )),
+                Default::default(),
+            )];
             let got = run_hir(&body, &[], &[], &[], &World::default())
                 .expect("run")
                 .ret;
@@ -2046,11 +2090,14 @@ mod world_tests {
             call_return: Some(&returns),
             ..World::default()
         };
-        let body = vec![HirStmt::Return(Some(binary(
-            fission_midend_core::ir::HirBinaryOp::Eq,
-            call_at(0x100, "f"),
-            HirExpr::Const(7, u32_ty()),
-        )))];
+        let body = vec![HirStmt::Return(
+            Some(binary(
+                fission_midend_core::ir::HirBinaryOp::Eq,
+                call_at(0x100, "f"),
+                HirExpr::Const(7, u32_ty()),
+            )),
+            Default::default(),
+        )];
         assert_eq!(
             run_hir(&body, &[], &[], &[], &world).expect("run").ret,
             Some(1)
@@ -2073,9 +2120,27 @@ mod world_tests {
             args: vec![],
             ty: u32_ty(),
         };
-        assert!(run_hir(&[HirStmt::Expr(pseudo)], &[], &[], &[], &world).is_err());
+        assert!(
+            run_hir(
+                &[HirStmt::Expr(pseudo, Default::default())],
+                &[],
+                &[],
+                &[],
+                &world
+            )
+            .is_err()
+        );
         // Control: the same call with an instruction behind it is stubbed.
-        assert!(run_hir(&[HirStmt::Expr(call_at(0x100, "f"))], &[], &[], &[], &world).is_ok());
+        assert!(
+            run_hir(
+                &[HirStmt::Expr(call_at(0x100, "f"), Default::default())],
+                &[],
+                &[],
+                &[],
+                &world
+            )
+            .is_ok()
+        );
     }
 
     /// `if (g) return 1; return 0;` with `g` a 32-bit global holding 0 next to
@@ -2088,11 +2153,15 @@ mod world_tests {
         let types: HashMap<String, NirType> = [("g".to_string(), u32_ty())].into_iter().collect();
         let body = vec![
             HirStmt::If {
+                origin: Default::default(),
                 cond: HirExpr::Var("g".to_string()),
-                then_body: vec![HirStmt::Return(Some(HirExpr::Const(1, u32_ty())))],
+                then_body: vec![HirStmt::Return(
+                    Some(HirExpr::Const(1, u32_ty())),
+                    Default::default(),
+                )],
                 else_body: vec![],
             },
-            HirStmt::Return(Some(HirExpr::Const(0, u32_ty()))),
+            HirStmt::Return(Some(HirExpr::Const(0, u32_ty())), Default::default()),
         ];
         let world = World {
             backing: Some(&image_byte),
@@ -2120,14 +2189,15 @@ mod world_tests {
         let sites: std::collections::BTreeSet<u64> = [0x200].into_iter().collect();
         let body = vec![
             HirStmt::Assign {
+                origin: Default::default(),
                 lhs: HirLValue::Deref {
                     ptr: Box::new(HirExpr::Const(0x6000, u32_ty())),
                     ty: u32_ty(),
                 },
                 rhs: HirExpr::Const(1, u32_ty()),
             },
-            HirStmt::Expr(call_at(0x200, "exit")),
-            HirStmt::Return(Some(HirExpr::Const(5, u32_ty()))),
+            HirStmt::Expr(call_at(0x200, "exit"), Default::default()),
+            HirStmt::Return(Some(HirExpr::Const(5, u32_ty())), Default::default()),
         ];
         let world = World {
             call_return: Some(&returns),
@@ -2160,12 +2230,15 @@ mod world_tests {
         };
         let eval_one =
             |op: fission_midend_core::ir::HirBinaryOp, l: HirExpr, r: HirExpr, ty: NirType| {
-                let body = vec![HirStmt::Return(Some(HirExpr::Binary {
-                    op,
-                    lhs: Box::new(l),
-                    rhs: Box::new(r),
-                    ty,
-                }))];
+                let body = vec![HirStmt::Return(
+                    Some(HirExpr::Binary {
+                        op,
+                        lhs: Box::new(l),
+                        rhs: Box::new(r),
+                        ty,
+                    }),
+                    Default::default(),
+                )];
                 run_hir(&body, &[], &[], &[], &World::default())
                     .expect("run")
                     .ret
@@ -2273,6 +2346,7 @@ mod free_names_tests {
             body: vec![
                 // Assigned local temporary: should NOT be in free_names
                 HirStmt::Assign {
+                    origin: Default::default(),
                     lhs: HirLValue::Var("uVar1".to_string()),
                     rhs: HirExpr::Const(
                         10,
@@ -2284,10 +2358,11 @@ mod free_names_tests {
                 },
                 // Read of free variable "RBX" (e.g. caller saved register)
                 HirStmt::Assign {
+                    origin: Default::default(),
                     lhs: HirLValue::Var("uVar2".to_string()),
                     rhs: HirExpr::Var("RBX".to_string()),
                 },
-                HirStmt::Return(Some(HirExpr::Var("uVar1".to_string()))),
+                HirStmt::Return(Some(HirExpr::Var("uVar1".to_string())), Default::default()),
             ],
             params: Vec::new(),
             locals: Vec::new(),

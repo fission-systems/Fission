@@ -1212,10 +1212,10 @@ fn binary_metamorphic_opt_and_layout_variants_agree_with_ground_truth() {
     };
     let pair = decompile_one(&bin_o2, &facts_o2, &func_info).expect("decompile u32_branch_mix");
     let mut corrupted_hir = pair.hir.clone();
-    corrupted_hir.body = vec![HirStmt::Return(Some(HirExpr::Const(
-        0,
-        corrupted_hir.return_type.clone(),
-    )))];
+    corrupted_hir.body = vec![HirStmt::Return(
+        Some(HirExpr::Const(0, corrupted_hir.return_type.clone())),
+        Default::default(),
+    )];
     let mut harness = EmulatorHarness::build(&p_o2, Some(100_000)).expect("harness");
     let neg_gt = check_ground_truth_with(
         &mut harness,
