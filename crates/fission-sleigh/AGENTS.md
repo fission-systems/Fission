@@ -16,7 +16,7 @@ Current ownership:
 - typed fail-closed runtime errors while generated p-code execution is incomplete
 - p-code CFG block reconstruction consumed by NIR rendering
 
-Execution model: **SpecDerived-only ConstructTpl**. Slaspec lowering collects metadata, layout, and codegen inventory; executable subtables, decision trees, and ConstructTpl templates come exclusively from the checked-in `.sla` overlay. There is no native decode DLL path and no slaspec-derived decision-tree fallback on the success path.
+Execution model: **SpecDerived-only ConstructTpl**. Slaspec lowering collects metadata, layout, and codegen inventory; executable subtables, decision trees, and ConstructTpl templates come exclusively from the checked-in `.sla` overlay on the production path. `compile_frontend_for_entry_spec_from_source` lowers the same tables from `fission-slacomp`'s in-memory compile of the `.slaspec` instead; a test requires its frontend to equal the `.sla` one for every entry, and it replaces the `.sla` only in a later #1199 stage. There is no native decode DLL path and no slaspec-derived decision-tree fallback on the success path.
 
 ## Structure
 

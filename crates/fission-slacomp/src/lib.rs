@@ -1,7 +1,9 @@
 //! Fission's SLEIGH compiler: a `.slaspec` and its includes to a `.sla` image.
 //!
-//! A build-time tool (#1199, phase 1). The runtime still reads the checked-in
-//! `.sla` files under `utils/sleigh-specs/compiled/`; this crate exists so a
+//! A build-time tool (#1199). The runtime still reads the checked-in `.sla`
+//! files under `utils/sleigh-specs/compiled/`; `fission-sleigh` can also build
+//! a frontend from [`compile_slaspec_stream`] (not yet the production path).
+//! This crate exists so a
 //! spec fix can be recompiled without Ghidra's Java `support/sleigh`, and its
 //! parity test checks that it reproduces every checked-in file.
 //!

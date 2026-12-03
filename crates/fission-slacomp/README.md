@@ -2,8 +2,11 @@
 
 Fission's SLEIGH compiler: a `.slaspec` and its includes to a `.sla` image.
 It is a build-time tool for #1199. The runtime still lifts from the checked-in
-`utils/sleigh-specs/compiled/**/*.sla`, and no runtime crate depends on this
-one. What it gives Fission is a way to recompile a patched spec without
+`utils/sleigh-specs/compiled/**/*.sla`. `fission-sleigh` depends on it only for
+`compile_frontend_for_entry_spec_from_source`, which builds a frontend from
+this compiler's in-memory element stream and is not on the production lift
+path yet; a `fission-sleigh` test requires that frontend to equal the
+checked-in `.sla` one for every entry. What it gives Fission is a way to recompile a patched spec without
 Ghidra's Java `support/sleigh`, and a test that every checked-in `.sla` is
 what its source compiles to.
 
