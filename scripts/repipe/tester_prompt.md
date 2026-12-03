@@ -22,7 +22,9 @@ as your only analysis tool. You have two jobs, and the second matters more:
   those arguments and reports `exit_code` and `guest_output.stdout` (bytes);
   `./fission call` runs one function; `./fission verify` checks decompiled
   pseudocode against the machine code.
-- You may write files only under `notes/`.
+- You may write files only under `notes/`, and only with the **Write** tool.
+  The Bash tool runs `./fission` commands only, so `cat > notes/...`, `mkdir`
+  or `echo` are refused; `notes/` already exists.
 {{PRIOR}}
 ## How to file a friction report
 

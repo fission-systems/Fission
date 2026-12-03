@@ -156,7 +156,10 @@ def tester_env(auth: str = "login", key: str | None = None) -> dict:
     :func:`claude_argv`) so the login is not read."""
     if auth not in AUTH_MODES:
         raise SystemExit(f"--auth must be one of {AUTH_MODES}")
-    keep = ("HOME", "USER", "LOGNAME", "LANG", "TMPDIR")
+    # FISSION_RESOURCE_ROOT is the one Fission variable the arena shim passes
+    # to fission_cli; dropping it here made the shim's pass-through dead and a
+    # binary outside its checkout unable to find its SLEIGH specifications.
+    keep = ("HOME", "USER", "LOGNAME", "LANG", "TMPDIR", "FISSION_RESOURCE_ROOT")
     env = {k: os.environ[k] for k in keep if k in os.environ}
     claude = shutil.which("claude")
     dirs = [os.path.dirname(claude)] if claude else []
