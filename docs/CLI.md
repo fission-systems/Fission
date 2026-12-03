@@ -274,8 +274,11 @@ fission_cli hex app.exe --addr 0x140001000 --count 128 --json
 ```
 
 The address is a virtual address, the same one every other command speaks. An
-address outside every mapped section is reported as an error rather than
-guessed at from the image base.
+address outside every mapped section is reported as an error
+(`address_unmapped` under `--contract v1`) rather than guessed at from the
+image base. A read stops at the end of the section it starts in: `--json`
+reports `requested` beside `length` and adds a `truncated_at_section_end`
+warning when fewer bytes were read than asked for.
 
 ### Find where something is
 
@@ -1821,8 +1824,8 @@ fission_cli schema --error-codes   # stable error codes, kinds, exit codes
 
 `data` is the command's existing JSON output, unchanged (arrays stay arrays).
 `fission_cli schema info`, `fission_cli schema list`,
-`fission_cli schema decomp`, and `fission_cli schema quotient` include the
-corresponding v1 `data` schemas.
+`fission_cli schema decomp`, `fission_cli schema quotient`, and
+`fission_cli schema hex` include the corresponding v1 `data` schemas.
 `fission_cli schema --list` lists these commands under `typed_data_commands`.
 The generic envelope and commands without a published payload schema mark
 `data` as `x-data-schema: untyped`. The
