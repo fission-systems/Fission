@@ -21,6 +21,7 @@ fn resolve_offset_plus(handle: &RuntimeHandle, plus: u64) -> Result<u64> {
         .as_ref()
         .ok_or_else(|| anyhow!("offset_plus handle missing primary space metadata"))?
         .name
+        .as_ref()
         == "const";
     if !is_const_space {
         Ok(effective_offset.wrapping_add(plus & 0xFFFF))
@@ -1256,9 +1257,9 @@ impl<'c> CompiledTableEmitter<'c> {
             return Ok(None);
         };
         if target_space.index == 0
-            || target_space.name == "const"
-            || target_space.name == "register"
-            || target_space.name == "unique"
+            || &*target_space.name == "const"
+            || &*target_space.name == "register"
+            || &*target_space.name == "unique"
             || target_space.index == self.compiled.sla_register_space_index
             || target_space.index == self.unique_space_index
         {
@@ -1446,7 +1447,7 @@ impl<'c> CompiledTableEmitter<'c> {
                     return Ok(exported_vn);
                 }
                 let space = self.resolve_space_tpl(space, state)?;
-                if (space.index == 0 || space.name == "const")
+                if (space.index == 0 || &*space.name == "const")
                     && handle_selector_index(offset, CompiledHandleSelector::Offset).is_some()
                 {
                     let handle_index =
@@ -1458,7 +1459,7 @@ impl<'c> CompiledTableEmitter<'c> {
                     if let Some(offset_space) = &handle.fixed.offset_space {
                         let size = u32::try_from(self.resolve_const_value(size, state)?)
                             .map_err(|_| anyhow!("VarnodeTpl size exceeds u32"))?;
-                        if offset_space.index == 0 || offset_space.name == "const" {
+                        if offset_space.index == 0 || &*offset_space.name == "const" {
                             return Ok(const_varnode(handle.fixed.offset_offset, size));
                         }
                         return Ok(Varnode {
@@ -1473,7 +1474,7 @@ impl<'c> CompiledTableEmitter<'c> {
                 let offset = self.resolve_const_value(offset, state)?;
                 let size = u32::try_from(self.resolve_const_value(size, state)?)
                     .map_err(|_| anyhow!("VarnodeTpl size exceeds u32"))?;
-                if space.index == 0 || space.name == "const" {
+                if space.index == 0 || &*space.name == "const" {
                     return Ok(const_varnode(offset, size));
                 }
                 Ok(Varnode {
@@ -1498,7 +1499,7 @@ impl<'c> CompiledTableEmitter<'c> {
                         .map(|size| self.resolve_const_value(size, state))
                         .transpose()
                         .and_then(|size| required_const_tpl_u32(size, "HandleTpl ptr_size"))?;
-                    if ptr_space.index == 0 || ptr_space.name == "const" {
+                    if ptr_space.index == 0 || &*ptr_space.name == "const" {
                         return Ok(const_varnode(ptr_offset, ptr_size));
                     }
                     return Ok(Varnode {
@@ -1525,7 +1526,7 @@ impl<'c> CompiledTableEmitter<'c> {
                     .ok_or_else(|| anyhow!("HandleTpl size is missing"))?;
                 let size = u32::try_from(self.resolve_const_value(size_tpl, state)?)
                     .map_err(|_| anyhow!("HandleTpl size exceeds u32"))?;
-                if space.index == 0 || space.name == "const" {
+                if space.index == 0 || &*space.name == "const" {
                     return Ok(const_varnode(offset, size));
                 }
                 Ok(Varnode {
@@ -1944,7 +1945,7 @@ mod tests {
             .into(),
             fixed: RuntimeFixedHandle {
                 space: Some(CompiledSpaceRef {
-                    name: space_name.to_string(),
+                    name: space_name.into(),
                     index: 0,
                     word_size: 1,
                     addr_size: 8,
@@ -2099,7 +2100,7 @@ mod tests {
     #[test]
     fn dynamic_space_id_constant_rejects_oversized_metadata() {
         let space = CompiledSpaceRef {
-            name: "oversized".to_string(),
+            name: "oversized".into(),
             index: i64::MAX as u64 + 1,
             word_size: 1,
             addr_size: 8,
@@ -2113,7 +2114,7 @@ mod tests {
     #[test]
     fn pointer_size_truncation_fails_on_metadata_overflow() {
         let space = CompiledSpaceRef {
-            name: "oversized".to_string(),
+            name: "oversized".into(),
             index: 1,
             word_size: 1,
             addr_size: u32::MAX,
@@ -2130,7 +2131,7 @@ mod tests {
     #[test]
     fn pointer_size_truncation_masks_known_widths() {
         let space = CompiledSpaceRef {
-            name: "ram32".to_string(),
+            name: "ram32".into(),
             index: 1,
             word_size: 1,
             addr_size: 4,
@@ -2148,7 +2149,7 @@ mod tests {
         spaces.insert(
             0,
             CompiledSpaceRef {
-                name: "const".to_string(),
+                name: "const".into(),
                 index: 0,
                 word_size: 1,
                 addr_size: 8,
@@ -2160,13 +2161,13 @@ mod tests {
         let mut state = minimal_construct_state();
         let mut handle = test_handle("ram", 0x20);
         handle.fixed.space = Some(CompiledSpaceRef {
-            name: "ram".to_string(),
+            name: "ram".into(),
             index: 1,
             word_size: 1,
             addr_size: 8,
         });
         handle.fixed.offset_space = Some(CompiledSpaceRef {
-            name: "register".to_string(),
+            name: "register".into(),
             index: 2,
             word_size: 1,
             addr_size: 8,
@@ -2174,7 +2175,7 @@ mod tests {
         handle.fixed.offset_offset = 0x30;
         handle.fixed.offset_size = 8;
         handle.fixed.temp_space = Some(CompiledSpaceRef {
-            name: "unique".to_string(),
+            name: "unique".into(),
             index: 3,
             word_size: 1,
             addr_size: 8,
@@ -2338,14 +2339,14 @@ mod tests {
         spaces.insert(
             0,
             CompiledSpaceRef {
-                name: "const".to_string(),
+                name: "const".into(),
                 index: 0,
                 word_size: 1,
                 addr_size: 4,
             },
         );
         let data_space = CompiledSpaceRef {
-            name: "data".to_string(),
+            name: "data".into(),
             index: 5,
             word_size: 1,
             addr_size: 4,
@@ -2361,7 +2362,7 @@ mod tests {
         let mut handle = test_handle("data", 0x20);
         handle.fixed.space = Some(data_space);
         handle.fixed.offset_space = Some(CompiledSpaceRef {
-            name: "register".to_string(),
+            name: "register".into(),
             index: 2,
             word_size: 1,
             addr_size: 4,
@@ -2369,7 +2370,7 @@ mod tests {
         handle.fixed.offset_offset = 0x10;
         handle.fixed.offset_size = 4;
         handle.fixed.temp_space = Some(CompiledSpaceRef {
-            name: "unique".to_string(),
+            name: "unique".into(),
             index: 3,
             word_size: 1,
             addr_size: 4,
@@ -2423,7 +2424,7 @@ mod tests {
             );
             let mut non_mem_state = state.clone();
             non_mem_state.handles[0].fixed.space = Some(CompiledSpaceRef {
-                name: name.to_string(),
+                name: name.into(),
                 index,
                 word_size: 1,
                 addr_size: 4,
@@ -2438,7 +2439,7 @@ mod tests {
     #[test]
     fn finish_patches_backward_relative_label_even_when_template_used_non_const_space() {
         let ram = CompiledSpaceRef {
-            name: "ram".to_string(),
+            name: "ram".into(),
             index: 1,
             word_size: 1,
             addr_size: 4,
@@ -2447,7 +2448,7 @@ mod tests {
             (
                 0,
                 CompiledSpaceRef {
-                    name: "const".to_string(),
+                    name: "const".into(),
                     index: 0,
                     word_size: 0,
                     addr_size: 0,

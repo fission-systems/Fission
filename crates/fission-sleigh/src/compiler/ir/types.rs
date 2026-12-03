@@ -117,12 +117,12 @@ impl CompiledFrontend {
     /// Algorithm: prefer the SLA space named `ram`; otherwise the first space
     /// that is not `const`, `unique`, or `register`. No numeric index guess.
     pub fn sla_default_cur_space_index(&self) -> anyhow::Result<u64> {
-        if let Some((idx, _)) = self.sla_spaces.iter().find(|(_, s)| s.name == "ram") {
+        if let Some((idx, _)) = self.sla_spaces.iter().find(|(_, s)| &*s.name == "ram") {
             return Ok(*idx);
         }
         self.sla_spaces
             .iter()
-            .find(|(_, s)| s.name != "const" && s.name != "unique" && s.name != "register")
+            .find(|(_, s)| &*s.name != "const" && &*s.name != "unique" && &*s.name != "register")
             .map(|(idx, _)| *idx)
             .ok_or_else(|| {
                 anyhow::anyhow!(
@@ -153,7 +153,8 @@ impl CompiledFrontend {
         self.sla_spaces
             .values()
             .find(|s| {
-                s.name == "ram" || (s.name != "const" && s.name != "unique" && s.name != "register")
+                &*s.name == "ram"
+                    || (&*s.name != "const" && &*s.name != "unique" && &*s.name != "register")
             })
             .map(|s| s.addr_size)
             .filter(|&sz| sz > 0)
@@ -1074,7 +1075,7 @@ pub enum CompiledConstTpl {
     Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Archive, RkyvSerialize, RkyvDeserialize,
 )]
 pub struct CompiledSpaceRef {
-    pub name: String,
+    pub name: std::sync::Arc<str>,
     pub index: u64,
     /// Addressable unit size in bytes (ATTRIB_WORDSIZE in Ghidra).
     /// 1 for byte-addressed spaces (RAM, register). Defaults to 1.
@@ -1157,7 +1158,7 @@ mod tests {
         spaces.insert(
             1,
             CompiledSpaceRef {
-                name: "ram".to_string(),
+                name: "ram".into(),
                 index: 1,
                 word_size: 1,
                 addr_size: 0,
@@ -1174,7 +1175,7 @@ mod tests {
         spaces.insert(
             1,
             CompiledSpaceRef {
-                name: "ram".to_string(),
+                name: "ram".into(),
                 index: 1,
                 word_size: 1,
                 addr_size: 4,
