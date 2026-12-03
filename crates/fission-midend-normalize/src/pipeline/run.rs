@@ -233,8 +233,8 @@ fn contains_call_lvalue(lhs: &PreHirLValue) -> bool {
 
 fn contains_call_stmt(stmt: &PreHirStmt) -> bool {
     match stmt {
-        PreHirStmt::Assign { lhs, rhs } => contains_call_lvalue(lhs) || contains_call_expr(rhs),
-        PreHirStmt::VaStart { va_list, .. } | PreHirStmt::Expr(va_list) => {
+        PreHirStmt::Assign { lhs, rhs, .. } => contains_call_lvalue(lhs) || contains_call_expr(rhs),
+        PreHirStmt::VaStart { va_list, .. } | PreHirStmt::Expr(va_list, _) => {
             contains_call_expr(va_list)
         }
         PreHirStmt::Block(stmts)
@@ -244,6 +244,7 @@ fn contains_call_stmt(stmt: &PreHirStmt) -> bool {
             cond,
             then_body,
             else_body,
+            ..
         } => {
             contains_call_expr(cond)
                 || contains_call_stmts(then_body)
@@ -254,6 +255,7 @@ fn contains_call_stmt(stmt: &PreHirStmt) -> bool {
             cond,
             update,
             body,
+            ..
         } => {
             init.as_deref().is_some_and(contains_call_stmt)
                 || cond.as_ref().is_some_and(contains_call_expr)
@@ -264,13 +266,14 @@ fn contains_call_stmt(stmt: &PreHirStmt) -> bool {
             expr,
             cases,
             default,
+            ..
         } => {
             contains_call_expr(expr)
                 || cases.iter().any(|case| contains_call_stmts(&case.body))
                 || contains_call_stmts(default)
         }
-        PreHirStmt::Return(Some(expr)) => contains_call_expr(expr),
-        PreHirStmt::Return(None)
+        PreHirStmt::Return(Some(expr), _) => contains_call_expr(expr),
+        PreHirStmt::Return(None, _)
         | PreHirStmt::Label(_)
         | PreHirStmt::Goto(_)
         | PreHirStmt::Break
@@ -284,10 +287,10 @@ pub fn body_contains_popcount_call(body: &[PreHirStmt]) -> bool {
 
 fn stmt_contains_popcount_call(stmt: &PreHirStmt) -> bool {
     match stmt {
-        PreHirStmt::Assign { lhs, rhs } => {
+        PreHirStmt::Assign { lhs, rhs, .. } => {
             lvalue_contains_popcount_call(lhs) || expr_contains_popcount_call(rhs)
         }
-        PreHirStmt::VaStart { va_list, .. } | PreHirStmt::Expr(va_list) => {
+        PreHirStmt::VaStart { va_list, .. } | PreHirStmt::Expr(va_list, _) => {
             expr_contains_popcount_call(va_list)
         }
         PreHirStmt::Block(stmts)
@@ -297,6 +300,7 @@ fn stmt_contains_popcount_call(stmt: &PreHirStmt) -> bool {
             cond,
             then_body,
             else_body,
+            ..
         } => {
             expr_contains_popcount_call(cond)
                 || then_body.iter().any(stmt_contains_popcount_call)
@@ -307,6 +311,7 @@ fn stmt_contains_popcount_call(stmt: &PreHirStmt) -> bool {
             cond,
             update,
             body,
+            ..
         } => {
             init.as_deref().is_some_and(stmt_contains_popcount_call)
                 || cond.as_ref().is_some_and(expr_contains_popcount_call)
@@ -317,6 +322,7 @@ fn stmt_contains_popcount_call(stmt: &PreHirStmt) -> bool {
             expr,
             cases,
             default,
+            ..
         } => {
             expr_contains_popcount_call(expr)
                 || cases
@@ -324,8 +330,8 @@ fn stmt_contains_popcount_call(stmt: &PreHirStmt) -> bool {
                     .any(|case| case.body.iter().any(stmt_contains_popcount_call))
                 || default.iter().any(stmt_contains_popcount_call)
         }
-        PreHirStmt::Return(Some(expr)) => expr_contains_popcount_call(expr),
-        PreHirStmt::Return(None)
+        PreHirStmt::Return(Some(expr), _) => expr_contains_popcount_call(expr),
+        PreHirStmt::Return(None, _)
         | PreHirStmt::Label(_)
         | PreHirStmt::Goto(_)
         | PreHirStmt::Break
@@ -488,7 +494,7 @@ fn stmt_has_sccp_control_seed(stmt: &PreHirStmt) -> bool {
     match stmt {
         PreHirStmt::If { .. } | PreHirStmt::Switch { .. } => true,
         PreHirStmt::Block(body) => body_has_sccp_control_seed(body),
-        PreHirStmt::While { cond, body } | PreHirStmt::DoWhile { body, cond } => {
+        PreHirStmt::While { cond, body, .. } | PreHirStmt::DoWhile { body, cond, .. } => {
             expr_contains_const(cond) || body_has_sccp_control_seed(body)
         }
         PreHirStmt::For {
@@ -496,6 +502,7 @@ fn stmt_has_sccp_control_seed(stmt: &PreHirStmt) -> bool {
             cond,
             update,
             body,
+            ..
         } => {
             init.as_deref().is_some_and(stmt_has_sccp_const_seed)
                 || cond.as_ref().is_some_and(expr_contains_const)
@@ -512,13 +519,14 @@ fn body_has_sccp_const_seed(body: &[PreHirStmt]) -> bool {
 
 fn stmt_has_sccp_const_seed(stmt: &PreHirStmt) -> bool {
     match stmt {
-        PreHirStmt::Assign { rhs, .. } | PreHirStmt::Expr(rhs) | PreHirStmt::Return(Some(rhs)) => {
-            expr_contains_const(rhs)
-        }
+        PreHirStmt::Assign { rhs, .. }
+        | PreHirStmt::Expr(rhs, _)
+        | PreHirStmt::Return(Some(rhs), _) => expr_contains_const(rhs),
         PreHirStmt::If {
             cond,
             then_body,
             else_body,
+            ..
         } => {
             expr_contains_const(cond)
                 || body_has_sccp_const_seed(then_body)
@@ -528,6 +536,7 @@ fn stmt_has_sccp_const_seed(stmt: &PreHirStmt) -> bool {
             expr,
             cases,
             default,
+            ..
         } => {
             expr_contains_const(expr)
                 || cases
@@ -536,7 +545,7 @@ fn stmt_has_sccp_const_seed(stmt: &PreHirStmt) -> bool {
                 || body_has_sccp_const_seed(default)
         }
         PreHirStmt::Block(body) => body_has_sccp_const_seed(body),
-        PreHirStmt::While { cond, body } | PreHirStmt::DoWhile { body, cond } => {
+        PreHirStmt::While { cond, body, .. } | PreHirStmt::DoWhile { body, cond, .. } => {
             expr_contains_const(cond) || body_has_sccp_const_seed(body)
         }
         PreHirStmt::For {
@@ -544,6 +553,7 @@ fn stmt_has_sccp_const_seed(stmt: &PreHirStmt) -> bool {
             cond,
             update,
             body,
+            ..
         } => {
             init.as_deref().is_some_and(stmt_has_sccp_const_seed)
                 || cond.as_ref().is_some_and(expr_contains_const)
@@ -551,7 +561,7 @@ fn stmt_has_sccp_const_seed(stmt: &PreHirStmt) -> bool {
                 || body_has_sccp_const_seed(body)
         }
         PreHirStmt::VaStart { .. }
-        | PreHirStmt::Return(None)
+        | PreHirStmt::Return(None, _)
         | PreHirStmt::Break
         | PreHirStmt::Continue
         | PreHirStmt::Label(_)
@@ -565,16 +575,17 @@ fn body_has_memory_surface_interest(body: &[PreHirStmt]) -> bool {
 
 fn stmt_has_memory_surface_interest(stmt: &PreHirStmt) -> bool {
     match stmt {
-        PreHirStmt::Assign { lhs, rhs } => {
+        PreHirStmt::Assign { lhs, rhs, .. } => {
             lvalue_has_memory_surface_interest(lhs) || expr_has_memory_surface_interest(rhs)
         }
-        PreHirStmt::Expr(expr) | PreHirStmt::Return(Some(expr)) => {
+        PreHirStmt::Expr(expr, _) | PreHirStmt::Return(Some(expr), _) => {
             expr_has_memory_surface_interest(expr)
         }
         PreHirStmt::If {
             cond,
             then_body,
             else_body,
+            ..
         } => {
             expr_has_memory_surface_interest(cond)
                 || body_has_memory_surface_interest(then_body)
@@ -584,6 +595,7 @@ fn stmt_has_memory_surface_interest(stmt: &PreHirStmt) -> bool {
             expr,
             cases,
             default,
+            ..
         } => {
             expr_has_memory_surface_interest(expr)
                 || cases
@@ -592,7 +604,7 @@ fn stmt_has_memory_surface_interest(stmt: &PreHirStmt) -> bool {
                 || body_has_memory_surface_interest(default)
         }
         PreHirStmt::Block(body) => body_has_memory_surface_interest(body),
-        PreHirStmt::While { cond, body } | PreHirStmt::DoWhile { body, cond } => {
+        PreHirStmt::While { cond, body, .. } | PreHirStmt::DoWhile { body, cond, .. } => {
             expr_has_memory_surface_interest(cond) || body_has_memory_surface_interest(body)
         }
         PreHirStmt::For {
@@ -600,6 +612,7 @@ fn stmt_has_memory_surface_interest(stmt: &PreHirStmt) -> bool {
             cond,
             update,
             body,
+            ..
         } => {
             init.as_deref()
                 .is_some_and(stmt_has_memory_surface_interest)
@@ -610,7 +623,7 @@ fn stmt_has_memory_surface_interest(stmt: &PreHirStmt) -> bool {
                 || body_has_memory_surface_interest(body)
         }
         PreHirStmt::VaStart { .. }
-        | PreHirStmt::Return(None)
+        | PreHirStmt::Return(None, _)
         | PreHirStmt::Break
         | PreHirStmt::Continue
         | PreHirStmt::Label(_)
@@ -733,6 +746,7 @@ mod tests {
     #[test]
     fn sccp_admission_rejects_linear_body_without_control_seed() {
         let body = vec![PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var("xVar0".to_string()),
             rhs: PreHirExpr::Const(
                 1,
@@ -748,6 +762,7 @@ mod tests {
     #[test]
     fn sccp_admission_accepts_if_with_const_guard() {
         let body = vec![PreHirStmt::If {
+            origin: Default::default(),
             cond: PreHirExpr::Binary {
                 op: PreHirBinaryOp::Eq,
                 lhs: Box::new(PreHirExpr::Var("uVar0".to_string())),
@@ -760,7 +775,7 @@ mod tests {
                 )),
                 ty: NirType::Bool,
             },
-            then_body: vec![PreHirStmt::Return(None)].into(),
+            then_body: vec![PreHirStmt::Return(None, Default::default())].into(),
             else_body: Vec::new().into(),
         }];
         assert!(sccp_admission_summary(&body).eligible);
@@ -769,7 +784,7 @@ mod tests {
     #[test]
     fn memory_fact_prefilter_rejects_non_pointer_function() {
         let mut func = empty_func();
-        func.body.push(PreHirStmt::Return(None));
+        func.body.push(PreHirStmt::Return(None, Default::default()));
         assert!(!memory_fact_prefilter_allows_full(&func));
     }
 
@@ -815,6 +830,7 @@ mod tests {
         ];
         func.body = vec![
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("end".into()),
                 rhs: PreHirExpr::Binary {
                     op: PreHirBinaryOp::Add,
@@ -827,6 +843,7 @@ mod tests {
                 },
             },
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("value".into()),
                 rhs: PreHirExpr::Load {
                     ptr: Box::new(PreHirExpr::Var("base".into())),
@@ -834,6 +851,7 @@ mod tests {
                 },
             },
             PreHirStmt::If {
+                origin: Default::default(),
                 cond: PreHirExpr::Binary {
                     op: PreHirBinaryOp::Ne,
                     lhs: Box::new(PreHirExpr::Var("end".into())),
@@ -887,17 +905,21 @@ mod tests {
         ];
         func.body = vec![
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("end".into()),
                 rhs: PreHirExpr::Var("offset".into()),
             },
             PreHirStmt::If {
+                origin: Default::default(),
                 cond: PreHirExpr::Var("offset".into()),
                 then_body: vec![
                     PreHirStmt::Assign {
+                        origin: Default::default(),
                         lhs: PreHirLValue::Var("cursor".into()),
                         rhs: PreHirExpr::Var("base".into()),
                     },
                     PreHirStmt::Assign {
+                        origin: Default::default(),
                         lhs: PreHirLValue::Var("end".into()),
                         rhs: PreHirExpr::Binary {
                             op: PreHirBinaryOp::Add,
@@ -910,6 +932,7 @@ mod tests {
                         },
                     },
                     PreHirStmt::Assign {
+                        origin: Default::default(),
                         lhs: PreHirLValue::Var("value".into()),
                         rhs: PreHirExpr::Load {
                             ptr: Box::new(PreHirExpr::Var("cursor".into())),
@@ -921,6 +944,7 @@ mod tests {
                 else_body: Vec::new().into(),
             },
             PreHirStmt::If {
+                origin: Default::default(),
                 cond: PreHirExpr::Binary {
                     op: PreHirBinaryOp::Ne,
                     lhs: Box::new(PreHirExpr::Var("end".into())),
@@ -948,15 +972,19 @@ mod tests {
     fn cleanup_func_stmt_list_keeps_protected_lsda_landing_pad() {
         let mut func = empty_func();
         func.body = vec![
-            PreHirStmt::Return(Some(PreHirExpr::Const(
-                0,
-                NirType::Int {
-                    bits: 32,
-                    signed: false,
-                },
-            ))),
+            PreHirStmt::Return(
+                Some(PreHirExpr::Const(
+                    0,
+                    NirType::Int {
+                        bits: 32,
+                        signed: false,
+                    },
+                )),
+                Default::default(),
+            ),
             PreHirStmt::Label("landing_pad".to_string()),
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("cleanup".to_string()),
                 rhs: PreHirExpr::Const(
                     1,
@@ -966,7 +994,7 @@ mod tests {
                     },
                 ),
             },
-            PreHirStmt::Return(None),
+            PreHirStmt::Return(None, Default::default()),
         ];
 
         PROTECTED_LSDA_LABELS.with(|protected| {
@@ -997,14 +1025,18 @@ mod tests {
             signed: false,
         };
         let call = |target: &str| {
-            PreHirStmt::Expr(PreHirExpr::Call {
-                origin: None,
-                target: target.to_string(),
-                args: Vec::new(),
-                ty: u32_ty(),
-            })
+            PreHirStmt::Expr(
+                PreHirExpr::Call {
+                    origin: None,
+                    target: target.to_string(),
+                    args: Vec::new(),
+                    ty: u32_ty(),
+                },
+                Default::default(),
+            )
         };
         let guard = |body: Vec<PreHirStmt>| PreHirStmt::If {
+            origin: Default::default(),
             cond: PreHirExpr::Var("a".to_string()),
             then_body: body.into(),
             else_body: Vec::new().into(),
@@ -1018,10 +1050,12 @@ mod tests {
             initializer: Some(PreHirExpr::AddressOfLocal("a".to_string())),
         }];
         func.body = vec![PreHirStmt::While {
+            origin: Default::default(),
             cond: PreHirExpr::Var("c".to_string()),
             body: vec![
                 guard(vec![
                     PreHirStmt::Assign {
+                        origin: Default::default(),
                         lhs: PreHirLValue::Deref {
                             ptr: Box::new(PreHirExpr::Var("p".to_string())),
                             ty: u32_ty(),
@@ -1065,9 +1099,11 @@ mod tests {
         let mut func = empty_func();
         func.body = vec![
             PreHirStmt::If {
+                origin: Default::default(),
                 cond: PreHirExpr::Var("param_1".into()),
                 then_body: vec![
                     PreHirStmt::Assign {
+                        origin: Default::default(),
                         lhs: PreHirLValue::Var("xVar16".into()),
                         rhs: PreHirExpr::Cast {
                             ty: u8_ty.clone(),
@@ -1075,13 +1111,16 @@ mod tests {
                         },
                     },
                     PreHirStmt::If {
+                        origin: Default::default(),
                         cond: at_least_24(),
                         then_body: vec![PreHirStmt::Assign {
+                            origin: Default::default(),
                             lhs: PreHirLValue::Var("a".into()),
                             rhs: PreHirExpr::Const(1, u32_ty.clone()),
                         }]
                         .into(),
                         else_body: vec![PreHirStmt::Assign {
+                            origin: Default::default(),
                             lhs: PreHirLValue::Var("b".into()),
                             rhs: PreHirExpr::Const(2, u32_ty.clone()),
                         }]
@@ -1089,18 +1128,21 @@ mod tests {
                     },
                 ]
                 .into(),
-                else_body: vec![PreHirStmt::Return(Some(PreHirExpr::Const(
-                    0,
-                    u32_ty.clone(),
-                )))]
+                else_body: vec![PreHirStmt::Return(
+                    Some(PreHirExpr::Const(0, u32_ty.clone())),
+                    Default::default(),
+                )]
                 .into(),
             },
-            PreHirStmt::Return(Some(PreHirExpr::Select {
-                cond: Box::new(at_least_24()),
-                then_expr: Box::new(PreHirExpr::Var("a".into())),
-                else_expr: Box::new(PreHirExpr::Var("b".into())),
-                ty: u32_ty,
-            })),
+            PreHirStmt::Return(
+                Some(PreHirExpr::Select {
+                    cond: Box::new(at_least_24()),
+                    then_expr: Box::new(PreHirExpr::Var("a".into())),
+                    else_expr: Box::new(PreHirExpr::Var("b".into())),
+                    ty: u32_ty,
+                }),
+                Default::default(),
+            ),
         ];
 
         cleanup_func_stmt_list(&mut func);
@@ -1373,10 +1415,10 @@ pub fn body_has_loopish_shapes(stmts: &[PreHirStmt]) -> bool {
             }
             PreHirStmt::Assign { .. }
             | PreHirStmt::VaStart { .. }
-            | PreHirStmt::Expr(_)
+            | PreHirStmt::Expr(_, _)
             | PreHirStmt::Label(_)
             | PreHirStmt::Goto(_)
-            | PreHirStmt::Return(_)
+            | PreHirStmt::Return(_, _)
             | PreHirStmt::Break
             | PreHirStmt::Continue => {}
         }
@@ -1418,8 +1460,8 @@ fn body_has_boundary_label_shapes(stmts: &[PreHirStmt]) -> bool {
             }
             PreHirStmt::Assign { .. }
             | PreHirStmt::VaStart { .. }
-            | PreHirStmt::Expr(_)
-            | PreHirStmt::Return(_)
+            | PreHirStmt::Expr(_, _)
+            | PreHirStmt::Return(_, _)
             | PreHirStmt::Break
             | PreHirStmt::Continue => {}
         }
@@ -1437,10 +1479,10 @@ fn body_has_conditional_return_shapes(stmts: &[PreHirStmt]) -> bool {
             } => {
                 let then_ret = then_body
                     .last()
-                    .is_some_and(|stmt| matches!(stmt, PreHirStmt::Return(_)));
+                    .is_some_and(|stmt| matches!(stmt, PreHirStmt::Return(_, _)));
                 let else_ret = else_body
                     .last()
-                    .is_some_and(|stmt| matches!(stmt, PreHirStmt::Return(_)));
+                    .is_some_and(|stmt| matches!(stmt, PreHirStmt::Return(_, _)));
                 if (then_ret && else_ret)
                     || body_has_conditional_return_shapes(then_body)
                     || body_has_conditional_return_shapes(else_body)
@@ -1467,10 +1509,10 @@ fn body_has_conditional_return_shapes(stmts: &[PreHirStmt]) -> bool {
             }
             PreHirStmt::Assign { .. }
             | PreHirStmt::VaStart { .. }
-            | PreHirStmt::Expr(_)
+            | PreHirStmt::Expr(_, _)
             | PreHirStmt::Label(_)
             | PreHirStmt::Goto(_)
-            | PreHirStmt::Return(_)
+            | PreHirStmt::Return(_, _)
             | PreHirStmt::Break
             | PreHirStmt::Continue => {}
         }
@@ -1485,7 +1527,7 @@ fn body_needs_stmt_fold_cleanup(stmts: &[PreHirStmt]) -> bool {
                 lhs: PreHirLValue::Var(name),
                 ..
             } if looks_like_trivial_temp_name(name) => return true,
-            PreHirStmt::Return(Some(PreHirExpr::Var(name)))
+            PreHirStmt::Return(Some(PreHirExpr::Var(name)), _)
                 if looks_like_trivial_temp_name(name) =>
             {
                 return true;
@@ -1494,6 +1536,7 @@ fn body_needs_stmt_fold_cleanup(stmts: &[PreHirStmt]) -> bool {
                 cond,
                 then_body,
                 else_body,
+                ..
             } => {
                 if matches!(cond, PreHirExpr::Const(_, _))
                     || then_body.is_empty()
@@ -1523,10 +1566,10 @@ fn body_needs_stmt_fold_cleanup(stmts: &[PreHirStmt]) -> bool {
             }
             PreHirStmt::Assign { .. }
             | PreHirStmt::VaStart { .. }
-            | PreHirStmt::Expr(_)
+            | PreHirStmt::Expr(_, _)
             | PreHirStmt::Label(_)
             | PreHirStmt::Goto(_)
-            | PreHirStmt::Return(_)
+            | PreHirStmt::Return(_, _)
             | PreHirStmt::Break
             | PreHirStmt::Continue => {}
         }
@@ -1564,10 +1607,10 @@ fn count_hir_blocks(stmts: &[PreHirStmt]) -> usize {
             }
             PreHirStmt::Assign { .. }
             | PreHirStmt::VaStart { .. }
-            | PreHirStmt::Expr(_)
+            | PreHirStmt::Expr(_, _)
             | PreHirStmt::Label(_)
             | PreHirStmt::Goto(_)
-            | PreHirStmt::Return(_)
+            | PreHirStmt::Return(_, _)
             | PreHirStmt::Break
             | PreHirStmt::Continue => 0,
         }
@@ -1580,7 +1623,7 @@ pub fn normalize_stmt(stmt: &mut PreHirStmt) {
     match stmt {
         PreHirStmt::Assign { rhs, .. } => normalize_expr(rhs),
         PreHirStmt::VaStart { va_list, .. } => normalize_expr(va_list),
-        PreHirStmt::Expr(expr) => normalize_expr(expr),
+        PreHirStmt::Expr(expr, _) => normalize_expr(expr),
         PreHirStmt::Block(stmts) => {
             for stmt in std::rc::Rc::<Vec<PreHirStmt>>::make_mut(stmts) {
                 normalize_stmt(stmt);
@@ -1590,6 +1633,7 @@ pub fn normalize_stmt(stmt: &mut PreHirStmt) {
             expr,
             cases,
             default,
+            ..
         } => {
             normalize_expr(expr);
             for case in cases {
@@ -1605,6 +1649,7 @@ pub fn normalize_stmt(stmt: &mut PreHirStmt) {
             cond,
             then_body,
             else_body,
+            ..
         } => {
             normalize_condition_expr(cond);
             for stmt in std::rc::Rc::<Vec<PreHirStmt>>::make_mut(then_body) {
@@ -1614,13 +1659,13 @@ pub fn normalize_stmt(stmt: &mut PreHirStmt) {
                 normalize_stmt(stmt);
             }
         }
-        PreHirStmt::While { cond, body } => {
+        PreHirStmt::While { cond, body, .. } => {
             normalize_condition_expr(cond);
             for stmt in std::rc::Rc::<Vec<PreHirStmt>>::make_mut(body) {
                 normalize_stmt(stmt);
             }
         }
-        PreHirStmt::DoWhile { body, cond } => {
+        PreHirStmt::DoWhile { body, cond, .. } => {
             for stmt in std::rc::Rc::<Vec<PreHirStmt>>::make_mut(body) {
                 normalize_stmt(stmt);
             }
@@ -1631,6 +1676,7 @@ pub fn normalize_stmt(stmt: &mut PreHirStmt) {
             cond,
             update,
             body,
+            ..
         } => {
             if let Some(i) = init {
                 normalize_stmt(i);
@@ -1646,8 +1692,8 @@ pub fn normalize_stmt(stmt: &mut PreHirStmt) {
             }
         }
         PreHirStmt::Label(_) | PreHirStmt::Goto(_) => {}
-        PreHirStmt::Return(Some(expr)) => normalize_expr(expr),
-        PreHirStmt::Return(None) | PreHirStmt::Break | PreHirStmt::Continue => {}
+        PreHirStmt::Return(Some(expr), _) => normalize_expr(expr),
+        PreHirStmt::Return(None, _) | PreHirStmt::Break | PreHirStmt::Continue => {}
     }
 }
 
@@ -1902,10 +1948,10 @@ fn cleanup_stmt_list_with_options_and_preserved(
             }
             PreHirStmt::Assign { .. }
             | PreHirStmt::VaStart { .. }
-            | PreHirStmt::Expr(_)
+            | PreHirStmt::Expr(_, _)
             | PreHirStmt::Label(_)
             | PreHirStmt::Goto(_)
-            | PreHirStmt::Return(_)
+            | PreHirStmt::Return(_, _)
             | PreHirStmt::Break
             | PreHirStmt::Continue => {}
         }
@@ -2153,10 +2199,10 @@ fn cleanup_boundary_labels_recursive(
             }
             PreHirStmt::Assign { .. }
             | PreHirStmt::VaStart { .. }
-            | PreHirStmt::Expr(_)
+            | PreHirStmt::Expr(_, _)
             | PreHirStmt::Label(_)
             | PreHirStmt::Goto(_)
-            | PreHirStmt::Return(_)
+            | PreHirStmt::Return(_, _)
             | PreHirStmt::Break
             | PreHirStmt::Continue => {}
         }
@@ -2206,10 +2252,10 @@ fn collapse_redundant_conditional_returns_recursive(stmts: &mut Vec<PreHirStmt>)
             }
             PreHirStmt::Assign { .. }
             | PreHirStmt::VaStart { .. }
-            | PreHirStmt::Expr(_)
+            | PreHirStmt::Expr(_, _)
             | PreHirStmt::Label(_)
             | PreHirStmt::Goto(_)
-            | PreHirStmt::Return(_)
+            | PreHirStmt::Return(_, _)
             | PreHirStmt::Break
             | PreHirStmt::Continue => {}
         }

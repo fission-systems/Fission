@@ -195,7 +195,7 @@ fn collect_accesses_from_stmts(
 ) {
     for stmt in stmts {
         match stmt {
-            PreHirStmt::Assign { lhs, rhs } => {
+            PreHirStmt::Assign { lhs, rhs, .. } => {
                 match lhs {
                     PreHirLValue::Deref { ptr, ty } => {
                         if let Some(access) = parse_partitioned_access(
@@ -270,7 +270,7 @@ fn collect_accesses_from_stmts(
                     pointer_bytes,
                 );
             }
-            PreHirStmt::Expr(expr) | PreHirStmt::Return(Some(expr)) => {
+            PreHirStmt::Expr(expr, _) | PreHirStmt::Return(Some(expr), _) => {
                 collect_accesses_from_expr(
                     expr,
                     accesses,
@@ -284,7 +284,7 @@ fn collect_accesses_from_stmts(
                 include_structured_accesses,
                 pointer_bytes,
             ),
-            PreHirStmt::While { cond, body } | PreHirStmt::DoWhile { body, cond } => {
+            PreHirStmt::While { cond, body, .. } | PreHirStmt::DoWhile { body, cond, .. } => {
                 collect_accesses_from_expr(
                     cond,
                     accesses,
@@ -303,6 +303,7 @@ fn collect_accesses_from_stmts(
                 cond,
                 update,
                 body,
+                ..
             } => {
                 if let Some(init) = init {
                     collect_accesses_from_stmts(
@@ -339,6 +340,7 @@ fn collect_accesses_from_stmts(
                 expr,
                 cases,
                 default,
+                ..
             } => {
                 collect_accesses_from_expr(
                     expr,
@@ -365,6 +367,7 @@ fn collect_accesses_from_stmts(
                 cond,
                 then_body,
                 else_body,
+                ..
             } => {
                 collect_accesses_from_expr(
                     cond,
@@ -387,7 +390,7 @@ fn collect_accesses_from_stmts(
             }
             PreHirStmt::Label(_)
             | PreHirStmt::Goto(_)
-            | PreHirStmt::Return(None)
+            | PreHirStmt::Return(None, _)
             | PreHirStmt::Break
             | PreHirStmt::Continue => {}
         }
@@ -813,11 +816,15 @@ mod tests {
             signed: false,
         };
         let body = vec![
-            PreHirStmt::Expr(PreHirExpr::Load {
-                ptr: Box::new(PreHirExpr::Var("node".to_string())),
-                ty: u8_ty.clone(),
-            }),
+            PreHirStmt::Expr(
+                PreHirExpr::Load {
+                    ptr: Box::new(PreHirExpr::Var("node".to_string())),
+                    ty: u8_ty.clone(),
+                },
+                Default::default(),
+            ),
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Index {
                     base: Box::new(PreHirExpr::Var("node".to_string())),
                     index: Box::new(PreHirExpr::Const(
@@ -831,12 +838,15 @@ mod tests {
                 },
                 rhs: PreHirExpr::Const(0x1234_5678, u32_ty.clone()),
             },
-            PreHirStmt::Expr(PreHirExpr::FieldAccess {
-                base: Box::new(PreHirExpr::Var("node".to_string())),
-                field_name: "tail".to_string(),
-                offset: 8,
-                ty: u32_ty.clone(),
-            }),
+            PreHirStmt::Expr(
+                PreHirExpr::FieldAccess {
+                    base: Box::new(PreHirExpr::Var("node".to_string())),
+                    field_name: "tail".to_string(),
+                    offset: 8,
+                    ty: u32_ty.clone(),
+                },
+                Default::default(),
+            ),
         ];
 
         let pointer_only = collect_partitioned_memory_accesses(&body, true);
@@ -961,20 +971,25 @@ mod tests {
         };
         let stmts = vec![
             PreHirStmt::While {
+                origin: Default::default(),
                 cond: ptr_u32(-8),
                 body: vec![].into(),
             },
             PreHirStmt::DoWhile {
+                origin: Default::default(),
                 body: vec![].into(),
                 cond: ptr_u32(-12),
             },
             PreHirStmt::For {
+                origin: Default::default(),
                 init: Some(Box::new(PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("a".to_string()),
                     rhs: ptr_u32(-16),
                 })),
                 cond: Some(ptr_u32(-20)),
                 update: Some(Box::new(PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("b".to_string()),
                     rhs: ptr_u32(-24),
                 })),

@@ -192,7 +192,7 @@ impl EntryUses {
     fn statements(&mut self, body: &[PreHirStmt], values: &mut HashMap<String, Value>) {
         for stmt in body {
             match stmt {
-                PreHirStmt::Assign { lhs, rhs } => {
+                PreHirStmt::Assign { lhs, rhs, .. } => {
                     let value = self.expression(rhs, values);
                     match lhs {
                         PreHirLValue::Var(name) => {
@@ -223,9 +223,9 @@ impl EntryUses {
                         }
                     }
                 }
-                PreHirStmt::Expr(expr) | PreHirStmt::Return(Some(expr)) => {
+                PreHirStmt::Expr(expr, _) | PreHirStmt::Return(Some(expr), _) => {
                     self.expression(expr, values);
-                    if matches!(stmt, PreHirStmt::Return(_)) {
+                    if matches!(stmt, PreHirStmt::Return(_, _)) {
                         *values = self.seeds.clone();
                     }
                 }
@@ -233,6 +233,7 @@ impl EntryUses {
                     cond,
                     then_body,
                     else_body,
+                    ..
                 } => {
                     self.expression(cond, values);
                     self.statements(then_body, &mut values.clone());
@@ -243,7 +244,7 @@ impl EntryUses {
                     self.statements(body, &mut values.clone());
                     *values = self.seeds.clone();
                 }
-                PreHirStmt::While { cond, body } | PreHirStmt::DoWhile { cond, body } => {
+                PreHirStmt::While { cond, body, .. } | PreHirStmt::DoWhile { cond, body, .. } => {
                     // A loop may begin with a value from a preceding iteration.
                     let mut loop_values = self.seeds.clone();
                     self.expression(cond, &loop_values);
@@ -255,6 +256,7 @@ impl EntryUses {
                     cond,
                     update,
                     body,
+                    ..
                 } => {
                     if let Some(init) = init {
                         self.statements(std::slice::from_ref(init.as_ref()), &mut values.clone());
@@ -275,6 +277,7 @@ impl EntryUses {
                     expr,
                     cases,
                     default,
+                    ..
                 } => {
                     self.expression(expr, values);
                     for case in cases {
@@ -290,7 +293,7 @@ impl EntryUses {
                 | PreHirStmt::Goto(_)
                 | PreHirStmt::Break
                 | PreHirStmt::Continue
-                | PreHirStmt::Return(None) => *values = self.seeds.clone(),
+                | PreHirStmt::Return(None, _) => *values = self.seeds.clone(),
             }
         }
     }

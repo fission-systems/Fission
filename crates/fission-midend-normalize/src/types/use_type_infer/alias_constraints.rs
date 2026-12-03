@@ -8,6 +8,7 @@ fn collect_copy_alias_sources(stmts: &[PreHirStmt], out: &mut HashMap<String, Ha
             PreHirStmt::Assign {
                 lhs: PreHirLValue::Var(name),
                 rhs,
+                ..
             } => {
                 let mut source = rhs;
                 while let PreHirExpr::Cast { expr, .. } | PreHirExpr::Unary { expr, .. } = source {
@@ -49,8 +50,8 @@ fn collect_copy_alias_sources(stmts: &[PreHirStmt], out: &mut HashMap<String, Ha
                 collect_copy_alias_sources(default, out);
             }
             PreHirStmt::Assign { .. }
-            | PreHirStmt::Expr(_)
-            | PreHirStmt::Return(_)
+            | PreHirStmt::Expr(_, _)
+            | PreHirStmt::Return(_, _)
             | PreHirStmt::VaStart { .. }
             | PreHirStmt::Label(_)
             | PreHirStmt::Goto(_)

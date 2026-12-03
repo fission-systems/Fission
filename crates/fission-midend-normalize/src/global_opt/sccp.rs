@@ -148,10 +148,12 @@ fn branch_defines_goto_target(branch: &[PreHirStmt], goto_targets: &HashSet<Stri
 
 fn stmt_has_side_effects(stmt: &PreHirStmt) -> bool {
     match stmt {
-        PreHirStmt::Assign { lhs, rhs } => {
+        PreHirStmt::Assign { lhs, rhs, .. } => {
             lvalue_has_side_effects(lhs) || expr_has_side_effects(rhs)
         }
-        PreHirStmt::Expr(expr) | PreHirStmt::Return(Some(expr)) => expr_has_side_effects(expr),
+        PreHirStmt::Expr(expr, _) | PreHirStmt::Return(Some(expr), _) => {
+            expr_has_side_effects(expr)
+        }
         PreHirStmt::Block(body) => stmt_list_has_side_effects(body),
         PreHirStmt::If {
             then_body,
@@ -232,7 +234,7 @@ fn collect_escaped_and_indirect_in_stmt(
     out: &mut HashSet<String>,
 ) {
     match stmt {
-        PreHirStmt::Assign { lhs, rhs } => {
+        PreHirStmt::Assign { lhs, rhs, .. } => {
             collect_escaped_and_indirect_in_lvalue(lhs, address_aliases, out);
             collect_call_escaped_vars_in_expr(rhs, address_aliases, out);
         }
@@ -243,7 +245,7 @@ fn collect_escaped_and_indirect_in_stmt(
                 out.insert(name.clone());
             }
         }
-        PreHirStmt::Expr(expr) | PreHirStmt::Return(Some(expr)) => {
+        PreHirStmt::Expr(expr, _) | PreHirStmt::Return(Some(expr), _) => {
             collect_call_escaped_vars_in_expr(expr, address_aliases, out);
         }
         PreHirStmt::Block(body) => {
@@ -251,7 +253,7 @@ fn collect_escaped_and_indirect_in_stmt(
                 collect_escaped_and_indirect_in_stmt(s, address_aliases, out);
             }
         }
-        PreHirStmt::While { cond, body } | PreHirStmt::DoWhile { body, cond } => {
+        PreHirStmt::While { cond, body, .. } | PreHirStmt::DoWhile { body, cond, .. } => {
             collect_call_escaped_vars_in_expr(cond, address_aliases, out);
             for s in body.iter() {
                 collect_escaped_and_indirect_in_stmt(s, address_aliases, out);
@@ -261,6 +263,7 @@ fn collect_escaped_and_indirect_in_stmt(
             cond,
             then_body,
             else_body,
+            ..
         } => {
             collect_call_escaped_vars_in_expr(cond, address_aliases, out);
             for s in then_body.iter() {
@@ -275,6 +278,7 @@ fn collect_escaped_and_indirect_in_stmt(
             cond,
             update,
             body,
+            ..
         } => {
             if let Some(s) = init {
                 collect_escaped_and_indirect_in_stmt(s, address_aliases, out);
@@ -293,6 +297,7 @@ fn collect_escaped_and_indirect_in_stmt(
             expr,
             cases,
             default,
+            ..
         } => {
             collect_call_escaped_vars_in_expr(expr, address_aliases, out);
             for case in cases {
@@ -594,6 +599,7 @@ fn collect_address_aliases_with(
                 PreHirStmt::Assign {
                     lhs: PreHirLValue::Var(name),
                     rhs,
+                    ..
                 } => {
                     let summary = definitions.entry(name.clone()).or_default();
                     collect_address_alias_expr(
@@ -933,11 +939,13 @@ mod tests {
         const DEPTH: usize = 4_096;
         let mut body = Vec::with_capacity(DEPTH + 1);
         body.push(PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var("alias_0".to_string()),
             rhs: PreHirExpr::AddressOfLocal("escaped".to_string()),
         });
         for index in 1..=DEPTH {
             body.push(PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var(format!("alias_{index}")),
                 rhs: var(&format!("alias_{}", index - 1)),
             });
@@ -956,6 +964,7 @@ mod tests {
     fn sccp_address_alias_worklist_closes_cycles_and_unions_definitions() {
         let body = vec![
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("p".to_string()),
                 rhs: PreHirExpr::Binary {
                     op: PreHirBinaryOp::Add,
@@ -965,10 +974,12 @@ mod tests {
                 },
             },
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("q".to_string()),
                 rhs: var("p"),
             },
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("q".to_string()),
                 rhs: PreHirExpr::Cast {
                     ty: int(64),
@@ -995,11 +1006,13 @@ mod tests {
             return_type: int(32),
             body: vec![
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("x".to_string()),
                     rhs: PreHirExpr::Const(0, int(32)),
                 },
                 PreHirStmt::Label("loop".to_string()),
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("x".to_string()),
                     rhs: PreHirExpr::Binary {
                         op: PreHirBinaryOp::Add,
@@ -1009,6 +1022,7 @@ mod tests {
                     },
                 },
                 PreHirStmt::If {
+                    origin: Default::default(),
                     cond: PreHirExpr::Binary {
                         op: PreHirBinaryOp::Sub,
                         lhs: Box::new(var("rows")),
@@ -1044,22 +1058,26 @@ mod tests {
             return_type: int(32),
             body: vec![
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("buf".to_string()),
                     rhs: PreHirExpr::Const(0, int(64)),
                 },
-                PreHirStmt::Expr(PreHirExpr::Call {
-                    origin: None,
-                    target: "getline".to_string(),
-                    args: vec![PreHirExpr::AddressOfLocal("buf".to_string())],
-                    ty: int(64),
-                }),
+                PreHirStmt::Expr(
+                    PreHirExpr::Call {
+                        origin: None,
+                        target: "getline".to_string(),
+                        args: vec![PreHirExpr::AddressOfLocal("buf".to_string())],
+                        ty: int(64),
+                    },
+                    Default::default(),
+                ),
             ],
             ..Default::default()
         };
 
         apply_sccp_pass(&mut func);
 
-        let PreHirStmt::Expr(PreHirExpr::Call { args, .. }) = &func.body[1] else {
+        let PreHirStmt::Expr(PreHirExpr::Call { args, .. }, _) = &func.body[1] else {
             panic!("expected the call statement to remain a call");
         };
         assert_eq!(
@@ -1082,16 +1100,21 @@ mod tests {
             return_type: int(32),
             body: vec![
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("buf".to_string()),
                     rhs: PreHirExpr::Const(0, int(64)),
                 },
-                PreHirStmt::Expr(PreHirExpr::Call {
-                    origin: None,
-                    target: "getline".to_string(),
-                    args: vec![PreHirExpr::AddressOfLocal("buf".to_string())],
-                    ty: int(64),
-                }),
+                PreHirStmt::Expr(
+                    PreHirExpr::Call {
+                        origin: None,
+                        target: "getline".to_string(),
+                        args: vec![PreHirExpr::AddressOfLocal("buf".to_string())],
+                        ty: int(64),
+                    },
+                    Default::default(),
+                ),
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("x".to_string()),
                     rhs: var("buf"),
                 },
@@ -1122,23 +1145,29 @@ mod tests {
             return_type: int(32),
             body: vec![
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("buf".to_string()),
                     rhs: PreHirExpr::Const(0, int(64)),
                 },
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Deref {
                         ptr: Box::new(var("slot")),
                         ty: int(64),
                     },
                     rhs: PreHirExpr::AddressOfLocal("buf".to_string()),
                 },
-                PreHirStmt::Expr(PreHirExpr::Call {
-                    origin: None,
-                    target: "write_through_global".to_string(),
-                    args: vec![],
-                    ty: int(64),
-                }),
+                PreHirStmt::Expr(
+                    PreHirExpr::Call {
+                        origin: None,
+                        target: "write_through_global".to_string(),
+                        args: vec![],
+                        ty: int(64),
+                    },
+                    Default::default(),
+                ),
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("x".to_string()),
                     rhs: var("buf"),
                 },
@@ -1170,20 +1199,26 @@ mod tests {
             return_type: int(32),
             body: vec![
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("buf".to_string()),
                     rhs: PreHirExpr::Const(0, int(64)),
                 },
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("p".to_string()),
                     rhs: PreHirExpr::AddressOfLocal("buf".to_string()),
                 },
-                PreHirStmt::Expr(PreHirExpr::Call {
-                    origin: None,
-                    target: "write_through_pointer".to_string(),
-                    args: vec![var("p")],
-                    ty: int(64),
-                }),
+                PreHirStmt::Expr(
+                    PreHirExpr::Call {
+                        origin: None,
+                        target: "write_through_pointer".to_string(),
+                        args: vec![var("p")],
+                        ty: int(64),
+                    },
+                    Default::default(),
+                ),
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("x".to_string()),
                     rhs: var("buf"),
                 },
@@ -1211,20 +1246,27 @@ mod tests {
             int_param_offsets: Vec::new(),
             return_type: int(32),
             body: vec![PreHirStmt::If {
+                origin: Default::default(),
                 cond: PreHirExpr::Const(1, int(32)),
-                then_body: vec![PreHirStmt::Expr(PreHirExpr::Call {
-                    origin: None,
-                    target: "add".to_string(),
-                    args: vec![PreHirExpr::Const(1, int(32)), PreHirExpr::Const(2, int(32))],
-                    ty: int(32),
-                })]
+                then_body: vec![PreHirStmt::Expr(
+                    PreHirExpr::Call {
+                        origin: None,
+                        target: "add".to_string(),
+                        args: vec![PreHirExpr::Const(1, int(32)), PreHirExpr::Const(2, int(32))],
+                        ty: int(32),
+                    },
+                    Default::default(),
+                )]
                 .into(),
-                else_body: vec![PreHirStmt::Expr(PreHirExpr::Call {
-                    origin: None,
-                    target: "max".to_string(),
-                    args: vec![PreHirExpr::Const(3, int(32)), PreHirExpr::Const(4, int(32))],
-                    ty: int(32),
-                })]
+                else_body: vec![PreHirStmt::Expr(
+                    PreHirExpr::Call {
+                        origin: None,
+                        target: "max".to_string(),
+                        args: vec![PreHirExpr::Const(3, int(32)), PreHirExpr::Const(4, int(32))],
+                        ty: int(32),
+                    },
+                    Default::default(),
+                )]
                 .into(),
             }],
             ..Default::default()
@@ -1247,8 +1289,10 @@ mod tests {
     #[test]
     fn sccp_loop_variant_vars_includes_nested_loops() {
         let nested_body = vec![PreHirStmt::While {
+            origin: Default::default(),
             cond: PreHirExpr::Const(1, int(32)),
             body: vec![PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("x".to_string()),
                 rhs: PreHirExpr::Const(100, int(32)),
             }]
@@ -1268,17 +1312,18 @@ mod tests {
             body: vec![
                 PreHirStmt::Goto("label_case_2".to_string()),
                 PreHirStmt::Switch {
+                    origin: Default::default(),
                     expr: PreHirExpr::Const(1, int(32)),
                     cases: vec![
                         PreHirSwitchCase {
                             values: vec![1],
-                            body: vec![PreHirStmt::Return(None)].into(),
+                            body: vec![PreHirStmt::Return(None, Default::default())].into(),
                         },
                         PreHirSwitchCase {
                             values: vec![2],
                             body: vec![
                                 PreHirStmt::Label("label_case_2".to_string()),
-                                PreHirStmt::Return(None),
+                                PreHirStmt::Return(None, Default::default()),
                             ]
                             .into(),
                         },
@@ -1304,10 +1349,12 @@ mod tests {
             return_type: int(32),
             body: vec![
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("x".to_string()),
                     rhs: PreHirExpr::Const(0, int(32)),
                 },
                 PreHirStmt::If {
+                    origin: Default::default(),
                     cond: PreHirExpr::Binary {
                         op: PreHirBinaryOp::Ne,
                         lhs: Box::new(PreHirExpr::Call {
@@ -1320,17 +1367,19 @@ mod tests {
                         ty: NirType::Bool,
                     },
                     then_body: vec![PreHirStmt::Assign {
+                        origin: Default::default(),
                         lhs: PreHirLValue::Var("y".to_string()),
                         rhs: var("x"),
                     }]
                     .into(),
                     else_body: vec![PreHirStmt::Assign {
+                        origin: Default::default(),
                         lhs: PreHirLValue::Var("z".to_string()),
                         rhs: var("x"),
                     }]
                     .into(),
                 },
-                PreHirStmt::Return(Some(var("x"))),
+                PreHirStmt::Return(Some(var("x")), Default::default()),
             ],
             ..Default::default()
         };
@@ -1355,7 +1404,7 @@ mod tests {
         ));
         assert!(matches!(
             &func.body[2],
-            PreHirStmt::Return(Some(PreHirExpr::Var(n))) if n == "x"
+            PreHirStmt::Return(Some(PreHirExpr::Var(n)), _) if n == "x"
         ));
     }
 
@@ -1366,10 +1415,12 @@ mod tests {
             return_type: int(32),
             body: vec![
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("x".to_string()),
                     rhs: PreHirExpr::Const(0, int(32)),
                 },
                 PreHirStmt::While {
+                    origin: Default::default(),
                     cond: PreHirExpr::Binary {
                         op: PreHirBinaryOp::Ne,
                         lhs: Box::new(PreHirExpr::Call {
@@ -1382,12 +1433,13 @@ mod tests {
                         ty: NirType::Bool,
                     },
                     body: vec![PreHirStmt::Assign {
+                        origin: Default::default(),
                         lhs: PreHirLValue::Var("y".to_string()),
                         rhs: var("x"),
                     }]
                     .into(),
                 },
-                PreHirStmt::Return(Some(var("x"))),
+                PreHirStmt::Return(Some(var("x")), Default::default()),
             ],
             ..Default::default()
         };
@@ -1403,7 +1455,7 @@ mod tests {
         ));
         assert!(matches!(
             &func.body[2],
-            PreHirStmt::Return(Some(PreHirExpr::Var(n))) if n == "x"
+            PreHirStmt::Return(Some(PreHirExpr::Var(n)), _) if n == "x"
         ));
     }
 
@@ -1414,10 +1466,12 @@ mod tests {
             return_type: int(32),
             body: vec![
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("x".to_string()),
                     rhs: PreHirExpr::Const(0, int(32)),
                 },
                 PreHirStmt::Switch {
+                    origin: Default::default(),
                     expr: PreHirExpr::Call {
                         origin: None,
                         target: "pick".to_string(),
@@ -1427,22 +1481,26 @@ mod tests {
                     cases: vec![PreHirSwitchCase {
                         values: vec![1],
                         body: vec![PreHirStmt::Assign {
+                            origin: Default::default(),
                             lhs: PreHirLValue::Var("a".to_string()),
                             rhs: var("x"),
                         }]
                         .into(),
                     }],
                     default: vec![PreHirStmt::Assign {
+                        origin: Default::default(),
                         lhs: PreHirLValue::Var("b".to_string()),
                         rhs: var("x"),
                     }]
                     .into(),
                 },
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("y".to_string()),
                     rhs: PreHirExpr::Const(7, int(32)),
                 },
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Deref {
                         ptr: Box::new(PreHirExpr::Call {
                             origin: None,
@@ -1454,7 +1512,7 @@ mod tests {
                     },
                     rhs: PreHirExpr::Const(9, int(32)),
                 },
-                PreHirStmt::Return(Some(var("y"))),
+                PreHirStmt::Return(Some(var("y")), Default::default()),
             ],
             ..Default::default()
         };
@@ -1474,7 +1532,7 @@ mod tests {
         ));
         assert!(matches!(
             func.body.last(),
-            Some(PreHirStmt::Return(Some(PreHirExpr::Var(n)))) if n == "y"
+            Some(PreHirStmt::Return(Some(PreHirExpr::Var(n)), _)) if n == "y"
         ));
     }
 
@@ -1488,24 +1546,31 @@ mod tests {
     fn frame_escape_body(call_arg: PreHirExpr) -> Vec<PreHirStmt> {
         vec![
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("frame_ptr".to_string()),
                 rhs: var("sp"),
             },
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("slot".to_string()),
                 rhs: PreHirExpr::Const(0xffff_ffff, int(32)),
             },
-            PreHirStmt::Expr(PreHirExpr::Call {
-                origin: None,
-                target: "fills_struct".to_string(),
-                args: vec![call_arg],
-                ty: int(64),
-            }),
+            PreHirStmt::Expr(
+                PreHirExpr::Call {
+                    origin: None,
+                    target: "fills_struct".to_string(),
+                    args: vec![call_arg],
+                    ty: int(64),
+                },
+                Default::default(),
+            ),
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("field".to_string()),
                 rhs: var("slot"),
             },
             PreHirStmt::If {
+                origin: Default::default(),
                 cond: PreHirExpr::Binary {
                     op: PreHirBinaryOp::SLe,
                     lhs: Box::new(PreHirExpr::Const(0, signed_int(32))),
@@ -1515,12 +1580,15 @@ mod tests {
                     }),
                     ty: NirType::Bool,
                 },
-                then_body: vec![PreHirStmt::Expr(PreHirExpr::Call {
-                    origin: None,
-                    target: "on_success".to_string(),
-                    args: vec![],
-                    ty: int(64),
-                })]
+                then_body: vec![PreHirStmt::Expr(
+                    PreHirExpr::Call {
+                        origin: None,
+                        target: "on_success".to_string(),
+                        args: vec![],
+                        ty: int(64),
+                    },
+                    Default::default(),
+                )]
                 .into(),
                 else_body: vec![].into(),
             },
@@ -1625,20 +1693,26 @@ mod tests {
             return_type: int(32),
             body: vec![
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("slot".to_string()),
                     rhs: PreHirExpr::Const(0xffff_ffff, int(32)),
                 },
                 PreHirStmt::While {
+                    origin: Default::default(),
                     cond: var("keep_going"),
-                    body: vec![PreHirStmt::Expr(PreHirExpr::Call {
-                        origin: None,
-                        target: "fills_struct".to_string(),
-                        args: vec![var("sp")],
-                        ty: int(64),
-                    })]
+                    body: vec![PreHirStmt::Expr(
+                        PreHirExpr::Call {
+                            origin: None,
+                            target: "fills_struct".to_string(),
+                            args: vec![var("sp")],
+                            ty: int(64),
+                        },
+                        Default::default(),
+                    )]
                     .into(),
                 },
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("field".to_string()),
                     rhs: var("slot"),
                 },
@@ -1696,11 +1770,12 @@ mod tests {
         body.insert(
             0,
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("reg".to_string()),
                 rhs: PreHirExpr::Const(7, int(64)),
             },
         );
-        body.push(PreHirStmt::Return(Some(var("reg"))));
+        body.push(PreHirStmt::Return(Some(var("reg")), Default::default()));
         let mut func = PreHirFunction {
             name: "test_sccp_frame_escape_keeps_temps".to_string(),
             int_param_offsets: Vec::new(),
@@ -1721,7 +1796,7 @@ mod tests {
         assert!(
             matches!(
                 func.body.last(),
-                Some(PreHirStmt::Return(Some(PreHirExpr::Const(7, _))))
+                Some(PreHirStmt::Return(Some(PreHirExpr::Const(7, _)), _))
             ),
             "a register temporary is not frame storage:\n{:#?}",
             func.body
@@ -1829,7 +1904,7 @@ fn sccp_stmt(
     let mut changed = false;
     loop {
         match stmt {
-            PreHirStmt::Assign { lhs, rhs } => {
+            PreHirStmt::Assign { lhs, rhs, .. } => {
                 if let PreHirLValue::Var(name) = lhs {
                     changed |= sccp_subst_expr(rhs, env);
                     changed |= fold_expr_hir(rhs);
@@ -1863,7 +1938,7 @@ fn sccp_stmt(
                 }
                 break;
             }
-            PreHirStmt::Expr(expr) | PreHirStmt::Return(Some(expr)) => {
+            PreHirStmt::Expr(expr, _) | PreHirStmt::Return(Some(expr), _) => {
                 changed |= sccp_subst_expr(expr, env);
                 changed |= fold_expr_hir(expr);
                 kill_locals_with_address_taken_in_calls(expr, env, address_aliases);
@@ -1883,6 +1958,7 @@ fn sccp_stmt(
                 cond,
                 then_body,
                 else_body,
+                ..
             } => {
                 let pre = env.clone();
                 changed |= sccp_subst_expr(cond, &pre);
@@ -1949,7 +2025,7 @@ fn sccp_stmt(
                 }
                 break;
             }
-            PreHirStmt::While { cond, body } => {
+            PreHirStmt::While { cond, body, .. } => {
                 let pre = env.clone();
                 let mut modified = loop_variant_vars(body, all_xvars, address_aliases);
                 collect_call_escaped_vars_in_expr(cond, address_aliases, &mut modified);
@@ -1968,7 +2044,7 @@ fn sccp_stmt(
                 *env = env_without_vars(&pre, &modified, address_aliases);
                 break;
             }
-            PreHirStmt::DoWhile { body, cond } => {
+            PreHirStmt::DoWhile { body, cond, .. } => {
                 let pre = env.clone();
                 let mut modified = loop_variant_vars(body, all_xvars, address_aliases);
                 collect_call_escaped_vars_in_expr(cond, address_aliases, &mut modified);
@@ -1991,6 +2067,7 @@ fn sccp_stmt(
                 cond,
                 update,
                 body,
+                ..
             } => {
                 if let Some(i) = init.as_mut() {
                     changed |= sccp_stmt(i, env, goto_targets, all_xvars, address_aliases);
@@ -2032,6 +2109,7 @@ fn sccp_stmt(
                 expr,
                 cases,
                 default,
+                ..
             } => {
                 let pre = env.clone();
                 changed |= sccp_subst_expr(expr, &pre);
@@ -2100,7 +2178,7 @@ fn sccp_stmt(
                 }
                 break;
             }
-            PreHirStmt::Return(None)
+            PreHirStmt::Return(None, _)
             | PreHirStmt::Break
             | PreHirStmt::Continue
             | PreHirStmt::Goto(_) => {
@@ -2120,14 +2198,14 @@ fn collect_xvars_in_stmts(stmts: &[PreHirStmt], out: &mut HashSet<String>) {
 
 fn collect_xvars_in_stmt(stmt: &PreHirStmt, out: &mut HashSet<String>) {
     match stmt {
-        PreHirStmt::Assign { lhs, rhs } => {
+        PreHirStmt::Assign { lhs, rhs, .. } => {
             collect_xvars_in_lvalue(lhs, out);
             collect_xvars_in_expr(rhs, out);
         }
         PreHirStmt::VaStart { va_list, .. } => {
             collect_xvars_in_expr(va_list, out);
         }
-        PreHirStmt::Expr(expr) | PreHirStmt::Return(Some(expr)) => {
+        PreHirStmt::Expr(expr, _) | PreHirStmt::Return(Some(expr), _) => {
             collect_xvars_in_expr(expr, out);
         }
         PreHirStmt::Block(body)
@@ -2140,6 +2218,7 @@ fn collect_xvars_in_stmt(stmt: &PreHirStmt, out: &mut HashSet<String>) {
             cond,
             update,
             body,
+            ..
         } => {
             if let Some(s) = init {
                 collect_xvars_in_stmt(s, out);
@@ -2156,6 +2235,7 @@ fn collect_xvars_in_stmt(stmt: &PreHirStmt, out: &mut HashSet<String>) {
             cond,
             then_body,
             else_body,
+            ..
         } => {
             collect_xvars_in_expr(cond, out);
             collect_xvars_in_stmts(then_body, out);
@@ -2165,6 +2245,7 @@ fn collect_xvars_in_stmt(stmt: &PreHirStmt, out: &mut HashSet<String>) {
             expr,
             cases,
             default,
+            ..
         } => {
             collect_xvars_in_expr(expr, out);
             for case in cases {

@@ -24,6 +24,7 @@ fn find_pointer_end_assignment_before(
             PreHirStmt::Assign {
                 lhs: PreHirLValue::Var(name),
                 rhs,
+                ..
             } if name == end => {
                 let mut found_count_expr = None;
                 if let PreHirExpr::Binary {
@@ -48,6 +49,7 @@ fn find_pointer_end_assignment_before(
                         if let PreHirStmt::Assign {
                             lhs: PreHirLValue::Var(v),
                             rhs: val,
+                            ..
                         } = &stmts[backtrack]
                         {
                             if count_var_uses(&expr, v) > 0 {
@@ -62,7 +64,7 @@ fn find_pointer_end_assignment_before(
                                 | PreHirStmt::For { .. }
                                 | PreHirStmt::Switch { .. }
                                 | PreHirStmt::Block(_)
-                                | PreHirStmt::Return(_)
+                                | PreHirStmt::Return(_, _)
                                 | PreHirStmt::Break
                                 | PreHirStmt::Continue
                         ) {
@@ -79,8 +81,8 @@ fn find_pointer_end_assignment_before(
             | PreHirStmt::DoWhile { .. }
             | PreHirStmt::For { .. }
             | PreHirStmt::Switch { .. }
-            | PreHirStmt::Expr(_)
-            | PreHirStmt::Return(_)
+            | PreHirStmt::Expr(_, _)
+            | PreHirStmt::Return(_, _)
             | PreHirStmt::Break
             | PreHirStmt::Continue => break,
             PreHirStmt::If { .. } | PreHirStmt::Assign { .. } | PreHirStmt::VaStart { .. } => {}
@@ -124,6 +126,7 @@ fn positive_count_entry_guard_cmp(
             cond,
             then_body,
             else_body,
+            ..
         } = stmt
         else {
             return None;
@@ -133,7 +136,7 @@ fn positive_count_entry_guard_cmp(
         }
         let exits_before_loop = single_goto_target(then_body)
             .is_some_and(|label| after_labels.contains(label))
-            || matches!(then_body.as_slice(), [PreHirStmt::Return(Some(expr))] if is_zero(expr));
+            || matches!(then_body.as_slice(), [PreHirStmt::Return(Some(expr), _)] if is_zero(expr));
         if exits_before_loop {
             positive_count_loop_cmp(cond, count)
         } else {
@@ -169,6 +172,7 @@ fn is_cursor_increment_by_one(stmt: &PreHirStmt, cursor: &str) -> bool {
     let PreHirStmt::Assign {
         lhs: PreHirLValue::Var(lhs),
         rhs,
+        ..
     } = stmt
     else {
         return false;
@@ -256,7 +260,7 @@ pub(super) fn try_guarded_dowhile_pointer_iv_upgrade(
     active_guards: &[PreHirExpr],
 ) -> bool {
     let (cond, body) = {
-        let PreHirStmt::DoWhile { cond, body } = &stmts[loop_idx] else {
+        let PreHirStmt::DoWhile { cond, body, .. } = &stmts[loop_idx] else {
             return false;
         };
         (cond.clone(), body.clone())
@@ -317,6 +321,7 @@ pub(super) fn try_guarded_dowhile_pointer_iv_upgrade(
             initializer: None,
         });
         let init_stmt = PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var(index_name.clone()),
             rhs: PreHirExpr::Const(0, index_ty.clone()),
         };
@@ -327,6 +332,7 @@ pub(super) fn try_guarded_dowhile_pointer_iv_upgrade(
             ty: NirType::Bool,
         };
         let update_stmt = PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var(index_name.clone()),
             rhs: PreHirExpr::Binary {
                 op: PreHirBinaryOp::Add,
@@ -336,6 +342,7 @@ pub(super) fn try_guarded_dowhile_pointer_iv_upgrade(
             },
         };
         stmts[loop_idx] = PreHirStmt::For {
+            origin: stmts[loop_idx].origin(),
             init: Some(Box::new(init_stmt)),
             cond: Some(cond),
             update: Some(Box::new(update_stmt)),
@@ -348,6 +355,7 @@ pub(super) fn try_guarded_dowhile_pointer_iv_upgrade(
     }
 
     stmts[loop_idx] = PreHirStmt::For {
+        origin: stmts[loop_idx].origin(),
         init: None,
         cond: Some(cond),
         update: Some(Box::new(update_stmt)),

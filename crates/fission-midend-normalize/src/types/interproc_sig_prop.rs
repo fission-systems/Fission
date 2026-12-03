@@ -247,7 +247,7 @@ fn scan_stmts(
     for stmt in body {
         match stmt {
             PreHirStmt::Assign { rhs, .. } => scan_expr(rhs, arity_map, summary_map),
-            PreHirStmt::Expr(e) => scan_expr(e, arity_map, summary_map),
+            PreHirStmt::Expr(e, _) => scan_expr(e, arity_map, summary_map),
             PreHirStmt::Block(stmts)
             | PreHirStmt::While { body: stmts, .. }
             | PreHirStmt::DoWhile { body: stmts, .. }
@@ -256,6 +256,7 @@ fn scan_stmts(
                 expr,
                 cases,
                 default,
+                ..
             } => {
                 scan_expr(expr, arity_map, summary_map);
                 for c in cases {
@@ -267,12 +268,13 @@ fn scan_stmts(
                 cond,
                 then_body,
                 else_body,
+                ..
             } => {
                 scan_expr(cond, arity_map, summary_map);
                 scan_stmts(then_body, arity_map, summary_map);
                 scan_stmts(else_body, arity_map, summary_map);
             }
-            PreHirStmt::Return(Some(e)) => scan_expr(e, arity_map, summary_map),
+            PreHirStmt::Return(Some(e), _) => scan_expr(e, arity_map, summary_map),
             _ => {}
         }
     }
@@ -455,12 +457,15 @@ mod tests {
             locals: vec![],
             return_type: NirType::Unknown,
             surface_return_type_name: None,
-            body: vec![PreHirStmt::Expr(PreHirExpr::Call {
-                origin: None,
-                target: "FUN_0x140001000".to_string(),
-                args: vec![],
-                ty: NirType::Unknown,
-            })],
+            body: vec![PreHirStmt::Expr(
+                PreHirExpr::Call {
+                    origin: None,
+                    target: "FUN_0x140001000".to_string(),
+                    args: vec![],
+                    ty: NirType::Unknown,
+                },
+                Default::default(),
+            )],
             calling_convention: CallingConvention::default(),
             is_64bit: true,
             is_big_endian: false,
@@ -485,12 +490,15 @@ mod tests {
             locals: vec![],
             return_type: NirType::Unknown,
             surface_return_type_name: None,
-            body: vec![PreHirStmt::Return(Some(PreHirExpr::Call {
-                origin: None,
-                target: "sub_140010000".to_string(),
-                args: vec![PreHirExpr::Var("param_1".to_string())],
-                ty: NirType::Unknown,
-            }))],
+            body: vec![PreHirStmt::Return(
+                Some(PreHirExpr::Call {
+                    origin: None,
+                    target: "sub_140010000".to_string(),
+                    args: vec![PreHirExpr::Var("param_1".to_string())],
+                    ty: NirType::Unknown,
+                }),
+                Default::default(),
+            )],
             calling_convention: CallingConvention::default(),
             is_64bit: true,
             is_big_endian: false,

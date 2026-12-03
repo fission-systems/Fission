@@ -15,6 +15,7 @@ fn collect_bitop_lhs_vars_stmt(stmt: &PreHirStmt, out: &mut HashSet<String>) {
         PreHirStmt::Assign {
             lhs: PreHirLValue::Var(name),
             rhs,
+            ..
         } => {
             if rhs_is_integer_bitop(rhs) {
                 out.insert(name.clone());

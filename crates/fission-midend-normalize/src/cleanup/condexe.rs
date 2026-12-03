@@ -48,11 +48,13 @@ fn fold_sequential_siblings(stmts: &mut Vec<PreHirStmt>, address_taken: &HashSet
                     cond: cond1,
                     then_body: then1,
                     else_body: else1,
+                    ..
                 }),
                 Some(PreHirStmt::If {
                     cond: cond2,
                     then_body: then2,
                     else_body: else2,
+                    ..
                 }),
             ) = (stmts.get(idx), stmts.get(idx + 1))
             {
@@ -95,12 +97,15 @@ fn fold_sequential_siblings(stmts: &mut Vec<PreHirStmt>, address_taken: &HashSet
             } = stmts.remove(idx)
             {
                 if let PreHirStmt::If {
-                    then_body: then2, ..
+                    then_body: then2,
+                    origin,
+                    ..
                 } = stmts.remove(idx)
                 {
                     std::rc::Rc::<Vec<PreHirStmt>>::make_mut(&mut then1)
                         .extend(std::rc::Rc::unwrap_or_clone(then2));
                     let merged_if = PreHirStmt::If {
+                        origin,
                         cond: cond1,
                         then_body: then1,
                         else_body: Vec::new().into(),
@@ -212,6 +217,7 @@ fn fold_conditions(
                     cond,
                     then_body,
                     else_body,
+                    ..
                 } = &mut stmts[idx]
                 {
                     // A condition that calls something may mutate memory and may
@@ -263,7 +269,7 @@ fn fold_conditions(
                         address_taken,
                     );
                 }
-                PreHirStmt::While { cond, body } | PreHirStmt::DoWhile { cond, body } => {
+                PreHirStmt::While { cond, body, .. } | PreHirStmt::DoWhile { cond, body, .. } => {
                     let mut assigned_in_body = HashSet::default();
                     for s in body.iter() {
                         get_assigned_vars_in_stmt(s, &mut assigned_in_body);
@@ -299,6 +305,7 @@ fn fold_conditions(
                     cond,
                     update,
                     body,
+                    ..
                 } => {
                     let mut assigned = HashSet::default();
                     if let Some(i) = init {
@@ -343,6 +350,7 @@ fn fold_conditions(
                     expr,
                     cases,
                     default,
+                    ..
                 } => {
                     let mut base_true = true_conds.clone();
                     let mut base_false = false_conds.clone();
@@ -505,18 +513,20 @@ pub(crate) fn stmt_may_write_memory(stmt: &PreHirStmt) -> bool {
         PreHirStmt::Assign {
             lhs: PreHirLValue::Var(_),
             rhs,
+            ..
         } => expr_has_side_effects(rhs),
         PreHirStmt::Label(_)
         | PreHirStmt::Goto(_)
         | PreHirStmt::Break
         | PreHirStmt::Continue
-        | PreHirStmt::Return(None) => false,
-        PreHirStmt::Return(Some(expr)) => expr_has_side_effects(expr),
+        | PreHirStmt::Return(None, _) => false,
+        PreHirStmt::Return(Some(expr), _) => expr_has_side_effects(expr),
         PreHirStmt::Block(body) => body.iter().any(stmt_may_write_memory),
         PreHirStmt::If {
             cond,
             then_body,
             else_body,
+            ..
         } => {
             expr_has_side_effects(cond)
                 || then_body.iter().any(stmt_may_write_memory)
@@ -855,7 +865,7 @@ fn find_safe_single_phi_use(
                 return use_offset;
             }
             if let Some(found) = use_offset {
-                if matches!(stmt, PreHirStmt::Return(_)) {
+                if matches!(stmt, PreHirStmt::Return(_, _)) {
                     return Some(found);
                 }
                 if stmt_has_nonlocal_jump_or_label(stmt) {
@@ -869,7 +879,7 @@ fn find_safe_single_phi_use(
                     | PreHirStmt::Goto(_)
                     | PreHirStmt::Break
                     | PreHirStmt::Continue
-                    | PreHirStmt::Return(_)
+                    | PreHirStmt::Return(_, _)
                     | PreHirStmt::While { .. }
                     | PreHirStmt::DoWhile { .. }
                     | PreHirStmt::For { .. }
@@ -902,8 +912,8 @@ fn find_safe_single_phi_use(
                 }
                 true
             }
-            PreHirStmt::Return(Some(_)) => return Some(k),
-            PreHirStmt::Expr(_) | PreHirStmt::VaStart { .. } => true,
+            PreHirStmt::Return(Some(_), _) => return Some(k),
+            PreHirStmt::Expr(_, _) | PreHirStmt::VaStart { .. } => true,
             PreHirStmt::If {
                 then_body,
                 else_body,
@@ -950,6 +960,7 @@ fn extract_diamond_phi(stmt: &PreHirStmt) -> Option<(PreHirExpr, String, PreHirE
         cond,
         then_body,
         else_body,
+        ..
     } = stmt
     else {
         return None;
@@ -982,7 +993,7 @@ fn extract_diamond_phi(stmt: &PreHirStmt) -> Option<(PreHirExpr, String, PreHirE
 /// Extracts `(var_name, rhs_expr)` from a simple `var = expr` assignment.
 /// Returns `None` if the LHS is not a simple variable or if the stmt is not an assign.
 fn extract_simple_assign(stmt: &PreHirStmt) -> Option<(String, &PreHirExpr)> {
-    let PreHirStmt::Assign { lhs, rhs } = stmt else {
+    let PreHirStmt::Assign { lhs, rhs, .. } = stmt else {
         return None;
     };
     let PreHirLValue::Var(name) = lhs else {
@@ -994,16 +1005,17 @@ fn extract_simple_assign(stmt: &PreHirStmt) -> Option<(String, &PreHirExpr)> {
 /// Counts expression reads of `var_name` inside `stmt`.
 fn count_var_uses_in_stmt(stmt: &PreHirStmt, var_name: &str) -> usize {
     match stmt {
-        PreHirStmt::Assign { lhs, rhs } => {
+        PreHirStmt::Assign { lhs, rhs, .. } => {
             count_var_uses_in_lvalue(lhs, var_name) + count_var_uses_in_expr(rhs, var_name)
         }
         PreHirStmt::VaStart { va_list, .. } => count_var_uses_in_expr(va_list, var_name),
-        PreHirStmt::Return(Some(expr)) => count_var_uses_in_expr(expr, var_name),
-        PreHirStmt::Return(None) => 0,
+        PreHirStmt::Return(Some(expr), _) => count_var_uses_in_expr(expr, var_name),
+        PreHirStmt::Return(None, _) => 0,
         PreHirStmt::If {
             cond,
             then_body,
             else_body,
+            ..
         } => {
             count_var_uses_in_expr(cond, var_name)
                 + then_body
@@ -1015,7 +1027,7 @@ fn count_var_uses_in_stmt(stmt: &PreHirStmt, var_name: &str) -> usize {
                     .map(|s| count_var_uses_in_stmt(s, var_name))
                     .sum::<usize>()
         }
-        PreHirStmt::While { cond, body } | PreHirStmt::DoWhile { cond, body } => {
+        PreHirStmt::While { cond, body, .. } | PreHirStmt::DoWhile { cond, body, .. } => {
             count_var_uses_in_expr(cond, var_name)
                 + body
                     .iter()
@@ -1027,6 +1039,7 @@ fn count_var_uses_in_stmt(stmt: &PreHirStmt, var_name: &str) -> usize {
             cond,
             update,
             body,
+            ..
         } => {
             init.as_ref()
                 .map_or(0, |s| count_var_uses_in_stmt(s, var_name))
@@ -1045,11 +1058,12 @@ fn count_var_uses_in_stmt(stmt: &PreHirStmt, var_name: &str) -> usize {
             .iter()
             .map(|s| count_var_uses_in_stmt(s, var_name))
             .sum::<usize>(),
-        PreHirStmt::Expr(expr) => count_var_uses_in_expr(expr, var_name),
+        PreHirStmt::Expr(expr, _) => count_var_uses_in_expr(expr, var_name),
         PreHirStmt::Switch {
             expr,
             cases,
             default,
+            ..
         } => {
             count_var_uses_in_expr(expr, var_name)
                 + cases
@@ -1125,7 +1139,7 @@ fn count_var_uses_in_expr(expr: &PreHirExpr, var_name: &str) -> usize {
 fn collect_address_taken_in_stmts(stmts: &[PreHirStmt], out: &mut HashSet<String>) {
     for stmt in stmts {
         match stmt {
-            PreHirStmt::Assign { lhs, rhs } => {
+            PreHirStmt::Assign { lhs, rhs, .. } => {
                 match lhs {
                     PreHirLValue::Var(_) => {}
                     PreHirLValue::Deref { ptr, .. } => collect_address_taken_in_expr(ptr, out),
@@ -1140,7 +1154,7 @@ fn collect_address_taken_in_stmts(stmts: &[PreHirStmt], out: &mut HashSet<String
                 collect_address_taken_in_expr(rhs, out);
             }
             PreHirStmt::VaStart { va_list, .. } => collect_address_taken_in_expr(va_list, out),
-            PreHirStmt::Return(Some(expr)) | PreHirStmt::Expr(expr) => {
+            PreHirStmt::Return(Some(expr), _) | PreHirStmt::Expr(expr, _) => {
                 collect_address_taken_in_expr(expr, out);
             }
             PreHirStmt::Block(body)
@@ -1155,6 +1169,7 @@ fn collect_address_taken_in_stmts(stmts: &[PreHirStmt], out: &mut HashSet<String
                 cond,
                 then_body,
                 else_body,
+                ..
             } => {
                 collect_address_taken_in_expr(cond, out);
                 collect_address_taken_in_stmts(then_body, out);
@@ -1165,6 +1180,7 @@ fn collect_address_taken_in_stmts(stmts: &[PreHirStmt], out: &mut HashSet<String
                 cond,
                 update,
                 body,
+                ..
             } => {
                 if let Some(s) = init {
                     collect_address_taken_in_stmts(std::slice::from_ref(s.as_ref()), out);
@@ -1181,6 +1197,7 @@ fn collect_address_taken_in_stmts(stmts: &[PreHirStmt], out: &mut HashSet<String
                 expr,
                 cases,
                 default,
+                ..
             } => {
                 collect_address_taken_in_expr(expr, out);
                 for case in cases {
@@ -1188,7 +1205,7 @@ fn collect_address_taken_in_stmts(stmts: &[PreHirStmt], out: &mut HashSet<String
                 }
                 collect_address_taken_in_stmts(default, out);
             }
-            PreHirStmt::Return(None)
+            PreHirStmt::Return(None, _)
             | PreHirStmt::Label(_)
             | PreHirStmt::Goto(_)
             | PreHirStmt::Break
@@ -1266,14 +1283,15 @@ fn stmt_has_nonlocal_jump_or_label(stmt: &PreHirStmt) -> bool {
 
 fn stmt_contains_call(stmt: &PreHirStmt) -> bool {
     match stmt {
-        PreHirStmt::Assign { lhs, rhs } => lvalue_contains_call(lhs) || expr_contains_call(rhs),
+        PreHirStmt::Assign { lhs, rhs, .. } => lvalue_contains_call(lhs) || expr_contains_call(rhs),
         PreHirStmt::VaStart { va_list, .. } => expr_contains_call(va_list),
-        PreHirStmt::Return(Some(expr)) | PreHirStmt::Expr(expr) => expr_contains_call(expr),
+        PreHirStmt::Return(Some(expr), _) | PreHirStmt::Expr(expr, _) => expr_contains_call(expr),
         PreHirStmt::Block(body) => body.iter().any(stmt_contains_call),
         PreHirStmt::If {
             cond,
             then_body,
             else_body,
+            ..
         } => {
             expr_contains_call(cond)
                 || then_body.iter().any(stmt_contains_call)
@@ -1283,12 +1301,13 @@ fn stmt_contains_call(stmt: &PreHirStmt) -> bool {
             expr,
             cases,
             default,
+            ..
         } => {
             expr_contains_call(expr)
                 || cases.iter().any(|c| c.body.iter().any(stmt_contains_call))
                 || default.iter().any(stmt_contains_call)
         }
-        PreHirStmt::While { cond, body } | PreHirStmt::DoWhile { cond, body } => {
+        PreHirStmt::While { cond, body, .. } | PreHirStmt::DoWhile { cond, body, .. } => {
             expr_contains_call(cond) || body.iter().any(stmt_contains_call)
         }
         PreHirStmt::For {
@@ -1296,6 +1315,7 @@ fn stmt_contains_call(stmt: &PreHirStmt) -> bool {
             cond,
             update,
             body,
+            ..
         } => {
             init.as_deref().is_some_and(stmt_contains_call)
                 || cond.as_ref().is_some_and(expr_contains_call)
@@ -1349,20 +1369,21 @@ fn expr_contains_call(expr: &PreHirExpr) -> bool {
 /// Replaces all reads of `var_name` in `stmt` with `replacement`.
 fn replace_var_in_stmt(stmt: &mut PreHirStmt, var_name: &str, replacement: &PreHirExpr) {
     match stmt {
-        PreHirStmt::Assign { lhs, rhs } => {
+        PreHirStmt::Assign { lhs, rhs, .. } => {
             replace_var_in_lvalue(lhs, var_name, replacement);
             replace_var_in_expr(rhs, var_name, replacement);
         }
         PreHirStmt::VaStart { va_list, .. } => {
             replace_var_in_expr(va_list, var_name, replacement);
         }
-        PreHirStmt::Return(Some(expr)) => {
+        PreHirStmt::Return(Some(expr), _) => {
             replace_var_in_expr(expr, var_name, replacement);
         }
         PreHirStmt::If {
             cond,
             then_body,
             else_body,
+            ..
         } => {
             replace_var_in_expr(cond, var_name, replacement);
             for s in std::rc::Rc::<Vec<PreHirStmt>>::make_mut(then_body).iter_mut() {
@@ -1372,7 +1393,7 @@ fn replace_var_in_stmt(stmt: &mut PreHirStmt, var_name: &str, replacement: &PreH
                 replace_var_in_stmt(s, var_name, replacement);
             }
         }
-        PreHirStmt::While { cond, body } | PreHirStmt::DoWhile { cond, body } => {
+        PreHirStmt::While { cond, body, .. } | PreHirStmt::DoWhile { cond, body, .. } => {
             replace_var_in_expr(cond, var_name, replacement);
             for s in std::rc::Rc::<Vec<PreHirStmt>>::make_mut(body).iter_mut() {
                 replace_var_in_stmt(s, var_name, replacement);
@@ -1383,6 +1404,7 @@ fn replace_var_in_stmt(stmt: &mut PreHirStmt, var_name: &str, replacement: &PreH
             cond,
             update,
             body,
+            ..
         } => {
             if let Some(s) = init {
                 replace_var_in_stmt(s, var_name, replacement);
@@ -1402,13 +1424,14 @@ fn replace_var_in_stmt(stmt: &mut PreHirStmt, var_name: &str, replacement: &PreH
                 replace_var_in_stmt(s, var_name, replacement);
             }
         }
-        PreHirStmt::Expr(expr) => {
+        PreHirStmt::Expr(expr, _) => {
             replace_var_in_expr(expr, var_name, replacement);
         }
         PreHirStmt::Switch {
             expr,
             cases,
             default,
+            ..
         } => {
             replace_var_in_expr(expr, var_name, replacement);
             for case in cases.iter_mut() {

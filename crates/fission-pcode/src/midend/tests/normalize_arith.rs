@@ -110,7 +110,7 @@ fn signed_mod_idiom_recognition_collapses_to_percent() {
             signed: true,
         },
     };
-    let mut stmt = PreHirStmt::Return(Some(expr));
+    let mut stmt = PreHirStmt::Return(Some(expr), Default::default());
     normalize_stmt(&mut stmt);
     let rendered = print_dir_stmt(&stmt);
     assert_eq!(rendered, "return param_1 % 2;");
@@ -119,45 +119,58 @@ fn signed_mod_idiom_recognition_collapses_to_percent() {
 #[test]
 fn signed_mod_idiom_with_invalid_shift_does_not_panic() {
     let base = PreHirExpr::Var("param_1".to_string());
-    let mut stmt = PreHirStmt::Return(Some(PreHirExpr::Binary {
-        op: PreHirBinaryOp::Sub,
-        lhs: Box::new(base.clone()),
-        rhs: Box::new(PreHirExpr::Binary {
-            op: PreHirBinaryOp::Shl,
-            lhs: Box::new(PreHirExpr::Binary {
-                op: PreHirBinaryOp::Sar,
+    let mut stmt = PreHirStmt::Return(
+        Some(PreHirExpr::Binary {
+            op: PreHirBinaryOp::Sub,
+            lhs: Box::new(base.clone()),
+            rhs: Box::new(PreHirExpr::Binary {
+                op: PreHirBinaryOp::Shl,
                 lhs: Box::new(PreHirExpr::Binary {
-                    op: PreHirBinaryOp::Add,
-                    lhs: Box::new(base.clone()),
-                    rhs: Box::new(PreHirExpr::Binary {
-                        op: PreHirBinaryOp::And,
-                        lhs: Box::new(PreHirExpr::Binary {
-                            op: PreHirBinaryOp::Shr,
-                            lhs: Box::new(base.clone()),
-                            rhs: Box::new(PreHirExpr::Const(
-                                63,
-                                NirType::Int {
+                    op: PreHirBinaryOp::Sar,
+                    lhs: Box::new(PreHirExpr::Binary {
+                        op: PreHirBinaryOp::Add,
+                        lhs: Box::new(base.clone()),
+                        rhs: Box::new(PreHirExpr::Binary {
+                            op: PreHirBinaryOp::And,
+                            lhs: Box::new(PreHirExpr::Binary {
+                                op: PreHirBinaryOp::Shr,
+                                lhs: Box::new(base.clone()),
+                                rhs: Box::new(PreHirExpr::Const(
+                                    63,
+                                    NirType::Int {
+                                        bits: 64,
+                                        signed: false,
+                                    },
+                                )),
+                                ty: NirType::Int {
                                     bits: 64,
                                     signed: false,
+                                },
+                            }),
+                            rhs: Box::new(PreHirExpr::Const(
+                                0,
+                                NirType::Int {
+                                    bits: 64,
+                                    signed: true,
                                 },
                             )),
                             ty: NirType::Int {
                                 bits: 64,
-                                signed: false,
-                            },
-                        }),
-                        rhs: Box::new(PreHirExpr::Const(
-                            0,
-                            NirType::Int {
-                                bits: 64,
                                 signed: true,
                             },
-                        )),
+                        }),
                         ty: NirType::Int {
                             bits: 64,
                             signed: true,
                         },
                     }),
+                    rhs: Box::new(PreHirExpr::Const(
+                        -1,
+                        NirType::Int {
+                            bits: 64,
+                            signed: true,
+                        },
+                    )),
                     ty: NirType::Int {
                         bits: 64,
                         signed: true,
@@ -175,107 +188,109 @@ fn signed_mod_idiom_with_invalid_shift_does_not_panic() {
                     signed: true,
                 },
             }),
-            rhs: Box::new(PreHirExpr::Const(
-                -1,
-                NirType::Int {
-                    bits: 64,
-                    signed: true,
-                },
-            )),
             ty: NirType::Int {
                 bits: 64,
                 signed: true,
             },
         }),
-        ty: NirType::Int {
-            bits: 64,
-            signed: true,
-        },
-    }));
+        Default::default(),
+    );
     normalize_stmt(&mut stmt);
     assert!(print_dir_stmt(&stmt).contains("<< -1"));
 }
 
 #[test]
 fn unsigned_mod_mask_recognition_collapses_to_percent() {
-    let mut stmt = PreHirStmt::Return(Some(PreHirExpr::Binary {
-        op: PreHirBinaryOp::And,
-        lhs: Box::new(PreHirExpr::Var("uVar1".to_string())),
-        rhs: Box::new(PreHirExpr::Const(
-            3,
-            NirType::Int {
+    let mut stmt = PreHirStmt::Return(
+        Some(PreHirExpr::Binary {
+            op: PreHirBinaryOp::And,
+            lhs: Box::new(PreHirExpr::Var("uVar1".to_string())),
+            rhs: Box::new(PreHirExpr::Const(
+                3,
+                NirType::Int {
+                    bits: 32,
+                    signed: false,
+                },
+            )),
+            ty: NirType::Int {
                 bits: 32,
                 signed: false,
             },
-        )),
-        ty: NirType::Int {
-            bits: 32,
-            signed: false,
-        },
-    }));
+        }),
+        Default::default(),
+    );
     normalize_stmt(&mut stmt);
     assert_eq!(print_dir_stmt(&stmt), "return uVar1 % 4;");
 }
 
 #[test]
 fn unsigned_div_shift_recognition_collapses_to_div() {
-    let mut stmt = PreHirStmt::Return(Some(PreHirExpr::Binary {
-        op: PreHirBinaryOp::Shr,
-        lhs: Box::new(PreHirExpr::Var("uVar1".to_string())),
-        rhs: Box::new(PreHirExpr::Const(
-            2,
-            NirType::Int {
+    let mut stmt = PreHirStmt::Return(
+        Some(PreHirExpr::Binary {
+            op: PreHirBinaryOp::Shr,
+            lhs: Box::new(PreHirExpr::Var("uVar1".to_string())),
+            rhs: Box::new(PreHirExpr::Const(
+                2,
+                NirType::Int {
+                    bits: 32,
+                    signed: false,
+                },
+            )),
+            ty: NirType::Int {
                 bits: 32,
                 signed: false,
             },
-        )),
-        ty: NirType::Int {
-            bits: 32,
-            signed: false,
-        },
-    }));
+        }),
+        Default::default(),
+    );
     normalize_stmt(&mut stmt);
     assert_eq!(print_dir_stmt(&stmt), "return uVar1 / 4;");
 }
 
 #[test]
 fn arithmetic_identity_removes_div_by_one() {
-    let mut stmt = PreHirStmt::Return(Some(PreHirExpr::Binary {
-        op: PreHirBinaryOp::Div,
-        lhs: Box::new(PreHirExpr::Var("uVar1".to_string())),
-        rhs: Box::new(PreHirExpr::Const(
-            1,
-            NirType::Int {
+    let mut stmt = PreHirStmt::Return(
+        Some(PreHirExpr::Binary {
+            op: PreHirBinaryOp::Div,
+            lhs: Box::new(PreHirExpr::Var("uVar1".to_string())),
+            rhs: Box::new(PreHirExpr::Const(
+                1,
+                NirType::Int {
+                    bits: 32,
+                    signed: false,
+                },
+            )),
+            ty: NirType::Int {
                 bits: 32,
                 signed: false,
             },
-        )),
-        ty: NirType::Int {
-            bits: 32,
-            signed: false,
-        },
-    }));
+        }),
+        Default::default(),
+    );
     normalize_stmt(&mut stmt);
     assert_eq!(print_dir_stmt(&stmt), "return uVar1;");
 }
 
 #[test]
 fn arithmetic_identity_collapses_mod_by_one_to_zero() {
-    let mut stmt = PreHirStmt::Return(Some(PreHirExpr::Binary {
-        op: PreHirBinaryOp::Mod,
-        lhs: Box::new(PreHirExpr::Var("uVar1".to_string())),
-        rhs: Box::new(PreHirExpr::Const(
-            1,
-            NirType::Int {
+    let mut stmt = PreHirStmt::Return(
+        Some(PreHirExpr::Binary {
+            op: PreHirBinaryOp::Mod,
+            lhs: Box::new(PreHirExpr::Var("uVar1".to_string())),
+            rhs: Box::new(PreHirExpr::Const(
+                1,
+                NirType::Int {
+                    bits: 32,
+                    signed: false,
+                },
+            )),
+            ty: NirType::Int {
                 bits: 32,
                 signed: false,
             },
-        )),
-        ty: NirType::Int {
-            bits: 32,
-            signed: false,
-        },
-    }));
+        }),
+        Default::default(),
+    );
     normalize_stmt(&mut stmt);
     assert_eq!(print_dir_stmt(&stmt), "return 0;");
 }
@@ -283,18 +298,31 @@ fn arithmetic_identity_collapses_mod_by_one_to_zero() {
 #[test]
 fn signed_div_idiom_recognition_collapses_to_slash() {
     let base = PreHirExpr::Var("param_1".to_string());
-    let mut stmt = PreHirStmt::Return(Some(PreHirExpr::Binary {
-        op: PreHirBinaryOp::Sar,
-        lhs: Box::new(PreHirExpr::Binary {
-            op: PreHirBinaryOp::Add,
-            lhs: Box::new(base.clone()),
-            rhs: Box::new(PreHirExpr::Binary {
-                op: PreHirBinaryOp::And,
-                lhs: Box::new(PreHirExpr::Binary {
-                    op: PreHirBinaryOp::Shr,
-                    lhs: Box::new(base.clone()),
+    let mut stmt = PreHirStmt::Return(
+        Some(PreHirExpr::Binary {
+            op: PreHirBinaryOp::Sar,
+            lhs: Box::new(PreHirExpr::Binary {
+                op: PreHirBinaryOp::Add,
+                lhs: Box::new(base.clone()),
+                rhs: Box::new(PreHirExpr::Binary {
+                    op: PreHirBinaryOp::And,
+                    lhs: Box::new(PreHirExpr::Binary {
+                        op: PreHirBinaryOp::Shr,
+                        lhs: Box::new(base.clone()),
+                        rhs: Box::new(PreHirExpr::Const(
+                            63,
+                            NirType::Int {
+                                bits: 64,
+                                signed: false,
+                            },
+                        )),
+                        ty: NirType::Int {
+                            bits: 64,
+                            signed: false,
+                        },
+                    }),
                     rhs: Box::new(PreHirExpr::Const(
-                        63,
+                        1,
                         NirType::Int {
                             bits: 64,
                             signed: false,
@@ -302,11 +330,45 @@ fn signed_div_idiom_recognition_collapses_to_slash() {
                     )),
                     ty: NirType::Int {
                         bits: 64,
-                        signed: false,
+                        signed: true,
                     },
                 }),
+                ty: NirType::Int {
+                    bits: 64,
+                    signed: true,
+                },
+            }),
+            rhs: Box::new(PreHirExpr::Const(
+                1,
+                NirType::Int {
+                    bits: 64,
+                    signed: false,
+                },
+            )),
+            ty: NirType::Int {
+                bits: 64,
+                signed: true,
+            },
+        }),
+        Default::default(),
+    );
+    normalize_stmt(&mut stmt);
+    assert_eq!(print_dir_stmt(&stmt), "return param_1 / 2;");
+}
+
+#[test]
+fn high_part_extract_canonicalizes_to_shift_and_cast() {
+    let mut stmt = PreHirStmt::Return(
+        Some(PreHirExpr::Cast {
+            ty: NirType::Int {
+                bits: 32,
+                signed: false,
+            },
+            expr: Box::new(PreHirExpr::Binary {
+                op: PreHirBinaryOp::Shr,
+                lhs: Box::new(PreHirExpr::Var("wide".to_string())),
                 rhs: Box::new(PreHirExpr::Const(
-                    1,
+                    32,
                     NirType::Int {
                         bits: 64,
                         signed: false,
@@ -314,53 +376,12 @@ fn signed_div_idiom_recognition_collapses_to_slash() {
                 )),
                 ty: NirType::Int {
                     bits: 64,
-                    signed: true,
-                },
-            }),
-            ty: NirType::Int {
-                bits: 64,
-                signed: true,
-            },
-        }),
-        rhs: Box::new(PreHirExpr::Const(
-            1,
-            NirType::Int {
-                bits: 64,
-                signed: false,
-            },
-        )),
-        ty: NirType::Int {
-            bits: 64,
-            signed: true,
-        },
-    }));
-    normalize_stmt(&mut stmt);
-    assert_eq!(print_dir_stmt(&stmt), "return param_1 / 2;");
-}
-
-#[test]
-fn high_part_extract_canonicalizes_to_shift_and_cast() {
-    let mut stmt = PreHirStmt::Return(Some(PreHirExpr::Cast {
-        ty: NirType::Int {
-            bits: 32,
-            signed: false,
-        },
-        expr: Box::new(PreHirExpr::Binary {
-            op: PreHirBinaryOp::Shr,
-            lhs: Box::new(PreHirExpr::Var("wide".to_string())),
-            rhs: Box::new(PreHirExpr::Const(
-                32,
-                NirType::Int {
-                    bits: 64,
                     signed: false,
                 },
-            )),
-            ty: NirType::Int {
-                bits: 64,
-                signed: false,
-            },
+            }),
         }),
-    }));
+        Default::default(),
+    );
     normalize_stmt(&mut stmt);
     assert_eq!(print_dir_stmt(&stmt), "return (uint)(wide >> 32);");
 }
@@ -368,55 +389,58 @@ fn high_part_extract_canonicalizes_to_shift_and_cast() {
 #[test]
 fn wide_recombine_from_shifted_hi_and_cast_lo_collapses_to_source() {
     let source = PreHirExpr::Var("wide".to_string());
-    let mut stmt = PreHirStmt::Return(Some(PreHirExpr::Binary {
-        op: PreHirBinaryOp::Or,
-        lhs: Box::new(PreHirExpr::Binary {
-            op: PreHirBinaryOp::Shl,
-            lhs: Box::new(PreHirExpr::Cast {
+    let mut stmt = PreHirStmt::Return(
+        Some(PreHirExpr::Binary {
+            op: PreHirBinaryOp::Or,
+            lhs: Box::new(PreHirExpr::Binary {
+                op: PreHirBinaryOp::Shl,
+                lhs: Box::new(PreHirExpr::Cast {
+                    ty: NirType::Int {
+                        bits: 32,
+                        signed: false,
+                    },
+                    expr: Box::new(PreHirExpr::Binary {
+                        op: PreHirBinaryOp::Shr,
+                        lhs: Box::new(source.clone()),
+                        rhs: Box::new(PreHirExpr::Const(
+                            32,
+                            NirType::Int {
+                                bits: 64,
+                                signed: false,
+                            },
+                        )),
+                        ty: NirType::Int {
+                            bits: 64,
+                            signed: false,
+                        },
+                    }),
+                }),
+                rhs: Box::new(PreHirExpr::Const(
+                    32,
+                    NirType::Int {
+                        bits: 64,
+                        signed: false,
+                    },
+                )),
+                ty: NirType::Int {
+                    bits: 64,
+                    signed: false,
+                },
+            }),
+            rhs: Box::new(PreHirExpr::Cast {
                 ty: NirType::Int {
                     bits: 32,
                     signed: false,
                 },
-                expr: Box::new(PreHirExpr::Binary {
-                    op: PreHirBinaryOp::Shr,
-                    lhs: Box::new(source.clone()),
-                    rhs: Box::new(PreHirExpr::Const(
-                        32,
-                        NirType::Int {
-                            bits: 64,
-                            signed: false,
-                        },
-                    )),
-                    ty: NirType::Int {
-                        bits: 64,
-                        signed: false,
-                    },
-                }),
+                expr: Box::new(source.clone()),
             }),
-            rhs: Box::new(PreHirExpr::Const(
-                32,
-                NirType::Int {
-                    bits: 64,
-                    signed: false,
-                },
-            )),
             ty: NirType::Int {
                 bits: 64,
                 signed: false,
             },
         }),
-        rhs: Box::new(PreHirExpr::Cast {
-            ty: NirType::Int {
-                bits: 32,
-                signed: false,
-            },
-            expr: Box::new(source.clone()),
-        }),
-        ty: NirType::Int {
-            bits: 64,
-            signed: false,
-        },
-    }));
+        Default::default(),
+    );
     normalize_stmt(&mut stmt);
     assert_eq!(print_dir_stmt(&stmt), "return (unsigned long long)wide;");
 }
@@ -424,126 +448,138 @@ fn wide_recombine_from_shifted_hi_and_cast_lo_collapses_to_source() {
 #[test]
 fn wide_recombine_from_shifted_hi_and_masked_lo_collapses_to_source() {
     let source = PreHirExpr::Var("wide".to_string());
-    let mut stmt = PreHirStmt::Return(Some(PreHirExpr::Binary {
-        op: PreHirBinaryOp::Or,
-        lhs: Box::new(PreHirExpr::Binary {
-            op: PreHirBinaryOp::Shl,
-            lhs: Box::new(PreHirExpr::Cast {
-                ty: NirType::Int {
-                    bits: 32,
-                    signed: false,
-                },
-                expr: Box::new(PreHirExpr::Binary {
-                    op: PreHirBinaryOp::Shr,
-                    lhs: Box::new(source.clone()),
-                    rhs: Box::new(PreHirExpr::Const(
-                        32,
-                        NirType::Int {
+    let mut stmt = PreHirStmt::Return(
+        Some(PreHirExpr::Binary {
+            op: PreHirBinaryOp::Or,
+            lhs: Box::new(PreHirExpr::Binary {
+                op: PreHirBinaryOp::Shl,
+                lhs: Box::new(PreHirExpr::Cast {
+                    ty: NirType::Int {
+                        bits: 32,
+                        signed: false,
+                    },
+                    expr: Box::new(PreHirExpr::Binary {
+                        op: PreHirBinaryOp::Shr,
+                        lhs: Box::new(source.clone()),
+                        rhs: Box::new(PreHirExpr::Const(
+                            32,
+                            NirType::Int {
+                                bits: 64,
+                                signed: false,
+                            },
+                        )),
+                        ty: NirType::Int {
                             bits: 64,
                             signed: false,
                         },
-                    )),
-                    ty: NirType::Int {
+                    }),
+                }),
+                rhs: Box::new(PreHirExpr::Const(
+                    32,
+                    NirType::Int {
                         bits: 64,
                         signed: false,
                     },
-                }),
+                )),
+                ty: NirType::Int {
+                    bits: 64,
+                    signed: false,
+                },
             }),
-            rhs: Box::new(PreHirExpr::Const(
-                32,
-                NirType::Int {
+            rhs: Box::new(PreHirExpr::Binary {
+                op: PreHirBinaryOp::And,
+                lhs: Box::new(source.clone()),
+                rhs: Box::new(PreHirExpr::Const(
+                    0xffff_ffff,
+                    NirType::Int {
+                        bits: 64,
+                        signed: false,
+                    },
+                )),
+                ty: NirType::Int {
                     bits: 64,
                     signed: false,
                 },
-            )),
+            }),
             ty: NirType::Int {
                 bits: 64,
                 signed: false,
             },
         }),
-        rhs: Box::new(PreHirExpr::Binary {
-            op: PreHirBinaryOp::And,
-            lhs: Box::new(source.clone()),
-            rhs: Box::new(PreHirExpr::Const(
-                0xffff_ffff,
-                NirType::Int {
-                    bits: 64,
-                    signed: false,
-                },
-            )),
-            ty: NirType::Int {
-                bits: 64,
-                signed: false,
-            },
-        }),
-        ty: NirType::Int {
-            bits: 64,
-            signed: false,
-        },
-    }));
+        Default::default(),
+    );
     normalize_stmt(&mut stmt);
     assert_eq!(print_dir_stmt(&stmt), "return (unsigned long long)wide;");
 }
 
 #[test]
 fn cast_canonicalizer_removes_duplicate_same_type_cast() {
-    let mut stmt = PreHirStmt::Return(Some(PreHirExpr::Cast {
-        ty: NirType::Int {
-            bits: 32,
-            signed: false,
-        },
-        expr: Box::new(PreHirExpr::Cast {
-            ty: NirType::Int {
-                bits: 32,
-                signed: false,
-            },
-            expr: Box::new(PreHirExpr::Var("uVar1".to_string())),
-        }),
-    }));
-    normalize_stmt(&mut stmt);
-    assert_eq!(print_dir_stmt(&stmt), "return (uint)uVar1;");
-}
-
-#[test]
-fn cast_canonicalizer_drops_redundant_widen_before_narrow() {
-    let mut stmt = PreHirStmt::Return(Some(PreHirExpr::Cast {
-        ty: NirType::Int {
-            bits: 64,
-            signed: true,
-        },
-        expr: Box::new(PreHirExpr::Cast {
+    let mut stmt = PreHirStmt::Return(
+        Some(PreHirExpr::Cast {
             ty: NirType::Int {
                 bits: 32,
                 signed: false,
             },
             expr: Box::new(PreHirExpr::Cast {
                 ty: NirType::Int {
-                    bits: 64,
+                    bits: 32,
                     signed: false,
                 },
-                expr: Box::new(PreHirExpr::Var("var1".to_string())),
+                expr: Box::new(PreHirExpr::Var("uVar1".to_string())),
             }),
         }),
-    }));
+        Default::default(),
+    );
+    normalize_stmt(&mut stmt);
+    assert_eq!(print_dir_stmt(&stmt), "return (uint)uVar1;");
+}
+
+#[test]
+fn cast_canonicalizer_drops_redundant_widen_before_narrow() {
+    let mut stmt = PreHirStmt::Return(
+        Some(PreHirExpr::Cast {
+            ty: NirType::Int {
+                bits: 64,
+                signed: true,
+            },
+            expr: Box::new(PreHirExpr::Cast {
+                ty: NirType::Int {
+                    bits: 32,
+                    signed: false,
+                },
+                expr: Box::new(PreHirExpr::Cast {
+                    ty: NirType::Int {
+                        bits: 64,
+                        signed: false,
+                    },
+                    expr: Box::new(PreHirExpr::Var("var1".to_string())),
+                }),
+            }),
+        }),
+        Default::default(),
+    );
     normalize_stmt(&mut stmt);
     assert_eq!(print_dir_stmt(&stmt), "return (long long)(uint)var1;");
 }
 
 #[test]
 fn cast_canonicalizer_preserves_sign_extension_chain() {
-    let mut stmt = PreHirStmt::Return(Some(PreHirExpr::Cast {
-        ty: NirType::Int {
-            bits: 64,
-            signed: true,
-        },
-        expr: Box::new(PreHirExpr::Cast {
+    let mut stmt = PreHirStmt::Return(
+        Some(PreHirExpr::Cast {
             ty: NirType::Int {
-                bits: 32,
+                bits: 64,
                 signed: true,
             },
-            expr: Box::new(PreHirExpr::Var("iVar1".to_string())),
+            expr: Box::new(PreHirExpr::Cast {
+                ty: NirType::Int {
+                    bits: 32,
+                    signed: true,
+                },
+                expr: Box::new(PreHirExpr::Var("iVar1".to_string())),
+            }),
         }),
-    }));
+        Default::default(),
+    );
     normalize_stmt(&mut stmt);
     assert_eq!(print_dir_stmt(&stmt), "return (long long)(int)iVar1;");
 }
@@ -551,6 +587,7 @@ fn cast_canonicalizer_preserves_sign_extension_chain() {
 #[test]
 fn condition_canonicalizer_turns_nonzero_compare_into_truthy_value() {
     let mut stmt = PreHirStmt::If {
+        origin: Default::default(),
         cond: PreHirExpr::Binary {
             op: PreHirBinaryOp::Ne,
             lhs: Box::new(PreHirExpr::Var("flag".to_string())),
@@ -563,13 +600,16 @@ fn condition_canonicalizer_turns_nonzero_compare_into_truthy_value() {
             )),
             ty: NirType::Bool,
         },
-        then_body: vec![PreHirStmt::Return(Some(PreHirExpr::Const(
-            1,
-            NirType::Int {
-                bits: 32,
-                signed: true,
-            },
-        )))]
+        then_body: vec![PreHirStmt::Return(
+            Some(PreHirExpr::Const(
+                1,
+                NirType::Int {
+                    bits: 32,
+                    signed: true,
+                },
+            )),
+            Default::default(),
+        )]
         .into(),
         else_body: vec![].into(),
     };
@@ -630,71 +670,80 @@ fn printer_preserves_needed_parentheses_for_mul_over_add() {
 
 #[test]
 fn normalize_bool_compare_to_zero() {
-    let mut stmt = PreHirStmt::Return(Some(PreHirExpr::Binary {
-        op: PreHirBinaryOp::Ne,
-        lhs: Box::new(PreHirExpr::Binary {
-            op: PreHirBinaryOp::LogicalAnd,
-            lhs: Box::new(PreHirExpr::Var("flag_a".to_string())),
-            rhs: Box::new(PreHirExpr::Var("flag_b".to_string())),
+    let mut stmt = PreHirStmt::Return(
+        Some(PreHirExpr::Binary {
+            op: PreHirBinaryOp::Ne,
+            lhs: Box::new(PreHirExpr::Binary {
+                op: PreHirBinaryOp::LogicalAnd,
+                lhs: Box::new(PreHirExpr::Var("flag_a".to_string())),
+                rhs: Box::new(PreHirExpr::Var("flag_b".to_string())),
+                ty: NirType::Bool,
+            }),
+            rhs: Box::new(PreHirExpr::Const(
+                0,
+                NirType::Int {
+                    bits: 32,
+                    signed: false,
+                },
+            )),
             ty: NirType::Bool,
         }),
-        rhs: Box::new(PreHirExpr::Const(
-            0,
-            NirType::Int {
-                bits: 32,
-                signed: false,
-            },
-        )),
-        ty: NirType::Bool,
-    }));
+        Default::default(),
+    );
     normalize_stmt(&mut stmt);
     assert_eq!(print_dir_stmt(&stmt), "return flag_a && flag_b;");
 }
 
 #[test]
 fn normalize_trivial_integer_identities() {
-    let mut stmt = PreHirStmt::Return(Some(PreHirExpr::Binary {
-        op: PreHirBinaryOp::Add,
-        lhs: Box::new(PreHirExpr::Var("param_1".to_string())),
-        rhs: Box::new(PreHirExpr::Const(
-            0,
-            NirType::Int {
+    let mut stmt = PreHirStmt::Return(
+        Some(PreHirExpr::Binary {
+            op: PreHirBinaryOp::Add,
+            lhs: Box::new(PreHirExpr::Var("param_1".to_string())),
+            rhs: Box::new(PreHirExpr::Const(
+                0,
+                NirType::Int {
+                    bits: 32,
+                    signed: true,
+                },
+            )),
+            ty: NirType::Int {
                 bits: 32,
                 signed: true,
             },
-        )),
-        ty: NirType::Int {
-            bits: 32,
-            signed: true,
-        },
-    }));
+        }),
+        Default::default(),
+    );
     normalize_stmt(&mut stmt);
     assert_eq!(print_dir_stmt(&stmt), "return param_1;");
 }
 
 #[test]
 fn normalize_full_mask_and_wrapper() {
-    let mut stmt = PreHirStmt::Return(Some(PreHirExpr::Binary {
-        op: PreHirBinaryOp::And,
-        lhs: Box::new(PreHirExpr::Cast {
+    let mut stmt = PreHirStmt::Return(
+        Some(PreHirExpr::Binary {
+            op: PreHirBinaryOp::And,
+            lhs: Box::new(PreHirExpr::Cast {
+                ty: NirType::Int {
+                    bits: 16,
+                    signed: false,
+                },
+                expr: Box::new(PreHirExpr::Var("uVar1".to_string())),
+            }),
+            rhs: Box::new(PreHirExpr::Const(
+                0xffff,
+                NirType::Int {
+                    bits: 32,
+                    signed: false,
+                },
+            )),
             ty: NirType::Int {
                 bits: 16,
                 signed: false,
             },
-            expr: Box::new(PreHirExpr::Var("uVar1".to_string())),
         }),
-        rhs: Box::new(PreHirExpr::Const(
-            0xffff,
-            NirType::Int {
-                bits: 32,
-                signed: false,
-            },
-        )),
-        ty: NirType::Int {
-            bits: 16,
-            signed: false,
-        },
-    }));
+        Default::default(),
+    );
     normalize_stmt(&mut stmt);
     assert_eq!(print_dir_stmt(&stmt), "return (ushort)uVar1;");
 }
@@ -702,21 +751,24 @@ fn normalize_full_mask_and_wrapper() {
 #[test]
 fn flag_intrinsics_zero_fold_to_false() {
     for target in ["__carry", "__scarry", "__sborrow"] {
-        let mut stmt = PreHirStmt::Return(Some(PreHirExpr::Call {
-            origin: None,
-            target: target.to_string(),
-            args: vec![
-                PreHirExpr::Var("x".to_string()),
-                PreHirExpr::Const(
-                    0,
-                    NirType::Int {
-                        bits: 32,
-                        signed: false,
-                    },
-                ),
-            ],
-            ty: NirType::Bool,
-        }));
+        let mut stmt = PreHirStmt::Return(
+            Some(PreHirExpr::Call {
+                origin: None,
+                target: target.to_string(),
+                args: vec![
+                    PreHirExpr::Var("x".to_string()),
+                    PreHirExpr::Const(
+                        0,
+                        NirType::Int {
+                            bits: 32,
+                            signed: false,
+                        },
+                    ),
+                ],
+                ty: NirType::Bool,
+            }),
+            Default::default(),
+        );
         normalize_stmt(&mut stmt);
         assert_eq!(print_dir_stmt(&stmt), "return 0;");
     }
@@ -724,21 +776,24 @@ fn flag_intrinsics_zero_fold_to_false() {
 
 #[test]
 fn carry_intrinsic_constant_canonicalizes_to_unsigned_compare() {
-    let mut stmt = PreHirStmt::Return(Some(PreHirExpr::Call {
-        origin: None,
-        target: "__carry".to_string(),
-        args: vec![
-            PreHirExpr::Var("uVar1".to_string()),
-            PreHirExpr::Const(
-                4,
-                NirType::Int {
-                    bits: 32,
-                    signed: false,
-                },
-            ),
-        ],
-        ty: NirType::Bool,
-    }));
+    let mut stmt = PreHirStmt::Return(
+        Some(PreHirExpr::Call {
+            origin: None,
+            target: "__carry".to_string(),
+            args: vec![
+                PreHirExpr::Var("uVar1".to_string()),
+                PreHirExpr::Const(
+                    4,
+                    NirType::Int {
+                        bits: 32,
+                        signed: false,
+                    },
+                ),
+            ],
+            ty: NirType::Bool,
+        }),
+        Default::default(),
+    );
     normalize_stmt(&mut stmt);
     assert_eq!(print_dir_stmt(&stmt), "return 4294967292 <= uVar1;");
 }
@@ -747,36 +802,39 @@ fn carry_intrinsic_constant_canonicalizes_to_unsigned_compare() {
 fn sborrow_compare_canonicalizes_to_signed_less_than() {
     let a = PreHirExpr::Var("a".to_string());
     let b = PreHirExpr::Var("b".to_string());
-    let mut stmt = PreHirStmt::Return(Some(PreHirExpr::Binary {
-        op: PreHirBinaryOp::Ne,
-        lhs: Box::new(PreHirExpr::Call {
-            origin: None,
-            target: "__sborrow".to_string(),
-            args: vec![a.clone(), b.clone()],
-            ty: NirType::Bool,
-        }),
-        rhs: Box::new(PreHirExpr::Binary {
-            op: PreHirBinaryOp::SLt,
-            lhs: Box::new(PreHirExpr::Binary {
-                op: PreHirBinaryOp::Sub,
-                lhs: Box::new(a.clone()),
-                rhs: Box::new(b.clone()),
-                ty: NirType::Int {
-                    bits: 32,
-                    signed: true,
-                },
+    let mut stmt = PreHirStmt::Return(
+        Some(PreHirExpr::Binary {
+            op: PreHirBinaryOp::Ne,
+            lhs: Box::new(PreHirExpr::Call {
+                origin: None,
+                target: "__sborrow".to_string(),
+                args: vec![a.clone(), b.clone()],
+                ty: NirType::Bool,
             }),
-            rhs: Box::new(PreHirExpr::Const(
-                0,
-                NirType::Int {
-                    bits: 32,
-                    signed: true,
-                },
-            )),
+            rhs: Box::new(PreHirExpr::Binary {
+                op: PreHirBinaryOp::SLt,
+                lhs: Box::new(PreHirExpr::Binary {
+                    op: PreHirBinaryOp::Sub,
+                    lhs: Box::new(a.clone()),
+                    rhs: Box::new(b.clone()),
+                    ty: NirType::Int {
+                        bits: 32,
+                        signed: true,
+                    },
+                }),
+                rhs: Box::new(PreHirExpr::Const(
+                    0,
+                    NirType::Int {
+                        bits: 32,
+                        signed: true,
+                    },
+                )),
+                ty: NirType::Bool,
+            }),
             ty: NirType::Bool,
         }),
-        ty: NirType::Bool,
-    }));
+        Default::default(),
+    );
     normalize_stmt(&mut stmt);
     assert_eq!(print_dir_stmt(&stmt), "return a < b;");
 }
@@ -785,51 +843,57 @@ fn sborrow_compare_canonicalizes_to_signed_less_than() {
 fn sborrow_compare_canonicalizes_to_signed_less_equal() {
     let a = PreHirExpr::Var("a".to_string());
     let b = PreHirExpr::Var("b".to_string());
-    let mut stmt = PreHirStmt::Return(Some(PreHirExpr::Binary {
-        op: PreHirBinaryOp::Eq,
-        lhs: Box::new(PreHirExpr::Call {
-            origin: None,
-            target: "__sborrow".to_string(),
-            args: vec![a.clone(), b.clone()],
-            ty: NirType::Bool,
-        }),
-        rhs: Box::new(PreHirExpr::Binary {
-            op: PreHirBinaryOp::SLt,
-            lhs: Box::new(PreHirExpr::Const(
-                0,
-                NirType::Int {
-                    bits: 32,
-                    signed: true,
-                },
-            )),
+    let mut stmt = PreHirStmt::Return(
+        Some(PreHirExpr::Binary {
+            op: PreHirBinaryOp::Eq,
+            lhs: Box::new(PreHirExpr::Call {
+                origin: None,
+                target: "__sborrow".to_string(),
+                args: vec![a.clone(), b.clone()],
+                ty: NirType::Bool,
+            }),
             rhs: Box::new(PreHirExpr::Binary {
-                op: PreHirBinaryOp::Sub,
-                lhs: Box::new(a.clone()),
-                rhs: Box::new(b.clone()),
-                ty: NirType::Int {
-                    bits: 32,
-                    signed: true,
-                },
+                op: PreHirBinaryOp::SLt,
+                lhs: Box::new(PreHirExpr::Const(
+                    0,
+                    NirType::Int {
+                        bits: 32,
+                        signed: true,
+                    },
+                )),
+                rhs: Box::new(PreHirExpr::Binary {
+                    op: PreHirBinaryOp::Sub,
+                    lhs: Box::new(a.clone()),
+                    rhs: Box::new(b.clone()),
+                    ty: NirType::Int {
+                        bits: 32,
+                        signed: true,
+                    },
+                }),
+                ty: NirType::Bool,
             }),
             ty: NirType::Bool,
         }),
-        ty: NirType::Bool,
-    }));
+        Default::default(),
+    );
     normalize_stmt(&mut stmt);
     assert_eq!(print_dir_stmt(&stmt), "return a <= b;");
 }
 
 #[test]
 fn carry_intrinsic_with_non_constant_rhs_is_preserved() {
-    let mut stmt = PreHirStmt::Return(Some(PreHirExpr::Call {
-        origin: None,
-        target: "__carry".to_string(),
-        args: vec![
-            PreHirExpr::Var("x".to_string()),
-            PreHirExpr::Var("y".to_string()),
-        ],
-        ty: NirType::Bool,
-    }));
+    let mut stmt = PreHirStmt::Return(
+        Some(PreHirExpr::Call {
+            origin: None,
+            target: "__carry".to_string(),
+            args: vec![
+                PreHirExpr::Var("x".to_string()),
+                PreHirExpr::Var("y".to_string()),
+            ],
+            ty: NirType::Bool,
+        }),
+        Default::default(),
+    );
     normalize_stmt(&mut stmt);
     assert_eq!(print_dir_stmt(&stmt), "return __carry(x, y);");
 }
@@ -838,36 +902,39 @@ fn carry_intrinsic_with_non_constant_rhs_is_preserved() {
 fn sborrow_compare_non_matching_shape_is_preserved() {
     let a = PreHirExpr::Var("a".to_string());
     let b = PreHirExpr::Var("b".to_string());
-    let mut stmt = PreHirStmt::Return(Some(PreHirExpr::Binary {
-        op: PreHirBinaryOp::Ne,
-        lhs: Box::new(PreHirExpr::Call {
-            origin: None,
-            target: "__sborrow".to_string(),
-            args: vec![a.clone(), b.clone()],
-            ty: NirType::Bool,
-        }),
-        rhs: Box::new(PreHirExpr::Binary {
-            op: PreHirBinaryOp::SLt,
-            lhs: Box::new(PreHirExpr::Binary {
-                op: PreHirBinaryOp::Add,
-                lhs: Box::new(a.clone()),
-                rhs: Box::new(b.clone()),
-                ty: NirType::Int {
-                    bits: 32,
-                    signed: true,
-                },
+    let mut stmt = PreHirStmt::Return(
+        Some(PreHirExpr::Binary {
+            op: PreHirBinaryOp::Ne,
+            lhs: Box::new(PreHirExpr::Call {
+                origin: None,
+                target: "__sborrow".to_string(),
+                args: vec![a.clone(), b.clone()],
+                ty: NirType::Bool,
             }),
-            rhs: Box::new(PreHirExpr::Const(
-                0,
-                NirType::Int {
-                    bits: 32,
-                    signed: true,
-                },
-            )),
+            rhs: Box::new(PreHirExpr::Binary {
+                op: PreHirBinaryOp::SLt,
+                lhs: Box::new(PreHirExpr::Binary {
+                    op: PreHirBinaryOp::Add,
+                    lhs: Box::new(a.clone()),
+                    rhs: Box::new(b.clone()),
+                    ty: NirType::Int {
+                        bits: 32,
+                        signed: true,
+                    },
+                }),
+                rhs: Box::new(PreHirExpr::Const(
+                    0,
+                    NirType::Int {
+                        bits: 32,
+                        signed: true,
+                    },
+                )),
+                ty: NirType::Bool,
+            }),
             ty: NirType::Bool,
         }),
-        ty: NirType::Bool,
-    }));
+        Default::default(),
+    );
     normalize_stmt(&mut stmt);
     assert_eq!(
         print_dir_stmt(&stmt),
@@ -892,6 +959,7 @@ fn normalize_hir_function_removes_dead_flag_intrinsic_temp() {
         surface_return_type_name: None,
         body: vec![
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("xVar1".to_string()),
                 rhs: PreHirExpr::Call {
                     origin: None,
@@ -909,7 +977,7 @@ fn normalize_hir_function_removes_dead_flag_intrinsic_temp() {
                     ty: NirType::Bool,
                 },
             },
-            PreHirStmt::Return(None),
+            PreHirStmt::Return(None, Default::default()),
         ],
         ..Default::default()
     };
@@ -917,18 +985,24 @@ fn normalize_hir_function_removes_dead_flag_intrinsic_temp() {
     normalize_hir_function(&mut func);
 
     assert!(func.locals.is_empty());
-    assert_eq!(func.body, vec![PreHirStmt::Return(None)]);
+    assert_eq!(
+        func.body,
+        vec![PreHirStmt::Return(None, Default::default())]
+    );
 }
 
 #[test]
 fn self_equality_on_integer_like_value_collapses_to_true() {
     let reg = PreHirExpr::Var("reg".to_string());
-    let mut stmt = PreHirStmt::Return(Some(PreHirExpr::Binary {
-        op: PreHirBinaryOp::Eq,
-        lhs: Box::new(reg.clone()),
-        rhs: Box::new(reg),
-        ty: NirType::Bool,
-    }));
+    let mut stmt = PreHirStmt::Return(
+        Some(PreHirExpr::Binary {
+            op: PreHirBinaryOp::Eq,
+            lhs: Box::new(reg.clone()),
+            rhs: Box::new(reg),
+            ty: NirType::Bool,
+        }),
+        Default::default(),
+    );
     normalize_stmt(&mut stmt);
     assert_eq!(print_dir_stmt(&stmt), "return 1;");
 }
@@ -936,12 +1010,15 @@ fn self_equality_on_integer_like_value_collapses_to_true() {
 #[test]
 fn self_inequality_on_integer_like_value_collapses_to_false() {
     let reg = PreHirExpr::Var("reg".to_string());
-    let mut stmt = PreHirStmt::Return(Some(PreHirExpr::Binary {
-        op: PreHirBinaryOp::Ne,
-        lhs: Box::new(reg.clone()),
-        rhs: Box::new(reg),
-        ty: NirType::Bool,
-    }));
+    let mut stmt = PreHirStmt::Return(
+        Some(PreHirExpr::Binary {
+            op: PreHirBinaryOp::Ne,
+            lhs: Box::new(reg.clone()),
+            rhs: Box::new(reg),
+            ty: NirType::Bool,
+        }),
+        Default::default(),
+    );
     normalize_stmt(&mut stmt);
     assert_eq!(print_dir_stmt(&stmt), "return 0;");
 }
@@ -950,6 +1027,7 @@ fn self_inequality_on_integer_like_value_collapses_to_false() {
 fn logical_and_with_self_equality_tautology_collapses() {
     let reg = PreHirExpr::Var("reg".to_string());
     let mut stmt = PreHirStmt::If {
+        origin: Default::default(),
         cond: PreHirExpr::Binary {
             op: PreHirBinaryOp::LogicalAnd,
             lhs: Box::new(PreHirExpr::Unary {
@@ -965,7 +1043,7 @@ fn logical_and_with_self_equality_tautology_collapses() {
             }),
             ty: NirType::Bool,
         },
-        then_body: vec![PreHirStmt::Return(None)].into(),
+        then_body: vec![PreHirStmt::Return(None, Default::default())].into(),
         else_body: vec![].into(),
     };
     normalize_stmt(&mut stmt);
@@ -985,18 +1063,21 @@ fn logical_and_with_self_equality_tautology_collapses() {
 #[test]
 fn float_self_equality_is_not_folded() {
     let x = PreHirExpr::Var("fVar1".to_string());
-    let mut stmt = PreHirStmt::Return(Some(PreHirExpr::Binary {
-        op: PreHirBinaryOp::Eq,
-        lhs: Box::new(PreHirExpr::Cast {
-            ty: NirType::Float { bits: 32 },
-            expr: Box::new(x.clone()),
+    let mut stmt = PreHirStmt::Return(
+        Some(PreHirExpr::Binary {
+            op: PreHirBinaryOp::Eq,
+            lhs: Box::new(PreHirExpr::Cast {
+                ty: NirType::Float { bits: 32 },
+                expr: Box::new(x.clone()),
+            }),
+            rhs: Box::new(PreHirExpr::Cast {
+                ty: NirType::Float { bits: 32 },
+                expr: Box::new(x),
+            }),
+            ty: NirType::Bool,
         }),
-        rhs: Box::new(PreHirExpr::Cast {
-            ty: NirType::Float { bits: 32 },
-            expr: Box::new(x),
-        }),
-        ty: NirType::Bool,
-    }));
+        Default::default(),
+    );
     normalize_stmt(&mut stmt);
     assert_eq!(
         print_dir_stmt(&stmt),
@@ -1007,26 +1088,29 @@ fn float_self_equality_is_not_folded() {
 #[test]
 fn repeated_integer_bitwise_identity_simplifies() {
     let x = PreHirExpr::Var("eax".to_string());
-    let mut stmt = PreHirStmt::Return(Some(PreHirExpr::Binary {
-        op: PreHirBinaryOp::Eq,
-        lhs: Box::new(PreHirExpr::Binary {
-            op: PreHirBinaryOp::And,
-            lhs: Box::new(x.clone()),
-            rhs: Box::new(x),
-            ty: NirType::Int {
-                bits: 32,
-                signed: false,
-            },
+    let mut stmt = PreHirStmt::Return(
+        Some(PreHirExpr::Binary {
+            op: PreHirBinaryOp::Eq,
+            lhs: Box::new(PreHirExpr::Binary {
+                op: PreHirBinaryOp::And,
+                lhs: Box::new(x.clone()),
+                rhs: Box::new(x),
+                ty: NirType::Int {
+                    bits: 32,
+                    signed: false,
+                },
+            }),
+            rhs: Box::new(PreHirExpr::Const(
+                0,
+                NirType::Int {
+                    bits: 32,
+                    signed: false,
+                },
+            )),
+            ty: NirType::Bool,
         }),
-        rhs: Box::new(PreHirExpr::Const(
-            0,
-            NirType::Int {
-                bits: 32,
-                signed: false,
-            },
-        )),
-        ty: NirType::Bool,
-    }));
+        Default::default(),
+    );
     normalize_stmt(&mut stmt);
     assert_eq!(print_dir_stmt(&stmt), "return eax == 0;");
 }
@@ -1060,10 +1144,12 @@ fn normalize_hir_function_inlines_multi_use_temp_within_single_if_condition() {
         surface_return_type_name: None,
         body: vec![
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("uVar1".to_string()),
                 rhs: PreHirExpr::Var("eax".to_string()),
             },
             PreHirStmt::If {
+                origin: Default::default(),
                 cond: PreHirExpr::Binary {
                     op: PreHirBinaryOp::LogicalAnd,
                     lhs: Box::new(PreHirExpr::Binary {
@@ -1086,7 +1172,7 @@ fn normalize_hir_function_inlines_multi_use_temp_within_single_if_condition() {
                     }),
                     ty: NirType::Bool,
                 },
-                then_body: vec![PreHirStmt::Return(None)].into(),
+                then_body: vec![PreHirStmt::Return(None, Default::default())].into(),
                 else_body: vec![].into(),
             },
         ],
@@ -1147,12 +1233,15 @@ fn compound_arm_flag_canonicalizes_to_signed_greater_than() {
         }),
         ty: NirType::Bool,
     };
-    let mut stmt = PreHirStmt::Return(Some(PreHirExpr::Binary {
-        op: PreHirBinaryOp::LogicalAnd,
-        lhs: Box::new(ne),
-        rhs: Box::new(eq),
-        ty: NirType::Bool,
-    }));
+    let mut stmt = PreHirStmt::Return(
+        Some(PreHirExpr::Binary {
+            op: PreHirBinaryOp::LogicalAnd,
+            lhs: Box::new(ne),
+            rhs: Box::new(eq),
+            ty: NirType::Bool,
+        }),
+        Default::default(),
+    );
     normalize_stmt(&mut stmt);
     assert_eq!(print_dir_stmt(&stmt), "return b < a;");
 }
@@ -1244,6 +1333,7 @@ fn normalize_double_precision_reconstructs_32bit_arith_to_64bit() {
         ],
         body: vec![
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("lo".to_string()),
                 rhs: PreHirExpr::Binary {
                     op: PreHirBinaryOp::Add,
@@ -1256,6 +1346,7 @@ fn normalize_double_precision_reconstructs_32bit_arith_to_64bit() {
                 },
             },
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("carry".to_string()),
                 rhs: PreHirExpr::Binary {
                     op: PreHirBinaryOp::Lt,
@@ -1265,6 +1356,7 @@ fn normalize_double_precision_reconstructs_32bit_arith_to_64bit() {
                 },
             },
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("hi".to_string()),
                 rhs: PreHirExpr::Binary {
                     op: PreHirBinaryOp::Add,
@@ -1291,6 +1383,7 @@ fn normalize_double_precision_reconstructs_32bit_arith_to_64bit() {
                 },
             },
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("val_64".to_string()),
                 rhs: PreHirExpr::Binary {
                     op: PreHirBinaryOp::Or,
@@ -1328,7 +1421,10 @@ fn normalize_double_precision_reconstructs_32bit_arith_to_64bit() {
                     },
                 },
             },
-            PreHirStmt::Return(Some(PreHirExpr::Var("val_64".to_string()))),
+            PreHirStmt::Return(
+                Some(PreHirExpr::Var("val_64".to_string())),
+                Default::default(),
+            ),
         ],
         is_64bit: false,
         ..Default::default()
@@ -1394,21 +1490,25 @@ fn normalize_variable_merge_coalesces_disjoint_variables() {
         body: vec![
             // stmt 0: temp1 = f()
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("temp1".to_string()),
                 rhs: call_f(),
             },
             // stmt 1: result = temp1  (temp1's last use)
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("result".to_string()),
                 rhs: PreHirExpr::Var("temp1".to_string()),
             },
             // stmt 2: temp2 = g()  (temp2's first use)
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("temp2".to_string()),
                 rhs: call_g(),
             },
             // stmt 3: result = result + temp2  (temp2's last use)
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("result".to_string()),
                 rhs: PreHirExpr::Binary {
                     op: PreHirBinaryOp::Add,
@@ -1418,7 +1518,10 @@ fn normalize_variable_merge_coalesces_disjoint_variables() {
                 },
             },
             // stmt 4: return result
-            PreHirStmt::Return(Some(PreHirExpr::Var("result".to_string()))),
+            PreHirStmt::Return(
+                Some(PreHirExpr::Var("result".to_string())),
+                Default::default(),
+            ),
         ],
         is_64bit: false,
         ..Default::default()
@@ -1475,6 +1578,7 @@ fn normalize_conditional_const_propagates_equality_branches() {
             },
         ],
         body: vec![PreHirStmt::If {
+            origin: Default::default(),
             cond: PreHirExpr::Binary {
                 op: PreHirBinaryOp::Eq,
                 lhs: Box::new(PreHirExpr::Var("x".to_string())),
@@ -1482,11 +1586,13 @@ fn normalize_conditional_const_propagates_equality_branches() {
                 ty: NirType::Bool,
             },
             then_body: vec![PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("y".to_string()),
                 rhs: PreHirExpr::Var("x".to_string()),
             }]
             .into(),
             else_body: vec![PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("y".to_string()),
                 rhs: PreHirExpr::Var("x".to_string()),
             }]
@@ -1558,6 +1664,7 @@ fn normalize_three_way_compare_simplifies_to_relational() {
             },
         ],
         body: vec![PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var("result".to_string()),
             rhs: PreHirExpr::Binary {
                 op: PreHirBinaryOp::Eq,
@@ -1638,8 +1745,10 @@ fn normalize_conditional_move() {
         body: vec![
             // Scenario 1: If-Then-Else
             PreHirStmt::If {
+                origin: Default::default(),
                 cond: PreHirExpr::Var("cond".to_string()),
                 then_body: vec![PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("x".to_string()),
                     rhs: PreHirExpr::Const(
                         10,
@@ -1651,6 +1760,7 @@ fn normalize_conditional_move() {
                 }]
                 .into(),
                 else_body: vec![PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("x".to_string()),
                     rhs: PreHirExpr::Const(
                         20,
@@ -1664,6 +1774,7 @@ fn normalize_conditional_move() {
             },
             // Scenario 2: Default-Override
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("x".to_string()),
                 rhs: PreHirExpr::Const(
                     20,
@@ -1674,8 +1785,10 @@ fn normalize_conditional_move() {
                 ),
             },
             PreHirStmt::If {
+                origin: Default::default(),
                 cond: PreHirExpr::Var("cond".to_string()),
                 then_body: vec![PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("x".to_string()),
                     rhs: PreHirExpr::Const(
                         10,
@@ -1698,7 +1811,7 @@ fn normalize_conditional_move() {
     assert_eq!(func.body.len(), 2);
 
     // Verify Scenario 1 became Select
-    if let PreHirStmt::Assign { lhs, rhs } = &func.body[0] {
+    if let PreHirStmt::Assign { lhs, rhs, .. } = &func.body[0] {
         assert!(matches!(lhs, PreHirLValue::Var(name) if name == "x"));
         if let PreHirExpr::Select {
             cond,
@@ -1718,7 +1831,7 @@ fn normalize_conditional_move() {
     }
 
     // Verify Scenario 2 became Select
-    if let PreHirStmt::Assign { lhs, rhs } = &func.body[1] {
+    if let PreHirStmt::Assign { lhs, rhs, .. } = &func.body[1] {
         assert!(matches!(lhs, PreHirLValue::Var(name) if name == "x"));
         if let PreHirExpr::Select {
             cond,
@@ -1777,6 +1890,7 @@ fn subfloat_flow_narrowing_elides_redundant_casts() {
         body: vec![
             // res = (float)((double)x + (double)y)
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("res".to_string()),
                 rhs: PreHirExpr::Cast {
                     ty: float32.clone(),
@@ -1890,6 +2004,7 @@ fn normalize_or_compare_simplifies_zero_comparisons() {
         body: vec![
             // res1 = ((a | b) == 0)
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("res1".to_string()),
                 rhs: PreHirExpr::Binary {
                     op: PreHirBinaryOp::Eq,
@@ -1905,6 +2020,7 @@ fn normalize_or_compare_simplifies_zero_comparisons() {
             },
             // res2 = (0 != (a | b))
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("res2".to_string()),
                 rhs: PreHirExpr::Binary {
                     op: PreHirBinaryOp::Ne,
@@ -1920,6 +2036,7 @@ fn normalize_or_compare_simplifies_zero_comparisons() {
             },
             // res3 = (((a | b) | c) == 0)
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("res3".to_string()),
                 rhs: PreHirExpr::Binary {
                     op: PreHirBinaryOp::Eq,
@@ -2144,6 +2261,7 @@ fn normalize_or_compare_simplifies_or_of_zero() {
         body: vec![
             // res = (cond ? val : 0) | other
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("res".to_string()),
                 rhs: PreHirExpr::Binary {
                     op: PreHirBinaryOp::Or,
@@ -2373,6 +2491,7 @@ fn normalize_float_sign_simplifies_manipulations() {
         body: vec![
             // res1 = (f32_var & 0x7fffffff)
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("res1".to_string()),
                 rhs: PreHirExpr::Binary {
                     op: PreHirBinaryOp::And,
@@ -2383,6 +2502,7 @@ fn normalize_float_sign_simplifies_manipulations() {
             },
             // res2 = (f32_var ^ 0x80000000)
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("res2".to_string()),
                 rhs: PreHirExpr::Binary {
                     op: PreHirBinaryOp::Xor,
@@ -2393,6 +2513,7 @@ fn normalize_float_sign_simplifies_manipulations() {
             },
             // res3 = (f64_var & 0x7fffffffffffffff)
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("res3".to_string()),
                 rhs: PreHirExpr::Binary {
                     op: PreHirBinaryOp::And,
@@ -2403,6 +2524,7 @@ fn normalize_float_sign_simplifies_manipulations() {
             },
             // res4 = (f64_var ^ 0x8000000000000000)
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("res4".to_string()),
                 rhs: PreHirExpr::Binary {
                     op: PreHirBinaryOp::Xor,
@@ -2526,6 +2648,7 @@ fn normalize_ignore_nan_simplifies_comparisons() {
         body: vec![
             // res1 = !__isnan(f32_var) && (f32_var < 5.0f)
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("res1".to_string()),
                 rhs: PreHirExpr::Binary {
                     op: PreHirBinaryOp::LogicalAnd,
@@ -2550,6 +2673,7 @@ fn normalize_ignore_nan_simplifies_comparisons() {
             },
             // res2 = __isnan(f32_var) || (f32_var != 5.0f)
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("res2".to_string()),
                 rhs: PreHirExpr::Binary {
                     op: PreHirBinaryOp::LogicalOr,
@@ -2570,6 +2694,7 @@ fn normalize_ignore_nan_simplifies_comparisons() {
             },
             // res3 = !__isnan(f32_var) && !__isnan(f64_var) && (f32_var < f64_var)
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("res3".to_string()),
                 rhs: PreHirExpr::Binary {
                     op: PreHirBinaryOp::LogicalAnd,
@@ -2704,6 +2829,7 @@ fn assign_y(val: i64) -> PreHirStmt {
         signed: true,
     };
     PreHirStmt::Assign {
+        origin: Default::default(),
         lhs: PreHirLValue::Var("y".to_string()),
         rhs: PreHirExpr::Const(val, i32_ty),
     }
@@ -2715,8 +2841,10 @@ fn normalize_conditional_const_folds_implied_true_nested_cond() {
 
     // if (x > 0) { if (x >= 0) y=1 else y=2 }  →  inner cond decided true
     let mut func = cond_const_test_func(vec![PreHirStmt::If {
+        origin: Default::default(),
         cond: cmp_x(PreHirBinaryOp::SGt, 0),
         then_body: vec![PreHirStmt::If {
+            origin: Default::default(),
             cond: cmp_x(PreHirBinaryOp::SGe, 0),
             then_body: vec![assign_y(1)].into(),
             else_body: vec![assign_y(2)].into(),
@@ -2744,8 +2872,10 @@ fn normalize_conditional_const_folds_implied_false_nested_cond() {
 
     // if (x > 0) { if (x < 0) y=1 else y=2 }  →  inner cond decided false
     let mut func = cond_const_test_func(vec![PreHirStmt::If {
+        origin: Default::default(),
         cond: cmp_x(PreHirBinaryOp::SGt, 0),
         then_body: vec![PreHirStmt::If {
+            origin: Default::default(),
             cond: cmp_x(PreHirBinaryOp::SLt, 0),
             then_body: vec![assign_y(1)].into(),
             else_body: vec![assign_y(2)].into(),
@@ -2773,9 +2903,11 @@ fn normalize_conditional_const_keeps_undecidable_else_branch_cond() {
 
     // else of (x > 0) implies x <= 0; (x >= 0) still undecidable (x may be 0)
     let mut func = cond_const_test_func(vec![PreHirStmt::If {
+        origin: Default::default(),
         cond: cmp_x(PreHirBinaryOp::SGt, 0),
         then_body: vec![].into(),
         else_body: vec![PreHirStmt::If {
+            origin: Default::default(),
             cond: cmp_x(PreHirBinaryOp::SGe, 0),
             then_body: vec![assign_y(1)].into(),
             else_body: vec![assign_y(2)].into(),
@@ -2806,9 +2938,11 @@ fn normalize_conditional_const_write_invalidates_range() {
         signed: true,
     };
     let mut func = cond_const_test_func(vec![PreHirStmt::If {
+        origin: Default::default(),
         cond: cmp_x(PreHirBinaryOp::SGt, 0),
         then_body: vec![
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("x".to_string()),
                 rhs: PreHirExpr::Call {
                     origin: None,
@@ -2818,6 +2952,7 @@ fn normalize_conditional_const_write_invalidates_range() {
                 },
             },
             PreHirStmt::If {
+                origin: Default::default(),
                 cond: cmp_x(PreHirBinaryOp::SGe, 0),
                 then_body: vec![assign_y(1)].into(),
                 else_body: vec![assign_y(2)].into(),
@@ -2846,8 +2981,10 @@ fn normalize_conditional_const_label_in_dead_arm_blocks_fold() {
 
     // Dead else arm holds a jump target label → fold must be skipped.
     let mut func = cond_const_test_func(vec![PreHirStmt::If {
+        origin: Default::default(),
         cond: cmp_x(PreHirBinaryOp::SGt, 0),
         then_body: vec![PreHirStmt::If {
+            origin: Default::default(),
             cond: cmp_x(PreHirBinaryOp::SGe, 0),
             then_body: vec![assign_y(1)].into(),
             else_body: vec![PreHirStmt::Label("join_1".to_string()), assign_y(2)].into(),
@@ -2879,9 +3016,11 @@ fn normalize_conditional_const_branch_write_invalidates_eq_env_after_join() {
         signed: true,
     };
     let mut func = cond_const_test_func(vec![PreHirStmt::If {
+        origin: Default::default(),
         cond: cmp_x(PreHirBinaryOp::Eq, 5),
         then_body: vec![
             PreHirStmt::If {
+                origin: Default::default(),
                 cond: PreHirExpr::Binary {
                     op: PreHirBinaryOp::Ne,
                     lhs: Box::new(PreHirExpr::Var("y".to_string())),
@@ -2889,6 +3028,7 @@ fn normalize_conditional_const_branch_write_invalidates_eq_env_after_join() {
                     ty: NirType::Bool,
                 },
                 then_body: vec![PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("x".to_string()),
                     rhs: PreHirExpr::Const(1, i32_ty),
                 }]
@@ -2896,6 +3036,7 @@ fn normalize_conditional_const_branch_write_invalidates_eq_env_after_join() {
                 else_body: vec![].into(),
             },
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("y".to_string()),
                 rhs: PreHirExpr::Var("x".to_string()),
             },

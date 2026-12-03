@@ -175,6 +175,7 @@ fn collect_assignments_in_stmt(
         PreHirStmt::Assign {
             lhs: PreHirLValue::Var(name),
             rhs,
+            ..
         } => {
             let new_mask = eval_expr_nz_mask(rhs, var_masks, type_map);
             let old_mask = var_masks.get(name).copied().unwrap_or(0);
@@ -280,7 +281,12 @@ pub fn compute_nz_masks(func: &PreHirFunction) -> HashMap<String, u64> {
     let init_stmts: Vec<PreHirStmt> = func
         .locals
         .iter()
-        .filter_map(|local| local.initializer.clone().map(PreHirStmt::Expr))
+        .filter_map(|local| {
+            local
+                .initializer
+                .clone()
+                .map(|expr| PreHirStmt::Expr(expr, Default::default()))
+        })
         .collect();
     if !init_stmts.is_empty() {
         entry_values.extend(collect_address_taken_locals(&init_stmts));
@@ -406,7 +412,7 @@ fn simplify_stmt(
 ) -> bool {
     let mut changed = false;
     match stmt {
-        PreHirStmt::Assign { lhs, rhs } => {
+        PreHirStmt::Assign { lhs, rhs, .. } => {
             match lhs {
                 PreHirLValue::Deref { ptr, .. } => {
                     changed |= simplify_expr(ptr, nz_masks, type_map);
@@ -419,7 +425,7 @@ fn simplify_stmt(
             }
             changed |= simplify_expr(rhs, nz_masks, type_map);
         }
-        PreHirStmt::Expr(expr) | PreHirStmt::Return(Some(expr)) => {
+        PreHirStmt::Expr(expr, _) | PreHirStmt::Return(Some(expr), _) => {
             changed |= simplify_expr(expr, nz_masks, type_map);
         }
         PreHirStmt::VaStart { va_list, .. } => {
@@ -439,6 +445,7 @@ fn simplify_stmt(
             cond,
             update,
             body,
+            ..
         } => {
             if let Some(i) = init {
                 changed |= simplify_stmt(i, nz_masks, type_map);
@@ -459,6 +466,7 @@ fn simplify_stmt(
             cond,
             then_body,
             else_body,
+            ..
         } => {
             changed |= simplify_expr(cond, nz_masks, type_map);
             changed |= simplify_stmts(
@@ -476,6 +484,7 @@ fn simplify_stmt(
             expr,
             cases,
             default,
+            ..
         } => {
             changed |= simplify_expr(expr, nz_masks, type_map);
             for case in cases {
@@ -554,6 +563,7 @@ mod tests {
             ty: u32_ty.clone(),
         };
         let assign = |rhs| PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var("u".into()),
             rhs,
         };
@@ -629,7 +639,7 @@ mod tests {
                 origin: None,
                 initializer: Some(PreHirExpr::Const(0x100, u32_ty.clone())),
             }],
-            body: vec![PreHirStmt::Return(Some(mask_255("x")))],
+            body: vec![PreHirStmt::Return(Some(mask_255("x")), Default::default())],
             ..Default::default()
         };
         assert!(!apply_nz_mask_simplification_pass(&mut init_func));
@@ -639,16 +649,20 @@ mod tests {
             locals: vec![local("x", u32_ty.clone())],
             body: vec![
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("x".to_string()),
                     rhs: PreHirExpr::Const(0, u32_ty.clone()),
                 },
-                PreHirStmt::Expr(PreHirExpr::Call {
-                    origin: None,
-                    target: "foo".to_string(),
-                    args: vec![PreHirExpr::AddressOfLocal("x".to_string())],
-                    ty: NirType::Unknown,
-                }),
-                PreHirStmt::Return(Some(mask_255("x"))),
+                PreHirStmt::Expr(
+                    PreHirExpr::Call {
+                        origin: None,
+                        target: "foo".to_string(),
+                        args: vec![PreHirExpr::AddressOfLocal("x".to_string())],
+                        ty: NirType::Unknown,
+                    },
+                    Default::default(),
+                ),
+                PreHirStmt::Return(Some(mask_255("x")), Default::default()),
             ],
             ..Default::default()
         };
@@ -659,10 +673,12 @@ mod tests {
             locals: vec![local("x", u32_ty.clone())],
             body: vec![
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("x".to_string()),
                     rhs: PreHirExpr::Const(0, u32_ty.clone()),
                 },
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::FieldAccess {
                         base: Box::new(var("x")),
                         field_name: "hi".to_string(),
@@ -671,7 +687,7 @@ mod tests {
                     },
                     rhs: PreHirExpr::Const(1, u32_ty.clone()),
                 },
-                PreHirStmt::Return(Some(mask_255("x"))),
+                PreHirStmt::Return(Some(mask_255("x")), Default::default()),
             ],
             ..Default::default()
         };

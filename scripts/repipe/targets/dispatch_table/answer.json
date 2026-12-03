@@ -1,0 +1,14 @@
+{
+  "accepts": [
+    "304172"
+  ],
+  "rejects": [
+    "304173",
+    "000000",
+    "30417",
+    "30417x",
+    ""
+  ],
+  "success_text": "dispatch accepted",
+  "note": "any 6-digit string over 0-7 reaching the goal with first digit != last; a witness"
+}

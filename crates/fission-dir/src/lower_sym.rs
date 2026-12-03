@@ -730,7 +730,7 @@ macro_rules! define_lower_sym {
                             visited_labels.push(key);
                             idx += 1;
                         }
-                        $Stmt::Assign { lhs, rhs } => {
+                        $Stmt::Assign { lhs, rhs, .. } => {
                             let name = match lhs {
                                 $LValue::Var(name) => name,
                                 other => {
@@ -751,7 +751,7 @@ macro_rules! define_lower_sym {
                             env.values.insert(name.clone(), resized);
                             idx += 1;
                         }
-                        $Stmt::Return(expr) => {
+                        $Stmt::Return(expr, _) => {
                             let v = match expr {
                                 Some(e) => Some(eval_typed(e, &env)?.0),
                                 None => None,
@@ -789,7 +789,7 @@ macro_rules! define_lower_sym {
                                 }],
                             });
                         }
-                        $Stmt::If { cond, then_body, else_body } => {
+                        $Stmt::If { cond, then_body, else_body, .. } => {
                             let (c, _) = eval_typed(cond, &env)?;
                             let is_true = truth(c)?;
                             let is_false = SymExpr::new_not(is_true.clone());
@@ -845,7 +845,7 @@ macro_rules! define_lower_sym {
                                 "lower_sym: break/continue not supported at the symbolic tier".to_string(),
                             ));
                         }
-                        $Stmt::Expr(_) | $Stmt::VaStart { .. } => {
+                        $Stmt::Expr(_, _) | $Stmt::VaStart { .. } => {
                             return Err(LowerSymError::UnsupportedConstruct(
                                 "lower_sym: unsupported statement at the symbolic tier".to_string(),
                             ));

@@ -2877,10 +2877,10 @@ mod tests {
         use fission_midend_prehir::{PreHirExpr, PreHirStmt};
         fission_midend_prehir::PreHirFunction {
             return_type: int(bits, true),
-            body: vec![PreHirStmt::Return(Some(PreHirExpr::Const(
-                value,
-                int(bits, true),
-            )))],
+            body: vec![PreHirStmt::Return(
+                Some(PreHirExpr::Const(value, int(bits, true))),
+                Default::default(),
+            )],
             ..Default::default()
         }
     }
@@ -2889,10 +2889,10 @@ mod tests {
         use fission_midend_core::ir::{HirExpr, HirStmt};
         fission_midend_core::ir::HirFunction {
             return_type: int(bits, true),
-            body: vec![HirStmt::Return(Some(HirExpr::Const(
-                value,
-                int(bits, true),
-            )))],
+            body: vec![HirStmt::Return(
+                Some(HirExpr::Const(value, int(bits, true))),
+                Default::default(),
+            )],
             ..Default::default()
         }
     }
@@ -2972,16 +2972,17 @@ mod tests {
         // 1. Single guarded return with fallthrough must be rejected rather than
         // discarding `(x > 0)` and claiming constant return 42 on all inputs.
         let incomplete_body = vec![PreHirStmt::If {
+            origin: Default::default(),
             cond: PreHirExpr::Binary {
                 op: PreHirBinaryOp::SGt,
                 lhs: Box::new(PreHirExpr::Var("x".to_string())),
                 rhs: Box::new(PreHirExpr::Const(0, i32_ty.clone())),
                 ty: NirType::Bool,
             },
-            then_body: vec![PreHirStmt::Return(Some(PreHirExpr::Const(
-                42,
-                i32_ty.clone(),
-            )))]
+            then_body: vec![PreHirStmt::Return(
+                Some(PreHirExpr::Const(42, i32_ty.clone())),
+                Default::default(),
+            )]
             .into(),
             else_body: Vec::new().into(),
         }];
@@ -2997,9 +2998,10 @@ mod tests {
             origin: None,
             initializer: None,
         }];
-        let uninit_body = vec![PreHirStmt::Return(Some(PreHirExpr::Var(
-            "uninit".to_string(),
-        )))];
+        let uninit_body = vec![PreHirStmt::Return(
+            Some(PreHirExpr::Var("uninit".to_string())),
+            Default::default(),
+        )];
         let err = lower_sym::prehir::lower(&uninit_body, &params, &locals, &param_vars)
             .expect_err("uninitialized local read should be rejected");
         assert!(err.to_string().contains("undeclared variable 'uninit'"));
@@ -3023,10 +3025,13 @@ mod tests {
                 origin: None,
                 initializer: None,
             }],
-            body: vec![PreHirStmt::Return(Some(PreHirExpr::Cast {
-                ty: i64_ty.clone(),
-                expr: Box::new(PreHirExpr::Var("x".to_string())),
-            }))],
+            body: vec![PreHirStmt::Return(
+                Some(PreHirExpr::Cast {
+                    ty: i64_ty.clone(),
+                    expr: Box::new(PreHirExpr::Var("x".to_string())),
+                }),
+                Default::default(),
+            )],
             ..Default::default()
         };
         let hir = HirFunction {
@@ -3039,25 +3044,32 @@ mod tests {
                 initializer: None,
             }],
             body: vec![HirStmt::If {
+                origin: Default::default(),
                 cond: HirExpr::Binary {
                     op: fission_midend_core::ir::HirBinaryOp::SLt,
                     lhs: Box::new(HirExpr::Var("x".to_string())),
                     rhs: Box::new(HirExpr::Const(0, i32_ty)),
                     ty: fission_midend_core::ir::NirType::Bool,
                 },
-                then_body: vec![HirStmt::Return(Some(HirExpr::Binary {
-                    op: fission_midend_core::ir::HirBinaryOp::Or,
-                    lhs: Box::new(HirExpr::Cast {
+                then_body: vec![HirStmt::Return(
+                    Some(HirExpr::Binary {
+                        op: fission_midend_core::ir::HirBinaryOp::Or,
+                        lhs: Box::new(HirExpr::Cast {
+                            ty: i64_ty.clone(),
+                            expr: Box::new(HirExpr::Var("x".to_string())),
+                        }),
+                        rhs: Box::new(HirExpr::Const(-0x1_0000_0000_i64, i64_ty.clone())),
+                        ty: i64_ty.clone(),
+                    }),
+                    Default::default(),
+                )],
+                else_body: vec![HirStmt::Return(
+                    Some(HirExpr::Cast {
                         ty: i64_ty.clone(),
                         expr: Box::new(HirExpr::Var("x".to_string())),
                     }),
-                    rhs: Box::new(HirExpr::Const(-0x1_0000_0000_i64, i64_ty.clone())),
-                    ty: i64_ty.clone(),
-                }))],
-                else_body: vec![HirStmt::Return(Some(HirExpr::Cast {
-                    ty: i64_ty.clone(),
-                    expr: Box::new(HirExpr::Var("x".to_string())),
-                }))],
+                    Default::default(),
+                )],
             }],
             ..Default::default()
         };
@@ -3090,20 +3102,24 @@ mod tests {
             }],
             body: vec![
                 PreHirStmt::If {
+                    origin: Default::default(),
                     cond: PreHirExpr::Binary {
                         op: PreHirBinaryOp::Eq,
                         lhs: Box::new(PreHirExpr::Var("x".to_string())),
                         rhs: Box::new(PreHirExpr::Const(7, i32_ty.clone())),
                         ty: fission_midend_core::ir::NirType::Bool,
                     },
-                    then_body: vec![PreHirStmt::Return(Some(PreHirExpr::Const(
-                        1,
-                        i32_ty.clone(),
-                    )))]
+                    then_body: vec![PreHirStmt::Return(
+                        Some(PreHirExpr::Const(1, i32_ty.clone())),
+                        Default::default(),
+                    )]
                     .into(),
                     else_body: Vec::new().into(),
                 },
-                PreHirStmt::Return(Some(PreHirExpr::Const(0, i32_ty.clone()))),
+                PreHirStmt::Return(
+                    Some(PreHirExpr::Const(0, i32_ty.clone())),
+                    Default::default(),
+                ),
             ],
             ..Default::default()
         };
@@ -3116,7 +3132,10 @@ mod tests {
                 origin: None,
                 initializer: None,
             }],
-            body: vec![HirStmt::Return(Some(HirExpr::Const(0, i32_ty)))],
+            body: vec![HirStmt::Return(
+                Some(HirExpr::Const(0, i32_ty)),
+                Default::default(),
+            )],
             ..Default::default()
         };
 
@@ -3266,27 +3285,34 @@ mod tests {
                 params: vec![pre_param("x", &u8_ty), pre_param("unused", &i32_ty)],
                 body: vec![
                     PreHirStmt::If {
+                        origin: Default::default(),
                         cond: PreHirExpr::Binary {
                             op: PreHirBinaryOp::Eq,
                             lhs: Box::new(PreHirExpr::Var("x".to_string())),
                             rhs: Box::new(PreHirExpr::Const(target, u8_ty.clone())),
                             ty: fission_midend_core::ir::NirType::Bool,
                         },
-                        then_body: vec![PreHirStmt::Return(Some(PreHirExpr::Const(
-                            1,
-                            i32_ty.clone(),
-                        )))]
+                        then_body: vec![PreHirStmt::Return(
+                            Some(PreHirExpr::Const(1, i32_ty.clone())),
+                            Default::default(),
+                        )]
                         .into(),
                         else_body: Vec::new().into(),
                     },
-                    PreHirStmt::Return(Some(PreHirExpr::Const(0, i32_ty.clone()))),
+                    PreHirStmt::Return(
+                        Some(PreHirExpr::Const(0, i32_ty.clone())),
+                        Default::default(),
+                    ),
                 ],
                 ..Default::default()
             };
             let hir = HirFunction {
                 return_type: i32_ty.clone(),
                 params: vec![hir_param("x", &u8_ty), hir_param("unused", &i32_ty)],
-                body: vec![HirStmt::Return(Some(HirExpr::Const(0, i32_ty.clone())))],
+                body: vec![HirStmt::Return(
+                    Some(HirExpr::Const(0, i32_ty.clone())),
+                    Default::default(),
+                )],
                 ..Default::default()
             };
             (prehir, hir)
@@ -3393,20 +3419,24 @@ mod tests {
             }],
             body: vec![
                 PreHirStmt::If {
+                    origin: Default::default(),
                     cond: PreHirExpr::Binary {
                         op: PreHirBinaryOp::Eq,
                         lhs: Box::new(PreHirExpr::Var("x".to_string())),
                         rhs: Box::new(PreHirExpr::Const(-1, i8_ty.clone())),
                         ty: NirType::Bool,
                     },
-                    then_body: vec![PreHirStmt::Return(Some(PreHirExpr::Const(
-                        1,
-                        i32_ty.clone(),
-                    )))]
+                    then_body: vec![PreHirStmt::Return(
+                        Some(PreHirExpr::Const(1, i32_ty.clone())),
+                        Default::default(),
+                    )]
                     .into(),
                     else_body: Vec::new().into(),
                 },
-                PreHirStmt::Return(Some(PreHirExpr::Const(0, i32_ty.clone()))),
+                PreHirStmt::Return(
+                    Some(PreHirExpr::Const(0, i32_ty.clone())),
+                    Default::default(),
+                ),
             ],
             ..Default::default()
         };
@@ -3419,7 +3449,10 @@ mod tests {
                 origin: None,
                 initializer: None,
             }],
-            body: vec![HirStmt::Return(Some(HirExpr::Const(0, i32_ty.clone())))],
+            body: vec![HirStmt::Return(
+                Some(HirExpr::Const(0, i32_ty.clone())),
+                Default::default(),
+            )],
             ..Default::default()
         };
         assert_eq!(
@@ -3442,20 +3475,24 @@ mod tests {
             }],
             body: vec![
                 PreHirStmt::If {
+                    origin: Default::default(),
                     cond: PreHirExpr::Binary {
                         op: PreHirBinaryOp::Eq,
                         lhs: Box::new(PreHirExpr::Var("x".to_string())),
                         rhs: Box::new(PreHirExpr::Const(-1_i64, u64_ty.clone())),
                         ty: NirType::Bool,
                     },
-                    then_body: vec![PreHirStmt::Return(Some(PreHirExpr::Const(
-                        1,
-                        i32_ty.clone(),
-                    )))]
+                    then_body: vec![PreHirStmt::Return(
+                        Some(PreHirExpr::Const(1, i32_ty.clone())),
+                        Default::default(),
+                    )]
                     .into(),
                     else_body: Vec::new().into(),
                 },
-                PreHirStmt::Return(Some(PreHirExpr::Const(0, i32_ty.clone()))),
+                PreHirStmt::Return(
+                    Some(PreHirExpr::Const(0, i32_ty.clone())),
+                    Default::default(),
+                ),
             ],
             ..Default::default()
         };
@@ -3468,7 +3505,10 @@ mod tests {
                 origin: None,
                 initializer: None,
             }],
-            body: vec![HirStmt::Return(Some(HirExpr::Const(0, i32_ty.clone())))],
+            body: vec![HirStmt::Return(
+                Some(HirExpr::Const(0, i32_ty.clone())),
+                Default::default(),
+            )],
             ..Default::default()
         };
         assert_eq!(
@@ -3492,20 +3532,24 @@ mod tests {
             }],
             body: vec![
                 PreHirStmt::If {
+                    origin: Default::default(),
                     cond: PreHirExpr::Binary {
                         op: PreHirBinaryOp::Eq,
                         lhs: Box::new(PreHirExpr::Var("x".to_string())),
                         rhs: Box::new(PreHirExpr::Const(300, u32_ty)),
                         ty: NirType::Bool,
                     },
-                    then_body: vec![PreHirStmt::Return(Some(PreHirExpr::Const(
-                        1,
-                        i32_ty.clone(),
-                    )))]
+                    then_body: vec![PreHirStmt::Return(
+                        Some(PreHirExpr::Const(1, i32_ty.clone())),
+                        Default::default(),
+                    )]
                     .into(),
                     else_body: Vec::new().into(),
                 },
-                PreHirStmt::Return(Some(PreHirExpr::Const(0, i32_ty.clone()))),
+                PreHirStmt::Return(
+                    Some(PreHirExpr::Const(0, i32_ty.clone())),
+                    Default::default(),
+                ),
             ],
             ..Default::default()
         };
@@ -3518,7 +3562,10 @@ mod tests {
                 origin: None,
                 initializer: None,
             }],
-            body: vec![HirStmt::Return(Some(HirExpr::Const(0, i32_ty)))],
+            body: vec![HirStmt::Return(
+                Some(HirExpr::Const(0, i32_ty)),
+                Default::default(),
+            )],
             ..Default::default()
         };
         assert_eq!(
@@ -3534,15 +3581,18 @@ mod tests {
             let bad_ty = int(bad_bits, false);
             let pre_bad = PreHirFunction {
                 return_type: bad_ty.clone(),
-                body: vec![PreHirStmt::Return(Some(PreHirExpr::Const(
-                    0,
-                    bad_ty.clone(),
-                )))],
+                body: vec![PreHirStmt::Return(
+                    Some(PreHirExpr::Const(0, bad_ty.clone())),
+                    Default::default(),
+                )],
                 ..Default::default()
             };
             let hir_bad = HirFunction {
                 return_type: bad_ty.clone(),
-                body: vec![HirStmt::Return(Some(HirExpr::Const(0, bad_ty)))],
+                body: vec![HirStmt::Return(
+                    Some(HirExpr::Const(0, bad_ty)),
+                    Default::default(),
+                )],
                 ..Default::default()
             };
             assert!(
@@ -3602,12 +3652,15 @@ mod tests {
                 pre_bind("a", i32_ty.clone(), p0_orig),
                 pre_bind("b", i32_ty.clone(), p1_orig),
             ],
-            body: vec![PreHirStmt::Return(Some(PreHirExpr::Binary {
-                op: PreHirBinaryOp::Add,
-                lhs: Box::new(PreHirExpr::Var("a".to_string())),
-                rhs: Box::new(PreHirExpr::Var("b".to_string())),
-                ty: i32_ty.clone(),
-            }))],
+            body: vec![PreHirStmt::Return(
+                Some(PreHirExpr::Binary {
+                    op: PreHirBinaryOp::Add,
+                    lhs: Box::new(PreHirExpr::Var("a".to_string())),
+                    rhs: Box::new(PreHirExpr::Var("b".to_string())),
+                    ty: i32_ty.clone(),
+                }),
+                Default::default(),
+            )],
             ..Default::default()
         };
         let base_hir_add = |p0_orig, p1_orig| HirFunction {
@@ -3616,12 +3669,15 @@ mod tests {
                 hir_bind("a", i32_ty.clone(), p0_orig),
                 hir_bind("b", i32_ty.clone(), p1_orig),
             ],
-            body: vec![HirStmt::Return(Some(HirExpr::Binary {
-                op: HirBinaryOp::Add,
-                lhs: Box::new(HirExpr::Var("a".to_string())),
-                rhs: Box::new(HirExpr::Var("b".to_string())),
-                ty: i32_ty.clone(),
-            }))],
+            body: vec![HirStmt::Return(
+                Some(HirExpr::Binary {
+                    op: HirBinaryOp::Add,
+                    lhs: Box::new(HirExpr::Var("a".to_string())),
+                    rhs: Box::new(HirExpr::Var("b".to_string())),
+                    ty: i32_ty.clone(),
+                }),
+                Default::default(),
+            )],
             ..Default::default()
         };
 
@@ -3675,12 +3731,16 @@ mod tests {
         let mut hir_hint = base_hir_add(None, None);
         pre_hint.params[0].name = "param_1".to_string();
         pre_hint.params[1].name = "param_2".to_string();
-        pre_hint.body = vec![PreHirStmt::Return(Some(PreHirExpr::Var(
-            "param_1".to_string(),
-        )))];
+        pre_hint.body = vec![PreHirStmt::Return(
+            Some(PreHirExpr::Var("param_1".to_string())),
+            Default::default(),
+        )];
         hir_hint.params[0].name = "param_2".to_string();
         hir_hint.params[1].name = "param_1".to_string();
-        hir_hint.body = vec![HirStmt::Return(Some(HirExpr::Var("param_2".to_string())))];
+        hir_hint.body = vec![HirStmt::Return(
+            Some(HirExpr::Var("param_2".to_string())),
+            Default::default(),
+        )];
         let hint_report = check_symbolic_equivalence_report(&pre_hint, &hir_hint);
         assert!(matches!(
             hint_report.outcome,
@@ -3690,7 +3750,10 @@ mod tests {
         // 4. Different parameter counts are rejected as Inconclusive.
         let mut one_param = base_hir_add(Some(NirBindingOrigin::ParamIndex(0)), None);
         one_param.params.pop();
-        one_param.body = vec![HirStmt::Return(Some(HirExpr::Var("a".to_string())))];
+        one_param.body = vec![HirStmt::Return(
+            Some(HirExpr::Var("a".to_string())),
+            Default::default(),
+        )];
         let arity_report = check_symbolic_equivalence_report(
             &base_pre_add(
                 Some(NirBindingOrigin::ParamIndex(0)),
@@ -3766,7 +3829,10 @@ mod tests {
                 pre_bind("x", i32_ty.clone(), o0),
                 pre_bind("x", i32_ty.clone(), o1),
             ],
-            body: vec![PreHirStmt::Return(Some(PreHirExpr::Var("x".to_string())))],
+            body: vec![PreHirStmt::Return(
+                Some(PreHirExpr::Var("x".to_string())),
+                Default::default(),
+            )],
             ..Default::default()
         };
         let hir_ok_two = HirFunction {
@@ -3775,7 +3841,10 @@ mod tests {
                 hir_bind("x", i32_ty.clone(), o0),
                 hir_bind("y", i32_ty.clone(), o1),
             ],
-            body: vec![HirStmt::Return(Some(HirExpr::Var("x".to_string())))],
+            body: vec![HirStmt::Return(
+                Some(HirExpr::Var("x".to_string())),
+                Default::default(),
+            )],
             ..Default::default()
         };
         assert!(matches!(
@@ -3805,14 +3874,20 @@ mod tests {
         let pre_one = PreHirFunction {
             return_type: i32_ty.clone(),
             params: vec![pre_bind("x", i32_ty.clone(), o0)],
-            body: vec![PreHirStmt::Return(Some(PreHirExpr::Var("x".to_string())))],
+            body: vec![PreHirStmt::Return(
+                Some(PreHirExpr::Var("x".to_string())),
+                Default::default(),
+            )],
             ..Default::default()
         };
         let mut hir_shadow = HirFunction {
             return_type: i32_ty.clone(),
             params: vec![hir_bind("x", i32_ty.clone(), o0)],
             locals: vec![hir_bind("x", i32_ty.clone(), None)],
-            body: vec![HirStmt::Return(Some(HirExpr::Var("x".to_string())))],
+            body: vec![HirStmt::Return(
+                Some(HirExpr::Var("x".to_string())),
+                Default::default(),
+            )],
             ..Default::default()
         };
         hir_shadow.locals[0].initializer = Some(HirExpr::Const(0, i32_ty.clone()));
@@ -3835,16 +3910,18 @@ mod tests {
         // 6. Undeclared live-in variable read in body must fail rather than proving equivalent.
         let pre_livein = PreHirFunction {
             return_type: i32_ty.clone(),
-            body: vec![PreHirStmt::Return(Some(PreHirExpr::Var(
-                "global_or_uninit_reg".to_string(),
-            )))],
+            body: vec![PreHirStmt::Return(
+                Some(PreHirExpr::Var("global_or_uninit_reg".to_string())),
+                Default::default(),
+            )],
             ..Default::default()
         };
         let hir_livein = HirFunction {
             return_type: i32_ty.clone(),
-            body: vec![HirStmt::Return(Some(HirExpr::Var(
-                "global_or_uninit_reg".to_string(),
-            )))],
+            body: vec![HirStmt::Return(
+                Some(HirExpr::Var("global_or_uninit_reg".to_string())),
+                Default::default(),
+            )],
             ..Default::default()
         };
         let livein_report = check_symbolic_equivalence_report(&pre_livein, &hir_livein);
@@ -3883,13 +3960,19 @@ mod tests {
             let pre_param = PreHirFunction {
                 return_type: bad_ty.clone(),
                 params: vec![pre_bind("x", bad_ty.clone(), o0)],
-                body: vec![PreHirStmt::Return(Some(PreHirExpr::Var("x".to_string())))],
+                body: vec![PreHirStmt::Return(
+                    Some(PreHirExpr::Var("x".to_string())),
+                    Default::default(),
+                )],
                 ..Default::default()
             };
             let hir_param = HirFunction {
                 return_type: bad_ty.clone(),
                 params: vec![hir_bind("x", bad_ty.clone(), o0)],
-                body: vec![HirStmt::Return(Some(HirExpr::Var("x".to_string())))],
+                body: vec![HirStmt::Return(
+                    Some(HirExpr::Var("x".to_string())),
+                    Default::default(),
+                )],
                 ..Default::default()
             };
             let param_report = check_symbolic_equivalence_report(&pre_param, &hir_param);
@@ -3907,25 +3990,31 @@ mod tests {
             let pre_cast = PreHirFunction {
                 return_type: i32_ty.clone(),
                 params: vec![pre_bind("x", i32_ty.clone(), o0)],
-                body: vec![PreHirStmt::Return(Some(PreHirExpr::Cast {
-                    ty: i32_ty.clone(),
-                    expr: Box::new(PreHirExpr::Cast {
-                        ty: bad_ty.clone(),
-                        expr: Box::new(PreHirExpr::Var("x".to_string())),
+                body: vec![PreHirStmt::Return(
+                    Some(PreHirExpr::Cast {
+                        ty: i32_ty.clone(),
+                        expr: Box::new(PreHirExpr::Cast {
+                            ty: bad_ty.clone(),
+                            expr: Box::new(PreHirExpr::Var("x".to_string())),
+                        }),
                     }),
-                }))],
+                    Default::default(),
+                )],
                 ..Default::default()
             };
             let hir_cast = HirFunction {
                 return_type: i32_ty.clone(),
                 params: vec![hir_bind("x", i32_ty.clone(), o0)],
-                body: vec![HirStmt::Return(Some(HirExpr::Cast {
-                    ty: i32_ty.clone(),
-                    expr: Box::new(HirExpr::Cast {
-                        ty: bad_ty.clone(),
-                        expr: Box::new(HirExpr::Var("x".to_string())),
+                body: vec![HirStmt::Return(
+                    Some(HirExpr::Cast {
+                        ty: i32_ty.clone(),
+                        expr: Box::new(HirExpr::Cast {
+                            ty: bad_ty.clone(),
+                            expr: Box::new(HirExpr::Var("x".to_string())),
+                        }),
                     }),
-                }))],
+                    Default::default(),
+                )],
                 ..Default::default()
             };
             let cast_report = check_symbolic_equivalence_report(&pre_cast, &hir_cast);
@@ -3944,10 +4033,10 @@ mod tests {
             let pre_local = PreHirFunction {
                 return_type: i32_ty.clone(),
                 locals: vec![bad_local],
-                body: vec![PreHirStmt::Return(Some(PreHirExpr::Const(
-                    0,
-                    i32_ty.clone(),
-                )))],
+                body: vec![PreHirStmt::Return(
+                    Some(PreHirExpr::Const(0, i32_ty.clone())),
+                    Default::default(),
+                )],
                 ..Default::default()
             };
             let mut bad_hir_local = hir_bind("loc", bad_ty.clone(), None);
@@ -3955,7 +4044,10 @@ mod tests {
             let hir_local = HirFunction {
                 return_type: i32_ty.clone(),
                 locals: vec![bad_hir_local],
-                body: vec![HirStmt::Return(Some(HirExpr::Const(0, i32_ty.clone())))],
+                body: vec![HirStmt::Return(
+                    Some(HirExpr::Const(0, i32_ty.clone())),
+                    Default::default(),
+                )],
                 ..Default::default()
             };
             let local_report = check_symbolic_equivalence_report(&pre_local, &hir_local);
@@ -3989,21 +4081,27 @@ mod tests {
         let pre_masked = PreHirFunction {
             return_type: u8_ty.clone(),
             params: vec![pre_bind("x", u32_ty.clone(), o0)],
-            body: vec![PreHirStmt::Return(Some(PreHirExpr::Cast {
-                ty: u8_ty.clone(),
-                expr: Box::new(PreHirExpr::Binary {
-                    op: PreHirBinaryOp::And,
-                    lhs: Box::new(PreHirExpr::Var("x".to_string())),
-                    rhs: Box::new(PreHirExpr::Const(0xff, u32_ty.clone())),
-                    ty: u32_ty.clone(),
+            body: vec![PreHirStmt::Return(
+                Some(PreHirExpr::Cast {
+                    ty: u8_ty.clone(),
+                    expr: Box::new(PreHirExpr::Binary {
+                        op: PreHirBinaryOp::And,
+                        lhs: Box::new(PreHirExpr::Var("x".to_string())),
+                        rhs: Box::new(PreHirExpr::Const(0xff, u32_ty.clone())),
+                        ty: u32_ty.clone(),
+                    }),
                 }),
-            }))],
+                Default::default(),
+            )],
             ..Default::default()
         };
         let hir_narrow = HirFunction {
             return_type: u8_ty.clone(),
             params: vec![hir_bind("x", u8_ty.clone(), o0)],
-            body: vec![HirStmt::Return(Some(HirExpr::Var("x".to_string())))],
+            body: vec![HirStmt::Return(
+                Some(HirExpr::Var("x".to_string())),
+                Default::default(),
+            )],
             ..Default::default()
         };
         let masked_report = check_symbolic_equivalence_report(&pre_masked, &hir_narrow);
@@ -4028,26 +4126,32 @@ mod tests {
         let pre_signed_add = PreHirFunction {
             return_type: u32_ty.clone(),
             params: vec![pre_bind("x", i32_ty.clone(), o0)],
-            body: vec![PreHirStmt::Return(Some(PreHirExpr::Cast {
-                ty: u32_ty.clone(),
-                expr: Box::new(PreHirExpr::Binary {
-                    op: PreHirBinaryOp::Add,
-                    lhs: Box::new(PreHirExpr::Var("x".to_string())),
-                    rhs: Box::new(PreHirExpr::Const(1, i32_ty.clone())),
-                    ty: i32_ty.clone(),
+            body: vec![PreHirStmt::Return(
+                Some(PreHirExpr::Cast {
+                    ty: u32_ty.clone(),
+                    expr: Box::new(PreHirExpr::Binary {
+                        op: PreHirBinaryOp::Add,
+                        lhs: Box::new(PreHirExpr::Var("x".to_string())),
+                        rhs: Box::new(PreHirExpr::Const(1, i32_ty.clone())),
+                        ty: i32_ty.clone(),
+                    }),
                 }),
-            }))],
+                Default::default(),
+            )],
             ..Default::default()
         };
         let hir_unsigned_add = HirFunction {
             return_type: u32_ty.clone(),
             params: vec![hir_bind("x", u32_ty.clone(), o0)],
-            body: vec![HirStmt::Return(Some(HirExpr::Binary {
-                op: fission_midend_core::ir::HirBinaryOp::Add,
-                lhs: Box::new(HirExpr::Var("x".to_string())),
-                rhs: Box::new(HirExpr::Const(1, u32_ty.clone())),
-                ty: u32_ty.clone(),
-            }))],
+            body: vec![HirStmt::Return(
+                Some(HirExpr::Binary {
+                    op: fission_midend_core::ir::HirBinaryOp::Add,
+                    lhs: Box::new(HirExpr::Var("x".to_string())),
+                    rhs: Box::new(HirExpr::Const(1, u32_ty.clone())),
+                    ty: u32_ty.clone(),
+                }),
+                Default::default(),
+            )],
             ..Default::default()
         };
         let signedness_report =
@@ -4062,19 +4166,25 @@ mod tests {
         let pre_widen = PreHirFunction {
             return_type: i64_ty.clone(),
             params: vec![pre_bind("x", i32_ty, o0)],
-            body: vec![PreHirStmt::Return(Some(PreHirExpr::Cast {
-                ty: i64_ty.clone(),
-                expr: Box::new(PreHirExpr::Var("x".to_string())),
-            }))],
+            body: vec![PreHirStmt::Return(
+                Some(PreHirExpr::Cast {
+                    ty: i64_ty.clone(),
+                    expr: Box::new(PreHirExpr::Var("x".to_string())),
+                }),
+                Default::default(),
+            )],
             ..Default::default()
         };
         let hir_widen = HirFunction {
             return_type: i64_ty.clone(),
             params: vec![hir_bind("x", u32_ty, o0)],
-            body: vec![HirStmt::Return(Some(HirExpr::Cast {
-                ty: i64_ty,
-                expr: Box::new(HirExpr::Var("x".to_string())),
-            }))],
+            body: vec![HirStmt::Return(
+                Some(HirExpr::Cast {
+                    ty: i64_ty,
+                    expr: Box::new(HirExpr::Var("x".to_string())),
+                }),
+                Default::default(),
+            )],
             ..Default::default()
         };
         let widen_report = check_symbolic_equivalence_report(&pre_widen, &hir_widen);
@@ -4108,15 +4218,18 @@ mod tests {
         // 1. i8(-1) vs u8(255): identical raw 0xff bits, but mathematical integer -1 != 255.
         let pre_i8_neg1 = PreHirFunction {
             return_type: i8_ty.clone(),
-            body: vec![PreHirStmt::Return(Some(PreHirExpr::Const(
-                -1,
-                i8_ty.clone(),
-            )))],
+            body: vec![PreHirStmt::Return(
+                Some(PreHirExpr::Const(-1, i8_ty.clone())),
+                Default::default(),
+            )],
             ..Default::default()
         };
         let hir_u8_255 = HirFunction {
             return_type: u8_ty.clone(),
-            body: vec![HirStmt::Return(Some(HirExpr::Const(255, u8_ty.clone())))],
+            body: vec![HirStmt::Return(
+                Some(HirExpr::Const(255, u8_ty.clone())),
+                Default::default(),
+            )],
             ..Default::default()
         };
 
@@ -4161,12 +4274,18 @@ mod tests {
         // 2. 64-bit boundary: i64(-1) vs u64(u64::MAX) MUST diverge under LanguageValue.
         let pre_i64_neg1 = PreHirFunction {
             return_type: i64_ty.clone(),
-            body: vec![PreHirStmt::Return(Some(PreHirExpr::Const(-1, i64_ty)))],
+            body: vec![PreHirStmt::Return(
+                Some(PreHirExpr::Const(-1, i64_ty)),
+                Default::default(),
+            )],
             ..Default::default()
         };
         let hir_u64_max = HirFunction {
             return_type: u64_ty.clone(),
-            body: vec![HirStmt::Return(Some(HirExpr::Const(-1_i64, u64_ty)))],
+            body: vec![HirStmt::Return(
+                Some(HirExpr::Const(-1_i64, u64_ty)),
+                Default::default(),
+            )],
             ..Default::default()
         };
         assert!(matches!(
@@ -4179,29 +4298,35 @@ mod tests {
         let pre_nonneg = PreHirFunction {
             return_type: i8_ty.clone(),
             params: vec![pre_bind("x", u8_ty.clone(), o0)],
-            body: vec![PreHirStmt::Return(Some(PreHirExpr::Cast {
-                ty: i8_ty.clone(),
-                expr: Box::new(PreHirExpr::Binary {
-                    op: PreHirBinaryOp::And,
-                    lhs: Box::new(PreHirExpr::Var("x".to_string())),
-                    rhs: Box::new(PreHirExpr::Const(0x7f, u8_ty.clone())),
-                    ty: u8_ty.clone(),
+            body: vec![PreHirStmt::Return(
+                Some(PreHirExpr::Cast {
+                    ty: i8_ty.clone(),
+                    expr: Box::new(PreHirExpr::Binary {
+                        op: PreHirBinaryOp::And,
+                        lhs: Box::new(PreHirExpr::Var("x".to_string())),
+                        rhs: Box::new(PreHirExpr::Const(0x7f, u8_ty.clone())),
+                        ty: u8_ty.clone(),
+                    }),
                 }),
-            }))],
+                Default::default(),
+            )],
             ..Default::default()
         };
         let hir_nonneg = HirFunction {
             return_type: u32_ty.clone(),
             params: vec![hir_bind("x", u8_ty.clone(), o0)],
-            body: vec![HirStmt::Return(Some(HirExpr::Cast {
-                ty: u32_ty.clone(),
-                expr: Box::new(HirExpr::Binary {
-                    op: fission_midend_core::ir::HirBinaryOp::And,
-                    lhs: Box::new(HirExpr::Var("x".to_string())),
-                    rhs: Box::new(HirExpr::Const(0x7f, u8_ty)),
-                    ty: int(8, false),
+            body: vec![HirStmt::Return(
+                Some(HirExpr::Cast {
+                    ty: u32_ty.clone(),
+                    expr: Box::new(HirExpr::Binary {
+                        op: fission_midend_core::ir::HirBinaryOp::And,
+                        lhs: Box::new(HirExpr::Var("x".to_string())),
+                        rhs: Box::new(HirExpr::Const(0x7f, u8_ty)),
+                        ty: int(8, false),
+                    }),
                 }),
-            }))],
+                Default::default(),
+            )],
             ..Default::default()
         };
         let nonneg_report = check_symbolic_equivalence_report(&pre_nonneg, &hir_nonneg);
@@ -4282,17 +4407,20 @@ mod tests {
                 pre_bind("a", i4_ty.clone(), o0),
                 pre_bind("b", i4_ty.clone(), o1),
             ],
-            body: vec![PreHirStmt::Return(Some(PreHirExpr::Binary {
-                op: PreHirBinaryOp::Sub,
-                lhs: Box::new(PreHirExpr::Binary {
-                    op: PreHirBinaryOp::Add,
-                    lhs: Box::new(PreHirExpr::Var("a".to_string())),
-                    rhs: Box::new(PreHirExpr::Var("b".to_string())),
+            body: vec![PreHirStmt::Return(
+                Some(PreHirExpr::Binary {
+                    op: PreHirBinaryOp::Sub,
+                    lhs: Box::new(PreHirExpr::Binary {
+                        op: PreHirBinaryOp::Add,
+                        lhs: Box::new(PreHirExpr::Var("a".to_string())),
+                        rhs: Box::new(PreHirExpr::Var("b".to_string())),
+                        ty: i4_ty.clone(),
+                    }),
+                    rhs: Box::new(PreHirExpr::Const(1, i4_ty.clone())),
                     ty: i4_ty.clone(),
                 }),
-                rhs: Box::new(PreHirExpr::Const(1, i4_ty.clone())),
-                ty: i4_ty.clone(),
-            }))],
+                Default::default(),
+            )],
             ..Default::default()
         };
         let hir_i4 = HirFunction {
@@ -4301,17 +4429,20 @@ mod tests {
                 hir_bind("a", i4_ty.clone(), o0),
                 hir_bind("b", i4_ty.clone(), o1),
             ],
-            body: vec![HirStmt::Return(Some(HirExpr::Binary {
-                op: HirBinaryOp::Add,
-                lhs: Box::new(HirExpr::Binary {
+            body: vec![HirStmt::Return(
+                Some(HirExpr::Binary {
                     op: HirBinaryOp::Add,
-                    lhs: Box::new(HirExpr::Var("b".to_string())),
-                    rhs: Box::new(HirExpr::Var("a".to_string())),
+                    lhs: Box::new(HirExpr::Binary {
+                        op: HirBinaryOp::Add,
+                        lhs: Box::new(HirExpr::Var("b".to_string())),
+                        rhs: Box::new(HirExpr::Var("a".to_string())),
+                        ty: i4_ty.clone(),
+                    }),
+                    rhs: Box::new(HirExpr::Const(-1, i4_ty.clone())),
                     ty: i4_ty.clone(),
                 }),
-                rhs: Box::new(HirExpr::Const(-1, i4_ty.clone())),
-                ty: i4_ty.clone(),
-            }))],
+                Default::default(),
+            )],
             ..Default::default()
         };
 
@@ -4386,16 +4517,22 @@ mod tests {
         let pre_div_i4 = PreHirFunction {
             return_type: i4_ty.clone(),
             params: vec![pre_bind("x", u4_ty.clone(), o0)],
-            body: vec![PreHirStmt::Return(Some(PreHirExpr::Cast {
-                ty: i4_ty,
-                expr: Box::new(PreHirExpr::Var("x".to_string())),
-            }))],
+            body: vec![PreHirStmt::Return(
+                Some(PreHirExpr::Cast {
+                    ty: i4_ty,
+                    expr: Box::new(PreHirExpr::Var("x".to_string())),
+                }),
+                Default::default(),
+            )],
             ..Default::default()
         };
         let hir_div_u4 = HirFunction {
             return_type: u4_ty.clone(),
             params: vec![hir_bind("x", u4_ty.clone(), o0)],
-            body: vec![HirStmt::Return(Some(HirExpr::Var("x".to_string())))],
+            body: vec![HirStmt::Return(
+                Some(HirExpr::Var("x".to_string())),
+                Default::default(),
+            )],
             ..Default::default()
         };
 
@@ -4432,7 +4569,10 @@ mod tests {
         // Case D: Inconclusive and Unsupported reports also satisfy `AssuranceReport` invariants.
         let mut mismatch_hir = hir_i4;
         mismatch_hir.params.pop();
-        mismatch_hir.body = vec![HirStmt::Return(Some(HirExpr::Var("a".to_string())))];
+        mismatch_hir.body = vec![HirStmt::Return(
+            Some(HirExpr::Var("a".to_string())),
+            Default::default(),
+        )];
         let inc_report = check_symbolic_equivalence_report(&pre_i4, &mismatch_hir);
         assert_eq!(inc_report.verdict, ValidationVerdict::Inconclusive);
         assert_eq!(
@@ -4489,7 +4629,10 @@ mod tests {
                 origin: None,
                 initializer: None,
             }],
-            body: vec![PreHirStmt::Return(Some(PreHirExpr::Var("x".to_string())))],
+            body: vec![PreHirStmt::Return(
+                Some(PreHirExpr::Var("x".to_string())),
+                Default::default(),
+            )],
             ..Default::default()
         };
         let hir = HirFunction {
@@ -4501,7 +4644,10 @@ mod tests {
                 origin: None,
                 initializer: None,
             }],
-            body: vec![HirStmt::Return(Some(HirExpr::Var("x".to_string())))],
+            body: vec![HirStmt::Return(
+                Some(HirExpr::Var("x".to_string())),
+                Default::default(),
+            )],
             ..Default::default()
         };
 
