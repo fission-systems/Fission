@@ -350,7 +350,9 @@ mod tests {
     /// return before comparing anything in every checkout. Re-encoding what
     /// decoding produced still has to reproduce every field.
     fn a_real_database_round_trips_field_for_field() {
-        let dir = utils_dir().join("signatures/fid");
+        let Some(dir) = fission_core::test_inputs::installed_fid_dir() else {
+            return;
+        };
         let stem = "libc-x86.LE.64.default";
         let table = |suffix: &str| dir.join(format!("{stem}.{suffix}.fpk"));
         let original = decode(

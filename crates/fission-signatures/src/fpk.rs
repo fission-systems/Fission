@@ -1295,8 +1295,14 @@ mod tests {
             .signatures_base
             .clone()
             .expect("the bundled signatures directory is present");
-        let mut stack = vec![root];
+        // FID is installed rather than checked in (ADR 0022); walk it too.
+        let fid = fission_core::test_inputs::installed_fid_dir();
+        let mut stack = vec![root.clone()];
+        if let Some(fid) = fid.as_ref().filter(|fid| !fid.starts_with(&root)) {
+            stack.push(fid.clone());
+        }
         let mut opened = 0usize;
+        let mut fid_packs = 0usize;
         while let Some(dir) = stack.pop() {
             for entry in std::fs::read_dir(&dir).unwrap().flatten() {
                 let path = entry.path();
@@ -1307,10 +1313,16 @@ mod tests {
                         panic!("{}: {e}", path.display());
                     }
                     opened += 1;
+                    fid_packs += usize::from(fid.as_ref().is_some_and(|f| path.starts_with(f)));
                 }
             }
         }
-        assert!(opened > 200, "only {opened} packs found on disk");
+        if fid.is_some() {
+            assert!(
+                fid_packs > 200,
+                "only {fid_packs} installed FID packs ({opened} on disk)"
+            );
+        }
         let mut embedded = 0usize;
         for file in fission_core::resources::embedded_files() {
             if file.file_name().ends_with(".fpk") {
@@ -1802,8 +1814,14 @@ mod tests {
             .signatures_base
             .clone()
             .expect("the bundled signatures directory is present");
-        let mut stack = vec![root];
+        // FID is installed rather than checked in (ADR 0022); walk it too.
+        let fid = fission_core::test_inputs::installed_fid_dir();
+        let mut stack = vec![root.clone()];
+        if let Some(fid) = fid.as_ref().filter(|fid| !fid.starts_with(&root)) {
+            stack.push(fid.clone());
+        }
         let mut checked = 0usize;
+        let mut fid_packs = 0usize;
         while let Some(dir) = stack.pop() {
             for entry in std::fs::read_dir(&dir).unwrap().flatten() {
                 let path = entry.path();
@@ -1823,9 +1841,15 @@ mod tests {
                     .read_all()
                     .unwrap_or_else(|e| panic!("{}: {e}", path.display()));
                 checked += 1;
+                fid_packs += usize::from(fid.as_ref().is_some_and(|f| path.starts_with(f)));
             }
         }
-        assert!(checked > 200, "only {checked} packs found on disk");
+        if fid.is_some() {
+            assert!(
+                fid_packs > 200,
+                "only {fid_packs} installed FID packs ({checked} on disk)"
+            );
+        }
         let mut embedded = 0usize;
         for file in fission_core::resources::embedded_files() {
             if !file.file_name().ends_with(".fpk") {

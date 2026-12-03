@@ -1434,6 +1434,9 @@ mod tests {
     /// absent everywhere except a tree with `utils/source/`.
     #[test]
     fn library_fid_databases_are_parseable() {
+        if fission_core::test_inputs::installed_fid_dir().is_none() {
+            return;
+        }
         use fission_signatures::fidbf::fpk_store::LazyFidDatabase;
 
         let paths = fission_core::PATHS.get_library_fid_paths(true, "OpenSSL");
@@ -2187,13 +2190,16 @@ mod tests {
     /// silently succeeds.
     #[test]
     fn the_fid_decode_cache_holds_thumb_for_a_thumb_only_image() {
+        if fission_core::test_inputs::installed_fid_dir().is_none() {
+            return;
+        }
         use std::path::PathBuf;
         let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata/armv7m_thumb_leaf.elf");
         let binary = LoadedBinary::from_file(&path).expect("load ARMv7-M fixture");
         let store = FactStore::from_binary(&binary);
 
-        // The ARM FID databases are committed under `utils/`, so the sweep
-        // always runs; caching nothing is the failure, not an absent input.
+        // With the FID databases installed (checked above) the sweep always
+        // runs; caching nothing is the failure, not an absent input.
         let decoded = store
             .get_cached_decoded_function(0x0800_0020)
             .expect("the FID sweep cached no decode for the ARM fixture");
