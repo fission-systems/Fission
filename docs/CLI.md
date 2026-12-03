@@ -84,6 +84,20 @@ Every install channel uses one layout, `<prefix>/bin/fission_cli` beside `<prefi
 
 On Unix, `install.sh` stores immutable versioned generations under `<prefix>/lib/fission/releases/<generation>/` and flips `<prefix>/lib/fission/current` atomically after staging, archive safety checks, checksum/manifest checks, silent-downgrade guards (`--allow-downgrade` to override), and pre/post-activation health checks; already-running processes stay pinned to their generation while new invocations see `current`. Use `--rollback` to restore both the previous binary and resources, `--prune` to remove old generations beyond `--keep`, `--uninstall` to remove Fission-managed files while preserving custom files under `<prefix>/share/fission`, or `FISSION_ARCHIVE=<path>` (`--require-checksum` to fail without `.sha256`) for offline installation. Windows remains documented as manual extraction of the release `.zip` archive.
 
+### Installing FID databases
+
+FID databases are not part of every bundle and are not compiled in ([ADR 0022](adr/0022-one-binary-embedded-resources.md)). They come from [`fission-systems/fission-data`](https://github.com/fission-systems/fission-data) releases, pinned by version and SHA-256 in [`resources.lock`](https://github.com/fission-systems/Fission/blob/main/resources.lock):
+
+```sh
+scripts/install-resources.sh                 # checkout; archives ship it as bin/fission-install-resources
+```
+
+```powershell
+scripts\install-resources.ps1                # Windows; archives ship bin\fission-install-resources.ps1
+```
+
+The installer downloads the pinned archive, refuses it unless its SHA-256 matches the lock and every pack matches the archive's own sums, and unpacks it into the per-user bundle (`~/Library/Application Support/fission/resources` on macOS, `${XDG_DATA_HOME:-~/.local/share}/fission/resources` on Linux, `%LOCALAPPDATA%\fission\resources` on Windows). `--dest DIR` installs elsewhere, `--archive FILE` installs an archive you already downloaded (still hash-checked), and a second run with the same pin is a no-op. When the resolved bundle has no `signatures/fid`, FID databases are taken from an installed bundle, never from the working directory.
+
 ### Overrides
 
 | Mechanism | Notes |

@@ -262,6 +262,14 @@ fn workspace_die_mirror(workspace_root: &PathBuf) -> Option<PathBuf> {
     legacy.is_dir().then_some(legacy)
 }
 
+/// `signatures/<kind>` from the first installed bundle root that has it.
+fn installed_kind_dir(roots: &[PathBuf], kind: &str) -> Option<PathBuf> {
+    roots.iter().find_map(|root| {
+        let dir = crate::core::resource_roots::signatures_base_from_bundle_root(root)?.join(kind);
+        dir.is_dir().then_some(dir)
+    })
+}
+
 /// A relative search directory, only when no bundle resolved.
 fn legacy_dir(legacy: bool, candidates: &[&str]) -> Option<PathBuf> {
     legacy
@@ -302,10 +310,16 @@ impl PathConfig {
         // working directory, mixed two bundles under one `--resource-root`, and
         // let files beside an analysed sample stand in for the bundle's.
         let legacy = signatures_base.is_none();
+        // FID is not part of every bundle (ADR 0022): it is installed into a
+        // per-user bundle by scripts/install-resources.*. A resolved bundle
+        // without it falls back to an installed one, never to the cwd.
         let fid_dir = signatures_base
             .as_ref()
             .map(|base| base.join("fid"))
             .filter(|p| p.exists())
+            .or_else(|| {
+                installed_kind_dir(&crate::core::resource_roots::ambient_bundle_roots(), "fid")
+            })
             .or_else(|| legacy_dir(legacy, FID_SEARCH_DIRS));
 
         // Ghidra's Java-packed FID databases now live under `source/`, unshipped:
@@ -1307,6 +1321,31 @@ pub fn find_sla_dir() -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn an_installed_bundle_supplies_a_kind_in_root_order() {
+        let first = fission_util::tempdir::tempdir().unwrap();
+        let second = fission_util::tempdir::tempdir().unwrap();
+        std::fs::create_dir_all(first.path().join("signatures/typeinfo")).unwrap();
+        std::fs::create_dir_all(second.path().join("signatures/fid")).unwrap();
+        let roots = vec![
+            first.path().to_path_buf(),
+            PathBuf::from("/nonexistent/fission"),
+            second.path().to_path_buf(),
+        ];
+        assert_eq!(
+            installed_kind_dir(&roots, "fid"),
+            Some(second.path().join("signatures/fid")),
+            "the first root lacks fid, so the second one's is used"
+        );
+        assert_eq!(installed_kind_dir(&roots, "patterns"), None);
+        std::fs::create_dir_all(first.path().join("signatures/fid")).unwrap();
+        assert_eq!(
+            installed_kind_dir(&roots, "fid"),
+            Some(first.path().join("signatures/fid")),
+            "earlier roots win"
+        );
+    }
+
     use super::*;
 
     #[test]

@@ -673,14 +673,26 @@ mod resource_bundle_tests {
             Some(bundle.path().join("signatures")),
             "the explicit bundle resolves"
         );
-        assert_eq!(cfg.fid_dir, None);
+        // FID may legitimately come from an installed per-user bundle on the
+        // machine running this test (scripts/install-resources.sh); what must
+        // never happen is a path taken from the working directory.
+        let from_cwd = |p: &Path| !p.is_absolute() || p.starts_with(cwd.path());
+        assert!(
+            !cfg.fid_dir.as_deref().is_some_and(from_cwd),
+            "{:?}",
+            cfg.fid_dir
+        );
         assert_eq!(cfg.die_dir, None);
         assert_eq!(cfg.patterns_dir, None);
-        assert_eq!(cfg.get_fid_path(true, Some("windows")), None);
+        assert!(
+            !cfg.get_fid_path(true, Some("windows"))
+                .as_deref()
+                .is_some_and(from_cwd)
+        );
         assert_eq!(cfg.find_fid_file("fid_vs2019_x64.fidbf"), None);
         assert_eq!(cfg.get_die_signatures_path(), None);
         assert!(
-            cfg.all_fid_database_paths().is_empty(),
+            !cfg.all_fid_database_paths().iter().any(|p| from_cwd(p)),
             "{:?}",
             cfg.all_fid_database_paths()
         );
