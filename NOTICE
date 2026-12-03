@@ -17,6 +17,32 @@ Licensed under the Apache License, Version 2.0.
   semantics. See utils/ghidra-data/NOTICE for the upstream notice.
 
 ------------------------------------------------------------------------------
+kuna
+Copyright 2026 The kuna Authors
+Licensed under the Apache License, Version 2.0.
+
+  The SLEIGH compiler in crates/fission-slacomp/ is adapted from kuna's
+  kuna-slacomp, kuna-sleigh, kuna-base and kuna-num crates, a Rust port of
+  Ghidra's C++ SLEIGH compiler (sleigh_opt). kuna is derived from Ghidra;
+  Ghidra's attribution is reproduced above.
+
+------------------------------------------------------------------------------
+fdlibm
+Copyright (C) 1993 by Sun Microsystems, Inc. All rights reserved.
+
+  crates/fission-slacomp/src/sleigh/fdlibm_log.rs transcribes fdlibm's
+  e_log.c. Permission to use, copy, modify, and distribute this software is
+  freely granted, provided that this notice is preserved.
+
+------------------------------------------------------------------------------
+zlib
+Copyright (C) 1995-2024 Jean-loup Gailly and Mark Adler
+Licensed under the zlib License.
+
+  crates/fission-slacomp/src/base/deflate.rs is an altered Rust transcription
+  of zlib 1.3.1's deflate.c and trees.c (level 6 only).
+
+------------------------------------------------------------------------------
 Z3 Theorem Prover
 Copyright (c) Microsoft Corporation
 Licensed under the MIT License.

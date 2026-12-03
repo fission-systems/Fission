@@ -23,6 +23,7 @@ Fission/
 │   ├── fission-pcode/        # NIR/HIR, structuring, CFG, printer; re-exports fission-pcode-ir
 │   ├── fission-decompiler/   # Orchestration + Rust-Sleigh bridge (re-exports IR crate)
 │   ├── fission-sleigh/       # Sleigh decode/lift runtime
+│   ├── fission-slacomp/      # Build-time SLEIGH compiler (.slaspec -> .sla); not on the runtime path
 │   ├── fission-static/       # Static facts, native preparation, analysis services
 │   ├── fission-loader/       # Binary parsing, symbols, sections, strings
 │   ├── fission-analysis-db/  # Typed immutable program metadata snapshots

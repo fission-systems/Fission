@@ -37,6 +37,7 @@ Declared in root [`Cargo.toml`](https://github.com/fission-systems/Fission/blob/
 | [`crates/fission-script`](https://github.com/fission-systems/Fission/tree/main/crates/fission-script) | Rust-native embedded scripting (Rhai) for read-only binary automation |
 | [`crates/fission-decompiler`](https://github.com/fission-systems/Fission/tree/main/crates/fission-decompiler) | Decompilation orchestration, Rust-Sleigh bridge, routing/workers |
 | [`crates/fission-sleigh`](https://github.com/fission-systems/Fission/tree/main/crates/fission-sleigh) | Sleigh decode/lift; CFG skeleton |
+| [`crates/fission-slacomp`](https://github.com/fission-systems/Fission/tree/main/crates/fission-slacomp) | Build-time SLEIGH compiler (`.slaspec` to `.sla`, `fission_slacomp`); its parity test reproduces every checked-in `.sla` (#1199) |
 
 ## Top-level directories
 
