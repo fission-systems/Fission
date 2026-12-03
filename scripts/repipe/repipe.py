@@ -8,7 +8,7 @@ itself or loops.
     repipe.py preflight
     repipe.py targets-check                         # reproducible build + grader calibration
     repipe.py round  --round 1 --usd-per-tester 1.00 [--targets a,b|all] [--variants O0,O2,Os]
-                     [--arch x86_64,aarch64] [--model haiku] [--auth login|keychain]
+                     [--arch x86_64,aarch64] [--auth login|keychain]
                      [--max-round-usd N] [--parallel N<=4] [--confirm]
     repipe.py gate   --round 1
     repipe.py cluster --round 1
@@ -261,7 +261,8 @@ def main(argv=None):
     ap.add_argument("--cli", type=Path, default=DEFAULT_CLI)
     sub = ap.add_subparsers(dest="cmd", required=True)
     pf = sub.add_parser("preflight")
-    pf.add_argument("--model", default="haiku")
+    pf.add_argument("--model", choices=tester_mod.MODEL_ALIASES, default=tester_mod.TESTER_MODEL,
+                    help="fixed: testers run on Haiku 5.5 only")
     pf.add_argument("--auth", choices=tester_mod.AUTH_MODES, default="login",
                     help="keychain also checks, for free, that claude offers the tester its tools")
     sub.add_parser("targets-check")
@@ -274,7 +275,8 @@ def main(argv=None):
     r.add_argument("--arch", default="x86_64", help="x86_64, aarch64 or 'all'; comma list")
     r.add_argument("--include-ungradeable", action="store_true",
                    help="also select entries the emulator cannot grade (see targets/ungradeable.json)")
-    r.add_argument("--model", default="haiku")
+    r.add_argument("--model", choices=tester_mod.MODEL_ALIASES, default=tester_mod.TESTER_MODEL,
+                   help="fixed: testers run on Haiku 5.5 only")
     r.add_argument("--auth", choices=tester_mod.AUTH_MODES, default="login",
                    help="login: the operator's claude login (default); keychain: an API key read from the "
                    f"macOS keychain item '{tester_mod.KEYCHAIN_SERVICE}' at run time")
