@@ -95,12 +95,6 @@ def affected_packages(
             owners.update(
                 name for name in ("fission-sleigh", "fission-slacomp") if name in packages
             )
-        elif path.startswith("utils/signatures/"):
-            owners.update(
-                name
-                for name in ("fission-core", "fission-loader", "fission-signatures", "fission-static")
-                if name in packages
-            )
         elif path.startswith(("utils/", "crates/")):
             # Unknown checked-in resources or a deleted/new crate need the broad
             # workspace lane until an owner mapping is added here.

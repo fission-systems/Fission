@@ -8,7 +8,7 @@
 # crates/fission-core/src/core/resource_roots.rs):
 #
 #   /usr/bin/fission_cli
-#   /usr/share/fission/{sleigh-specs,signatures,ghidra-data,fission-resources.json}
+#   /usr/share/fission/{sleigh-specs,ghidra-data,fission-resources.json}
 #   /usr/share/doc/fission-cli/{README.md,NOTICE,copyright}   (.deb)
 #   /usr/share/licenses/fission-cli/LICENSE, %doc README NOTICE  (.rpm)
 #
@@ -70,7 +70,7 @@ trap 'rm -rf "$work"' EXIT
 tar -C "$work" -xzf "$archive"
 src="$work/$name"
 [ -x "$src/bin/fission_cli" ] || die "$archive has no bin/fission_cli"
-for d in sleigh-specs signatures ghidra-data; do
+for d in sleigh-specs ghidra-data; do
   [ -d "$src/share/fission/$d" ] || die "$archive has no share/fission/$d"
 done
 

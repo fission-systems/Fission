@@ -7,8 +7,9 @@
 # Runs from an unrelated, empty directory with no FISSION_* environment and a
 # throwaway HOME, then checks:
 #   * `--version` runs (and names FISSION_BUILD_TAG when that is set);
-#   * `resources status` resolves the signatures from <expected-share-dir>,
-#     i.e. the channel's own share/fission, not a checkout or a user dir;
+#   * `resources status` resolves the bundle at <expected-share-dir> (its
+#     manifest is the one read), i.e. the channel's own share/fission, not a
+#     checkout or a user dir, and the function-start patterns are embedded;
 #   * `decomp --name sel_two` and `decomp --all` produce code, and nothing
 #     says "no Ghidra language definitions were loaded".
 #
@@ -28,7 +29,7 @@ fail() {
 
 [ -x "$cli" ] || command -v "$cli" >/dev/null 2>&1 || fail "not executable: $cli"
 [ -f "$fixture" ] || fail "fixture not found: $fixture"
-[ -d "$share/signatures" ] || fail "$share/signatures is missing"
+[ -f "$share/fission-resources.json" ] || fail "$share/fission-resources.json is missing"
 
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
@@ -56,24 +57,28 @@ status=$(run resources status --json)
 # symlinks resolved. SMOKE_SHARE_ALT names one more acceptable directory for
 # a channel that reaches the same files two ways (Scoop's `current` junction
 # and the versioned directory it points at).
-got=$(echo "$status" | sed -n 's/.*"signatures_base": *"\([^"]*\)".*/\1/p' | sed 's#\\\\#/#g; s#^//?/##')
+got=$(echo "$status" | sed -n 's/.*"path": *"\([^"]*fission-resources\.json\)".*/\1/p' | sed 's#\\\\#/#g; s#^//?/##')
 native() {
   if command -v cygpath >/dev/null 2>&1; then cygpath -m "$1"; else echo "$1"; fi
 }
-want=$(native "$share/signatures")
-canon=$(native "$(cd "$share/signatures" && pwd -P)")
+want=$(native "$share/fission-resources.json")
+canon=$(native "$(cd "$share" && pwd -P)/fission-resources.json")
 alt=$want
 if [ -n "${SMOKE_SHARE_ALT:-}" ]; then
-  alt=$(native "$SMOKE_SHARE_ALT/signatures")
+  alt=$(native "$SMOKE_SHARE_ALT/fission-resources.json")
 fi
 lower() { echo "$1" | tr '[:upper:]' '[:lower:]'; }
 case "$(lower "$got")" in
   "$(lower "$want")" | "$(lower "$canon")" | "$(lower "$alt")") ;;
   *)
     echo "$status" >&2
-    fail "signatures resolved to '$got', not $want"
+    fail "resources resolved to '$got', not $want"
     ;;
 esac
+echo "$status" | grep -q '"patterns_dir": *"embedded:signatures/patterns"' || {
+  echo "$status" >&2
+  fail "function-start patterns are not the embedded copy"
+}
 echo "$status" | grep -q '"state": *"match"' || {
   echo "$status" >&2
   fail "resource manifest does not match the binary"
