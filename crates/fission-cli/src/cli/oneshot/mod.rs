@@ -1261,6 +1261,16 @@ fn run_sandbox(args: crate::cli::args::SandboxArgs) -> Result<()> {
         None => report,
     };
 
+    // On stderr in every mode: after the guest's own console output for a
+    // person, and beside the JSON document (which carries the same warnings)
+    // for a program.
+    for warning in &report.warnings {
+        eprintln!(
+            "warning [{}]: the verdict may be wrong: {}",
+            warning.code, warning.message
+        );
+    }
+
     if let Some(path) = args.metrics_out {
         let json = report
             .to_json_pretty()

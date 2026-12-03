@@ -94,24 +94,26 @@ answer and every wrong input in the emulator: the right answer must be accepted
 and each wrong input rejected, or the entry must be listed in
 `targets/ungradeable.json` and still fail. The list is checked in both
 directions, so an entry that starts to calibrate has to be taken off it.
-Current result: 80 of 82 calibrate. A round skips the two that do not unless
-given `--include-ungradeable`:
+Current result: 81 of 82 calibrate. The one that does not,
+`crc_gate.O2.aarch64`, runs to a clean exit but the emulator rejects its right
+answer: at `-O2` the compiler vectorizes the CRC table fill into NEON code and
+the table stays zero in the emulator. A round skips it unless given
+`--include-ungradeable`.
 
-- `crc_gate.O2.aarch64` runs to a clean exit but the emulator rejects its right
-  answer: at `-O2` the compiler vectorizes the CRC table fill into NEON code and
-  the table stays zero in the emulator.
-- `serial_check.O0.aarch64` calls libc `memcmp` (every other build inlines it),
-  which the emulator has no model for. The fallback value let a wrong prefix,
-  `XYZ-4D2B-BA55-3480`, print `license accepted`. Round 2 found it; the key's
-  rejects now include that input. Grading now treats any run with
-  `metrics.hle_misses` as no evidence, so this cannot recur silently on
-  another target.
+`serial_check.O0.aarch64` was the second until the emulator modelled libc
+`memcmp`. That build calls it (every other build inlines it), and the missing
+model's fallback 0 let a wrong prefix, `XYZ-4D2B-BA55-3480`, print `license
+accepted`. Round 2 found it; the key's rejects include that input, and
+grading still treats any run with `metrics.hle_misses` as no evidence, so an
+unmodelled function cannot pass silently on another target. The sandbox now
+says so as well: a run with HLE misses carries a `hle_miss` entry in its JSON
+`warnings` (and in the `--contract v1` envelope's) and prints the same warning
+on stderr.
 
-Two emulator gaps surfaced while building the matrix and were routed around in
-the targets, not fixed: `strchr` is an unimplemented HLE stub (it returns a
-synthetic fallback, so a program using it is silently wrong in the emulator;
-`multi_fn` scans for the colon by hand), and the AArch64 stack-protector canary
-above. Both are Fission needs a tester that runs these programs may well report.
+One emulator gap surfaced while building the matrix and was routed around in
+the targets, not fixed: the AArch64 stack-protector canary above. (`strchr`,
+the other one, is modelled now; `multi_fn` still scans for the colon by hand.)
+It is a Fission need a tester that runs these programs may well report.
 
 **ARMv7 is not in the matrix.** Grading is emulator-based, and `fission_cli
 sandbox` refuses a 32-bit ELF (`Unsupported binary format for sandbox loader:
