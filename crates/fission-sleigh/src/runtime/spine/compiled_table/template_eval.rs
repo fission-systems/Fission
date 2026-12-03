@@ -46,7 +46,7 @@ fn const_varnode(value: u64, size: u32) -> Varnode {
     Varnode::constant(u64_to_i64_bits(value), size)
 }
 
-fn space_id_const_varnode(space: &CompiledSpaceRef, role: &str) -> Result<Varnode> {
+fn space_id_const_varnode(space: &RuntimeSpaceRef, role: &str) -> Result<Varnode> {
     let value = i64::try_from(space.index)
         .map_err(|_| anyhow!("{role} space id {} exceeds i64", space.index))?;
     Ok(Varnode::constant(value, 4))
@@ -421,7 +421,7 @@ impl<'c> CompiledTableEmitter<'c> {
         Ok(())
     }
 
-    fn truncate_to_pointer_size(space: &CompiledSpaceRef, offset: u64) -> Result<u64> {
+    fn truncate_to_pointer_size(space: &RuntimeSpaceRef, offset: u64) -> Result<u64> {
         let bits = space
             .addr_size
             .checked_mul(8)
@@ -437,7 +437,7 @@ impl<'c> CompiledTableEmitter<'c> {
         &mut self,
         tpl: &CompiledVarnodeTpl,
         state: &RuntimeConstructState,
-    ) -> Result<(CompiledSpaceRef, u64)> {
+    ) -> Result<(RuntimeSpaceRef, u64)> {
         match tpl {
             CompiledVarnodeTpl::Varnode {
                 space: space_tpl,
@@ -1569,15 +1569,15 @@ impl<'c> CompiledTableEmitter<'c> {
         &mut self,
         template: &CompiledSpaceTpl,
         state: &RuntimeConstructState,
-    ) -> Result<CompiledSpaceRef> {
+    ) -> Result<RuntimeSpaceRef> {
         match template {
-            CompiledSpaceTpl::SpaceRef(space) => Ok(space.clone()),
+            CompiledSpaceTpl::SpaceRef(space) => Ok(RuntimeSpaceRef::from_compiled(space)),
             CompiledSpaceTpl::Const(const_tpl) => {
                 let space_id = self.resolve_const_value(const_tpl, state)?;
                 // Look up the space name from the SLA-derived space table instead
                 // of using a hardcoded architecture-specific mapping.
                 if let Some(space_ref) = self.sla_spaces.get(&space_id) {
-                    return Ok(space_ref.clone());
+                    return Ok(RuntimeSpaceRef::from_compiled(space_ref));
                 }
                 bail!("SpaceTpl references unknown SLA space id {space_id}")
             }
@@ -1912,7 +1912,7 @@ mod tests {
             match_trace: RuntimeMatchTrace {
                 root_bucket: "test".into(),
                 probes: crate::runtime::spine::RuntimeMatchProbes::default(),
-                leaf_constructor_indexes: Vec::new(),
+                leaf_constructor_indexes: Default::default(),
                 matched_leaf_pattern: None,
             },
             replaced_wrapper_patterns: Vec::new(),
@@ -1943,12 +1943,7 @@ mod tests {
             }
             .into(),
             fixed: RuntimeFixedHandle {
-                space: Some(CompiledSpaceRef {
-                    name: space_name.to_string(),
-                    index: 0,
-                    word_size: 1,
-                    addr_size: 8,
-                }),
+                space: Some(RuntimeSpaceRef::new(space_name, 0, 1, 8)),
                 size: 8,
                 offset_offset: offset,
                 ..RuntimeFixedHandle::default()
@@ -2098,12 +2093,7 @@ mod tests {
 
     #[test]
     fn dynamic_space_id_constant_rejects_oversized_metadata() {
-        let space = CompiledSpaceRef {
-            name: "oversized".to_string(),
-            index: i64::MAX as u64 + 1,
-            word_size: 1,
-            addr_size: 8,
-        };
+        let space = RuntimeSpaceRef::new("oversized", i64::MAX as u64 + 1, 1, 8);
 
         let err = space_id_const_varnode(&space, "test").expect_err("oversized space id");
 
@@ -2112,12 +2102,7 @@ mod tests {
 
     #[test]
     fn pointer_size_truncation_fails_on_metadata_overflow() {
-        let space = CompiledSpaceRef {
-            name: "oversized".to_string(),
-            index: 1,
-            word_size: 1,
-            addr_size: u32::MAX,
-        };
+        let space = RuntimeSpaceRef::new("oversized", 1, 1, u32::MAX);
 
         let err = CompiledTableEmitter::truncate_to_pointer_size(&space, 0x1234)
             .expect_err("pointer-size overflow must fail closed");
@@ -2129,12 +2114,7 @@ mod tests {
 
     #[test]
     fn pointer_size_truncation_masks_known_widths() {
-        let space = CompiledSpaceRef {
-            name: "ram32".to_string(),
-            index: 1,
-            word_size: 1,
-            addr_size: 4,
-        };
+        let space = RuntimeSpaceRef::new("ram32", 1, 1, 4);
 
         assert_eq!(
             CompiledTableEmitter::truncate_to_pointer_size(&space, 0x1_0000_1234).unwrap(),
@@ -2159,26 +2139,11 @@ mod tests {
             CompiledTableEmitter::new(&compiled, 0x1000, &[], 0x1000, FlowEmitOptions::default());
         let mut state = minimal_construct_state();
         let mut handle = test_handle("ram", 0x20);
-        handle.fixed.space = Some(CompiledSpaceRef {
-            name: "ram".to_string(),
-            index: 1,
-            word_size: 1,
-            addr_size: 8,
-        });
-        handle.fixed.offset_space = Some(CompiledSpaceRef {
-            name: "register".to_string(),
-            index: 2,
-            word_size: 1,
-            addr_size: 8,
-        });
+        handle.fixed.space = Some(RuntimeSpaceRef::new("ram", 1, 1, 8));
+        handle.fixed.offset_space = Some(RuntimeSpaceRef::new("register", 2, 1, 8));
         handle.fixed.offset_offset = 0x30;
         handle.fixed.offset_size = 8;
-        handle.fixed.temp_space = Some(CompiledSpaceRef {
-            name: "unique".to_string(),
-            index: 3,
-            word_size: 1,
-            addr_size: 8,
-        });
+        handle.fixed.temp_space = Some(RuntimeSpaceRef::new("unique", 3, 1, 8));
         handle.fixed.temp_offset = 0x100;
         handle.fixed.fixable = true;
         state.handles.push(handle);
@@ -2359,21 +2324,11 @@ mod tests {
             CompiledTableEmitter::new(&compiled, 0x1000, &[], 0x1000, FlowEmitOptions::default());
         let mut state = minimal_construct_state();
         let mut handle = test_handle("data", 0x20);
-        handle.fixed.space = Some(data_space);
-        handle.fixed.offset_space = Some(CompiledSpaceRef {
-            name: "register".to_string(),
-            index: 2,
-            word_size: 1,
-            addr_size: 4,
-        });
+        handle.fixed.space = Some(RuntimeSpaceRef::from_compiled(&data_space));
+        handle.fixed.offset_space = Some(RuntimeSpaceRef::new("register", 2, 1, 4));
         handle.fixed.offset_offset = 0x10;
         handle.fixed.offset_size = 4;
-        handle.fixed.temp_space = Some(CompiledSpaceRef {
-            name: "unique".to_string(),
-            index: 3,
-            word_size: 1,
-            addr_size: 4,
-        });
+        handle.fixed.temp_space = Some(RuntimeSpaceRef::new("unique", 3, 1, 4));
         handle.fixed.temp_offset = 0x200;
         handle.fixed.fixable = true;
         state.handles.push(handle);
@@ -2422,12 +2377,7 @@ mod tests {
                 FlowEmitOptions::default(),
             );
             let mut non_mem_state = state.clone();
-            non_mem_state.handles[0].fixed.space = Some(CompiledSpaceRef {
-                name: name.to_string(),
-                index,
-                word_size: 1,
-                addr_size: 4,
-            });
+            non_mem_state.handles[0].fixed.space = Some(RuntimeSpaceRef::new(name, index, 1, 4));
             assert!(non_mem_emitter
                 .dynamic_memory_target(&out_tpl, &non_mem_state)
                 .unwrap()

@@ -63,15 +63,171 @@ pub struct RuntimeHandle {
     pub subtable_state: Option<Box<RuntimeConstructState>>,
 }
 
+/// Runtime address-space name optimized to avoid heap allocation and atomic
+/// reference counting for the four core SLEIGH address spaces.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RuntimeSpaceName {
+    Static(&'static str),
+    Shared(std::sync::Arc<str>),
+}
+
+impl RuntimeSpaceName {
+    pub fn as_str(&self) -> &str {
+        match self {
+            Self::Static(s) => s,
+            Self::Shared(s) => s.as_ref(),
+        }
+    }
+
+    pub fn from_name(name: &str) -> Self {
+        match name {
+            "const" => Self::Static("const"),
+            "ram" => Self::Static("ram"),
+            "register" => Self::Static("register"),
+            "unique" => Self::Static("unique"),
+            _ => Self::Shared(std::sync::Arc::from(name)),
+        }
+    }
+
+    /// Bytes retained on the heap by this space name (0 for static spaces).
+    pub fn retained_heap_bytes(&self) -> usize {
+        match self {
+            Self::Static(_) => 0,
+            Self::Shared(s) => s.len().saturating_add(2 * std::mem::size_of::<usize>()),
+        }
+    }
+}
+
+impl std::ops::Deref for RuntimeSpaceName {
+    type Target = str;
+
+    fn deref(&self) -> &Self::Target {
+        self.as_str()
+    }
+}
+
+impl AsRef<str> for RuntimeSpaceName {
+    fn as_ref(&self) -> &str {
+        self.as_str()
+    }
+}
+
+impl std::fmt::Display for RuntimeSpaceName {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl PartialEq<str> for RuntimeSpaceName {
+    fn eq(&self, other: &str) -> bool {
+        self.as_str() == other
+    }
+}
+
+impl PartialEq<&str> for RuntimeSpaceName {
+    fn eq(&self, other: &&str) -> bool {
+        self.as_str() == *other
+    }
+}
+
+impl PartialEq<RuntimeSpaceName> for &str {
+    fn eq(&self, other: &RuntimeSpaceName) -> bool {
+        *self == other.as_str()
+    }
+}
+
+impl PartialEq<RuntimeSpaceName> for str {
+    fn eq(&self, other: &RuntimeSpaceName) -> bool {
+        self == other.as_str()
+    }
+}
+
+impl From<&str> for RuntimeSpaceName {
+    fn from(name: &str) -> Self {
+        Self::from_name(name)
+    }
+}
+
+impl From<String> for RuntimeSpaceName {
+    fn from(name: String) -> Self {
+        match name.as_str() {
+            "const" => Self::Static("const"),
+            "ram" => Self::Static("ram"),
+            "register" => Self::Static("register"),
+            "unique" => Self::Static("unique"),
+            _ => Self::Shared(std::sync::Arc::from(name)),
+        }
+    }
+}
+
+/// Lightweight runtime address-space descriptor stored in `RuntimeFixedHandle`
+/// and resolved space templates without allocating a fresh `String` per copy.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RuntimeSpaceRef {
+    pub name: RuntimeSpaceName,
+    pub index: u64,
+    pub word_size: u32,
+    pub addr_size: u32,
+}
+
+impl RuntimeSpaceRef {
+    pub const CONST_ZERO: Self = Self {
+        name: RuntimeSpaceName::Static("const"),
+        index: 0,
+        word_size: 0,
+        addr_size: 0,
+    };
+
+    pub fn new(
+        name: impl Into<RuntimeSpaceName>,
+        index: u64,
+        word_size: u32,
+        addr_size: u32,
+    ) -> Self {
+        Self {
+            name: name.into(),
+            index,
+            word_size,
+            addr_size,
+        }
+    }
+
+    pub fn from_compiled(space: &CompiledSpaceRef) -> Self {
+        Self {
+            name: RuntimeSpaceName::from_name(&space.name),
+            index: space.index,
+            word_size: space.word_size,
+            addr_size: space.addr_size,
+        }
+    }
+}
+
+impl From<&CompiledSpaceRef> for RuntimeSpaceRef {
+    fn from(space: &CompiledSpaceRef) -> Self {
+        Self::from_compiled(space)
+    }
+}
+
+impl From<CompiledSpaceRef> for RuntimeSpaceRef {
+    fn from(space: CompiledSpaceRef) -> Self {
+        Self {
+            name: RuntimeSpaceName::from(space.name),
+            index: space.index,
+            word_size: space.word_size,
+            addr_size: space.addr_size,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 #[allow(dead_code)]
 pub struct RuntimeFixedHandle {
-    pub space: Option<CompiledSpaceRef>,
+    pub space: Option<RuntimeSpaceRef>,
     pub size: u32,
-    pub offset_space: Option<CompiledSpaceRef>,
+    pub offset_space: Option<RuntimeSpaceRef>,
     pub offset_offset: u64,
     pub offset_size: u32,
-    pub temp_space: Option<CompiledSpaceRef>,
+    pub temp_space: Option<RuntimeSpaceRef>,
     pub temp_offset: u64,
     pub fixable: bool,
 }
@@ -159,6 +315,8 @@ pub(super) fn test_constructor_metadata(
 ) -> std::sync::Arc<CompiledExecutableConstructor> {
     CompiledExecutableConstructor {
         consumes_sequential_operand_bytes: Default::default(),
+        handle_reference_bitmap: Default::default(),
+        export_subtable_spec: Default::default(),
         constructor_id: 0,
         sla_identity: None,
         sla_decode_status: crate::compiler::CompiledSlaDecodeStatus::Decoded,

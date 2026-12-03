@@ -16,7 +16,8 @@ use crate::compiler::{
 use crate::runtime::spine::{
     self, BoundOperand, DecisionProbeEvaluator, ProbeValues, RuntimeConstructState,
     RuntimeFixedHandle, RuntimeHandle, RuntimeInstructionContext, RuntimePcodeEmitter,
-    RuntimeSelection, RuntimeTemplateEvaluator, RuntimeTemplateExecutor,
+    RuntimeSelection, RuntimeSpaceName, RuntimeSpaceRef, RuntimeTemplateEvaluator,
+    RuntimeTemplateExecutor,
 };
 use crate::runtime::{
     DecodedFlowKind, DecodedInstruction, DecodedReference, DecodedReferenceKind,

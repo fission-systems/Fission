@@ -7,8 +7,23 @@ use serde::{Deserialize, Serialize};
 /// first use and kept. It is not part of that data: serde and rkyv skip it,
 /// and equality ignores it, so a value that has computed it and one that has
 /// not compare equal.
-#[derive(Default)]
 pub struct DerivedOnce<T>(std::sync::OnceLock<T>);
+
+impl<T> Default for DerivedOnce<T> {
+    fn default() -> Self {
+        Self(std::sync::OnceLock::new())
+    }
+}
+
+impl<T> DerivedOnce<T> {
+    pub fn get_ref(&self) -> Option<&T> {
+        self.0.get()
+    }
+
+    pub fn get_or_init(&self, f: impl FnOnce() -> T) -> &T {
+        self.0.get_or_init(f)
+    }
+}
 
 impl<T: Copy> DerivedOnce<T> {
     pub fn get(&self) -> Option<T> {
@@ -57,6 +72,9 @@ pub struct CompiledSubtableDefinition {
     #[serde(skip)]
     #[rkyv(with = rkyv::with::Skip)]
     pub consumes_sequential_bytes: DerivedOnce<bool>,
+    #[serde(skip)]
+    #[rkyv(with = rkyv::with::Skip)]
+    pub cached_name: DerivedOnce<std::sync::Arc<str>>,
 }
 
 #[derive(
@@ -363,6 +381,12 @@ pub struct CompiledExecutableConstructor {
     #[serde(skip)]
     #[rkyv(with = rkyv::with::Skip)]
     pub consumes_sequential_operand_bytes: DerivedOnce<bool>,
+    #[serde(skip)]
+    #[rkyv(with = rkyv::with::Skip)]
+    pub handle_reference_bitmap: DerivedOnce<Box<[bool]>>,
+    #[serde(skip)]
+    #[rkyv(with = rkyv::with::Skip)]
+    pub export_subtable_spec: DerivedOnce<std::sync::Arc<CompiledOperandSpec>>,
 }
 
 #[derive(

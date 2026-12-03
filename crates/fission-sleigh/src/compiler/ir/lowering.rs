@@ -265,6 +265,7 @@ pub fn build_frontend_from_sla_native_model(
             name.clone(),
             CompiledSubtableDefinition {
                 consumes_sequential_bytes: Default::default(),
+                cached_name: Default::default(),
                 name: name.clone(),
                 sla_subtable_id: sla_subtable.id,
                 constructors_by_sla_id: constructors_by_sla_id(&executable_constructors),
@@ -356,6 +357,8 @@ fn executable_constructor_from_sla_template(
     let decode_failed = sla_template.decode_status != CompiledSlaDecodeStatus::Decoded;
     CompiledExecutableConstructor {
         consumes_sequential_operand_bytes: Default::default(),
+        handle_reference_bitmap: Default::default(),
+        export_subtable_spec: Default::default(),
         constructor_id: sla_template.id,
         sla_identity: Some(CompiledSlaConstructorIdentity {
             subtable_id: sla_template.subtable_id,
@@ -815,6 +818,8 @@ impl Collector {
 
         Some(CompiledExecutableConstructor {
             consumes_sequential_operand_bytes: Default::default(),
+            handle_reference_bitmap: Default::default(),
+            export_subtable_spec: Default::default(),
             constructor_id: u32::MAX,
             sla_identity: None,
             sla_decode_status: CompiledSlaDecodeStatus::Unsupported,

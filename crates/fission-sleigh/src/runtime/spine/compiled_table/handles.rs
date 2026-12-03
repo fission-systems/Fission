@@ -1,17 +1,12 @@
 use super::*;
 
-pub(super) fn compiled_space(name: &str, index: u64) -> CompiledSpaceRef {
-    CompiledSpaceRef {
-        name: name.to_string(),
-        index,
-        word_size: 0,
-        addr_size: 0,
-    }
+pub(super) fn compiled_space(name: &str, index: u64) -> RuntimeSpaceRef {
+    RuntimeSpaceRef::new(name, index, 0, 0)
 }
 
 pub(super) fn fixed_handle_for_const_value(value: u64, size: u32) -> RuntimeFixedHandle {
     RuntimeFixedHandle {
-        space: Some(compiled_space("const", 0)),
+        space: Some(RuntimeSpaceRef::CONST_ZERO),
         size,
         offset_space: None,
         offset_offset: value,
@@ -34,7 +29,7 @@ pub(super) fn fixed_handle_from_resolved_varnode(
     varnode: &crate::compiler::CompiledResolvedVarnode,
 ) -> RuntimeFixedHandle {
     RuntimeFixedHandle {
-        space: Some(varnode.space.clone()),
+        space: Some(RuntimeSpaceRef::from_compiled(&varnode.space)),
         size: varnode.size,
         offset_space: None,
         offset_offset: varnode.offset,

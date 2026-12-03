@@ -219,7 +219,7 @@ fn retained_payload(state: &RuntimeConstructState) -> Option<usize> {
             .into_iter()
             .flatten()
             {
-                self.add(space.name.capacity())?;
+                self.add(space.name.retained_heap_bytes())?;
             }
             if let Some(value) = &handle.debug_value {
                 self.operand(value)?;
@@ -259,13 +259,16 @@ fn retained_payload(state: &RuntimeConstructState) -> Option<usize> {
                     .capacity()
                     .checked_mul(std::mem::size_of::<(usize, Arc<CompiledDisjointPattern>)>())?,
             )?;
-            self.add(
+            let leaf_heap_bytes = if state.match_trace.leaf_constructor_indexes.spilled() {
                 state
                     .match_trace
                     .leaf_constructor_indexes
                     .capacity()
-                    .checked_mul(std::mem::size_of::<usize>())?,
-            )?;
+                    .checked_mul(std::mem::size_of::<usize>())?
+            } else {
+                0
+            };
+            self.add(leaf_heap_bytes)?;
             self.add(
                 state
                     .match_trace

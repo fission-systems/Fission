@@ -64,12 +64,7 @@ fn context_commit_const_space_check_requires_primary_space_metadata() {
         .contains("context commit handle missing primary space metadata"));
 
     let mut const_handle = handle;
-    const_handle.fixed.space = Some(CompiledSpaceRef {
-        name: "const".to_string(),
-        index: 0,
-        word_size: 1,
-        addr_size: 8,
-    });
+    const_handle.fixed.space = Some(RuntimeSpaceRef::new("const", 0, 1, 8));
     assert!(context_commit_handle_is_const_space(&const_handle).unwrap());
 }
 

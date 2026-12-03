@@ -213,7 +213,7 @@ fn fid_binding_retention_and_input_limits_keep_native_fallback() {
     assert!(retained_payload(&huge).is_none());
     let mut huge = base.clone();
     let handle = huge.handles.first_mut().unwrap();
-    handle.fixed.space.as_mut().unwrap().name = "x".repeat(ENTRY_LIMIT + 1);
+    handle.fixed.space.as_mut().unwrap().name = RuntimeSpaceName::from("x".repeat(ENTRY_LIMIT + 1));
     assert!(retained_payload(&huge).is_none());
     // Total-budget clearing preserves accounting and the current entry.
     let state = Arc::new(base);

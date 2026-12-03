@@ -76,6 +76,10 @@ impl RuntimeParserWalker {
     pub fn into_nodes(self) -> Vec<RuntimeConstructNode> {
         self.construct_nodes
     }
+
+    pub(crate) fn take_nodes(&mut self) -> Vec<RuntimeConstructNode> {
+        std::mem::take(&mut self.construct_nodes)
+    }
 }
 
 fn checked_u32_to_usize(value: u32, role: &str) -> Result<usize> {

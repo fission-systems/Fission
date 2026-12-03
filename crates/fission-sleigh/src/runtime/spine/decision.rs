@@ -36,7 +36,7 @@ pub struct RuntimeSelection<'a> {
 pub struct RuntimeMatchTrace {
     pub root_bucket: Arc<str>,
     pub probes: RuntimeMatchProbes,
-    pub leaf_constructor_indexes: Vec<usize>,
+    pub leaf_constructor_indexes: SmallVec<[usize; 4]>,
     pub matched_leaf_pattern: Option<Arc<CompiledDisjointPattern>>,
 }
 
@@ -46,24 +46,27 @@ pub struct RuntimeMatchProbe {
     pub value: u8,
 }
 
-/// The selected probes in root-to-leaf order, shared by clones of the match.
+/// The selected probes in root-to-leaf order (inline up to 4 probes to avoid heap allocations).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct RuntimeMatchProbes(Option<Arc<[RuntimeMatchProbe]>>);
+pub struct RuntimeMatchProbes(pub SmallVec<[RuntimeMatchProbe; 4]>);
 
 impl RuntimeMatchProbes {
     pub fn is_empty(&self) -> bool {
-        self.0.is_none()
+        self.0.is_empty()
     }
 
-    /// Owned payload estimate including the Arc's reference counts.
+    /// Spilled heap payload estimate (0 when stored inline).
     pub(in crate::runtime::spine) fn retained_payload(&self, limit: usize) -> Option<usize> {
-        let Some(probes) = self.0.as_deref() else {
-            return Some(0);
-        };
-        if probes.len() > 128 {
+        if self.0.len() > 128 {
             return None;
         }
-        let bytes = std::mem::size_of_val(probes) + 2 * std::mem::size_of::<usize>();
+        if !self.0.spilled() {
+            return Some(0);
+        }
+        let bytes = self
+            .0
+            .capacity()
+            .checked_mul(std::mem::size_of::<RuntimeMatchProbe>())?;
         (bytes <= limit).then_some(bytes)
     }
 }
@@ -194,10 +197,16 @@ where
                 constructor_id: entry.constructor_id,
                 constructor_slot,
                 trace: RuntimeMatchTrace {
-                    root_bucket: root_bucket.into(),
-                    probes: RuntimeMatchProbes(
-                        (!path.is_empty()).then(|| Arc::from(path.as_slice())),
-                    ),
+                    root_bucket: if subtable.name == root_bucket {
+                        Arc::clone(
+                            subtable
+                                .cached_name
+                                .get_or_init(|| Arc::from(subtable.name.as_str())),
+                        )
+                    } else {
+                        root_bucket.into()
+                    },
+                    probes: RuntimeMatchProbes(path.iter().copied().collect()),
                     leaf_constructor_indexes: leaf_entries
                         .iter()
                         .map(|entry| entry.constructor_index)
@@ -494,10 +503,10 @@ mod tests {
         .expect("second branch match");
 
         assert_eq!(
-            selection.trace.probes.0.as_deref(),
-            Some(&[RuntimeMatchProbe { probe, value: 1 }][..])
+            selection.trace.probes.0.as_slice(),
+            &[RuntimeMatchProbe { probe, value: 1 }]
         );
-        assert_eq!(selection.trace.leaf_constructor_indexes, [0]);
+        assert_eq!(selection.trace.leaf_constructor_indexes.as_slice(), &[0]);
     }
 
     struct FailingProbeEvaluator;
@@ -521,6 +530,7 @@ mod tests {
     ) -> CompiledSubtableDefinition {
         CompiledSubtableDefinition {
             consumes_sequential_bytes: Default::default(),
+            cached_name: Default::default(),
             name: "instruction".to_string(),
             sla_subtable_id: 0,
             constructors_by_sla_id: BTreeMap::new(),
