@@ -547,29 +547,56 @@ fn discover_all_entry_specs_uncached() -> Result<Vec<EntrySpec>> {
 /// not rejected with an error but misread, and a misread length prefix aborts
 /// the process on a multi-exabyte allocation. Folding the layout into the file
 /// name means an old cache is never opened.
-const FRONTEND_CACHE_LAYOUT: u32 = 4;
+const FRONTEND_CACHE_LAYOUT: u32 = 5;
 
 pub fn compile_frontend_for_entry_spec(entry_spec: &Path) -> Result<CompiledFrontend> {
-    let entry_id = entry_id_from_path(entry_spec)?;
-    let cache_dir = sleigh_build_cache_root().join("cache");
-    let cache_path = cache_dir.join(format!("{entry_id}.v{FRONTEND_CACHE_LAYOUT}.bin"));
+    let sla_path = discovery::require_packaged_sla_for_entry_spec(entry_spec)?;
+    compile_frontend_for_entry_spec_in(
+        entry_spec,
+        &sla_path,
+        &sleigh_build_cache_root().join("cache"),
+    )
+}
 
-    // Try to load from cache
-    if let Ok(cache_file) = fs::File::open(&cache_path) {
-        let cache_metadata = cache_file.metadata().ok();
-        let cache_mtime = cache_metadata.and_then(|m| m.modified().ok());
-        drop(cache_file);
-        if let Some(cache_time) = cache_mtime {
-            if let Some(compiled) = frontend_cache::read(&cache_path) {
-                if !frontend_cache_is_stale(entry_spec, &compiled, cache_time) {
-                    tracing::info!(
-                        "Loaded compiled Sleigh frontend for {} from cache",
-                        entry_id
-                    );
-                    return Ok(compiled);
-                }
-            }
+/// [`compile_frontend_for_entry_spec`] with the `.sla` at `sla_path` and its
+/// on-disk cache in `cache_dir`.
+///
+/// The cache lives in one directory per user, shared by every checkout,
+/// worktree and installed version that runs as that user, while the `.sla`
+/// and spec files it is built from belong to one resource root each. A cache
+/// file is therefore named after the content of the `.sla` it was built from
+/// and records a fingerprint of every source file (see
+/// [`frontend_source_key`]); it is used only when both still match.
+/// Modification times decided this before and were wrong in both directions:
+/// a cache written from one root's `.sla` was served for another root whose
+/// `.sla` differed but was older (a checkout made earlier, an archive that
+/// keeps its build time), so the lift of the other specification ran.
+fn compile_frontend_for_entry_spec_in(
+    entry_spec: &Path,
+    sla_path: &Path,
+    cache_dir: &Path,
+) -> Result<CompiledFrontend> {
+    let entry_id = entry_id_from_path(entry_spec)?;
+    let sla_bytes = fs::read(sla_path)
+        .with_context(|| format!("read compiled SLEIGH artifact {}", sla_path.display()))?;
+    let sla_key = content_fingerprint(&[&sla_bytes]);
+    let cache_path = cache_dir.join(format!(
+        "{entry_id}.v{FRONTEND_CACHE_LAYOUT}.{sla_key:016x}.bin"
+    ));
+
+    if let Some((stored_key, compiled)) = frontend_cache::read(&cache_path) {
+        if frontend_source_key(entry_spec, &compiled.include_manifest, sla_key) == Some(stored_key)
+        {
+            tracing::info!(
+                "Loaded compiled Sleigh frontend for {} from cache",
+                entry_id
+            );
+            return Ok(compiled);
         }
+        tracing::debug!(
+            "Cache invalid for {}: spec sources differ from the ones it was built from",
+            entry_spec.display()
+        );
     }
 
     // Cache miss: perform full compilation
@@ -590,19 +617,83 @@ pub fn compile_frontend_for_entry_spec(entry_spec: &Path) -> Result<CompiledFron
         processor_spec.as_deref(),
     )
     .with_context(|| format!("compile frontend {}", entry_spec.display()))?;
-    apply_required_sla_overlay(&mut compiled, entry_spec)?;
+    apply_sla_overlay(&mut compiled, sla_path, &sla_bytes)?;
 
-    // Save to cache
-    if let Err(e) = fs::create_dir_all(&cache_dir) {
+    // Save to cache. Sources that changed while this compile ran give a key
+    // the next reader does not reproduce, so it compiles again.
+    let Some(source_key) = frontend_source_key(entry_spec, &compiled.include_manifest, sla_key)
+    else {
+        tracing::warn!(
+            "Not caching the Sleigh frontend for {}: a spec source could not be read",
+            entry_id
+        );
+        return Ok(compiled);
+    };
+    if let Err(e) = fs::create_dir_all(cache_dir) {
         tracing::warn!("Failed to create Sleigh cache directory: {}", e);
     } else {
-        match frontend_cache::write(&cache_path, &mut compiled) {
+        match frontend_cache::write(&cache_path, source_key, &mut compiled) {
             Ok(()) => tracing::info!("Cached compiled Sleigh frontend for {}", entry_id),
             Err(e) => tracing::warn!("Failed to write Sleigh cache: {:#}", e),
         }
     }
 
     Ok(compiled)
+}
+
+/// A fingerprint of everything a cached frontend was compiled from: the
+/// `.sla` (by its content key), the entry spec and each file it includes,
+/// in the order the compile recorded them. `None` if one cannot be read.
+fn frontend_source_key(
+    entry_spec: &Path,
+    include_manifest: &[String],
+    sla_key: u64,
+) -> Option<u64> {
+    let spec_dir = entry_spec.parent()?;
+    let mut parts: Vec<Vec<u8>> = Vec::with_capacity(include_manifest.len() + 2);
+    parts.push(sla_key.to_le_bytes().to_vec());
+    parts.push(fs::read(entry_spec).ok()?);
+    for include_file in include_manifest {
+        let path_part = match include_file.rsplit_once('@') {
+            Some((path, _depth)) => path,
+            None => include_file.as_str(),
+        };
+        parts.push(include_file.as_bytes().to_vec());
+        parts.push(fs::read(spec_dir.join(path_part)).ok()?);
+    }
+    let parts: Vec<&[u8]> = parts.iter().map(Vec::as_slice).collect();
+    Some(content_fingerprint(&parts))
+}
+
+/// A 64-bit fingerprint of a sequence of byte strings, for telling whether
+/// cache inputs changed (not a defence against crafted collisions: the cache
+/// is the user's own). Eight bytes per step and each part's length folded
+/// in, so a part boundary that moves changes the result; every step is a
+/// bijection of the state, so changing any one word always changes it.
+fn content_fingerprint(parts: &[&[u8]]) -> u64 {
+    const K: u64 = 0x9e37_79b9_7f4a_7c15;
+    let mut state: u64 = 0x5149_5f53_4c45_4947; // "QI_SLEIG"
+    let mut mix = |word: u64| {
+        state = (state.rotate_left(23) ^ word).wrapping_mul(K);
+    };
+    for part in parts {
+        mix(part.len() as u64);
+        let mut words = part.chunks_exact(8);
+        for word in &mut words {
+            mix(u64::from_le_bytes(word.try_into().expect("8-byte chunk")));
+        }
+        let mut tail = [0u8; 8];
+        let rest = words.remainder();
+        tail[..rest.len()].copy_from_slice(rest);
+        mix(u64::from_le_bytes(tail));
+    }
+    // Final avalanche (murmur3 fmix64).
+    let mut h = state;
+    h ^= h >> 33;
+    h = h.wrapping_mul(0xff51_afd7_ed55_8ccd);
+    h ^= h >> 33;
+    h = h.wrapping_mul(0xc4ce_b9fe_1a85_ec53);
+    h ^ (h >> 33)
 }
 
 /// The `.pspec` an entry spec uses, resolved through the `.ldefs` metadata.
@@ -633,78 +724,14 @@ pub fn processor_spec_for_entry_spec(entry_spec: &Path) -> Result<Option<PathBuf
     }))
 }
 
-fn path_modified_after(path: &Path, since: std::time::SystemTime) -> bool {
-    fs::metadata(path)
-        .ok()
-        .and_then(|metadata| metadata.modified().ok())
-        .is_some_and(|mtime| mtime > since)
-}
-
-fn frontend_cache_is_stale(
-    entry_spec: &Path,
-    compiled: &CompiledFrontend,
-    cache_time: std::time::SystemTime,
-) -> bool {
-    let sla_path = match discovery::packaged_sla_for_entry_spec(entry_spec) {
-        Ok(Some(path)) => path,
-        _ => {
-            tracing::debug!(
-                "Cache invalid for {}: checked-in .sla overlay is required",
-                entry_spec.display()
-            );
-            return true;
-        }
-    };
-    if path_modified_after(&sla_path, cache_time) {
-        tracing::debug!(
-            "Cache invalid for {}: .sla modified since cache creation ({})",
-            entry_spec.display(),
-            sla_path.display()
-        );
-        return true;
-    }
-
-    if path_modified_after(entry_spec, cache_time) {
-        tracing::debug!(
-            "Cache invalid for {}: entry spec modified since cache creation",
-            entry_spec.display()
-        );
-        return true;
-    }
-
-    let Some(spec_dir) = entry_spec.parent() else {
-        return true;
-    };
-    for include_file in &compiled.include_manifest {
-        let path_part = match include_file.rsplit_once('@') {
-            Some((path, _depth)) => path,
-            None => include_file.as_str(),
-        };
-        let include_path = spec_dir.join(path_part);
-        if !include_path.is_file() {
-            tracing::debug!(
-                "Cache invalid for {}: include file {} missing",
-                entry_spec.display(),
-                include_file
-            );
-            return true;
-        }
-        if path_modified_after(&include_path, cache_time) {
-            tracing::debug!(
-                "Cache invalid for {}: include file {} modified since cache creation",
-                entry_spec.display(),
-                include_file
-            );
-            return true;
-        }
-    }
-
-    false
-}
-
-fn apply_required_sla_overlay(compiled: &mut CompiledFrontend, entry_spec: &Path) -> Result<()> {
-    let sla_path = discovery::require_packaged_sla_for_entry_spec(entry_spec)?;
-    let library = sla::load_construct_templates_from_sla(&sla_path)
+/// Lower the checked-in `.sla` onto `compiled`, from the bytes the cache key
+/// was computed from, so the key always describes the file that was used.
+fn apply_sla_overlay(
+    compiled: &mut CompiledFrontend,
+    sla_path: &Path,
+    sla_bytes: &[u8],
+) -> Result<()> {
+    let library = sla::load_construct_templates_from_sla_bytes(sla_path, sla_bytes)
         .with_context(|| format!("decode compiled SLEIGH artifact {}", sla_path.display()))?;
     ir::build_frontend_from_sla_native_model(compiled, &library)
         .with_context(|| format!("lower compiled SLEIGH artifact {}", sla_path.display()))?;
@@ -916,6 +943,88 @@ mod tests {
         assert!(is_hidden_or_appledouble_path(Path::new(".hidden")));
         assert!(is_hidden_or_appledouble_path(Path::new("._x86.ldefs")));
         assert!(!is_hidden_or_appledouble_path(Path::new("x86.ldefs")));
+    }
+
+    /// The frontend cache is shared by every checkout and installed version
+    /// of one user, so a cache built from one `.sla` must not be served for a
+    /// different one -- even when the other file is older than the cache,
+    /// which is what a checkout made earlier or an unpacked release archive
+    /// looks like. 6502 and 65C02 share the 6502 entry spec and differ in
+    /// their `.sla`.
+    #[test]
+    fn frontend_cache_is_not_served_for_a_different_sla() {
+        let entries = runtime_entry_specs().expect("runtime catalog");
+        let entry = |id: &str| {
+            entries
+                .iter()
+                .find(|entry| entry.entry_id == id)
+                .unwrap_or_else(|| panic!("no {id} entry"))
+                .path
+                .clone()
+        };
+        let spec_6502 = entry("6502");
+        let sla_6502 = discovery::require_packaged_sla_for_entry_spec(&spec_6502).unwrap();
+        let sla_65c02 = discovery::require_packaged_sla_for_entry_spec(&entry("65c02")).unwrap();
+        assert_ne!(fs::read(&sla_6502).unwrap(), fs::read(&sla_65c02).unwrap());
+
+        let dir = fission_util::tempdir::tempdir().unwrap();
+        let cache = dir.path().join("cache");
+        let root_a = dir.path().join("a");
+        let root_b = dir.path().join("b");
+        fs::create_dir_all(&root_a).unwrap();
+        fs::create_dir_all(&root_b).unwrap();
+        // Two resource roots for the same entry, with different `.sla`.
+        let a = root_a.join("6502.sla");
+        let b = root_b.join("6502.sla");
+        fs::copy(&sla_6502, &a).unwrap();
+        fs::copy(&sla_65c02, &b).unwrap();
+        let hour_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+        for path in [&a, &b] {
+            fs::File::options()
+                .write(true)
+                .open(path)
+                .unwrap()
+                .set_modified(hour_ago)
+                .unwrap();
+        }
+
+        let uncached_b = compile_frontend_for_entry_spec_in(&spec_6502, &b, &dir.path().join("x"))
+            .expect("compile from b");
+        let from_a = compile_frontend_for_entry_spec_in(&spec_6502, &a, &cache).expect("a");
+        assert!(
+            from_a != uncached_b,
+            "the two .sla must give different frontends"
+        );
+
+        // `b` is older than the cache `a` just wrote; it is still `b` that runs.
+        let from_b = compile_frontend_for_entry_spec_in(&spec_6502, &b, &cache).expect("b");
+        assert!(
+            from_b == uncached_b,
+            "a frontend cached from another .sla was served"
+        );
+        // And each root keeps hitting its own cache afterwards.
+        assert!(compile_frontend_for_entry_spec_in(&spec_6502, &a, &cache).unwrap() == from_a);
+        assert!(compile_frontend_for_entry_spec_in(&spec_6502, &b, &cache).unwrap() == from_b);
+    }
+
+    #[test]
+    fn content_fingerprint_sees_every_byte_and_part_boundary() {
+        let base = content_fingerprint(&[b"abcdefghij", b"k"]);
+        assert_eq!(base, content_fingerprint(&[b"abcdefghij", b"k"]));
+        assert_ne!(base, content_fingerprint(&[b"abcdefghij", b"l"]));
+        assert_ne!(base, content_fingerprint(&[b"abcdefghi", b"jk"]));
+        assert_ne!(base, content_fingerprint(&[b"abcdefghijk"]));
+        assert_ne!(
+            content_fingerprint(&[b"abc"]),
+            content_fingerprint(&[b"abc\0"])
+        );
+        let mut bytes = vec![0u8; 4096];
+        let original = content_fingerprint(&[&bytes]);
+        for index in [0, 7, 8, 4095] {
+            bytes[index] ^= 1;
+            assert_ne!(original, content_fingerprint(&[&bytes]), "byte {index}");
+            bytes[index] ^= 1;
+        }
     }
 
     #[test]
