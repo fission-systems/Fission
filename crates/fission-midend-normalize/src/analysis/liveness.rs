@@ -88,32 +88,9 @@ impl LivenessTransfer {
                 else_body,
                 ..
             } => {
-                let mut uses = HashSet::default();
-                collect_expr_vars(cond, &mut uses);
                 let then_transfer = Self::for_stmts(then_body);
                 let else_transfer = Self::for_stmts(else_body);
-                uses.extend(then_transfer.uses_before_definition.iter().cloned());
-                uses.extend(else_transfer.uses_before_definition.iter().cloned());
-                let must_definitions = match (
-                    then_transfer.may_fall_through,
-                    else_transfer.may_fall_through,
-                ) {
-                    (true, true) => then_transfer
-                        .must_definitions
-                        .intersection(&else_transfer.must_definitions)
-                        .cloned()
-                        .collect(),
-                    (true, false) => then_transfer.must_definitions.clone(),
-                    (false, true) => else_transfer.must_definitions.clone(),
-                    (false, false) => HashSet::default(),
-                };
-                Self {
-                    uses_before_definition: uses,
-                    must_definitions,
-                    may_diverge: then_transfer.may_diverge || else_transfer.may_diverge,
-                    may_fall_through: then_transfer.may_fall_through
-                        || else_transfer.may_fall_through,
-                }
+                Self::for_if_parts(cond, then_transfer, else_transfer)
             }
             PreHirStmt::While { cond, body, .. } => {
                 let mut uses = HashSet::default();
@@ -168,38 +145,77 @@ impl LivenessTransfer {
                 default,
                 ..
             } => {
-                let mut uses = HashSet::default();
-                collect_expr_vars(expr, &mut uses);
-                let mut arms: Vec<Self> = cases
-                    .iter()
-                    .map(|case| Self::for_stmts(&case.body))
-                    .collect();
+                let mut arms: Vec<Self> = Vec::with_capacity(cases.len() + 1);
+                for case in cases {
+                    arms.push(Self::for_stmts(&case.body));
+                }
                 arms.push(Self::for_stmts(default));
-                for arm in &arms {
-                    uses.extend(arm.uses_before_definition.iter().cloned());
-                }
-                let must_definitions = arms
-                    .iter()
-                    .filter(|arm| arm.may_fall_through)
-                    .map(|arm| arm.must_definitions.clone())
-                    .reduce(|left, right| left.intersection(&right).cloned().collect())
-                    .unwrap_or_default();
-                let may_fall_through = arms.iter().any(|arm| arm.may_fall_through);
-                Self {
-                    uses_before_definition: uses,
-                    must_definitions,
-                    may_diverge: arms.iter().any(|arm| arm.may_diverge),
-                    may_fall_through,
-                }
+                Self::for_switch_parts(expr, arms)
             }
         }
     }
 
+    pub(crate) fn for_if_parts(
+        cond: &PreHirExpr,
+        then_transfer: Self,
+        else_transfer: Self,
+    ) -> Self {
+        let mut uses = HashSet::default();
+        collect_expr_vars(cond, &mut uses);
+        uses.extend(then_transfer.uses_before_definition);
+        uses.extend(else_transfer.uses_before_definition);
+        let must_definitions = match (
+            then_transfer.may_fall_through,
+            else_transfer.may_fall_through,
+        ) {
+            (true, true) => then_transfer
+                .must_definitions
+                .intersection(&else_transfer.must_definitions)
+                .cloned()
+                .collect(),
+            (true, false) => then_transfer.must_definitions,
+            (false, true) => else_transfer.must_definitions,
+            (false, false) => HashSet::default(),
+        };
+        Self {
+            uses_before_definition: uses,
+            must_definitions,
+            may_diverge: then_transfer.may_diverge || else_transfer.may_diverge,
+            may_fall_through: then_transfer.may_fall_through || else_transfer.may_fall_through,
+        }
+    }
+
+    pub(crate) fn for_switch_parts(expr: &PreHirExpr, arms: Vec<Self>) -> Self {
+        let mut uses = HashSet::default();
+        collect_expr_vars(expr, &mut uses);
+        let mut may_diverge = false;
+        let mut may_fall_through = false;
+        let mut must_definitions: Option<HashSet<String>> = None;
+        for arm in arms {
+            uses.extend(arm.uses_before_definition);
+            may_diverge |= arm.may_diverge;
+            if arm.may_fall_through {
+                may_fall_through = true;
+                must_definitions = Some(match must_definitions {
+                    None => arm.must_definitions,
+                    Some(left) => left.intersection(&arm.must_definitions).cloned().collect(),
+                });
+            }
+        }
+        Self {
+            uses_before_definition: uses,
+            must_definitions: must_definitions.unwrap_or_default(),
+            may_diverge,
+            may_fall_through,
+        }
+    }
+
+    pub(crate) fn compose_all(transfers: impl IntoIterator<Item = Self>) -> Self {
+        transfers.into_iter().fold(Self::default(), Self::then)
+    }
+
     pub fn for_stmts(stmts: &[PreHirStmt]) -> Self {
-        stmts
-            .iter()
-            .map(Self::for_stmt)
-            .fold(Self::default(), Self::then)
+        Self::compose_all(stmts.iter().map(Self::for_stmt))
     }
 
     pub fn uses_before_definition(&self) -> impl Iterator<Item = &str> {
@@ -208,6 +224,16 @@ impl LivenessTransfer {
 
     pub(crate) fn may_fall_through(&self) -> bool {
         self.may_fall_through
+    }
+
+    /// Update `live` in-place from live-out to live-in across this transfer.
+    pub(crate) fn apply_live_in(&self, live: &mut HashSet<String>) {
+        if !self.may_fall_through {
+            live.clear();
+        } else if !self.may_diverge && !self.must_definitions.is_empty() {
+            live.retain(|var| !self.must_definitions.contains(var));
+        }
+        live.extend(self.uses_before_definition.iter().cloned());
     }
 
     /// Apply this transfer to a known live-out set.
@@ -230,7 +256,7 @@ impl LivenessTransfer {
         }
         let mut uses = self.uses_before_definition;
         if self.may_diverge {
-            uses.extend(next.uses_before_definition.iter().cloned());
+            uses.extend(next.uses_before_definition);
         } else {
             uses.extend(
                 next.uses_before_definition
@@ -241,10 +267,9 @@ impl LivenessTransfer {
         let must_definitions = if self.may_diverge || next.may_diverge {
             HashSet::default()
         } else {
-            self.must_definitions
-                .union(&next.must_definitions)
-                .cloned()
-                .collect()
+            let mut merged = self.must_definitions;
+            merged.extend(next.must_definitions);
+            merged
         };
         Self {
             uses_before_definition: uses,
@@ -252,6 +277,35 @@ impl LivenessTransfer {
             may_diverge: self.may_diverge || next.may_diverge,
             may_fall_through: self.may_fall_through && next.may_fall_through,
         }
+    }
+}
+
+pub(crate) fn stmts_may_fall_through(stmts: &[PreHirStmt]) -> bool {
+    stmts.iter().all(stmt_may_fall_through)
+}
+
+fn stmt_may_fall_through(stmt: &PreHirStmt) -> bool {
+    match stmt {
+        PreHirStmt::Return(_, _) => false,
+        PreHirStmt::Block(body) => stmts_may_fall_through(body),
+        PreHirStmt::If {
+            then_body,
+            else_body,
+            ..
+        } => stmts_may_fall_through(then_body) || stmts_may_fall_through(else_body),
+        PreHirStmt::Switch { cases, default, .. } => {
+            cases.iter().any(|c| stmts_may_fall_through(&c.body)) || stmts_may_fall_through(default)
+        }
+        PreHirStmt::Assign { .. }
+        | PreHirStmt::Expr(_, _)
+        | PreHirStmt::VaStart { .. }
+        | PreHirStmt::Goto(_)
+        | PreHirStmt::Break
+        | PreHirStmt::Continue
+        | PreHirStmt::Label(_)
+        | PreHirStmt::While { .. }
+        | PreHirStmt::DoWhile { .. }
+        | PreHirStmt::For { .. } => true,
     }
 }
 

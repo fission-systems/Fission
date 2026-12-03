@@ -10,10 +10,34 @@ use crate::prelude::*;
 /// `address_taken` must be the set for the whole function, not for `stmts`: the
 /// cleanup driver runs this on every nested list before the top one, and a
 /// `p = &a` outside a loop is what makes `*p = 0` inside it write `a`.
+fn stmt_contains_if(stmt: &PreHirStmt) -> bool {
+    match stmt {
+        PreHirStmt::If { .. } => true,
+        PreHirStmt::Block(body)
+        | PreHirStmt::While { body, .. }
+        | PreHirStmt::DoWhile { body, .. } => body.iter().any(stmt_contains_if),
+        PreHirStmt::For {
+            init, update, body, ..
+        } => {
+            init.as_deref().is_some_and(stmt_contains_if)
+                || update.as_deref().is_some_and(stmt_contains_if)
+                || body.iter().any(stmt_contains_if)
+        }
+        PreHirStmt::Switch { cases, default, .. } => {
+            cases.iter().any(|c| c.body.iter().any(stmt_contains_if))
+                || default.iter().any(stmt_contains_if)
+        }
+        _ => false,
+    }
+}
+
 pub fn apply_condexe_folding_pass(
     stmts: &mut Vec<PreHirStmt>,
     address_taken: &HashSet<String>,
 ) -> bool {
+    if !stmts.iter().any(stmt_contains_if) {
+        return false;
+    }
     let mut changed = false;
 
     // Run fixed-point iteration of sequential and path-sensitive folding passes
@@ -72,14 +96,12 @@ fn fold_sequential_siblings(stmts: &mut Vec<PreHirStmt>, address_taken: &HashSet
                     {
                         false
                     } else {
-                        // Check if any variable in cond1 is modified inside then1
                         let mut cond_vars = HashSet::default();
-                        get_variables_in_expr(cond1, &mut cond_vars);
-                        let mut assigned_in_then1 = HashSet::default();
-                        for stmt in then1.iter() {
-                            get_assigned_vars_in_stmt(stmt, &mut assigned_in_then1);
-                        }
-                        !cond_vars.iter().any(|var| assigned_in_then1.contains(var))
+                        collect_var_refs_in_expr(cond1, &mut cond_vars);
+                        cond_vars.is_empty()
+                            || !then1
+                                .iter()
+                                .any(|stmt| stmt_assigns_any_var(stmt, &cond_vars))
                     }
                 } else {
                     false
@@ -137,26 +159,34 @@ fn fold_sequential_siblings(stmts: &mut Vec<PreHirStmt>, address_taken: &HashSet
                 else_body,
                 ..
             } => {
-                changed |= fold_sequential_siblings(
-                    std::rc::Rc::<Vec<PreHirStmt>>::make_mut(then_body),
-                    address_taken,
-                );
-                changed |= fold_sequential_siblings(
-                    std::rc::Rc::<Vec<PreHirStmt>>::make_mut(else_body),
-                    address_taken,
-                );
-            }
-            PreHirStmt::Switch { cases, default, .. } => {
-                for case in cases {
+                if !then_body.is_empty() {
                     changed |= fold_sequential_siblings(
-                        std::rc::Rc::<Vec<PreHirStmt>>::make_mut(&mut case.body),
+                        std::rc::Rc::<Vec<PreHirStmt>>::make_mut(then_body),
                         address_taken,
                     );
                 }
-                changed |= fold_sequential_siblings(
-                    std::rc::Rc::<Vec<PreHirStmt>>::make_mut(default),
-                    address_taken,
-                );
+                if !else_body.is_empty() {
+                    changed |= fold_sequential_siblings(
+                        std::rc::Rc::<Vec<PreHirStmt>>::make_mut(else_body),
+                        address_taken,
+                    );
+                }
+            }
+            PreHirStmt::Switch { cases, default, .. } => {
+                for case in cases {
+                    if !case.body.is_empty() {
+                        changed |= fold_sequential_siblings(
+                            std::rc::Rc::<Vec<PreHirStmt>>::make_mut(&mut case.body),
+                            address_taken,
+                        );
+                    }
+                }
+                if !default.is_empty() {
+                    changed |= fold_sequential_siblings(
+                        std::rc::Rc::<Vec<PreHirStmt>>::make_mut(default),
+                        address_taken,
+                    );
+                }
             }
             _ => {}
         }
@@ -175,18 +205,21 @@ fn fold_conditions(
     let mut idx = 0;
 
     while idx < stmts.len() {
-        let mut is_if = false;
-        let mut cond_opt = None;
-        if let PreHirStmt::If { cond, .. } = &stmts[idx] {
-            is_if = true;
-            cond_opt = Some(cond.clone());
-        }
+        let matched = match &stmts[idx] {
+            PreHirStmt::If { cond, .. } => {
+                if true_conds.contains(cond) {
+                    Some(true)
+                } else if false_conds.contains(cond) {
+                    Some(false)
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        };
 
-        if is_if {
-            let cond = cond_opt.unwrap();
-
-            // Case 1: Redundant If statement where condition is proven True
-            if true_conds.contains(&cond) {
+        if let Some(is_true) = matched {
+            if is_true {
                 if let PreHirStmt::If { then_body, .. } = stmts.remove(idx) {
                     for (i, s) in std::rc::Rc::unwrap_or_clone(then_body)
                         .into_iter()
@@ -197,70 +230,62 @@ fn fold_conditions(
                     changed = true;
                     continue;
                 }
-            }
-            // Case 2: Redundant If statement where condition is proven False
-            else if false_conds.contains(&cond) {
-                if let PreHirStmt::If { else_body, .. } = stmts.remove(idx) {
-                    for (i, s) in std::rc::Rc::unwrap_or_clone(else_body)
-                        .into_iter()
-                        .enumerate()
-                    {
-                        stmts.insert(idx + i, s);
-                    }
-                    changed = true;
-                    continue;
+            } else if let PreHirStmt::If { else_body, .. } = stmts.remove(idx) {
+                for (i, s) in std::rc::Rc::unwrap_or_clone(else_body)
+                    .into_iter()
+                    .enumerate()
+                {
+                    stmts.insert(idx + i, s);
                 }
+                changed = true;
+                continue;
             }
-            // Case 3: Condition not proven, recurse with path context
-            else {
-                if let PreHirStmt::If {
+        } else {
+            // Condition not proven or not an `If`: recurse with path context.
+            match &mut stmts[idx] {
+                PreHirStmt::If {
                     cond,
                     then_body,
                     else_body,
                     ..
-                } = &mut stmts[idx]
-                {
-                    // A condition that calls something may mutate memory and may
-                    // answer differently the next time it is asked.
+                } => {
                     let cond_has_side_effects = expr_has_side_effects(cond);
                     let repeatable = !cond_has_side_effects;
-                    let mut nested_true = true_conds.clone();
-                    let mut nested_false = false_conds.clone();
-                    if cond_has_side_effects {
-                        nested_true.retain(|c| !expr_depends_on_memory(c, address_taken));
-                        nested_false.retain(|c| !expr_depends_on_memory(c, address_taken));
+                    if !then_body.is_empty() {
+                        let mut nested_true = true_conds.clone();
+                        let mut nested_false = false_conds.clone();
+                        if cond_has_side_effects {
+                            nested_true.retain(|c| !expr_depends_on_memory(c, address_taken));
+                            nested_false.retain(|c| !expr_depends_on_memory(c, address_taken));
+                        }
+                        if repeatable {
+                            nested_true.push(cond.clone());
+                        }
+                        changed |= fold_conditions(
+                            std::rc::Rc::<Vec<PreHirStmt>>::make_mut(then_body),
+                            &mut nested_true,
+                            &mut nested_false,
+                            address_taken,
+                        );
                     }
-                    if repeatable {
-                        nested_true.push(cond.clone());
+                    if !else_body.is_empty() {
+                        let mut nested_true = true_conds.clone();
+                        let mut nested_false = false_conds.clone();
+                        if cond_has_side_effects {
+                            nested_true.retain(|c| !expr_depends_on_memory(c, address_taken));
+                            nested_false.retain(|c| !expr_depends_on_memory(c, address_taken));
+                        }
+                        if repeatable {
+                            nested_false.push(cond.clone());
+                        }
+                        changed |= fold_conditions(
+                            std::rc::Rc::<Vec<PreHirStmt>>::make_mut(else_body),
+                            &mut nested_true,
+                            &mut nested_false,
+                            address_taken,
+                        );
                     }
-                    changed |= fold_conditions(
-                        std::rc::Rc::<Vec<PreHirStmt>>::make_mut(then_body),
-                        &mut nested_true,
-                        &mut nested_false,
-                        address_taken,
-                    );
-
-                    // Inside else_body: cond is False
-                    let mut nested_true = true_conds.clone();
-                    let mut nested_false = false_conds.clone();
-                    if cond_has_side_effects {
-                        nested_true.retain(|c| !expr_depends_on_memory(c, address_taken));
-                        nested_false.retain(|c| !expr_depends_on_memory(c, address_taken));
-                    }
-                    if repeatable {
-                        nested_false.push(cond.clone());
-                    }
-                    changed |= fold_conditions(
-                        std::rc::Rc::<Vec<PreHirStmt>>::make_mut(else_body),
-                        &mut nested_true,
-                        &mut nested_false,
-                        address_taken,
-                    );
                 }
-            }
-        } else {
-            // For other control-flow statements, recursively fold with safety invalidations
-            match &mut stmts[idx] {
                 PreHirStmt::Block(body) => {
                     changed |= fold_conditions(
                         std::rc::Rc::<Vec<PreHirStmt>>::make_mut(body),
@@ -270,35 +295,46 @@ fn fold_conditions(
                     );
                 }
                 PreHirStmt::While { cond, body, .. } | PreHirStmt::DoWhile { cond, body, .. } => {
-                    let mut assigned_in_body = HashSet::default();
-                    for s in body.iter() {
-                        get_assigned_vars_in_stmt(s, &mut assigned_in_body);
-                    }
-                    let mut nested_true = true_conds.clone();
-                    let mut nested_false = false_conds.clone();
-                    for var in assigned_in_body {
-                        invalidate_variable(&var, &mut nested_true, &mut nested_false);
-                    }
-                    if expr_has_side_effects(cond) {
-                        nested_true.retain(|c| !expr_depends_on_memory(c, address_taken));
-                        nested_false.retain(|c| !expr_depends_on_memory(c, address_taken));
-                    }
-                    // The body runs again after itself: what it writes or
-                    // lets a `goto` into is already in effect at its top.
-                    for stmt in body.iter() {
-                        forget_what_the_statement_may_have_changed(
-                            stmt,
+                    if !body.is_empty() {
+                        let (mut nested_true, mut nested_false) = if true_conds.is_empty()
+                            && false_conds.is_empty()
+                        {
+                            (Vec::new(), Vec::new())
+                        } else {
+                            let mut nested_true = true_conds.clone();
+                            let mut nested_false = false_conds.clone();
+                            let mut assigned_in_body = HashSet::default();
+                            for s in body.iter() {
+                                collect_assigned_var_refs_in_stmt(s, &mut assigned_in_body);
+                            }
+                            invalidate_assigned_vars(
+                                &assigned_in_body,
+                                &mut nested_true,
+                                &mut nested_false,
+                            );
+                            if expr_has_side_effects(cond) {
+                                nested_true.retain(|c| !expr_depends_on_memory(c, address_taken));
+                                nested_false.retain(|c| !expr_depends_on_memory(c, address_taken));
+                            }
+                            // The body runs again after itself: what it writes or
+                            // lets a `goto` into is already in effect at its top.
+                            for stmt in body.iter() {
+                                forget_what_the_statement_may_have_changed(
+                                    stmt,
+                                    &mut nested_true,
+                                    &mut nested_false,
+                                    address_taken,
+                                );
+                            }
+                            (nested_true, nested_false)
+                        };
+                        changed |= fold_conditions(
+                            std::rc::Rc::<Vec<PreHirStmt>>::make_mut(body),
                             &mut nested_true,
                             &mut nested_false,
                             address_taken,
                         );
                     }
-                    changed |= fold_conditions(
-                        std::rc::Rc::<Vec<PreHirStmt>>::make_mut(body),
-                        &mut nested_true,
-                        &mut nested_false,
-                        address_taken,
-                    );
                 }
                 PreHirStmt::For {
                     init,
@@ -307,44 +343,55 @@ fn fold_conditions(
                     body,
                     ..
                 } => {
-                    let mut assigned = HashSet::default();
-                    if let Some(i) = init {
-                        get_assigned_vars_in_stmt(i, &mut assigned);
-                    }
-                    if let Some(u) = update {
-                        get_assigned_vars_in_stmt(u, &mut assigned);
-                    }
-                    for s in body.iter() {
-                        get_assigned_vars_in_stmt(s, &mut assigned);
-                    }
-                    let mut nested_true = true_conds.clone();
-                    let mut nested_false = false_conds.clone();
-                    for var in assigned {
-                        invalidate_variable(&var, &mut nested_true, &mut nested_false);
-                    }
-                    if cond.as_ref().is_some_and(expr_has_side_effects) {
-                        nested_true.retain(|c| !expr_depends_on_memory(c, address_taken));
-                        nested_false.retain(|c| !expr_depends_on_memory(c, address_taken));
-                    }
-                    for stmt in init
-                        .iter()
-                        .chain(update.iter())
-                        .map(|stmt| &**stmt)
-                        .chain(body.iter())
-                    {
-                        forget_what_the_statement_may_have_changed(
-                            stmt,
+                    if !body.is_empty() {
+                        let (mut nested_true, mut nested_false) = if true_conds.is_empty()
+                            && false_conds.is_empty()
+                        {
+                            (Vec::new(), Vec::new())
+                        } else {
+                            let mut nested_true = true_conds.clone();
+                            let mut nested_false = false_conds.clone();
+                            let mut assigned = HashSet::default();
+                            if let Some(i) = init {
+                                collect_assigned_var_refs_in_stmt(i, &mut assigned);
+                            }
+                            if let Some(u) = update {
+                                collect_assigned_var_refs_in_stmt(u, &mut assigned);
+                            }
+                            for s in body.iter() {
+                                collect_assigned_var_refs_in_stmt(s, &mut assigned);
+                            }
+                            invalidate_assigned_vars(
+                                &assigned,
+                                &mut nested_true,
+                                &mut nested_false,
+                            );
+                            if cond.as_ref().is_some_and(expr_has_side_effects) {
+                                nested_true.retain(|c| !expr_depends_on_memory(c, address_taken));
+                                nested_false.retain(|c| !expr_depends_on_memory(c, address_taken));
+                            }
+                            for stmt in init
+                                .iter()
+                                .chain(update.iter())
+                                .map(|stmt| &**stmt)
+                                .chain(body.iter())
+                            {
+                                forget_what_the_statement_may_have_changed(
+                                    stmt,
+                                    &mut nested_true,
+                                    &mut nested_false,
+                                    address_taken,
+                                );
+                            }
+                            (nested_true, nested_false)
+                        };
+                        changed |= fold_conditions(
+                            std::rc::Rc::<Vec<PreHirStmt>>::make_mut(body),
                             &mut nested_true,
                             &mut nested_false,
                             address_taken,
                         );
                     }
-                    changed |= fold_conditions(
-                        std::rc::Rc::<Vec<PreHirStmt>>::make_mut(body),
-                        &mut nested_true,
-                        &mut nested_false,
-                        address_taken,
-                    );
                 }
                 PreHirStmt::Switch {
                     expr,
@@ -352,47 +399,57 @@ fn fold_conditions(
                     default,
                     ..
                 } => {
-                    let mut base_true = true_conds.clone();
-                    let mut base_false = false_conds.clone();
-                    if expr_has_side_effects(expr) {
-                        base_true.retain(|c| !expr_depends_on_memory(c, address_taken));
-                        base_false.retain(|c| !expr_depends_on_memory(c, address_taken));
-                    }
+                    let empty_ctx = true_conds.is_empty() && false_conds.is_empty();
+                    let (base_true, base_false) = if empty_ctx {
+                        (Vec::new(), Vec::new())
+                    } else {
+                        let mut bt = true_conds.clone();
+                        let mut bf = false_conds.clone();
+                        if expr_has_side_effects(expr) {
+                            bt.retain(|c| !expr_depends_on_memory(c, address_taken));
+                            bf.retain(|c| !expr_depends_on_memory(c, address_taken));
+                        }
+                        (bt, bf)
+                    };
                     for case in cases {
-                        let mut nested_true = base_true.clone();
-                        let mut nested_false = base_false.clone();
+                        if !case.body.is_empty() {
+                            let mut nested_true = base_true.clone();
+                            let mut nested_false = base_false.clone();
+                            changed |= fold_conditions(
+                                std::rc::Rc::<Vec<PreHirStmt>>::make_mut(&mut case.body),
+                                &mut nested_true,
+                                &mut nested_false,
+                                address_taken,
+                            );
+                        }
+                    }
+                    if !default.is_empty() {
+                        let mut nested_true = base_true;
+                        let mut nested_false = base_false;
                         changed |= fold_conditions(
-                            std::rc::Rc::<Vec<PreHirStmt>>::make_mut(&mut case.body),
+                            std::rc::Rc::<Vec<PreHirStmt>>::make_mut(default),
                             &mut nested_true,
                             &mut nested_false,
                             address_taken,
                         );
                     }
-                    let mut nested_true = base_true;
-                    let mut nested_false = base_false;
-                    changed |= fold_conditions(
-                        std::rc::Rc::<Vec<PreHirStmt>>::make_mut(default),
-                        &mut nested_true,
-                        &mut nested_false,
-                        address_taken,
-                    );
                 }
                 _ => {}
             }
         }
 
-        // Invalidate any proven conditions referencing variables assigned by the statement at index
-        let mut assigned_vars = HashSet::default();
-        get_assigned_vars_in_stmt(&stmts[idx], &mut assigned_vars);
-        for var in assigned_vars {
-            invalidate_variable(&var, true_conds, false_conds);
+        // Invalidate any proven conditions referencing variables assigned by the statement at index.
+        if !true_conds.is_empty() || !false_conds.is_empty() {
+            let mut assigned_vars = HashSet::default();
+            collect_assigned_var_refs_in_stmt(&stmts[idx], &mut assigned_vars);
+            invalidate_assigned_vars(&assigned_vars, true_conds, false_conds);
+            forget_what_the_statement_may_have_changed(
+                &stmts[idx],
+                true_conds,
+                false_conds,
+                address_taken,
+            );
         }
-        forget_what_the_statement_may_have_changed(
-            &stmts[idx],
-            true_conds,
-            false_conds,
-            address_taken,
-        );
 
         idx += 1;
     }
@@ -442,15 +499,72 @@ fn forget_what_the_statement_may_have_changed(
 }
 
 fn expr_depends_on_memory(expr: &PreHirExpr, address_taken: &HashSet<String>) -> bool {
-    if expr_reads_memory(expr) {
-        return true;
+    expr_reads_memory(expr)
+        || (!address_taken.is_empty() && expr_mentions_any_owned_var(expr, address_taken))
+}
+
+fn expr_mentions_any_owned_var(expr: &PreHirExpr, vars: &HashSet<String>) -> bool {
+    match expr {
+        PreHirExpr::Var(name) | PreHirExpr::AddressOfLocal(name) => vars.contains(name),
+        PreHirExpr::Cast { expr, .. }
+        | PreHirExpr::Unary { expr, .. }
+        | PreHirExpr::Load { ptr: expr, .. }
+        | PreHirExpr::PtrOffset { base: expr, .. }
+        | PreHirExpr::FieldAccess { base: expr, .. }
+        | PreHirExpr::AggregateCopy { src: expr, .. } => expr_mentions_any_owned_var(expr, vars),
+        PreHirExpr::Binary { lhs, rhs, .. } => {
+            expr_mentions_any_owned_var(lhs, vars) || expr_mentions_any_owned_var(rhs, vars)
+        }
+        PreHirExpr::Index { base, index, .. } => {
+            expr_mentions_any_owned_var(base, vars) || expr_mentions_any_owned_var(index, vars)
+        }
+        PreHirExpr::Select {
+            cond,
+            then_expr,
+            else_expr,
+            ..
+        } => {
+            expr_mentions_any_owned_var(cond, vars)
+                || expr_mentions_any_owned_var(then_expr, vars)
+                || expr_mentions_any_owned_var(else_expr, vars)
+        }
+        PreHirExpr::Call { args, .. } => args
+            .iter()
+            .any(|arg| expr_mentions_any_owned_var(arg, vars)),
+        PreHirExpr::Const(_, _) | PreHirExpr::AddressOfGlobal(_) => false,
     }
-    if address_taken.is_empty() {
-        return false;
+}
+
+fn expr_mentions_any_var_ref(expr: &PreHirExpr, vars: &HashSet<&str>) -> bool {
+    match expr {
+        PreHirExpr::Var(name) | PreHirExpr::AddressOfLocal(name) => vars.contains(name.as_str()),
+        PreHirExpr::Cast { expr, .. }
+        | PreHirExpr::Unary { expr, .. }
+        | PreHirExpr::Load { ptr: expr, .. }
+        | PreHirExpr::PtrOffset { base: expr, .. }
+        | PreHirExpr::FieldAccess { base: expr, .. }
+        | PreHirExpr::AggregateCopy { src: expr, .. } => expr_mentions_any_var_ref(expr, vars),
+        PreHirExpr::Binary { lhs, rhs, .. } => {
+            expr_mentions_any_var_ref(lhs, vars) || expr_mentions_any_var_ref(rhs, vars)
+        }
+        PreHirExpr::Index { base, index, .. } => {
+            expr_mentions_any_var_ref(base, vars) || expr_mentions_any_var_ref(index, vars)
+        }
+        PreHirExpr::Select {
+            cond,
+            then_expr,
+            else_expr,
+            ..
+        } => {
+            expr_mentions_any_var_ref(cond, vars)
+                || expr_mentions_any_var_ref(then_expr, vars)
+                || expr_mentions_any_var_ref(else_expr, vars)
+        }
+        PreHirExpr::Call { args, .. } => {
+            args.iter().any(|arg| expr_mentions_any_var_ref(arg, vars))
+        }
+        PreHirExpr::Const(_, _) | PreHirExpr::AddressOfGlobal(_) => false,
     }
-    let mut vars = HashSet::default();
-    get_variables_in_expr(expr, &mut vars);
-    vars.iter().any(|name| address_taken.contains(name))
 }
 
 /// Whether `stmt` is a label or holds one at any depth.
@@ -589,53 +703,145 @@ fn get_variables_in_expr(expr: &PreHirExpr, vars: &mut HashSet<String>) {
     }
 }
 
-fn collect_lvalue_base_vars(expr: &PreHirExpr, vars: &mut HashSet<String>) {
+fn collect_var_refs_in_expr<'a>(expr: &'a PreHirExpr, vars: &mut HashSet<&'a str>) {
+    match expr {
+        PreHirExpr::Var(name) | PreHirExpr::AddressOfLocal(name) => {
+            vars.insert(name.as_str());
+        }
+        PreHirExpr::Cast { expr, .. }
+        | PreHirExpr::Unary { expr, .. }
+        | PreHirExpr::Load { ptr: expr, .. }
+        | PreHirExpr::PtrOffset { base: expr, .. }
+        | PreHirExpr::FieldAccess { base: expr, .. }
+        | PreHirExpr::AggregateCopy { src: expr, .. } => collect_var_refs_in_expr(expr, vars),
+        PreHirExpr::Binary { lhs, rhs, .. } => {
+            collect_var_refs_in_expr(lhs, vars);
+            collect_var_refs_in_expr(rhs, vars);
+        }
+        PreHirExpr::Select {
+            cond,
+            then_expr,
+            else_expr,
+            ..
+        } => {
+            collect_var_refs_in_expr(cond, vars);
+            collect_var_refs_in_expr(then_expr, vars);
+            collect_var_refs_in_expr(else_expr, vars);
+        }
+        PreHirExpr::Call { args, .. } => {
+            for arg in args {
+                collect_var_refs_in_expr(arg, vars);
+            }
+        }
+        PreHirExpr::Index { base, index, .. } => {
+            collect_var_refs_in_expr(base, vars);
+            collect_var_refs_in_expr(index, vars);
+        }
+        PreHirExpr::Const(_, _) | PreHirExpr::AddressOfGlobal(_) => {}
+    }
+}
+
+fn collect_lvalue_base_var_refs<'a>(expr: &'a PreHirExpr, vars: &mut HashSet<&'a str>) {
     match expr {
         PreHirExpr::Var(name)
         | PreHirExpr::AddressOfLocal(name)
         | PreHirExpr::AddressOfGlobal(name) => {
-            vars.insert(name.clone());
+            vars.insert(name.as_str());
         }
         PreHirExpr::Cast { expr, .. }
         | PreHirExpr::PtrOffset { base: expr, .. }
         | PreHirExpr::FieldAccess { base: expr, .. }
-        | PreHirExpr::Index { base: expr, .. } => collect_lvalue_base_vars(expr, vars),
+        | PreHirExpr::Index { base: expr, .. } => collect_lvalue_base_var_refs(expr, vars),
         _ => {}
     }
 }
 
-fn get_assigned_vars_in_stmt(stmt: &PreHirStmt, vars: &mut HashSet<String>) {
+fn lvalue_base_var_in_set(expr: &PreHirExpr, vars: &HashSet<&str>) -> bool {
+    match expr {
+        PreHirExpr::Var(name)
+        | PreHirExpr::AddressOfLocal(name)
+        | PreHirExpr::AddressOfGlobal(name) => vars.contains(name.as_str()),
+        PreHirExpr::Cast { expr, .. }
+        | PreHirExpr::PtrOffset { base: expr, .. }
+        | PreHirExpr::FieldAccess { base: expr, .. }
+        | PreHirExpr::Index { base: expr, .. } => lvalue_base_var_in_set(expr, vars),
+        _ => false,
+    }
+}
+
+fn stmt_assigns_any_var(stmt: &PreHirStmt, vars: &HashSet<&str>) -> bool {
+    match stmt {
+        PreHirStmt::Assign { lhs, .. } => match lhs {
+            PreHirLValue::Var(name) => vars.contains(name.as_str()),
+            PreHirLValue::FieldAccess { base, .. } | PreHirLValue::Index { base, .. } => {
+                lvalue_base_var_in_set(base, vars)
+            }
+            PreHirLValue::Deref { .. } => false,
+        },
+        PreHirStmt::VaStart { va_list, .. } => lvalue_base_var_in_set(va_list, vars),
+        PreHirStmt::Block(body)
+        | PreHirStmt::While { body, .. }
+        | PreHirStmt::DoWhile { body, .. } => body.iter().any(|s| stmt_assigns_any_var(s, vars)),
+        PreHirStmt::For {
+            init, update, body, ..
+        } => {
+            init.as_deref()
+                .is_some_and(|i| stmt_assigns_any_var(i, vars))
+                || update
+                    .as_deref()
+                    .is_some_and(|u| stmt_assigns_any_var(u, vars))
+                || body.iter().any(|s| stmt_assigns_any_var(s, vars))
+        }
+        PreHirStmt::If {
+            then_body,
+            else_body,
+            ..
+        } => {
+            then_body.iter().any(|s| stmt_assigns_any_var(s, vars))
+                || else_body.iter().any(|s| stmt_assigns_any_var(s, vars))
+        }
+        PreHirStmt::Switch { cases, default, .. } => {
+            cases
+                .iter()
+                .any(|c| c.body.iter().any(|s| stmt_assigns_any_var(s, vars)))
+                || default.iter().any(|s| stmt_assigns_any_var(s, vars))
+        }
+        _ => false,
+    }
+}
+
+fn collect_assigned_var_refs_in_stmt<'a>(stmt: &'a PreHirStmt, vars: &mut HashSet<&'a str>) {
     match stmt {
         PreHirStmt::Assign { lhs, .. } => match lhs {
             PreHirLValue::Var(name) => {
-                vars.insert(name.clone());
+                vars.insert(name.as_str());
             }
             PreHirLValue::FieldAccess { base, .. } | PreHirLValue::Index { base, .. } => {
-                collect_lvalue_base_vars(base, vars);
+                collect_lvalue_base_var_refs(base, vars);
             }
             PreHirLValue::Deref { .. } => {}
         },
         PreHirStmt::VaStart { va_list, .. } => {
-            collect_lvalue_base_vars(va_list, vars);
+            collect_lvalue_base_var_refs(va_list, vars);
         }
         PreHirStmt::Block(body)
         | PreHirStmt::While { body, .. }
         | PreHirStmt::DoWhile { body, .. } => {
             for s in body.iter() {
-                get_assigned_vars_in_stmt(s, vars);
+                collect_assigned_var_refs_in_stmt(s, vars);
             }
         }
         PreHirStmt::For {
             init, update, body, ..
         } => {
             if let Some(i) = init {
-                get_assigned_vars_in_stmt(i, vars);
+                collect_assigned_var_refs_in_stmt(i, vars);
             }
             if let Some(u) = update {
-                get_assigned_vars_in_stmt(u, vars);
+                collect_assigned_var_refs_in_stmt(u, vars);
             }
             for s in body.iter() {
-                get_assigned_vars_in_stmt(s, vars);
+                collect_assigned_var_refs_in_stmt(s, vars);
             }
         }
         PreHirStmt::If {
@@ -644,41 +850,36 @@ fn get_assigned_vars_in_stmt(stmt: &PreHirStmt, vars: &mut HashSet<String>) {
             ..
         } => {
             for s in then_body.iter() {
-                get_assigned_vars_in_stmt(s, vars);
+                collect_assigned_var_refs_in_stmt(s, vars);
             }
             for s in else_body.iter() {
-                get_assigned_vars_in_stmt(s, vars);
+                collect_assigned_var_refs_in_stmt(s, vars);
             }
         }
         PreHirStmt::Switch { cases, default, .. } => {
             for case in cases {
                 for s in case.body.iter() {
-                    get_assigned_vars_in_stmt(s, vars);
+                    collect_assigned_var_refs_in_stmt(s, vars);
                 }
             }
             for s in default.iter() {
-                get_assigned_vars_in_stmt(s, vars);
+                collect_assigned_var_refs_in_stmt(s, vars);
             }
         }
         _ => {}
     }
 }
 
-fn invalidate_variable(
-    var_name: &str,
+fn invalidate_assigned_vars(
+    assigned: &HashSet<&str>,
     true_conds: &mut Vec<PreHirExpr>,
     false_conds: &mut Vec<PreHirExpr>,
 ) {
-    true_conds.retain(|cond| {
-        let mut vars = HashSet::default();
-        get_variables_in_expr(cond, &mut vars);
-        !vars.contains(var_name)
-    });
-    false_conds.retain(|cond| {
-        let mut vars = HashSet::default();
-        get_variables_in_expr(cond, &mut vars);
-        !vars.contains(var_name)
-    });
+    if assigned.is_empty() {
+        return;
+    }
+    true_conds.retain(|cond| !expr_mentions_any_var_ref(cond, assigned));
+    false_conds.retain(|cond| !expr_mentions_any_var_ref(cond, assigned));
 }
 
 // ---------------------------------------------------------------------------
