@@ -471,6 +471,7 @@ fn run_verify(args: crate::cli::args::VerifyArgs) -> Result<()> {
 
     let mut counts: std::collections::BTreeMap<(String, String), usize> = Default::default();
     let mut reasons: std::collections::BTreeMap<(String, String), usize> = Default::default();
+    let mut kill_total = fission_dir::mutate::KillMatrix::default();
     for func in &functions {
         let mut out = serde_json::Map::new();
         if batch {
@@ -582,6 +583,18 @@ fn run_verify(args: crate::cli::args::VerifyArgs) -> Result<()> {
                     }
                     tiers.push(("symbolic", category.into(), desc, reason, fields));
                 }
+                if args.mutate {
+                    let matrix = verify_mutation_matrix(
+                        &args,
+                        &binary,
+                        func.address,
+                        &pair,
+                        &tiers,
+                        harness.as_mut(),
+                    );
+                    out.insert("mutation".into(), kill_matrix_fields(&matrix));
+                    kill_total.merge(&matrix);
+                }
             }
         }
         let mut structured = serde_json::Map::new();
@@ -634,7 +647,191 @@ fn run_verify(args: crate::cli::args::VerifyArgs) -> Result<()> {
             eprintln!("  {n:>6}  {tier:<13} {reason}");
         }
     }
+    if args.mutate && (batch || !args.json) {
+        print_kill_table(&kill_total);
+    }
     Ok(())
+}
+
+/// `--mutate`: run every tier that called this function equivalent again on
+/// deliberately broken copies of the printed tree (`fission_dir::mutate`).
+/// `baselines` are the tier results already computed for the original, so
+/// the original is not checked twice.
+fn verify_mutation_matrix(
+    args: &crate::cli::args::VerifyArgs,
+    binary: &LoadedBinary,
+    address: u64,
+    pair: &fission_dir::PreHirHirPair,
+    baselines: &[(&str, String, String, String, serde_json::Value)],
+    harness: Option<&mut std::result::Result<fission_dir::EmulatorHarness, String>>,
+) -> fission_dir::mutate::KillMatrix {
+    use fission_decompiler::HirFunction;
+    use fission_dir::mutate::{MutationTier, kill_matrix};
+
+    let baseline = |name: &str| {
+        baselines
+            .iter()
+            .find(|tier| tier.0 == name)
+            .map(|tier| tier.1.clone())
+    };
+    let concrete_base = baseline("concrete");
+    let ground_truth_base = baseline("ground_truth");
+    let symbolic_base = baseline("symbolic");
+
+    let samples = fission_dir::default_samples(pair.hir.params.len());
+    let mut concrete = |hir: &HirFunction| {
+        fission_dir::diff_prehir_hir_detailed(&pair.prehir, hir, &samples)
+            .outcome
+            .category()
+            .to_string()
+    };
+
+    let plan = ground_truth_plan(args);
+    let grounding = fission_dir::Grounding::for_function(binary, address, pair);
+    let mut emulator = match harness {
+        Some(Ok(harness)) => Some(harness),
+        _ => None,
+    };
+    let mut ground_truth = |hir: &HirFunction| {
+        let Some(harness) = emulator.as_deref_mut() else {
+            return "harness".to_string();
+        };
+        let report = fission_dir::check_ground_truth_report(
+            harness,
+            address,
+            &pair.prehir,
+            hir,
+            &plan,
+            &grounding,
+        );
+        match report.outcome {
+            // Agreement on no run at all is not a survival.
+            fission_dir::report::VerifyOutcome::Equivalent { checked: 0 } => {
+                "unchecked".to_string()
+            }
+            outcome => outcome.category().to_string(),
+        }
+    };
+
+    let mut symbolic = |hir: &HirFunction| {
+        let report = fission_dir::symbolic::check_symbolic_equivalence_with_options(
+            &pair.prehir,
+            hir,
+            symbolic_options(args),
+        );
+        match report.outcome {
+            fission_dir::symbolic::SymbolicOutcome::Equivalent => "equivalent",
+            fission_dir::symbolic::SymbolicOutcome::Diverged(_) => "diverged",
+            fission_dir::symbolic::SymbolicOutcome::Unsupported(_) => "unsupported",
+            fission_dir::symbolic::SymbolicOutcome::Inconclusive { .. } => "inconclusive",
+        }
+        .to_string()
+    };
+
+    let mut tiers: Vec<MutationTier<'_>> = Vec::new();
+    if let Some(base) = concrete_base.as_deref() {
+        tiers.push(MutationTier {
+            name: "concrete",
+            baseline: Some(base),
+            check: &mut concrete,
+        });
+    }
+    if let Some(base) = ground_truth_base.as_deref() {
+        tiers.push(MutationTier {
+            name: "ground_truth",
+            baseline: Some(base),
+            check: &mut ground_truth,
+        });
+    }
+    if let Some(base) = symbolic_base.as_deref() {
+        tiers.push(MutationTier {
+            name: "symbolic",
+            baseline: Some(base),
+            check: &mut symbolic,
+        });
+    }
+    kill_matrix(&pair.hir, args.mutate_sites, &mut tiers)
+}
+
+/// One function's `mutation` object: per tier, per operator, the counts, and
+/// every mutant that survived.
+fn kill_matrix_fields(matrix: &fission_dir::mutate::KillMatrix) -> serde_json::Value {
+    let mut tiers = serde_json::Map::new();
+    for ((tier, operator), counts) in &matrix.cells {
+        let entry = tiers
+            .entry(tier.clone())
+            .or_insert_with(|| serde_json::Value::Object(serde_json::Map::new()));
+        if let serde_json::Value::Object(ops) = entry {
+            ops.insert(
+                operator.as_str().to_string(),
+                serde_json::json!({
+                    "sites": counts.sites,
+                    "mutants": counts.mutants,
+                    "killed": counts.killed,
+                    "survived": counts.survived,
+                    "inconclusive": counts.inconclusive,
+                }),
+            );
+        }
+    }
+    let survivors: Vec<serde_json::Value> = matrix
+        .survivors
+        .iter()
+        .map(|s| {
+            serde_json::json!({
+                "tier": s.tier,
+                "operator": s.operator.as_str(),
+                "site": s.site,
+                "address": s.address.map(|a| format!("0x{a:x}")),
+            })
+        })
+        .collect();
+    serde_json::json!({ "tiers": tiers, "survivors": survivors })
+}
+
+/// The batch's kill table on stderr: each tier's kill rate overall and per
+/// operator, over the mutants it gave a verdict on.
+fn print_kill_table(matrix: &fission_dir::mutate::KillMatrix) {
+    fn rate(killed: usize, survived: usize) -> String {
+        let decided = killed + survived;
+        if decided == 0 {
+            "-".to_string()
+        } else {
+            format!("{:.1}%", 100.0 * killed as f64 / decided as f64)
+        }
+    }
+    eprintln!("mutation kill rate (killed / (killed + survived)):");
+    eprintln!(
+        "  {:<13} {:<17} {:>7} {:>7} {:>8} {:>12} {:>8}",
+        "tier", "operator", "mutants", "killed", "survived", "inconclusive", "rate"
+    );
+    for (tier, total) in matrix.per_tier() {
+        for ((cell_tier, operator), counts) in &matrix.cells {
+            if *cell_tier != tier {
+                continue;
+            }
+            eprintln!(
+                "  {:<13} {:<17} {:>7} {:>7} {:>8} {:>12} {:>8}",
+                tier,
+                operator.as_str(),
+                counts.mutants,
+                counts.killed,
+                counts.survived,
+                counts.inconclusive,
+                rate(counts.killed, counts.survived)
+            );
+        }
+        eprintln!(
+            "  {:<13} {:<17} {:>7} {:>7} {:>8} {:>12} {:>8}",
+            tier,
+            "(all)",
+            total.mutants,
+            total.killed,
+            total.survived,
+            total.inconclusive,
+            rate(total.killed, total.survived)
+        );
+    }
 }
 
 /// The ground-truth tier's runs: how many, and the seed their initial

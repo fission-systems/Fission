@@ -803,6 +803,19 @@ pub struct VerifyArgs {
     #[arg(long)]
     pub check_reachability: bool,
 
+    /// Measure the verifier instead of the decompiler: for every tier that
+    /// calls a function equivalent, re-run it on deliberately broken copies
+    /// of the printed tree and report how many it catches (`mutation` in the
+    /// JSON; a kill table on stderr for a batch). Costs one tier run per
+    /// mutant.
+    #[arg(long)]
+    pub mutate: bool,
+
+    /// With `--mutate`: mutants per operator per function, spread evenly
+    /// over the body
+    #[arg(long, default_value_t = 2, requires = "mutate")]
+    pub mutate_sites: usize,
+
     /// Emit the result as JSON instead of human-readable text
     #[arg(long)]
     pub json: bool,
