@@ -49,7 +49,10 @@ pub(super) fn summarize_identity_resources_for(paths: &PathConfig) -> IdentityRe
         })
         .or_else(|| die_corpus_present.then(|| "embedded".to_owned()));
 
-    let die_sg_file_count = die_sg_file_count_bounded(paths);
+    // No mirror on disk but a corpus in the binary: zero `.sg` files to
+    // count, the same answer the bundled mirror (packed, no scripts) gave.
+    let die_sg_file_count =
+        die_sg_file_count_bounded(paths).or_else(|| die_corpus_present.then_some(0));
 
     let patterns_present = paths.patterns_dir.as_ref().is_some_and(|p| p.exists());
     let pattern_json_count = paths.patterns_dir.as_ref().map(|_| {
