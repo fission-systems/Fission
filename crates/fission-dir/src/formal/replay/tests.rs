@@ -830,3 +830,29 @@ fn replay_costs_on_the_optimizer_corpus() {
     let (status, _, _) = measured(Command::new(bin("nanoda_bin")).arg(&nanoda_config));
     assert_ne!(status, Some(0), "nanoda accepted a truncated export");
 }
+
+#[test]
+fn an_identity_covers_every_file_of_the_kernel() {
+    let dir = fission_util::tempdir::tempdir().unwrap();
+    let root = dir.path();
+    for kernel in Kernel::ALL {
+        for file in kernel.files() {
+            let path = root.join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, file.as_bytes()).unwrap();
+        }
+    }
+    let before = kernel_identities(root).unwrap();
+    // Lean's launcher is unchanged; its library is not.
+    std::fs::write(root.join("lib/lean/libleanshared.so"), b"another kernel").unwrap();
+    let after = kernel_identities(root).unwrap();
+    assert_ne!(
+        before[&Kernel::LeanDefault].sha256,
+        after[&Kernel::LeanDefault].sha256
+    );
+    assert_eq!(before[&Kernel::Nanoda], after[&Kernel::Nanoda]);
+    assert_eq!(
+        after[&Kernel::LeanDefault].path,
+        root.join("bin").join("lean")
+    );
+}

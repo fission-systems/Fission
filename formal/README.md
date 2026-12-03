@@ -47,3 +47,20 @@ cargo test -p fission-dir --lib formal:: -- --include-ignored --nocapture
 (1,642, about thirty minutes on four cores); `FISSION_FORMAL_LIMIT=50` checks
 an even sample instead.
 `FISSION_FORMAL_ONLY='IntAnd<1>'` restricts it to one opcode and operand size.
+
+### Independent replay (#1349)
+
+`formal::replay` re-checks an accepted proof with the other kernels the
+toolchain bundles (`leanchecker-paranoid`, lean4lean, nanoda, con-leche,
+con-ron). The profiles are `lean`, `independent` (Lean + nanoda) and
+`paranoid` (all six); a verdict is established only when every required
+kernel accepts. See ADR 0021 and
+`docs/proposals/2026-12-03-lean-independent-replay.md`.
+
+```bash
+cargo test -p fission-dir --lib formal::replay:: -- --include-ignored --nocapture
+```
+
+`replay_costs_on_the_optimizer_corpus` replays an even sample of 24
+rewrites under each profile (about fifteen minutes); the other two Lean
+tests take a few minutes.

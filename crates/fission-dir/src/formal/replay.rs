@@ -77,6 +77,20 @@ impl Kernel {
         }
     }
 
+    /// The files under the toolchain root that implement it. `bin/lean` is
+    /// a 9 KB launcher; Lean's kernel is in `libleanshared.so`, so both are
+    /// part of its identity. The other checkers are single binaries.
+    pub fn files(self) -> &'static [&'static str] {
+        match self {
+            Kernel::LeanDefault => &["bin/lean", "lib/lean/libleanshared.so"],
+            Kernel::LeanParanoid => &["bin/leanchecker-paranoid"],
+            Kernel::Lean4Lean => &["bin/lean4lean"],
+            Kernel::Nanoda => &["bin/nanoda_bin"],
+            Kernel::ConLeche => &["bin/con-leche"],
+            Kernel::ConRon => &["bin/con-ron"],
+        }
+    }
+
     /// The binary in the toolchain's `bin/` that implements it.
     pub fn binary(self) -> &'static str {
         match self {
@@ -160,21 +174,50 @@ impl ReplayProfile {
     }
 }
 
-/// A checker binary as found, by content.
+/// A checker as found, by content: its main binary, and the SHA-256 over
+/// every file of [`Kernel::files`] (each file's own digest, in order).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BinaryIdentity {
     pub path: PathBuf,
     pub sha256: String,
 }
 
-/// The pinned toolchain's binaries, by kernel.
+/// SHA-256 of a file, remembered by path, size and modification time:
+/// `libleanshared.so` is 238 MB, and every replay asks.
+fn file_digest(path: &Path) -> std::io::Result<String> {
+    use std::sync::{Mutex, OnceLock};
+    type Key = (PathBuf, u64, Option<std::time::SystemTime>);
+    static MEMO: OnceLock<Mutex<BTreeMap<Key, String>>> = OnceLock::new();
+    let meta = std::fs::metadata(path)?;
+    let key = (path.to_path_buf(), meta.len(), meta.modified().ok());
+    let memo = MEMO.get_or_init(|| Mutex::new(BTreeMap::new()));
+    if let Some(found) = memo.lock().unwrap_or_else(|e| e.into_inner()).get(&key) {
+        return Ok(found.clone());
+    }
+    let computed = digest(&std::fs::read(path)?);
+    memo.lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(key, computed.clone());
+    Ok(computed)
+}
+
+/// The pinned toolchain's checkers, by kernel.
 pub fn kernel_identities(sysroot: &Path) -> std::io::Result<BTreeMap<Kernel, BinaryIdentity>> {
     Kernel::ALL
         .iter()
         .map(|&kernel| {
+            let mut parts = String::new();
+            for file in kernel.files() {
+                parts.push_str(&format!("{file} {}\n", file_digest(&sysroot.join(file))?));
+            }
             let path = sysroot.join("bin").join(kernel.binary());
-            let sha256 = digest(&std::fs::read(&path)?);
-            Ok((kernel, BinaryIdentity { path, sha256 }))
+            Ok((
+                kernel,
+                BinaryIdentity {
+                    path,
+                    sha256: digest(parts.as_bytes()),
+                },
+            ))
         })
         .collect()
 }
