@@ -1,0 +1,76 @@
+name: Install MinGW-w64
+description: >
+  Install the x86_64 MinGW-w64 cross compiler (the PE smoke fixture) with a
+  bounded, resumable download, so a slow Ubuntu mirror fails over to a retry
+  instead of eating the job budget.
+
+# Why this exists (2026-12-03, #1699 and #1695 left the merge queue):
+# `apt-get update` was never the problem (7-10 s). The 114 MB of archives were:
+# the same download took ~3 s on a healthy runner, 9 min at ~210 kB/s on one
+# PR run, and over 25 min on a queue run until the job was cancelled. The
+# mirror stays connected and trickles data, so apt's own `Timeout` (which only
+# fires on *no* data) never trips; the bound has to be on the whole attempt.
+#
+# 1. Download and install are separate. Only the download (`--download-only`)
+#    runs under `timeout`; dpkg is never killed mid-unpack.
+# 2. An interrupted download is resumed from /var/cache/apt/archives/partial,
+#    so each retry continues where the last attempt stopped.
+# 3. The image's existing package index is tried first; `apt-get update` runs
+#    only after a failed attempt (a stale index 404s fast).
+# 4. Only the posix variant is installed. `gcc-mingw-w64-x86-64` depends on
+#    both posix and win32 (114 MB); posix is the default alternative for
+#    `x86_64-w64-mingw32-gcc`, so the compiler that runs is the same one.
+
+inputs:
+  attempt-timeout-seconds:
+    description: Wall-clock limit for one download attempt
+    required: false
+    default: "120"
+  max-attempts:
+    description: Download attempts before the step fails
+    required: false
+    default: "4"
+
+runs:
+  using: composite
+  steps:
+    - name: Download and install gcc-mingw-w64 (bounded)
+      shell: bash
+      env:
+        ATTEMPT_TIMEOUT: ${{ inputs.attempt-timeout-seconds }}
+        MAX_ATTEMPTS: ${{ inputs.max-attempts }}
+        DEBIAN_FRONTEND: noninteractive
+      run: |
+        set -euo pipefail
+        pkgs=(gcc-mingw-w64-x86-64-posix)
+        # Acquire::Retries re-tries a failed fetch; the Timeout options bound
+        # a connection that goes silent. Neither bounds a slow-but-alive one.
+        apt=(sudo -E apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30
+             -o Acquire::https::Timeout=30 -o Dpkg::Use-Pty=0)
+
+        started=${SECONDS}
+        ok=0
+        for attempt in $(seq 1 "${MAX_ATTEMPTS}"); do
+          t0=${SECONDS}
+          if timeout --kill-after=10 "${ATTEMPT_TIMEOUT}" \
+               "${apt[@]}" install -y --no-install-recommends --download-only "${pkgs[@]}"; then
+            echo "attempt ${attempt}: download ok in $((SECONDS - t0)) s"
+            ok=1
+            break
+          fi
+          echo "::warning::MinGW download attempt ${attempt}/${MAX_ATTEMPTS} failed or timed out after $((SECONDS - t0)) s; refreshing the index and retrying (partial files are kept)"
+          # A refresh is itself bounded and must not end the loop on failure.
+          timeout --kill-after=10 60 "${apt[@]}" update -qq || true
+        done
+        if [ "${ok}" -ne 1 ]; then
+          echo "::error::could not download gcc-mingw-w64 after ${MAX_ATTEMPTS} attempts ($((SECONDS - started)) s)"
+          exit 1
+        fi
+
+        # Everything is cached locally now; --no-download makes a missing or
+        # mismatched archive fail at once instead of starting a second,
+        # unbounded download.
+        "${apt[@]}" install -y --no-install-recommends --no-download "${pkgs[@]}"
+        command -v x86_64-w64-mingw32-gcc
+        x86_64-w64-mingw32-gcc --version | head -n1
+        echo "MinGW ready in $((SECONDS - started)) s"
