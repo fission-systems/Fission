@@ -90,7 +90,11 @@ def affected_packages(
             continue
 
         if path.startswith("utils/sleigh-specs/"):
-            owners.add("fission-sleigh")
+            # fission-slacomp's parity test recompiles every checked-in .sla
+            # from these sources; it does not depend on fission-sleigh.
+            owners.update(
+                name for name in ("fission-sleigh", "fission-slacomp") if name in packages
+            )
         elif path.startswith("utils/signatures/"):
             owners.update(
                 name
