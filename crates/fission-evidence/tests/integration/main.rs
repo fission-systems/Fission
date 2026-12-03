@@ -9,6 +9,8 @@
 //! A new file here must be declared below; `every_file_is_a_module` fails
 //! when one is not, so a test cannot be silently left out.
 
+#[path = "../common/mod.rs"]
+mod common;
 mod leaf;
 mod ledger;
 mod runtime_attribution;

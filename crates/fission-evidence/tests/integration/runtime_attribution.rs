@@ -1,7 +1,6 @@
 //! ADR 0020 fixtures: ASLR, remapping and modified code.
 
-#[path = "../common/mod.rs"]
-mod common;
+use crate::common;
 
 use common::{Image, at, plain};
 use fission_evidence::{
