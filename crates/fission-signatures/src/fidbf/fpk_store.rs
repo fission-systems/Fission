@@ -758,11 +758,8 @@ impl LazyFidDatabase {
             .map(|(_, code_units)| u32::from(*code_units))
             .sum();
 
-        let mut parent_hashes = HashSet::new();
-        let parent_score = context
-            .parents
+        let parent_score = super::types::scored_parents(context.parents)
             .iter()
-            .filter(|(hash, _)| parent_hashes.insert(*hash))
             .filter(|(hash, _)| {
                 index
                     .inferior
@@ -774,19 +771,16 @@ impl LazyFidDatabase {
         (child_score, parent_score)
     }
 
-    pub fn has_force_relation_candidate(&self, full_hash: u64, specific_hash: u64) -> bool {
+    /// Same contract as [`FidbfDatabase::has_eligible_candidate`].
+    pub fn has_eligible_candidate(&self, full_hash: u64, specific_hash: u64) -> bool {
         let Ok(records) = self
             .candidates
             .get_or_load(full_hash, || self.functions.records_by_key(full_hash))
         else {
             return false;
         };
-        // Same reasoning as the eager database: relation scores are added to
-        // the standalone score afterwards, so it cannot gate the context.
         records.iter().any(|func| {
-            func.force_relation
-                && !func.auto_fail
-                && (!func.force_specific || func.specific_hash == specific_hash)
+            !func.auto_fail && (!func.force_specific || func.specific_hash == specific_hash)
         })
     }
 
