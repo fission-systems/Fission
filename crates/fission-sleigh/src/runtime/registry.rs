@@ -350,9 +350,18 @@ pub fn runtime_variant_for_entry(entry: &EntrySpec) -> Result<RuntimeVariantDesc
     runtime_variant_for_entry_ref(entry).cloned()
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Registry variant lookups on this thread, so a test can tell a decode
+    /// that consults the registry from one that uses what the frontend cached.
+    pub(crate) static VARIANT_LOOKUPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 pub(crate) fn runtime_variant_for_entry_ref(
     entry: &EntrySpec,
 ) -> Result<&'static RuntimeVariantDescriptor> {
+    #[cfg(test)]
+    VARIANT_LOOKUPS.with(|lookups| lookups.set(lookups.get() + 1));
     registry_data().variant_for_entry(entry).ok_or_else(|| {
         anyhow!(
             "runtime variant descriptor missing for {} ({})",
