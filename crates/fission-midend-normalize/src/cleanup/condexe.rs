@@ -1709,3 +1709,65 @@ fn replace_var_in_expr(expr: &mut PreHirExpr, var_name: &str, replacement: &PreH
         _ => {}
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn var(name: &str) -> PreHirExpr {
+        PreHirExpr::Var(name.to_string())
+    }
+
+    fn assign(name: &str, rhs: PreHirExpr) -> PreHirStmt {
+        PreHirStmt::Assign {
+            origin: Default::default(),
+            lhs: PreHirLValue::Var(name.to_string()),
+            rhs,
+        }
+    }
+
+    #[test]
+    fn nested_duplicate_if_folds_until_condition_var_is_reassigned() {
+        let inner_unchanged = PreHirStmt::If {
+            origin: Default::default(),
+            cond: var("cond"),
+            then_body: vec![assign("out", var("then_v"))].into(),
+            else_body: vec![assign("out", var("else_v"))].into(),
+        };
+        let mut folded_stmts = vec![PreHirStmt::If {
+            origin: Default::default(),
+            cond: var("cond"),
+            then_body: vec![assign("tmp", var("seed")), inner_unchanged].into(),
+            else_body: Vec::new().into(),
+        }];
+
+        assert!(apply_condexe_folding_pass(
+            &mut folded_stmts,
+            &HashSet::default()
+        ));
+        if let PreHirStmt::If { then_body, .. } = &folded_stmts[0] {
+            assert_eq!(then_body.len(), 2);
+            assert!(matches!(then_body[1], PreHirStmt::Assign { .. }));
+        } else {
+            panic!("expected outer If after folding");
+        }
+
+        let inner_after_overwrite = PreHirStmt::If {
+            origin: Default::default(),
+            cond: var("cond"),
+            then_body: vec![assign("out", var("then_v"))].into(),
+            else_body: vec![assign("out", var("else_v"))].into(),
+        };
+        let mut preserved_stmts = vec![PreHirStmt::If {
+            origin: Default::default(),
+            cond: var("cond"),
+            then_body: vec![assign("cond", var("next_cond")), inner_after_overwrite].into(),
+            else_body: Vec::new().into(),
+        }];
+
+        assert!(!apply_condexe_folding_pass(
+            &mut preserved_stmts,
+            &HashSet::default()
+        ));
+    }
+}

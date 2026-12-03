@@ -326,7 +326,7 @@ mod tests {
     use super::*;
     // prelude via parent
     use fission_midend_core::NirType;
-    use fission_midend_prehir::PreHirBinaryOp;
+    use fission_midend_prehir::{PreHirBinaryOp, PreHirSwitchCase};
 
     fn var(name: &str) -> PreHirExpr {
         PreHirExpr::Var(name.to_string())
@@ -452,5 +452,63 @@ mod tests {
         assert!(transfer.may_fall_through());
         assert!(live_in.contains("after"));
         assert!(live_in.contains("return_value"));
+    }
+
+    #[test]
+    fn apply_live_in_tracks_switch_fallthrough_and_terminal_arms() {
+        let switch_stmt = PreHirStmt::Switch {
+            origin: Default::default(),
+            expr: var("tag"),
+            cases: vec![
+                PreHirSwitchCase {
+                    values: vec![0],
+                    body: vec![PreHirStmt::Return(
+                        Some(var("ret_arm_read")),
+                        Default::default(),
+                    )]
+                    .into(),
+                },
+                PreHirSwitchCase {
+                    values: vec![1],
+                    body: vec![PreHirStmt::Block(
+                        vec![assign("x", var("case1_read"))].into(),
+                    )]
+                    .into(),
+                },
+            ],
+            default: vec![assign("x", var("default_read"))].into(),
+        };
+
+        let transfer = LivenessTransfer::for_stmts(&[switch_stmt]);
+        let mut live = ["x".to_string(), "after".to_string()].into_iter().collect();
+        transfer.apply_live_in(&mut live);
+
+        assert!(transfer.may_fall_through());
+        assert!(live.contains("tag"));
+        assert!(live.contains("ret_arm_read"));
+        assert!(live.contains("case1_read"));
+        assert!(live.contains("default_read"));
+        assert!(live.contains("after"));
+        // Conservative on returning arms (`may_diverge`): must_definitions are not killed.
+        assert!(live.contains("x"));
+
+        let pure_if = PreHirStmt::If {
+            origin: Default::default(),
+            cond: var("flag"),
+            then_body: vec![assign("x", var("then_read"))].into(),
+            else_body: vec![PreHirStmt::Block(
+                vec![assign("x", var("else_read"))].into(),
+            )]
+            .into(),
+        };
+        let if_transfer = LivenessTransfer::for_stmts(&[pure_if]);
+        let mut live_if = ["x".to_string(), "after".to_string()].into_iter().collect();
+        if_transfer.apply_live_in(&mut live_if);
+        assert!(if_transfer.may_fall_through());
+        assert!(live_if.contains("flag"));
+        assert!(live_if.contains("then_read"));
+        assert!(live_if.contains("else_read"));
+        assert!(live_if.contains("after"));
+        assert!(!live_if.contains("x"));
     }
 }
