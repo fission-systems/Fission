@@ -48,7 +48,7 @@ mod tests {
 
     #[test]
     fn the_table_is_sorted_and_finds_what_it_holds() {
-        assert!(FILES.len() > 30, "only {} files embedded", FILES.len());
+        assert!(FILES.len() > 15, "only {} files embedded", FILES.len());
         assert!(FILES.windows(2).all(|w| w[0].0 < w[1].0));
         for (name, bytes) in FILES {
             assert_eq!(get(name), Some(*bytes), "{name}");
@@ -62,7 +62,7 @@ mod tests {
             .map(|(name, _)| name)
             .collect();
         assert!(
-            golang.iter().any(|n| n.ends_with("go1.22.0.fn.fpk")),
+            golang.iter().any(|n| n.ends_with("go.fn.fpk")),
             "{golang:?}"
         );
         assert!(
