@@ -1,6 +1,6 @@
 //! Tests for the in-house benchmark harness in `benches/support/harness.rs`.
 
-#[path = "../benches/support/harness.rs"]
+#[path = "../../benches/support/harness.rs"]
 #[allow(dead_code)]
 mod harness;
 

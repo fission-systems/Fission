@@ -156,7 +156,7 @@ help still said "read-only" although `--emulator` runs the program in the
 emulator; `crates/fission-cli/AGENTS.md` lacked `evidence`.
 
 Guarded from now on by
-`crates/fission-cli/tests/docs_command_drift_cli.rs` (`--help` vs the
+`crates/fission-cli/tests/integration/docs_command_drift_cli.rs` (`--help` vs the
 summary table) and `src/cli/skill.rs` (every `fission_cli` line in the
 READMEs, `docs/CLI.md`, `docs/EVALUATION.md`, `docs/CRACKME_WORKFLOW.md`,
 `docs/VERIFY_REPLAY.md`, `skills/fission/SKILL.md` and the CLI AGENTS.md

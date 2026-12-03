@@ -34,7 +34,7 @@ command parses and does not read (`--compiler-id`, `--profile`, `--format`,
 `--engine`).
 
 The [CLI reference](../../docs/CLI.md) documents each command and its JSON.
-A new subcommand must be added to its summary table: `tests/docs_command_drift_cli.rs`
+A new subcommand must be added to its summary table: `tests/integration/docs_command_drift_cli.rs`
 compares the table with `fission_cli --help`, and `src/cli/skill.rs` checks
 every documented `fission_cli` line against the parser. What the CLI does not
 expose, and why, is in [CLI_SURFACE_AUDIT.md](../../docs/CLI_SURFACE_AUDIT.md).
