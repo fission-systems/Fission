@@ -1,0 +1,53 @@
+# cargo-mutants configuration (read by local runs and .github/workflows/mutants.yml).
+#
+# Each pattern names one function and one replacement, never a line number,
+# and excludes a mutant no test can kill because the change cannot be
+# observed. Anything a test could observe gets a test instead; dead code is
+# deleted. A new entry needs the same: the reason, next to the pattern.
+
+exclude_re = [
+    # fission-solver/src/aig.rs ------------------------------------------------
+
+    # Keeps a DAG id off u32::MAX; reaching it takes 2^32 interned nodes.
+    'replace match guard index != u32::MAX with true in AigManager::push_dag_node',
+    # A backstop bound on the lowering walk. The walk is linear in the DAG
+    # and no DAG gets near the bound, so no test can reach it.
+    'in AigManager::charge_walk_step$',
+    'replace AigManager::charge_walk_step with \(\)$',
+    # The extract range check: validation refuses an out-of-range extract
+    # before lowering, so this fail-closed copy of the check is never decisive.
+    'replace \|\| with && in AigManager::finish_dag_node$',
+
+    # fission-solver/src/sat.rs ------------------------------------------------
+
+    # The conflict count that drives the restart schedule. Restarts are a
+    # search heuristic: answers do not depend on them, and the conflict budget
+    # is charged separately. The schedule itself is unit-tested.
+    'replace \+= with \*= in SatSolver::solve_with_remaining_budget$',
+    # A learned unit that conflicts at level 0: skipping the immediate
+    # propagate leaves the conflict to the next loop iteration, same answer.
+    'replace \|\| with && in SatSolver::solve_with_remaining_budget$',
+    # Feeds only the eviction count in a debug log line.
+    'replace - with [+/] in SatSolver::gc_learned$',
+
+    # fission-solver/src/cnf.rs ------------------------------------------------
+
+    # SHA-256 Ch and Maj: the XORed terms never disagree where they overlap,
+    # so `^` and `|` give the same word (FIPS 180-4 defines both forms).
+    'replace \^ with \| in sha256_(choose|majority)$',
+
+    # fission-solver/src/oracle.rs ---------------------------------------------
+
+    # Big-endian assembly ORs a byte into the zeros the shift made: `^` agrees.
+    'replace \| with \^ in read_oracle_with_policy$',
+    # Trait defaults and constructors that already return the type's Default.
+    'replace MemoryOracle::(byte_order|wrap_policy|missing_byte_policy) -> \w+ with Default::default\(\)$',
+    'replace MemoryOracle::memory_bindings -> Vec<MemoryBinding> with vec!\[\]$',
+    'replace OracleModelScope::symbolic_only -> Self with Default::default\(\)$',
+
+    # fission-solver/src/smtlib.rs ---------------------------------------------
+
+    # `has_arrays` (validator) and `declared_arrays` (printer) record the same
+    # fact -- an array occurs -- so `&&` and `||` pick the same logic.
+    'replace && with \|\| in script_checked$',
+]

@@ -525,3 +525,75 @@ fn partially_unsupported_sat_does_not_publish_candidate_model() {
     assert!(solver.model().is_empty());
     assert!(solver.published_model().is_none());
 }
+
+/// A model read of something lowering cannot encode is no value at all, and
+/// the note it raised belongs to that read only: the problem itself stays
+/// decided, and other reads still answer.
+#[test]
+fn an_unencodable_model_read_answers_nothing_and_leaves_nothing_behind() {
+    use fission_solver::ModelValue;
+    let x = SymExpr::new_var("x", 8);
+    let f = SymExpr::new_float_var("f", 32);
+    let g = SymExpr::new_float_var("g", 32);
+    let sum = SymExpr::FAdd(Box::new(f), Box::new(g));
+
+    let mut solver = Solver::new();
+    solver.assert(SymExpr::Eq(
+        Box::new(x.clone()),
+        Box::new(SymExpr::new_const(7, 8)),
+    ));
+    assert_eq!(solver.check_sat().unwrap(), SatResult::Sat);
+    for _ in 0..2 {
+        assert_eq!(solver.eval_in_model(&sum), None, "symbolic float sum");
+        assert_eq!(solver.eval_in_model(&x), Some(ModelValue::Assigned(7)));
+        let report = solver.eval_detailed(&sum, 2);
+        assert!(report.values.is_empty(), "{report:?}");
+        assert_eq!(solver.eval(&x, 2), vec![7]);
+        assert_eq!(solver.check_sat().unwrap(), SatResult::Sat);
+        assert_eq!(solver.last_unknown(), None);
+    }
+}
+
+/// A registered array read is part of the model, like a variable: after `Sat`
+/// its value is the one the assertions forced.
+#[test]
+fn a_registered_array_read_has_its_value_in_the_model() {
+    use fission_solver::solver::{ModelLookup, ModelValue};
+    let mem = SymExpr::new_array_var("mem", 8, 8);
+    let index = SymExpr::new_var("i", 8);
+    let read = SymExpr::ArraySelect {
+        array: Box::new(mem),
+        index: Box::new(index.clone()),
+    };
+    let mut solver = Solver::new();
+    let read_id = solver.register_node(read.clone());
+    solver.assert(SymExpr::new_eq(index, SymExpr::new_const(3, 8)));
+    solver.assert(SymExpr::new_eq(read, SymExpr::new_const(0x5a, 8)));
+    assert_eq!(solver.check_sat().expect("check_sat"), SatResult::Sat);
+    assert_eq!(
+        solver.get_model_value(read_id),
+        ModelLookup::Value(ModelValue::Assigned(0x5a))
+    );
+}
+
+/// An extract may end exactly at the source's top bit, and may be the whole
+/// source; one past it is refused.
+#[test]
+fn an_extract_reaches_up_to_the_top_bit_and_no_further() {
+    let x = SymExpr::new_var("x", 8);
+    let mut solver = Solver::new();
+    solver.assert(SymExpr::new_eq(x.clone(), SymExpr::new_const(0xA5, 8)));
+    let extract = |lsb, size| SymExpr::Extract {
+        expr: Box::new(x.clone()),
+        lsb,
+        size,
+    };
+    assert_eq!(solver.eval(&extract(4, 4), 2), [0xA]);
+    assert_eq!(solver.eval(&extract(0, 8), 2), [0xA5]);
+    assert_eq!(solver.eval(&extract(7, 1), 2), [1]);
+    assert_eq!(solver.eval(&extract(0, 4), 2), [0x5]);
+    assert!(
+        solver.eval(&extract(5, 4), 2).is_empty(),
+        "bits 5..9 of an 8-bit value"
+    );
+}
