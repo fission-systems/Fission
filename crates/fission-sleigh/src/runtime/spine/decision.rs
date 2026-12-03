@@ -223,7 +223,7 @@ where
                 );
             }
             for value in values {
-                let Some(edge) = node.branches.iter().find(|edge| edge.value == value) else {
+                let Some(edge) = branch_for_value(node, value) else {
                     if trace_walk {
                         eprintln!(
                             "[decision-walk miss] node={} probe={:?} value={} branches={:?}",
@@ -258,6 +258,22 @@ where
             Ok(None)
         }
     }
+}
+
+/// The edge a probe value takes out of `node`.
+///
+/// Edge values are distinct within a node (one edge per value), and a node
+/// read from a `.sla` file holds the edge for value `v` at index `v`, so the
+/// edge is looked for there first. Searching every edge instead cost up to
+/// 256 comparisons at each x86 opcode-byte node of every decode.
+fn branch_for_value(
+    node: &crate::compiler::CompiledDecisionNode,
+    value: u8,
+) -> Option<&crate::compiler::CompiledDecisionEdge> {
+    node.branches
+        .get(usize::from(value))
+        .filter(|edge| edge.value == value)
+        .or_else(|| node.branches.iter().find(|edge| edge.value == value))
 }
 
 fn selection_constructor_slot(
@@ -397,6 +413,39 @@ mod tests {
     use super::*;
     use anyhow::{anyhow, bail};
     use std::collections::BTreeMap;
+
+    /// `branch_for_value` takes the edge a linear search over the node's edges
+    /// takes, for every value at every node of a checked-in frontend, and the
+    /// direct index finds every edge (a `.sla` node holds edge `v` at index `v`).
+    #[test]
+    fn branch_for_value_agrees_with_searching_every_edge() {
+        let compiled = crate::compiler::compile_x86_64_frontend().unwrap();
+        let (mut edges, mut direct) = (0usize, 0usize);
+        for subtable in compiled.subtables.values() {
+            for node in &subtable.decision_tree.nodes {
+                let mut values: Vec<u8> = node.branches.iter().map(|edge| edge.value).collect();
+                values.sort_unstable();
+                values.dedup();
+                assert_eq!(values.len(), node.branches.len(), "edge values repeat");
+                edges += node.branches.len();
+                for value in 0..=u8::MAX {
+                    let searched = node.branches.iter().find(|edge| edge.value == value);
+                    let taken = branch_for_value(node, value);
+                    assert_eq!(
+                        taken.map(std::ptr::from_ref),
+                        searched.map(std::ptr::from_ref)
+                    );
+                    direct += usize::from(
+                        node.branches
+                            .get(usize::from(value))
+                            .is_some_and(|edge| edge.value == value),
+                    );
+                }
+            }
+        }
+        assert!(edges > 0);
+        assert_eq!(direct, edges, "an edge is not at the index of its value");
+    }
 
     struct BytesEvaluator {
         instruction: Vec<u8>,

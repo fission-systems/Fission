@@ -29,6 +29,20 @@ a byte-for-byte recompile control, and a test that fails with the upstream `.sla
 Recompile with the release's Java compiler, `support/sleigh` (run from the `.slaspec`'s
 directory): it reproduces the checked-in AArch64 `.sla` byte for byte, while the native
 `Ghidra/Features/Decompiler/os/*/sleigh` builds a different `AARCH64_AppleSilicon.sla`.
+Fission's own compiler (`crates/fission-slacomp`, #1199) reproduces every checked-in `.sla`
+byte for byte as well, and needs no Ghidra install. From the `.slaspec`'s directory:
+
+```bash
+cargo run --release -p fission-slacomp -- <entry>.slaspec ../../compiled/<arch>/<entry>.sla
+```
+
+(`fission_slacomp` takes `sleigh`'s flags.) `cargo nextest run -p fission-slacomp`
+recompiles every file under `compiled/` from `languages/` and fails, naming the first
+differing byte of each entry, unless all are identical, so a source edit without its
+`.sla` refresh, or the reverse, fails there. It ranks decision-tree fields with fdlibm's
+`log`, which is what Java's `Math.log` returns: with the host `log` of macOS, which rounds
+`ln(5/13)` one ulp differently, an exact entropy tie in `ARM8_le`/`ARM8m_le` resolves to
+another field.
 
 `languages/` is upstream `Ghidra/Processors/<P>/data/languages/` verbatim (the `.sla`
 files go to `compiled/`), except for the following. Re-apply them when upgrading;

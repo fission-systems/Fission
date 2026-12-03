@@ -1,0 +1,69 @@
+//! Fission's SLEIGH compiler: a `.slaspec` and its includes to a `.sla` image.
+//!
+//! A build-time tool (#1199, phase 1). The runtime still reads the checked-in
+//! `.sla` files under `utils/sleigh-specs/compiled/`; this crate exists so a
+//! spec fix can be recompiled without Ghidra's Java `support/sleigh`, and its
+//! parity test checks that it reproduces every checked-in file.
+//!
+//! The compiler is a port of Ghidra's `slgh_compile`/`slghparse`/`slghscan`
+//! (C++), adapted from the Apache-2.0 `kuna-slacomp` crate and the parts of
+//! `kuna-sleigh`, `kuna-base` and `kuna-num` it compiles against. Those were
+//! folded into this crate as private modules (`base`, `num`, `sleigh`,
+//! `compiler`) and cut down to what the compiler reaches; `README.md` maps
+//! each file to its kuna source. Two things differ
+//! from the C++ compiler on purpose, both so the output matches the Java
+//! compiler that built the checked-in files: decision fields are ranked with
+//! fdlibm's `log` ([`sleigh::fdlibm_log`]), and the image is compressed by a
+//! deflate that reproduces zlib's level-6 output ([`base::deflate`]).
+
+use std::fmt;
+use std::path::Path;
+
+mod base;
+mod compiler;
+mod num;
+mod sleigh;
+
+pub use compiler::slacompmain::main as slacomp_main;
+pub use compiler::SleighCompile;
+
+/// A spec that did not compile. The compiler's own diagnostics have already
+/// been printed to stderr, as `sleigh` prints them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CompileError(pub String);
+
+impl fmt::Display for CompileError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for CompileError {}
+
+/// Compile `slaspec` with default options and return the `.sla` image.
+///
+/// The spec is compiled as `sleigh <name>.slaspec` run from its own directory
+/// compiles it, which is how the checked-in files were built: the source file
+/// names recorded in the image are relative to that directory. The process's
+/// working directory is not consulted or changed.
+pub fn compile_slaspec(slaspec: &Path) -> Result<Vec<u8>, CompileError> {
+    let name = slaspec
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| CompileError(format!("not a file name: {}", slaspec.display())))?;
+    let dir = slaspec.parent().unwrap_or_else(|| Path::new("."));
+    let mut compiler = SleighCompile::new();
+    compiler.set_base_dir(dir);
+    match compiler.compile_to_bytes(name) {
+        Ok(Some(bytes)) => Ok(bytes),
+        Ok(None) => Err(CompileError(format!(
+            "{} did not compile",
+            slaspec.display()
+        ))),
+        Err(e) => Err(CompileError(format!(
+            "{}: {}",
+            slaspec.display(),
+            e.explain()
+        ))),
+    }
+}
