@@ -1723,7 +1723,7 @@ fn lower_shift_symbolically(
     shift_sym(kind, left, value_bits, right, amount_bits)
 }
 
-pub(crate) fn evaluate_expression(expression: &PcodeNativeExpr, inputs: &[u64]) -> u64 {
+fn evaluate_expression(expression: &PcodeNativeExpr, inputs: &[u64]) -> u64 {
     match expression {
         PcodeNativeExpr::Input { index, bits } => inputs
             .get(*index)

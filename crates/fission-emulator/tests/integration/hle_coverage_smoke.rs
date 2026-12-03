@@ -1,4 +1,4 @@
-#[path = "common/hle_coverage.rs"]
+#[path = "../common/hle_coverage.rs"]
 mod hle_coverage;
 
 use std::path::{Path, PathBuf};

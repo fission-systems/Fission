@@ -101,6 +101,27 @@ pub trait OsEnvironment: Send + Sync {
         emu.metrics.note_unhandled_userop(userop_name);
         Ok(HleResult::Continue)
     }
+
+    /// Capture private OS-layer mutable state for a concolic path snapshot.
+    ///
+    /// Implementations with private mutable state outside [`Emulator`] must
+    /// either capture a restorable snapshot or return `Err` when complete
+    /// restoration cannot be guaranteed (e.g., multi-task schedulers or
+    /// deferred dynamic-linker tables).
+    fn capture_concolic_state(
+        &self,
+    ) -> Result<Option<std::sync::Arc<dyn std::any::Any + Send + Sync>>> {
+        Ok(None)
+    }
+
+    /// Restore private OS-layer mutable state from a snapshot produced by
+    /// [`Self::capture_concolic_state`].
+    fn restore_concolic_state(
+        &self,
+        _snapshot: Option<&(dyn std::any::Any + Send + Sync)>,
+    ) -> Result<()> {
+        Ok(())
+    }
 }
 
 /// Does this `CALLOTHER` mean "enter the kernel"?

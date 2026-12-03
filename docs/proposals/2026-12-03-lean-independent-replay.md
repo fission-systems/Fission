@@ -2,7 +2,7 @@
 
 **RFC:** #1349 (follow-up to #1348; builds on the M0 checker in `crates/fission-dir/src/formal.rs`)
 **Code:** `crates/fission-dir/src/formal/replay.rs` and its tests
-**Decision record:** [ADR 0021](../adr/0021-independent-proof-replay-shares-its-statement.md) (Accepted)
+**Decision record:** [ADR 0022](../adr/0022-independent-proof-replay-shares-its-statement.md) (Accepted)
 **Status:** research prototype. Nothing in the product calls it, and builds
 without Lean are unaffected. Decompiler output cannot change.
 
@@ -86,8 +86,8 @@ Behaviour that shaped the design, all observed on this toolchain:
 ### A real rewrite, independently replayed (acceptance 1)
 
 `real_rewrites_are_replayed_by_independent_kernels` takes three rewrites
-from the production `OptimizationRules::try_optimize`, each reconstructed by
-Verify on both sides:
+from the production `OptimizationRules::try_optimize`, each side lifted from
+P-code by `formal::lift`:
 
 - `IntMult<4>`: `x * 0 => 0`;
 - `IntSLess<8>`: `x s< x => 0`, proved by `bv_decide` without SAT;
@@ -99,7 +99,7 @@ established, and every required kernel reports `Accepted`.
 ### Coverage and cost (acceptance 2, 6)
 
 `replay_costs_on_the_optimizer_corpus` used an even sample of 24 rewrites
-the evaluator does not refute, each run with each profile in turn, on four
+the emulator does not refute, each run with each profile in turn, on four
 cores:
 
 | Profile | Established | Latency p50 | p90 | max |
@@ -199,12 +199,12 @@ and tests without Lean are unaffected: the Lean tests are `#[ignore]`.
 
 ## 6. Shared trust (acceptance 5)
 
-[ADR 0021](../adr/0021-independent-proof-replay-shares-its-statement.md)
+[ADR 0022](../adr/0022-independent-proof-replay-shares-its-statement.md)
 lists the components every kernel shares:
 
-- the reconstructor and exporter;
-- the semantics library and its tested, not proved, agreement with the
-  evaluator;
+- the lift and the exporter;
+- the semantics library and its tested, not proved, agreement with
+  `fission-emulator`'s P-code interpreter;
 - comparator's statement comparison and axiom closure;
 - `leanexport`;
 - the sandbox.

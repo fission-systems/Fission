@@ -24,6 +24,7 @@ Short, durable decisions complement [`docs/architecture/ARCHITECTURE.md`](../arc
 | [0018](0018-decbench-is-not-a-correctness-oracle.md) | DecBench measures similarity, not correctness — a comparative and regression metric; correct fixes may score worse (amends 0006) |
 | [0019](0019-freshbench-is-the-benchmark.md) | FreshBench is the benchmark — replaces DecBench for quality measurement; historical records keep their numbers; CI moves its inputs without losing a gate (amends 0018) |
 | [0020](0020-unified-evidence-contracts.md) | Evidence contracts live in the leaf crate `fission-evidence`; the analysis kernel sits above the engines |
-| [0021](0021-independent-proof-replay-shares-its-statement.md) | Independent kernels check the proof, not the statement: replay profiles name their kernels, count designs not binaries, never vote, and share the exporter, semantics and statement comparison (Accepted 2026-12-03: an optional external adapter only; #1349) |
+| [0021](0021-dir-is-a-verification-tool.md) | DIR is an internal verification tool, not an output surface; semantic equivalence (`verify`) is the primary quality target, goto count is not a failure (supersedes the DIR-product parts of 0014; amends 0006, 0018) |
+| [0022](0022-independent-proof-replay-shares-its-statement.md) | Independent kernels check the proof, not the statement: replay profiles name their kernels, count designs not binaries, never vote, and share the exporter, semantics and statement comparison (Accepted 2026-12-03: an optional external adapter only; #1349) |
 
 New decisions: copy [`0000-template.md`](0000-template.md), bump the next number, link from this table.

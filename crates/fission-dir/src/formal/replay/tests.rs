@@ -678,8 +678,8 @@ fn replay_costs_on_the_optimizer_corpus() {
     let mut rng = Rng(0x1349);
     let candidates: Vec<&ProofObligation> = rewrites
         .iter()
+        .filter(|(r, o)| crate::formal::tests::counterexample(r, o, &mut rng).is_none())
         .map(|(_, o)| o)
-        .filter(|o| crate::formal::tests::counterexample(o, &mut rng).is_none())
         .collect();
     let step = (candidates.len() / limit).max(1);
     let sample: Vec<&ProofObligation> = candidates.into_iter().step_by(step).take(limit).collect();

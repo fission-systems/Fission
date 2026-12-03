@@ -268,6 +268,53 @@ impl OsEnvironment for LinuxEnv {
         true
     }
 
+    fn capture_concolic_state(
+        &self,
+    ) -> Result<Option<std::sync::Arc<dyn std::any::Any + Send + Sync>>> {
+        if self
+            .plt_lazy
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_some()
+        {
+            anyhow::bail!(
+                "concolic state snapshot does not support active Linux lazy PLT binding state"
+            );
+        }
+        let snapshot = self
+            .task_scheduler
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .capture_concolic_snapshot()?;
+        Ok(Some(std::sync::Arc::new(snapshot)))
+    }
+
+    fn restore_concolic_state(
+        &self,
+        snapshot: Option<&(dyn std::any::Any + Send + Sync)>,
+    ) -> Result<()> {
+        if self
+            .plt_lazy
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_some()
+        {
+            anyhow::bail!(
+                "concolic state restore does not support active Linux lazy PLT binding state"
+            );
+        }
+        let Some(any) = snapshot else {
+            anyhow::bail!("missing LinuxEnv concolic task scheduler snapshot during restore");
+        };
+        let Some(saved) = any.downcast_ref::<task::LinuxTaskScheduler>() else {
+            anyhow::bail!("mismatched OS concolic snapshot type for LinuxEnv");
+        };
+        self.task_scheduler
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .restore_concolic_snapshot(saved)
+    }
+
     fn patch_imports(&self, state: &mut MachineState, binary: &LoadedBinary) -> Result<()> {
         // Loader uses "ELF64" / "ELF32" / "ELF".
         if !binary.format.starts_with("ELF") {

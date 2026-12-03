@@ -1,6 +1,6 @@
 //! ADR 0020 fixtures: claims are content-addressed, additive and scoped.
 
-mod common;
+use crate::common;
 
 use common::{Image, at, plain, run};
 use fission_evidence::{

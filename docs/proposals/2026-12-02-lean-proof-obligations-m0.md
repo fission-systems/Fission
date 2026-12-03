@@ -1,16 +1,26 @@
 # Lean proof obligations for Verify, M0: pure bit-vector claims, checked by comparator
 
 **RFC:** #1348 (Phase A of its table: universally quantified fixed-width expression equality)
-**Code:** `crates/fission-dir/src/formal.rs` and its tests; the Lake project `formal/`
+**Code:** `crates/fission-dir/src/formal.rs`, `formal/expr.rs` and their tests; the Lake project `formal/`
 **Status:** research prototype. Nothing in the product calls it, the CLI is
 unchanged, and an ordinary build or test run needs no Lean. Decompiler output
 cannot change.
 
 ## 1. What was built
 
+- **An expression type and its lift** (`formal/expr.rs`). `BitExpr` is a
+  fixed-width integer expression. `lift` builds one from straight-line
+  P-code over register-like spaces, following `fission-emulator`'s
+  interpreter op for op. It admits 27 opcodes: `COPY`, the integer arithmetic,
+  logic and comparisons, `INT_LEFT`/`INT_RIGHT`, `INT_ZEXT`/`INT_SEXT`,
+  `SUBPIECE`, `INT_NEGATE`, `INT_2COMP`, the four boolean operations and the
+  three carry/borrow flags. It refuses anything else, memory, overlapping
+  locations (sub-register views included) and widths outside 1..=8 bytes. The
+  prototype owns this type so that it does not extend `fission-dir`'s
+  retired `product`/`native` code
+  ([ADR 0021](../adr/0021-dir-is-a-verification-tool.md) §4).
 - **A semantics library** (`formal/FissionFormal/PCode.lean`). It has one
-  definition per node of `PcodeNativeExpr`, the pure fixed-width fragment
-  Verify already reconstructs from P-code: `add sub mul band bor bxor`, the six
+  definition per node of `BitExpr`: `add sub mul band bor bxor`, the six
   comparisons, `shl lshr`, `zext sext subpiece`. It has no axioms, no
   `native_decide` and no `implemented_by`.
 - **An exporter** (`export_challenge`). It states a `ProofObligation` (two
@@ -25,9 +35,9 @@ cannot change.
   ```
 
   The same obligation always gives the same text and the same digest. The
-  exporter refuses what it cannot state instead of approximating it:
-  `PopCount`, widths outside 1..=64, undeclared inputs, operand widths that do
-  not fit the operation, and sides of different widths.
+  exporter refuses what it cannot state instead of approximating it: widths
+  outside 1..=64, undeclared inputs, operand widths that do not fit the
+  operation, and sides of different widths.
 - **A manifest** (`ProofManifest`). It holds the statement digest, the
   artifact digest, the semantics version, the toolchain and the axiom profile.
 - **A checker** (`LeanChecker::check`). It regenerates the challenge from the
@@ -46,7 +56,7 @@ cannot change.
 ## 2. Protocol and trust boundary
 
 ```text
-P-code op(s) --PcodeNativeReconstructor--> PcodeNativeExpr x2  (trusted)
+P-code op(s) --formal::lift--> BitExpr x2                     (trusted)
    --export_challenge--> Challenge.lean + statement digest     (trusted)
    --any prover--> Solution.lean                               (untrusted)
    --lake comparator, in bwrap--> Proved / Rejected            (trusted: Lean kernel + comparator)
@@ -63,16 +73,16 @@ process. It then checks three things:
 
 **Trusted:**
 
-- the reconstructor and the exporter;
-- the semantics library and its agreement with `evaluate_expression` (tested
-  in §3, not proved);
+- the lift and the exporter;
+- the agreement of the lift and the semantics library with
+  `fission-emulator`'s P-code interpreter (tested in §3, not proved);
 - the Lean toolchain, its kernel, and comparator.
 
 **Untrusted:** the solution, whoever wrote it.
 
 A proof shows a statement about two expressions. It says nothing about
-whether those expressions model the binary; that remains the lifter's and the
-reconstructor's business.
+whether the P-code models the binary; that remains SLEIGH's and the
+lifter's business.
 
 **The strict profile** permits only `propext`, `Quot.sound` and
 `Classical.choice`. It excludes `Lean.ofReduceBool` and the per-proof axioms
@@ -87,22 +97,28 @@ bound to it. The checker returns `Stale` when the manifest's statement
 digest, artifact digest, semantics version or toolchain differs from what the
 obligation produces now. It does so before running any tool.
 
-## 3. Semantics library: agreement with the evaluator
+## 3. Lift and semantics library: agreement with the emulator
 
-`lean_semantics_agree_with_the_evaluator` generates 4,000 random well-formed
-expressions with a fixed seed:
+`lean_semantics_agree_with_the_emulator` generates 4,000 random straight-line
+P-code programs with a fixed seed:
 
-- depth 1 to 4;
-- widths 1, 7, 8, 16, 32 and 64;
-- every operation;
-- shift amounts both in and past the width;
-- truncations at offsets inside and past the value;
+- one to five operations each, every one of the 27 lifted opcodes (the test
+  asserts each occurs);
+- operand sizes of 1, 2, 4 and 8 bytes, registers and constants;
+- registers redefined and read again;
+- shift counts of any width, both in and past the operand's width;
+- `SUBPIECE` offsets inside and past the value;
 - input values biased towards the edges.
 
-For each expression the test evaluates `evaluate_expression` and states
+For each program the test runs it in `fission-emulator`'s P-code
+interpreter, which ADR 0021 names as the oracle, lifts it, and states
 `e args = value` for the kernel to `decide`. One case in a hundred gets a
 deliberately wrong value. The kernel rejects exactly those 40 and accepts the
-other 3,960, in 18.8 s for the whole file.
+other 3,960, in 84.5 s for the whole file.
+
+**Negative control.** With the lift's boolean operations left
+un-normalised (`BoolAnd(a, b)` as `a & b`), the same test fails with 101
+rejections instead of 40.
 
 **Finding: the first version of the library crashed Lean.** It defined
 `shl a n` as `a <<< n.toNat`. With a 64-bit shift amount near `2^64`, Lean
@@ -132,7 +148,7 @@ stall the checker, and the checker has to treat that as `BuildFailed` or
 | `bv_decide` on `(x ^ y) + 2 * (x & y) == x + y` (needs SAT) | `IllegalAxiom("…obligation._native.bv_decide.ax_1_26")` |
 | kernel tactics on the same claim | `BuildFailed` |
 | `native_decide` on a closed claim | `IllegalAxiom("…_native.native_decide.ax_1_1")` |
-| either prover on the false claim `x \| 0x80 == x` | `BuildFailed`; the evaluator's counterexample is `x = 0` |
+| either prover on the false claim `x \| 0x80 == x` | `BuildFailed`; the emulator's counterexample is `x = 0` |
 | a solution whose build never ends (`#eval` loop) with a 20 s limit | `Timeout`; no Lean process survives the test |
 | manifest for another artifact, another statement, semantics version or toolchain | `Stale`, before any tool runs |
 
@@ -143,9 +159,10 @@ stall the checker, and the checker has to treat that as `BuildFailed` or
 - `x | 0x80 => x`;
 - the optimizer's own `BoolAnd(V, V) => V` (§5).
 
-Both provers fail on each. The evaluator's counterexample is then restated
-as `lhs c ≠ rhs c` and decided by the kernel from the library definitions,
-so it is reproduced by a second implementation. A refutation stated at an
+Both provers fail on each. The counterexample, found by running both sides
+in the emulator, is then restated as `lhs c ≠ rhs c` and decided by the
+kernel from the library definitions, so it is reproduced by a second
+implementation. A refutation stated at an
 input where the two sides agree is rejected, which shows the check is not
 vacuous.
 
@@ -215,7 +232,7 @@ of scope: their claims depend on facts about other operations.
 
 | #1348 item | M0 |
 |---|---|
-| Lean semantics + exporter for an audited subset; correspondence tested | done (§3); exhaustive small widths through the evaluator, not through Lean |
+| Lean semantics + exporter for an audited subset; correspondence tested | done (§3), against the emulator on random programs; exhaustive small widths only in the counterexample search, not through Lean |
 | Proofs of constant folding, algebraic simplification, MBA; `bv_decide` where applicable | done for folding and identities (§5); the MBA identity is proved by `bv_decide` only with a native axiom, which the strict profile refuses (§4); in the optimizer corpus 1,634 of 1,642 are accepted (§5) |
 | Opt-in checker, manifest, version pinning, statement identity, axiom closure, replay without an AI service | done (§1, §2); no dependency hashes beyond the toolchain, since the library has no dependencies |
 | Reuse Verify evidence/CLI contracts (`verify --tier formal`) | **not done**: no CLI wiring; `Verdict` is separate from `ValidationVerdict` until adoption |
@@ -226,8 +243,8 @@ of scope: their claims depend on facts about other operations.
 
 ## 7. Limitations
 
-- **Correspondence is tested, not proved.** The library and
-  `evaluate_expression` are two hand-written definitions of the same
+- **Correspondence is tested, not proved.** The lift, the library and the
+  emulator's interpreter are three hand-written definitions of the same
   semantics.
 - **Only universal equalities over the expression fragment.** No
   preconditions, memory, control flow, flags beyond what the fragment encodes,

@@ -3,9 +3,9 @@
 //!
 //! # What this is
 //!
-//! A [`ProofObligation`] says that two [`PcodeNativeExpr`]s, the reviewed
-//! pure fixed-width fragment Verify already reconstructs from P-code,
-//! compute the same value for every input. [`export_challenge`] turns it
+//! A [`ProofObligation`] says that two [`BitExpr`]s, fixed-width integer
+//! expressions [`expr::lift`] builds from straight-line P-code, compute the
+//! same value for every input. [`export_challenge`] turns it
 //! into a Lean *challenge*: a file that defines both sides with the
 //! semantics library in `formal/` and states the equality with its proof
 //! left as `sorry`. A *solution* is the same file with a proof. Whoever
@@ -26,13 +26,13 @@
 //!
 //! # Trust
 //!
-//! Trusted: the Rust that builds the obligation from P-code (the
-//! reconstructor and this exporter), the semantics library
-//! (`formal/FissionFormal/PCode.lean`), its agreement with
-//! `evaluate_expression` (tested, not proved), the Lean toolchain, its kernel
-//! and comparator. Untrusted: the proof. A proof shows the statement about
-//! the two expressions; it says nothing about whether the expressions model
-//! the binary, which is the reconstructor's and the lifter's business.
+//! Trusted: the Rust that builds the obligation from P-code ([`expr::lift`]
+//! and this exporter), the semantics library
+//! (`formal/FissionFormal/PCode.lean`), their agreement with
+//! `fission-emulator`'s P-code interpreter (tested, not proved), the Lean
+//! toolchain, its kernel and comparator. Untrusted: the proof. A proof shows
+//! the statement about the two expressions; it says nothing about whether
+//! the P-code models the binary, which is the lifter's business.
 //!
 //! An unproved obligation is not a counterexample, and a rejected proof says
 //! nothing about the claim. [`Verdict`] keeps those apart.
@@ -42,11 +42,13 @@
 //! Nothing calls this module outside its tests; ordinary builds and the CLI
 //! are unchanged and do not need Lean.
 
-use crate::product::{PcodeNativeBinaryOp, PcodeNativeConvertOp, PcodeNativeExpr};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
+
+pub mod expr;
+pub use expr::{BinaryOp, BitExpr, ConvertOp, LiftError, Lifted, Location, lift};
 
 /// Version of the semantics library the statements are written against.
 /// Bumped whenever `formal/FissionFormal/PCode.lean` changes meaning.
@@ -63,10 +65,10 @@ pub struct ProofObligation {
     pub description: String,
     /// Width of each input, in bits; input `i` is `x{i}`.
     pub input_bits: Vec<u32>,
-    pub lhs: PcodeNativeExpr,
-    pub rhs: PcodeNativeExpr,
+    pub lhs: BitExpr,
+    pub rhs: BitExpr,
     /// Digest of the artifact the claim is about (for instance the P-code
-    /// the two sides were reconstructed from). Bound into the statement, so
+    /// the two sides were lifted from). Bound into the statement, so
     /// a proof of a claim about one artifact is not reusable for another.
     pub artifact_digest: String,
 }
@@ -74,8 +76,6 @@ pub struct ProofObligation {
 /// Why an obligation cannot be stated.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ExportError {
-    #[error("`{0}` has no definition in the semantics library")]
-    Unsupported(&'static str),
     #[error("width {0} is outside 1..=64")]
     WidthRange(u32),
     #[error("input {0} is not declared")]
@@ -168,16 +168,6 @@ pub fn digest(bytes: &[u8]) -> String {
     hex(&fission_util::sha256::sha256(bytes))
 }
 
-fn width_of(expr: &PcodeNativeExpr) -> u32 {
-    match expr {
-        PcodeNativeExpr::Input { bits, .. }
-        | PcodeNativeExpr::Constant { bits, .. }
-        | PcodeNativeExpr::Binary { bits, .. }
-        | PcodeNativeExpr::Convert { bits, .. }
-        | PcodeNativeExpr::Unary { bits, .. } => *bits,
-    }
-}
-
 fn check_width(bits: u32) -> Result<(), ExportError> {
     if (1..=64).contains(&bits) {
         Ok(())
@@ -186,33 +176,13 @@ fn check_width(bits: u32) -> Result<(), ExportError> {
     }
 }
 
-fn op_name(op: PcodeNativeBinaryOp) -> &'static str {
-    use PcodeNativeBinaryOp::*;
-    match op {
-        Add => "add",
-        Subtract => "sub",
-        Multiply => "mul",
-        BitAnd => "band",
-        BitOr => "bor",
-        BitXor => "bxor",
-        Equal => "eq",
-        NotEqual => "ne",
-        UnsignedLess => "ult",
-        UnsignedLessEqual => "ule",
-        SignedLess => "slt",
-        SignedLessEqual => "sle",
-        ShiftLeft => "shl",
-        ShiftRightLogical => "lshr",
-    }
-}
-
 /// The Lean term for `expr`, every node annotated with its width.
-fn term(expr: &PcodeNativeExpr, inputs: &[u32]) -> Result<String, ExportError> {
-    use PcodeNativeBinaryOp::*;
-    let bits = width_of(expr);
+fn term(expr: &BitExpr, inputs: &[u32]) -> Result<String, ExportError> {
+    use BinaryOp::*;
+    let bits = expr.bits();
     check_width(bits)?;
     Ok(match expr {
-        PcodeNativeExpr::Input { index, bits } => {
+        BitExpr::Input { index, bits } => {
             let declared = *inputs
                 .get(*index)
                 .ok_or(ExportError::UnknownInput(*index))?;
@@ -225,7 +195,7 @@ fn term(expr: &PcodeNativeExpr, inputs: &[u32]) -> Result<String, ExportError> {
             }
             format!("x{index}")
         }
-        PcodeNativeExpr::Constant { value, bits } => {
+        BitExpr::Constant { value, bits } => {
             let masked = if *bits == 64 {
                 *value
             } else {
@@ -233,14 +203,14 @@ fn term(expr: &PcodeNativeExpr, inputs: &[u32]) -> Result<String, ExportError> {
             };
             format!("({masked:#x}#{bits})")
         }
-        PcodeNativeExpr::Binary {
+        BitExpr::Binary {
             op,
             left,
             right,
             bits,
         } => {
-            let (l, r) = (width_of(left), width_of(right));
-            let name = op_name(*op);
+            let (l, r) = (left.bits(), right.bits());
+            let name = op.lean_name();
             let a = term(left, inputs)?;
             let b = term(right, inputs)?;
             let mismatch = ExportError::OperandWidths {
@@ -250,20 +220,19 @@ fn term(expr: &PcodeNativeExpr, inputs: &[u32]) -> Result<String, ExportError> {
                 result: *bits,
             };
             match op {
-                Add | Subtract | Multiply | BitAnd | BitOr | BitXor => {
+                Add | Sub | Mul | And | Or | Xor => {
                     if l != *bits || r != *bits {
                         return Err(mismatch);
                     }
                     format!("(Fission.PCode.{name} {a} {b} : BitVec {bits})")
                 }
-                Equal | NotEqual | UnsignedLess | UnsignedLessEqual | SignedLess
-                | SignedLessEqual => {
+                Equal | NotEqual | Less | LessEqual | SignedLess | SignedLessEqual => {
                     if l != r {
                         return Err(mismatch);
                     }
                     format!("(Fission.PCode.{name} {bits} {a} {b} : BitVec {bits})")
                 }
-                ShiftLeft | ShiftRightLogical => {
+                ShiftLeft | ShiftRight => {
                     if l != *bits {
                         return Err(mismatch);
                     }
@@ -271,21 +240,20 @@ fn term(expr: &PcodeNativeExpr, inputs: &[u32]) -> Result<String, ExportError> {
                 }
             }
         }
-        PcodeNativeExpr::Convert { op, value, bits } => {
+        BitExpr::Convert { op, value, bits } => {
             let a = term(value, inputs)?;
             match op {
-                PcodeNativeConvertOp::ZeroExtend => {
+                ConvertOp::ZeroExtend => {
                     format!("(Fission.PCode.zext {bits} {a} : BitVec {bits})")
                 }
-                PcodeNativeConvertOp::SignExtend => {
+                ConvertOp::SignExtend => {
                     format!("(Fission.PCode.sext {bits} {a} : BitVec {bits})")
                 }
-                PcodeNativeConvertOp::Truncate { lsb_bits } => {
+                ConvertOp::Truncate { lsb_bits } => {
                     format!("(Fission.PCode.subpiece {bits} {lsb_bits} {a} : BitVec {bits})")
                 }
             }
         }
-        PcodeNativeExpr::Unary { .. } => return Err(ExportError::Unsupported("PopCount")),
     })
 }
 
@@ -295,7 +263,7 @@ pub fn export_challenge(obligation: &ProofObligation) -> Result<Challenge, Expor
     for &bits in &obligation.input_bits {
         check_width(bits)?;
     }
-    let (lw, rw) = (width_of(&obligation.lhs), width_of(&obligation.rhs));
+    let (lw, rw) = (obligation.lhs.bits(), obligation.rhs.bits());
     if lw != rw {
         return Err(ExportError::SideWidths { lhs: lw, rhs: rw });
     }

@@ -1,4 +1,4 @@
-# ADR 0021: Independent kernels check the proof, not the statement
+# ADR 0022: Independent kernels check the proof, not the statement
 
 **Status:** Accepted 2026-12-03, as an optional external adapter. It is not
 linked as a library, not in default builds, and not called by the product.
@@ -54,8 +54,8 @@ More kernels do not reduce trust in anything upstream of the export:
 
 | Shared component | Failure it would hide from every kernel |
 |---|---|
-| Verify's reconstructor and the obligation exporter (Rust) | a claim about the wrong expression |
-| The semantics library (`formal/FissionFormal/PCode.lean`) and its tested, not proved, agreement with `evaluate_expression` | a claim in the wrong semantics |
+| `formal::lift` and the obligation exporter (Rust) | a claim about the wrong expression |
+| The semantics library (`formal/FissionFormal/PCode.lean`) and its tested, not proved, agreement with `fission-emulator`'s P-code interpreter | a claim in the wrong semantics |
 | comparator's statement and definition comparison | an easier statement accepted as the challenge's |
 | comparator's axiom-closure check | a forbidden axiom accepted |
 | `leanexport` (one exporter, in the toolchain) | a term exported differently from the one elaborated |
@@ -67,7 +67,7 @@ they never disagreed (see the proposal), so their measured value here is zero
 findings, at a cost of about 4.4× in latency under `--paranoid`.
 
 Outside the theorem altogether: whether P-code models the instruction,
-whether the reconstructor's expression models the P-code (ADR 0017), and
+whether the lifted expression models the P-code (ADR 0017), and
 whether any rendered C does. A verdict is about the stated theorem under its
 semantics.
 
