@@ -74,6 +74,7 @@ fn stack_slot_recovery_names_locals() {
 fn normalize_trivial_assign_return_chain() {
     let mut body = vec![
         PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var("result".to_string()),
             rhs: PreHirExpr::Binary {
                 op: PreHirBinaryOp::Add,
@@ -91,7 +92,10 @@ fn normalize_trivial_assign_return_chain() {
                 },
             },
         },
-        PreHirStmt::Return(Some(PreHirExpr::Var("result".to_string()))),
+        PreHirStmt::Return(
+            Some(PreHirExpr::Var("result".to_string())),
+            Default::default(),
+        ),
     ];
     normalize_function_body(&mut body);
     assert_eq!(body.len(), 1);
@@ -102,6 +106,7 @@ fn normalize_trivial_assign_return_chain() {
 fn normalize_inlines_single_use_trivial_temp() {
     let mut body = vec![
         PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var("uVar1".to_string()),
             rhs: PreHirExpr::Const(
                 7,
@@ -111,7 +116,10 @@ fn normalize_inlines_single_use_trivial_temp() {
                 },
             ),
         },
-        PreHirStmt::Return(Some(PreHirExpr::Var("uVar1".to_string()))),
+        PreHirStmt::Return(
+            Some(PreHirExpr::Var("uVar1".to_string())),
+            Default::default(),
+        ),
     ];
     normalize_function_body(&mut body);
     assert_eq!(body.len(), 1);
@@ -122,6 +130,7 @@ fn normalize_inlines_single_use_trivial_temp() {
 fn normalize_inlines_non_adjacent_single_use_trivial_temp() {
     let mut body = vec![
         PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var("uVar1".to_string()),
             rhs: PreHirExpr::Const(
                 7,
@@ -132,6 +141,7 @@ fn normalize_inlines_non_adjacent_single_use_trivial_temp() {
             ),
         },
         PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var("local_10".to_string()),
             rhs: PreHirExpr::Const(
                 1,
@@ -141,15 +151,18 @@ fn normalize_inlines_non_adjacent_single_use_trivial_temp() {
                 },
             ),
         },
-        PreHirStmt::Return(Some(PreHirExpr::Binary {
-            op: PreHirBinaryOp::Add,
-            lhs: Box::new(PreHirExpr::Var("uVar1".to_string())),
-            rhs: Box::new(PreHirExpr::Var("local_10".to_string())),
-            ty: NirType::Int {
-                bits: 32,
-                signed: true,
-            },
-        })),
+        PreHirStmt::Return(
+            Some(PreHirExpr::Binary {
+                op: PreHirBinaryOp::Add,
+                lhs: Box::new(PreHirExpr::Var("uVar1".to_string())),
+                rhs: Box::new(PreHirExpr::Var("local_10".to_string())),
+                ty: NirType::Int {
+                    bits: 32,
+                    signed: true,
+                },
+            }),
+            Default::default(),
+        ),
     ];
     normalize_function_body(&mut body);
     assert_eq!(body.len(), 2);
@@ -164,6 +177,7 @@ fn normalize_does_not_inline_load_temp_across_store() {
     };
     let mut body = vec![
         PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var("uVar1".to_string()),
             rhs: PreHirExpr::Load {
                 ptr: Box::new(PreHirExpr::Var("a".to_string())),
@@ -171,6 +185,7 @@ fn normalize_does_not_inline_load_temp_across_store() {
             },
         },
         PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Deref {
                 ptr: Box::new(PreHirExpr::Var("a".to_string())),
                 ty: uint_ty.clone(),
@@ -181,6 +196,7 @@ fn normalize_does_not_inline_load_temp_across_store() {
             },
         },
         PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Deref {
                 ptr: Box::new(PreHirExpr::Var("b".to_string())),
                 ty: uint_ty,
@@ -237,18 +253,21 @@ fn normalize_hir_function_surfaces_repeated_slot_accesses_as_alias() {
         locals: vec![],
         return_type: uint_ty.clone(),
         surface_return_type_name: None,
-        body: vec![PreHirStmt::Return(Some(PreHirExpr::Binary {
-            op: PreHirBinaryOp::Add,
-            lhs: Box::new(PreHirExpr::Load {
-                ptr: Box::new(slot_ptr.clone()),
+        body: vec![PreHirStmt::Return(
+            Some(PreHirExpr::Binary {
+                op: PreHirBinaryOp::Add,
+                lhs: Box::new(PreHirExpr::Load {
+                    ptr: Box::new(slot_ptr.clone()),
+                    ty: uint_ty.clone(),
+                }),
+                rhs: Box::new(PreHirExpr::Load {
+                    ptr: Box::new(slot_ptr),
+                    ty: uint_ty.clone(),
+                }),
                 ty: uint_ty.clone(),
             }),
-            rhs: Box::new(PreHirExpr::Load {
-                ptr: Box::new(slot_ptr),
-                ty: uint_ty.clone(),
-            }),
-            ty: uint_ty.clone(),
-        }))],
+            Default::default(),
+        )],
         ..Default::default()
     };
 
@@ -316,17 +335,20 @@ fn memory_slot_surfacing_assigns_aliases_in_deterministic_first_use_order() {
         ],
         return_type: byte_ty.clone(),
         surface_return_type_name: None,
-        body: vec![PreHirStmt::Return(Some(PreHirExpr::Binary {
-            op: PreHirBinaryOp::Add,
-            lhs: Box::new(PreHirExpr::Binary {
+        body: vec![PreHirStmt::Return(
+            Some(PreHirExpr::Binary {
                 op: PreHirBinaryOp::Add,
-                lhs: Box::new(repeated_load("rax")),
-                rhs: Box::new(repeated_load("param_1")),
+                lhs: Box::new(PreHirExpr::Binary {
+                    op: PreHirBinaryOp::Add,
+                    lhs: Box::new(repeated_load("rax")),
+                    rhs: Box::new(repeated_load("param_1")),
+                    ty: byte_ty.clone(),
+                }),
+                rhs: Box::new(repeated_load("rdi")),
                 ty: byte_ty.clone(),
             }),
-            rhs: Box::new(repeated_load("rdi")),
-            ty: byte_ty.clone(),
-        }))],
+            Default::default(),
+        )],
         ..Default::default()
     };
 
@@ -381,12 +403,15 @@ fn memory_slot_surfacing_sorts_promoted_bindings_by_final_name() {
         locals: vec![],
         return_type: uint_ty.clone(),
         surface_return_type_name: None,
-        body: vec![PreHirStmt::Return(Some(PreHirExpr::Binary {
-            op: PreHirBinaryOp::Add,
-            lhs: Box::new(repeated_load(0x12f0)),
-            rhs: Box::new(repeated_load(0)),
-            ty: uint_ty.clone(),
-        }))],
+        body: vec![PreHirStmt::Return(
+            Some(PreHirExpr::Binary {
+                op: PreHirBinaryOp::Add,
+                lhs: Box::new(repeated_load(0x12f0)),
+                rhs: Box::new(repeated_load(0)),
+                ty: uint_ty.clone(),
+            }),
+            Default::default(),
+        )],
         ..Default::default()
     };
 
@@ -433,18 +458,21 @@ fn memory_slot_surfacing_collapses_zero_offset_direct_alias_source() {
         ],
         return_type: byte_ty.clone(),
         surface_return_type_name: None,
-        body: vec![PreHirStmt::Return(Some(PreHirExpr::Binary {
-            op: PreHirBinaryOp::Add,
-            lhs: Box::new(PreHirExpr::Load {
-                ptr: Box::new(slot_ptr.clone()),
+        body: vec![PreHirStmt::Return(
+            Some(PreHirExpr::Binary {
+                op: PreHirBinaryOp::Add,
+                lhs: Box::new(PreHirExpr::Load {
+                    ptr: Box::new(slot_ptr.clone()),
+                    ty: byte_ty.clone(),
+                }),
+                rhs: Box::new(PreHirExpr::Load {
+                    ptr: Box::new(slot_ptr),
+                    ty: byte_ty.clone(),
+                }),
                 ty: byte_ty.clone(),
             }),
-            rhs: Box::new(PreHirExpr::Load {
-                ptr: Box::new(slot_ptr),
-                ty: byte_ty.clone(),
-            }),
-            ty: byte_ty.clone(),
-        }))],
+            Default::default(),
+        )],
         ..Default::default()
     };
 
@@ -486,21 +514,25 @@ fn memory_slot_surfacing_collapses_zero_offset_single_def_body_alias_source() {
         surface_return_type_name: None,
         body: vec![
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("xVar203".to_string()),
                 rhs: PreHirExpr::Var("rax".to_string()),
             },
-            PreHirStmt::Return(Some(PreHirExpr::Binary {
-                op: PreHirBinaryOp::Add,
-                lhs: Box::new(PreHirExpr::Load {
-                    ptr: Box::new(slot_ptr.clone()),
+            PreHirStmt::Return(
+                Some(PreHirExpr::Binary {
+                    op: PreHirBinaryOp::Add,
+                    lhs: Box::new(PreHirExpr::Load {
+                        ptr: Box::new(slot_ptr.clone()),
+                        ty: byte_ty.clone(),
+                    }),
+                    rhs: Box::new(PreHirExpr::Load {
+                        ptr: Box::new(slot_ptr),
+                        ty: byte_ty.clone(),
+                    }),
                     ty: byte_ty.clone(),
                 }),
-                rhs: Box::new(PreHirExpr::Load {
-                    ptr: Box::new(slot_ptr),
-                    ty: byte_ty.clone(),
-                }),
-                ty: byte_ty.clone(),
-            })),
+                Default::default(),
+            ),
         ],
         ..Default::default()
     };
@@ -535,18 +567,21 @@ fn memory_slot_surfacing_skips_zero_offset_naked_temp_bases() {
         locals: vec![],
         return_type: byte_ty.clone(),
         surface_return_type_name: None,
-        body: vec![PreHirStmt::Return(Some(PreHirExpr::Binary {
-            op: PreHirBinaryOp::Add,
-            lhs: Box::new(PreHirExpr::Load {
-                ptr: Box::new(slot_ptr.clone()),
+        body: vec![PreHirStmt::Return(
+            Some(PreHirExpr::Binary {
+                op: PreHirBinaryOp::Add,
+                lhs: Box::new(PreHirExpr::Load {
+                    ptr: Box::new(slot_ptr.clone()),
+                    ty: byte_ty.clone(),
+                }),
+                rhs: Box::new(PreHirExpr::Load {
+                    ptr: Box::new(slot_ptr),
+                    ty: byte_ty.clone(),
+                }),
                 ty: byte_ty.clone(),
             }),
-            rhs: Box::new(PreHirExpr::Load {
-                ptr: Box::new(slot_ptr),
-                ty: byte_ty.clone(),
-            }),
-            ty: byte_ty.clone(),
-        }))],
+            Default::default(),
+        )],
         ..Default::default()
     };
 
@@ -605,18 +640,21 @@ fn normalize_hir_function_preserves_stack_origin_on_surfaced_slot_alias() {
         }],
         return_type: uint_ty.clone(),
         surface_return_type_name: None,
-        body: vec![PreHirStmt::Return(Some(PreHirExpr::Binary {
-            op: PreHirBinaryOp::Add,
-            lhs: Box::new(PreHirExpr::Load {
-                ptr: Box::new(slot_ptr.clone()),
+        body: vec![PreHirStmt::Return(
+            Some(PreHirExpr::Binary {
+                op: PreHirBinaryOp::Add,
+                lhs: Box::new(PreHirExpr::Load {
+                    ptr: Box::new(slot_ptr.clone()),
+                    ty: uint_ty.clone(),
+                }),
+                rhs: Box::new(PreHirExpr::Load {
+                    ptr: Box::new(slot_ptr),
+                    ty: uint_ty.clone(),
+                }),
                 ty: uint_ty.clone(),
             }),
-            rhs: Box::new(PreHirExpr::Load {
-                ptr: Box::new(slot_ptr),
-                ty: uint_ty.clone(),
-            }),
-            ty: uint_ty.clone(),
-        }))],
+            Default::default(),
+        )],
         ..Default::default()
     };
 
@@ -673,18 +711,21 @@ fn preview_type_hints_apply_stack_local_type_to_surfaced_slot_alias() {
         }],
         return_type: uint_ty.clone(),
         surface_return_type_name: None,
-        body: vec![PreHirStmt::Return(Some(PreHirExpr::Binary {
-            op: PreHirBinaryOp::Add,
-            lhs: Box::new(PreHirExpr::Load {
-                ptr: Box::new(slot_ptr.clone()),
+        body: vec![PreHirStmt::Return(
+            Some(PreHirExpr::Binary {
+                op: PreHirBinaryOp::Add,
+                lhs: Box::new(PreHirExpr::Load {
+                    ptr: Box::new(slot_ptr.clone()),
+                    ty: uint_ty.clone(),
+                }),
+                rhs: Box::new(PreHirExpr::Load {
+                    ptr: Box::new(slot_ptr),
+                    ty: uint_ty.clone(),
+                }),
                 ty: uint_ty.clone(),
             }),
-            rhs: Box::new(PreHirExpr::Load {
-                ptr: Box::new(slot_ptr),
-                ty: uint_ty.clone(),
-            }),
-            ty: uint_ty.clone(),
-        }))],
+            Default::default(),
+        )],
         ..Default::default()
     };
 
@@ -795,16 +836,20 @@ fn normalize_hir_function_rewrites_slot_store_as_index_lvalue() {
         surface_return_type_name: None,
         body: vec![
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Deref {
                     ptr: Box::new(slot_ptr.clone()),
                     ty: uint_ty.clone(),
                 },
                 rhs: PreHirExpr::Const(7, uint_ty.clone()),
             },
-            PreHirStmt::Return(Some(PreHirExpr::Load {
-                ptr: Box::new(slot_ptr),
-                ty: uint_ty.clone(),
-            })),
+            PreHirStmt::Return(
+                Some(PreHirExpr::Load {
+                    ptr: Box::new(slot_ptr),
+                    ty: uint_ty.clone(),
+                }),
+                Default::default(),
+            ),
         ],
         ..Default::default()
     };
@@ -858,18 +903,21 @@ fn normalize_hir_function_does_not_surface_stride_mismatch_as_slot_index() {
         locals: vec![],
         return_type: byte_ty.clone(),
         surface_return_type_name: None,
-        body: vec![PreHirStmt::Return(Some(PreHirExpr::Binary {
-            op: PreHirBinaryOp::Add,
-            lhs: Box::new(PreHirExpr::Load {
-                ptr: Box::new(mismatched_ptr.clone()),
+        body: vec![PreHirStmt::Return(
+            Some(PreHirExpr::Binary {
+                op: PreHirBinaryOp::Add,
+                lhs: Box::new(PreHirExpr::Load {
+                    ptr: Box::new(mismatched_ptr.clone()),
+                    ty: byte_ty.clone(),
+                }),
+                rhs: Box::new(PreHirExpr::Load {
+                    ptr: Box::new(mismatched_ptr),
+                    ty: byte_ty.clone(),
+                }),
                 ty: byte_ty.clone(),
             }),
-            rhs: Box::new(PreHirExpr::Load {
-                ptr: Box::new(mismatched_ptr),
-                ty: byte_ty.clone(),
-            }),
-            ty: byte_ty.clone(),
-        }))],
+            Default::default(),
+        )],
         ..Default::default()
     };
 
@@ -931,18 +979,21 @@ fn normalize_hir_function_surfaces_adjacent_lane_slots_under_same_family() {
         locals: vec![],
         return_type: uint_ty.clone(),
         surface_return_type_name: None,
-        body: vec![PreHirStmt::Return(Some(PreHirExpr::Binary {
-            op: PreHirBinaryOp::Add,
-            lhs: Box::new(PreHirExpr::Load {
-                ptr: Box::new(lane0_ptr),
+        body: vec![PreHirStmt::Return(
+            Some(PreHirExpr::Binary {
+                op: PreHirBinaryOp::Add,
+                lhs: Box::new(PreHirExpr::Load {
+                    ptr: Box::new(lane0_ptr),
+                    ty: uint_ty.clone(),
+                }),
+                rhs: Box::new(PreHirExpr::Load {
+                    ptr: Box::new(lane1_ptr),
+                    ty: uint_ty.clone(),
+                }),
                 ty: uint_ty.clone(),
             }),
-            rhs: Box::new(PreHirExpr::Load {
-                ptr: Box::new(lane1_ptr),
-                ty: uint_ty.clone(),
-            }),
-            ty: uint_ty.clone(),
-        }))],
+            Default::default(),
+        )],
         ..Default::default()
     };
 
@@ -1009,18 +1060,21 @@ fn normalize_hir_function_canonicalizes_index_bias_into_slot_index() {
         locals: vec![],
         return_type: uint_ty.clone(),
         surface_return_type_name: None,
-        body: vec![PreHirStmt::Return(Some(PreHirExpr::Binary {
-            op: PreHirBinaryOp::Add,
-            lhs: Box::new(PreHirExpr::Load {
-                ptr: Box::new(slot_ptr.clone()),
+        body: vec![PreHirStmt::Return(
+            Some(PreHirExpr::Binary {
+                op: PreHirBinaryOp::Add,
+                lhs: Box::new(PreHirExpr::Load {
+                    ptr: Box::new(slot_ptr.clone()),
+                    ty: uint_ty.clone(),
+                }),
+                rhs: Box::new(PreHirExpr::Load {
+                    ptr: Box::new(slot_ptr),
+                    ty: uint_ty.clone(),
+                }),
                 ty: uint_ty.clone(),
             }),
-            rhs: Box::new(PreHirExpr::Load {
-                ptr: Box::new(slot_ptr),
-                ty: uint_ty.clone(),
-            }),
-            ty: uint_ty.clone(),
-        }))],
+            Default::default(),
+        )],
         ..Default::default()
     };
 
@@ -1061,26 +1115,32 @@ fn normalize_hir_function_applies_cheap_slot_surfacing_to_large_body() {
     };
     let mut body = Vec::new();
     for i in 0..230 {
-        body.push(PreHirStmt::Expr(PreHirExpr::Const(
-            i,
-            NirType::Int {
-                bits: 32,
-                signed: true,
-            },
-        )));
+        body.push(PreHirStmt::Expr(
+            PreHirExpr::Const(
+                i,
+                NirType::Int {
+                    bits: 32,
+                    signed: true,
+                },
+            ),
+            Default::default(),
+        ));
     }
-    body.push(PreHirStmt::Return(Some(PreHirExpr::Binary {
-        op: PreHirBinaryOp::Add,
-        lhs: Box::new(PreHirExpr::Load {
-            ptr: Box::new(slot_ptr.clone()),
+    body.push(PreHirStmt::Return(
+        Some(PreHirExpr::Binary {
+            op: PreHirBinaryOp::Add,
+            lhs: Box::new(PreHirExpr::Load {
+                ptr: Box::new(slot_ptr.clone()),
+                ty: uint_ty.clone(),
+            }),
+            rhs: Box::new(PreHirExpr::Load {
+                ptr: Box::new(slot_ptr),
+                ty: uint_ty.clone(),
+            }),
             ty: uint_ty.clone(),
         }),
-        rhs: Box::new(PreHirExpr::Load {
-            ptr: Box::new(slot_ptr),
-            ty: uint_ty.clone(),
-        }),
-        ty: uint_ty.clone(),
-    })));
+        Default::default(),
+    ));
     let mut func = PreHirFunction {
         name: "large_slot_fn".to_string(),
         int_param_offsets: Vec::new(),
@@ -1141,6 +1201,7 @@ fn normalize_hir_function_removes_write_only_non_temp_locals() {
         surface_return_type_name: None,
         body: vec![
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("local_c".to_string()),
                 rhs: PreHirExpr::Const(
                     4198578,
@@ -1151,6 +1212,7 @@ fn normalize_hir_function_removes_write_only_non_temp_locals() {
                 ),
             },
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("param_fffffffc".to_string()),
                 rhs: PreHirExpr::Const(
                     0,
@@ -1160,7 +1222,10 @@ fn normalize_hir_function_removes_write_only_non_temp_locals() {
                     },
                 ),
             },
-            PreHirStmt::Return(Some(PreHirExpr::Var("param_1".to_string()))),
+            PreHirStmt::Return(
+                Some(PreHirExpr::Var("param_1".to_string())),
+                Default::default(),
+            ),
         ],
         ..Default::default()
     };
@@ -1209,6 +1274,7 @@ fn normalize_hir_function_keeps_read_locals_and_side_effectful_writes() {
         surface_return_type_name: None,
         body: vec![
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("local_c".to_string()),
                 rhs: PreHirExpr::Call {
                     origin: None,
@@ -1221,6 +1287,7 @@ fn normalize_hir_function_keeps_read_locals_and_side_effectful_writes() {
                 },
             },
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("local_10".to_string()),
                 rhs: PreHirExpr::Const(
                     7,
@@ -1230,7 +1297,10 @@ fn normalize_hir_function_keeps_read_locals_and_side_effectful_writes() {
                     },
                 ),
             },
-            PreHirStmt::Return(Some(PreHirExpr::Var("local_10".to_string()))),
+            PreHirStmt::Return(
+                Some(PreHirExpr::Var("local_10".to_string())),
+                Default::default(),
+            ),
         ],
         ..Default::default()
     };

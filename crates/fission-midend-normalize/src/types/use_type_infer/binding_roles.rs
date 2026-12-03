@@ -23,7 +23,7 @@ pub(super) fn collect_binding_use_roles(
 
 fn collect_binding_use_roles_stmt(stmt: &PreHirStmt, out: &mut HashMap<String, BindingUseRole>) {
     match stmt {
-        PreHirStmt::Assign { lhs, rhs } => {
+        PreHirStmt::Assign { lhs, rhs, .. } => {
             if let PreHirLValue::Var(name) = lhs {
                 let role = out.entry(name.clone()).or_default();
                 if matches!(expr_type(rhs), NirType::Ptr(_)) {
@@ -35,7 +35,7 @@ fn collect_binding_use_roles_stmt(stmt: &PreHirStmt, out: &mut HashMap<String, B
             collect_binding_use_roles_lvalue(lhs, out);
             collect_binding_use_roles_expr(rhs, out);
         }
-        PreHirStmt::Expr(expr) | PreHirStmt::Return(Some(expr)) => {
+        PreHirStmt::Expr(expr, _) | PreHirStmt::Return(Some(expr), _) => {
             collect_binding_use_roles_expr(expr, out);
         }
         PreHirStmt::VaStart { va_list, .. } => collect_binding_use_roles_expr(va_list, out),
@@ -48,6 +48,7 @@ fn collect_binding_use_roles_stmt(stmt: &PreHirStmt, out: &mut HashMap<String, B
             cond,
             then_body,
             else_body,
+            ..
         } => {
             collect_binding_use_roles_expr(cond, out);
             collect_binding_use_roles(then_body, out);
@@ -58,6 +59,7 @@ fn collect_binding_use_roles_stmt(stmt: &PreHirStmt, out: &mut HashMap<String, B
             cond,
             update,
             body,
+            ..
         } => {
             if let Some(init) = init {
                 collect_binding_use_roles_stmt(init, out);
@@ -74,6 +76,7 @@ fn collect_binding_use_roles_stmt(stmt: &PreHirStmt, out: &mut HashMap<String, B
             expr,
             cases,
             default,
+            ..
         } => {
             collect_binding_use_roles_expr(expr, out);
             for case in cases {
@@ -81,7 +84,7 @@ fn collect_binding_use_roles_stmt(stmt: &PreHirStmt, out: &mut HashMap<String, B
             }
             collect_binding_use_roles(default, out);
         }
-        PreHirStmt::Return(None)
+        PreHirStmt::Return(None, _)
         | PreHirStmt::Label(_)
         | PreHirStmt::Goto(_)
         | PreHirStmt::Break

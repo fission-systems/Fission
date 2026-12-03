@@ -71,7 +71,7 @@ fn is_stack_chk_fail(target: &str) -> bool {
 
 fn is_stack_chk_fail_call(stmt: &PreHirStmt) -> bool {
     let expr = match stmt {
-        PreHirStmt::Expr(expr) => expr,
+        PreHirStmt::Expr(expr, _) => expr,
         PreHirStmt::Assign { rhs, .. } => rhs,
         _ => return false,
     };
@@ -149,7 +149,7 @@ impl Checks {
             .skip_while(|stmt| matches!(stmt, PreHirStmt::Label(_)));
         rest.next()
             .is_some_and(|stmt| self.fail_call(stmt).is_some())
-            && rest.all(|stmt| matches!(stmt, PreHirStmt::Return(_)))
+            && rest.all(|stmt| matches!(stmt, PreHirStmt::Return(_, _)))
     }
 
     /// The arm taken when the canary is intact, when `stmt` is the check.
@@ -338,9 +338,10 @@ impl Checks {
 fn leaves(stmt: &PreHirStmt) -> bool {
     let last_leaves = |body: &[PreHirStmt]| body.last().is_some_and(leaves);
     match stmt {
-        PreHirStmt::Return(_) | PreHirStmt::Goto(_) | PreHirStmt::Break | PreHirStmt::Continue => {
-            true
-        }
+        PreHirStmt::Return(_, _)
+        | PreHirStmt::Goto(_)
+        | PreHirStmt::Break
+        | PreHirStmt::Continue => true,
         PreHirStmt::Block(body) => last_leaves(body),
         PreHirStmt::If {
             then_body,
@@ -444,16 +445,20 @@ fn map_nested(
             cond,
             then_body,
             else_body,
+            origin,
         } => PreHirStmt::If {
+            origin,
             cond,
             then_body: f(&then_body, true),
             else_body: f(&else_body, true),
         },
-        PreHirStmt::While { cond, body } => PreHirStmt::While {
+        PreHirStmt::While { cond, body, origin } => PreHirStmt::While {
+            origin,
             cond,
             body: f(&body, false),
         },
-        PreHirStmt::DoWhile { body, cond } => PreHirStmt::DoWhile {
+        PreHirStmt::DoWhile { body, cond, origin } => PreHirStmt::DoWhile {
+            origin,
             body: f(&body, false),
             cond,
         },
@@ -462,7 +467,9 @@ fn map_nested(
             cond,
             update,
             body,
+            origin,
         } => PreHirStmt::For {
+            origin,
             init,
             cond,
             update,
@@ -472,7 +479,9 @@ fn map_nested(
             expr,
             cases,
             default,
+            origin,
         } => PreHirStmt::Switch {
+            origin,
             expr,
             cases: cases
                 .into_iter()
@@ -492,16 +501,20 @@ mod tests {
     use super::*;
 
     fn call(target: &str) -> PreHirStmt {
-        PreHirStmt::Expr(PreHirExpr::Call {
-            origin: None,
-            target: target.to_string(),
-            args: Vec::new(),
-            ty: fission_midend_core::ir::NirType::Unknown,
-        })
+        PreHirStmt::Expr(
+            PreHirExpr::Call {
+                origin: None,
+                target: target.to_string(),
+                args: Vec::new(),
+                ty: fission_midend_core::ir::NirType::Unknown,
+            },
+            Default::default(),
+        )
     }
 
     fn guard(then: Vec<PreHirStmt>, els: Vec<PreHirStmt>) -> PreHirStmt {
         PreHirStmt::If {
+            origin: Default::default(),
             cond: PreHirExpr::Var("xVar23".to_string()),
             then_body: Rc::new(then),
             else_body: Rc::new(els),
@@ -557,6 +570,7 @@ mod tests {
     fn a_nested_guard_goes() {
         let inner = guard(vec![call("__stack_chk_fail")], vec![]);
         let body = vec![PreHirStmt::While {
+            origin: Default::default(),
             cond: PreHirExpr::Var("c".to_string()),
             body: Rc::new(vec![inner, call("f")]),
         }];
@@ -570,10 +584,14 @@ mod tests {
 
     #[test]
     fn the_pass_arm_is_found_in_either_arm_and_past_a_trailing_return() {
-        let ret = || PreHirStmt::Return(Some(PreHirExpr::Var("rax".to_string())));
+        let ret =
+            || PreHirStmt::Return(Some(PreHirExpr::Var("rax".to_string())), Default::default());
         // if (x) { __stack_chk_fail(); return; } else { return rax; }
         let then_fails = guard(
-            vec![call("__stack_chk_fail"), PreHirStmt::Return(None)],
+            vec![
+                call("__stack_chk_fail"),
+                PreHirStmt::Return(None, Default::default()),
+            ],
             vec![ret()],
         );
         assert_eq!(pass_arm_of(&then_fails), Some(&[ret()][..]));
@@ -587,7 +605,7 @@ mod tests {
 
     #[test]
     fn an_arm_that_does_more_than_fail_is_not_the_check() {
-        let ret = || PreHirStmt::Return(None);
+        let ret = || PreHirStmt::Return(None, Default::default());
         // A source-written abort path is a real decision.
         let abort = guard(vec![call("abort"), ret()], vec![ret()]);
         assert_eq!(pass_arm_of(&abort), None);
@@ -608,7 +626,7 @@ mod tests {
     }
 
     fn ret(name: &str) -> PreHirStmt {
-        PreHirStmt::Return(Some(PreHirExpr::Var(name.to_string())))
+        PreHirStmt::Return(Some(PreHirExpr::Var(name.to_string())), Default::default())
     }
 
     fn label(name: &str) -> PreHirStmt {
@@ -621,6 +639,7 @@ mod tests {
 
     fn if_else(cond: &str, then: Vec<PreHirStmt>, els: Vec<PreHirStmt>) -> PreHirStmt {
         PreHirStmt::If {
+            origin: Default::default(),
             cond: PreHirExpr::Var(cond.to_string()),
             then_body: Rc::new(then),
             else_body: Rc::new(els),
@@ -731,6 +750,7 @@ mod tests {
         // this `if` is the program's.
         let body = vec![
             PreHirStmt::While {
+                origin: Default::default(),
                 cond: PreHirExpr::Var("c".to_string()),
                 body: Rc::new(vec![if_else("x", vec![ret("v")], vec![])]),
             },

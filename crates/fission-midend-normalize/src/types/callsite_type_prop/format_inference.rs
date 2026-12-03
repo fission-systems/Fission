@@ -237,7 +237,7 @@ fn collect_site_sensitive_format_evidence_stmts(
 ) {
     for stmt in stmts {
         match stmt {
-            PreHirStmt::Assign { lhs, rhs } => {
+            PreHirStmt::Assign { lhs, rhs, .. } => {
                 collect_site_sensitive_format_evidence_expr(func, rhs, state, out);
                 let PreHirLValue::Var(target) = lhs else {
                     continue;
@@ -275,10 +275,10 @@ fn collect_site_sensitive_format_evidence_stmts(
                         .insert(target.clone(), vec![target.clone()]);
                 }
             }
-            PreHirStmt::Expr(expr) => {
+            PreHirStmt::Expr(expr, _) => {
                 collect_site_sensitive_format_evidence_expr(func, expr, state, out)
             }
-            PreHirStmt::Return(Some(expr)) => {
+            PreHirStmt::Return(Some(expr), _) => {
                 collect_site_sensitive_format_evidence_expr(func, expr, state, out);
                 state.clear();
             }
@@ -292,6 +292,7 @@ fn collect_site_sensitive_format_evidence_stmts(
                 cond,
                 then_body,
                 else_body,
+                ..
             } => {
                 collect_site_sensitive_format_evidence_expr(func, cond, state, out);
                 let mut then_state = state.clone();
@@ -300,7 +301,7 @@ fn collect_site_sensitive_format_evidence_stmts(
                 collect_site_sensitive_format_evidence_stmts(func, else_body, &mut else_state, out);
                 state.clear();
             }
-            PreHirStmt::While { cond, body } | PreHirStmt::DoWhile { body, cond } => {
+            PreHirStmt::While { cond, body, .. } | PreHirStmt::DoWhile { body, cond, .. } => {
                 collect_site_sensitive_format_evidence_expr(func, cond, state, out);
                 let mut body_state = state.clone();
                 collect_site_sensitive_format_evidence_stmts(func, body, &mut body_state, out);
@@ -311,6 +312,7 @@ fn collect_site_sensitive_format_evidence_stmts(
                 cond,
                 update,
                 body,
+                ..
             } => {
                 let mut loop_state = state.clone();
                 if let Some(init) = init {
@@ -339,6 +341,7 @@ fn collect_site_sensitive_format_evidence_stmts(
                 expr,
                 cases,
                 default,
+                ..
             } => {
                 collect_site_sensitive_format_evidence_expr(func, expr, state, out);
                 for case in cases {
@@ -361,7 +364,7 @@ fn collect_site_sensitive_format_evidence_stmts(
             }
             PreHirStmt::Label(_)
             | PreHirStmt::Goto(_)
-            | PreHirStmt::Return(None)
+            | PreHirStmt::Return(None, _)
             | PreHirStmt::Break
             | PreHirStmt::Continue => state.clear(),
         }
@@ -460,6 +463,7 @@ pub(super) fn collect_copy_sources(stmts: &[PreHirStmt], out: &mut HashMap<Strin
             PreHirStmt::Assign {
                 lhs: PreHirLValue::Var(target),
                 rhs: PreHirExpr::Var(source),
+                ..
             } => {
                 out.insert(target.clone(), source.clone());
             }

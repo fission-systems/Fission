@@ -65,6 +65,7 @@ fn collect_pointer_assignment_types_stmt(
         PreHirStmt::Assign {
             lhs: PreHirLValue::Var(name),
             rhs,
+            ..
         } => record_pointer_assignment(out, name, expr_type(rhs)),
         PreHirStmt::Block(body)
         | PreHirStmt::While { body, .. }

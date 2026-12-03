@@ -1,0 +1,14 @@
+{
+  "accepts": [
+    "operator:2db3"
+  ],
+  "rejects": [
+    "operator:2db4",
+    "ab:fce2",
+    "operator:zzzz",
+    "operator2db3",
+    ""
+  ],
+  "success_text": "session granted",
+  "note": "user is 3-8 lowercase letters; the token is the 4-hex-digit derivation of the user name"
+}

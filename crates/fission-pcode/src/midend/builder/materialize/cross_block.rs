@@ -1340,6 +1340,7 @@ impl<'a> PreviewBuilder<'a> {
                 .materialization
                 .replacement_plan_merge_binding_count += 1;
             stmts.push(PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var(binding.name),
                 rhs: select_rhs.unwrap_or_else(|| PreHirExpr::Call {
                     origin: None,

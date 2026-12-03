@@ -91,7 +91,7 @@ fn update_env(
 
 fn propagate_stmt(stmt: &PreHirStmt, env: &mut RangeEnv, widen: bool, changed: &mut bool) {
     match stmt {
-        PreHirStmt::Assign { lhs, rhs } => {
+        PreHirStmt::Assign { lhs, rhs, .. } => {
             let new_range = eval_expr(rhs, env);
             if let PreHirLValue::Var(name) = lhs {
                 update_env(env, name, new_range, widen, changed);
@@ -105,6 +105,7 @@ fn propagate_stmt(stmt: &PreHirStmt, env: &mut RangeEnv, widen: bool, changed: &
             cond: _,
             then_body,
             else_body,
+            ..
         } => {
             // Conservative: join environments from both branches.
             let mut then_env = env.clone();
@@ -192,6 +193,7 @@ mod tests {
 
     fn assign(name: &str, value: i64) -> PreHirStmt {
         PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var(name.to_string()),
             rhs: PreHirExpr::Const(value, u32_ty()),
         }
@@ -200,6 +202,7 @@ mod tests {
     /// `switch (<name>) { case 0: y = 10; break; case 1: y = 11; break; }`
     fn switch_on(name: &str) -> PreHirStmt {
         PreHirStmt::Switch {
+            origin: Default::default(),
             expr: PreHirExpr::Var(name.to_string()),
             cases: vec![
                 PreHirSwitchCase {
@@ -240,12 +243,15 @@ mod tests {
             name: "calls_reset".to_string(),
             body: vec![
                 assign("counter", 0),
-                PreHirStmt::Expr(PreHirExpr::Call {
-                    origin: None,
-                    target: "reset".to_string(),
-                    args: vec![],
-                    ty: u32_ty(),
-                }),
+                PreHirStmt::Expr(
+                    PreHirExpr::Call {
+                        origin: None,
+                        target: "reset".to_string(),
+                        args: vec![],
+                        ty: u32_ty(),
+                    },
+                    Default::default(),
+                ),
                 switch_on("counter"),
             ],
             ..Default::default()

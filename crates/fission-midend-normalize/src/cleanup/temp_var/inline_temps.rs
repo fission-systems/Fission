@@ -35,6 +35,7 @@ fn inline_single_use_temps_recursive(
             PreHirStmt::Assign {
                 lhs: PreHirLValue::Var(name),
                 rhs,
+                ..
             } if is_trivial_temp_name(name) => (name.clone(), rhs.clone()),
             _ => {
                 idx += 1;

@@ -87,6 +87,7 @@ fn last_direct_var_copy(body: &[PreHirStmt]) -> Option<(String, String)> {
         if let PreHirStmt::Assign {
             lhs: PreHirLValue::Var(dest),
             rhs: PreHirExpr::Var(src),
+            ..
         } = stmt
         {
             Some((dest.clone(), src.clone()))

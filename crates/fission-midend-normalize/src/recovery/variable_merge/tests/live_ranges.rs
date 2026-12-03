@@ -35,6 +35,7 @@ fn test_loop_live_range_collector() {
         body: vec![
             // temp_1 is defined before the loop
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("temp_1".to_string()),
                 rhs: PreHirExpr::Const(
                     1,
@@ -46,15 +47,18 @@ fn test_loop_live_range_collector() {
             },
             // Loop
             PreHirStmt::While {
+                origin: Default::default(),
                 cond: PreHirExpr::Const(1, NirType::Bool),
                 body: vec![
                     // Inside the loop, temp_1 is read
                     PreHirStmt::Assign {
+                        origin: Default::default(),
                         lhs: PreHirLValue::Var("dummy".to_string()),
                         rhs: PreHirExpr::Var("temp_1".to_string()),
                     },
                     // temp_2 is defined and read inside the loop, after temp_1's read
                     PreHirStmt::Assign {
+                        origin: Default::default(),
                         lhs: PreHirLValue::Var("temp_2".to_string()),
                         rhs: PreHirExpr::Const(
                             2,
@@ -65,6 +69,7 @@ fn test_loop_live_range_collector() {
                         ),
                     },
                     PreHirStmt::Assign {
+                        origin: Default::default(),
                         lhs: PreHirLValue::Var("dummy2".to_string()),
                         rhs: PreHirExpr::Var("temp_2".to_string()),
                     },
@@ -103,21 +108,26 @@ fn loop_carried_local_is_not_merged_with_an_earlier_loop_temporary() {
         return_type: NirType::Unknown,
         surface_return_type_name: None,
         body: vec![PreHirStmt::While {
+            origin: Default::default(),
             cond: PreHirExpr::Const(1, NirType::Bool),
             body: vec![
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("temp_early".to_string()),
                     rhs: PreHirExpr::Const(7, int_ty.clone()),
                 },
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("discard_early".to_string()),
                     rhs: PreHirExpr::Var("temp_early".to_string()),
                 },
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("discard_carried".to_string()),
                     rhs: PreHirExpr::Var("temp_carried".to_string()),
                 },
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("temp_carried".to_string()),
                     rhs: PreHirExpr::Binary {
                         op: PreHirBinaryOp::Add,
@@ -175,6 +185,7 @@ fn test_unstructured_loop_live_range_collector() {
         body: vec![
             // temp_1 is defined before the loop
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("temp_1".to_string()),
                 rhs: PreHirExpr::Const(
                     1,
@@ -188,11 +199,13 @@ fn test_unstructured_loop_live_range_collector() {
             PreHirStmt::Label("loop_start".to_string()),
             // Inside the loop, temp_1 is read
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("dummy".to_string()),
                 rhs: PreHirExpr::Var("temp_1".to_string()),
             },
             // temp_2 is defined and read inside the loop, after temp_1's read
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("temp_2".to_string()),
                 rhs: PreHirExpr::Const(
                     2,
@@ -203,6 +216,7 @@ fn test_unstructured_loop_live_range_collector() {
                 ),
             },
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("dummy2".to_string()),
                 rhs: PreHirExpr::Var("temp_2".to_string()),
             },

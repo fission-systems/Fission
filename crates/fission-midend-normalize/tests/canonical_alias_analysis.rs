@@ -75,6 +75,7 @@ fn base_func(
 
 fn deref_store(ptr: PreHirExpr, ty: NirType, rhs: PreHirExpr) -> PreHirStmt {
     PreHirStmt::Assign {
+        origin: Default::default(),
         lhs: PreHirLValue::Deref {
             ptr: Box::new(ptr),
             ty,
@@ -85,6 +86,7 @@ fn deref_store(ptr: PreHirExpr, ty: NirType, rhs: PreHirExpr) -> PreHirStmt {
 
 fn load_into(var: &str, ptr: PreHirExpr, ty: NirType) -> PreHirStmt {
     PreHirStmt::Assign {
+        origin: Default::default(),
         lhs: PreHirLValue::Var(var.to_string()),
         rhs: PreHirExpr::Load {
             ptr: Box::new(ptr),
@@ -123,7 +125,7 @@ fn object_identity_and_alias_survive_arbitrary_variable_renaming() {
                     PreHirExpr::Const(77, u32_ty()),
                 ),
                 load_into("v2", PreHirExpr::AddressOfLocal(a.to_string()), u32_ty()),
-                PreHirStmt::Return(Some(PreHirExpr::Var("v2".to_string()))),
+                PreHirStmt::Return(Some(PreHirExpr::Var("v2".to_string())), Default::default()),
             ],
         )
     };
@@ -175,6 +177,7 @@ fn object_identity_and_alias_survive_arbitrary_variable_renaming() {
     assert_eq!(
         f_renamed.body[2],
         PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var("v2".to_string()),
             rhs: PreHirExpr::Var("v1".to_string()),
         }
@@ -188,6 +191,7 @@ impl StmtTestExt for PreHirStmt {
     fn into_var_fallback(self, v: &str) -> PreHirStmt {
         match self {
             PreHirStmt::Assign { lhs, .. } => PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs,
                 rhs: PreHirExpr::Var(v.to_string()),
             },
@@ -380,21 +384,27 @@ fn pointer_copies_spills_escapes_globals_and_no_strict_aliasing() {
         ],
         vec![
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("p_copy".into()),
                 rhs: PreHirExpr::AddressOfLocal("a".into()),
             },
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("p_trans".into()),
                 rhs: PreHirExpr::AddressOfLocal("esc".into()),
             },
             // Transitive escape through call argument
-            PreHirStmt::Expr(PreHirExpr::Call {
-                origin: None,
-                target: "sink".into(),
-                args: vec![PreHirExpr::Var("p_trans".into())],
-                ty: NirType::Unknown,
-            }),
+            PreHirStmt::Expr(
+                PreHirExpr::Call {
+                    origin: None,
+                    target: "sink".into(),
+                    args: vec![PreHirExpr::Var("p_trans".into())],
+                    ty: NirType::Unknown,
+                },
+                Default::default(),
+            ),
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("p_deref".into()),
                 rhs: PreHirExpr::Load {
                     ptr: Box::new(PreHirExpr::Var("pp".into())),
@@ -688,7 +698,7 @@ impl ConcreteState {
     fn exec_stmts(&mut self, stmts: &[PreHirStmt]) -> Option<i64> {
         for stmt in stmts {
             match stmt {
-                PreHirStmt::Assign { lhs, rhs } => {
+                PreHirStmt::Assign { lhs, rhs, .. } => {
                     let val = self.eval(rhs);
                     match lhs {
                         PreHirLValue::Var(n) => {
@@ -715,7 +725,7 @@ impl ConcreteState {
                         }
                     }
                 }
-                PreHirStmt::Return(Some(e)) => return Some(self.eval(e)),
+                PreHirStmt::Return(Some(e), _) => return Some(self.eval(e)),
                 PreHirStmt::Block(body) => {
                     if let Some(r) = self.exec_stmts(body) {
                         return Some(r);
@@ -805,6 +815,7 @@ fn concrete_execution_oracle_confirms_rle_soundness_across_pointer_copy_partial_
             ),
             load_into("v1", PreHirExpr::AddressOfLocal("slot_a".into()), u32_ty()),
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("p".into()),
                 rhs: PreHirExpr::AddressOfLocal("slot_a".into()),
             },
@@ -824,12 +835,15 @@ fn concrete_execution_oracle_confirms_rle_soundness_across_pointer_copy_partial_
                 PreHirExpr::Const(0x7788, u16_ty()),
             ),
             load_into("v3", PreHirExpr::AddressOfLocal("slot_a".into()), u32_ty()),
-            PreHirStmt::Return(Some(PreHirExpr::Binary {
-                op: PreHirBinaryOp::Add,
-                lhs: Box::new(PreHirExpr::Var("v2".into())),
-                rhs: Box::new(PreHirExpr::Var("v3".into())),
-                ty: u32_ty(),
-            })),
+            PreHirStmt::Return(
+                Some(PreHirExpr::Binary {
+                    op: PreHirBinaryOp::Add,
+                    lhs: Box::new(PreHirExpr::Var("v2".into())),
+                    rhs: Box::new(PreHirExpr::Var("v3".into())),
+                    ty: u32_ty(),
+                }),
+                Default::default(),
+            ),
         ],
     );
     let mut opt_a = orig_a.clone();
@@ -872,12 +886,15 @@ fn concrete_execution_oracle_confirms_rle_soundness_across_pointer_copy_partial_
                 PreHirExpr::Const(200, u32_ty()),
             ),
             load_into("v2", PreHirExpr::AddressOfLocal("alpha".into()), u32_ty()),
-            PreHirStmt::Return(Some(PreHirExpr::Binary {
-                op: PreHirBinaryOp::Add,
-                lhs: Box::new(PreHirExpr::Var("v1".into())),
-                rhs: Box::new(PreHirExpr::Var("v2".into())),
-                ty: u32_ty(),
-            })),
+            PreHirStmt::Return(
+                Some(PreHirExpr::Binary {
+                    op: PreHirBinaryOp::Add,
+                    lhs: Box::new(PreHirExpr::Var("v1".into())),
+                    rhs: Box::new(PreHirExpr::Var("v2".into())),
+                    ty: u32_ty(),
+                }),
+                Default::default(),
+            ),
         ],
     );
     let mut opt_b = orig_b.clone();
@@ -921,7 +938,7 @@ fn concrete_execution_oracle_confirms_rle_soundness_across_pointer_copy_partial_
                 PreHirExpr::Const(42, f32_ty()),
             ),
             load_into("x2", PreHirExpr::Var("q0".into()), u32_ty()),
-            PreHirStmt::Return(Some(PreHirExpr::Var("x2".into()))),
+            PreHirStmt::Return(Some(PreHirExpr::Var("x2".into())), Default::default()),
         ],
     );
     let mut opt_c = orig_c.clone();
@@ -1184,12 +1201,15 @@ fn overlapping_stack_locals_propagate_escape_status_deterministically() {
                 None,
             ),
         ],
-        vec![PreHirStmt::Expr(PreHirExpr::Call {
-            origin: None,
-            target: "escape_ptr".into(),
-            args: vec![PreHirExpr::AddressOfLocal("local_c".into())],
-            ty: NirType::Unknown,
-        })],
+        vec![PreHirStmt::Expr(
+            PreHirExpr::Call {
+                origin: None,
+                target: "escape_ptr".into(),
+                args: vec![PreHirExpr::AddressOfLocal("local_c".into())],
+                ty: NirType::Unknown,
+            },
+            Default::default(),
+        )],
     );
 
     let ctx = AliasAnalysisContext::for_function(&func);

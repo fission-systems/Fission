@@ -17,6 +17,7 @@ fn count_goto_targets_stmt(stmt: &PreHirStmt, counts: &mut HashMap<String, usize
             cond: _,
             then_body,
             else_body,
+            ..
         } => {
             count_goto_targets(then_body, counts);
             count_goto_targets(else_body, counts);

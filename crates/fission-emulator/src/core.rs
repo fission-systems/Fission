@@ -3646,4 +3646,26 @@ mod tests {
         assert_eq!(emu.metrics.tbs_compiled, 0);
         assert_eq!(emu.pc, stray_pc);
     }
+
+    /// The hardcoded fallback names are used only when the `.sla` userop table is empty, so a
+    /// spec change that moves a userop id would leave them wrong without failing anything else.
+    #[test]
+    fn x86_fallback_userops_match_the_compiled_sla_table() {
+        for fixture in ["linux_x86_32_abi.elf", "x64_static_printf_malloc.elf"] {
+            let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("testdata")
+                .join(fixture);
+            let binary = LoadedBinary::from_file(&path).expect("load fixture");
+            let spec = binary.load_spec().expect("load spec").clone();
+            let table = fission_sleigh::runtime::userop_map_for_load_spec(&spec)
+                .unwrap_or_else(|| panic!("{fixture}: userop table"));
+            for (id, name) in X86_FALLBACK_USEROPS {
+                assert_eq!(
+                    table.get(id).map(String::as_str),
+                    Some(*name),
+                    "{fixture}: userop {id} drifted from X86_FALLBACK_USEROPS"
+                );
+            }
+        }
+    }
 }

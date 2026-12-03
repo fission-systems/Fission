@@ -52,7 +52,9 @@ define token instrArm (32)
     Rd2=(12,15)
     CRd=(12,15)
     CRn=(16,19)
+    CRnNum=(16,19)
     CRm=(0,3)
+    CRmNum=(0,3)
     RdHi=(16,19)
     RdLo=(12,15)
     smRd=(16,19)
@@ -181,6 +183,9 @@ define token instrArm (32)
     c1627=(16,27)
     c1621=(16,21)
     c1620=(16,20)
+    bankRegM0=(16,19)	# MRS/MSR (Banked register) name field, M(bit8)=0
+    bankRegM1=(16,19)	# MRS/MSR (Banked register) name field, M(bit8)=1
+    mrsBankIdx=(16,19)	# numeric M1 field for the SYSm id passed to readBankedReg
     c1619=(16,19)
     c1618=(16,18)
     c1617=(16,17)
@@ -700,6 +705,10 @@ attach names [ thv_cpn ] [ p0 p1 p2 p3 p4 p5 p6 p7  ];
 attach names [ ibOption ] [ opt0 opt1 opt2 opt3 opt4 opt5 opt6 opt7 opt8 opt9 opt10 opt11 opt12 opt13 opt14 SY ];
 attach names [ dbOption ] [ opt0 opt1 OSHST OSH opt4 opt5 NSHST NSH opt8 opt9 ISHST ISH opt12 opt13 ST SY ];
 
+# MRS (Banked register): banked GPR names selected by SYSm = {M(bit8) : M1(bits19:16)}.
+attach names [ bankRegM0 ] [ r8_usr r9_usr r10_usr r11_usr r12_usr sp_usr lr_usr _ r8_fiq r9_fiq r10_fiq r11_fiq r12_fiq sp_fiq lr_fiq _ ];
+attach names [ bankRegM1 ] [ lr_irq sp_irq lr_svc sp_svc lr_abt sp_abt lr_und sp_und _ _ _ _ lr_mon sp_mon elr_hyp sp_hyp ];
+
 macro addflags(op1,op2) {
  tmpCY = carry(op1,op2);
  tmpOV = scarry(op1,op2);
@@ -797,6 +806,7 @@ shift1: "#"^value 		is I25=1 & immed & rotate
 }
 
 ####################
+define pcodeop readBankedReg;		# MRS (Banked register): read the banked register by SYSm
 define pcodeop coproc_moveto_Main_ID;
 define pcodeop coproc_moveto_Cache_Type;
 define pcodeop coproc_moveto_TCM_Status;
@@ -3040,12 +3050,12 @@ ArmPCRelImmed12: reloff		is U23=0 & immed & rotate
 
 ###### must come first cond=15
 @if defined(VERSION_5)
-:mcr2 cpn,opc1,Rd,CRn,CRm,opc2 is $(AMODE) & ARMcond=0 & cond=15 & c2427=14 & opc1 & c2020=0 & CRn & Rd & cpn & opc2 & c0404=1 & CRm
+:mcr2 cpn,opc1,Rd,CRn,CRm,opc2 is $(AMODE) & ARMcond=0 & cond=15 & c2427=14 & opc1 & c2020=0 & CRn & Rd & cpn & opc2 & c0404=1 & CRm & CRnNum & CRmNum
 {
   t_cpn:4 = cpn;
   t_op1:4 = opc1;
   t_op2:4 = opc2;
-  coprocessor_moveto(t_cpn,t_op1,t_op2,Rd,CRn,CRm);
+  coprocessor_moveto(t_cpn,t_op1,t_op2,Rd,CRnNum:4,CRmNum:4);
 }
 @endif # VERSION_5
 ###### must come first cond=15
@@ -3524,13 +3534,13 @@ ArmPCRelImmed12: reloff		is U23=0 & immed & rotate
 
 # ===== END mcr 
 
-:mcr^COND cpn,opc1,Rd,CRn,CRm,opc2 is $(AMODE) & ARMcond=1 & COND & c2427=14 & opc1 & c2020=0 & CRn & Rd & cpn & opc2 & c0404=1 & CRm
+:mcr^COND cpn,opc1,Rd,CRn,CRm,opc2 is $(AMODE) & ARMcond=1 & COND & c2427=14 & opc1 & c2020=0 & CRn & Rd & cpn & opc2 & c0404=1 & CRm & CRnNum & CRmNum
 {
   build COND;
   t_cpn:4 = cpn;
   t_op1:4 = opc1;
   t_op2:4 = opc2;
-  coprocessor_moveto(t_cpn,t_op1,t_op2,Rd,CRn,CRm);
+  coprocessor_moveto(t_cpn,t_op1,t_op2,Rd,CRnNum:4,CRmNum:4);
 }
 
 ##### must come first cond=15
@@ -3704,12 +3714,12 @@ ArmPCRelImmed12: reloff		is U23=0 & immed & rotate
 @if defined(VERSION_5)
 
 
-:mrc2 cpn,opc1,Rd,CRn,CRm,opc2 is $(AMODE) & ARMcond=0 & cond=15 & c2427=14 & opc1 & c2020=1 & CRn & Rd & cpn & opc2 & c0404=1 & CRm
+:mrc2 cpn,opc1,Rd,CRn,CRm,opc2 is $(AMODE) & ARMcond=0 & cond=15 & c2427=14 & opc1 & c2020=1 & CRn & Rd & cpn & opc2 & c0404=1 & CRm & CRnNum & CRmNum
 {
   t_cpn:4 = cpn;
   t_op1:4 = opc1;
   t_op2:4 = opc2;
-  Rd = coprocessor_movefromRt(t_cpn,t_op1,t_op2,CRn,CRm);
+  Rd = coprocessor_movefromRt(t_cpn,t_op1,t_op2,CRnNum:4,CRmNum:4);
 }
 @endif # VERSION_5
 
@@ -4238,21 +4248,26 @@ ArmPCRelImmed12: reloff		is U23=0 & immed & rotate
 
 # ===== End mrc
 
-:mrc^COND cpn,opc1,Rd,CRn,CRm,opc2 is $(AMODE) & ARMcond=1 & COND & c2427=14 & opc1 & c2020=1 & CRn & Rd & cpn & opc2 & c0404=1 & CRm
+:mrc^COND cpn,opc1,Rd,CRn,CRm,opc2 is $(AMODE) & ARMcond=1 & COND & c2427=14 & opc1 & c2020=1 & CRn & Rd & cpn & opc2 & c0404=1 & CRm & CRnNum & CRmNum
 {
   build COND;
   t_cpn:4 = cpn;
   t_op1:4 = opc1;
   t_opc2:4 = opc2;
-  Rd = coprocessor_movefromRt(t_cpn,t_op1,t_opc2,CRn,CRm);
+  Rd = coprocessor_movefromRt(t_cpn,t_op1,t_opc2,CRnNum:4,CRmNum:4);
 }
 
 
 :mrs^COND Rd,cpsr 		is $(AMODE) & ARMcond=1 & COND & c2027=16 & c1619=15 & Rd & offset_12=0 & cpsr
 {
-# TODO: GE bits have not been included
   build COND;
-  Rd = zext( (NG<<4) | (ZR<<3) | (CY<<2) | (OV<<1) | (Q) ) << 27;
+  local control:4 = readCPSRControl();
+@if defined(VERSION_6)
+  control = (control & 0x07f0ffff) | (zext(GE1) << 16) | (zext(GE2) << 17) | (zext(GE3) << 18) | (zext(GE4) << 19);
+@else
+  control = control & 0x07ffffff;
+@endif
+  Rd = control | (zext( (NG<<4) | (ZR<<3) | (CY<<2) | (OV<<1) | (Q) ) << 27);
 }
 
 :mrs^COND Rd,spsr 		is $(AMODE) & ARMcond=1 & COND & c2027=20 & c1619=15 & Rd & offset_12=0 & spsr
@@ -4261,26 +4276,80 @@ ArmPCRelImmed12: reloff		is U23=0 & immed & rotate
   Rd = spsr;
 }
 
+# MRS (Banked register), ARMv7VE/v8: cond 00010 R 00 M1 Rd 001 M 0000 0000, R=0.
+# e.g. e1090200 is mrs r0,r9_fiq. The banked register is not a varnode: a user op of SYSm.
+:mrs^COND Rd,bankRegM0 	is $(AMODE) & ARMcond=1 & COND & c2327=2 & c2222=0 & c2021=0 & bankRegM0 & mrsBankIdx & Rd & c1011=0 & c0909=1 & c0808=0 & c0407=0 & c0003=0
+{
+  build COND;
+  Rd = readBankedReg(mrsBankIdx:1);
+}
+
+:mrs^COND Rd,bankRegM1 	is $(AMODE) & ARMcond=1 & COND & c2327=2 & c2222=0 & c2021=0 & bankRegM1 & mrsBankIdx & Rd & c1011=0 & c0909=1 & c0808=1 & c0407=0 & c0003=0
+{
+  build COND;
+  local sysm:1 = mrsBankIdx + 16;
+  Rd = readBankedReg(sysm);
+}
+
 :msr^COND cpsrmask,shift1 	is $(AMODE) & ARMcond=1 & COND & c2027=50 & cpsrmask & c1215=15 & c2627=0 & shift1
 {
   build COND;
   build cpsrmask;
   build shift1;
   cpsr = (cpsr& ~cpsrmask) | (shift1 & cpsrmask);
-}
-
-:msr^COND cpsrmask,rm 		is $(AMODE) & ARMcond=1 & COND & c2027=18 & cpsrmask & c1215=15 & c0811=0 & c0407=0 & rm
-{
-# TODO: GE bits have not been included
-  build COND;
-  build cpsrmask;
-  cpsr = (cpsr& ~cpsrmask) | (rm & cpsrmask);
-  local tmp = cpsr >> 27 & 0x1f;
+  local controlMask:4 = cpsrmask & 0x07ffffff;
+@if defined(VERSION_6)
+  controlMask = controlMask & 0x07f0ffff;
+@endif
+  if (controlMask == 0) goto <ge_fields>;
+  writeCPSRControl(shift1 & controlMask, controlMask);
+<ge_fields>
+@if defined(VERSION_6)
+  if ((cpsrmask & 0x000f0000) == 0) goto <flags_only>;
+  GE1 = (shift1 & 0x00010000) != 0;
+  GE2 = (shift1 & 0x00020000) != 0;
+  GE3 = (shift1 & 0x00040000) != 0;
+  GE4 = (shift1 & 0x00080000) != 0;
+<flags_only>
+@endif
+  if ((cpsrmask & 0xf8000000) == 0) goto <done>;
+  local tmp = shift1 >> 27 & 0x1f;
   Q  = ((tmp     ) & 0x1) != 0;
   OV = ((tmp >> 1) & 0x1) != 0;
   CY = ((tmp >> 2) & 0x1) != 0;
   ZR = ((tmp >> 3) & 0x1) != 0;
   NG = ((tmp >> 4) & 0x1) != 0;
+<done>
+}
+
+:msr^COND cpsrmask,rm 		is $(AMODE) & ARMcond=1 & COND & c2027=18 & cpsrmask & c1215=15 & c0811=0 & c0407=0 & rm
+{
+  build COND;
+  build cpsrmask;
+  cpsr = (cpsr& ~cpsrmask) | (rm & cpsrmask);
+  local controlMask:4 = cpsrmask & 0x07ffffff;
+@if defined(VERSION_6)
+  controlMask = controlMask & 0x07f0ffff;
+@endif
+  if (controlMask == 0) goto <ge_fields>;
+  writeCPSRControl(rm & controlMask, controlMask);
+<ge_fields>
+@if defined(VERSION_6)
+  if ((cpsrmask & 0x000f0000) == 0) goto <flags_only>;
+  GE1 = (rm & 0x00010000) != 0;
+  GE2 = (rm & 0x00020000) != 0;
+  GE3 = (rm & 0x00040000) != 0;
+  GE4 = (rm & 0x00080000) != 0;
+<flags_only>
+@endif
+  if ((cpsrmask & 0xf8000000) == 0) goto <done>;
+  local tmp = rm >> 27 & 0x1f;
+  Q  = ((tmp     ) & 0x1) != 0;
+  OV = ((tmp >> 1) & 0x1) != 0;
+  CY = ((tmp >> 2) & 0x1) != 0;
+  ZR = ((tmp >> 3) & 0x1) != 0;
+  NG = ((tmp >> 4) & 0x1) != 0;
+<done>
 }
 
 :msr^COND spsrmask,shift1 	is $(AMODE) & ARMcond=1 & COND & c2027=54 & spsrmask & c1215=15 & c2627=0 & shift1
@@ -6574,6 +6643,16 @@ armEndianNess: "BE" is c0031=0xf1010200 { export 1:1; }
 #  call [pc];
 #}
 
+
+# Single-register POP alias, unless LR was just prepared for an indirect call.
+:ldr^COND pc,addrmode2 is $(AMODE) & pc & ARMcond=1 & COND & LRset=0 & c2627=1 & I25=0 & B22=0 & L20=1 & Rn=13 & Rd=15 & P24=0 & U23=1 & W21=0 & c0011=4 & addrmode2
+{
+  build COND;
+  build addrmode2;
+  dest:4=*addrmode2;
+  BXWritePC(dest);
+  return [pc];
+}
 
 } # End with : ARMcondCk=1
 

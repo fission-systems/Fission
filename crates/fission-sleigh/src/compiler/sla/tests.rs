@@ -175,7 +175,7 @@ fn sla_unimpl_constructors_decode_as_empty_runtime_ready_templates() {
         ("AARCH64instructions.sinc", 3989),
         ("AARCH64instructions.sinc", 3993),
         ("AARCH64instructions.sinc", 3997),
-        ("AARCH64sve.sinc", 5513),
+        ("AARCH64sve.sinc", 5525),
     ];
     for (source_file, line) in unimplemented {
         let constructor = instruction

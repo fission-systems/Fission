@@ -23,6 +23,7 @@ pub(super) fn find_iv_update(
         if let PreHirStmt::Assign {
             lhs: PreHirLValue::Var(lhs_name),
             rhs,
+            ..
         } = stmt
         {
             if lhs_name != var {
@@ -222,7 +223,7 @@ pub(super) fn find_init_before(stmts: &[PreHirStmt], loop_idx: usize, var: &str)
             | PreHirStmt::DoWhile { .. }
             | PreHirStmt::For { .. }
             | PreHirStmt::Switch { .. }
-            | PreHirStmt::Expr(_) => break,
+            | PreHirStmt::Expr(_, _) => break,
             // Pure assignments to other variables are fine to skip.
             PreHirStmt::Assign { .. } => break,
             _ => {}
@@ -271,6 +272,7 @@ fn find_assignment_in_stmt<'a>(stmt: &'a PreHirStmt, var: &str) -> Option<&'a Pr
         PreHirStmt::Assign {
             lhs: PreHirLValue::Var(lhs_name),
             rhs,
+            ..
         } if lhs_name == var => Some(rhs),
         PreHirStmt::Block(body) => {
             let mut found: Option<&'a PreHirExpr> = None;
@@ -310,6 +312,7 @@ fn test_iterate_form(body: &[PreHirStmt], update_idx: usize, loop_var: &str) -> 
     let PreHirStmt::Assign {
         lhs: PreHirLValue::Var(lhs_name),
         rhs,
+        ..
     } = update_stmt
     else {
         return false;

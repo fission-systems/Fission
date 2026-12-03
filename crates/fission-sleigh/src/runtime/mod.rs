@@ -17,6 +17,8 @@ pub use instruction_reuse::{InstructionRecords, InstructionReuse};
 pub use lift::{attach_inferred_indirect_edges, resolve_indirect_branch_targets};
 pub use packed_decode::PackedDecodedPcodeFunction;
 pub use raw_decode_seed::RawDecodeSeed;
+#[cfg(test)]
+mod arm_state_semantics_tests;
 mod registry;
 mod spine;
 #[cfg(test)]

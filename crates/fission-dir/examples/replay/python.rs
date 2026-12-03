@@ -3,7 +3,7 @@ use anyhow::{Context, Result, bail, ensure};
 use fission_midend_core::ir::{HirBinaryOp, HirExpr, HirFunction, HirStmt, NirType};
 
 pub(super) fn export(function: &HirFunction) -> Result<String> {
-    let [HirStmt::Return(Some(value))] = function.body.as_slice() else {
+    let [HirStmt::Return(Some(value), _)] = function.body.as_slice() else {
         bail!("Python export requires a single integer return expression");
     };
     ensure!(

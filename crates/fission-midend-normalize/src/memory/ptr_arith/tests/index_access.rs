@@ -11,6 +11,7 @@ fn rewrites_zero_index_access_to_deref() {
     let ptr_ty = NirType::Ptr(Box::new(elem_ty.clone()));
     let body = vec![
         PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var("value".to_owned()),
             rhs: PreHirExpr::Index {
                 base: Box::new(PreHirExpr::Var("p".to_owned())),
@@ -25,6 +26,7 @@ fn rewrites_zero_index_access_to_deref() {
             },
         },
         PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Index {
                 base: Box::new(PreHirExpr::Var("p".to_owned())),
                 index: Box::new(PreHirExpr::Const(
@@ -72,6 +74,7 @@ fn shifted_load_body(shift: i64, access_bits: u32) -> Vec<PreHirStmt> {
         signed: false,
     };
     vec![PreHirStmt::Assign {
+        origin: Default::default(),
         lhs: PreHirLValue::Var("result".to_owned()),
         rhs: PreHirExpr::Load {
             ptr: Box::new(PreHirExpr::Binary {
@@ -172,6 +175,7 @@ fn converts_load_stride_to_index_value() {
     };
     let p_ty = NirType::Ptr(Box::new(elem_ty.clone()));
     let body = vec![PreHirStmt::Assign {
+        origin: Default::default(),
         lhs: PreHirLValue::Var("result".to_owned()),
         rhs: PreHirExpr::Load {
             ptr: Box::new(PreHirExpr::Binary {
@@ -220,6 +224,7 @@ fn converts_deref_const_pointer_offset_to_index_lvalue() {
     };
     let p_ty = NirType::Ptr(Box::new(elem_ty.clone()));
     let body = vec![PreHirStmt::Assign {
+        origin: Default::default(),
         lhs: PreHirLValue::Deref {
             ptr: Box::new(PreHirExpr::Binary {
                 op: PreHirBinaryOp::Sub,
@@ -266,6 +271,7 @@ fn converts_load_const_pointer_offset_to_index_value() {
     };
     let p_ty = NirType::Ptr(Box::new(elem_ty.clone()));
     let body = vec![PreHirStmt::Assign {
+        origin: Default::default(),
         lhs: PreHirLValue::Var("result".to_owned()),
         rhs: PreHirExpr::Load {
             ptr: Box::new(PreHirExpr::Binary {
@@ -316,6 +322,7 @@ fn leaves_const_pointer_offset_deref_when_pointee_size_mismatches_access() {
     };
     let p_ty = NirType::Ptr(Box::new(pointee_ty));
     let body = vec![PreHirStmt::Assign {
+        origin: Default::default(),
         lhs: PreHirLValue::Var("result".to_owned()),
         rhs: PreHirExpr::Load {
             ptr: Box::new(PreHirExpr::Binary {

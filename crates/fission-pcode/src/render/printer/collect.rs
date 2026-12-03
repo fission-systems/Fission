@@ -76,6 +76,7 @@ pub(super) fn collect_return_enum_groups(func: &HirFunction, out: &mut HashMap<S
             let HirStmt::Assign {
                 lhs: HirLValue::Var(dst),
                 rhs,
+                ..
             } = stmt
             else {
                 return;

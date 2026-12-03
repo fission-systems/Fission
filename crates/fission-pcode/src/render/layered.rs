@@ -135,6 +135,7 @@ mod layered_tests {
             }],
             body: vec![
                 HirStmt::Assign {
+                    origin: Default::default(),
                     lhs: HirLValue::Var("value".into()),
                     rhs: HirExpr::Call {
                         origin: None,
@@ -143,7 +144,7 @@ mod layered_tests {
                         ty,
                     },
                 },
-                HirStmt::Return(Some(HirExpr::Var("value".into()))),
+                HirStmt::Return(Some(HirExpr::Var("value".into())), Default::default()),
             ],
             ..HirFunction::default()
         };
@@ -179,13 +180,16 @@ mod layered_tests {
         let symbol = sanitize_c_identifier("external.part.0");
         let hir = HirFunction {
             name: "caller".to_string(),
-            body: vec![HirStmt::Expr(HirExpr::Call {
-                origin: None,
-                // Call-target recovery can reuse the C-safe address map.
-                target: symbol.clone(),
-                args: Vec::new(),
-                ty: NirType::Unknown,
-            })],
+            body: vec![HirStmt::Expr(
+                HirExpr::Call {
+                    origin: None,
+                    // Call-target recovery can reuse the C-safe address map.
+                    target: symbol.clone(),
+                    args: Vec::new(),
+                    ty: NirType::Unknown,
+                },
+                Default::default(),
+            )],
             ..HirFunction::default()
         };
 
@@ -208,12 +212,15 @@ mod layered_tests {
                 bits: 64,
                 signed: false,
             },
-            body: vec![HirStmt::Expr(HirExpr::Call {
-                origin: None,
-                target: "__fission_branchind".to_string(),
-                args: vec![HirExpr::Var("callee".to_string())],
-                ty: NirType::Unknown,
-            })],
+            body: vec![HirStmt::Expr(
+                HirExpr::Call {
+                    origin: None,
+                    target: "__fission_branchind".to_string(),
+                    args: vec![HirExpr::Var("callee".to_string())],
+                    ty: NirType::Unknown,
+                },
+                Default::default(),
+            )],
             ..HirFunction::default()
         };
 
@@ -262,12 +269,16 @@ mod layered_tests {
                 initializer: None,
             }],
             body: vec![
-                HirStmt::Expr(call("conflicting", vec![])),
+                HirStmt::Expr(call("conflicting", vec![]), Default::default()),
                 HirStmt::While {
+                    origin: Default::default(),
                     cond: call("conflicting", vec![HirExpr::Const(1, int.clone())]),
                     body: vec![HirStmt::Break],
                 },
-                HirStmt::Return(Some(call("sub_1234", vec![HirExpr::Var("value".into())]))),
+                HirStmt::Return(
+                    Some(call("sub_1234", vec![HirExpr::Var("value".into())])),
+                    Default::default(),
+                ),
             ],
             ..HirFunction::default()
         };
@@ -292,12 +303,15 @@ mod layered_tests {
         };
         let hir = HirFunction {
             name: "caller".into(),
-            body: vec![HirStmt::Expr(HirExpr::Call {
-                origin: None,
-                target: "take_string".into(),
-                args: vec![HirExpr::Const(address, int.clone())],
-                ty: int,
-            })],
+            body: vec![HirStmt::Expr(
+                HirExpr::Call {
+                    origin: None,
+                    target: "take_string".into(),
+                    args: vec![HirExpr::Const(address, int.clone())],
+                    ty: int,
+                },
+                Default::default(),
+            )],
             ..HirFunction::default()
         };
         let options = MlilPreviewOptions {
@@ -327,17 +341,20 @@ mod layered_tests {
                 origin: None,
                 initializer: None,
             }],
-            body: vec![HirStmt::Expr(HirExpr::Call {
-                origin: None,
-                target: "take_pointer".into(),
-                args: vec![HirExpr::Binary {
-                    op: super::super::HirBinaryOp::Add,
-                    lhs: Box::new(HirExpr::Var("p".into())),
-                    rhs: Box::new(HirExpr::Const(1, int.clone())),
-                    ty: int.clone(),
-                }],
-                ty: int,
-            })],
+            body: vec![HirStmt::Expr(
+                HirExpr::Call {
+                    origin: None,
+                    target: "take_pointer".into(),
+                    args: vec![HirExpr::Binary {
+                        op: super::super::HirBinaryOp::Add,
+                        lhs: Box::new(HirExpr::Var("p".into())),
+                        rhs: Box::new(HirExpr::Const(1, int.clone())),
+                        ty: int.clone(),
+                    }],
+                    ty: int,
+                },
+                Default::default(),
+            )],
             ..HirFunction::default()
         };
         let output = render_hir_function_with_global_decls(&hir, &MlilPreviewOptions::default());
@@ -400,6 +417,7 @@ mod layered_tests {
             }],
             body: vec![
                 HirStmt::Assign {
+                    origin: Default::default(),
                     lhs: HirLValue::Index {
                         base: Box::new(HirExpr::PtrOffset {
                             base: Box::new(call("array_base")),
@@ -414,6 +432,7 @@ mod layered_tests {
                     },
                 },
                 HirStmt::Assign {
+                    origin: Default::default(),
                     lhs: HirLValue::FieldAccess {
                         base: Box::new(call("field_base")),
                         field_name: "member".into(),
@@ -496,15 +515,18 @@ mod layered_tests {
         let hir = HirFunction {
             name: "report_values".to_string(),
             params,
-            body: vec![HirStmt::Expr(HirExpr::Call {
-                origin: None,
-                target: "fprintf".to_string(),
-                args,
-                ty: NirType::Int {
-                    bits: 32,
-                    signed: true,
+            body: vec![HirStmt::Expr(
+                HirExpr::Call {
+                    origin: None,
+                    target: "fprintf".to_string(),
+                    args,
+                    ty: NirType::Int {
+                        bits: 32,
+                        signed: true,
+                    },
                 },
-            })],
+                Default::default(),
+            )],
             ..HirFunction::default()
         };
 
@@ -575,6 +597,7 @@ mod layered_tests {
             surface_return_type_name: Some("FILE*".into()),
             body: vec![
                 HirStmt::Assign {
+                    origin: Default::default(),
                     lhs: HirLValue::Var("rax".into()),
                     rhs: HirExpr::Call {
                         origin: None,
@@ -584,42 +607,46 @@ mod layered_tests {
                     },
                 },
                 HirStmt::Assign {
+                    origin: Default::default(),
                     lhs: HirLValue::Var("saved".into()),
                     rhs: HirExpr::Var("rax".into()),
                 },
-                HirStmt::Expr(HirExpr::Call {
-                    origin: None,
-                    target: "setvbuf".into(),
-                    args: vec![
-                        HirExpr::Var("rax".into()),
-                        HirExpr::Const(
-                            0,
-                            NirType::Int {
-                                bits: 32,
-                                signed: true,
-                            },
-                        ),
-                        HirExpr::Const(
-                            0,
-                            NirType::Int {
-                                bits: 32,
-                                signed: true,
-                            },
-                        ),
-                        HirExpr::Const(
-                            4096,
-                            NirType::Int {
-                                bits: 64,
-                                signed: false,
-                            },
-                        ),
-                    ],
-                    ty: NirType::Int {
-                        bits: 32,
-                        signed: true,
+                HirStmt::Expr(
+                    HirExpr::Call {
+                        origin: None,
+                        target: "setvbuf".into(),
+                        args: vec![
+                            HirExpr::Var("rax".into()),
+                            HirExpr::Const(
+                                0,
+                                NirType::Int {
+                                    bits: 32,
+                                    signed: true,
+                                },
+                            ),
+                            HirExpr::Const(
+                                0,
+                                NirType::Int {
+                                    bits: 32,
+                                    signed: true,
+                                },
+                            ),
+                            HirExpr::Const(
+                                4096,
+                                NirType::Int {
+                                    bits: 64,
+                                    signed: false,
+                                },
+                            ),
+                        ],
+                        ty: NirType::Int {
+                            bits: 32,
+                            signed: true,
+                        },
                     },
-                }),
-                HirStmt::Return(Some(HirExpr::Var("saved".into()))),
+                    Default::default(),
+                ),
+                HirStmt::Return(Some(HirExpr::Var("saved".into())), Default::default()),
             ],
             ..Default::default()
         };
@@ -676,7 +703,10 @@ mod layered_tests {
                 bits: 32,
                 signed: true,
             },
-            body: vec![HirStmt::Return(Some(HirExpr::Var("x".into())))],
+            body: vec![HirStmt::Return(
+                Some(HirExpr::Var("x".into())),
+                Default::default(),
+            )],
             ..Default::default()
         };
         let options = MlilPreviewOptions::default();
@@ -724,10 +754,14 @@ mod layered_tests {
                 signed: false,
             },
             body: vec![HirStmt::For {
+                origin: Default::default(),
                 init: None,
                 cond: None,
                 update: None,
-                body: vec![HirStmt::Return(Some(HirExpr::Var("tmp_14001040".into())))],
+                body: vec![HirStmt::Return(
+                    Some(HirExpr::Var("tmp_14001040".into())),
+                    Default::default(),
+                )],
             }],
             ..Default::default()
         };
@@ -780,13 +814,16 @@ mod layered_tests {
                 bits: 32,
                 signed: true,
             },
-            body: vec![HirStmt::Return(Some(HirExpr::Const(
-                0,
-                NirType::Int {
-                    bits: 32,
-                    signed: true,
-                },
-            )))],
+            body: vec![HirStmt::Return(
+                Some(HirExpr::Const(
+                    0,
+                    NirType::Int {
+                        bits: 32,
+                        signed: true,
+                    },
+                )),
+                Default::default(),
+            )],
             ..Default::default()
         };
 
@@ -833,13 +870,16 @@ mod layered_tests {
                 bits: 32,
                 signed: true,
             },
-            body: vec![HirStmt::Return(Some(HirExpr::Const(
-                0,
-                NirType::Int {
-                    bits: 32,
-                    signed: true,
-                },
-            )))],
+            body: vec![HirStmt::Return(
+                Some(HirExpr::Const(
+                    0,
+                    NirType::Int {
+                        bits: 32,
+                        signed: true,
+                    },
+                )),
+                Default::default(),
+            )],
             ..Default::default()
         };
 
@@ -863,13 +903,16 @@ mod layered_tests {
                 bits: 32,
                 signed: true,
             },
-            body: vec![HirStmt::Return(Some(HirExpr::Const(
-                0,
-                NirType::Int {
-                    bits: 32,
-                    signed: true,
-                },
-            )))],
+            body: vec![HirStmt::Return(
+                Some(HirExpr::Const(
+                    0,
+                    NirType::Int {
+                        bits: 32,
+                        signed: true,
+                    },
+                )),
+                Default::default(),
+            )],
             ..Default::default()
         };
         let mut options = MlilPreviewOptions::default();
@@ -1284,7 +1327,7 @@ fn collect_called_externs_from_stmts<'a>(
 ) {
     for stmt in stmts {
         match stmt {
-            HirStmt::Assign { lhs, rhs } => {
+            HirStmt::Assign { lhs, rhs, .. } => {
                 match lhs {
                     HirLValue::Var(_) => {}
                     HirLValue::Deref { ptr: base, .. } | HirLValue::FieldAccess { base, .. } => {
@@ -1298,10 +1341,10 @@ fn collect_called_externs_from_stmts<'a>(
                 collect_called_externs_from_expr(rhs, calls);
             }
             HirStmt::VaStart { va_list: expr, .. }
-            | HirStmt::Expr(expr)
-            | HirStmt::Return(Some(expr)) => collect_called_externs_from_expr(expr, calls),
+            | HirStmt::Expr(expr, _)
+            | HirStmt::Return(Some(expr), _) => collect_called_externs_from_expr(expr, calls),
             HirStmt::Block(body) => collect_called_externs_from_stmts(body, calls),
-            HirStmt::While { cond, body } | HirStmt::DoWhile { cond, body } => {
+            HirStmt::While { cond, body, .. } | HirStmt::DoWhile { cond, body, .. } => {
                 collect_called_externs_from_expr(cond, calls);
                 collect_called_externs_from_stmts(body, calls);
             }
@@ -1309,6 +1352,7 @@ fn collect_called_externs_from_stmts<'a>(
                 cond,
                 then_body,
                 else_body,
+                ..
             } => {
                 collect_called_externs_from_expr(cond, calls);
                 collect_called_externs_from_stmts(then_body, calls);
@@ -1319,6 +1363,7 @@ fn collect_called_externs_from_stmts<'a>(
                 cond,
                 update,
                 body,
+                ..
             } => {
                 for stmt in [init, update].into_iter().flatten() {
                     collect_called_externs_from_stmts(std::slice::from_ref(stmt.as_ref()), calls);
@@ -1332,6 +1377,7 @@ fn collect_called_externs_from_stmts<'a>(
                 expr,
                 cases,
                 default,
+                ..
             } => {
                 collect_called_externs_from_expr(expr, calls);
                 for case in cases {
@@ -1341,7 +1387,7 @@ fn collect_called_externs_from_stmts<'a>(
             }
             HirStmt::Label(_)
             | HirStmt::Goto(_)
-            | HirStmt::Return(None)
+            | HirStmt::Return(None, _)
             | HirStmt::Break
             | HirStmt::Continue => {}
         }
@@ -1571,15 +1617,15 @@ fn adopt_aggregate_layout_in_stmts(stmts: &mut [HirStmt], layouts: &AggregateLay
 
 fn adopt_aggregate_layout_in_stmt(stmt: &mut HirStmt, layouts: &AggregateLayouts) {
     match stmt {
-        HirStmt::Assign { lhs, rhs } => {
+        HirStmt::Assign { lhs, rhs, .. } => {
             adopt_aggregate_layout_in_lvalue(lhs, layouts);
             adopt_aggregate_layout_in_expr(rhs, layouts);
         }
-        HirStmt::Expr(expr)
+        HirStmt::Expr(expr, _)
         | HirStmt::VaStart { va_list: expr, .. }
-        | HirStmt::Return(Some(expr)) => adopt_aggregate_layout_in_expr(expr, layouts),
+        | HirStmt::Return(Some(expr), _) => adopt_aggregate_layout_in_expr(expr, layouts),
         HirStmt::Block(body) => adopt_aggregate_layout_in_stmts(body, layouts),
-        HirStmt::While { cond, body } | HirStmt::DoWhile { cond, body } => {
+        HirStmt::While { cond, body, .. } | HirStmt::DoWhile { cond, body, .. } => {
             adopt_aggregate_layout_in_expr(cond, layouts);
             adopt_aggregate_layout_in_stmts(body, layouts);
         }
@@ -1587,6 +1633,7 @@ fn adopt_aggregate_layout_in_stmt(stmt: &mut HirStmt, layouts: &AggregateLayouts
             cond,
             then_body,
             else_body,
+            ..
         } => {
             adopt_aggregate_layout_in_expr(cond, layouts);
             adopt_aggregate_layout_in_stmts(then_body, layouts);
@@ -1597,6 +1644,7 @@ fn adopt_aggregate_layout_in_stmt(stmt: &mut HirStmt, layouts: &AggregateLayouts
             cond,
             update,
             body,
+            ..
         } => {
             if let Some(init) = init {
                 adopt_aggregate_layout_in_stmt(init, layouts);
@@ -1613,6 +1661,7 @@ fn adopt_aggregate_layout_in_stmt(stmt: &mut HirStmt, layouts: &AggregateLayouts
             expr,
             cases,
             default,
+            ..
         } => {
             adopt_aggregate_layout_in_expr(expr, layouts);
             for case in cases {
@@ -1622,7 +1671,7 @@ fn adopt_aggregate_layout_in_stmt(stmt: &mut HirStmt, layouts: &AggregateLayouts
         }
         HirStmt::Label(_)
         | HirStmt::Goto(_)
-        | HirStmt::Return(None)
+        | HirStmt::Return(None, _)
         | HirStmt::Break
         | HirStmt::Continue => {}
     }
@@ -1768,17 +1817,17 @@ fn collect_aggregate_typedefs_from_stmts(stmts: &[HirStmt], aggs: &mut Aggregate
 
 fn collect_aggregate_typedefs_from_stmt(stmt: &HirStmt, aggs: &mut AggregateLayouts) {
     match stmt {
-        HirStmt::Assign { lhs, rhs } => {
+        HirStmt::Assign { lhs, rhs, .. } => {
             collect_aggregate_typedefs_from_lvalue(lhs, aggs);
             collect_aggregate_typedefs_from_expr(rhs, aggs);
         }
         HirStmt::VaStart { va_list, .. }
-        | HirStmt::Expr(va_list)
-        | HirStmt::Return(Some(va_list)) => {
+        | HirStmt::Expr(va_list, _)
+        | HirStmt::Return(Some(va_list), _) => {
             collect_aggregate_typedefs_from_expr(va_list, aggs);
         }
         HirStmt::Block(body) => collect_aggregate_typedefs_from_stmts(body, aggs),
-        HirStmt::While { cond, body } | HirStmt::DoWhile { cond, body } => {
+        HirStmt::While { cond, body, .. } | HirStmt::DoWhile { cond, body, .. } => {
             collect_aggregate_typedefs_from_expr(cond, aggs);
             collect_aggregate_typedefs_from_stmts(body, aggs);
         }
@@ -1786,6 +1835,7 @@ fn collect_aggregate_typedefs_from_stmt(stmt: &HirStmt, aggs: &mut AggregateLayo
             cond,
             then_body,
             else_body,
+            ..
         } => {
             collect_aggregate_typedefs_from_expr(cond, aggs);
             collect_aggregate_typedefs_from_stmts(then_body, aggs);
@@ -1796,6 +1846,7 @@ fn collect_aggregate_typedefs_from_stmt(stmt: &HirStmt, aggs: &mut AggregateLayo
             cond,
             update,
             body,
+            ..
         } => {
             if let Some(init) = init {
                 collect_aggregate_typedefs_from_stmt(init, aggs);
@@ -1812,6 +1863,7 @@ fn collect_aggregate_typedefs_from_stmt(stmt: &HirStmt, aggs: &mut AggregateLayo
             expr,
             cases,
             default,
+            ..
         } => {
             collect_aggregate_typedefs_from_expr(expr, aggs);
             for case in cases {
@@ -1821,7 +1873,7 @@ fn collect_aggregate_typedefs_from_stmt(stmt: &HirStmt, aggs: &mut AggregateLayo
         }
         HirStmt::Label(_)
         | HirStmt::Goto(_)
-        | HirStmt::Return(None)
+        | HirStmt::Return(None, _)
         | HirStmt::Break
         | HirStmt::Continue => {}
     }
@@ -2926,7 +2978,7 @@ fn collect_global_decls_from_stmts(
 ) {
     for stmt in stmts {
         match stmt {
-            HirStmt::Assign { lhs, rhs } => {
+            HirStmt::Assign { lhs, rhs, .. } => {
                 collect_global_decls_from_lvalue(
                     lhs,
                     Some(infer_global_decl_expr_type(rhs, binding_types)),
@@ -2943,7 +2995,7 @@ fn collect_global_decls_from_stmts(
                     decls,
                 );
             }
-            HirStmt::Expr(expr) | HirStmt::Return(Some(expr)) => {
+            HirStmt::Expr(expr, _) | HirStmt::Return(Some(expr), _) => {
                 collect_global_decls_from_expr(
                     expr,
                     global_names,
@@ -2970,7 +3022,7 @@ fn collect_global_decls_from_stmts(
                     decls,
                 );
             }
-            HirStmt::While { cond, body } => {
+            HirStmt::While { cond, body, .. } => {
                 collect_global_decls_from_expr(
                     cond,
                     global_names,
@@ -2986,7 +3038,7 @@ fn collect_global_decls_from_stmts(
                     decls,
                 );
             }
-            HirStmt::DoWhile { body, cond } => {
+            HirStmt::DoWhile { body, cond, .. } => {
                 collect_global_decls_from_stmts(
                     body,
                     global_names,
@@ -3006,6 +3058,7 @@ fn collect_global_decls_from_stmts(
                 expr,
                 cases,
                 default,
+                ..
             } => {
                 collect_global_decls_from_expr(
                     expr,
@@ -3035,6 +3088,7 @@ fn collect_global_decls_from_stmts(
                 cond,
                 then_body,
                 else_body,
+                ..
             } => {
                 collect_global_decls_from_expr(
                     cond,
@@ -3063,6 +3117,7 @@ fn collect_global_decls_from_stmts(
                 cond,
                 update,
                 body,
+                ..
             } => {
                 if let Some(init) = init {
                     collect_global_decls_from_stmts(
@@ -3099,7 +3154,7 @@ fn collect_global_decls_from_stmts(
                     decls,
                 );
             }
-            HirStmt::Return(None)
+            HirStmt::Return(None, _)
             | HirStmt::Label(_)
             | HirStmt::Goto(_)
             | HirStmt::Break
@@ -3398,6 +3453,7 @@ mod global_decl_tests {
                 initializer: None,
             }],
             body: vec![HirStmt::Assign {
+                origin: Default::default(),
                 lhs: HirLValue::Var("tmp_2000".to_string()),
                 rhs: HirExpr::Const(1, int32),
             }],
@@ -3439,6 +3495,7 @@ mod global_decl_tests {
                 initializer: None,
             }],
             body: vec![HirStmt::Assign {
+                origin: Default::default(),
                 lhs: HirLValue::Var("tmp_2000".to_string()),
                 rhs: HirExpr::Const(1, int32),
             }],
@@ -3493,6 +3550,7 @@ mod global_decl_tests {
             }],
             return_type: NirType::Unknown,
             body: vec![HirStmt::Assign {
+                origin: Default::default(),
                 lhs: HirLValue::Var("math_sink".to_string()),
                 rhs: HirExpr::Var("param_1".to_string()),
             }],
@@ -3529,10 +3587,13 @@ mod global_decl_tests {
                     offset: 8,
                 }),
             }],
-            body: vec![HirStmt::Return(Some(HirExpr::Load {
-                ptr: Box::new(HirExpr::Var("slot_8".to_string())),
-                ty: u32_ty,
-            }))],
+            body: vec![HirStmt::Return(
+                Some(HirExpr::Load {
+                    ptr: Box::new(HirExpr::Var("slot_8".to_string())),
+                    ty: u32_ty,
+                }),
+                Default::default(),
+            )],
             ..HirFunction::default()
         };
         let globals = printed_globals(&hir, &options);
@@ -3596,6 +3657,7 @@ mod global_decl_tests {
             return_type: NirType::Unknown,
             body: vec![
                 HirStmt::Assign {
+                    origin: Default::default(),
                     lhs: HirLValue::Var("uVar1".to_string()),
                     rhs: HirExpr::Const(
                         0x2000,
@@ -3606,6 +3668,7 @@ mod global_decl_tests {
                     ),
                 },
                 HirStmt::Assign {
+                    origin: Default::default(),
                     lhs: HirLValue::Deref {
                         ptr: Box::new(HirExpr::Var("uVar1".to_string())),
                         ty: NirType::Int {
@@ -3656,6 +3719,7 @@ mod global_decl_tests {
                     }],
                     return_type: NirType::Unknown,
                     body: vec![HirStmt::Assign {
+                        origin: Default::default(),
                         lhs: HirLValue::Deref {
                             ptr: Box::new(HirExpr::Const(
                                 0x2800,
@@ -3702,6 +3766,7 @@ mod global_decl_tests {
             return_type: NirType::Unknown,
             body: vec![
                 HirStmt::Assign {
+                    origin: Default::default(),
                     lhs: HirLValue::Var("ptr".to_string()),
                     rhs: HirExpr::Const(
                         0x2000,
@@ -3712,6 +3777,7 @@ mod global_decl_tests {
                     ),
                 },
                 HirStmt::While {
+                    origin: Default::default(),
                     cond: HirExpr::Binary {
                         op: fission_midend_core::HirBinaryOp::Lt,
                         lhs: Box::new(HirExpr::Var("ptr".to_string())),
@@ -3719,13 +3785,17 @@ mod global_decl_tests {
                         ty: NirType::Bool,
                     },
                     body: vec![
-                        HirStmt::Expr(HirExpr::Call {
-                            origin: None,
-                            target: "process".to_string(),
-                            args: vec![HirExpr::Var("ptr".to_string())],
-                            ty: NirType::Unknown,
-                        }),
+                        HirStmt::Expr(
+                            HirExpr::Call {
+                                origin: None,
+                                target: "process".to_string(),
+                                args: vec![HirExpr::Var("ptr".to_string())],
+                                ty: NirType::Unknown,
+                            },
+                            Default::default(),
+                        ),
                         HirStmt::Assign {
+                            origin: Default::default(),
                             lhs: HirLValue::Var("ptr".to_string()),
                             rhs: HirExpr::Binary {
                                 op: fission_midend_core::HirBinaryOp::Add,
@@ -3754,7 +3824,10 @@ mod global_decl_tests {
             name: "string_user".to_string(),
             int_param_offsets: Vec::new(),
             return_type: NirType::Unknown,
-            body: vec![HirStmt::Expr(HirExpr::Var("\"hello\"".to_string()))],
+            body: vec![HirStmt::Expr(
+                HirExpr::Var("\"hello\"".to_string()),
+                Default::default(),
+            )],
             ..HirFunction::default()
         };
         let rendered =
@@ -3779,7 +3852,7 @@ mod global_decl_tests {
                 initializer: None,
             }],
             return_type: NirType::Unknown,
-            body: vec![HirStmt::Return(None)],
+            body: vec![HirStmt::Return(None, Default::default())],
             ..HirFunction::default()
         };
         let rendered =
@@ -3845,35 +3918,38 @@ mod global_decl_tests {
                 bits: 32,
                 signed: true,
             },
-            body: vec![HirStmt::Return(Some(HirExpr::FieldAccess {
-                base: Box::new(HirExpr::Index {
-                    base: Box::new(HirExpr::Var("param_1".to_string())),
-                    index: Box::new(HirExpr::Const(
-                        0,
-                        NirType::Int {
-                            bits: 64,
-                            signed: false,
-                        },
-                    )),
-                    elem_ty: NirType::Aggregate {
-                        size: 8,
-                        fields: vec![StructField {
-                            offset: 0,
-                            name: "field_0".to_string(),
-                            ty: NirType::Int {
-                                bits: 32,
+            body: vec![HirStmt::Return(
+                Some(HirExpr::FieldAccess {
+                    base: Box::new(HirExpr::Index {
+                        base: Box::new(HirExpr::Var("param_1".to_string())),
+                        index: Box::new(HirExpr::Const(
+                            0,
+                            NirType::Int {
+                                bits: 64,
                                 signed: false,
                             },
-                        }],
+                        )),
+                        elem_ty: NirType::Aggregate {
+                            size: 8,
+                            fields: vec![StructField {
+                                offset: 0,
+                                name: "field_0".to_string(),
+                                ty: NirType::Int {
+                                    bits: 32,
+                                    signed: false,
+                                },
+                            }],
+                        },
+                    }),
+                    field_name: "field_0".to_string(),
+                    offset: 0,
+                    ty: NirType::Int {
+                        bits: 32,
+                        signed: false,
                     },
                 }),
-                field_name: "field_0".to_string(),
-                offset: 0,
-                ty: NirType::Int {
-                    bits: 32,
-                    signed: false,
-                },
-            }))],
+                Default::default(),
+            )],
             ..HirFunction::default()
         };
         let rendered =
@@ -3941,10 +4017,11 @@ mod global_decl_tests {
             return_type: NirType::Unknown,
             body: vec![
                 HirStmt::Assign {
+                    origin: Default::default(),
                     lhs: HirLValue::Var("q".to_string()),
                     rhs: HirExpr::Var("p".to_string()),
                 },
-                HirStmt::Return(None),
+                HirStmt::Return(None, Default::default()),
             ],
             ..HirFunction::default()
         };
@@ -3988,6 +4065,7 @@ mod global_decl_tests {
             return_type: NirType::Unknown,
             body: vec![
                 HirStmt::Assign {
+                    origin: Default::default(),
                     lhs: HirLValue::Deref {
                         ptr: Box::new(HirExpr::Var("dst".to_string())),
                         ty: fieldless_aggregate(24),
@@ -3997,7 +4075,7 @@ mod global_decl_tests {
                         size: 24,
                     },
                 },
-                HirStmt::Return(None),
+                HirStmt::Return(None, Default::default()),
             ],
             ..HirFunction::default()
         };
@@ -4034,7 +4112,7 @@ mod global_decl_tests {
                 ),
             ],
             return_type: NirType::Unknown,
-            body: vec![HirStmt::Return(None)],
+            body: vec![HirStmt::Return(None, Default::default())],
             ..HirFunction::default()
         };
         let rendered =
@@ -4094,7 +4172,7 @@ mod global_decl_tests {
                 NirBindingOrigin::StackOffset(-4),
             )],
             return_type: NirType::Unknown,
-            body: vec![HirStmt::Return(None)],
+            body: vec![HirStmt::Return(None, Default::default())],
             ..HirFunction::default()
         };
 
@@ -4120,18 +4198,21 @@ mod global_decl_tests {
                 bits: 64,
                 signed: false,
             },
-            body: vec![HirStmt::Return(Some(HirExpr::FieldAccess {
-                base: Box::new(HirExpr::Cast {
-                    ty: NirType::Ptr(Box::new(fielded_aggregate(24))),
-                    expr: Box::new(HirExpr::Var("p".to_string())),
+            body: vec![HirStmt::Return(
+                Some(HirExpr::FieldAccess {
+                    base: Box::new(HirExpr::Cast {
+                        ty: NirType::Ptr(Box::new(fielded_aggregate(24))),
+                        expr: Box::new(HirExpr::Var("p".to_string())),
+                    }),
+                    field_name: "field_8".to_string(),
+                    offset: 8,
+                    ty: NirType::Int {
+                        bits: 64,
+                        signed: false,
+                    },
                 }),
-                field_name: "field_8".to_string(),
-                offset: 8,
-                ty: NirType::Int {
-                    bits: 64,
-                    signed: false,
-                },
-            }))],
+                Default::default(),
+            )],
             ..HirFunction::default()
         };
         // The shipped surface: the HIR profile, which elides identity casts.
@@ -4202,6 +4283,7 @@ mod global_decl_tests {
             }],
             return_type: NirType::Unknown,
             body: vec![HirStmt::Assign {
+                origin: Default::default(),
                 lhs: HirLValue::Var("xVar30".to_string()),
                 rhs: HirExpr::Call {
                     origin: None,
@@ -4248,10 +4330,12 @@ mod global_decl_tests {
         };
         let ptr_u32 = NirType::Ptr(Box::new(u32_ty.clone()));
         let assign_global = |name: &str| HirStmt::Assign {
+            origin: Default::default(),
             lhs: HirLValue::Var(name.into()),
             rhs: HirExpr::Const(0x2000, u64_ty.clone()),
         };
         let deref_store = |name: &str, val: i64| HirStmt::Assign {
+            origin: Default::default(),
             lhs: HirLValue::Deref {
                 ptr: Box::new(HirExpr::Var(name.into())),
                 ty: u32_ty.clone(),
@@ -4297,10 +4381,12 @@ mod global_decl_tests {
                 // Pre-loop alias invalidated because loop body reassigns p_loop.
                 assign_global("p_loop"),
                 HirStmt::While {
+                    origin: Default::default(),
                     cond: HirExpr::Var("cond".into()),
                     body: vec![
                         deref_store("p_loop", 2),
                         HirStmt::Assign {
+                            origin: Default::default(),
                             lhs: HirLValue::Var("p_loop".into()),
                             rhs: HirExpr::Const(0x3000, u64_ty.clone()),
                         },
@@ -4310,11 +4396,13 @@ mod global_decl_tests {
                 // Pre-switch alias invalidated when a case reassigns p_sw.
                 assign_global("p_sw"),
                 HirStmt::Switch {
+                    origin: Default::default(),
                     expr: HirExpr::Var("cond".into()),
                     cases: vec![HirSwitchCase {
                         values: vec![0],
                         body: vec![
                             HirStmt::Assign {
+                                origin: Default::default(),
                                 lhs: HirLValue::Var("p_sw".into()),
                                 rhs: HirExpr::Const(0x4000, u64_ty),
                             },
@@ -4551,7 +4639,7 @@ mod global_decl_tests {
                 initializer: None,
             }],
             return_type: NirType::Unknown,
-            body: vec![HirStmt::Return(None)],
+            body: vec![HirStmt::Return(None, Default::default())],
             ..Default::default()
         };
         let rendered = render_hir_function_with_global_decls(&hir, &MlilPreviewOptions::default());

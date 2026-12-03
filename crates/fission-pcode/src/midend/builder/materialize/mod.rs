@@ -201,8 +201,16 @@ impl<'a> PreviewBuilder<'a> {
         let mut body = Vec::new();
         let block_idx = self.lowering_block_index(block);
         let mut op_idx = start_idx;
+        // Each pass of the loop below lowers the op at `op_idx` (sometimes
+        // with the ops it absorbs) into the statements it appends; those
+        // statements came from that op's instruction.
+        let mut stamped = 0;
+        let mut stamp = StmtOrigin::NONE;
         while op_idx < end_idx {
             let op = &block.ops[op_idx];
+            fill_stmt_origins(&mut body[stamped..], stamp);
+            stamped = body.len();
+            stamp = StmtOrigin::at(op.address);
             let site = LoweringSite { block_idx, op_idx };
 
             // A loop inside one instruction: `while (1) { .. }` over the
@@ -216,6 +224,7 @@ impl<'a> PreviewBuilder<'a> {
                 let loop_body = self.lower_block_ops_range(block, found.head, found.back, None);
                 self.instruction_loop_exit = outer_exit;
                 body.push(PreHirStmt::While {
+                    origin: Default::default(),
                     cond: PreHirExpr::Const(1, NirType::Bool),
                     body: loop_body?.into(),
                 });
@@ -237,6 +246,7 @@ impl<'a> PreviewBuilder<'a> {
                     this.lower_varnode(&op.inputs[1], &mut HashSet::default())
                 })?;
                 body.push(PreHirStmt::If {
+                    origin: Default::default(),
                     cond,
                     then_body: vec![PreHirStmt::Break].into(),
                     else_body: Vec::new().into(),
@@ -252,6 +262,7 @@ impl<'a> PreviewBuilder<'a> {
                     this.lower_def_op(op, &mut HashSet::default())
                 })?;
                 body.push(PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var(name),
                     rhs,
                 });
@@ -324,6 +335,7 @@ impl<'a> PreviewBuilder<'a> {
                         }
                     }
                     body.push(PreHirStmt::If {
+                        origin: Default::default(),
                         cond: inverted_cond,
                         then_body: nested_body.into(),
                         else_body: Vec::new().into(),
@@ -455,7 +467,11 @@ impl<'a> PreviewBuilder<'a> {
                                 other => other,
                             };
                             let _ = store_ty;
-                            Ok(Some(PreHirStmt::Assign { lhs, rhs }))
+                            Ok(Some(PreHirStmt::Assign {
+                                origin: Default::default(),
+                                lhs,
+                                rhs,
+                            }))
                         }
                         PcodeOpcode::Call | PcodeOpcode::CallInd | PcodeOpcode::CallOther => {
                             if this.call_is_return_target_artifact(block, op_idx)
@@ -490,9 +506,13 @@ impl<'a> PreviewBuilder<'a> {
                                     let lhs = PreHirLValue::Var(
                                         this.ensure_call_result_binding(site, op),
                                     );
-                                    Ok(Some(PreHirStmt::Assign { lhs, rhs: expr }))
+                                    Ok(Some(PreHirStmt::Assign {
+                                        origin: Default::default(),
+                                        lhs,
+                                        rhs: expr,
+                                    }))
                                 } else {
-                                    Ok(Some(PreHirStmt::Expr(expr)))
+                                    Ok(Some(PreHirStmt::Expr(expr, Default::default())))
                                 }
                             } else {
                                 this.maybe_materialize_output_stmt(
@@ -534,6 +554,7 @@ impl<'a> PreviewBuilder<'a> {
             }
             op_idx += 1;
         }
+        fill_stmt_origins(&mut body[stamped..], stamp);
         Ok(body)
     }
 
@@ -1055,6 +1076,7 @@ impl<'a> PreviewBuilder<'a> {
             self.materialized_vns
                 .insert(MaterializedVarnodeKey::new(output, op), name.clone());
             let assignment = PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var(name.clone()),
                 rhs,
             };
@@ -1087,6 +1109,7 @@ impl<'a> PreviewBuilder<'a> {
             });
             if let Some(rhs) = self.try_lower_materialized_output_rhs(block_addr, op)? {
                 return Ok(Some(PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Deref {
                         ptr: Box::new(ptr),
                         ty: type_from_size(output.size, false),
@@ -1581,7 +1604,11 @@ impl<'a> PreviewBuilder<'a> {
             }
         }
         let lhs = PreHirLValue::Var(lhs_name);
-        Ok(Some(PreHirStmt::Assign { lhs, rhs }))
+        Ok(Some(PreHirStmt::Assign {
+            origin: Default::default(),
+            lhs,
+            rhs,
+        }))
     }
 }
 
@@ -1600,7 +1627,7 @@ fn diag_stmt_expr_size(stmt: &PreHirStmt) -> usize {
     use fission_midend_structuring::structuring_quality::expr_size;
     match stmt {
         PreHirStmt::Assign { rhs, .. } => expr_size(rhs),
-        PreHirStmt::Expr(e) | PreHirStmt::Return(Some(e)) => expr_size(e),
+        PreHirStmt::Expr(e, _) | PreHirStmt::Return(Some(e), _) => expr_size(e),
         PreHirStmt::If { cond, .. } => expr_size(cond),
         PreHirStmt::While { cond, .. } | PreHirStmt::DoWhile { cond, .. } => expr_size(cond),
         PreHirStmt::Switch { expr, .. } => expr_size(expr),

@@ -82,7 +82,7 @@ fn collect_addr_taken_locals(stmts: &[PreHirStmt], out: &mut HashSet<String>) {
 
     for s in stmts {
         match s {
-            PreHirStmt::Assign { lhs, rhs } => {
+            PreHirStmt::Assign { lhs, rhs, .. } => {
                 match lhs {
                     PreHirLValue::Var(_) => {}
                     PreHirLValue::Deref { ptr, .. } => walk_expr(ptr, out),
@@ -95,10 +95,10 @@ fn collect_addr_taken_locals(stmts: &[PreHirStmt], out: &mut HashSet<String>) {
                 walk_expr(rhs, out);
             }
             PreHirStmt::VaStart { va_list: e, .. }
-            | PreHirStmt::Expr(e)
-            | PreHirStmt::Return(Some(e)) => walk_expr(e, out),
+            | PreHirStmt::Expr(e, _)
+            | PreHirStmt::Return(Some(e), _) => walk_expr(e, out),
             PreHirStmt::Block(body) => collect_addr_taken_locals(body, out),
-            PreHirStmt::While { cond, body } | PreHirStmt::DoWhile { body, cond } => {
+            PreHirStmt::While { cond, body, .. } | PreHirStmt::DoWhile { body, cond, .. } => {
                 walk_expr(cond, out);
                 collect_addr_taken_locals(body, out);
             }
@@ -106,6 +106,7 @@ fn collect_addr_taken_locals(stmts: &[PreHirStmt], out: &mut HashSet<String>) {
                 cond,
                 then_body,
                 else_body,
+                ..
             } => {
                 walk_expr(cond, out);
                 collect_addr_taken_locals(then_body, out);
@@ -116,6 +117,7 @@ fn collect_addr_taken_locals(stmts: &[PreHirStmt], out: &mut HashSet<String>) {
                 cond,
                 update,
                 body,
+                ..
             } => {
                 if let Some(i) = init {
                     collect_addr_taken_locals(std::slice::from_ref(i.as_ref()), out);
@@ -132,6 +134,7 @@ fn collect_addr_taken_locals(stmts: &[PreHirStmt], out: &mut HashSet<String>) {
                 expr,
                 cases,
                 default,
+                ..
             } => {
                 walk_expr(expr, out);
                 for c in cases {
@@ -139,7 +142,7 @@ fn collect_addr_taken_locals(stmts: &[PreHirStmt], out: &mut HashSet<String>) {
                 }
                 collect_addr_taken_locals(default, out);
             }
-            PreHirStmt::Return(None)
+            PreHirStmt::Return(None, _)
             | PreHirStmt::Label(_)
             | PreHirStmt::Goto(_)
             | PreHirStmt::Break
@@ -218,7 +221,7 @@ fn count_reads(stmts: &[PreHirStmt]) -> HashMap<String, usize> {
     fn walk(stmts: &[PreHirStmt], out: &mut HashMap<String, usize>) {
         for s in stmts {
             match s {
-                PreHirStmt::Assign { lhs, rhs } => {
+                PreHirStmt::Assign { lhs, rhs, .. } => {
                     match lhs {
                         PreHirLValue::Var(_) => {}
                         PreHirLValue::Deref { ptr, .. } => expr(ptr, out),
@@ -230,18 +233,19 @@ fn count_reads(stmts: &[PreHirStmt]) -> HashMap<String, usize> {
                     }
                     expr(rhs, out);
                 }
-                PreHirStmt::Expr(e) | PreHirStmt::Return(Some(e)) => expr(e, out),
+                PreHirStmt::Expr(e, _) | PreHirStmt::Return(Some(e), _) => expr(e, out),
                 PreHirStmt::VaStart { va_list, .. } => expr(va_list, out),
                 PreHirStmt::If {
                     cond,
                     then_body,
                     else_body,
+                    ..
                 } => {
                     expr(cond, out);
                     walk(then_body, out);
                     walk(else_body, out);
                 }
-                PreHirStmt::While { cond, body } | PreHirStmt::DoWhile { body, cond } => {
+                PreHirStmt::While { cond, body, .. } | PreHirStmt::DoWhile { body, cond, .. } => {
                     expr(cond, out);
                     walk(body, out);
                 }
@@ -250,6 +254,7 @@ fn count_reads(stmts: &[PreHirStmt]) -> HashMap<String, usize> {
                     cond,
                     update,
                     body,
+                    ..
                 } => {
                     for h in [init, update].into_iter().flatten() {
                         walk(std::slice::from_ref(h), out);
@@ -263,6 +268,7 @@ fn count_reads(stmts: &[PreHirStmt]) -> HashMap<String, usize> {
                     expr: d,
                     cases,
                     default,
+                    ..
                 } => {
                     expr(d, out);
                     for c in cases {
@@ -271,7 +277,7 @@ fn count_reads(stmts: &[PreHirStmt]) -> HashMap<String, usize> {
                     walk(default, out);
                 }
                 PreHirStmt::Block(body) => walk(body, out),
-                PreHirStmt::Return(None)
+                PreHirStmt::Return(None, _)
                 | PreHirStmt::Label(_)
                 | PreHirStmt::Goto(_)
                 | PreHirStmt::Break
@@ -377,8 +383,8 @@ fn lvalue_has_call(lhs: &PreHirLValue) -> bool {
 
 fn stmt_has_call(s: &PreHirStmt) -> bool {
     match s {
-        PreHirStmt::Assign { lhs, rhs } => lvalue_has_call(lhs) || expr_has_call(rhs),
-        PreHirStmt::Expr(e) | PreHirStmt::Return(Some(e)) => expr_has_call(e),
+        PreHirStmt::Assign { lhs, rhs, .. } => lvalue_has_call(lhs) || expr_has_call(rhs),
+        PreHirStmt::Expr(e, _) | PreHirStmt::Return(Some(e), _) => expr_has_call(e),
         PreHirStmt::VaStart { .. } => true,
         _ => false,
     }
@@ -461,7 +467,7 @@ fn subst_expr(e: &mut PreHirExpr, map: &HashMap<String, PreHirExpr>, changed: &m
 
 fn subst_stmt(s: &mut PreHirStmt, map: &HashMap<String, PreHirExpr>, changed: &mut bool) {
     match s {
-        PreHirStmt::Assign { lhs, rhs } => {
+        PreHirStmt::Assign { lhs, rhs, .. } => {
             match lhs {
                 PreHirLValue::Var(_) => {}
                 PreHirLValue::Deref { ptr, .. } => subst_expr(ptr, map, changed),
@@ -473,7 +479,7 @@ fn subst_stmt(s: &mut PreHirStmt, map: &HashMap<String, PreHirExpr>, changed: &m
             }
             subst_expr(rhs, map, changed);
         }
-        PreHirStmt::Expr(e) | PreHirStmt::Return(Some(e)) => subst_expr(e, map, changed),
+        PreHirStmt::Expr(e, _) | PreHirStmt::Return(Some(e), _) => subst_expr(e, map, changed),
         PreHirStmt::VaStart { va_list, .. } => subst_expr(va_list, map, changed),
         _ => {}
     }
@@ -689,6 +695,7 @@ fn run(
         if let PreHirStmt::Assign {
             lhs: PreHirLValue::Var(dst),
             rhs,
+            ..
         } = &stmts[i]
         {
             let mut src_names = HashSet::default();
@@ -717,6 +724,7 @@ fn run(
         let PreHirStmt::Assign {
             lhs: PreHirLValue::Var(dst),
             rhs,
+            ..
         } = &stmts[i]
         else {
             continue;
@@ -781,6 +789,7 @@ fn run(
         PreHirStmt::Assign {
             lhs: PreHirLValue::Var(dst),
             rhs,
+            ..
         } => {
             // `after` only sees this statement list. A name this run never
             // reads may still be read by an enclosing `for` header, so the
@@ -831,6 +840,7 @@ mod tests {
     }
     fn set(d: &str, r: PreHirExpr) -> PreHirStmt {
         PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var(d.into()),
             rhs: r,
         }
@@ -944,12 +954,15 @@ mod tests {
             vec![temp("xVar1"), local("local_4"), local("local_8")],
             vec![
                 set("xVar1", var("local_4")),
-                PreHirStmt::Expr(PreHirExpr::Call {
-                    origin: None,
-                    target: "f".into(),
-                    args: vec![],
-                    ty: ty(),
-                }),
+                PreHirStmt::Expr(
+                    PreHirExpr::Call {
+                        origin: None,
+                        target: "f".into(),
+                        args: vec![],
+                        ty: ty(),
+                    },
+                    Default::default(),
+                ),
                 set("local_8", var("xVar1")),
             ],
         );
@@ -966,6 +979,7 @@ mod tests {
             vec![
                 set("xVar1", var("local_4")),
                 PreHirStmt::While {
+                    origin: Default::default(),
                     cond: var("local_4"),
                     body: Rc::new(vec![set("local_8", var("xVar1"))]),
                 },
@@ -981,6 +995,7 @@ mod tests {
     #[test]
     fn a_store_to_a_global_invalidates_a_copy_of_it() {
         let store_g = |rhs| PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Deref {
                 ptr: Box::new(PreHirExpr::AddressOfGlobal("g".into())),
                 ty: ty(),
@@ -1003,6 +1018,7 @@ mod tests {
         let mut elsewhere = func(
             vec![temp("xVar1"), local("g"), local("local_8")],
             body(PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Deref {
                     ptr: Box::new(PreHirExpr::AddressOfGlobal("h".into())),
                     ty: ty(),
@@ -1047,6 +1063,7 @@ mod tests {
         let mut f = func(
             vec![temp("xVar26"), local("local_18")],
             vec![PreHirStmt::For {
+                origin: Default::default(),
                 init: Some(Box::new(set("local_18", k(1)))),
                 cond: Some(var("local_18")),
                 update: Some(Box::new(set("local_18", var("xVar26")))),
@@ -1076,7 +1093,7 @@ mod tests {
             vec![temp("result_sink"), local("local_4")],
             vec![
                 set("result_sink", var("local_4")),
-                PreHirStmt::Return(Some(var("local_4"))),
+                PreHirStmt::Return(Some(var("local_4")), Default::default()),
             ],
         );
         assert!(!propagate_copies_in_runs(&mut f));
@@ -1096,6 +1113,7 @@ mod tests {
                     },
                 ),
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Deref {
                         ptr: Box::new(var("p")),
                         ty: ty(),
@@ -1106,6 +1124,7 @@ mod tests {
                     },
                 },
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Deref {
                         ptr: Box::new(var("q")),
                         ty: ty(),
@@ -1135,6 +1154,7 @@ mod tests {
             vec![
                 set("xVar1", var("x")),
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Deref {
                         ptr: Box::new(PreHirExpr::Call {
                             origin: None,
