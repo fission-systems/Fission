@@ -437,24 +437,35 @@ fn run_verify(args: crate::cli::args::VerifyArgs) -> Result<()> {
     logging_options.level = if batch { "error" } else { "warn" }.to_string();
     fission_core::logging::init_with_options(logging_options);
 
-    let binary = crate::cli::unpack::load_analysed(&args.binary)?;
-    let facts =
-        fission_static::analysis::decomp::facts::FactStore::from_binary_without_signature_matches(
-            &binary,
-        );
-
-    let functions = if let Some(addr) = args.addr {
-        vec![fission_loader::loader::FunctionInfo {
-            name: args.name.clone(),
-            address: addr,
-            ..Default::default()
-        }]
-    } else if let Some(path) = &args.addresses_file {
-        function_select::select_functions_from_addresses_file(&binary, path)
-            .with_context(|| format!("failed to read {}", path.display()))?
-    } else {
-        function_select::select_batch_functions(&binary, false, None).functions
+    let mut binary = crate::cli::unpack::load_analysed(&args.binary)?;
+    discover_functions_with_runtime(&mut binary);
+    let selection = OneShotArgs {
+        address: args.addr,
+        decomp_all: batch,
+        addresses_file: args.addresses_file.clone(),
+        ..OneShotArgs::default()
     };
+    let mut functions = rust_decomp::collect_target_functions(&selection, &binary)
+        .with_context(|| match &args.addresses_file {
+            Some(path) => format!("failed to read {}", path.display()),
+            None => "failed to select functions to verify".to_string(),
+        })?
+        .functions;
+    if let Some(addr) = args.addr {
+        if functions.is_empty() {
+            functions.push(fission_loader::loader::FunctionInfo {
+                address: addr,
+                ..Default::default()
+            });
+        }
+        if !args.name.is_empty() {
+            functions[0].name.clone_from(&args.name);
+        }
+    }
+    // Like decomp, select from the full inventory and build render facts
+    // from the view that excludes starts inferred solely by scanning.
+    let binary = binary.without_scan_inferred_functions();
+    let facts = rust_decomp::shared_fact_store(&binary, batch || functions.len() > 1, false);
 
     let run_concrete = matches!(args.tier, VerifyTierArg::Concrete | VerifyTierArg::All);
     let run_ground_truth = matches!(args.tier, VerifyTierArg::GroundTruth | VerifyTierArg::All);
@@ -476,13 +487,14 @@ fn run_verify(args: crate::cli::args::VerifyArgs) -> Result<()> {
     let mut kill_total = fission_dir::mutate::KillMatrix::default();
     let mut oracle_totals = OracleCrossTotals::default();
     for func in &functions {
+        let func = rust_decomp::with_render_name(func);
         let mut out = serde_json::Map::new();
         if batch {
             out.insert("address".into(), format!("0x{:x}", func.address).into());
             out.insert("name".into(), func.name.clone().into());
         }
         let mut tiers: Vec<(&str, String, String, String, serde_json::Value)> = Vec::new();
-        match fission_dir::decompile_one(&binary, &facts, func) {
+        match fission_dir::decompile_one(&binary, &facts, &func) {
             Err(err) => {
                 if !batch {
                     return Err(err).with_context(|| {
