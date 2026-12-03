@@ -181,6 +181,13 @@ impl FpkReader {
         let mut blocks = Vec::new();
         let mut pos = index_offset;
         let end = index_offset + index_len;
+        // Where the next block must start. Both packers write blocks back to
+        // back from the header to the index, so every compressed byte belongs
+        // to exactly one block. Requiring that here is what keeps a small file
+        // from decoding to a large one: entries that share a block, or a block
+        // that claims far more than its bytes can hold, would otherwise let a
+        // few KB of index name gigabytes of decoded text, all of it cached.
+        let mut next_block = HEADER_LEN;
         while pos < end {
             if pos + 4 > end {
                 return Err(FpkError::Malformed("truncated index entry"));
@@ -202,6 +209,15 @@ impl FpkReader {
             {
                 return Err(FpkError::Malformed("block outside payload"));
             }
+            if offset != next_block {
+                return Err(FpkError::Malformed("blocks are not contiguous"));
+            }
+            if !within_expansion(comp_len, raw_len) {
+                return Err(FpkError::Malformed(
+                    "block expands beyond the format's ratio",
+                ));
+            }
+            next_block = offset + comp_len;
             blocks.push(BlockRef {
                 first_key,
                 offset,
@@ -209,14 +225,49 @@ impl FpkReader {
                 raw_len,
             });
         }
-        Ok(Self {
+        if next_block != index_offset {
+            return Err(FpkError::Malformed("blocks do not fill the payload"));
+        }
+        let reader = Self {
             map,
             blocks,
             record_count,
             codec,
             cache: Mutex::new(HashMap::new()),
             hash_index_cache: OnceLock::new(),
-        })
+        };
+        reader.check_hash_directory(index_offset + index_len)?;
+        Ok(reader)
+    }
+
+    /// The hash index's chunks must tile the space between the block index
+    /// and the directory, each within the expansion bound, for the same
+    /// reason the blocks must: a directory whose entries share one chunk
+    /// would decode it once per entry and keep every copy.
+    fn check_hash_directory(&self, chunks_start: usize) -> Result<(), FpkError> {
+        let Some(directory) = self.hash_directory() else {
+            return Ok(());
+        };
+        let mut next_chunk = chunks_start;
+        for entry in directory.chunks_exact(HASH_DIR_LEN) {
+            let offset = u64_at(entry, 8) as usize;
+            let comp_len = u32_at(entry, 16) as usize;
+            let count = u32_at(entry, 20) as usize;
+            if offset != next_chunk {
+                return Err(FpkError::Malformed("index chunks are not contiguous"));
+            }
+            if !within_expansion(comp_len, count.saturating_mul(HASH_ENTRY_LEN)) {
+                return Err(FpkError::Malformed(
+                    "index chunk expands beyond the format's ratio",
+                ));
+            }
+            next_chunk = offset.saturating_add(comp_len);
+        }
+        let directory_offset = self.map.len() - HASH_TRAILER_LEN - directory.len();
+        if next_chunk != directory_offset {
+            return Err(FpkError::Malformed("index chunks do not fill their region"));
+        }
+        Ok(())
     }
 
     pub fn record_count(&self) -> u64 {
@@ -678,6 +729,21 @@ pub fn append_hash_index(image: &mut Vec<u8>, mut entries: Vec<HashEntry>) {
     image.extend_from_slice(&digest);
 }
 
+/// How many decoded bytes one compressed byte may claim.
+///
+/// zlib cannot exceed about 1032:1, and the shipped tables peak at 56.5:1 (a
+/// Go typeinfo table); the FID hash-index chunks sit near 3:1. zstd has no
+/// such ceiling -- a megabyte of one repeated byte compresses to a few dozen
+/// bytes -- so the bound is stated here. With blocks required to tile the
+/// payload it caps what a file can decode at this multiple of its own size.
+const MAX_EXPANSION: usize = 1024;
+
+/// A block of `comp_len` compressed bytes may decode to `raw_len` bytes. A
+/// frame header alone is a few bytes, so tiny blocks get a small allowance.
+fn within_expansion(comp_len: usize, raw_len: usize) -> bool {
+    raw_len <= comp_len.saturating_add(64).saturating_mul(MAX_EXPANSION)
+}
+
 /// Largest up-front reservations made from counts stored in the file itself.
 const MAX_RESERVED_RECORDS: usize = 1 << 20;
 const MAX_RESERVED_BLOCK_BYTES: usize = 64 << 20;
@@ -1018,9 +1084,152 @@ mod tests {
         bytes[at..at + 8].copy_from_slice(&shifted);
         assert!(index_len > 0);
         let path = write_temp(&bytes);
-        let reader = FpkReader::open(&path).unwrap();
-        assert!(matches!(reader.read_all(), Err(FpkError::Corrupt(_))));
+        // Caught at open now: the shifted block no longer starts where the
+        // header ends, which the layout check requires. It used to surface
+        // only when the block was decoded.
+        assert!(matches!(
+            FpkReader::open(&path),
+            Err(FpkError::Malformed("blocks are not contiguous"))
+        ));
         std::fs::remove_file(&path).ok();
+    }
+
+    /// Byte position of each index entry's `offset` field, which is followed
+    /// by `comp_len` (u32) and `raw_len` (u32).
+    fn index_entry_fields(image: &[u8]) -> Vec<usize> {
+        let index_offset = u64_at(image, 24) as usize;
+        let end = index_offset + u64_at(image, 32) as usize;
+        let mut pos = index_offset;
+        let mut fields = Vec::new();
+        while pos < end {
+            let key_len = u32_at(image, pos) as usize;
+            pos += 4 + key_len;
+            fields.push(pos);
+            pos += 16;
+        }
+        fields
+    }
+
+    #[test]
+    fn index_entries_that_share_a_block_are_rejected() {
+        let records: Vec<String> = (0..8).map(|i| format!("k{i}|v{i}")).collect();
+        let mut image = super::pack_with(&records, 1, CODEC_ZLIB, 0, 8);
+        let fields = index_entry_fields(&image);
+        assert!(fields.len() >= 4);
+        // Point every entry at the first block, as a crafted file would to
+        // decode one block many times over.
+        let (first_offset, first_lens) = (
+            image[fields[0]..fields[0] + 8].to_vec(),
+            image[fields[0] + 8..fields[0] + 16].to_vec(),
+        );
+        for &field in &fields[1..] {
+            image[field..field + 8].copy_from_slice(&first_offset);
+            image[field + 8..field + 16].copy_from_slice(&first_lens);
+        }
+        let path = write_temp(&image);
+        assert!(matches!(
+            FpkReader::open(&path),
+            Err(FpkError::Malformed("blocks are not contiguous"))
+        ));
+        std::fs::remove_file(&path).ok();
+    }
+
+    /// The shape that turned a 64 KB `.lib.fpk` in a `--signature-path`
+    /// directory into 1.9 GB of RSS: one tiny zstd block of a repeated byte,
+    /// declared at its true decoded size. Each entry is honest about its own
+    /// bytes; the ratio is what gives it away.
+    #[test]
+    fn a_block_that_expands_beyond_the_format_ratio_is_rejected() {
+        let raw = vec![b'a'; 8 << 20];
+        let compressed = zstd::encode_all(&raw[..], 19).unwrap();
+        assert!(compressed.len() * MAX_EXPANSION < raw.len());
+        let mut index = Vec::new();
+        index.extend_from_slice(&1u32.to_le_bytes());
+        index.push(b'a');
+        index.extend_from_slice(&(HEADER_LEN as u64).to_le_bytes());
+        index.extend_from_slice(&(compressed.len() as u32).to_le_bytes());
+        index.extend_from_slice(&(raw.len() as u32).to_le_bytes());
+        let mut image = Vec::new();
+        image.extend_from_slice(MAGIC);
+        image.extend_from_slice(&1u16.to_le_bytes());
+        image.extend_from_slice(&(COMPRESS_ZSTD | LAYOUT_ROW).to_le_bytes());
+        image.extend_from_slice(&1u64.to_le_bytes());
+        image.extend_from_slice(&1u64.to_le_bytes());
+        image.extend_from_slice(&((HEADER_LEN + compressed.len()) as u64).to_le_bytes());
+        image.extend_from_slice(&(index.len() as u64).to_le_bytes());
+        image.extend_from_slice(&sha256(&compressed));
+        image.extend_from_slice(&compressed);
+        image.extend_from_slice(&index);
+        let path = write_temp(&image);
+        assert!(matches!(
+            FpkReader::open(&path),
+            Err(FpkError::Malformed(
+                "block expands beyond the format's ratio"
+            ))
+        ));
+        std::fs::remove_file(&path).ok();
+    }
+
+    #[test]
+    fn hash_index_chunks_that_share_bytes_are_rejected() {
+        let records: Vec<String> = (0..1500).map(|i| format!("f{i:05}|{i}")).collect();
+        let (mut image, locators) =
+            super::pack_with_locators(&records, 1, CODEC_ZSTD_COLUMNAR, 0, BLOCK_TARGET_DEFAULT);
+        let entries = locators
+            .iter()
+            .enumerate()
+            .map(|(i, l)| HashEntry {
+                key: i as u64 * 7919,
+                block: l.block,
+                row: l.row,
+            })
+            .collect();
+        append_hash_index(&mut image, entries);
+        let path = write_temp(&image);
+        assert!(FpkReader::open(&path).unwrap().has_hash_index());
+        std::fs::remove_file(&path).ok();
+
+        let trailer = image.len() - HASH_TRAILER_LEN;
+        let directory_offset = u64_at(&image, trailer + 16) as usize;
+        let chunks = (trailer - directory_offset) / HASH_DIR_LEN;
+        assert!(chunks >= 3, "need several chunks, have {chunks}");
+        let first = image[directory_offset + 8..directory_offset + 20].to_vec();
+        for chunk in 1..chunks {
+            let at = directory_offset + chunk * HASH_DIR_LEN + 8;
+            image[at..at + 12].copy_from_slice(&first);
+        }
+        let path = write_temp(&image);
+        assert!(matches!(
+            FpkReader::open(&path),
+            Err(FpkError::Malformed("index chunks are not contiguous"))
+        ));
+        std::fs::remove_file(&path).ok();
+    }
+
+    /// The layout `open` now insists on is the one both packers have always
+    /// written, so every shipped pack must still open.
+    #[test]
+    fn every_shipped_pack_satisfies_the_layout_checks() {
+        let root = fission_core::PATHS
+            .signatures_base
+            .clone()
+            .expect("the bundled signatures directory is present");
+        let mut stack = vec![root];
+        let mut opened = 0usize;
+        while let Some(dir) = stack.pop() {
+            for entry in std::fs::read_dir(&dir).unwrap().flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    stack.push(path);
+                } else if path.extension().is_some_and(|e| e == "fpk") {
+                    if let Err(e) = FpkReader::open(&path) {
+                        panic!("{}: {e}", path.display());
+                    }
+                    opened += 1;
+                }
+            }
+        }
+        assert!(opened > 200, "only {opened} packs found");
     }
 
     #[test]
