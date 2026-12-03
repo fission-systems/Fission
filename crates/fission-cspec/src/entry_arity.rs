@@ -338,6 +338,9 @@ fn is_dead_epilogue_restore(
     true
 }
 
+/// Infer the number of register arguments read by `pcode` from ABI slots in `namer`.
+///
+/// Returns `None` when the function has no entry block or `namer.int_param_offsets` is empty.
 pub fn infer_entry_register_param_arity(
     pcode: &PcodeFunction,
     namer: &RegisterNamer,

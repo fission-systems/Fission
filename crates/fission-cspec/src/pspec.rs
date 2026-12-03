@@ -15,7 +15,7 @@
 //! # Fission Design
 //!
 //! We parse the same information and expose it via [`PspecDocument`].  Callers in
-//! `fission-decompiler` inject this into [`NirRenderOptions`] fields so that:
+//! `fission-decompiler` inject this into [`NirRenderOptions`](crate::NirRenderOptions) fields so that:
 //! - `pspec_hidden_registers`: names to filter from NIR output (e.g. `bit64`, `segover`)
 //! - `pspec_tracked_context`: `(name, value)` pairs → constant-fold in dataflow
 //! - `pspec_programcounter`: authoritative PC register name for PC-rel patterns
@@ -278,7 +278,7 @@ pub fn load_pspec_path(path: &Path) -> Option<PspecDocument> {
     doc
 }
 
-/// Load a `.pspec` using the pre-resolved path from a [`LdefsEntry`].
+/// Load a `.pspec` using the pre-resolved path from a [`LdefsEntry`](crate::ldefs::LdefsEntry).
 ///
 /// Convenience wrapper — returns `None` when the entry has no `pspec_filename`.
 pub fn load_pspec_for_entry(entry: &super::ldefs::LdefsEntry) -> Option<PspecDocument> {
