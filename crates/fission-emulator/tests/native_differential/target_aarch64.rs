@@ -169,6 +169,8 @@ const CURATED: &[(&str, &[u8])] = &[
     ("casal w2, w3, [x1]", &[0x23, 0xfc, 0xe2, 0x88]),
     ("casp w2, w3, w4, w5, [x1]", &[0x24, 0x7c, 0x22, 0x08]),
     ("casp x2, x3, x4, x5, [x1]", &[0x24, 0x7c, 0x22, 0x48]),
+    // A pair that ends in XZR (Rs = 30): X[31] reads as zero and its writeback is dropped.
+    ("casp x30, xzr, x2, x3, [x1]", &[0x22, 0x7c, 0x3e, 0x48]),
     ("ldapr w3, [x1]", &[0x23, 0xc0, 0xbf, 0xb8]),
     // MTE tag instructions: the lift keeps the allocation tag, the CPU does not (#1474).
     ("addg x8, x9, #0x60, #0xa", &[0x28, 0x29, 0x86, 0x91]),
@@ -471,9 +473,15 @@ fn state(rng: &mut Rng, curated: Option<&str>) -> CpuState {
             };
             let first = word(0, size);
             let second = name.starts_with("casp").then(|| word(size, size));
-            s.gpr[2] = first;
-            if let Some(second) = second {
-                s.gpr[3] = second;
+            if name.starts_with("casp x30, xzr") {
+                // The compare pair is (x30, XZR): make the second doubleword zero too.
+                s.gpr[30] = first;
+                s.buf[off + 8..off + 16].fill(0);
+            } else {
+                s.gpr[2] = first;
+                if let Some(second) = second {
+                    s.gpr[3] = second;
+                }
             }
         }
         // FPProcessNaNs3 takes a signalling NaN in a source before a quiet NaN

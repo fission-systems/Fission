@@ -213,6 +213,47 @@ each is recorded in `MANIFEST.sha256.json` (`source_path`).
   after the destination. It now requires `mod=3` (`Rmr64`); memory forms use the `rm32`
   constructor (SDM Vol. 2A: `EXTRACTPS reg/m32, xmm1, imm8`). Evidence: the x86-64 native
   differential (#1355). Re-apply with `scripts/sleigh/apply_x86_extractps_memory_form.py`.
+- `AARCH64/AARCH64sve.sinc`, `AARCH64sve2.sinc` (new), `AARCH64base.sinc` and the three
+  `AARCH64*.slaspec` (and the three compiled `AARCH64*.sla`), from comparing Kuna's fixes
+  with the Arm ARM. SVE cannot run on the Apple M-series host of the native differential
+  (no non-streaming SVE), so these follow the pseudocode and are checked by lift tests
+  (`runtime/arm_state_semantics_tests.rs`): `CNTB/H/W/D` and the zeroing `LD1W {Zt.S}`
+  (scalar plus immediate, scalar plus scalar) and `DUP Zd.S, Wn` no longer pass the old
+  destination to their user op (it is not an input: `X[d] = count * imm`, Pg/Z zeroes);
+  `WHILELO`/`WHILELS`/`WHILELT`/`WHILELE` set NZCV as `PredTest` does (N first lane
+  active, Z none, C last lane not active, V clear; the active prefix is compared with the
+  lane count so a bound at the top of the scalar width does not wrap) where upstream left
+  the flags of an earlier instruction; SVE2 `EOR3` (`Zdn = Zdn ^ Zm ^ Zk`), absent from
+  12.2, is a new constructor in `AARCH64sve2.sinc` (included after
+  `AARCH64instructions.sinc`; only EOR3 so far). The 64-bit `CASP` pair ending in XZR
+  (`Rs` or `Rt` = 30) reads zero for `X[31]` and discards its writeback instead of using the
+  `xzr` varnode as a register (an Apple M4 stores the new pair; upstream did not, found by
+  a curated native-differential case). `AARCH64_base_PACoptions.sinc`: with ShowPAC=0 each
+  `PAC*`/`AUT*` (register and Z forms), `*1716`, `XPACI` and `XPACD` copies its register
+  onto itself instead of lifting no p-code, so a function whose only write to x0 is one
+  no longer decompiles as `void f(void)`; a modelling choice (the PAC bits are not
+  modelled; hardware changes the register), not a hardware result. Re-apply with
+  `scripts/sleigh/apply_aarch64_sve_dataflow_and_while_flags.py`. Not changed: the other
+  `LD1*` and `DUP` element sizes keep their old-destination argument; the other `WHILE*`
+  families (`WHILEGE`, SVE2) do not exist in 12.2.
+- `ARM/ARM.sinc`, `ARMinstructions.sinc`, `ARMTHUMBinstructions.sinc`, `ARMneon.sinc` (and the
+  sixteen compiled `ARM*.sla`): `VCMP`/`VCMPE` set C for unordered operands (FPCompare gives
+  NZCV = 0011; upstream's `op2 f<= op1` is false for a NaN); scalar `VCVT` from a signed or
+  unsigned 32-bit integer to single or double is `int2float` (upstream's user ops
+  `VectorSignedToFloat`/`VectorUnsignedToFloat` are not evaluable; round to nearest, other
+  FPSCR.RMode values are not modelled; the half-precision forms are unchanged); `MCR`,
+  `MRC`, `MCR2`, `MRC2` (A32 and Thumb) pass the encoded CRn/CRm numbers instead of the
+  never-written `cr0`..`cr15` registers; Thumb `MCRR`/`MCRR2`/`MRRC`/`MRRC2` stay available
+  when `CDE` is defined (ARMv8-M), since CDE takes coprocessor field `0b1110`, not the
+  `0b1100` of the 64-bit transfers; `MRS Rd, <banked register>` (A1, `SYSm = M:M1`) decodes
+  as a user op `readBankedReg(SYSm)`; `MRS Rd, CPSR` returns GE<3:0> and the control bits
+  (user op `readCPSRControl`) and `MSR CPSR_<fields>` writes GE, the control bits
+  (`writeCPSRControl`) and, in the immediate form too, N Z C V Q; the A32 single-register
+  `POP {pc}` (`ldr pc, [sp], #4`) is `return [pc]` (upstream: `goto [pc]`, decompiled as a
+  call through the unassigned LR) unless `LRset` marks an indirect call. Evidence: Arm ARM
+  pseudocode (A32/Thumb cannot run natively on the host); each has a lift test. Re-apply
+  with `scripts/sleigh/apply_arm_architectural_state_and_coprocessor.py`. Not changed:
+  `CDP`, `LDC`, `STC`, `MCRR` and `MRRC` still pass their `cr` pseudo-registers.
 - `Toy/` is from the Ghidra source tree (it has no `data/languages` in the release) and
   has no compiled `.sla`.
 
