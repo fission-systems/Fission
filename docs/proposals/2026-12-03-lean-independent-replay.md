@@ -2,7 +2,7 @@
 
 **RFC:** #1349 (follow-up to #1348; builds on the M0 checker in `crates/fission-dir/src/formal.rs`)
 **Code:** `crates/fission-dir/src/formal/replay.rs` and its tests
-**Decision record:** [ADR 0021](../adr/0021-independent-proof-replay-shares-its-statement.md) (Proposed)
+**Decision record:** [ADR 0021](../adr/0021-independent-proof-replay-shares-its-statement.md) (Accepted)
 **Status:** research prototype. Nothing in the product calls it, and builds
 without Lean are unaffected. Decompiler output cannot change.
 
@@ -216,7 +216,7 @@ findings, at about 4.4× the latency under `--paranoid`.
 ## 7. Decision (acceptance 6)
 
 **Optional external adapter; no library integration; not adopted into the
-product.**
+product.** Accepted by the maintainer on 2026-12-03.
 
 - If the #1348 checker is ever offered, the default strict profile should
   be `independent` (Lean + nanoda). It adds a second kernel design at no

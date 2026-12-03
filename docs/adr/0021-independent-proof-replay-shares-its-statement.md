@@ -1,6 +1,7 @@
 # ADR 0021: Independent kernels check the proof, not the statement
 
-**Status:** Proposed (research; nothing is adopted into the product)
+**Status:** Accepted 2026-12-03, as an optional external adapter. It is not
+linked as a library, not in default builds, and not called by the product.
 **Last verified:** 2026-12-03
 **Related:** #1349 (this replay), #1348 (obligations and semantics),
 [ADR 0017](0017-ghidra-is-not-an-oracle.md), [ADR 0020](0020-unified-evidence-contracts.md);
@@ -72,9 +73,10 @@ semantics.
 
 ## Consequences
 
-- An optional adapter is enough. Nothing in Fission links a checker
-  library or vendors a checker. Lean stays absent from default builds, and
-  the replay tests are `#[ignore]`.
+- Replay is an optional external adapter (decided 2026-12-03). Nothing in
+  Fission links a checker library or vendors a checker; kernels run as the
+  toolchain's own binaries through comparator. Lean stays absent from
+  default builds, and the replay tests are `#[ignore]`.
 - If Verify ever reports a formal tier, it reports the profile's kernels
   and their binary digests with the verdict, never just "verified".
 - Reducing the shared TCB means more than adding kernels:
