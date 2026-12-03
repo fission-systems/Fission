@@ -11,8 +11,8 @@ and emit them in Fission's `structures.json` shape:
 
 Usage:
     python3 scripts/gdt_extract_structs.py \
-        utils/signatures/typeinfo/rust/rust-common.gdt \
-        --output utils/signatures/typeinfo/rust/rust_structures.json
+        crates/fission-resources/data/signatures/typeinfo/rust/rust-common.gdt \
+        --output crates/fission-resources/data/signatures/typeinfo/rust/rust_structures.json
 
 How it works (companion to gdt_extract_signatures.py, same BufferFile format):
   Every Ghidra "Data Type ID" is a 64-bit value whose top byte encodes which

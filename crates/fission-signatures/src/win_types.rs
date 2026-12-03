@@ -8,8 +8,6 @@
 use std::collections::HashMap;
 use std::error::Error;
 use std::fmt;
-use std::fs;
-use std::path::PathBuf;
 
 use fission_core::resources::ResourceProvider;
 use serde::Deserialize;
@@ -39,53 +37,43 @@ impl fmt::Display for WinTypesError {
 
 impl Error for WinTypesError {}
 
-fn try_win32_typeinfo_json_path(filename: &str) -> Result<PathBuf, WinTypesError> {
-    resources()
-        .win32_typeinfo_json_path(filename)
-        .ok_or_else(|| {
+fn try_read_typeinfo_json(filename: &str) -> Result<String, WinTypesError> {
+    let file = resources().win32_typeinfo_file(filename).ok_or_else(|| {
+        WinTypesError::new(format!(
+            "fission-signatures win_types: missing typeinfo JSON `{filename}` \
+             (neither the resolved bundle nor the binary has it)"
+        ))
+    })?;
+    file.read_to_string()
+        .map(|text| text.into_owned())
+        .map_err(|e| {
             WinTypesError::new(format!(
-                "fission-signatures win_types: missing typeinfo JSON `{filename}` \
-                 (configure bundle/workspace signatures or PATHS.gdt_dir)"
+                "fission-signatures win_types: failed to read {}: {e}",
+                file.describe(),
             ))
         })
-}
-
-fn try_read_typeinfo_json(filename: &str) -> Result<String, WinTypesError> {
-    let path = try_win32_typeinfo_json_path(filename)?;
-    if !path.exists() {
-        return Err(WinTypesError::new(format!(
-            "fission-signatures win_types: missing canonical data file {} (under resolved Win32 typeinfo dir)",
-            path.display()
-        )));
-    }
-    fs::read_to_string(&path).map_err(|e| {
-        WinTypesError::new(format!(
-            "fission-signatures win_types: failed to read {}: {e}",
-            path.display(),
-        ))
-    })
 }
 
 /// Rust struct layouts (`typeinfo/rust/rust_structures.json`) are an optional
 /// supplement to the Windows corpus, not every environment ships them, so
 /// unlike [`try_read_typeinfo_json`] a missing file is not an error here.
 fn try_read_rust_typeinfo_json(filename: &str) -> Option<String> {
-    let path = resources().rust_typeinfo_json_path(filename)?;
-    fs::read_to_string(&path).ok()
+    let file = resources().rust_typeinfo_file(filename)?;
+    file.read_to_string().ok().map(|text| text.into_owned())
 }
 
 /// Same optional-supplement contract as [`try_read_rust_typeinfo_json`], for
 /// the generic (cross-platform C library) typeinfo corpus.
 fn try_read_generic_typeinfo_json(filename: &str) -> Option<String> {
-    let path = resources().generic_typeinfo_json_path(filename)?;
-    fs::read_to_string(&path).ok()
+    let file = resources().generic_typeinfo_file(filename)?;
+    file.read_to_string().ok().map(|text| text.into_owned())
 }
 
 /// Same optional-supplement contract as [`try_read_rust_typeinfo_json`], for
 /// the mac_10.9 typeinfo corpus.
 fn try_read_mac_typeinfo_json(filename: &str) -> Option<String> {
-    let path = resources().mac_typeinfo_json_path(filename)?;
-    fs::read_to_string(&path).ok()
+    let file = resources().mac_typeinfo_file(filename)?;
+    file.read_to_string().ok().map(|text| text.into_owned())
 }
 
 // ============================================================================
@@ -129,9 +117,9 @@ pub mod base_types {
     pub fn try_all() -> Result<Vec<TypeInfo>, WinTypesError> {
         let json_str = try_read_typeinfo_json("base_types.json")?;
         let items: Vec<JsonTypeInfo> = serde_json::from_str(&json_str).map_err(|e| {
-            let path = super::try_win32_typeinfo_json_path("base_types.json")
-                .map(|p| p.display().to_string())
-                .unwrap_or_else(|path_err| path_err.to_string());
+            let path = super::resources()
+                .win32_typeinfo_file("base_types.json")
+                .map_or_else(|| "base_types.json".to_owned(), |f| f.describe());
             WinTypesError::new(format!("Failed to parse base_types.json at {path}: {e}"))
         })?;
         Ok(items
@@ -269,9 +257,13 @@ pub struct PackedStructures {
 }
 
 impl PackedStructures {
-    fn open(dir: &std::path::Path) -> Option<Self> {
-        let by_name = crate::fpk::FpkReader::open(&dir.join("structures.fpk")).ok()?;
-        let by_size = crate::fpk::FpkReader::open(&dir.join("structures.bysize.fpk")).ok()?;
+    fn open() -> Option<Self> {
+        let open = |name: &str| {
+            let file = resources().win32_typeinfo_file(name)?;
+            crate::fpk::FpkReader::open_resource(&file).ok()
+        };
+        let by_name = open("structures.fpk")?;
+        let by_size = open("structures.bysize.fpk")?;
         Some(Self {
             by_name,
             by_size,
@@ -374,11 +366,7 @@ impl WindowsStructures {
         // scripts/pack_structures.py. When it is there the sources are not
         // (they live in the unshipped `utils/source/`), so this is the normal
         // path and the JSON merge below is the fallback for a source tree.
-        if let Some(packed) = resources()
-            .win32_typeinfo_json_path("structures.fpk")
-            .and_then(|p| p.parent().map(std::path::Path::to_path_buf))
-            .and_then(|dir| PackedStructures::open(&dir))
-        {
+        if let Some(packed) = PackedStructures::open() {
             return Ok(Self {
                 structures: std::sync::Arc::new(HashMap::new()),
                 packed: Some(std::sync::Arc::new(packed)),
@@ -386,9 +374,9 @@ impl WindowsStructures {
         }
         let json_str = try_read_typeinfo_json("structures.json")?;
         let items: Vec<JsonStructDef> = serde_json::from_str(&json_str).map_err(|e| {
-            let path = try_win32_typeinfo_json_path("structures.json")
-                .map(|p| p.display().to_string())
-                .unwrap_or_else(|path_err| path_err.to_string());
+            let path = resources()
+                .win32_typeinfo_file("structures.json")
+                .map_or_else(|| "structures.json".to_owned(), |f| f.describe());
             WinTypesError::new(format!("Failed to parse structures.json at {path}: {e}"))
         })?;
 
@@ -580,16 +568,11 @@ mod tests {
 mod packed_structures_tests {
     use super::*;
 
-    /// `utils/signatures/typeinfo/win32/structures.fpk` is committed, so a
+    /// `typeinfo/win32/structures.fpk` is embedded, so a
     /// corpus that does not open is a failure. Each test here used to return
     /// when it was absent.
     fn committed_packed() -> PackedStructures {
-        let dir = resources()
-            .win32_typeinfo_json_path("structures.fpk")
-            .and_then(|p| p.parent().map(std::path::Path::to_path_buf))
-            .expect("the committed win32 typeinfo directory resolves");
-        PackedStructures::open(&dir)
-            .unwrap_or_else(|| panic!("no packed corpus at {}", dir.display()))
+        PackedStructures::open().expect("the packed win32 structure corpus opens")
     }
 
     /// Every struct the packed corpus holds must be byte-identical to what the

@@ -104,6 +104,14 @@ package_binary() {
   chmod +x "$root/bin/$(basename "$binary")"
   copy_resources "$root/share/fission"
   cp LICENSE NOTICE README.md "$root/"
+  # Resources not compiled in (FID) are fetched on demand, hash-pinned by the
+  # lock (ADR 0022). The installer finds the lock at ../share/fission/.
+  cp resources.lock "$root/share/fission/resources.lock"
+  case "$target" in
+    *windows*) cp scripts/install-resources.ps1 "$root/bin/fission-install-resources.ps1" ;;
+    *) cp scripts/install-resources.sh "$root/bin/fission-install-resources"
+       chmod +x "$root/bin/fission-install-resources" ;;
+  esac
 
   local archive
   case "$target" in

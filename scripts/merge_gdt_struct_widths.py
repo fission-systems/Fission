@@ -23,7 +23,7 @@ extraction is skipped entirely rather than guessing its missing width.
 Usage:
     python3 scripts/merge_gdt_struct_widths.py \
         generic_clib_32.json generic_clib_64.json \
-        --output utils/signatures/typeinfo/generic/generic_clib_structures.json
+        --output crates/fission-resources/data/signatures/typeinfo/generic/generic_clib_structures.json
 """
 
 import argparse
