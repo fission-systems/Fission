@@ -69,6 +69,11 @@ pub struct CompiledSubtableDefinition {
     #[serde(skip)]
     #[rkyv(with = rkyv::with::Skip)]
     pub consumes_sequential_bytes: DerivedOnce<bool>,
+    /// The name this table is looked up by, as decoded states and the parser
+    /// path record it: one allocation per table rather than one per decode.
+    #[serde(skip)]
+    #[rkyv(with = rkyv::with::Skip)]
+    pub shared_name: DerivedOnce<std::sync::Arc<str>>,
 }
 
 #[derive(
@@ -495,6 +500,11 @@ pub struct CompiledDecisionNode {
     pub branches: Vec<CompiledDecisionEdge>,
     pub leaf_constructor_indexes: Vec<usize>,
     pub leaf_entries: Vec<CompiledDecisionLeafEntry>,
+    /// The constructor indexes a selection at this terminal records in its
+    /// match trace, shared by every selection made here.
+    #[serde(skip)]
+    #[rkyv(with = rkyv::with::Skip)]
+    pub shared_leaf_constructor_indexes: DerivedOnce<std::sync::Arc<[usize]>>,
 }
 
 #[derive(

@@ -251,20 +251,8 @@ fn retained_payload(state: &RuntimeConstructState) -> Option<usize> {
                     .capacity()
                     .checked_mul(std::mem::size_of::<(usize, Arc<CompiledDisjointPattern>)>())?,
             )?;
-            self.add(
-                state
-                    .match_trace
-                    .leaf_constructor_indexes
-                    .capacity()
-                    .checked_mul(std::mem::size_of::<usize>())?,
-            )?;
-            self.add(
-                state
-                    .match_trace
-                    .root_bucket
-                    .len()
-                    .checked_add(2 * std::mem::size_of::<usize>())?,
-            )?;
+            // The trace's table name and leaf indexes are shared with the
+            // frontend's tables, so they are not payload this entry owns.
             self.add(
                 state
                     .match_trace

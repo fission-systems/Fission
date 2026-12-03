@@ -36,7 +36,7 @@ pub struct RuntimeSelection<'a> {
 pub struct RuntimeMatchTrace {
     pub root_bucket: Arc<str>,
     pub probes: RuntimeMatchProbes,
-    pub leaf_constructor_indexes: Vec<usize>,
+    pub leaf_constructor_indexes: Arc<[usize]>,
     pub matched_leaf_pattern: Option<Arc<CompiledDisjointPattern>>,
 }
 
@@ -73,7 +73,7 @@ type ProbePath = SmallVec<[RuntimeMatchProbe; 8]>;
 
 pub fn select_constructor<'a, E, M>(
     subtable: &'a CompiledSubtableDefinition,
-    table_name: &str,
+    table_name: &Arc<str>,
     mut evaluator: E,
     mut constructor_matches: M,
 ) -> Result<Option<RuntimeSelection<'a>>>
@@ -93,7 +93,7 @@ where
 
 fn walk_decision_tree<'a, E, M>(
     subtable: &'a CompiledSubtableDefinition,
-    root_bucket: &str,
+    root_bucket: &Arc<str>,
     node_index: usize,
     evaluator: &mut E,
     constructor_matches: &mut M,
@@ -194,14 +194,19 @@ where
                 constructor_id: entry.constructor_id,
                 constructor_slot,
                 trace: RuntimeMatchTrace {
-                    root_bucket: root_bucket.into(),
+                    root_bucket: Arc::clone(root_bucket),
                     probes: RuntimeMatchProbes(
                         (!path.is_empty()).then(|| Arc::from(path.as_slice())),
                     ),
-                    leaf_constructor_indexes: leaf_entries
-                        .iter()
-                        .map(|entry| entry.constructor_index)
-                        .collect(),
+                    // The same at every visit to this node: computed once.
+                    leaf_constructor_indexes: Arc::clone(
+                        node.shared_leaf_constructor_indexes.get_or_init(|| {
+                            leaf_entries
+                                .iter()
+                                .map(|entry| entry.constructor_index)
+                                .collect()
+                        }),
+                    ),
                     matched_leaf_pattern: constructor.runtime_ready.then(|| entry.pattern.clone()),
                 },
             }))
@@ -501,6 +506,7 @@ mod tests {
             branches: Vec::new(),
             leaf_constructor_indexes: Vec::new(),
             leaf_entries: Vec::new(),
+            shared_leaf_constructor_indexes: Default::default(),
         };
         let mut subtable = subtable_with_tree(CompiledDecisionTree {
             root_node_index: 0,
@@ -532,7 +538,7 @@ mod tests {
 
         let selection = select_constructor(
             &subtable,
-            "instruction",
+            &"instruction".into(),
             BytesEvaluator {
                 instruction: Vec::new(),
                 context: Vec::new(),
@@ -546,7 +552,7 @@ mod tests {
             selection.trace.probes.0.as_deref(),
             Some(&[RuntimeMatchProbe { probe, value: 1 }][..])
         );
-        assert_eq!(selection.trace.leaf_constructor_indexes, [0]);
+        assert_eq!(*selection.trace.leaf_constructor_indexes, [0]);
     }
 
     struct FailingProbeEvaluator;
@@ -575,6 +581,7 @@ mod tests {
             constructors_by_sla_id: BTreeMap::new(),
             constructors: Vec::new(),
             decision_tree,
+            shared_name: Default::default(),
         }
     }
 
@@ -592,12 +599,18 @@ mod tests {
                 branches: Vec::new(),
                 leaf_constructor_indexes: Vec::new(),
                 leaf_entries: Vec::new(),
+                shared_leaf_constructor_indexes: Default::default(),
             }],
             decision_node_count: 1,
         });
 
-        let error = select_constructor(&subtable, "instruction", FailingProbeEvaluator, |_| Ok(()))
-            .expect_err("decision probe evaluator errors must fail closed");
+        let error = select_constructor(
+            &subtable,
+            &"instruction".into(),
+            FailingProbeEvaluator,
+            |_| Ok(()),
+        )
+        .expect_err("decision probe evaluator errors must fail closed");
 
         assert!(
             error.to_string().contains("synthetic probe failure"),
