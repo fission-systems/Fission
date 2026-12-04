@@ -471,15 +471,7 @@ impl WindowsDebugger {
                 // Removing the thread and moving the selection off it is the
                 // shared rule, applied below. A step off a breakpoint the
                 // thread never finished must not leave the breakpoint lifted.
-                if let Some(step) = self.step_off.filter(|step| step.thread_id == thread_id) {
-                    self.step_off = None;
-                    let still_set = self.state.breakpoints.get(&step.address).is_some_and(|bp| {
-                        bp.enabled && bp.kind == crate::debug::types::BreakpointKind::Software
-                    });
-                    if still_set {
-                        let _ = self.write_memory(step.address, &[0xCC]);
-                    }
-                }
+                self.end_step_off(thread_id);
                 (
                     Some(crate::debug::types::DebugEvent::ThreadExited { thread_id }),
                     DBG_CONTINUE,
@@ -585,18 +577,7 @@ impl WindowsDebugger {
                     }
                 } else if is_single_step_exception(code_raw) {
                     // The step off a breakpoint ended: the breakpoint goes back.
-                    let stepped_off = self.step_off.filter(|step| step.thread_id == thread_id);
-                    if let Some(step) = stepped_off {
-                        self.step_off = None;
-                        let still_set =
-                            self.state.breakpoints.get(&step.address).is_some_and(|bp| {
-                                bp.enabled
-                                    && bp.kind == crate::debug::types::BreakpointKind::Software
-                            });
-                        if still_set {
-                            let _ = self.write_memory(step.address, &[0xCC]);
-                        }
-                    }
+                    let stepped_off = self.end_step_off(thread_id);
                     // Hardware breakpoints also raise STATUS_SINGLE_STEP; inspect Dr6.
                     if let Some(hw_addr) = self.check_hw_breakpoint_hit(thread_id) {
                         self.state.status = DebugStatus::Suspended;
@@ -624,6 +605,19 @@ impl WindowsDebugger {
                         )
                     }
                 } else {
+                    // The instruction a step off a breakpoint ran raised an
+                    // exception of its own instead of finishing: the step is
+                    // over, and its single-step exception will not come. The
+                    // target's handler may resume anywhere -- an `__except`
+                    // block does, with the trap flag clear -- so put the
+                    // breakpoint back now, or it stays lifted for good and
+                    // the next arrival at it runs straight through. And
+                    // clear the trap flag, so a handler that resumes this
+                    // context does not stop one instruction later for a
+                    // step nobody asked for.
+                    if self.end_step_off(thread_id).is_some() {
+                        let _ = self.clear_trap_flag(thread_id);
+                    }
                     // The target's own exception, reported and then passed on
                     // unhandled whichever chance it is. At first chance the
                     // target's handlers get it. At second chance none did, and
@@ -675,6 +669,22 @@ impl WindowsDebugger {
 
     /// Cache the selected thread's registers in the state, or clear the cache
     /// when they cannot be read, so it never shows another thread's.
+    /// End the step off a breakpoint that `thread_id` was making, if any,
+    /// and put the breakpoint back if it is still set. Every way a step can
+    /// end comes here: its single-step exception, an exception the stepped
+    /// instruction raised instead, or the thread's exit.
+    fn end_step_off(&mut self, thread_id: u32) -> Option<StepOffBreakpoint> {
+        let step = self.step_off.filter(|step| step.thread_id == thread_id)?;
+        self.step_off = None;
+        let still_set = self.state.breakpoints.get(&step.address).is_some_and(|bp| {
+            bp.enabled && bp.kind == crate::debug::types::BreakpointKind::Software
+        });
+        if still_set {
+            let _ = self.write_memory(step.address, &[0xCC]);
+        }
+        Some(step)
+    }
+
     fn refresh_selected_registers(&mut self) {
         self.state.registers = self
             .state
@@ -1486,6 +1496,57 @@ mod tests {
         assert!(dbg.step_off.is_none());
     }
 
+    /// The instruction a step off a breakpoint runs can raise an exception
+    /// of its own instead of finishing. That ends the step: its single-step
+    /// exception never comes, so the breakpoint goes back at once. It stayed
+    /// lifted, and the next arrival at it ran straight through.
+    #[test]
+    fn windows_native_backend_an_exception_that_ends_a_step_off_re_arms_the_breakpoint() {
+        for report in [false, true] {
+            let mut dbg = debugger_with_breakpoint();
+            dbg.write_memory(0x401000, &[0x55]).unwrap();
+            dbg.step_off = Some(StepOffBreakpoint {
+                thread_id: 7,
+                address: 0x401000,
+                report,
+            });
+            let (event, status) =
+                dbg.process_debug_event(&exception_event(7, 0xC000_0005, 0x401000));
+            assert!(
+                matches!(
+                    event,
+                    Some(DebugEvent::Exception {
+                        code: 0xC000_0005,
+                        ..
+                    })
+                ),
+                "the fault is reported: {event:?}"
+            );
+            assert_eq!(
+                status, DBG_EXCEPTION_NOT_HANDLED,
+                "and passed to the target"
+            );
+            assert_eq!(
+                dbg.read_raw_memory(0x401000, 1).unwrap(),
+                [0xCC],
+                "the breakpoint is back (report = {report})"
+            );
+            assert!(dbg.step_off.is_none(), "the step is over");
+        }
+
+        // Another thread's exception leaves the step alone.
+        let mut dbg = debugger_with_breakpoint();
+        dbg.write_memory(0x401000, &[0x55]).unwrap();
+        dbg.step_off = Some(StepOffBreakpoint {
+            thread_id: 7,
+            address: 0x401000,
+            report: false,
+        });
+        let _ = dbg.process_debug_event(&exception_event(9, 0xC000_0005, 0x500000));
+        assert!(dbg.step_off.is_some(), "thread 7's step is still pending");
+        assert_eq!(dbg.read_raw_memory(0x401000, 1).unwrap(), [0x55]);
+    }
+
     /// Run the target to its exit, continuing every event, and return the
     /// events and the exit code. Bounded: a target that faults for ever
     /// fails here instead of hanging the job.
@@ -1562,6 +1623,162 @@ mod tests {
             .collect();
         assert_eq!(chances, [true, false], "one fault, seen at both chances");
         assert_eq!(exit_code, 0xC000_0005, "the process ends with the fault");
+    }
+
+    /// A program that faults on the same store twice and recovers each time
+    /// in its own exception handler, which resumes past the store with the
+    /// trap flag clear, as an `__except` block does. Its first argument
+    /// names a file it writes the store's address to before it stops at a
+    /// `DebugBreak`; it exits with the number of faults it recovered from.
+    const FAULT_AND_RECOVER_TARGET: &str = r#"
+use std::arch::asm;
+use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+
+static RESUME: AtomicUsize = AtomicUsize::new(0);
+static FAULTS: AtomicUsize = AtomicUsize::new(0);
+
+#[repr(C)]
+struct Pointers { record: *const u32, context: *mut u8 }
+
+#[link(name = "kernel32")]
+extern "system" {
+    fn AddVectoredExceptionHandler(
+        first: u32,
+        handler: unsafe extern "system" fn(*mut Pointers) -> i32,
+    ) -> *mut u8;
+    fn DebugBreak();
+}
+
+unsafe extern "system" fn recover(pointers: *mut Pointers) -> i32 {
+    if *(*pointers).record != 0xC000_0005 {
+        return 0; // EXCEPTION_CONTINUE_SEARCH
+    }
+    FAULTS.fetch_add(1, SeqCst);
+    let context = (*pointers).context;
+    // CONTEXT (x64): Rip at 0xF8, EFlags at 0x44; TF is bit 8.
+    *(context.add(0xF8) as *mut u64) = RESUME.load(SeqCst) as u64;
+    *(context.add(0x44) as *mut u32) &= !0x100;
+    -1 // EXCEPTION_CONTINUE_EXECUTION
+}
+
+#[inline(never)]
+fn store(target: usize) -> (usize, usize) {
+    let (at, resume): (usize, usize);
+    unsafe {
+        asm!(
+            "lea {at}, [rip + 2f]",
+            "lea {resume}, [rip + 3f]",
+            "2:",
+            "mov byte ptr [{target}], 1",
+            "3:",
+            target = in(reg) target,
+            at = out(reg) at,
+            resume = out(reg) resume,
+        );
+    }
+    (at, resume)
+}
+
+fn main() {
+    let report = std::env::args().nth(1).unwrap();
+    let mut cell = 0u8;
+    let (at, resume) = store(&mut cell as *mut u8 as usize);
+    RESUME.store(resume, SeqCst);
+    unsafe { AddVectoredExceptionHandler(1, recover) };
+    std::fs::write(&report, format!("{at:x}\n")).unwrap();
+    unsafe { DebugBreak() };
+    for _ in 0..2 {
+        store(std::hint::black_box(0));
+    }
+    std::process::exit(FAULTS.load(SeqCst) as i32);
+}
+"#;
+
+    /// A breakpoint on a faulting store is hit every time the store runs,
+    /// though the target's handler resumes past it with the trap flag clear
+    /// and the step off the breakpoint never gets its single-step exception.
+    /// The breakpoint stayed lifted after the first hit, so the second
+    /// arrival faulted with no hit.
+    #[test]
+    fn windows_native_backend_a_breakpoint_on_a_store_that_faults_into_a_handler_stays_set() {
+        let dir =
+            std::env::temp_dir().join(format!("fission-win-fault-step-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let source = dir.join("recover.rs");
+        std::fs::write(&source, FAULT_AND_RECOVER_TARGET).unwrap();
+        let binary = dir.join("recover.exe");
+        let status = std::process::Command::new("rustc")
+            .arg("-O")
+            .arg("-o")
+            .arg(&binary)
+            .arg(&source)
+            .status()
+            .expect("rustc builds the test target");
+        assert!(
+            status.success(),
+            "the fault-and-recover target must compile"
+        );
+        let report = dir.join("store-address.txt");
+        let _ = std::fs::remove_file(&report);
+
+        let mut debugger: Box<dyn ExecutionBackend> = Box::new(WindowsDebugger::new());
+        let result = (|| -> FissionResult<(Vec<DebugEvent>, u32, u64)> {
+            debugger.launch(
+                binary.to_str().unwrap(),
+                &[report.to_str().unwrap().to_string()],
+            )?;
+            let mut store_at = None;
+            let (events, exit_code) = run_to_exit(debugger.as_mut(), |debugger, event| {
+                // The target's own `DebugBreak`, once it has written the
+                // store's address: set the breakpoint there.
+                if store_at.is_none() && matches!(event, DebugEvent::BreakpointHit { .. }) {
+                    if let Ok(text) = std::fs::read_to_string(&report) {
+                        let address = u64::from_str_radix(text.trim(), 16)
+                            .map_err(|e| FissionError::debug(format!("bad address: {e}")))?;
+                        debugger.set_sw_breakpoint(address)?;
+                        store_at = Some(address);
+                    }
+                }
+                Ok(())
+            })?;
+            let store_at =
+                store_at.ok_or_else(|| FissionError::debug("the target never reported"))?;
+            Ok((events, exit_code, store_at))
+        })();
+        if result.is_err() {
+            let _ = debugger.terminate();
+        }
+        let (events, exit_code, store_at) = result.expect("the target runs to its end");
+        let hits = events
+            .iter()
+            .filter(|event| {
+                matches!(event, DebugEvent::BreakpointHit { address, .. } if *address == store_at)
+            })
+            .count();
+        let faults: Vec<bool> = events
+            .iter()
+            .filter_map(|event| match event {
+                DebugEvent::Exception {
+                    code: 0xC000_0005,
+                    first_chance,
+                    ..
+                } => Some(*first_chance),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(hits, 2, "both arrivals at the store hit: {events:?}");
+        assert_eq!(
+            faults,
+            [true, true],
+            "two faults, each handled at first chance"
+        );
+        assert_eq!(exit_code, 2, "the target recovered from both faults");
+        assert!(
+            !events
+                .iter()
+                .any(|event| matches!(event, DebugEvent::SingleStep { .. })),
+            "no step was reported: none was asked for"
+        );
     }
 
     /// A breakpoint in the 32-bit code of a WOW64 process is hit, stepped off,

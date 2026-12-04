@@ -3,8 +3,9 @@
 //! Two harnesses, one machine:
 //!
 //! - **Program**: the image runs from its entry point (or from a later
-//!   snapshot point) and reads the input through the Linux HLE, as standard
-//!   input or as the contents of a named file.
+//!   snapshot point) and reads the input through the OS layer (the Linux HLE
+//!   for ELF, the Windows HLE for PE), as standard input or as the contents
+//!   of a named file.
 //! - **Function**: one function is called with typed arguments; the input
 //!   is a buffer in guest memory, placed so that its last byte is the last
 //!   byte of a mapped page and the next page is unmapped, so a read or write
@@ -24,7 +25,9 @@ use crate::coverage::{Cmp, CmpLogObserver, EdgeObserver};
 use anyhow::{Context, Result, bail};
 use fission_emulator::pcode::page_map::{AccessKind, prot};
 use fission_emulator::sym::ConcolicPathState;
-use fission_emulator::{ArchInfo, Emulator, LinuxEnv, MachineState, OsEnvironment, RunOutcome};
+use fission_emulator::{
+    ArchInfo, Emulator, LinuxEnv, MachineState, OsEnvironment, RunOutcome, WindowsEnv,
+};
 use fission_loader::loader::LoadedBinary;
 use serde::Serialize;
 use std::path::Path;
@@ -206,6 +209,90 @@ impl Default for HarnessOptions {
     }
 }
 
+/// A mapped image and the OS layer that runs it: the Linux HLE for ELF, the
+/// Windows HLE for PE.
+enum GuestImage {
+    Elf(Box<fission_emulator::os::linux::ImageInfo>),
+    Pe(fission_emulator::os::windows::image_info::PeImageInfo),
+}
+
+impl GuestImage {
+    fn load(state: &mut MachineState, binary: &LoadedBinary, argv: Vec<String>) -> Result<Self> {
+        if binary.format.starts_with("ELF") {
+            let args = fission_emulator::os::linux::ProcessArgs {
+                argv,
+                ..fission_emulator::os::linux::ProcessArgs::default()
+            };
+            return Ok(Self::Elf(Box::new(
+                fission_emulator::os::linux::loader::load_elf_with_args(state, binary, &args)?,
+            )));
+        }
+        if binary.format == "PE" {
+            let args = fission_emulator::os::windows::image_info::PeProcessArgs {
+                command_line: windows_command_line(&argv),
+                ..Default::default()
+            };
+            return Ok(Self::Pe(
+                fission_emulator::os::windows::loader::load_pe_with_args(state, binary, &args)?,
+            ));
+        }
+        bail!(
+            "fission-fuzz runs ELF (Linux HLE) and PE (Windows HLE) guests; this is {}",
+            binary.format
+        )
+    }
+
+    fn os(&self) -> Box<dyn OsEnvironment> {
+        match self {
+            Self::Elf(_) => Box::new(LinuxEnv::new()),
+            Self::Pe(_) => Box::new(WindowsEnv::new()),
+        }
+    }
+
+    fn apply(self, emu: &mut Emulator) -> Result<()> {
+        match self {
+            Self::Elf(info) => emu.apply_linux_image(*info),
+            Self::Pe(info) => emu.apply_windows_image(info),
+        }
+    }
+}
+
+/// `argv` as one Windows command line: arguments with a space, a tab or a
+/// quote are quoted, and their quotes escaped, the way `CommandLineToArgvW`
+/// splits them back (backslashes are left alone outside that case).
+fn windows_command_line(argv: &[String]) -> String {
+    argv.iter()
+        .map(|arg| {
+            if !arg.is_empty() && !arg.contains([' ', '\t', '"']) {
+                return arg.clone();
+            }
+            let mut quoted = String::from('"');
+            let mut backslashes = 0;
+            for c in arg.chars() {
+                match c {
+                    '\\' => backslashes += 1,
+                    '"' => {
+                        quoted.extend(std::iter::repeat_n('\\', backslashes * 2 + 1));
+                        quoted.push('"');
+                        backslashes = 0;
+                        continue;
+                    }
+                    _ => {}
+                }
+                if c != '\\' {
+                    quoted.extend(std::iter::repeat_n('\\', backslashes));
+                    backslashes = 0;
+                    quoted.push(c);
+                }
+            }
+            quoted.extend(std::iter::repeat_n('\\', backslashes * 2));
+            quoted.push('"');
+            quoted
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 /// Candidates for the function harness's return address: high, page
 /// aligned, and checked against the guest's pointer width and its page map
 /// before use.
@@ -215,28 +302,13 @@ impl Harness {
     pub fn build(binary_path: &Path, spec: HarnessSpec, opts: &HarnessOptions) -> Result<Self> {
         let binary = LoadedBinary::from_file(binary_path)
             .with_context(|| format!("failed to read binary at {}", binary_path.display()))?;
-        if !binary.format.starts_with("ELF") {
-            bail!(
-                "fission-fuzz runs ELF guests under the Linux HLE; {} is {}",
-                binary_path.display(),
-                binary.format
-            );
-        }
         let mut argv = vec![binary_path.display().to_string()];
         if let HarnessSpec::Program { args, .. } = &spec {
             argv.extend(args.iter().cloned());
         }
-        let process_args = fission_emulator::os::linux::ProcessArgs {
-            argv,
-            ..fission_emulator::os::linux::ProcessArgs::default()
-        };
         let mut state = MachineState::new();
-        let image = fission_emulator::os::linux::loader::load_elf_with_args(
-            &mut state,
-            &binary,
-            &process_args,
-        )
-        .context("failed to map the ELF image")?;
+        let image = GuestImage::load(&mut state, &binary, argv)
+            .with_context(|| format!("failed to map {}", binary_path.display()))?;
         let load_spec = binary
             .load_spec()
             .context("binary has no load spec (cannot choose a Sleigh language)")?;
@@ -251,10 +323,10 @@ impl Harness {
         let lang_id = load_spec.pair.language_id.as_str().to_string();
         let arch = ArchInfo::from_language_id(&lang_id, Some(&binary))
             .with_context(|| format!("unsupported architecture: {lang_id}"))?;
-        let os: Box<dyn OsEnvironment> = Box::new(LinuxEnv::new());
+        let os = image.os();
         let mut emu = Emulator::new(state, binary, sleigh, arch, os)?.with_host_stdin(false);
         emu.set_host_stdout_echo(false);
-        emu.apply_linux_image(image)?;
+        image.apply(&mut emu)?;
         // Registered before the run to the snapshot point, so the blocks
         // decoded on the way are decoded with the hooks the search needs.
         if opts.edge_coverage {
@@ -374,6 +446,7 @@ impl Harness {
             edges.reset();
         }
         self.emu.metrics.exit_reason = None;
+        self.emu.last_fault = None;
         self.emu.max_inst = Some(self.base_inst.saturating_add(self.max_inst_per_exec));
         let decode_errors_before = self.emu.metrics.decode_errors;
 
@@ -402,7 +475,16 @@ impl Harness {
                 None => ExecStatus::Ok,
             },
             Err(error) => {
-                if self.emu.metrics.decode_errors > decode_errors_before {
+                if let Some(fault) = self.emu.last_fault {
+                    // An OS layer that delivers no fault signals (Windows:
+                    // no SEH dispatch is modelled) stops the run at the
+                    // fault, as an unhandled access violation ends the
+                    // process.
+                    ExecStatus::Crash(CrashSignature {
+                        kind: CrashKind::MemoryFault,
+                        pc: fault.pc,
+                    })
+                } else if self.emu.metrics.decode_errors > decode_errors_before {
                     ExecStatus::Crash(CrashSignature {
                         kind: CrashKind::UndecodableInstruction,
                         pc: self.emu.pc,
@@ -537,5 +619,28 @@ impl Harness {
                 stack,
             },
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::windows_command_line;
+
+    fn line(argv: &[&str]) -> String {
+        windows_command_line(&argv.iter().map(|s| s.to_string()).collect::<Vec<_>>())
+    }
+
+    /// Each case is how `CommandLineToArgvW` reads the line back into the
+    /// same arguments.
+    #[test]
+    fn windows_command_lines_quote_what_would_split() {
+        assert_eq!(line(&["app.exe", "in.bin"]), "app.exe in.bin");
+        assert_eq!(line(&["app.exe", "a b"]), r#"app.exe "a b""#);
+        assert_eq!(line(&["app.exe", ""]), r#"app.exe """#);
+        assert_eq!(line(&["app.exe", r#"say "hi""#]), r#"app.exe "say \"hi\"""#);
+        // Backslashes count only before a quote: doubled at the closing one.
+        assert_eq!(line(&["app.exe", r"C:\dir x\"]), r#"app.exe "C:\dir x\\""#);
+        assert_eq!(line(&["app.exe", r"C:\dir\file"]), r"app.exe C:\dir\file");
+        assert_eq!(line(&["app.exe", r#"a\"b c"#]), r#"app.exe "a\\\"b c""#);
     }
 }
