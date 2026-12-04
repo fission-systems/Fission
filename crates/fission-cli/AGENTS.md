@@ -22,7 +22,7 @@ Canonical subcommands (the source of truth is `CANONICAL_SUBCOMMANDS` in
 | Batch | `inventory {program-metadata, function-facts, preview-candidates}` | `fission-static`, `fission-analysis-db` |
 | Dynamic | `sandbox`, `call`, `debug` (+ `debug session`), `verify` | `fission-emulator`, `fission-dynamic`, `fission-dir` |
 | Runtime evidence | `evidence {import, explain}` | `fission-analysis-kernel`, `fission-evidence` |
-| Experimental | `quotient` | `fission-quotient` (RFC #1093) |
+| Experimental | `quotient`, `fuzz` (feature `fuzz`) | `fission-quotient` (RFC #1093), `fission-fuzz` (`docs/proposals/2026-12-04-fission-fuzz.md`) |
 | Scripting | `script {check, run}` | `fission-script` |
 | Environment and contract | `resources status`, `languages`, `schema`, `skill` | `fission-core`, `fission-sleigh` |
 

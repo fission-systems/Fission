@@ -58,6 +58,12 @@ pub struct BlockCache {
     /// [`Self::drop_blocks_on_written_pages`]: executable pages the guest
     /// wrote to.
     written_pages: std::collections::BTreeSet<u64>,
+    /// Pages that gained their first cached block since the last
+    /// [`Self::drop_blocks_for_restore`]. A run can map code and decode it;
+    /// after the memory image is restored the page may be gone or hold
+    /// something else, and nothing wrote to it from the restored image's
+    /// point of view.
+    new_pages: std::collections::BTreeSet<u64>,
 }
 
 impl BlockCache {
@@ -104,6 +110,9 @@ impl BlockCache {
             }
         }
         for page in &pages {
+            if !self.page_to_blocks.contains_key(page) {
+                self.new_pages.insert(*page);
+            }
             let list = self.page_to_blocks.entry(*page).or_default();
             if !list.contains(&pc) {
                 list.push(pc);
@@ -122,6 +131,37 @@ impl BlockCache {
     pub fn invalidate_page(&mut self, page_addr: u64) {
         self.written_pages.insert(page_addr);
         self.drop_page(page_addr);
+    }
+
+    /// A guest store reached the executable page at `page_addr`.
+    ///
+    /// Remembered whether or not a block is cached there yet: blocks decoded
+    /// from the written bytes later in the run are as stale, once the image
+    /// is restored, as blocks decoded before the write.
+    pub fn note_exec_write(&mut self, page_addr: u64) {
+        if self.page_to_blocks.contains_key(&page_addr) {
+            self.invalidate_page(page_addr);
+        } else {
+            self.written_pages.insert(page_addr);
+        }
+    }
+
+    /// Drop every block that may not match a memory image about to be
+    /// restored: blocks on pages the run wrote to, and blocks on pages first
+    /// decoded during the run that `is_exec` (asked of the image being
+    /// restored) says are not executable there. Everything else stays hot,
+    /// which is what makes restoring the same image thousands of times cheap.
+    ///
+    /// Returns how many pages were dropped.
+    pub fn drop_blocks_for_restore(&mut self, is_exec: impl Fn(u64) -> bool) -> usize {
+        let mut dropped = self.drop_blocks_on_written_pages();
+        for page in std::mem::take(&mut self.new_pages) {
+            if self.page_to_blocks.contains_key(&page) && !is_exec(page) {
+                self.drop_page(page);
+                dropped += 1;
+            }
+        }
+        dropped
     }
 
     /// Drop the blocks on every page invalidated since the last call.
@@ -208,6 +248,7 @@ impl BlockCache {
         self.page_to_blocks.clear();
         self.block_revisions.clear();
         self.written_pages.clear();
+        self.new_pages.clear();
         if dropped > 0 {
             tracing::debug!("block cache: flushed {dropped} blocks");
         }
@@ -270,5 +311,29 @@ mod tests {
         cache.flush_all();
         assert!(cache.is_empty());
         assert!(cache.epoch() > before);
+    }
+
+    #[test]
+    fn a_restore_drops_blocks_the_restored_image_does_not_back() {
+        let mut cache = BlockCache::new();
+        cache.insert(0x1000, block_at(0x1000, 2));
+        // The baseline's code: decoded, then the first restore keeps it.
+        assert_eq!(cache.drop_blocks_for_restore(|_| true), 0);
+        // A run writes to a page before any block there was decoded, then
+        // decodes from the written bytes: stale once the image is restored.
+        cache.note_exec_write(0x2000);
+        cache.insert(0x2000, block_at(0x2000, 2));
+        // A run maps a new page and decodes from it; the restored image does
+        // not have it.
+        cache.insert(0x5000, block_at(0x5000, 2));
+        let dropped = cache.drop_blocks_for_restore(|page| page != 0x5000);
+        assert_eq!(dropped, 2);
+        assert!(cache.lookup(0x1000).is_some(), "baseline code stays hot");
+        assert!(cache.lookup(0x2000).is_none(), "decoded after a write");
+        assert!(
+            cache.lookup(0x5000).is_none(),
+            "decoded from a page the image lacks"
+        );
+        assert_eq!(cache.drop_blocks_for_restore(|_| false), 0, "drained");
     }
 }
