@@ -792,3 +792,62 @@ fn a_registered_value_wider_than_64_bits_is_reported_not_read() {
         ));
     }
 }
+
+/// Once the assertions are refuted, loading more clauses fails at once. The
+/// second enumeration below loads the gates the first one lowered, meets that
+/// refutation before any search, and must still report a complete, empty
+/// enumeration rather than `Unknown`.
+#[test]
+fn eval_detailed_after_a_refuted_load_is_exhausted() {
+    use fission_solver::EvalTermination;
+    let x = SymExpr::new_var("x", 1);
+    let y = SymExpr::new_var("y", 1);
+    let mut solver = Solver::new();
+    solver.assert(SymExpr::Eq(
+        Box::new(x.clone()),
+        Box::new(SymExpr::new_const(1, 1)),
+    ));
+    solver.assert(SymExpr::Eq(
+        Box::new(x.clone()),
+        Box::new(SymExpr::new_const(0, 1)),
+    ));
+    let gates = SymExpr::Xor(
+        Box::new(SymExpr::And(Box::new(x.clone()), Box::new(y.clone()))),
+        Box::new(y),
+    );
+    for round in 0..3 {
+        let report = solver.eval_detailed(&gates, 4);
+        assert!(report.values.is_empty(), "round {round}");
+        assert_eq!(
+            report.termination,
+            EvalTermination::Exhausted,
+            "round {round}"
+        );
+        assert!(!report.base_satisfiable, "round {round}");
+        assert!(solver.last_unknown().is_none(), "round {round}");
+    }
+}
+
+/// An expression that reads an array brings its read-over-write lemmas in,
+/// and the values it enumerates follow them.
+#[test]
+fn eval_detailed_enumerates_an_array_read() {
+    use fission_solver::EvalTermination;
+    let a = SymExpr::new_array_var("a", 8, 8);
+    let i = SymExpr::new_var("i", 8);
+    let store = SymExpr::ArrayStore {
+        array: Box::new(a.clone()),
+        index: Box::new(SymExpr::new_const(3, 8)),
+        value: Box::new(SymExpr::new_const(42, 8)),
+    };
+    let read = SymExpr::ArraySelect {
+        array: Box::new(store),
+        index: Box::new(i.clone()),
+    };
+    let mut solver = Solver::new();
+    solver.assert(SymExpr::Eq(Box::new(i), Box::new(SymExpr::new_const(3, 8))));
+    let report = solver.eval_detailed(&read, 4);
+    assert_eq!(report.values, vec![42]);
+    assert_eq!(report.termination, EvalTermination::Exhausted);
+    assert!(report.base_satisfiable);
+}

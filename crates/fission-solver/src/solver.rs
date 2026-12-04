@@ -1418,29 +1418,11 @@ impl Solver {
                 base_satisfiable: false,
             };
         }
-        // Pending permanent assertions were caught up by the validation above,
-        // so pre-existing persistent unsupported errors stay distinct from
-        // this temporary query.
-        if !self.bv_theory.load_into_sat(&mut self.sat) {
-            let result = self.refuted();
-            if result == SatResult::Unsat {
-                self.last_unknown = None;
-                return EvalReport {
-                    values: Vec::new(),
-                    witnesses: Vec::new(),
-                    termination: EvalTermination::Exhausted,
-                    base_satisfiable: false,
-                };
-            }
-            let reason = UnknownReason::Unsupported(self.bv_theory.unsupported().to_vec());
-            self.last_unknown = Some(reason.clone());
-            return EvalReport {
-                values: Vec::new(),
-                witnesses: Vec::new(),
-                termination: EvalTermination::Unknown(reason),
-                base_satisfiable: false,
-            };
-        }
+        // The validation above caught up pending permanent assertions and
+        // loaded their clauses (`sync_backend`), so pre-existing persistent
+        // unsupported errors stay distinct from this temporary query. A
+        // refuted load needs no branch here: unsatisfiability is sticky and
+        // the search below answers `Unsat`, which reports `Exhausted`.
         if !self.bv_theory.unsupported().is_empty() {
             let reason = UnknownReason::Unsupported(self.bv_theory.unsupported().to_vec());
             self.last_unknown = Some(reason.clone());

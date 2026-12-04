@@ -320,6 +320,33 @@ fn a_variable_seen_in_an_earlier_call_is_still_pure() {
     assert_eq!(aig.lowering_stats().modular_affine_rewrites, 1);
 }
 
+/// A variable id an earlier call lowered at another width is not pure in a
+/// later one either: the pilot declines the form, while a variable lowered
+/// earlier at its own width (the control) still rewrites.
+#[test]
+fn a_variable_an_earlier_call_saw_at_another_width_is_not_pure() {
+    let at = |bits: u32| SymExpr::Var {
+        id: 920_001,
+        name: "x".to_string(),
+        sort: Sort::BitVector(bits),
+    };
+    let form = SymExpr::Add(
+        b(SymExpr::Mul(b(at(8)), b(SymExpr::new_const(3, 8)))),
+        b(SymExpr::new_var("y", 8)),
+    );
+    for (earlier, want) in [(16, 0), (8, 1)] {
+        let mut aig = AigManager::new();
+        let _ = aig.lower_expr(&at(earlier));
+        aig.reset_lowering_stats();
+        let _ = aig.lower_expr(&form);
+        assert_eq!(
+            aig.lowering_stats().modular_affine_rewrites,
+            want,
+            "x first lowered at {earlier} bits"
+        );
+    }
+}
+
 /// A sum of constants is one constant: one rewrite, and its value.
 #[test]
 fn a_sum_of_constants_lowers_to_the_constant() {

@@ -71,7 +71,7 @@ exclude_re = [
 
     # A constant condition's shortcut: without it the SAT path answers the
     # same (the negated constant folds and the solver short-circuits it).
-    'delete match arm SymExpr::Const\{..\} in Solver::is_(true|false)$',
+    'delete match arm SymExpr::Const\{.*\} in Solver::is_(true|false)$',
     # A false assertion or assumption short-circuits to Unsat; without the
     # shortcut the constant lowers to FALSE and the search says Unsat too.
     'replace \|\| with && in Solver::check_sat_inner$',
