@@ -77,9 +77,11 @@ a read one past the end faults (the guard-page trick). Each execution:
 The fuzzer hand-codes no ISA detail. Registers, argument slots, stack
 alignment and the return-address convention come from cspec/SLEIGH-backed
 `ArchInfo`, as in `fission_cli call`. `Harness::build` accepts any ELF whose
-architecture `ArchInfo` supports, and refuses other formats. **x86-64 and
-AArch64 are the targets tested**, each by a planted-bug fixture built from
-the same source. AArch64 needed no harness code: only a fixture. Others need
+architecture `ArchInfo` supports, and refuses other formats. **x86-64, x86-32
+and AArch64 are the targets tested**, each by a planted-bug fixture built
+from the same source. AArch64 needed no harness code, only a fixture.
+x86-32 needed one fix: the function harness's return sentinel must fit the
+guest's pointer width (§12). Others need
 a fixture of their own before being claimed (§11).
 
 Typed arguments beyond integers (structs, a second buffer, a length that
@@ -350,8 +352,9 @@ per-execution hot path:
 3. **Next.**
    - AArch64 ELF behind a planted-bug fixture built from source (done:
      `planted_aarch64.elf`, §12);
-   - x86-32 ELF, then PE, each behind a planted-bug fixture built from
-     source;
+   - x86-32 ELF behind a planted-bug fixture (done: `planted_x86_32.elf`,
+     §12);
+   - PE behind a planted-bug fixture built from source;
    - argv placeholders;
    - a harder fixture (a checksum-gated or word-compared magic) to evaluate
      mutation apart from cmp-log;
@@ -443,6 +446,32 @@ execs`). gcc drops the `checksum` call in `_start`, whose result is masked
 with `& 0`; clang keeps it, and that loop runs over the bytes read (seen in
 the disassembly).
 
+**x86-32, MEASURED.** `planted_x86_32.elf` is the same `planted.c`, built
+by the same gcc with `-m32` (`build.sh`). `parse` is cdecl, so both of its
+arguments are on the stack: this fixture also tests stack-argument
+placement. Writing it found a harness bug. The first return-sentinel
+candidate, `0x7FF0_F155_0000`, does not fit a 4-byte pointer. Written
+truncated to `0xF155_0000`, it sent `parse` back to an address the harness
+was not waiting at. Every execution ended as an `undecodable_instruction`
+crash at `0xf1550000`. The harness now skips candidates wider than the
+guest's pointer. `Emulator::set_call_frame` now refuses a return address
+that does not fit, instead of truncating it.
+
+Same command and seeds as the tables above:
+
+| Harness | Mode | Budget | Seeds that found it | Executions to the crash |
+|---|---|---|---|---|
+| function (`--name parse`) | coverage + cmp-log | 20,000 | 20/20 | 144 on every seed |
+| whole program (`--stdin`) | coverage + cmp-log | 20,000 | 20/20 | 192 on every seed |
+| function | coverage, `--no-cmplog` | 20,000 | 3/20 | 16,457; 16,994; 18,158 |
+| whole program | coverage, `--no-cmplog` | 20,000 | 3/20 | 16,457; 16,994; 18,158 |
+| both | seeds only or uniform random | 20,000 | 0/20 | — |
+
+Execs/s, same command and machine as the AArch64 table, 3 runs: function
+harness 234,600 – 236,600; whole program 39,100 – 42,700. With `--feedback
+none --no-cmplog` the whole program retires 24 instructions per execution.
+As on x86-64, gcc drops the `checksum` call.
+
 **MEASURED binary size** (`cargo build -p fission-cli --release --locked`,
 with and without `--features fuzz`, same tree):
 
@@ -465,8 +494,8 @@ with and without `--features fuzz`, same tree):
 - **Run-time resources.** The fuzzer lifts with the compiled `.sla` under
   `utils/sleigh-specs/`, resolved through `PathConfig`
   (`--resource-root`). It adds no resource paths. Its test fixtures
-  `planted_x64.elf` (9 KiB) and `planted_aarch64.elf` (1.4 KiB) are
-  checked-in binaries, rebuilt from `testdata/src/planted.c` by `build.sh`.
+  `planted_x64.elf` (9 KiB), `planted_x86_32.elf` (8.6 KiB) and
+  `planted_aarch64.elf` (1.4 KiB) are checked-in binaries, rebuilt from `testdata/src/planted.c` by `build.sh`.
 
 - **Translation blocks vs CFG edges.** Block boundaries split basic blocks
   every 8 instructions. That adds edges; that it never loses path
