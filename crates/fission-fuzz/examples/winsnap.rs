@@ -9,8 +9,20 @@
 //! `--module NAME` (repeatable) adds more target modules whose mutual
 //! imports stay native; the anchor is always one. All numbers are printed as
 //! JSON on stdout so a run can be compared with another.
+//!
+//! `--minidump FILE` starts from a user-mode minidump (`cdb`'s `.dump /ma`,
+//! `procdump -ma`, `MiniDumpWriteDump`) in place of `--snapshot`. It takes
+//! the thread's `EIP` and stack as the call; `--thread ID` picks the thread,
+//! `--entry ADDR` and `--arg ADDR_OR_VALUE` (repeatable) override the call,
+//! and `--filespec ADDR` is the address of the ANSI path of the file the
+//! parser opens (hex, as the debugger prints it).
+//!
+//! `--files DIR` makes the files in DIR visible to the target, DLLs included:
+//! a `LoadLibrary` of one of them maps it into the process. `--no-dllmain`
+//! skips the entry point of those DLLs.
 use fission_fuzz::coverage::GlobalCoverage;
 use fission_fuzz::harness::ExecStatus;
+use fission_fuzz::minidump::{MinidumpOptions, snapshot_from_minidump};
 use fission_fuzz::mutate::havoc;
 use fission_fuzz::rng::Rng;
 use fission_fuzz::winsnap::{SnapImage, WinSnapHarness, WinSnapOptions};
@@ -37,7 +49,6 @@ fn describe(s: &ExecStatus) -> String {
 fn main() -> anyhow::Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mode = args.first().map(String::as_str).unwrap_or("");
-    let snap = PathBuf::from(opt(&args, "--snapshot").expect("--snapshot"));
     let anchor = PathBuf::from(opt(&args, "--anchor").expect("--anchor"));
     let modules: Vec<String> = args
         .windows(2)
@@ -57,7 +68,27 @@ fn main() -> anyhow::Result<()> {
     let max_inst: u64 = opt(&args, "--max-inst").map_or(5_000_000, |s| s.parse().unwrap());
 
     let t0 = Instant::now();
-    let image = SnapImage::load(&snap)?;
+    let image = if let Some(dump) = opt(&args, "--minidump") {
+        let hex = |s: String| u32::from_str_radix(s.trim_start_matches("0x"), 16).expect("hex");
+        let call_args: Vec<u32> = args
+            .windows(2)
+            .filter(|w| w[0] == "--arg")
+            .map(|w| hex(w[1].clone()))
+            .collect();
+        snapshot_from_minidump(
+            &std::fs::read(&dump)?,
+            &MinidumpOptions {
+                thread_id: opt(&args, "--thread").map(|s| s.parse().expect("--thread ID")),
+                entry: opt(&args, "--entry").map(hex),
+                args: (!call_args.is_empty()).then_some(call_args),
+                filespec_path: opt(&args, "--filespec").map_or(0, hex),
+            },
+        )?
+    } else {
+        SnapImage::load(&PathBuf::from(
+            opt(&args, "--snapshot").expect("--snapshot or --minidump"),
+        ))?
+    };
     let load_s = t0.elapsed().as_secs_f64();
     let t1 = Instant::now();
     let mut h = WinSnapHarness::build(
@@ -67,6 +98,7 @@ fn main() -> anyhow::Result<()> {
             max_inst_per_exec: max_inst,
             target_modules: modules,
             files,
+            skip_dll_main: args.iter().any(|a| a == "--no-dllmain"),
             ..WinSnapOptions::default()
         },
     )?;
@@ -93,6 +125,11 @@ fn main() -> anyhow::Result<()> {
                 "fault": h.fault_summary(),
                 "error": h.last_error,
                 "apis": h.apis_seen(),
+                "loaded_modules": h
+                    .loaded_modules()
+                    .iter()
+                    .map(|m| format!("{} @0x{:x}+0x{:x}", m.name, m.base, m.size))
+                    .collect::<Vec<_>>(),
             });
             println!("{}", serde_json::to_string_pretty(&out)?);
         }
@@ -196,7 +233,9 @@ fn main() -> anyhow::Result<()> {
             });
             println!("{}", serde_json::to_string_pretty(&out)?);
         }
-        _ => eprintln!("usage: winsnap replay|bench|fuzz --snapshot S --anchor DLL ..."),
+        _ => eprintln!(
+            "usage: winsnap replay|bench|fuzz (--snapshot S | --minidump D) --anchor DLL ..."
+        ),
     }
     Ok(())
 }

@@ -22,6 +22,11 @@
 //!   Win32 surface the parser uses. Nothing here reaches `ntdll`, the WoW64
 //!   transition or a syscall; a process-wide state the snapshot froze (TLS
 //!   slots, the SEH chain, the TEB) is read from the snapshot's own memory.
+//! - **A DLL the target loads at run time is mapped from its file**
+//!   (`LoadLibrary` on a file among [`WinSnapOptions::files`]): sections,
+//!   relocations, imports and exports are done by [`crate::winpe`], and
+//!   its `DllMain` runs. The snapshot can start from the capture tool's
+//!   file or from a user-mode minidump ([`crate::minidump`]).
 //! - **An API nobody modelled stops the run** (`EmulatorStop`), never
 //!   "returns 0": an unknown is reported as an unknown.
 //! - **The heap is a page heap.** Every allocation sits at the end of its own
@@ -35,6 +40,7 @@
 
 use crate::coverage::EdgeObserver;
 use crate::harness::{CrashKind, CrashSignature, ExecStatus};
+use crate::winpe::{Export, ImportRef, PAGE as PE_PAGE, PeImage, find_export, parse_forwarder};
 use anyhow::{Context, Result, bail};
 use fission_emulator::pcode::page_map::{AccessKind, prot};
 use fission_emulator::sym::ConcolicPathState;
@@ -186,6 +192,44 @@ impl SnapImage {
         })
     }
 
+    /// A snapshot assembled from parts rather than read from an `FSNP` file
+    /// (see [`crate::minidump`]). `regions` are `(base, Win32 PAGE_* protect,
+    /// bytes)`; the bytes are kept in the order given.
+    pub fn from_parts(
+        fs_base: u32,
+        entry: u32,
+        mut args: Vec<u32>,
+        filespec_path: u32,
+        modules: Vec<SnapModule>,
+        regions: Vec<(u32, u32, Vec<u8>)>,
+    ) -> Self {
+        args.truncate(4);
+        let mut data = Vec::new();
+        let regions = regions
+            .into_iter()
+            .map(|(base, protect, bytes)| {
+                let region = SnapRegion {
+                    base,
+                    size: bytes.len() as u32,
+                    protect,
+                    offset: data.len(),
+                };
+                data.extend_from_slice(&bytes);
+                region
+            })
+            .collect();
+        Self {
+            fs_base,
+            entry,
+            args,
+            filespec_path,
+            modules,
+            aliases: Vec::new(),
+            regions,
+            data,
+        }
+    }
+
     pub fn load(path: &Path) -> Result<Self> {
         Self::parse(std::fs::read(path).with_context(|| format!("reading {}", path.display()))?)
     }
@@ -264,6 +308,19 @@ fn cstr(emu: &mut Emulator, addr: u64, max: usize) -> Result<String> {
     Ok(String::from_utf8_lossy(&out).into_owned())
 }
 
+fn wstr(emu: &mut Emulator, addr: u64, max: usize) -> Result<String> {
+    let mut units = Vec::new();
+    for i in 0..max as u64 {
+        let b = rd(emu, addr + 2 * i, 2)?;
+        let u = u16::from_le_bytes([b[0], b[1]]);
+        if u == 0 {
+            break;
+        }
+        units.push(u);
+    }
+    Ok(String::from_utf16_lossy(&units))
+}
+
 fn arg(emu: &mut Emulator, i: usize) -> Result<u32> {
     Ok(emu.read_arg(i)? as u32)
 }
@@ -313,6 +370,15 @@ struct Shared {
     /// Moveable-memory handles that predate the snapshot, which this model
     /// cannot see into: `(handle, locked pointer, size)`.
     aliases: Vec<(u32, u32, u32)>,
+    /// The target modules (lower-case file names): the snapshot's modules
+    /// whose code runs, and so the ones `GetProcAddress` answers from their
+    /// real export tables. Every other snapshot module is a system DLL.
+    targets: Vec<String>,
+    /// Run each `LoadLibrary`'d DLL's entry point (`DllMain`).
+    run_dll_main: bool,
+    /// Parsed `static_files` that are PE images, by index. Parsing is a pure
+    /// function of the file, so it is cached outside the checkpoint.
+    pes: Mutex<BTreeMap<usize, Arc<PeImage>>>,
 }
 
 /// The Win32 model: this crate's handlers first, a few of the emulator's own
@@ -326,7 +392,6 @@ pub struct SnapOs {
 /// each pops. Anything not here and not in [`SnapOs::handle`] stops the run.
 const DELEGATED: &[(&str, u32)] = &[
     ("GetProcAddress", 8),
-    ("LoadLibraryA", 4),
     ("MultiByteToWideChar", 24),
     ("WideCharToMultiByte", 32),
     ("lstrlenA", 4),
@@ -791,6 +856,44 @@ impl SnapOs {
                 let t = rd32(emu, teb + 0x24)?;
                 ret(emu, t, 0)?
             }
+            // ---- run-time DLL loading
+            "LoadLibraryA" | "LoadLibraryExA" | "LoadLibraryW" | "LoadLibraryExW" => {
+                let p = u64::from(arg(emu, 0)?);
+                let file = if name.ends_with('W') {
+                    wstr(emu, p, 260)?
+                } else {
+                    cstr(emu, p, 260)?
+                };
+                // The `Ex` forms take two more arguments (a reserved handle
+                // and flags).
+                let pop = if name.contains("Ex") { 12 } else { 4 };
+                self.load_library(emu, &file, pop)?
+            }
+            "GetProcAddress" => {
+                let (module, what) = (arg(emu, 0)?, arg(emu, 1)?);
+                // A module whose code runs here answers from its own export
+                // table. Anything else (a system DLL) keeps the emulator's
+                // answer: a trampoline for the API of that name.
+                if !self.runs_here(module) {
+                    return Ok(None);
+                }
+                let found = if what < 0x1_0000 {
+                    self.export_at(emu, module, ImportRef::Ordinal(what as u16), 0)?
+                } else {
+                    let n = cstr(emu, u64::from(what), 256)?;
+                    self.export_at(emu, module, ImportRef::Name(&n), 0)?
+                };
+                match found {
+                    Some(addr) => {
+                        emu.win_last_error = 0;
+                        ret(emu, addr, 8)?
+                    }
+                    None => {
+                        emu.win_last_error = 127; // ERROR_PROC_NOT_FOUND
+                        ret(emu, 0, 8)?
+                    }
+                }
+            }
             "GetModuleHandleA" => {
                 let p = arg(emu, 0)?;
                 let base = if p == 0 {
@@ -1020,13 +1123,370 @@ impl SnapOs {
     }
 
     fn module_base(&self, name: &str) -> Option<u32> {
-        self.shared
+        let key = module_key(name);
+        let snapshot = self
+            .shared
             .modules
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .iter()
-            .find(|m| m.name.eq_ignore_ascii_case(name))
+            .find(|m| module_key(&m.name) == key)
+            .map(|m| m.base);
+        snapshot.or_else(|| {
+            self.shared
+                .state
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .loaded
+                .iter()
+                .find(|m| module_key(&m.name) == key)
+                .map(|m| m.base)
+        })
+    }
+}
+
+// ---------------------------------------------------- run-time DLL loading
+
+/// The DLLs every Windows machine has and that the OS model answers for: a
+/// `LoadLibrary` of one succeeds even though the snapshot does not list it
+/// (the emulator answers `GetProcAddress` on it with a trampoline per API).
+/// The handle is a fake one, derived from the position here.
+const SYSTEM_DLLS: &[&str] = &[
+    "kernel32.dll",
+    "kernelbase.dll",
+    "ntdll.dll",
+    "user32.dll",
+    "gdi32.dll",
+    "advapi32.dll",
+    "msvcrt.dll",
+    "ole32.dll",
+    "oleaut32.dll",
+    "shell32.dll",
+    "shlwapi.dll",
+    "comctl32.dll",
+    "comdlg32.dll",
+    "version.dll",
+    "winmm.dll",
+    "ws2_32.dll",
+    "imm32.dll",
+];
+
+/// A module name as the loader compares it: base name, lower case, `.dll`
+/// appended when there is no extension.
+fn module_key(name: &str) -> String {
+    let base = name.rsplit(['\\', '/']).next().unwrap_or(name);
+    let mut key = base.to_ascii_lowercase();
+    if !key.contains('.') {
+        key.push_str(".dll");
+    }
+    key
+}
+
+/// How deep a chain of DLLs importing DLLs (or forwarding exports) may go.
+const MAX_LOAD_DEPTH: usize = 8;
+
+impl SnapOs {
+    /// Whether the code of the module at `base` runs in this emulator: a
+    /// target module of the snapshot, or a DLL this execution mapped.
+    fn runs_here(&self, base: u32) -> bool {
+        let target = self
+            .shared
+            .modules
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .any(|m| m.base == base && self.shared.targets.contains(&module_key(&m.name)));
+        target
+            || self
+                .shared
+                .state
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .loaded
+                .iter()
+                .any(|m| m.base == base)
+    }
+
+    /// The file `name` names among the files the process can see: a bare
+    /// name is looked up beside the anchor, as Windows looks beside the
+    /// executable first.
+    fn find_file(&self, name: &str) -> Option<usize> {
+        let normal = name.to_ascii_lowercase().replace('/', "\\");
+        let full = if normal.contains('\\') {
+            normal
+        } else {
+            self.shared
+                .static_files
+                .first()
+                .and_then(|f| f.0.rsplit_once('\\'))
+                .map(|(dir, _)| format!("{dir}\\{}", module_key(&normal)))
+                .unwrap_or_else(|| module_key(&normal))
+        };
+        self.shared.static_files.iter().position(|f| f.0 == full)
+    }
+
+    /// `static_files[index]`, parsed as a PE image (cached).
+    fn pe_image(&self, index: usize) -> Result<Arc<PeImage>> {
+        let mut cache = self.shared.pes.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(pe) = cache.get(&index) {
+            return Ok(Arc::clone(pe));
+        }
+        let (path, bytes) = &self.shared.static_files[index];
+        let pe = Arc::new(
+            PeImage::parse(bytes.clone()).with_context(|| format!("cannot map {path} as a DLL"))?,
+        );
+        cache.insert(index, Arc::clone(&pe));
+        Ok(pe)
+    }
+
+    /// The base of a module whose code runs here, by name: a target module
+    /// of the snapshot, a DLL already mapped, or (loading it now) a file the
+    /// process can see. `None` for anything else, which is a system DLL.
+    fn module_for(
+        &self,
+        emu: &mut Emulator,
+        dll: &str,
+        depth: usize,
+        in_progress: &mut Vec<usize>,
+    ) -> Result<Option<u32>> {
+        let key = module_key(dll);
+        let known = self
+            .shared
+            .modules
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .find(|m| module_key(&m.name) == key && self.shared.targets.contains(&key))
             .map(|m| m.base)
+            .or_else(|| {
+                self.shared
+                    .state
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .loaded
+                    .iter()
+                    .find(|m| module_key(&m.name) == key)
+                    .map(|m| m.base)
+            });
+        if known.is_some() {
+            return Ok(known);
+        }
+        match self.find_file(dll) {
+            Some(index) => Ok(Some(self.map_file(emu, index, depth, in_progress)?.0)),
+            None => Ok(None),
+        }
+    }
+
+    /// The address of `what` in the module mapped at `base`, following
+    /// forwarders. `None`: the module has no such export.
+    fn export_at(
+        &self,
+        emu: &mut Emulator,
+        base: u32,
+        what: ImportRef,
+        depth: usize,
+    ) -> Result<Option<u32>> {
+        if depth > MAX_LOAD_DEPTH {
+            bail!("export forwarding is deeper than {MAX_LOAD_DEPTH} modules");
+        }
+        let found = find_export(&mut |a, n| rd(emu, u64::from(a), n), base, what)?;
+        match found {
+            None => Ok(None),
+            Some(Export::Address(a)) => Ok(Some(a)),
+            Some(Export::Forward(f)) => {
+                let Some((dll, target)) = parse_forwarder(&f) else {
+                    bail!("export forwarder \"{f}\" is not DLL.Name or DLL.#ordinal");
+                };
+                self.resolve_export(
+                    emu,
+                    &format!("{dll}.dll"),
+                    target.into(),
+                    depth + 1,
+                    &mut Vec::new(),
+                )
+            }
+        }
+    }
+
+    /// What an import of `what` from `dll` is bound to: the address of the
+    /// real export when the DLL's code runs here, a trampoline to the OS
+    /// model when it is a system DLL.
+    fn resolve_export(
+        &self,
+        emu: &mut Emulator,
+        dll: &str,
+        what: ImportRef,
+        depth: usize,
+        in_progress: &mut Vec<usize>,
+    ) -> Result<Option<u32>> {
+        match self.module_for(emu, dll, depth, in_progress)? {
+            None => Ok(Some(self.inner.import_stub(&what.stub_name()) as u32)),
+            Some(base) => self.export_at(emu, base, what, depth),
+        }
+    }
+
+    /// Map `static_files[index]` into the process: pick an address, lay the
+    /// sections out, relocate, bind its imports, set the page protections.
+    /// Returns the base and the entry point's address (0 when it has none).
+    /// A DLL already mapped is returned as it is.
+    fn map_file(
+        &self,
+        emu: &mut Emulator,
+        index: usize,
+        depth: usize,
+        in_progress: &mut Vec<usize>,
+    ) -> Result<(u32, u32)> {
+        let path = self.shared.static_files[index].0.clone();
+        if let Some(m) = self
+            .shared
+            .state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .loaded
+            .iter()
+            .find(|m| m.path == path)
+        {
+            return Ok((m.base, 0));
+        }
+        if depth > MAX_LOAD_DEPTH {
+            bail!("DLLs import each other more than {MAX_LOAD_DEPTH} deep at {path}");
+        }
+        if in_progress.contains(&index) {
+            bail!("{path} is part of an import cycle, which this loader does not model");
+        }
+        let pe = self.pe_image(index)?;
+        if pe.has_tls() {
+            bail!(
+                "cannot map {path}: it has a TLS directory (thread-local storage is not modelled)"
+            );
+        }
+        let size = u64::from(pe.size_of_image);
+        let preferred = pe.image_base;
+        let free = preferred >= 0x1_0000
+            && u64::from(preferred) + size <= 0x7FFE_0000
+            && (0..size)
+                .step_by(PE_PAGE as usize)
+                .all(|off| !emu.state.page_map.is_mapped(u64::from(preferred) + off));
+        let base = if free {
+            emu.state.page_map.map_region(
+                u64::from(preferred),
+                size,
+                prot::READ | prot::WRITE,
+                true,
+            );
+            preferred
+        } else {
+            let b = emu.state.page_map.mmap_anon(size, prot::READ | prot::WRITE);
+            if b == 0 || b + size > 0xFFFF_0000 {
+                bail!("no room to map {path} ({size:#x} bytes)");
+            }
+            b as u32
+        };
+        let mapped = (|| -> Result<()> {
+            let mut image = pe.layout();
+            pe.relocate(&mut image, base)
+                .with_context(|| format!("cannot map {path} at 0x{base:x}"))?;
+            in_progress.push(index);
+            let linked = pe.link_imports(&mut image, &mut |dll, what| {
+                self.resolve_export(emu, dll, what, depth + 1, in_progress)?
+                    .with_context(|| {
+                        format!(
+                            "{path} imports {} from {dll}, which does not export it",
+                            what.stub_name()
+                        )
+                    })
+            });
+            in_progress.pop();
+            linked.with_context(|| format!("cannot link {path}"))?;
+            wr_loader(emu, u64::from(base), &image)?;
+            for (rva, len, protect) in pe.protections() {
+                emu.state.page_map.mprotect(
+                    u64::from(base) + u64::from(rva),
+                    u64::from(len),
+                    emu_prot(protect),
+                );
+            }
+            Ok(())
+        })();
+        if let Err(e) = mapped {
+            emu.state.page_map.unmap_region(u64::from(base), size);
+            return Err(e);
+        }
+        let name = path.rsplit('\\').next().unwrap_or(&path).to_string();
+        self.shared
+            .state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .loaded
+            .push(SnapModule {
+                name,
+                path,
+                base,
+                size: pe.size_of_image,
+            });
+        let entry = if pe.is_dll && pe.entry_rva != 0 {
+            base.wrapping_add(pe.entry_rva)
+        } else {
+            0
+        };
+        Ok((base, entry))
+    }
+
+    /// `LoadLibrary*`: a module the process has, a file it can see (mapped
+    /// now, its entry point called), a system DLL, or a failure.
+    fn load_library(&self, emu: &mut Emulator, file: &str, pop: u32) -> Result<HleResult> {
+        let key = module_key(file);
+        if let Some(base) = self.module_base(&key) {
+            return ret(emu, base, pop);
+        }
+        if let Some(index) = self.find_file(file) {
+            let (base, entry) = self.map_file(emu, index, 0, &mut Vec::new())?;
+            emu.win_last_error = 0;
+            if entry == 0 || !self.shared.run_dll_main {
+                return ret(emu, base, pop);
+            }
+            return self.enter_dll_main(emu, base, entry);
+        }
+        if let Some(i) = SYSTEM_DLLS.iter().position(|d| *d == key) {
+            return ret(emu, 0x7F00_0000 + 0x1_0000 * i as u32, pop);
+        }
+        emu.win_last_error = 126; // ERROR_MOD_NOT_FOUND
+        ret(emu, 0, pop)
+    }
+
+    /// Continue `LoadLibraryA` in guest code that calls
+    /// `DllMain(base, DLL_PROCESS_ATTACH, NULL)` first and then returns the
+    /// module handle to `LoadLibrary`'s caller (NULL when `DllMain` returns
+    /// FALSE; the image stays mapped). The stack is exactly as the call to
+    /// `LoadLibrary` left it, so the thunk's `ret 4` is that call's return.
+    fn enter_dll_main(&self, emu: &mut Emulator, base: u32, entry: u32) -> Result<HleResult> {
+        let mut code = Vec::with_capacity(32);
+        code.push(0xB8); // mov eax, entry
+        code.extend_from_slice(&entry.to_le_bytes());
+        code.extend_from_slice(&[0x68, 0, 0, 0, 0]); // push 0   (lpvReserved)
+        code.extend_from_slice(&[0x6A, 0x01]); // push 1          (DLL_PROCESS_ATTACH)
+        code.push(0x68); // push base                                (hinstDLL)
+        code.extend_from_slice(&base.to_le_bytes());
+        code.extend_from_slice(&[0xFF, 0xD0]); // call eax         (stdcall: callee pops 12)
+        code.extend_from_slice(&[0x85, 0xC0]); // test eax, eax
+        code.extend_from_slice(&[0x74, 0x08]); // jz fail
+        code.push(0xB8); // mov eax, base
+        code.extend_from_slice(&base.to_le_bytes());
+        code.extend_from_slice(&[0xC2, 0x04, 0x00]); // ret 4
+        code.extend_from_slice(&[0x31, 0xC0]); // fail: xor eax, eax
+        code.extend_from_slice(&[0xC2, 0x04, 0x00]); // ret 4
+        let page = emu
+            .state
+            .page_map
+            .mmap_anon(u64::from(PE_PAGE), prot::READ | prot::WRITE);
+        if page == 0 {
+            bail!("no room for the DllMain thunk");
+        }
+        wr_loader(emu, page, &code)?;
+        emu.state
+            .page_map
+            .mprotect(page, u64::from(PE_PAGE), emu_prot(0x20));
+        Ok(HleResult::JumpTo(page))
     }
 }
 
@@ -1268,7 +1728,16 @@ pub struct WinSnapOptions {
     /// Read-only files the target may open besides its input, by base name:
     /// the configuration and data files that sit beside it on the real
     /// machine. A file not listed here does not exist.
+    ///
+    /// `LoadLibrary` finds a DLL here too: a PE file among `files` is mapped
+    /// into the process when the target asks for it by name, and a name that
+    /// is neither here, nor in the snapshot, nor a system DLL fails to load
+    /// (`ERROR_MOD_NOT_FOUND`), as it would on a machine without the file.
     pub files: Vec<(String, Vec<u8>)>,
+    /// Do not call the entry point of a DLL that `LoadLibrary` maps. The
+    /// default runs it, as Windows does; a `DllMain` that reaches an API this
+    /// model lacks stops the run, and this is the way past that.
+    pub skip_dll_main: bool,
 }
 
 impl Default for WinSnapOptions {
@@ -1278,6 +1747,7 @@ impl Default for WinSnapOptions {
             target_modules: Vec::new(),
             map_size_log2: 16,
             files: Vec::new(),
+            skip_dll_main: false,
         }
     }
 }
@@ -1350,6 +1820,11 @@ impl WinSnapHarness {
             .with_context(|| format!("unsupported architecture: {lang_id}"))?;
         let iat_slots: Vec<u64> = binary.inner().iat_symbols.keys().copied().collect();
         let image_base = binary.inner().image_base;
+        let mut targets = opts.target_modules.clone();
+        if !targets.iter().any(|t| t.eq_ignore_ascii_case(&anchor_name)) {
+            targets.push(anchor_name.clone());
+        }
+        let keep: Vec<String> = targets.iter().map(|t| t.to_ascii_lowercase()).collect();
         let os = Arc::new(SnapOs {
             inner: WindowsEnv::new(),
             shared: Arc::new(Shared {
@@ -1358,6 +1833,9 @@ impl WinSnapHarness {
                 input_path: Mutex::new(String::new()),
                 modules: Mutex::new(snapshot.modules.clone()),
                 aliases: snapshot.aliases.clone(),
+                targets: keep.clone(),
+                run_dll_main: !opts.skip_dll_main,
+                pes: Mutex::new(BTreeMap::new()),
                 static_files: {
                     let dir = anchor_mod
                         .path
@@ -1389,11 +1867,6 @@ impl WinSnapHarness {
                 wr_loader(&mut emu, u64::from(at), orig)?;
             }
         }
-        let mut targets = opts.target_modules.clone();
-        if !targets.iter().any(|t| t.eq_ignore_ascii_case(&anchor_name)) {
-            targets.push(anchor_name.clone());
-        }
-        let keep: Vec<String> = targets.iter().map(|t| t.to_ascii_lowercase()).collect();
         for t in &targets {
             let m = snapshot
                 .module(t)

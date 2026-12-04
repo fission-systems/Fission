@@ -22,7 +22,9 @@ fn harness(plugin: Option<Vec<u8>>) -> WinSnapHarness {
     let image = SnapImage::parse(fsnp(&world())).expect("the test snapshot parses");
     let opts = WinSnapOptions {
         target_modules: vec!["winsnap_rt.dll".into()],
-        files: plugin.map(|b| vec![(PLUGIN.to_string(), b)]).unwrap_or_default(),
+        files: plugin
+            .map(|b| vec![(PLUGIN.to_string(), b)])
+            .unwrap_or_default(),
         ..WinSnapOptions::default()
     };
     WinSnapHarness::build(&image, &fixture_path("winsnap_host.exe"), &opts)
@@ -63,7 +65,12 @@ fn a_plugin_is_mapped_relocated_linked_and_called() {
         let mut input = vec![b'P'];
         input.extend_from_slice(body);
         let (status, ret) = run(&mut h, &input);
-        assert_eq!(status, ExecStatus::Ok, "input {input:?}: {:?}", h.last_error);
+        assert_eq!(
+            status,
+            ExecStatus::Ok,
+            "input {input:?}: {:?}",
+            h.last_error
+        );
         assert_eq!(ret, Some(expected_p(body)), "input {input:?}");
     }
 }
@@ -73,7 +80,10 @@ fn a_bug_inside_the_mapped_plugin_is_a_fault_in_the_plugin() {
     let mut h = harness(Some(fixture(PLUGIN)));
     let (status, _) = run(&mut h, b"PBOOM");
     let ExecStatus::Crash(sig) = status else {
-        panic!("expected the planted write to fault, got {status:?} ({:?})", h.last_error);
+        panic!(
+            "expected the planted write to fault, got {status:?} ({:?})",
+            h.last_error
+        );
     };
     assert_eq!(sig.kind, CrashKind::MemoryFault);
     let plug = h
@@ -93,7 +103,11 @@ fn a_bug_inside_the_mapped_plugin_is_a_fault_in_the_plugin() {
         plug.size
     );
     // A heap block ends at its page's end, so one byte past it is unmapped.
-    assert!(h.fault_summary().unwrap().contains("write"), "{:?}", h.fault_summary());
+    assert!(
+        h.fault_summary().unwrap().contains("write"),
+        "{:?}",
+        h.fault_summary()
+    );
 }
 
 #[test]
@@ -103,10 +117,16 @@ fn each_execution_starts_without_the_last_one_s_modules() {
     let bases: Vec<u32> = h.loaded_modules().iter().map(|m| m.base).collect();
     assert_eq!(bases.len(), 1, "one dynamic module after the first run");
     assert_eq!(run(&mut h, b"Hx").0, ExecStatus::Ok);
-    assert!(h.loaded_modules().is_empty(), "a run that loads nothing lists nothing");
+    assert!(
+        h.loaded_modules().is_empty(),
+        "a run that loads nothing lists nothing"
+    );
     assert_eq!(run(&mut h, b"Pab"), first, "replay is deterministic");
     let again: Vec<u32> = h.loaded_modules().iter().map(|m| m.base).collect();
-    assert_eq!(bases, again, "the same input maps the plugin at the same base");
+    assert_eq!(
+        bases, again,
+        "the same input maps the plugin at the same base"
+    );
 }
 
 #[test]

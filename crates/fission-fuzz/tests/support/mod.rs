@@ -142,7 +142,10 @@ pub struct World {
 pub fn world() -> World {
     let host = Pe::parse(&fixture("winsnap_host.exe"));
     let rt = Pe::parse(&fixture("winsnap_rt.dll"));
-    assert_eq!(host.image_base, HOST_BASE, "the fixture is linked to its base");
+    assert_eq!(
+        host.image_base, HOST_BASE,
+        "the fixture is linked to its base"
+    );
     assert_eq!(rt.image_base, RT_BASE);
     let mut regions = host.regions_at_link_base();
     regions.extend(rt.regions_at_link_base());
@@ -218,6 +221,213 @@ pub fn fsnp(w: &World) -> Vec<u8> {
     }
     for r in &w.regions {
         d.extend_from_slice(&r.bytes);
+    }
+    d
+}
+
+// ------------------------------------------------------------- minidump
+
+pub const STACK_BASE: u32 = 0x00F0_0000;
+pub const STACK_SIZE: u32 = 0x1_0000;
+/// Where the dumped thread's `ESP` points: `[ret][arg0][arg1]...`.
+pub const DUMP_ESP: u32 = STACK_BASE + STACK_SIZE - 0x100;
+pub const DUMP_EAX: u32 = 0xAAAA_0001;
+
+/// What a dump writer emits, so one test can ask for each tool's habits.
+#[derive(Clone, Copy)]
+pub struct DumpShape {
+    /// `Memory64List` (`.dump /ma`, `MiniDumpWithFullMemory`) instead of a
+    /// `MemoryList` of the same runs.
+    pub memory64: bool,
+    /// A `MemoryInfoList` carrying each page's protection.
+    pub memory_info: bool,
+    /// `SystemInfoStream.ProcessorArchitecture`: 0 x86, 9 AMD64.
+    pub arch: u16,
+}
+
+impl DumpShape {
+    pub const FULL: DumpShape = DumpShape {
+        memory64: true,
+        memory_info: true,
+        arch: 0,
+    };
+}
+
+/// The dumped process: `world()` plus a stack with the call frame the
+/// capture moment had (`ret`, then the path argument).
+pub fn dump_world() -> World {
+    let mut w = world();
+    let mut stack = vec![0u8; STACK_SIZE as usize];
+    let at = (DUMP_ESP - STACK_BASE) as usize;
+    stack[at..at + 4].copy_from_slice(&0x0040_1234u32.to_le_bytes()); // return address
+    stack[at + 4..at + 8].copy_from_slice(&PATH_ADDR.to_le_bytes()); // arg 0
+    w.regions.push(Region {
+        base: STACK_BASE,
+        protect: 0x04,
+        bytes: stack,
+    });
+    w
+}
+
+/// A user-mode minidump of `w`, laid out as `minidumpapiset.h` describes it:
+/// header, then streams, then memory. `tid` names the one thread.
+pub fn minidump(w: &World, shape: DumpShape, tid: u32) -> Vec<u8> {
+    fn put32(d: &mut Vec<u8>, v: u32) {
+        d.extend_from_slice(&v.to_le_bytes());
+    }
+    fn put64(d: &mut Vec<u8>, v: u64) {
+        d.extend_from_slice(&v.to_le_bytes());
+    }
+    fn at32(d: &mut [u8], at: usize, v: u32) {
+        d[at..at + 4].copy_from_slice(&v.to_le_bytes());
+    }
+    let nstreams = 4 + usize::from(shape.memory_info);
+    let mut d = Vec::new();
+    // MINIDUMP_HEADER (32 bytes)
+    put32(&mut d, 0x504D_444D);
+    put32(&mut d, 0xA793);
+    put32(&mut d, nstreams as u32);
+    put32(&mut d, 32); // StreamDirectoryRva
+    put32(&mut d, 0);
+    put32(&mut d, 0);
+    put64(&mut d, 0);
+    // The directory is filled in once the streams exist.
+    let dir_at = d.len();
+    d.resize(dir_at + 12 * nstreams, 0);
+    let mut entries: Vec<(u32, u32, u32)> = Vec::new();
+    let mut stream = |d: &mut Vec<u8>, kind: u32, body: Vec<u8>| {
+        while d.len() % 4 != 0 {
+            d.push(0);
+        }
+        entries.push((kind, body.len() as u32, d.len() as u32));
+        d.extend_from_slice(&body);
+    };
+
+    // SystemInfoStream (56 bytes; only the architecture matters)
+    let mut sys = vec![0u8; 56];
+    sys[0..2].copy_from_slice(&shape.arch.to_le_bytes());
+    stream(&mut d, 7, sys);
+
+    // ModuleListStream: names are MINIDUMP_STRINGs placed first.
+    let mut name_rvas = Vec::new();
+    for m in &w.modules {
+        while d.len() % 4 != 0 {
+            d.push(0);
+        }
+        name_rvas.push(d.len() as u32);
+        let units: Vec<u16> = m.path.encode_utf16().collect();
+        put32(&mut d, (units.len() * 2) as u32);
+        for u in units {
+            d.extend_from_slice(&u.to_le_bytes());
+        }
+        d.extend_from_slice(&[0, 0]);
+    }
+    let mut mods = Vec::new();
+    put32(&mut mods, w.modules.len() as u32);
+    for (m, name) in w.modules.iter().zip(&name_rvas) {
+        let mut e = vec![0u8; 108];
+        e[0..8].copy_from_slice(&u64::from(m.base).to_le_bytes());
+        e[8..12].copy_from_slice(&m.size.to_le_bytes());
+        e[20..24].copy_from_slice(&name.to_le_bytes());
+        mods.extend_from_slice(&e);
+    }
+    stream(&mut d, 4, mods);
+
+    // ThreadListStream: one thread; its x86 CONTEXT (716 bytes) comes first.
+    let mut ctx = vec![0u8; 716];
+    ctx[0..4].copy_from_slice(&0x0001_003Fu32.to_le_bytes()); // CONTEXT_i386 | ALL
+    ctx[176..180].copy_from_slice(&DUMP_EAX.to_le_bytes()); // Eax
+    ctx[184..188].copy_from_slice(&w.entry.to_le_bytes()); // Eip
+    ctx[196..200].copy_from_slice(&DUMP_ESP.to_le_bytes()); // Esp
+    while d.len() % 4 != 0 {
+        d.push(0);
+    }
+    let ctx_rva = d.len() as u32;
+    d.extend_from_slice(&ctx);
+    let mut th = Vec::new();
+    put32(&mut th, 1);
+    put32(&mut th, tid);
+    put32(&mut th, 0); // suspend
+    put32(&mut th, 0); // priority class
+    put32(&mut th, 0); // priority
+    put64(&mut th, u64::from(w.fs_base)); // Teb
+    put64(&mut th, u64::from(STACK_BASE)); // Stack.StartOfMemoryRange
+    put32(&mut th, 0); // Stack.Memory.DataSize (the stack is in the memory stream)
+    put32(&mut th, 0);
+    put32(&mut th, ctx.len() as u32);
+    put32(&mut th, ctx_rva);
+    stream(&mut d, 3, th);
+
+    // Memory: the data first, then the descriptors that point at it.
+    let mut data_rvas = Vec::new();
+    if !shape.memory64 {
+        for r in &w.regions {
+            while d.len() % 4 != 0 {
+                d.push(0);
+            }
+            data_rvas.push(d.len() as u32);
+            d.extend_from_slice(&r.bytes);
+        }
+    }
+    while d.len() % 4 != 0 {
+        d.push(0);
+    }
+    if shape.memory64 {
+        // One run of bytes after the descriptors, at BaseRva.
+        let mut body = Vec::new();
+        put64(&mut body, w.regions.len() as u64);
+        let header = body.len() + 8 + 16 * w.regions.len();
+        let mut blob_at = d.len() + header;
+        while blob_at % 4 != 0 {
+            blob_at += 1;
+        }
+        let pad = blob_at - (d.len() + header);
+        put64(&mut body, blob_at as u64);
+        for r in &w.regions {
+            put64(&mut body, u64::from(r.base));
+            put64(&mut body, r.bytes.len() as u64);
+        }
+        body.extend(std::iter::repeat_n(0, pad));
+        for r in &w.regions {
+            body.extend_from_slice(&r.bytes);
+        }
+        stream(&mut d, 9, body);
+    } else {
+        let mut body = Vec::new();
+        put32(&mut body, w.regions.len() as u32);
+        for (r, rva) in w.regions.iter().zip(&data_rvas) {
+            put64(&mut body, u64::from(r.base));
+            put32(&mut body, r.bytes.len() as u32);
+            put32(&mut body, *rva);
+        }
+        stream(&mut d, 5, body);
+    }
+
+    if shape.memory_info {
+        // MINIDUMP_MEMORY_INFO_LIST: 16-byte header, 48-byte entries.
+        let mut body = Vec::new();
+        put32(&mut body, 16);
+        put32(&mut body, 48);
+        put64(&mut body, w.regions.len() as u64);
+        for r in &w.regions {
+            put64(&mut body, u64::from(r.base)); // BaseAddress
+            put64(&mut body, u64::from(r.base)); // AllocationBase
+            put32(&mut body, r.protect); // AllocationProtect
+            put32(&mut body, 0);
+            put64(&mut body, r.bytes.len() as u64); // RegionSize
+            put32(&mut body, 0x1000); // State: MEM_COMMIT
+            put32(&mut body, r.protect); // Protect
+            put32(&mut body, 0x20000); // Type: MEM_PRIVATE
+            put32(&mut body, 0);
+        }
+        stream(&mut d, 16, body);
+    }
+
+    for (i, (kind, size, rva)) in entries.iter().enumerate() {
+        let at = dir_at + 12 * i;
+        at32(&mut d, at, *kind);
+        at32(&mut d, at + 4, *size);
+        at32(&mut d, at + 8, *rva);
     }
     d
 }

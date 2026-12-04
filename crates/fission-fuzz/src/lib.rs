@@ -11,9 +11,11 @@
 pub mod coverage;
 pub mod engine;
 pub mod harness;
+pub mod minidump;
 pub mod minimize;
 pub mod mutate;
 pub mod rng;
+pub mod winpe;
 pub mod winsnap;
 
 pub use engine::{Feedback, FuzzConfig, FuzzReport, REPORT_SCHEMA, fuzz};

@@ -177,21 +177,52 @@ the exact native fault. Both can start from the same capture moment.
    an unlisted name, so a stdcall call with arguments leaves the stack
    skewed (by reading `hle.rs` / `calling_convention.rs`; not reproduced on
    its own).
-2. **No dynamic mapping of a PE into a restored process.** The filter loads
-   the next filter in its chain with `LoadLibrary` + `GetProcAddress`. 12 of
-   the 80 inputs stop there. Needs a PE mapper (sections, relocations, import
-   patching, export lookup by name and ordinal) inside the harness.
+2. **No dynamic mapping of a PE into a restored process. DONE** (`src/winpe.rs`,
+   `SnapOs::load_library`). The filter loads the next filter in its chain with
+   `LoadLibrary` + `GetProcAddress`; 12 of the 80 inputs stopped there. A PE
+   among the files the process can see (`WinSnapOptions::files`, `--files`)
+   is now mapped when the target asks for it: sections at their RVAs, base
+   relocations for the address it lands at (its link base if that range is
+   free, else the next free hole), imports bound to a snapshot target module's
+   or another mapped DLL's real exports (a system DLL's to a trampoline into
+   the OS model), exports found by name or ordinal with forwarders followed,
+   page protections from the section flags, and `DllMain(DLL_PROCESS_ATTACH)`
+   called before `LoadLibrary` returns. A file that exists but cannot be mapped
+   (PE32+, a TLS directory, an unknown relocation type, an import its DLL does
+   not export) stops the run with the reason; a name that is not a file, not
+   in the snapshot and not a system DLL fails the load with
+   `ERROR_MOD_NOT_FOUND`, as on a machine without the file. Tested on
+   fixtures built from source (`crates/fission-fuzz/testdata/src/winsnap_*.c`),
+   not on the proprietary chain: **the 12/80 figure was not re-measured**
+   (the snapshot and filter files of the original run were no longer
+   available to this change), so what the loader does to that count is
+   unmeasured. Not modelled: thread-local storage, delay-load descriptors
+   beyond what the image's own helper does, `FreeLibrary` unmapping, a
+   `DllMain` that returns FALSE unmapping the image, `LoadLibrary` search
+   order beyond "beside the anchor", ASLR of the mapped base.
 3. **`Emulator::new` needs a `LoadedBinary` and patches that binary's import
    table** even when the memory comes from a snapshot; `winsnap` has to put
    the original slot values back afterwards. A constructor that takes a
    language and a memory image would remove the workaround.
 4. **`fission-fuzz` is ELF/Linux only** (`Harness::build` refuses PE).
    `winsnap` is a parallel harness, not a mode of `fission_cli fuzz`.
-5. **No minidump reader.** The capture tool is in-process and its format is
-   private. A user-mode minidump (`cdb`/`procdump`/`MiniDumpWriteDump`) would
-   let the same harness start from the real application without a Windows
-   build step, subject to a hardware-breakpoint capture under the anti-exploit
-   module.
+5. **No minidump reader. DONE** (`src/minidump.rs`, `winsnap --minidump`).
+   A user-mode minidump (`cdb` `.dump /ma`, `procdump -ma`,
+   `MiniDumpWriteDump` with full memory) becomes the same `SnapImage` the
+   `FSNP` file does: memory with page protections (`MemoryInfoList`; without
+   it module images are executable and the rest read-write), module list, the
+   chosen thread's TEB, `EIP`, and the dwords above the return address at
+   `ESP` as the stdcall arguments. Only x86 contexts: a 32-bit process dumped
+   by a 64-bit tool (a WOW64 dump) is refused by name. Only `ESP` and `EIP`
+   are restored (the call model is "enter this function with these stack
+   arguments"), so a function taking `this` in `ECX`, or a dump taken in the
+   middle of a function, is out of scope. Checked against fixtures only: the
+   dump is written by a test-side writer that follows `minidumpapiset.h`, and
+   its container offsets were compared with a real Crashpad dump; **no dump
+   written by `cdb` or `MiniDumpWriteDump` on Windows has been read yet**, so
+   the x86 `CONTEXT` offsets and a real `MemoryInfoList` are unverified
+   against a Windows producer. The hardware-breakpoint capture under an
+   anti-exploit module is not addressed.
 6. **Windows faults are not delivered to the guest** (`delivers_fault_signals`
    is false outside Linux), so SEH `__try/__except` never runs in the
    emulator. Right for fuzzing (first-chance), wrong for a guest that relies
@@ -222,6 +253,10 @@ cargo build --profile quick-release -p fission-fuzz --examples
 target/quick-release/examples/winsnap replay --snapshot out.snap --anchor FILTER.FLT \
   --module RUNTIME.DLL --files siblings/ --input sample.ext
 target/quick-release/examples/winsnap bench  ... --execs 10000
+# ... or from a user-mode minidump taken at the entry of the parser
+# (cdb x86: `bp FILTER!<parser entry>; g; .dump /ma /u C:\snap\app.dmp`):
+target/quick-release/examples/winsnap replay --minidump app.dmp --filespec 0x<addr of the path> \
+  --anchor FILTER.FLT --module RUNTIME.DLL --files siblings/ --input sample.ext
 target/quick-release/examples/winsnap fuzz   ... --seeds seeds/ --out out/ --execs 30000
 ```
 
