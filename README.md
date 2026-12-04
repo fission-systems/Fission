@@ -8,6 +8,8 @@
 [![Release](https://img.shields.io/github/v/release/fission-systems/Fission?sort=semver)](https://github.com/fission-systems/Fission/releases/latest)
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 
+[Website](https://fission-systems.dev) · [Docs](https://docs.fission-systems.dev) · [FreshBench](https://bench.fission-systems.dev)
+
 **English** · [한국어](README.ko.md) · [日本語](README.ja.md) · [简体中文](README.zh-CN.md)
 
 </div>
@@ -180,6 +182,40 @@ fission_cli --contract v1 decomp hello --name sum_to --json
 compiled into the binary. The contract is documented in
 [`docs/CLI.md`](docs/CLI.md#machine-contract---contract-v1); the schemas are
 in [`docs/schemas/`](docs/schemas/).
+
+### Claude Code, Codex and other MCP clients
+
+With `fission_cli` on PATH, the Claude Code plugin in this repository adds the
+`fission-cli` skill and an MCP server:
+
+```text
+/plugin marketplace add fission-systems/Fission
+/plugin install fission@fission
+```
+
+The MCP server is `fission_cli mcp`. It has five tools: `info`,
+`list_functions`, `decompile`, `xrefs` and `verify`. Each one runs the command
+it is named for under `--contract v1` and returns that envelope, so an agent
+gets the same answer the command line gives. To add only the server:
+
+```bash
+claude mcp add fission -- fission_cli mcp
+```
+
+```bash
+codex mcp add fission -- fission_cli mcp
+```
+
+Other clients take `{"mcpServers": {"fission": {"command": "fission_cli",
+"args": ["mcp"]}}}`. Agents that read `SKILL.md` files can install the guide
+from the binary, so it matches the installed version:
+
+```bash
+mkdir -p ~/.codex/skills/fission-cli && fission_cli skill > ~/.codex/skills/fission-cli/SKILL.md
+```
+
+For any other agent, add "Run `fission_cli skill` before using fission_cli" to
+its `AGENTS.md`.
 
 ## Supported formats
 
