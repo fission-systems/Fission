@@ -372,13 +372,16 @@ pub struct EntryRegisterParamUse {
     /// One entry per transfer, in transfer order (`Direct` by address, then
     /// `Opaque`); only transfers that receive at least one slot are listed.
     pub forwarded: Vec<ForwardedArgumentSlots>,
+    /// The body loads from the caller's outgoing argument area: it takes
+    /// arguments on the stack too, which no register count covers.
+    pub reads_stack_arguments: bool,
 }
 
 pub fn infer_entry_register_param_arity(
     pcode: &PcodeFunction,
     namer: &RegisterNamer,
 ) -> Option<usize> {
-    infer_entry_register_param_use(pcode, namer, &|_| false).read_arity
+    infer_entry_register_param_use(pcode, namer, &|_| false, None).read_arity
 }
 
 /// Whether a branch op leaves the decoded body: its target is an absolute
@@ -397,10 +400,14 @@ fn branch_leaves_body(op: &PcodeOp, instruction_addresses: &HashSet<u64>) -> Opt
 /// [`EntryRegisterParamUse`]). `reads_argument_registers_implicitly` says
 /// which `CALLOTHER`s hand the registers to a consumer the p-code does not
 /// show -- a supervisor call reads its arguments from them.
+/// `incoming_stack_argument_base` is where the convention's stack arguments
+/// start, relative to the stack pointer at entry (the cspec's stack
+/// `<pentry>` offset); `None` leaves stack arguments unexamined.
 pub fn infer_entry_register_param_use(
     pcode: &PcodeFunction,
     namer: &RegisterNamer,
     reads_argument_registers_implicitly: &dyn Fn(&PcodeOp) -> bool,
+    incoming_stack_argument_base: Option<i64>,
 ) -> EntryRegisterParamUse {
     let Some(entry) = pcode.blocks.first() else {
         return EntryRegisterParamUse::default();
@@ -538,6 +545,30 @@ pub fn infer_entry_register_param_use(
             } else {
                 block_in_envs.insert(succ_idx, env.clone());
                 stack_queue.push_back(succ_idx);
+            }
+        }
+    }
+
+    // Locals live below the entry stack pointer; at or above the convention's
+    // stack-argument base lie the caller's outgoing arguments.
+    let mut reads_stack_arguments = false;
+    if let Some(base) = incoming_stack_argument_base {
+        'blocks: for (block_idx, in_env) in &block_in_envs {
+            let Some(block) = block_map.get(block_idx) else {
+                continue;
+            };
+            let mut env = in_env.clone();
+            for (op_idx, op) in block.ops.iter().enumerate() {
+                if op.opcode == PcodeOpcode::Load
+                    && let Some(ptr) = op.inputs.get(1)
+                    && let StackVal::Exact(StackOrigin::EntrySp, offset) =
+                        eval_varnode(&env, ptr, &sp_keys, &fp_keys)
+                    && offset >= base
+                {
+                    reads_stack_arguments = true;
+                    break 'blocks;
+                }
+                step_stack_env(&mut env, *block_idx, op_idx, op, &sp_keys, &fp_keys);
             }
         }
     }
@@ -757,6 +788,7 @@ pub fn infer_entry_register_param_use(
                 slots: slots.into_iter().collect(),
             })
             .collect(),
+        reads_stack_arguments,
     }
 }
 
@@ -851,7 +883,7 @@ mod tests {
                 ],
             }],
         };
-        let found = infer_entry_register_param_use(&func, &namer, &|_| false);
+        let found = infer_entry_register_param_use(&func, &namer, &|_| false, None);
         assert_eq!(found.read_arity, Some(1));
         assert_eq!(
             found.forwarded,
@@ -866,6 +898,45 @@ mod tests {
                 },
             ]
         );
+    }
+
+    #[test]
+    fn a_load_from_the_callers_argument_area_is_a_stack_argument_read() {
+        // `mov rax, [rsp + off]; ret` at entry (SysV x86-64, stack arguments
+        // from entry `rsp + 8`). `[rsp]` is the return address and below
+        // `rsp` are this function's own locals.
+        let namer = namer_for(CallingConvention::SystemVAmd64, "ELF64", true);
+        let (rsp, rax, addr) = (reg(0x20, 8), reg(0x00, 8), uniq(0x100, 8));
+        let reads_at = |offset: i64, base: Option<i64>| {
+            let func = PcodeFunction {
+                blocks: vec![PcodeBasicBlock {
+                    index: 0,
+                    start_address: 0x1000,
+                    successors: vec![],
+                    ops: vec![
+                        op(
+                            0,
+                            PcodeOpcode::IntAdd,
+                            Some(addr.clone()),
+                            vec![rsp.clone(), cst(offset, 8)],
+                        ),
+                        op(
+                            1,
+                            PcodeOpcode::Load,
+                            Some(rax.clone()),
+                            vec![cst(3, 8), addr.clone()],
+                        ),
+                        op(2, PcodeOpcode::Return, None, vec![rax.clone()]),
+                    ],
+                }],
+            };
+            infer_entry_register_param_use(&func, &namer, &|_| false, base).reads_stack_arguments
+        };
+        assert!(reads_at(8, Some(8)), "first stack argument");
+        assert!(reads_at(0x18, Some(8)), "third stack argument");
+        assert!(!reads_at(0, Some(8)), "return address");
+        assert!(!reads_at(-8, Some(8)), "own local");
+        assert!(!reads_at(8, None), "convention unknown");
     }
 
     #[test]
@@ -887,7 +958,7 @@ mod tests {
                 },
             ],
         };
-        let found = infer_entry_register_param_use(&func, &namer, &|_| false);
+        let found = infer_entry_register_param_use(&func, &namer, &|_| false, None);
         assert_eq!(found, EntryRegisterParamUse::default());
     }
 
@@ -954,7 +1025,9 @@ mod tests {
             ),
         ] {
             assert_eq!(
-                opaque_slots(infer_entry_register_param_use(&func, &namer, &syscall)),
+                opaque_slots(infer_entry_register_param_use(
+                    &func, &namer, &syscall, None
+                )),
                 expected,
                 "{label}"
             );

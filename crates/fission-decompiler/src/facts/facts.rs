@@ -1601,6 +1601,7 @@ struct BinaryReceiverFacts<'a> {
     binary: &'a LoadedBinary,
     call_target_refs: &'a HashMap<u64, CallTargetRef>,
     register_namer: &'a RegisterNamer,
+    incoming_stack_argument_base: Option<i64>,
 }
 
 impl ForwardedArityResolver<'_> {
@@ -1642,8 +1643,12 @@ impl ForwardedArityResolver<'_> {
                 unknown_highest = Some(unknown_highest.map_or(highest, |h| h.max(highest)));
             }
         }
+        // A body that also reads stack arguments takes more than any register
+        // count says, and an exact count would tell its call sites to pass
+        // nothing on the stack.
         let arity = match unknown_highest {
             Some(highest) if highest >= proven => ConsumedArgumentArity::AtLeast { min: proven },
+            _ if body_use.reads_stack_arguments => ConsumedArgumentArity::AtLeast { min: proven },
             _ => ConsumedArgumentArity::Exact(proven),
         };
         ArityResolution {
@@ -1720,9 +1725,12 @@ impl ReceiverFacts for BinaryReceiverFacts<'_> {
         let decoded = decode_direct_callee_cached(self.binary, target, &format!("sub_{target:x}"))
             .ok_or(())?;
         Ok(decoded.complete_decode.then(|| {
-            infer_entry_register_param_use(&decoded.pcode, self.register_namer, &|op| {
-                callother_reads_argument_registers(op, &decoded.userops)
-            })
+            infer_entry_register_param_use(
+                &decoded.pcode,
+                self.register_namer,
+                &|op| callother_reads_argument_registers(op, &decoded.userops),
+                self.incoming_stack_argument_base,
+            )
         }))
     }
 
@@ -1917,13 +1925,17 @@ fn build_preview_callee_summaries_uncached(
         // is unknown leaves only a lower bound, which must not be locked:
         // a lock deletes a call's further arguments, and those may be the
         // ones the receiver reads.
-        let body_use = infer_entry_register_param_use(candidate_pcode, &register_namer, &|op| {
-            callother_reads_argument_registers(op, userops)
-        });
+        let body_use = infer_entry_register_param_use(
+            candidate_pcode,
+            &register_namer,
+            &|op| callother_reads_argument_registers(op, userops),
+            options.cspec_stack_arg_base,
+        );
         let receivers = BinaryReceiverFacts {
             binary,
             call_target_refs: &type_context.call_target_refs,
             register_namer: &register_namer,
+            incoming_stack_argument_base: options.cspec_stack_arg_base,
         };
         let mut resolver = ForwardedArityResolver {
             receivers: &receivers,
@@ -4495,6 +4507,7 @@ mod tests {
                     slots: slots.to_vec(),
                 })
                 .collect(),
+            reads_stack_arguments: false,
         }
     }
 
@@ -4571,6 +4584,26 @@ mod tests {
             vec![],
         );
         assert_eq!(resolve(&graph, 0x1000), Exact(4));
+    }
+
+    #[test]
+    fn a_body_that_reads_stack_arguments_is_only_a_lower_bound() {
+        // `__syscall_cancel(a1..a6, nr)`: six registers and `nr` on the
+        // stack. Locking six told every call site to pass nothing on the
+        // stack, and `nr` was dropped.
+        let mut stack_reader = body(6, &[]);
+        stack_reader.reads_stack_arguments = true;
+        let graph = receivers(
+            "stack-arguments",
+            vec![
+                (0x1000, stack_reader),
+                (0x2000, body(1, &[(Direct(0x1000), &[1, 2, 3, 4, 5])])),
+            ],
+            vec![],
+        );
+        assert_eq!(resolve(&graph, 0x1000), AtLeast { min: 6 });
+        // Its receiver's slots are still proven consumed.
+        assert_eq!(resolve(&graph, 0x2000), Exact(6));
     }
 
     #[test]
