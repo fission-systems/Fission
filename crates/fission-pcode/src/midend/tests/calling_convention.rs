@@ -333,6 +333,117 @@ fn sysv_exact_arity_does_not_spend_an_integer_slot_on_a_double() {
 }
 
 #[test]
+fn proven_minimum_arity_reads_its_slots_and_keeps_observed_further_arguments() {
+    // `mov edi, 7` in a predecessor, `mov esi, 9; call target_fn` in the call
+    // block. The callee is proven to read `rdi` (its body does) but hands
+    // `rsi` on to a receiver nobody could count, so its arity is only known
+    // to be at least 1. The call must read `rdi` from the predecessor, as a
+    // lock of 1 would, and must keep the observed `rsi`, which a lock of 1
+    // would delete.
+    fn render(summary: NirCallPrototypeSummary) -> String {
+        let base = 0x401000;
+        let op = |seq: u32, opcode, output, inputs, text: &str| PcodeOp {
+            seq_num: seq,
+            opcode,
+            address: base + u64::from(seq),
+            output,
+            inputs,
+            asm_mnemonic: Some(text.to_string()),
+        };
+        let func = PcodeFunction {
+            blocks: vec![
+                PcodeBasicBlock {
+                    index: 0,
+                    start_address: base,
+                    successors: vec![1],
+                    ops: vec![op(
+                        0,
+                        PcodeOpcode::Copy,
+                        Some(reg(0x38, 8)),
+                        vec![cst(7, 8)],
+                        "mov rdi, 7",
+                    )],
+                },
+                PcodeBasicBlock {
+                    index: 1,
+                    start_address: base + 1,
+                    successors: vec![],
+                    ops: vec![
+                        op(
+                            1,
+                            PcodeOpcode::Copy,
+                            Some(reg(0x30, 8)),
+                            vec![cst(9, 8)],
+                            "mov rsi, 9",
+                        ),
+                        op(
+                            2,
+                            PcodeOpcode::Call,
+                            None,
+                            vec![cst(0x401200, 8)],
+                            "call target_fn",
+                        ),
+                        op(3, PcodeOpcode::Return, None, vec![cst(0, 8)], "ret"),
+                    ],
+                },
+            ],
+        };
+        let mut context = PreviewTypeContext::default();
+        context.call_target_refs.insert(
+            0x401200,
+            CallTargetRef {
+                address: Some(0x401200),
+                symbol: "target_fn".to_string(),
+                provenance: CallTargetProvenance::Direct,
+                edge_kind: CallEdgeKind::Direct,
+                confidence: 100,
+            },
+        );
+        context
+            .call_prototype_summaries
+            .insert("target_fn".to_string(), summary);
+        crate::midend::render_mechanical_preview_with_context(
+            &func,
+            "caller",
+            base,
+            &preview_options_for(CallingConvention::SystemVAmd64),
+            Some(&context),
+        )
+        .expect("preview render")
+    }
+    let call_args = |output: &str| {
+        let line = output
+            .lines()
+            .find(|line| line.contains("target_fn(") && !line.trim_start().starts_with("extern"))
+            .unwrap_or_else(|| panic!("no call to target_fn:\n{output}"))
+            .to_string();
+        let open = line.find("target_fn(").expect("call") + "target_fn(".len();
+        let close = line[open..].find(')').expect("closing paren") + open;
+        line[open..close].replace(' ', "")
+    };
+
+    let lower_bound = render(NirCallPrototypeSummary {
+        min_arity: 1,
+        max_arity: 1,
+        proven_min_arity: Some(1),
+        ..Default::default()
+    });
+    assert_eq!(call_args(&lower_bound), "7,9", "{lower_bound}");
+
+    // Positive controls: a lock of 1 keeps `rdi` and deletes `rsi`; with no
+    // proof at all the predecessor's `rdi` is not an argument.
+    let locked = render(NirCallPrototypeSummary {
+        min_arity: 1,
+        max_arity: 1,
+        locked_exact_arity: Some(1),
+        ..Default::default()
+    });
+    assert_eq!(call_args(&locked), "7", "{locked}");
+    let unproven = render(NirCallPrototypeSummary::default());
+    assert_ne!(call_args(&unproven), "7,9", "{unproven}");
+}
+
+#[test]
 fn register_namer_maps_only_register_varnodes_to_integer_parameter_slots() {
     let mut namer = register_namer_for_abi(CallingConvention::WindowsX64);
     namer.int_param_offsets = int_params_for(CallingConvention::WindowsX64);

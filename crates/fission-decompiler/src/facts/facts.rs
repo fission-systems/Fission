@@ -405,6 +405,7 @@ fn build_nir_call_prototype_summaries(
                 // Exact, because a person wrote it down. Inference locks an
                 // arity only when it can prove one.
                 locked_exact_arity: Some(arity),
+                proven_min_arity: None,
                 variadic_fixed_arity: None,
                 param_pointer_pointees: vec![None; arity],
                 param_surface_type_names: signature
@@ -452,6 +453,7 @@ fn build_nir_call_prototype_summaries(
                 min_arity: arity,
                 max_arity: arity,
                 locked_exact_arity: variadic_fixed_arity.is_none().then_some(arity),
+                proven_min_arity: None,
                 variadic_fixed_arity,
                 param_pointer_pointees: vec![None; arity],
                 param_surface_type_names: debug
@@ -588,6 +590,7 @@ fn build_nir_import_call_prototype_summaries(
                 min_arity: arity,
                 max_arity: arity,
                 locked_exact_arity: (!is_variadic).then_some(arity),
+                proven_min_arity: None,
                 variadic_fixed_arity: is_variadic.then_some(arity),
                 returns_void: signature.return_type.trim().eq_ignore_ascii_case("void"),
                 param_pointer_pointees: vec![None; arity],
@@ -1992,15 +1995,15 @@ fn build_preview_callee_summaries_uncached(
             }
 
             NirCallPrototypeSummary {
-                // A lower bound is the same state a truncated decode leaves
-                // (see below): no lock, no minimum.
-                min_arity: if proven_exact {
-                    variadic_fixed_arity.unwrap_or(arity)
-                } else {
-                    0
-                },
+                min_arity: variadic_fixed_arity.unwrap_or(arity),
                 max_arity: arity.max(variadic_fixed_arity.unwrap_or(0)),
+                // A lower bound is not locked: the lock deletes a call's
+                // further arguments, and a receiver nobody could count may
+                // read them. The slots it does prove are still read at every
+                // call, wherever their values come from.
                 locked_exact_arity: (proven_exact && variadic_fixed_arity.is_none())
+                    .then_some(arity),
+                proven_min_arity: (!proven_exact && variadic_fixed_arity.is_none())
                     .then_some(arity),
                 variadic_fixed_arity,
                 returns_void: false,
@@ -2018,6 +2021,7 @@ fn build_preview_callee_summaries_uncached(
     // call's extra arguments.
     if !complete_decode && let Some(summary) = prototype.as_mut() {
         summary.locked_exact_arity = None;
+        summary.proven_min_arity = None;
         summary.min_arity = 0;
     }
     let stable_prefix_limit = direct_callee_stable_prefix_instruction_limit(max_bytes);
@@ -3401,6 +3405,7 @@ mod tests {
             min_arity: 2,
             max_arity: 2,
             locked_exact_arity: Some(2),
+            proven_min_arity: None,
             variadic_fixed_arity: None,
             returns_void: false,
             param_pointer_pointees: vec![None, Some(concrete.clone())],
@@ -3410,6 +3415,7 @@ mod tests {
             min_arity: 3,
             max_arity: 3,
             locked_exact_arity: Some(3),
+            proven_min_arity: None,
             variadic_fixed_arity: None,
             returns_void: false,
             param_pointer_pointees: vec![
