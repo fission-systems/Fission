@@ -184,9 +184,11 @@ pub fn fission_cache_dir() -> Option<PathBuf> {
 ///    that turns out incomplete is reported, not silently replaced.
 /// 2. A bundle root the operator named (`--resource-root`,
 ///    `FISSION_RESOURCE_ROOT`: `explicit_bundle_roots()`), checking for
-///    `ghidra-data/`, `utils/ghidra-data/`, or a direct Ghidra structure. A
-///    root supplies the data only when it has the `Ghidra/` tree; one without
-///    it falls through to the next root.
+///    `ghidra-data/`, `utils/ghidra-data/`, or a direct `Ghidra/` tree, as
+///    [`find_sleigh_specs_root`] checks for `sleigh-specs/`. A named root
+///    that has the directory supplies it even when it is incomplete, and the
+///    digest check then reports it missing: an operator who named a bundle
+///    is told it is broken instead of silently getting the embedded copy.
 ///
 /// An installed or per-user bundle found on its own (`ambient_bundle_roots()`)
 /// is not used: it may be left over from an older release, and the binary's
@@ -204,10 +206,10 @@ pub fn find_ghidra_data_dir() -> Option<PathBuf> {
         [
             root.join("ghidra-data"),
             root.join("utils").join("ghidra-data"),
-            root,
         ]
         .into_iter()
-        .find(|candidate| candidate.join("Ghidra").join("Features").is_dir())
+        .find(|candidate| candidate.is_dir())
+        .or_else(|| root.join("Ghidra").is_dir().then_some(root))
     })
 }
 
@@ -1191,18 +1193,46 @@ mod resource_bundle_tests {
         fs::create_dir_all(&specs_dir).unwrap();
 
         set_cli_resource_bundle_root(Some(dir.path().to_path_buf()));
-        // An empty `ghidra-data/` does not supply the data: the next source
-        // (another bundle, else the embedded copy) does.
-        assert_ne!(find_ghidra_data_dir(), Some(ghidra_dir.clone()));
-        fs::create_dir_all(ghidra_dir.join("Ghidra").join("Features")).unwrap();
+        // A named root's `ghidra-data/` is used even when it is empty, as its
+        // `sleigh-specs/` is, and is then reported missing rather than
+        // replaced by the embedded copy.
+        assert_eq!(find_ghidra_data_dir(), Some(ghidra_dir.clone()));
+        let incomplete = required_resource_statuses();
+        crate::core::resources::write_embedded_ghidra_data(&ghidra_dir);
+        let complete = required_resource_statuses();
         assert_eq!(find_ghidra_data_dir(), Some(ghidra_dir.clone()));
         assert_eq!(
             crate::core::resources::GhidraData::resolve(),
-            crate::core::resources::GhidraData::Dir(ghidra_dir)
+            crate::core::resources::GhidraData::Dir(ghidra_dir.clone())
         );
         assert_eq!(find_sleigh_specs_root(), specs_dir);
 
+        // A root with neither directory leaves the embedded copy in place.
+        let bare = fission_util::tempdir::tempdir().unwrap();
+        set_cli_resource_bundle_root(Some(bare.path().to_path_buf()));
+        let bare_resolved = find_ghidra_data_dir();
         set_cli_resource_bundle_root(None);
+
+        let status = |statuses: &[RequiredResourceStatus]| {
+            statuses
+                .iter()
+                .find(|r| r.name == "ghidra_data")
+                .cloned()
+                .expect("ghidra_data is reported")
+        };
+        let incomplete = status(&incomplete);
+        assert!(!incomplete.present, "{incomplete:?}");
+        assert!(
+            incomplete
+                .path
+                .starts_with(&ghidra_dir.display().to_string())
+                && incomplete.path.contains("no Ghidra/ tree"),
+            "{incomplete:?}"
+        );
+        let complete = status(&complete);
+        assert!(complete.present, "{complete:?}");
+        assert_eq!(complete.path, ghidra_dir.display().to_string());
+        assert_eq!(bare_resolved, None);
     }
 
     #[cfg(unix)]
