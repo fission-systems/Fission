@@ -222,7 +222,7 @@ fn emulator_op(backend: &mut EmulatorBackend, op: &str, request: &Value) -> Resu
             execution_progress(backend, thread, "step_over").map_err(fission)?
         }
         "emu.continue" => {
-            backend.continue_execution().map_err(fission)?;
+            run_bounded(backend, request, |b| b.continue_execution())?;
             execution_progress(backend, thread, "continue").map_err(fission)?
         }
         "emu.run_until" => {
@@ -236,7 +236,7 @@ fn emulator_op(backend: &mut EmulatorBackend, op: &str, request: &Value) -> Resu
             if temporary {
                 backend.set_sw_breakpoint(address).map_err(fission)?;
             }
-            let ran = backend.continue_execution().map_err(fission);
+            let ran = run_bounded(backend, request, |b| b.continue_execution());
             if temporary {
                 backend.remove_sw_breakpoint(address).map_err(fission)?;
             }
@@ -325,6 +325,33 @@ fn verify_flags(request: &Value) -> Result<Vec<String>, String> {
         flags.push(format!("--name={name}"));
     }
     Ok(flags)
+}
+
+/// Run the machine with the request's optional `budget`: at most that many
+/// instructions for this run, after which it stops with the stop reason
+/// `instruction-budget`. The session's own limit (none, by default) is back
+/// in place afterwards. Without a budget a program that never stops would
+/// hold the module's only thread.
+fn run_bounded(
+    backend: &mut EmulatorBackend,
+    request: &Value,
+    run: impl FnOnce(&mut EmulatorBackend) -> Result<(), fission_core::FissionError>,
+) -> Result<(), String> {
+    let budget = match request.get("budget") {
+        None => None,
+        Some(value) => Some(value.as_u64().ok_or("`budget` must be a number")?),
+    };
+    let saved = backend.emulator.as_ref().and_then(|emu| emu.max_inst);
+    if let (Some(budget), Some(emu)) = (budget, backend.emulator.as_mut()) {
+        emu.max_inst = Some(emu.inst_count.saturating_add(budget));
+    }
+    let ran = run(backend);
+    if budget.is_some()
+        && let Some(emu) = backend.emulator.as_mut()
+    {
+        emu.max_inst = saved;
+    }
+    ran.map_err(|e| e.to_string())
 }
 
 /// `"01 02 0a"` or `"01020a"`.

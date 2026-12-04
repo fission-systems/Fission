@@ -176,6 +176,71 @@ fn verify_before_load_is_an_error() {
     .unwrap();
 }
 
+/// `budget` bounds one run: the machine stops after that many instructions
+/// with the stop reason `instruction-budget`, and the limit lapses after the
+/// run. (The fixture's `_start` never exits, so an unbounded `continue` from
+/// it would not return: that is what the budget is for.)
+#[test]
+fn a_run_budget_stops_the_machine_and_then_lapses() {
+    let Some(bytes) = fixture() else {
+        return;
+    };
+    ok(json!({"op": "load", "name": "fixture.elf"}), &bytes);
+    let created = ok(json!({"op": "emu.create"}), &[]);
+    assert_eq!(created["result"]["pc"], START);
+
+    let bounded = ok(json!({"op": "emu.continue", "budget": 3}), &[]);
+    assert_eq!(bounded["result"]["stop"], "instruction-budget");
+    assert_eq!(bounded["result"]["step"], 3);
+
+    // The limit lapsed: a step goes on from 3, and the next budget counts
+    // from where the machine is.
+    let stepped = ok(json!({"op": "emu.step"}), &[]);
+    assert_eq!(stepped["result"]["stop"], "stepped", "{stepped}");
+    assert_eq!(stepped["result"]["step"], 4);
+    let again = ok(json!({"op": "emu.continue", "budget": 5}), &[]);
+    assert_eq!(again["result"]["stop"], "instruction-budget");
+    assert_eq!(again["result"]["step"], 9);
+
+    let refused = handle(r#"{"op": "emu.continue", "budget": "ten"}"#, &[]);
+    assert_eq!(refused["status"], "error");
+}
+
+/// A guest killed by a signal is not a guest that exited: `sum_bytes(NULL, 3)`
+/// reads address 0, the unhandled SIGSEGV ends the program, and the stop
+/// reason says `signal:11`, not `exited`.
+#[test]
+fn a_fault_that_kills_the_guest_is_reported_as_a_signal() {
+    let Some(bytes) = fixture() else {
+        return;
+    };
+    ok(json!({"op": "load", "name": "fixture.elf"}), &bytes);
+    ok(json!({"op": "emu.create"}), &[]);
+    let regs = ok(json!({"op": "emu.read_regs"}), &[]);
+    let rsp = regs["result"]["registers"]["rsp"].as_str().unwrap();
+    let rsp = u64::from_str_radix(rsp.trim_start_matches("0x"), 16).unwrap() - 8;
+    ok(
+        json!({"op": "emu.write_mem", "address": rsp, "bytes": "9016200000000000"}),
+        &[],
+    );
+    for (name, value) in [
+        ("RSP", json!(rsp)),
+        ("RDI", json!(0)),
+        ("RSI", json!(3)),
+        ("RIP", json!(SUM_BYTES)),
+    ] {
+        ok(
+            json!({"op": "emu.set_reg", "name": name, "value": value}),
+            &[],
+        );
+    }
+    let ran = ok(
+        json!({"op": "emu.run_until", "address": START, "budget": 10_000}),
+        &[],
+    );
+    assert_eq!(ran["result"]["stop"], "signal:11", "{ran}");
+}
+
 #[test]
 fn a_bad_request_is_an_error_answer_not_a_panic() {
     assert_eq!(handle("not json", &[])["status"], "error");

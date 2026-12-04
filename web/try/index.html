@@ -156,6 +156,57 @@
   summary { cursor: pointer; color: var(--muted); font-size: 13px; }
   .row { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; justify-content: space-between; }
   .muted { color: var(--muted); }
+  h3 { font-size: 13px; margin: 12px 0 6px; font-weight: 600; }
+  #emu { margin-top: 20px; border-top: 1px solid var(--line); padding-top: 12px; }
+  button.action, .controls button, #bp-add {
+    font: inherit;
+    font-size: 13px;
+    padding: 4px 10px;
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    background: var(--bg);
+    color: var(--ink);
+    cursor: pointer;
+  }
+  .controls button:disabled { opacity: .5; cursor: default; }
+  .controls { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 8px 0; }
+  .controls input, #mem-address {
+    font-size: 13px;
+    padding: 3px 6px;
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    background: var(--bg);
+    color: var(--ink);
+    width: 12em;
+  }
+  .stop { font-size: 14px; margin: 6px 0; min-height: 1.5em; }
+  .stop.limit { color: var(--unk); }
+  .stop.error { color: var(--bad); }
+  .emu-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 16px; }
+  @media (max-width: 760px) { .emu-grid { grid-template-columns: minmax(0, 1fr); } }
+  pre.code.small { font-size: 12px; max-height: 16em; }
+  .regs {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));
+    gap: 2px 12px;
+    max-height: 24em;
+    overflow: auto;
+    font: 12px/1.6 var(--mono);
+  }
+  .regs label { display: flex; gap: 6px; align-items: center; }
+  .regs label span { width: 5em; color: var(--muted); text-align: right; flex: none; }
+  .regs input {
+    font: inherit;
+    width: 100%;
+    min-width: 0;
+    border: 1px solid transparent;
+    border-radius: 4px;
+    background: none;
+    color: var(--ink);
+    padding: 0 4px;
+  }
+  .regs input:focus { border-color: var(--line); background: var(--bg); }
+  .regs label.changed span, .regs label.changed input { color: var(--accent); font-weight: 600; }
   footer { margin-top: 32px; color: var(--muted); font-size: 13px; max-width: 80ch; }
   [hidden] { display: none !important; }
 </style>
@@ -168,7 +219,8 @@
     You get its function list and the decompiled C for the function you pick.
     You also get <code>fission_cli verify</code>'s verdict on that output: it runs the
     original machine code and the decompiled code side by side in Fission's emulator
-    and compares what they return.
+    and compares what they return. You can then step through the function yourself,
+    forwards and backwards, in the same emulator.
   </p>
   <p class="privacy">
     <strong>Your file never leaves this browser tab.</strong> Fission runs here as
@@ -224,6 +276,50 @@
           <summary>Full <code>verify --json</code> payload</summary>
           <pre class="code" id="raw"></pre>
         </details>
+      </div>
+
+      <div id="emu" hidden>
+        <div class="row">
+          <h2>Emulator</h2>
+          <button id="emu-start" type="button" class="action">Run this function in the emulator</button>
+        </div>
+        <p class="note">
+          Fission's p-code emulator loads the binary, then starts at this function with a return
+          address pushed that points back at the program's entry. Arguments are whatever the
+          registers and memory hold when the program starts. Edit a register below to set one.
+          Each run is capped at 1,000,000 instructions.
+        </p>
+        <div id="emu-session" hidden>
+          <div class="controls">
+            <button type="button" data-emu="emu.reverse_step">◀ Step back</button>
+            <button type="button" data-emu="emu.step">Step ▶</button>
+            <button type="button" data-emu="emu.step_over">Step over</button>
+            <button type="button" data-emu="return">Run to return</button>
+            <button type="button" data-emu="emu.continue">Continue</button>
+            <span class="bp">
+              <input id="bp-address" class="mono" placeholder="0x… breakpoint" aria-label="Breakpoint address">
+              <button type="button" id="bp-add">Set</button>
+            </span>
+          </div>
+          <div id="emu-stop" class="stop"></div>
+          <div class="emu-grid">
+            <div>
+              <h3>At the program counter <span class="muted">(static disassembly)</span></h3>
+              <pre class="code small" id="emu-disasm"></pre>
+              <h3>Memory
+                <input id="mem-address" class="mono" aria-label="Memory address" size="18">
+                <span class="muted">64 bytes</span>
+              </h3>
+              <pre class="code small" id="emu-memory"></pre>
+            </div>
+            <div>
+              <h3>Registers <span class="muted">(changed since the last stop are marked)</span></h3>
+              <div id="emu-regs" class="regs"></div>
+            </div>
+          </div>
+          <h3>Events <span class="muted">(as the session raised them)</span></h3>
+          <pre class="code small" id="emu-events"></pre>
+        </div>
       </div>
     </section>
   </div>

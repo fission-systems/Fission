@@ -84,8 +84,9 @@ session` prints, from the same functions
 |---|---|---|
 | `emu.create` | `args`, `record_interval` (default 64) | Launches the loaded binary in the emulator, with time-travel recording on |
 | `emu.set_breakpoint` / `emu.remove_breakpoint` | `address` | Sets or removes a software breakpoint |
-| `emu.step` / `emu.step_over` / `emu.continue` | none | Runs and reports `pc`, `step` and `stop` |
-| `emu.run_until` | `address` | `continue` with a breakpoint for that one run. A breakpoint already at the address stays |
+| `emu.step` / `emu.step_over` | none | Runs and reports `pc`, `step` and `stop` |
+| `emu.continue` | optional `budget` | Runs and reports `pc`, `step` and `stop`. With `budget`, stops after that many instructions with `stop` = `instruction-budget`; the session has no limit otherwise |
+| `emu.run_until` | `address`, optional `budget` | `continue` with a breakpoint for that one run. A breakpoint already at the address stays |
 | `emu.reverse_step` | none | Seeks to one instruction before the current position |
 | `emu.seek` | `step` | Seeks to an instruction count |
 | `emu.read_regs` | none | Returns registers as lowercase names with `0x` values |

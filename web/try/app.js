@@ -10,6 +10,7 @@ let nextId = 1;
 const waiting = new Map();
 let moduleReady = false;
 let fileName = "";
+let pointerBytes = 8; // from `info`'s bits, for the return address the emulator pane pushes
 let selection = 0; // bumped on every pick, so a late answer for an old pick is dropped
 
 worker.onmessage = ({ data }) => {
@@ -67,6 +68,7 @@ async function open(name, buffer) {
     return;
   }
   const info = loaded.response.result;
+  pointerBytes = info.bits === 32 ? 4 : 8;
   const listed = await call({ op: "list" });
   const functions = (listed.response.result ?? []).filter(
     (f) => f.kind === "code" && !f.is_import && !f.external_library,
@@ -155,6 +157,7 @@ async function pick(f, button) {
   button.setAttribute("aria-current", "true");
   $("function-heading").textContent = `${f.name} at ${f.address}`;
   $("verify").hidden = true;
+  resetEmulator(f);
   $("code").hidden = false;
   $("code").textContent = "Decompiling…";
   $("decomp-time").textContent = "";
@@ -322,4 +325,229 @@ function prettyResult(raw) {
     }
   }
   return out;
+}
+
+// ── Emulator pane ────────────────────────────────────────────────────────────
+// Only Fission's p-code emulator runs the code, inside the module. Every
+// control is an existing `emu.*` op; what it answers is shown as it is.
+
+const BUDGET = 1_000_000; // instructions per continue / run-to-return
+const emu = { fn: null, returnAddress: null, registers: {}, sp: null, pc: null };
+
+function resetEmulator(f) {
+  emu.fn = f;
+  emu.returnAddress = null;
+  emu.registers = {};
+  $("emu").hidden = false;
+  $("emu-session").hidden = true;
+  $("emu-start").disabled = false;
+  $("emu-start").textContent = "Run this function in the emulator";
+  $("emu-events").textContent = "";
+  $("emu-stop").textContent = "";
+}
+
+const hex = (n) => "0x" + n.toString(16);
+const littleEndian = (value, bytes) =>
+  Array.from({ length: bytes }, (_, i) => ((value >> BigInt(8 * i)) & 0xffn).toString(16).padStart(2, "0")).join("");
+
+// One emulator op; its events go to the log, and an error is reported as the
+// session's stop rather than thrown.
+async function emuCall(request) {
+  const { response } = await call(request);
+  for (const event of response.events ?? []) $("emu-events").textContent += JSON.stringify(event) + "\n";
+  $("emu-events").scrollTop = $("emu-events").scrollHeight;
+  return response;
+}
+
+$("emu-start").addEventListener("click", async () => {
+  const f = emu.fn;
+  const mine = selection;
+  $("emu-start").disabled = true;
+  $("emu-events").textContent = "";
+  setStop("Starting the emulator…");
+  const created = await emuCall({ op: "emu.create" });
+  if (mine !== selection) return;
+  $("emu-start").disabled = false;
+  if (created.status !== "ok") return showStop(created, "create");
+  // The program's entry is where the function returns to: push it as the
+  // return address, then point the program counter at the function.
+  const entry = BigInt(created.result.pc);
+  const regs = (await emuCall({ op: "emu.read_regs" })).result?.registers ?? {};
+  const spName = ["rsp", "esp", "sp"].find((n) => n in regs);
+  const pcName = ["rip", "eip", "pc"].find((n) => n in regs);
+  if (!spName || !pcName) {
+    setStop("This page does not know this machine's stack pointer and program counter names.", "error");
+    return;
+  }
+  const sp = BigInt(regs[spName]) - BigInt(pointerBytes);
+  const steps = [
+    { op: "emu.write_mem", address: hex(sp), bytes: littleEndian(entry, pointerBytes) },
+    { op: "emu.set_reg", name: spName.toUpperCase(), value: hex(sp) },
+    { op: "emu.set_reg", name: pcName.toUpperCase(), value: f.address },
+  ];
+  for (const request of steps) {
+    const answer = await emuCall(request);
+    if (answer.status !== "ok") return showStop(answer, request.op);
+  }
+  if (mine !== selection) return;
+  emu.returnAddress = hex(entry);
+  emu.sp = spName;
+  emu.pc = pcName;
+  emu.registers = {};
+  $("mem-address").value = hex(sp);
+  $("emu-session").hidden = false;
+  $("emu-start").disabled = false;
+  $("emu-start").textContent = "Restart at this function";
+  setStop(`At ${f.name} (${f.address}). It returns to the program entry, ${emu.returnAddress}.`);
+  await refresh();
+});
+
+for (const button of document.querySelectorAll("[data-emu]")) {
+  button.addEventListener("click", () => run(button.dataset.emu));
+}
+
+async function run(action) {
+  const mine = selection;
+  const buttons = document.querySelectorAll(".controls button");
+  for (const b of buttons) b.disabled = true;
+  setStop("Running…");
+  const request =
+    action === "return"
+      ? { op: "emu.run_until", address: emu.returnAddress, budget: BUDGET }
+      : action === "emu.continue"
+        ? { op: "emu.continue", budget: BUDGET }
+        : { op: action };
+  const answer = await emuCall(request);
+  for (const b of buttons) b.disabled = false;
+  if (mine !== selection) return;
+  showStop(answer, request.op);
+  await refresh();
+}
+
+$("bp-add").addEventListener("click", async () => {
+  const address = $("bp-address").value.trim();
+  if (!address) return;
+  const answer = await emuCall({ op: "emu.set_breakpoint", address });
+  setStop(
+    answer.status === "ok" ? `Breakpoint set at ${answer.result.address}.` : `Breakpoint not set: ${answer.error}`,
+    answer.status === "ok" ? "" : "error",
+  );
+});
+
+$("mem-address").addEventListener("change", () => refreshMemory());
+
+// Why the machine stopped, in words, next to the session's own stop reason.
+const STOPS = {
+  stepped: "Stepped one instruction.",
+  returned: "Returned.",
+  exited: "The program exited.",
+  halted: "The machine halted.",
+  "instruction-budget": `Stopped after the per-run budget of ${BUDGET.toLocaleString("en")} instructions. That is a limit of this page, not a crash and not a verdict.`,
+  "no-more-code": "Ran out of code to execute.",
+  "symbolic-gate": "Stopped at a value the emulator cannot make concrete.",
+  interrupted: "Interrupted.",
+};
+
+function showStop(answer, op) {
+  if (answer.status !== "ok") {
+    setStop(
+      `The emulator stopped (${op}): ${answer.error}. This is something the emulator does not model or a limit it hit. It is not a crash of your program and not a verdict on the decompiled code.`,
+      "error",
+    );
+    return;
+  }
+  const r = answer.result;
+  const stop = r.stop ?? "";
+  let words = STOPS[stop] ?? "";
+  if (stop.startsWith("signal:")) {
+    const signo = stop.slice(7);
+    const name = { 11: "SIGSEGV", 7: "SIGBUS", 4: "SIGILL", 8: "SIGFPE", 6: "SIGABRT" }[signo] ?? `signal ${signo}`;
+    words =
+      `The program was killed by ${name}` +
+      (name === "SIGSEGV" ? ": it touched memory that is not mapped (the arguments are whatever the registers held; edit them and start again)." : ".") +
+      " In the emulator, not on your machine; this is not a verdict on the decompiled code." +
+      " (The session's process_exited event still carries exit_code 0.)";
+  }
+  if (stop.startsWith("breakpoint:")) {
+    words = stop === `breakpoint:${emu.returnAddress}` ? `Returned to the entry (${emu.returnAddress}).` : `Hit the breakpoint at ${stop.slice(11)}.`;
+  }
+  if (r.pc === emu.returnAddress && op === "emu.run_until") words = `Returned to the entry (${emu.returnAddress}).`;
+  const where = r.pc ? ` pc ${r.pc}` : "";
+  const count = r.step !== undefined && r.step !== null ? `, instruction ${r.step}` : "";
+  setStop(`${words}${words ? " " : ""}[stop: ${stop || "none"}${where}${count}]`, stop === "instruction-budget" ? "limit" : "");
+}
+
+function setStop(text, kind = "") {
+  const box = $("emu-stop");
+  box.textContent = text;
+  box.className = `stop ${kind}`;
+}
+
+async function refresh() {
+  const regs = await emuCall({ op: "emu.read_regs" });
+  if (regs.status === "ok") showRegisters(regs.result.registers);
+  const pc = regs.result?.registers?.[emu.pc];
+  if (pc) {
+    const disasm = await call({ op: "disasm", address: pc, count: 6 });
+    $("emu-disasm").textContent =
+      disasm.response.status === "ok"
+        ? disasm.response.result
+            .map((row, i) => `${i === 0 ? "→" : " "} ${row.address}  ${(row.bytes ?? "").padEnd(20)} ${row.instruction ?? ""}`.trimEnd())
+            .join("\n")
+        : `no disassembly at ${pc}: ${disasm.response.error}`;
+  }
+  await refreshMemory();
+}
+
+async function refreshMemory() {
+  const address = $("mem-address").value.trim();
+  if (!address) return;
+  const answer = await emuCall({ op: "emu.read_mem", address, size: 64 });
+  if (answer.status !== "ok") {
+    $("emu-memory").textContent = `cannot read ${address}: ${answer.error}`;
+    return;
+  }
+  const base = BigInt(answer.result.address);
+  const bytes = answer.result.bytes.match(/../g) ?? [];
+  const lines = [];
+  for (let i = 0; i < bytes.length; i += 16) {
+    const row = bytes.slice(i, i + 16);
+    const ascii = row.map((b) => {
+      const c = parseInt(b, 16);
+      return c >= 0x20 && c < 0x7f ? String.fromCharCode(c) : ".";
+    });
+    lines.push(`${hex(base + BigInt(i)).padStart(14)}  ${row.join(" ").padEnd(47)}  ${ascii.join("")}`);
+  }
+  $("emu-memory").textContent = lines.join("\n");
+}
+
+const REGISTER_ORDER = ["rax", "rbx", "rcx", "rdx", "rsi", "rdi", "rbp", "rsp", "r8", "r9", "r10", "r11", "r12", "r13", "r14", "r15", "rip",
+  "eax", "ebx", "ecx", "edx", "esi", "edi", "ebp", "esp", "eip", "eflags", "rflags"];
+
+function showRegisters(registers) {
+  const box = $("emu-regs");
+  box.replaceChildren();
+  const rank = (name) => {
+    const i = REGISTER_ORDER.indexOf(name);
+    return i < 0 ? REGISTER_ORDER.length : i;
+  };
+  const names = Object.keys(registers).sort((a, b) => rank(a) - rank(b) || a.localeCompare(b));
+  for (const name of names) {
+    const value = registers[name];
+    const label = document.createElement("label");
+    if (emu.registers[name] !== undefined && emu.registers[name] !== value) label.className = "changed";
+    const span = document.createElement("span");
+    span.textContent = name;
+    const input = document.createElement("input");
+    input.value = value;
+    input.setAttribute("aria-label", name);
+    input.addEventListener("change", async () => {
+      const answer = await emuCall({ op: "emu.set_reg", name: name.toUpperCase(), value: input.value.trim() });
+      setStop(answer.status === "ok" ? `Set ${name} to ${answer.result.value}.` : `Not set: ${answer.error}`, answer.status === "ok" ? "" : "error");
+      await refresh();
+    });
+    label.append(span, input);
+    box.append(label);
+  }
+  emu.registers = { ...registers };
 }

@@ -136,6 +136,9 @@ assert.equal(back.result.step, hit.result.step);
 assert.equal(call({ op: "emu.read_mem", address: BUFFER, size: 5 }).result.bytes, "0102030405");
 assert.equal(call({ op: "emu.run_until", address: START }).result.pc, START);
 assert.equal(call({ op: "emu.read_regs" }).result.registers.rax, "0xf");
+// `_start` never exits: a bounded continue stops on its budget, as the try page's does.
+const bounded = call({ op: "emu.continue", budget: 1000 });
+assert.equal(bounded.result.stop, "instruction-budget");
 
 if (process.env.FISSION_WASM_LOG_FS) {
   for (const line of fsCalls) console.log(`fs: ${line}`);
