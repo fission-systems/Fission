@@ -99,3 +99,79 @@ pub fn print_resources_status(json: bool) -> Result<()> {
 fn required_resources_result() -> Result<()> {
     fission_core::resource_roots::require_runtime_resources().map_err(anyhow::Error::new)
 }
+
+/// One licence or notice: Fission's own, or one compiled in with the data it
+/// covers.
+#[derive(serde::Serialize)]
+struct Notice {
+    /// `LICENSE`, `NOTICE`, or `embedded:<bundle path>` for a third-party file.
+    source: String,
+    text: String,
+}
+
+fn notices() -> Vec<Notice> {
+    let mut out = vec![
+        Notice {
+            source: "LICENSE".to_owned(),
+            text: include_str!("../../../../LICENSE").to_owned(),
+        },
+        Notice {
+            source: "NOTICE".to_owned(),
+            text: include_str!("../../../../NOTICE").to_owned(),
+        },
+    ];
+    for file in fission_core::resources::embedded_notice_files() {
+        let text = file
+            .read_to_string()
+            .map(std::borrow::Cow::into_owned)
+            .unwrap_or_else(|e| format!("(unreadable: {e})"));
+        out.push(Notice {
+            source: file.describe(),
+            text,
+        });
+    }
+    out
+}
+
+/// `resources notices`: Fission's licence and NOTICE, then the licence and
+/// notice files of every third-party data set compiled into the binary.
+/// A binary distributed on its own carries its attribution with it (ADR 0022).
+pub fn print_resources_notices(json: bool) -> Result<()> {
+    use std::io::Write as _;
+    let notices = notices();
+    let mut out = std::io::stdout().lock();
+    if json {
+        serde_json::to_writer_pretty(&mut out, &serde_json::json!({ "notices": notices }))?;
+        writeln!(out)?;
+        return Ok(());
+    }
+    for (index, notice) in notices.iter().enumerate() {
+        if index > 0 {
+            writeln!(out)?;
+        }
+        writeln!(out, "==== {} ====", notice.source)?;
+        write!(out, "{}", notice.text)?;
+        if !notice.text.ends_with('\n') {
+            writeln!(out)?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn notices_carry_fission_and_every_embedded_third_party_notice() {
+        let notices = super::notices();
+        let sources: Vec<_> = notices.iter().map(|n| n.source.as_str()).collect();
+        assert_eq!(&sources[..2], ["LICENSE", "NOTICE"]);
+        assert!(
+            sources.contains(&"embedded:ghidra-data/NOTICE"),
+            "{sources:?}"
+        );
+        assert!(
+            notices[0].text.contains("Apache License"),
+            "LICENSE is the Apache licence"
+        );
+    }
+}
