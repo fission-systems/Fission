@@ -51,6 +51,7 @@ mod string_navigation_cli;
 mod switch_selector_cli;
 mod upx_unpack_cli;
 mod verify_assurance_cli;
+mod verify_embed_parity_cli;
 mod work_budget_cli;
 
 #[test]
