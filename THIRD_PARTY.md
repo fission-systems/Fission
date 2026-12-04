@@ -40,7 +40,16 @@ Normative architecture remains [`docs/architecture/ARCHITECTURE.md`](docs/archit
 | Win32 enum groups | `crates/fission-resources/data/signatures/typeinfo/win32/enum_groups.json` | microsoft/win32metadata, via [`scripts/win32_enum_groups.py`](scripts/win32_enum_groups.py) | MIT (Microsoft) | **Runtime data** compiled into `fission_cli`. |
 | `base_types.json`, `call_param_rules.json` | `crates/fission-resources/data/signatures/typeinfo/win32/` | Written for Fission; git does not record an outside source | (Fission) | **Runtime data** compiled into `fission_cli`. |
 
-The full MIT and BSD licence texts of RetDec, angr, phnt and win32metadata are not yet compiled in beside this data; only [`NOTICE`](./NOTICE) names them. Adding the texts under `crates/fission-resources/data/` would let `fission_cli resources notices` print them.
+The upstream licence texts of these four sources are compiled in verbatim under [`crates/fission-resources/data/licenses/`](./crates/fission-resources/data/licenses/), and `fission_cli resources notices` prints them. Each is the repository's `LICENSE` at a pinned commit:
+
+| Source | Compiled-in text | Upstream file |
+|---|---|---|
+| RetDec (MIT) | `licenses/retdec/LICENSE` | [avast/retdec@`9450585772e6f1c18e5f0b2ad5518a18d6bce71e`](https://github.com/avast/retdec/blob/9450585772e6f1c18e5f0b2ad5518a18d6bce71e/LICENSE) |
+| angr (BSD-2-Clause) | `licenses/angr/LICENSE` | [angr/angr@`5f8f072c8db1dac04cc8b2714dce73da77f67bf5`](https://github.com/angr/angr/blob/5f8f072c8db1dac04cc8b2714dce73da77f67bf5/LICENSE) |
+| phnt (MIT) | `licenses/phnt/LICENSE` | [winsiderss/phnt@`53fbbdc5b5d2b08761db1c7b26bfa8c820924356`](https://github.com/winsiderss/phnt/blob/53fbbdc5b5d2b08761db1c7b26bfa8c820924356/LICENSE) |
+| win32metadata (MIT) | `licenses/win32metadata/LICENSE` | [microsoft/win32metadata@`d31cac6680cadbaf39045301128048baccec92d2`](https://github.com/microsoft/win32metadata/blob/d31cac6680cadbaf39045301128048baccec92d2/LICENSE) |
+
+The commits are the upstream default branches on 2026-12-04, when the texts were fetched, not the commits the data was extracted from (git does not record those). A licence change upstream would show as a diff when the texts are refreshed.
 
 ---
 

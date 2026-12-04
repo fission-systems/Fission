@@ -179,6 +179,10 @@ mod tests {
                 "embedded:ghidra-data/DISCLAIMER.md",
                 "embedded:ghidra-data/LICENSE",
                 "embedded:ghidra-data/NOTICE",
+                "embedded:licenses/angr/LICENSE",
+                "embedded:licenses/phnt/LICENSE",
+                "embedded:licenses/retdec/LICENSE",
+                "embedded:licenses/win32metadata/LICENSE",
                 "embedded:signatures/die/detect-it-easy/LICENSE",
             ]
         );
