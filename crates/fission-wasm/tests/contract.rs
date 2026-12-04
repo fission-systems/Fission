@@ -144,6 +144,17 @@ fn verify_answers_with_the_command_payload() {
     let ground_truth = &report["tiers"]["ground_truth"];
     assert_eq!(ground_truth["denominators"]["planned_runs"], 16);
     assert!(ground_truth["checked"].as_u64().is_some(), "{report}");
+    // "Equivalent" means agreement on at least one run, never on none.
+    assert_eq!(ground_truth["category"], "equivalent", "{report}");
+    let checked_runs = ground_truth["denominators"]["checked_runs"].as_u64();
+    assert!(checked_runs.is_some_and(|n| n > 0), "{report}");
+    assert_eq!(ground_truth["checked"].as_u64(), checked_runs, "{report}");
+    // A second call reuses what the first built and answers the same.
+    let again = ok(
+        json!({"op": "verify", "address": SUM_BYTES, "tier": "ground-truth", "runs": 16, "seed": 7}),
+        &[],
+    );
+    assert_eq!(again["result"], answer["result"]);
     // Only the tier asked for ran.
     assert!(report["tiers"].get("symbolic").is_none(), "{report}");
 

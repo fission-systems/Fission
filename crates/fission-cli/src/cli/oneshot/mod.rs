@@ -533,6 +533,12 @@ fn run_verify(args: crate::cli::args::VerifyArgs) -> Result<()> {
     Ok(())
 }
 
+/// Whether `args` asks for a tier that runs on the emulator harness.
+pub(super) fn verify_needs_harness(args: &crate::cli::args::VerifyArgs) -> bool {
+    use crate::cli::args::VerifyTierArg;
+    matches!(args.tier, VerifyTierArg::GroundTruth | VerifyTierArg::All) || args.cross_check_oracle
+}
+
 /// The emulator the ground-truth tier and the oracle cross-check run on, when
 /// `args` asks for either. One per binary: building it loads the whole image,
 /// and every call restores the same baseline, so functions cannot see each
@@ -541,9 +547,7 @@ pub(super) fn verify_harness(
     args: &crate::cli::args::VerifyArgs,
     image: impl FnOnce() -> Result<LoadedBinary>,
 ) -> Option<std::result::Result<fission_dir::EmulatorHarness, String>> {
-    use crate::cli::args::VerifyTierArg;
-    let run_ground_truth = matches!(args.tier, VerifyTierArg::GroundTruth | VerifyTierArg::All);
-    if !(run_ground_truth || args.cross_check_oracle) {
+    if !verify_needs_harness(args) {
         return None;
     }
     let harness = image()

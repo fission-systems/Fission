@@ -21,11 +21,12 @@ tool.
 |---|---|
 | `index.html` | The page and its styles |
 | `app.js` | Drop/pick a file, then `load`, `list`, `decomp`, `verify`, and the emulator pane (`emu.*`) |
+| `functions.js` | Which `list` entries the page offers: everything but imports, external entries, data and import stubs; most functions (all of a Go binary's) have no `kind` (`node --test web/try/functions.test.mjs`) |
 | `verdict.js` | The headline over every verify tier: a disagreement in any tier outranks sampled agreement (`node --test web/try/verdict.test.mjs`) |
 | `worker.js` | Owns the module, off the page's thread |
 | `wasi.js` | A minimal WASI preview1 host: clock, random bytes, stderr, no files |
 
-There are no npm packages, no bundler and no CDN. The site is these five files
+There are no npm packages, no bundler and no CDN. The site is these six files
 plus `fission_wasm.wasm` and `sample.elf`, a copy of
 `crates/fission-dir/testdata/ground_truth_fixture.elf`.
 
@@ -96,5 +97,10 @@ The owner's steps:
    deploy. After that, it runs nightly.
 
 The release build of the module is about 27 MB raw and 14 MB with gzip
-(`crates/fission-wasm/README.md`). The build job's summary lists the size of
+(`crates/fission-wasm/README.md`). GitHub Pages compresses `application/wasm`
+on the fly (measured on another Pages site: a 628,731-byte module arrived as
+212,896 bytes of gzip), so the site ships the plain `.wasm`. Whether that holds
+at 27 MB is checked once the site is up:
+`curl -sSI -H 'Accept-Encoding: gzip' https://try.fission-systems.dev/fission_wasm.wasm`
+should show `content-encoding: gzip`. The build job's summary lists the size of
 every file it publishes.

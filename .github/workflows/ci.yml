@@ -380,7 +380,8 @@ jobs:
           node --version
           node crates/fission-wasm/tests/node/smoke.mjs \
             target/wasm32-wasip1/quick-release/fission_wasm.wasm \
-            crates/fission-dir/testdata/ground_truth_fixture.elf
+            crates/fission-dir/testdata/ground_truth_fixture.elf \
+            crates/fission-loader/testdata/go_hello_linux_amd64.elf
       - name: sccache stats
         if: always() && steps.sccache.outputs.enabled == 'true'
         run: sccache --show-stats || true
