@@ -1149,6 +1149,23 @@ impl Emulator {
         self.inst_count = self.inst_count.saturating_sub(1);
         self.pc = fault.pc;
         self.metrics.stop_pc = fault.pc;
+        // A load or store at an HLE import stub. A stub is a code trampoline
+        // the emulator dispatches calls on, never memory, so the program was
+        // reaching an imported *data* object (`optind`, `stdout`,
+        // `program_invocation_name`) whose GOT/IAT slot the HLE filled with a
+        // stub. That is a gap in the model, not a fault in the program: stop
+        // and name it, and deliver no signal the program would never get.
+        if fault.access != crate::pcode::page_map::AccessKind::Execute
+            && let Some(import) = self.os.resolve_stub(&self.binary, fault.addr)
+        {
+            self.metrics.exit_reason = Some("unmodelled_import_data".into());
+            self.last_fault = None;
+            return Err(anyhow::anyhow!(
+                "{message}: 0x{:x} is the HLE stub for the import `{import}`; the program \
+                 accessed it as data, and imported data objects are not modelled",
+                fault.addr
+            ));
+        }
         self.last_fault = Some(fault);
         if !self.os.delivers_fault_signals() {
             self.metrics.exit_reason = Some("memory_fault".into());
