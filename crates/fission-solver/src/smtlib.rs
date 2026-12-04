@@ -20,9 +20,15 @@
 //!   refused: SMT-LIB has no such term, so there is nothing to compare with.
 //! * Shift amounts of a different width than the value and floats are refused
 //!   rather than approximated.
+//!
+//! [`parse_script`] reads this fragment back, so a printed query can be
+//! solved again from its file.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
+
+mod read;
+pub use read::{parse_script, ReadError, Script};
 
 use crate::ast::{Sort, SymExpr};
 use crate::validate::{validate_assertions, ValidationError};
