@@ -25,6 +25,7 @@ mod debug_oneshot_cli;
 mod decomp_layout_cli;
 mod decomp_timeout_cli;
 mod dense_switch_cli;
+mod disasm_window_cli;
 mod docs_command_drift_cli;
 mod elf_local_labels_cli;
 mod evidence_cli;

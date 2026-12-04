@@ -257,6 +257,10 @@ pub(crate) struct PreviewBuilder<'a> {
     /// bytes happen to spell a short string is lowered as that literal, and the
     /// table's address is then only recoverable from here.
     pub(crate) string_literal_addresses: HashMap<String, Option<u64>>,
+    /// Names given to reads of global memory that no write in the function
+    /// reaches (`tmp_<address>`). Memory holds a value on entry, so these are
+    /// defined at the start of the function like a parameter.
+    pub(crate) global_entry_read_names: HashSet<String>,
     /// What decoding that table gave, by block: the unique targets, the
     /// `(table position, target)` map, the selector cardinality and the decode
     /// mode. The bound that proves the table's length is the guard in front of

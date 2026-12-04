@@ -540,7 +540,7 @@ impl MachoLoader {
 
                     // Use fallback name if extracted name is empty or extraction failed
                     let final_name = if extracted_name.is_empty() {
-                        format!("sub_{:x}", nlist.n_value)
+                        FunctionInfo::generic_name(nlist.n_value)
                     } else {
                         normalize_macho_symbol_name(&extracted_name)
                     };
@@ -681,7 +681,7 @@ impl MachoLoader {
                 _ => String::new(),
             };
             let final_name = if extracted_name.is_empty() {
-                format!("sub_{:x}", nlist.n_value)
+                FunctionInfo::generic_name(u64::from(nlist.n_value))
             } else {
                 normalize_macho_symbol_name(&extracted_name)
             };
