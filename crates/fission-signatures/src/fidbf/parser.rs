@@ -247,7 +247,7 @@ mod tests {
         let fid_dir = ResourceProvider::global()
             .paths()
             .fid_dir
-            .as_deref()
+            .clone()
             .expect("configure the raw FID database bundle with FISSION_RESOURCE_ROOT");
         let path = fid_dir.join("gcc-x86.LE.64.default.fidbf");
         assert!(path.exists(), "raw database absent: {}", path.display());
