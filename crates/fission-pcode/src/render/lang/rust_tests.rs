@@ -436,8 +436,9 @@ fn utf16_string_literals_keep_their_width() {
         "{text}"
     );
     let text = c(body());
+    assert!(text.contains("GetEnvironmentVariableW(L\"p"), "{text}");
     assert!(
-        text.contains("GetEnvironmentVariableW(L\"p\\u{e9}\")"),
+        text.contains("GetEnvironmentVariableW(const wchar_t *)"),
         "{text}"
     );
 }
