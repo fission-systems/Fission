@@ -86,6 +86,12 @@ pub fn materialize(cache_base: &Path) -> io::Result<PathBuf> {
         );
     }
     std::fs::create_dir_all(cache_base)?;
+    // Staging trees a crashed process left behind.
+    fission_util::tempdir::sweep_stale(
+        cache_base,
+        |name| name.starts_with(fission_util::tempdir::TEMPDIR_PREFIX),
+        STALE_STAGING,
+    );
     let staging = fission_util::tempdir::tempdir_in(cache_base)?;
     #[cfg(test)]
     UNPACKS.with(|n| n.set(n.get() + 1));
@@ -206,6 +212,10 @@ pub fn tree_matches_archive(root: &Path) -> io::Result<bool> {
     Ok(true)
 }
 
+/// Age after which a staging file or directory is taken as a crashed
+/// writer's and removed by the next writer; a live one is far younger.
+const STALE_STAGING: std::time::Duration = std::time::Duration::from_secs(3600);
+
 /// Stat stamp of a tree that hashed to [`ID`]; see [`tree_matches_archive`].
 const STAT_STAMP: &str = ".fission-sleigh-specs-stat";
 
@@ -296,6 +306,8 @@ fn tree_stamp(files: &[(String, PathBuf, std::fs::Metadata)]) -> String {
 /// Write the stamp through a temporary file and a rename, so a reader sees
 /// the old stamp or the new one, never half of one.
 fn write_stamp(root: &Path, stamp: &str) -> io::Result<()> {
+    let prefix = format!("{STAT_STAMP}.");
+    fission_util::tempdir::sweep_stale(root, |name| name.starts_with(&prefix), STALE_STAGING);
     let staging = root.join(format!(
         "{STAT_STAMP}.{}.{}",
         std::process::id(),
@@ -413,6 +425,20 @@ mod tests {
     #[test]
     fn materialize_unpacks_once_and_reuses_the_tree() {
         let base = fission_util::tempdir::tempdir().unwrap();
+        // A staging tree a crashed unpack left two hours ago is swept (the
+        // leftovers check below). Unix only: a read handle sets a
+        // directory's time there.
+        #[cfg(unix)]
+        {
+            let crashed = fission_util::tempdir::tempdir_in(base.path()).unwrap();
+            std::fs::write(crashed.path().join("half.sinc"), b"x").unwrap();
+            let two_hours_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(7200);
+            std::fs::File::open(crashed.path())
+                .unwrap()
+                .set_modified(two_hours_ago)
+                .unwrap();
+            std::mem::forget(crashed);
+        }
         let first = materialize(base.path()).expect("unpack");
         assert_eq!(first, base.path().join(ID));
         assert!(first.join("languages/x86/x86-64.slaspec").is_file());

@@ -52,7 +52,7 @@ pub fn tempdir_in(parent: &Path) -> io::Result<TempDir> {
     for _ in 0..64 {
         let n = COUNTER.fetch_add(1, Ordering::Relaxed);
         let path = parent.join(format!(
-            ".tmp-fission-{}-{n}-{nanos:09}",
+            "{TEMPDIR_PREFIX}{}-{n}-{nanos:09}",
             std::process::id()
         ));
         match std::fs::create_dir(&path) {
@@ -65,6 +65,53 @@ pub fn tempdir_in(parent: &Path) -> io::Result<TempDir> {
         io::ErrorKind::AlreadyExists,
         "could not find an unused temporary directory name",
     ))
+}
+
+/// Name prefix of every directory [`tempdir_in`] creates.
+pub const TEMPDIR_PREFIX: &str = ".tmp-fission-";
+
+/// Remove the entries of `dir` that `is_staging` claims by name and that were
+/// last modified more than `older_than` ago: what a process that crashed
+/// between creating a staging file or directory and renaming it into place
+/// left behind. Younger ones may belong to a writer still running, so they
+/// stay. Best effort: errors are ignored, and the number removed is returned.
+pub fn sweep_stale(
+    dir: &Path,
+    is_staging: impl Fn(&str) -> bool,
+    older_than: std::time::Duration,
+) -> usize {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return 0;
+    };
+    let now = SystemTime::now();
+    let mut removed = 0;
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        if !name.to_str().is_some_and(&is_staging) {
+            continue;
+        }
+        let Ok(meta) = entry.metadata() else {
+            continue;
+        };
+        let stale = meta
+            .modified()
+            .ok()
+            .and_then(|modified| now.duration_since(modified).ok())
+            .is_some_and(|age| age > older_than);
+        if !stale {
+            continue;
+        }
+        let path = entry.path();
+        let gone = if meta.is_dir() {
+            std::fs::remove_dir_all(&path)
+        } else {
+            std::fs::remove_file(&path)
+        };
+        if gone.is_ok() {
+            removed += 1;
+        }
+    }
+    removed
 }
 
 /// A directory of the current user's own under the system temp directory,
@@ -135,6 +182,34 @@ mod tests {
         std::fs::remove_dir(&dir).unwrap();
         std::os::unix::fs::symlink(&target, &dir).unwrap();
         assert!(private_dir_in(parent.path(), "fission-test").is_err());
+    }
+
+    /// Only claimed entries older than the limit go: a young staging entry
+    /// may be a live writer's, and other names are not ours to remove.
+    #[cfg(unix)]
+    #[test]
+    fn sweep_removes_only_old_claimed_entries() {
+        let dir = tempdir().unwrap();
+        let old_dir = tempdir_in(dir.path()).unwrap();
+        std::fs::write(old_dir.path().join("inside"), b"x").unwrap();
+        let old_file = dir.path().join(".x.sla.1.2.tmp");
+        std::fs::write(&old_file, b"x").unwrap();
+        let unclaimed = dir.path().join("keep.sla");
+        std::fs::write(&unclaimed, b"x").unwrap();
+        let an_hour_ago = SystemTime::now() - std::time::Duration::from_secs(3600);
+        for path in [old_dir.path(), old_file.as_path(), unclaimed.as_path()] {
+            // A read handle sets the time on Unix, directories included.
+            std::fs::File::open(path)
+                .unwrap()
+                .set_modified(an_hour_ago)
+                .unwrap();
+        }
+        let young = tempdir_in(dir.path()).unwrap();
+        let claimed = |name: &str| name.starts_with(TEMPDIR_PREFIX) || name.ends_with(".tmp");
+        let removed = sweep_stale(dir.path(), claimed, std::time::Duration::from_secs(600));
+        assert_eq!(removed, 2);
+        assert!(!old_dir.path().exists() && !old_file.exists());
+        assert!(unclaimed.exists() && young.path().exists());
     }
 
     #[test]

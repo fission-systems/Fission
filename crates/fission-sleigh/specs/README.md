@@ -27,9 +27,12 @@ How the runtime gets a language:
 2. `fission-sleigh` compiles `languages/<arch>/<entry>.slaspec` with `fission-slacomp` on
    first use, checks the element stream against `compiled.sha256` as compiled into the binary
    (`include_str!`, not the spec root's copy), refuses it on a mismatch, and caches the image
-   under `<cache>/sla/<source key>/`. A cached image is checked again on every read and
-   recompiled if it differs. A root's `compiled/` directory (a bundle built before ADR 0022)
-   is ignored. An entry with no digest (`Toy/`) has no compiled form.
+   under `<cache>/sla/<source key>/`. A cached image is checked when it is resolved (once
+   per process) and recompiled if it differs; the checked bytes are what is parsed, and the
+   file is not read again. A root's `compiled/` directory (a bundle built before ADR 0022)
+   is ignored. An entry with no digest (`Toy/`) has no compiled form. Only the `.sla` is
+   pinned: an explicit override root's `.pspec`, `.cspec`, `.ldefs` and `.opinion` are used
+   as given.
 3. Files under `languages/` and the two top-level manifests are `-text` in `.gitattributes`,
    so a Windows checkout keeps them byte for byte.
 

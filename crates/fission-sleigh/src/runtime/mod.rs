@@ -95,13 +95,28 @@ fn compute_sla_spec_version(bytes: &[u8]) -> String {
 
 /// Which `.sla` a cached [`SlaRuntimeMaps`] was parsed from: its resolved
 /// path -- so a different resource root is a different entry -- and the
-/// file's length and modification time, so a file replaced in place is
-/// parsed again rather than served stale.
-#[derive(Clone, PartialEq, Eq, Hash)]
+/// checked image itself, by identity. The resolver keeps one image per entry
+/// for the process ([`crate::compiler::VerifiedSla`]), and the key holds it,
+/// so the address cannot be reused by another image.
+#[derive(Clone)]
 struct SlaIdentity {
     path: std::path::PathBuf,
-    len: u64,
-    modified: Option<std::time::SystemTime>,
+    image: std::sync::Arc<[u8]>,
+}
+
+impl PartialEq for SlaIdentity {
+    fn eq(&self, other: &Self) -> bool {
+        self.path == other.path && std::sync::Arc::ptr_eq(&self.image, &other.image)
+    }
+}
+
+impl Eq for SlaIdentity {}
+
+impl std::hash::Hash for SlaIdentity {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.path.hash(state);
+        (std::sync::Arc::as_ptr(&self.image) as *const u8 as usize).hash(state);
+    }
 }
 
 /// Parsed `.sla` tables, per file. Parsing one costs a few hundred
@@ -156,7 +171,7 @@ fn sla_runtime_maps_for_language(
     language_id: &str,
 ) -> Result<Option<std::sync::Arc<SlaRuntimeMaps>>> {
     use crate::compiler::{
-        packaged_sla_for_entry_spec, sla::load_construct_templates_from_sla_bytes,
+        packaged_sla_image_for_entry_spec, sla::load_construct_templates_from_sla_bytes,
     };
 
     let entries = crate::compiler::runtime_entry_specs()?;
@@ -166,16 +181,14 @@ fn sla_runtime_maps_for_language(
     else {
         return Ok(None);
     };
-    let Some(path) = packaged_sla_for_entry_spec(&entry.path)
+    let Some(sla) = packaged_sla_image_for_entry_spec(&entry.path)
         .with_context(|| format!("resolve the .sla of {}", entry.path.display()))?
     else {
         return Ok(None);
     };
-    let metadata = std::fs::metadata(&path).with_context(|| format!("stat {}", path.display()))?;
     let identity = SlaIdentity {
-        path,
-        len: metadata.len(),
-        modified: metadata.modified().ok(),
+        path: sla.path.clone(),
+        image: sla.image.clone(),
     };
 
     let cache = SLA_RUNTIME_MAPS.get_or_init(Default::default);
@@ -187,13 +200,11 @@ fn sla_runtime_maps_for_language(
         return Ok(Some(maps.clone()));
     }
 
-    // One read feeds both the version fingerprint and the table decode.
-    let sla_bytes = std::fs::read(&identity.path)
-        .with_context(|| format!("read {}", identity.path.display()))?;
-    let spec_version = compute_sla_spec_version(&sla_bytes);
-    let library = load_construct_templates_from_sla_bytes(&identity.path, &sla_bytes)
-        .with_context(|| format!("decode {}", identity.path.display()))?;
-    drop(sla_bytes);
+    // The checked bytes feed both the version fingerprint and the table
+    // decode; the cached file is not read again.
+    let spec_version = compute_sla_spec_version(&sla.image);
+    let library = load_construct_templates_from_sla_bytes(&sla.path, &sla.image)
+        .with_context(|| format!("decode {}", sla.path.display()))?;
     #[cfg(test)]
     SLA_RUNTIME_MAP_PARSES.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     let maps = std::sync::Arc::new(SlaRuntimeMaps {
@@ -579,17 +590,12 @@ pub fn is_terminal_control_flow(opcode: PcodeOpcode) -> bool {
 #[cfg(test)]
 mod table_failure_tests {
     use super::*;
+    use crate::compiler::discovery::EnvVarGuard;
 
-    /// A `.sla` that should exist but cannot be produced is an error for the
-    /// table APIs that need it (and logged, then `None`, for the `Option`
-    /// ones), never a silent "no tables". Negative control: a language of
-    /// the same tree whose source is intact gets its table.
-    ///
-    /// Points the process's spec root at a copy of the 6502 sources in which
-    /// 6502.slaspec is edited, so it no longer compiles to the digest compiled
-    /// into the binary. nextest runs each test in its own process.
-    #[test]
-    fn a_sla_that_cannot_be_produced_is_an_error_not_missing_tables() {
+    /// A spec root holding only the 6502 sources, copied from the checkout,
+    /// as the process's spec root, with a scratch cache. nextest runs each
+    /// test in its own process.
+    fn scratch_6502_root() -> (Scratch6502, std::path::PathBuf) {
         let scratch = fission_util::tempdir::tempdir().unwrap();
         let checkout = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("specs");
         let copy = scratch.path().join("specs");
@@ -604,8 +610,76 @@ mod table_failure_tests {
             copy.join("ghidra_language_manifest.json"),
         )
         .unwrap();
-        std::env::set_var("FISSION_SLEIGH_SPEC_DIR", &copy);
-        std::env::set_var("FISSION_SLEIGH_CACHE_DIR", scratch.path().join("cache"));
+        let guards = [
+            EnvVarGuard::set("FISSION_SLEIGH_SPEC_DIR", &copy),
+            EnvVarGuard::set("FISSION_SLEIGH_CACHE_DIR", scratch.path().join("cache")),
+        ];
+        (Scratch6502 { guards, scratch }, languages)
+    }
+
+    /// The scratch tree and the environment pointing at it; dropping it puts
+    /// the environment back (guards first) and removes the tree.
+    struct Scratch6502 {
+        #[allow(dead_code)]
+        guards: [EnvVarGuard; 2],
+        #[allow(dead_code)]
+        scratch: fission_util::tempdir::TempDir,
+    }
+
+    /// What is parsed is the image that was checked: replacing the cached
+    /// file after the check (a damaged cache, another process, an attacker
+    /// with a window) changes nothing, because no consumer reads the file
+    /// again. The replacement is a valid image of another language (65C02),
+    /// so a consumer that re-read the file would parse it without error.
+    #[test]
+    fn a_cached_sla_replaced_after_its_check_is_not_what_gets_parsed() {
+        let (_scratch, languages) = scratch_6502_root();
+        let spec = languages.join("6502.slaspec");
+        let checked = crate::compiler::require_packaged_sla_image_for_entry_spec(&spec).unwrap();
+        let other = crate::compiler::require_packaged_sla_image_for_entry_spec(
+            &languages.join("65c02.slaspec"),
+        )
+        .unwrap();
+        assert_ne!(checked.image, other.image);
+        std::fs::write(&checked.path, &*other.image).unwrap();
+
+        // The compiler's frontend.
+        let frontend = crate::compiler::compile_frontend_for_entry_spec(&spec).unwrap();
+        let expected = crate::compiler::compile_frontend_for_entry_spec_from_source(&spec).unwrap();
+        assert!(
+            frontend == expected,
+            "the frontend was built from the replaced file"
+        );
+
+        // The runtime's frontend sources.
+        let sources = crate::compiler::frontend_sources(&spec).unwrap();
+        assert!(
+            sources.sla().unwrap().1 == &checked.image[..],
+            "the frontend sources hold the replaced file"
+        );
+
+        // The runtime's register and userop tables.
+        let maps = sla_runtime_maps_for_language("6502:LE:16:default")
+            .unwrap()
+            .expect("6502 tables");
+        assert_eq!(
+            maps.spec_version,
+            compute_sla_spec_version(&checked.image),
+            "the runtime tables were parsed from the replaced file"
+        );
+    }
+
+    /// A `.sla` that should exist but cannot be produced is an error for the
+    /// table APIs that need it (and logged, then `None`, for the `Option`
+    /// ones), never a silent "no tables". Negative control: a language of
+    /// the same tree whose source is intact gets its table.
+    ///
+    /// Points the process's spec root at a copy of the 6502 sources in which
+    /// 6502.slaspec is edited, so it no longer compiles to the digest compiled
+    /// into the binary. nextest runs each test in its own process.
+    #[test]
+    fn a_sla_that_cannot_be_produced_is_an_error_not_missing_tables() {
+        let (_scratch, languages) = scratch_6502_root();
 
         // Negative control first: with the source intact, 65C02 (which
         // includes 6502.slaspec) resolves and has a table.

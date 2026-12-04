@@ -72,7 +72,11 @@ pub fn generated_root_for_arch(arch: &str) -> PathBuf {
 /// differs fails to compile to it. A `compiled/` directory in a root built
 /// before ADR 0022 is ignored. An entry without a digest (Ghidra's `Toy`)
 /// has no compiled form.
-pub fn packaged_sla_for_entry_spec(entry_spec: &Path) -> Result<Option<PathBuf>> {
+///
+/// Production code parses [`VerifiedSla::image`], the bytes that were
+/// checked: the file at [`VerifiedSla::path`] stays in a cache that can
+/// change after the check, so it must not be read again.
+pub fn packaged_sla_image_for_entry_spec(entry_spec: &Path) -> Result<Option<VerifiedSla>> {
     match sla_identity_for_entry_spec(entry_spec)? {
         None => Ok(None),
         Some(SlaIdentity { digest }) => {
@@ -81,6 +85,36 @@ pub fn packaged_sla_for_entry_spec(entry_spec: &Path) -> Result<Option<PathBuf>>
             compiled_sla_from_source(&sleigh_specs_root(), entry_spec, &arch, &stem, &digest)
                 .map(Some)
         }
+    }
+}
+
+/// The cached file of [`packaged_sla_image_for_entry_spec`], for tools that
+/// want a path (examples, the `.sla` decoder's own tests). It was checked when
+/// resolved, but the file can change afterwards: lift from
+/// [`packaged_sla_image_for_entry_spec`]'s bytes instead.
+pub fn packaged_sla_for_entry_spec(entry_spec: &Path) -> Result<Option<PathBuf>> {
+    Ok(packaged_sla_image_for_entry_spec(entry_spec)?.map(|sla| sla.path))
+}
+
+/// A `.sla` image whose element stream was checked against its pinned
+/// digest, kept in memory so that what is parsed is what was checked.
+/// `path` is where the image is cached; it names the image in messages and
+/// keys, and is not to be read again.
+#[derive(Clone)]
+pub struct VerifiedSla {
+    pub path: PathBuf,
+    pub image: std::sync::Arc<[u8]>,
+}
+
+/// Shows the path and length: the image is megabytes.
+impl std::fmt::Debug for VerifiedSla {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "VerifiedSla({}, {} bytes)",
+            self.path.display(),
+            self.image.len()
+        )
     }
 }
 
@@ -101,9 +135,15 @@ pub fn sla_identity_for_entry_spec(entry_spec: &Path) -> Result<Option<SlaIdenti
     Ok(pinned_stream_digest(&arch, &stem).map(|digest| SlaIdentity { digest }))
 }
 
-/// Same as [`packaged_sla_for_entry_spec`], but required for production lift frontends.
+/// Same as [`packaged_sla_image_for_entry_spec`], but required for production lift frontends.
+pub fn require_packaged_sla_image_for_entry_spec(entry_spec: &Path) -> Result<VerifiedSla> {
+    packaged_sla_image_for_entry_spec(entry_spec)?.ok_or_else(|| missing_compiled_sla(entry_spec))
+}
+
+/// Same as [`packaged_sla_for_entry_spec`], but required. A path for tools;
+/// see there.
 pub fn require_packaged_sla_for_entry_spec(entry_spec: &Path) -> Result<PathBuf> {
-    packaged_sla_for_entry_spec(entry_spec)?.ok_or_else(|| missing_compiled_sla(entry_spec))
+    require_packaged_sla_image_for_entry_spec(entry_spec).map(|sla| sla.path)
 }
 
 /// The error for an entry that has no compiled form.
@@ -115,14 +155,20 @@ pub(crate) fn missing_compiled_sla(entry_spec: &Path) -> anyhow::Error {
     )
 }
 
-/// [`require_packaged_sla_for_entry_spec`] for `languages/<arch>/<entry_id>.slaspec`
-/// under the resolved spec root.
-pub fn sla_for_language(arch: &str, entry_id: &str) -> Result<PathBuf> {
-    require_packaged_sla_for_entry_spec(
+/// [`require_packaged_sla_image_for_entry_spec`] for
+/// `languages/<arch>/<entry_id>.slaspec` under the resolved spec root.
+pub fn sla_image_for_language(arch: &str, entry_id: &str) -> Result<VerifiedSla> {
+    require_packaged_sla_image_for_entry_spec(
         &sleigh_languages_root()
             .join(arch)
             .join(format!("{entry_id}.slaspec")),
     )
+}
+
+/// The cached file of [`sla_image_for_language`], for tools; see
+/// [`packaged_sla_for_entry_spec`].
+pub fn sla_for_language(arch: &str, entry_id: &str) -> Result<PathBuf> {
+    sla_image_for_language(arch, entry_id).map(|sla| sla.path)
 }
 
 /// Every entry that has a compiled form, as `(arch, entry id)` in path
@@ -150,7 +196,7 @@ fn pinned_stream_digest(arch: &str, stem: &str) -> Option<String> {
 /// Compiled images resolved in this process, by entry spec path. Each entry
 /// has its own lock, so resolving one language never waits on another's
 /// compile; the map's own lock is held only to find or add an entry.
-type SourceSlaSlot = std::sync::Arc<std::sync::Mutex<Option<PathBuf>>>;
+type SourceSlaSlot = std::sync::Arc<std::sync::Mutex<Option<VerifiedSla>>>;
 static SOURCE_SLA: std::sync::Mutex<BTreeMap<PathBuf, SourceSlaSlot>> =
     std::sync::Mutex::new(BTreeMap::new());
 
@@ -171,9 +217,10 @@ fn source_sla_slot(entry_spec: &Path) -> SourceSlaSlot {
 /// The image lives at `<cache>/sla/<source key>/<arch>/<stem>.sla`, where the
 /// key names every input ([`sla_source_key`]). Whether compiled now or found
 /// in the cache, its element stream is checked against `digest` before it is
-/// returned, once per process and entry: the cache is the only source of the
-/// `.sla`, so a cached file that was damaged or replaced since must not be
-/// lifted. A cached file that does not match is logged, compiled again and
+/// returned, once per process and entry, and the checked bytes are what is
+/// returned and memoized ([`VerifiedSla`]): the cache is the only source of
+/// the `.sla`, so a cached file damaged or replaced before or after the check
+/// must not be lifted, and nothing reads it again. A cached file that does not match is logged, compiled again and
 /// replaced. A compile whose output differs from the pinned digest is an
 /// error: the source is not the one the digest was recorded for, and nothing
 /// is lifted from it (`README.md`, "Changing a spec"). Files are written under
@@ -187,14 +234,14 @@ pub fn compiled_sla_from_source(
     arch: &str,
     stem: &str,
     digest: &str,
-) -> Result<PathBuf> {
+) -> Result<VerifiedSla> {
     let slot = source_sla_slot(entry_spec);
     let mut resolved = slot.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(path) = resolved.as_ref() {
-        return Ok(path.clone());
+    if let Some(sla) = resolved.as_ref() {
+        return Ok(sla.clone());
     }
     let key = sla_source_key(root, arch, digest)?;
-    let path = resolve_source_sla(
+    let sla = resolve_source_sla(
         &sleigh_build_cache_root(),
         &key,
         root,
@@ -203,8 +250,8 @@ pub fn compiled_sla_from_source(
         stem,
         digest,
     )?;
-    *resolved = Some(path.clone());
-    Ok(path)
+    *resolved = Some(sla.clone());
+    Ok(sla)
 }
 
 /// [`compiled_sla_from_source`] without the per-process memo, with the cache
@@ -217,7 +264,7 @@ fn resolve_source_sla(
     arch: &str,
     stem: &str,
     digest: &str,
-) -> Result<PathBuf> {
+) -> Result<VerifiedSla> {
     let relative = Path::new("sla")
         .join(key)
         .join(arch)
@@ -225,7 +272,12 @@ fn resolve_source_sla(
     let path = cache_root.join(&relative);
     match fs::read(&path) {
         Ok(image) => match check_sla_stream(&image, digest) {
-            Ok(()) => return Ok(path),
+            Ok(()) => {
+                return Ok(VerifiedSla {
+                    path,
+                    image: image.into(),
+                })
+            }
             Err(why) => tracing::warn!(
                 "cached {} is not the image pinned for {arch}/{stem} ({why:#}); compiling it again",
                 path.display()
@@ -264,8 +316,12 @@ fn resolve_source_sla(
         start.elapsed().as_secs_f64()
     );
 
+    let verified = |path: PathBuf| VerifiedSla {
+        path,
+        image: image.as_slice().into(),
+    };
     match install_sla(&path, &image, digest) {
-        Ok(()) => Ok(path),
+        Ok(()) => Ok(verified(path)),
         Err(e) => {
             let fallback = unwritable_cache_fallback_root().join(&relative);
             static WARNED: std::sync::atomic::AtomicBool =
@@ -284,7 +340,7 @@ fn resolve_source_sla(
                     path.display()
                 )
             })?;
-            Ok(fallback)
+            Ok(verified(fallback))
         }
     }
 }
@@ -339,6 +395,13 @@ fn install_sla(path: &Path, image: &[u8], digest: &str) -> Result<()> {
         .parent()
         .ok_or_else(|| anyhow!("{} has no parent", path.display()))?;
     fs::create_dir_all(dir).with_context(|| format!("create {}", dir.display()))?;
+    // Staging files a crashed writer left behind (an hour is far longer than
+    // any live write).
+    fission_util::tempdir::sweep_stale(
+        dir,
+        |name| name.starts_with('.') && name.ends_with(".tmp"),
+        std::time::Duration::from_secs(3600),
+    );
     let staging = dir.join(format!(
         ".{}.{}.{}.tmp",
         path.file_name().unwrap_or_default().to_string_lossy(),
@@ -481,6 +544,36 @@ pub fn entry_spec_from_path(entry_spec: PathBuf) -> Result<EntrySpec> {
     })
 }
 
+/// Sets an environment variable for a test and puts the old value back on
+/// drop, so a test that points the spec root or cache somewhere leaves the
+/// process as it found it. Tests that set one still need a process of their
+/// own (nextest gives each test one) to keep others from seeing the value
+/// while it is set.
+#[cfg(test)]
+pub(crate) struct EnvVarGuard {
+    key: &'static str,
+    old: Option<std::ffi::OsString>,
+}
+
+#[cfg(test)]
+impl EnvVarGuard {
+    pub(crate) fn set(key: &'static str, value: impl AsRef<std::ffi::OsStr>) -> Self {
+        let old = env::var_os(key);
+        env::set_var(key, value);
+        Self { key, old }
+    }
+}
+
+#[cfg(test)]
+impl Drop for EnvVarGuard {
+    fn drop(&mut self) {
+        match self.old.take() {
+            Some(old) => env::set_var(self.key, old),
+            None => env::remove_var(self.key),
+        }
+    }
+}
+
 #[cfg(test)]
 mod source_sla_tests {
     use super::*;
@@ -532,8 +625,10 @@ mod source_sla_tests {
         let scratch = scratch_cache();
         let (_dir, root, digest) = root_with_6502();
         let spec = root.join("languages/6502/6502.slaspec");
-        let sla = compiled_sla_from_source(&root, &spec, "6502", "6502", &digest).unwrap();
-        let stream = sla::inflate_sla_image(&fs::read(&sla).unwrap()).unwrap();
+        let verified = compiled_sla_from_source(&root, &spec, "6502", "6502", &digest).unwrap();
+        let sla = verified.path.clone();
+        assert_eq!(*verified.image, *fs::read(&sla).unwrap());
+        let stream = sla::inflate_sla_image(&verified.image).unwrap();
         assert_eq!(
             fission_util::hex::to_hex(&fission_util::sha256::sha256(&stream)),
             digest
@@ -546,7 +641,9 @@ mod source_sla_tests {
         );
         // A second resolution reuses it.
         assert_eq!(
-            compiled_sla_from_source(&root, &spec, "6502", "6502", &digest).unwrap(),
+            compiled_sla_from_source(&root, &spec, "6502", "6502", &digest)
+                .unwrap()
+                .path,
             sla
         );
     }
@@ -594,7 +691,7 @@ mod source_sla_tests {
         .unwrap();
         // As production sees it: this root is the spec root.
         scratch_cache();
-        std::env::set_var("FISSION_SLEIGH_SPEC_DIR", &root);
+        let _spec_dir = EnvVarGuard::set("FISSION_SLEIGH_SPEC_DIR", &root);
         let identity = sla_identity_for_entry_spec(&spec).unwrap().expect("pinned");
         assert_eq!(
             identity.digest, pinned,
@@ -634,7 +731,7 @@ mod source_sla_tests {
     fn resolve(cache_root: &Path, root: &Path, digest: &str) -> Result<PathBuf> {
         let key = sla_source_key(root, "6502", digest).unwrap();
         let spec = root.join("languages/6502/6502.slaspec");
-        resolve_source_sla(cache_root, &key, root, &spec, "6502", "6502", digest)
+        resolve_source_sla(cache_root, &key, root, &spec, "6502", "6502", digest).map(|s| s.path)
     }
 
     /// Negative control for the next test: an intact cached image is used as

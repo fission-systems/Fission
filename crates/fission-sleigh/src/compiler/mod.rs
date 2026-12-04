@@ -31,8 +31,10 @@ pub use discovery::{
     compiled_language_entries, compiled_sla_from_source, entry_id_from_path, entry_spec_from_path,
     generated_root, generated_root_for_arch, generated_root_for_entry_spec,
     ghidra_language_manifest_path, infer_arch_from_entry_spec, packaged_sla_for_entry_spec,
-    require_packaged_sla_for_entry_spec, sla_for_language, sleigh_build_cache_root,
-    sleigh_languages_root, sleigh_specs_root, spec_root_for_arch,
+    packaged_sla_image_for_entry_spec, require_packaged_sla_for_entry_spec,
+    require_packaged_sla_image_for_entry_spec, sla_for_language, sla_image_for_language,
+    sleigh_build_cache_root, sleigh_languages_root, sleigh_specs_root, spec_root_for_arch,
+    VerifiedSla,
 };
 pub use equivalence::{
     build_runtime_fixture_report, EquivalenceMismatchKind, RuntimeParityFixture,
@@ -554,10 +556,11 @@ fn discover_all_entry_specs_uncached() -> Result<Vec<EntrySpec>> {
 pub const FRONTEND_CACHE_LAYOUT: u32 = 5;
 
 pub fn compile_frontend_for_entry_spec(entry_spec: &Path) -> Result<CompiledFrontend> {
-    let sla_path = discovery::require_packaged_sla_for_entry_spec(entry_spec)?;
-    compile_frontend_for_entry_spec_in(
+    let sla = discovery::require_packaged_sla_image_for_entry_spec(entry_spec)?;
+    compile_frontend_with_image(
         entry_spec,
-        &sla_path,
+        &sla.path,
+        &sla.image,
         &sleigh_build_cache_root().join("cache"),
     )
 }
@@ -575,15 +578,28 @@ pub fn compile_frontend_for_entry_spec(entry_spec: &Path) -> Result<CompiledFron
 /// a cache written from one root's `.sla` was served for another root whose
 /// `.sla` differed but was older (a checkout made earlier, an archive that
 /// keeps its build time), so the lift of the other specification ran.
+#[cfg(test)]
 fn compile_frontend_for_entry_spec_in(
     entry_spec: &Path,
     sla_path: &Path,
     cache_dir: &Path,
 ) -> Result<CompiledFrontend> {
-    let entry_id = entry_id_from_path(entry_spec)?;
     let sla_bytes = fs::read(sla_path)
         .with_context(|| format!("read compiled SLEIGH artifact {}", sla_path.display()))?;
-    let sla_key = content_fingerprint(&[&sla_bytes]);
+    compile_frontend_with_image(entry_spec, sla_path, &sla_bytes, cache_dir)
+}
+
+/// The body of [`compile_frontend_for_entry_spec`]: the frontend for
+/// `entry_spec` from the `.sla` image `sla_bytes` (already checked; cached at
+/// `sla_path`, which only names it), cached in `cache_dir`.
+fn compile_frontend_with_image(
+    entry_spec: &Path,
+    sla_path: &Path,
+    sla_bytes: &[u8],
+    cache_dir: &Path,
+) -> Result<CompiledFrontend> {
+    let entry_id = entry_id_from_path(entry_spec)?;
+    let sla_key = content_fingerprint(&[sla_bytes]);
     let cache_path = cache_dir.join(format!(
         "{entry_id}.v{FRONTEND_CACHE_LAYOUT}.{sla_key:016x}.bin"
     ));
@@ -609,7 +625,7 @@ fn compile_frontend_for_entry_spec_in(
         entry_id
     );
     let mut compiled = compile_frontend_uncached(entry_spec, |compiled| {
-        apply_sla_overlay(compiled, sla_path, &sla_bytes)
+        apply_sla_overlay(compiled, sla_path, sla_bytes)
     })?;
 
     // Save to cache. Sources that changed while this compile ran give a key
@@ -648,7 +664,7 @@ pub struct FrontendSources {
     pub entry_id: String,
     pub sla_key: u64,
     entry_spec: PathBuf,
-    image: std::sync::Arc<OnceLock<std::result::Result<(PathBuf, Vec<u8>), String>>>,
+    image: std::sync::Arc<OnceLock<std::result::Result<discovery::VerifiedSla, String>>>,
 }
 
 /// Shows the image by path and length: the bytes are megabytes.
@@ -656,7 +672,7 @@ impl std::fmt::Debug for FrontendSources {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let image = match self.image.get() {
             None => "unresolved".to_string(),
-            Some(Ok((path, bytes))) => format!("{} ({} bytes)", path.display(), bytes.len()),
+            Some(Ok(sla)) => format!("{} ({} bytes)", sla.path.display(), sla.image.len()),
             Some(Err(e)) => format!("error: {e}"),
         };
         f.debug_struct("FrontendSources")
@@ -674,20 +690,16 @@ impl FrontendSources {
         self.image.get().is_some()
     }
 
-    /// The `.sla` image (path, bytes): read, or compiled from source and
-    /// checked against its pinned digest, on the first call.
+    /// The `.sla` image (path, bytes): read, or compiled from source, and
+    /// checked against its pinned digest, on the first call. The bytes are
+    /// the ones checked; the path only names them.
     pub fn sla(&self) -> Result<(&Path, &[u8])> {
         let image = self.image.get_or_init(|| {
-            (|| -> Result<(PathBuf, Vec<u8>)> {
-                let path = discovery::require_packaged_sla_for_entry_spec(&self.entry_spec)?;
-                let bytes = fs::read(&path)
-                    .with_context(|| format!("read compiled SLEIGH artifact {}", path.display()))?;
-                Ok((path, bytes))
-            })()
-            .map_err(|e| format!("{e:#}"))
+            discovery::require_packaged_sla_image_for_entry_spec(&self.entry_spec)
+                .map_err(|e| format!("{e:#}"))
         });
         match image {
-            Ok((path, bytes)) => Ok((path.as_path(), bytes.as_slice())),
+            Ok(sla) => Ok((sla.path.as_path(), &sla.image[..])),
             Err(e) => Err(anyhow!("{e}")),
         }
     }
@@ -1234,10 +1246,9 @@ mod tests {
                         .join(arch)
                         .join(format!("{id}.slaspec"));
                     let outcome = (|| -> Result<Option<String>> {
-                        let sla = sla_for_language(arch, id)?;
-                        let bytes = fs::read(&sla)?;
+                        let sla = sla_image_for_language(arch, id)?;
                         let from_sla = compile_frontend_uncached(&slaspec, |compiled| {
-                            apply_sla_overlay(compiled, &sla, &bytes)
+                            apply_sla_overlay(compiled, &sla.path, &sla.image)
                         })?;
                         let from_source = compile_frontend_for_entry_spec_from_source(&slaspec)?;
                         Ok((from_sla != from_source).then(|| {
