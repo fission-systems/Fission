@@ -1,0 +1,2159 @@
+
+<!doctype html>
+<html lang="en" class="no-js">
+  <head>
+    
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width,initial-scale=1">
+      
+        <meta name="description" content="A cross-platform, Rust-powered reverse engineering and decompilation framework.">
+      
+      
+      
+      
+      
+      
+        
+      
+      
+      <link rel="icon" href="../assets/images/favicon.png">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.7.7">
+    
+    
+      
+        <title>CLI surface audit - Fission</title>
+      
+    
+    
+      <link rel="stylesheet" href="../assets/stylesheets/main.ec1eaa64.min.css">
+      
+        
+        <link rel="stylesheet" href="../assets/stylesheets/palette.ab4e12ef.min.css">
+      
+      
+
+
+    
+    
+      
+    
+    
+      
+        
+        
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+        <link rel="stylesheet" href="https://fonts.googleapis.com/css?family=Roboto:300,300i,400,400i,700,700i%7CRoboto+Mono:400,400i,700,700i&display=fallback">
+        <style>:root{--md-text-font:"Roboto";--md-code-font:"Roboto Mono"}</style>
+      
+    
+    
+    <script>__md_scope=new URL("..",location),__md_hash=e=>[...e].reduce(((e,_)=>(e<<5)-e+_.charCodeAt(0)),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    
+      
+
+    
+    
+  </head>
+  
+  
+    
+    
+      
+    
+    
+    
+    
+    <body dir="ltr" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo">
+  
+    
+    <input class="md-toggle" data-md-toggle="drawer" type="checkbox" id="__drawer" autocomplete="off">
+    <input class="md-toggle" data-md-toggle="search" type="checkbox" id="__search" autocomplete="off">
+    <label class="md-overlay" for="__drawer"></label>
+    <div data-md-component="skip">
+      
+        
+        <a href="#cli-surface-audit" class="md-skip">
+          Skip to content
+        </a>
+      
+    </div>
+    <div data-md-component="announce">
+      
+    </div>
+    
+    
+      
+
+<header class="md-header" data-md-component="header">
+  <nav class="md-header__inner md-grid" aria-label="Header">
+    <a href=".." title="Fission" class="md-header__button md-logo" aria-label="Fission" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54"/></svg>
+
+    </a>
+    <label class="md-header__button md-icon" for="__drawer">
+      
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M3 6h18v2H3zm0 5h18v2H3zm0 5h18v2H3z"/></svg>
+    </label>
+    <div class="md-header__title" data-md-component="header-title">
+      <div class="md-header__ellipsis">
+        <div class="md-header__topic">
+          <span class="md-ellipsis">
+            Fission
+          </span>
+        </div>
+        <div class="md-header__topic" data-md-component="header-topic">
+          <span class="md-ellipsis">
+            
+              CLI surface audit
+            
+          </span>
+        </div>
+      </div>
+    </div>
+    
+      
+        <form class="md-header__option" data-md-component="palette">
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme)" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="Switch to light mode"  type="radio" name="__palette" id="__palette_0">
+    
+      <label class="md-header__button md-icon" title="Switch to light mode" for="__palette_1" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="m14.3 16-.7-2h-3.2l-.7 2H7.8L11 7h2l3.2 9zM20 8.69V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12zm-9.15 3.96h2.3L12 9z"/></svg>
+      </label>
+    
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: light)" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="Switch to dark mode"  type="radio" name="__palette" id="__palette_1">
+    
+      <label class="md-header__button md-icon" title="Switch to dark mode" for="__palette_2" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a4 4 0 0 0-4 4 4 4 0 0 0 4 4 4 4 0 0 0 4-4 4 4 0 0 0-4-4m0 10a6 6 0 0 1-6-6 6 6 0 0 1 6-6 6 6 0 0 1 6 6 6 6 0 0 1-6 6m8-9.31V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12z"/></svg>
+      </label>
+    
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: dark)" data-md-color-scheme="slate" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="Switch to system preference"  type="radio" name="__palette" id="__palette_2">
+    
+      <label class="md-header__button md-icon" title="Switch to system preference" for="__palette_0" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 18c-.89 0-1.74-.2-2.5-.55C11.56 16.5 13 14.42 13 12s-1.44-4.5-3.5-5.45C10.26 6.2 11.11 6 12 6a6 6 0 0 1 6 6 6 6 0 0 1-6 6m8-9.31V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12z"/></svg>
+      </label>
+    
+  
+</form>
+      
+    
+    
+      <script>var palette=__md_get("__palette");if(palette&&palette.color){if("(prefers-color-scheme)"===palette.color.media){var media=matchMedia("(prefers-color-scheme: light)"),input=document.querySelector(media.matches?"[data-md-color-media='(prefers-color-scheme: light)']":"[data-md-color-media='(prefers-color-scheme: dark)']");palette.color.media=input.getAttribute("data-md-color-media"),palette.color.scheme=input.getAttribute("data-md-color-scheme"),palette.color.primary=input.getAttribute("data-md-color-primary"),palette.color.accent=input.getAttribute("data-md-color-accent")}for(var[key,value]of Object.entries(palette.color))document.body.setAttribute("data-md-color-"+key,value)}</script>
+    
+    
+    
+      
+      
+        <label class="md-header__button md-icon" for="__search">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        </label>
+        <div class="md-search" data-md-component="search" role="dialog">
+  <label class="md-search__overlay" for="__search"></label>
+  <div class="md-search__inner" role="search">
+    <form class="md-search__form" name="search">
+      <input type="text" class="md-search__input" name="query" aria-label="Search" placeholder="Search" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" data-md-component="search-query" required>
+      <label class="md-search__icon md-icon" for="__search">
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11z"/></svg>
+      </label>
+      <nav class="md-search__options" aria-label="Search">
+        
+        <button type="reset" class="md-search__icon md-icon" title="Clear" aria-label="Clear" tabindex="-1">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
+        </button>
+      </nav>
+      
+        <div class="md-search__suggest" data-md-component="search-suggest"></div>
+      
+    </form>
+    <div class="md-search__output">
+      <div class="md-search__scrollwrap" tabindex="0" data-md-scrollfix>
+        <div class="md-search-result" data-md-component="search-result">
+          <div class="md-search-result__meta">
+            Initializing search
+          </div>
+          <ol class="md-search-result__list" role="presentation"></ol>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+      
+    
+    
+      <div class="md-header__source">
+        <a href="https://github.com/fission-systems/Fission" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    fission-systems/Fission
+  </div>
+</a>
+      </div>
+    
+  </nav>
+  
+</header>
+    
+    <div class="md-container" data-md-component="container">
+      
+      
+        
+          
+            
+<nav class="md-tabs" aria-label="Tabs" data-md-component="tabs">
+  <div class="md-grid">
+    <ul class="md-tabs__list">
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href=".." class="md-tabs__link">
+        
+  
+  
+    
+  
+  Home
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../PROJECT_MAP/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Project Map
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../CLI/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  CLI Guide
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../architecture/ARCHITECTURE/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Architecture
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../BENCHMARK_FRESHBENCH/" class="md-tabs__link">
+          
+  
+  
+  Benchmarks
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../EVALUATION/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Evaluation
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../contributing/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Contributing
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../MALWARE_SAMPLE_POLICY/" class="md-tabs__link">
+          
+  
+  
+  Developer Policies
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../changelog/v0.7.0/" class="md-tabs__link">
+          
+  
+  
+  Release Notes
+
+        </a>
+      </li>
+    
+  
+
+      
+    </ul>
+  </div>
+</nav>
+          
+        
+      
+      <main class="md-main" data-md-component="main">
+        <div class="md-main__inner md-grid">
+          
+            
+              
+              <div class="md-sidebar md-sidebar--primary" data-md-component="sidebar" data-md-type="navigation" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+
+  
+
+
+<nav class="md-nav md-nav--primary md-nav--lifted" aria-label="Navigation" data-md-level="0">
+  <label class="md-nav__title" for="__drawer">
+    <a href=".." title="Fission" class="md-nav__button md-logo" aria-label="Fission" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54"/></svg>
+
+    </a>
+    Fission
+  </label>
+  
+    <div class="md-nav__source">
+      <a href="https://github.com/fission-systems/Fission" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    fission-systems/Fission
+  </div>
+</a>
+    </div>
+  
+  <ul class="md-nav__list" data-md-scrollfix>
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href=".." class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Home
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../PROJECT_MAP/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Project Map
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../CLI/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    CLI Guide
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../architecture/ARCHITECTURE/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Architecture
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+          
+        
+        <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_5" >
+        
+          
+          <label class="md-nav__link" for="__nav_5" id="__nav_5_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Benchmarks
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_5_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_5">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Benchmarks
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../BENCHMARK_FRESHBENCH/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    FreshBench
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../QUALITY_METRICS/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Quality metrics
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../EVALUATION/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Evaluation
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../contributing/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Contributing
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+          
+        
+        <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_8" >
+        
+          
+          <label class="md-nav__link" for="__nav_8" id="__nav_8_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Developer Policies
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_8_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_8">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Developer Policies
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../MALWARE_SAMPLE_POLICY/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Malware Sample Policy
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../VERSIONING/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Versioning
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../CI_RELEASE_GATES/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    CI and release gates
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../RELEASE/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Release
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../DISTRIBUTION/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Distribution channels
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+          
+        
+        <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_9" >
+        
+          
+          <label class="md-nav__link" for="__nav_9" id="__nav_9_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Release Notes
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_9_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_9">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Release Notes
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../changelog/v0.7.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.7.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../changelog/v0.6.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.6.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../changelog/v0.5.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.5.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../changelog/v0.4.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.4.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../changelog/v0.3.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.3.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../changelog/v0.2.3/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.2.3
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../changelog/v0.2.2/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.2.2
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../changelog/v0.2.1/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.2.1
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../changelog/v0.2.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.2.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../changelog/v0.1.9/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.9
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../changelog/v0.1.8/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.8
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../changelog/v0.1.7/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.7
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../changelog/v0.1.6/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.6
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../changelog/v0.1.5/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.5
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../changelog/v0.1.4/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.4
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../changelog/v0.1.3/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.3
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../changelog/v0.1.2/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.2
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+  </ul>
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+            
+              
+              <div class="md-sidebar md-sidebar--secondary" data-md-component="sidebar" data-md-type="toc" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#commands" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Commands
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#verify" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        verify
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#dynamic-emulator-solver-debugger" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Dynamic: emulator, solver, debugger
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#static-loader-facts-decompiler" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Static: loader, facts, decompiler
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#core-project-scripting" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Core, project, scripting
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#environment-variables" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Environment variables
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#feature-builds" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Feature builds
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#docs-drift" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Docs drift
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+          
+          
+            <div class="md-content" data-md-component="content">
+              
+              <article class="md-content__inner md-typeset">
+                
+                  
+
+
+  
+  
+
+
+<h1 id="cli-surface-audit">CLI surface audit<a class="headerlink" href="#cli-surface-audit" title="Permanent link">&para;</a></h1>
+<p>What the workspace crates can do that <code>fission_cli</code> cannot reach, and what to
+do about each. The CLI and its <code>--json</code> contract are the whole product
+surface (no GUI, no server), so a capability without a command or flag does
+not exist for a user or an agent.</p>
+<ul>
+<li><strong>Baseline:</strong> <code>origin/main</code> at <code>804cb5025</code> (2026-12-02).</li>
+<li><strong>Method:</strong> call-path tracing. A capability counts as exposed only when a
+  code path under <code>crates/fission-cli/src</code> (or <code>crates/fission-script/src</code>)
+  reaches it, not because a similarly named flag exists. Each row was traced
+  in the source at the baseline. Line numbers drift, so rows cite files and
+  functions.</li>
+<li><strong>Classes:</strong> <strong>CLI</strong> — reachable from a subcommand or flag; <strong>internal</strong> —
+  reachable only from other crates, tests, examples, benches or environment
+  variables; <strong>dead</strong> — no caller outside its own tests.</li>
+<li><strong>Decisions:</strong> <strong>wire</strong> — useful to users or agents and its output is
+  stable; <strong>keep internal</strong> — with the reason; <strong>delete</strong> — clearly unused,
+  removed in a separate PR.</li>
+</ul>
+<p>The previous pass (2026-11-21) found many gaps that have since closed:
+<code>whatis</code>, <code>types</code>, <code>api</code>, <code>languages</code>, <code>call</code>, <code>evidence</code>, raw images through
+<code>--base</code>/<code>--entry</code>, <code>decomp --json</code> <code>globals</code>/<code>frame</code>/<code>declared_callees</code>,
+DWARF source lines in <code>disasm --json</code> and <code>whatis</code>, PE Rich/CodeView/TLS facts
+in <code>info --identity --json</code>, <code>db watch</code>, <code>sandbox --snapshot-out</code>,
+<code>--ttd-read</code>, <code>--sym-explore --find/--avoid</code>, <code>--interp</code>/<code>--dynlink</code>/
+<code>--timeout-ms</code>, <code>debug session</code> <code>back-step</code>/<code>seek</code>, <code>quotient
+--conflict-budget</code>, and warnings for the parsed-but-ignored <code>decomp</code> flags.
+They are not repeated below.</p>
+<h2 id="commands">Commands<a class="headerlink" href="#commands" title="Permanent link">&para;</a></h2>
+<p><code>fission_cli --help</code> lists 32 subcommands: <code>info</code>, <code>list</code>, <code>disasm</code>,
+<code>raw-pcode</code>, <code>pcode-stages</code>, <code>nir-stats</code>, <code>pcode-topology</code>, <code>decomp</code>,
+<code>strings</code>, <code>hex</code>, <code>search</code>, <code>patch</code>, <code>xrefs</code>, <code>callgraph</code>, <code>identify</code>,
+<code>similar</code>, <code>inventory</code>, <code>resources</code>, <code>script</code>, <code>sandbox</code>, <code>verify</code>, <code>debug</code>,
+<code>db</code>, <code>schema</code>, <code>skill</code>, <code>languages</code>, <code>call</code>, <code>quotient</code>, <code>evidence</code>, <code>types</code>,
+<code>whatis</code>, <code>api</code>.</p>
+<p><code>CANONICAL_SUBCOMMANDS</code> also listed <code>ai</code>, a leftover of a removed crate with
+no parser behind it; <code>schema --list</code> advertised it as a contract command.
+Removed, with a test that the list matches the parser.</p>
+<h2 id="verify"><code>verify</code><a class="headerlink" href="#verify" title="Permanent link">&para;</a></h2>
+<p><code>verify</code> is the differentiator: it checks printed pseudocode against the
+machine code (emulator) and proves or refutes PreHIR/HIR equivalence
+(solver). Its tiers and options before this audit:</p>
+<table>
+<thead>
+<tr>
+<th>Capability (<code>fission-dir</code>)</th>
+<th>Class</th>
+<th>Decision</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Concrete tier (<code>diff_prehir_hir_detailed</code>) with sample counts</td>
+<td>CLI</td>
+<td>—</td>
+</tr>
+<tr>
+<td>Ground-truth tier, <code>--runs</code>, <code>--seed</code>, <code>--max-inst</code>, structured counterexamples</td>
+<td>CLI</td>
+<td>—</td>
+</tr>
+<tr>
+<td>Batch over <code>--all</code> / <code>--addresses-file</code></td>
+<td>CLI</td>
+<td>—</td>
+</tr>
+<tr>
+<td><code>GroundTruthReport</code>: run denominators (planned, attempted, checked, agreed, skipped by cause), native-admissible vs synthetic divergences, assumptions, unresolved effects, <code>consistency_error</code></td>
+<td>internal (CLI called <code>check_ground_truth_with</code>, which keeps only the outcome)</td>
+<td><strong>wire</strong>: <code>tiers.ground_truth.denominators</code> and siblings</td>
+</tr>
+<tr>
+<td><code>SymbolicEquivalenceReport</code>: assurance band (<code>proven</code> … <code>unverified</code>), evidence strength, assumptions, unresolved effects, path obligations</td>
+<td>internal (CLI called <code>check_symbolic_equivalence</code>, outcome only)</td>
+<td><strong>wire</strong>: <code>tiers.symbolic.assurance</code></td>
+</tr>
+<tr>
+<td><code>SymbolicVerificationOptions</code>: return comparison mode, solver re-check of lowered paths, leaf reachability</td>
+<td>internal</td>
+<td><strong>wire</strong>: <code>--return-mode</code>, <code>--check-paths</code>, <code>--check-reachability</code></td>
+</tr>
+<tr>
+<td>Symbolic input-domain preconditions (<code>check_symbolic_equivalence_with_domain</code>)</td>
+<td>internal</td>
+<td>keep internal: needs an expression syntax for the precondition, which the CLI does not have</td>
+</tr>
+<tr>
+<td><code>check_admissible_case</code> (one explicit native input under strict memory)</td>
+<td>internal</td>
+<td>keep internal for now: <code>call</code> already runs one chosen input; adding it to <code>verify</code> needs a memory-image input format</td>
+</tr>
+<tr>
+<td>Solver conflict budget for the symbolic tier</td>
+<td>absent (<code>fission-dir</code> sets none)</td>
+<td>library work first; then a flag</td>
+</tr>
+<tr>
+<td><code>PcodeNativeReconstructor</code>, <code>DirPipeline</code>, <code>AssuranceReport</code></td>
+<td>internal (examples <code>dir_coverage</code>, <code>dir_block_coverage</code>; tests)</td>
+<td>keep internal: first slice, single-block pure integer regions only (ADR 0014)</td>
+</tr>
+<tr>
+<td><code>metamorphic</code> relations (<code>verify_ir_metamorphic_pair</code>)</td>
+<td>internal (tests)</td>
+<td>keep internal: a test oracle for the lifter, not a user question</td>
+</tr>
+<tr>
+<td><code>interpret_hir*</code> on chosen inputs</td>
+<td>internal (used by the concrete and symbolic tiers)</td>
+<td>keep internal: <code>call</code> answers "what does this function return for X" against the machine code, which is the stronger oracle</td>
+</tr>
+</tbody>
+</table>
+<h2 id="dynamic-emulator-solver-debugger">Dynamic: emulator, solver, debugger<a class="headerlink" href="#dynamic-emulator-solver-debugger" title="Permanent link">&para;</a></h2>
+<table>
+<thead>
+<tr>
+<th>Capability</th>
+<th>Location</th>
+<th>Class</th>
+<th>Decision</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Concolic exploration with find/avoid, solved inputs</td>
+<td><code>fission-emulator</code> <code>sym</code></td>
+<td>CLI (<code>sandbox --sym-explore</code>)</td>
+<td>—</td>
+</tr>
+<tr>
+<td>TTD record/seek/state dump, snapshots</td>
+<td><code>fission-emulator</code>, <code>fission-ttd</code></td>
+<td>CLI (<code>sandbox --ttd-*</code>, <code>--snapshot-*</code>)</td>
+<td>—</td>
+</tr>
+<tr>
+<td><code>--dump-trace</code> instruction entries</td>
+<td><code>fission-emulator</code> <code>TraceEntry::Instruction</code></td>
+<td>never produced; help text says so</td>
+<td>keep as is; implementing it is new work</td>
+</tr>
+<tr>
+<td>User-chosen taint sources (<code>taint_range</code>, <code>register_taint</code>)</td>
+<td><code>fission-emulator</code></td>
+<td>internal (Linux <code>read</code>/<code>recvfrom</code>/<code>getrandom</code> hooks only)</td>
+<td><strong>wire later</strong> (<code>sandbox --taint-range ADDR:SIZE</code>); needs a PE source story first</td>
+</tr>
+<tr>
+<td>argv for PE in <code>sandbox</code></td>
+<td><code>fission-emulator</code> <code>PeProcessArgs</code></td>
+<td>internal (<code>debug --emulator</code> passes it; <code>sandbox</code> uses a fixed command line)</td>
+<td><strong>wire later</strong>: small, but touches the sandbox loader path</td>
+</tr>
+<tr>
+<td>Solver <code>eval</code>/<code>min</code>/<code>max</code>/<code>is_true</code></td>
+<td><code>fission-solver</code></td>
+<td>internal (<code>min</code>/<code>max</code> via <code>quotient</code>)</td>
+<td>keep internal: no expression syntax on the command line</td>
+</tr>
+<tr>
+<td>SMT-LIB 2 export</td>
+<td><code>fission-solver</code> <code>smtlib</code></td>
+<td>internal (tests, <code>validate</code>)</td>
+<td>wire later as <code>verify --emit-smt DIR</code> once the symbolic tier exposes its queries</td>
+</tr>
+<tr>
+<td><code>Timeline</code>, <code>rr::RRDebugger</code>, <code>enumerate_processes</code></td>
+<td><code>fission-dynamic</code></td>
+<td>dead from the CLI</td>
+<td>keep: rr is untested against a real <code>rr</code>; revisit with a test, not delete, because they are platform backends</td>
+</tr>
+<tr>
+<td>Windows forensics, process dump, anti-debug</td>
+<td><code>fission-dynamic</code></td>
+<td>internal (<code>windows_native_debugger</code>, tests)</td>
+<td>keep internal: Windows-only feature, not ported</td>
+</tr>
+<tr>
+<td><code>app</code> module, <code>runtime_status</code></td>
+<td><code>fission-dynamic</code></td>
+<td>dead</td>
+<td><strong>delete</strong> candidate</td>
+</tr>
+<tr>
+<td><code>EvidenceLedger::record</code>/<code>history</code> (claim status)</td>
+<td><code>fission-evidence</code></td>
+<td>internal (tests)</td>
+<td>keep internal until a review workflow exists</td>
+</tr>
+<tr>
+<td><code>fission-causal</code></td>
+<td>whole crate</td>
+<td>internal (tests, example)</td>
+<td>keep internal: its AGENTS.md forbids production dependents until an ADR adopts it</td>
+</tr>
+<tr>
+<td><code>synthesize_with_model</code>, <code>QuotientModel::compare</code></td>
+<td><code>fission-quotient</code></td>
+<td>internal (example)</td>
+<td>keep internal: <code>quotient</code> is experimental (RFC #1093)</td>
+</tr>
+</tbody>
+</table>
+<h2 id="static-loader-facts-decompiler">Static: loader, facts, decompiler<a class="headerlink" href="#static-loader-facts-decompiler" title="Permanent link">&para;</a></h2>
+<table>
+<thead>
+<tr>
+<th>Capability</th>
+<th>Location</th>
+<th>Class</th>
+<th>Decision</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Control-flow facts per function (landing pads, indirect targets, noreturn call sites)</td>
+<td><code>fission-analysis-db</code> <code>control_flow_facts_for</code></td>
+<td>internal (example <code>facts_probe</code>)</td>
+<td><strong>wire later</strong>: a <code>whatis</code>/<code>list --json</code> field; output is typed</td>
+</tr>
+<tr>
+<td>No-return function list with evidence</td>
+<td><code>no_return_functions_for</code></td>
+<td>internal (decompiler facts, <code>call_sites</code>)</td>
+<td><strong>wire later</strong>, with the above</td>
+</tr>
+<tr>
+<td>Discovery provenance records</td>
+<td><code>FunctionProvenanceIndex</code>, <code>FunctionDiscoveryReport</code></td>
+<td>partial (<code>list --json</code> has <code>origin</code>/<code>kind</code>; counts only under <code>--verbose</code> on stderr)</td>
+<td>wire later as <code>list --json</code> <code>provenance</code></td>
+</tr>
+<tr>
+<td><code>integrity_report</code> on success</td>
+<td><code>fission-analysis-db</code></td>
+<td>partial (errors only; <code>whatis</code> prints it as Debug text)</td>
+<td>wire later: typed JSON in <code>inventory program-metadata</code></td>
+</tr>
+<tr>
+<td><code>fact_inventory</code></td>
+<td><code>fission-analysis-db</code></td>
+<td>dead</td>
+<td><strong>delete</strong> candidate</td>
+</tr>
+<tr>
+<td>Callgraph DOT, reachability</td>
+<td><code>fission-static</code> <code>NamedCallGraphView</code></td>
+<td>dead</td>
+<td>keep: <code>callgraph --json</code> is the contract; DOT is a one-line <code>jq</code> away</td>
+</tr>
+<tr>
+<td>Dominator/post-dominator/loop export</td>
+<td><code>fission-midend-structuring</code></td>
+<td>internal</td>
+<td>keep internal: structuring internals, not a stable contract</td>
+</tr>
+<tr>
+<td><code>structuring_quality::measure</code></td>
+<td><code>fission-midend-structuring</code></td>
+<td>internal (structuring selection)</td>
+<td>keep internal: a selection heuristic; exposing it invites metric fitting</td>
+</tr>
+<tr>
+<td>Optimized p-code dump (<code>PcodeOptimizer</code>)</td>
+<td><code>fission-pcode-ir</code></td>
+<td>internal</td>
+<td>wire later as <code>raw-pcode --optimize</code> (diagnostic, low priority)</td>
+</tr>
+<tr>
+<td>HIR/PreHIR as JSON</td>
+<td><code>fission-pcode</code></td>
+<td>absent (<code>HirFunction</code> is not <code>Serialize</code>)</td>
+<td>keep: large; <code>decomp --json</code> and <code>--prehir</code> cover current needs</td>
+</tr>
+<tr>
+<td>FID relations (<code>identify_with_relations</code>)</td>
+<td><code>fission-decompiler</code></td>
+<td>dead</td>
+<td>keep: test oracle for FID precision</td>
+</tr>
+<tr>
+<td>Standalone demangle</td>
+<td><code>fission-loader</code> <code>demangle</code></td>
+<td>internal (load time)</td>
+<td>keep internal: names already come out demangled</td>
+</tr>
+<tr>
+<td>Register / calling-convention tables</td>
+<td><code>fission-cspec</code></td>
+<td>internal</td>
+<td>wire later (<code>languages --registers</code>); <code>list --json</code> <code>calling_convention</code> is always null today</td>
+</tr>
+<tr>
+<td>Lift readiness (<code>runtime_attempt_report</code>)</td>
+<td><code>fission-sleigh</code></td>
+<td>dead</td>
+<td><strong>delete</strong> candidate</td>
+</tr>
+<tr>
+<td>Explicit ARM/Thumb decode context</td>
+<td><code>fission-sleigh</code> <code>PackedContextOverride</code></td>
+<td>partial (odd address selects Thumb)</td>
+<td>keep: the odd-address rule is the documented contract</td>
+</tr>
+<tr>
+<td><code>PatchManager</code></td>
+<td><code>fission-static</code> <code>analysis/patch</code></td>
+<td>dead (CLI <code>patch</code> is separate)</td>
+<td><strong>delete</strong> candidate</td>
+</tr>
+<tr>
+<td><code>DecompilerCache</code></td>
+<td><code>fission-static</code> <code>decomp/cache.rs</code></td>
+<td>dead</td>
+<td><strong>delete</strong> candidate</td>
+</tr>
+<tr>
+<td><code>StringXrefAnalysis</code> (<code>find_by_regex</code>, <code>unreferenced_strings</code>)</td>
+<td><code>fission-static</code> <code>string_xrefs</code></td>
+<td>dead (CLI uses <code>string_reference_context</code> only)</td>
+<td><strong>delete</strong> candidate (keep <code>string_reference_context</code>)</td>
+</tr>
+<tr>
+<td><code>SignatureDatabase::identify_functions_in_binary</code></td>
+<td><code>fission-signatures</code></td>
+<td>dead, and computes file offsets as <code>addr - image_base</code></td>
+<td><strong>delete</strong> candidate (do not expose: wrong offsets)</td>
+</tr>
+<tr>
+<td><code>decompile_prebuilt_pcode</code>, <code>NirEngineMode</code></td>
+<td><code>fission-decompiler</code></td>
+<td>no non-test caller outside the crate</td>
+<td>check before deleting: may be a worker entry point</td>
+</tr>
+</tbody>
+</table>
+<h2 id="core-project-scripting">Core, project, scripting<a class="headerlink" href="#core-project-scripting" title="Permanent link">&para;</a></h2>
+<table>
+<thead>
+<tr>
+<th>Capability</th>
+<th>Location</th>
+<th>Class</th>
+<th>Decision</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Rhai <code>binary</code> + <code>machine</code> APIs</td>
+<td><code>fission-script</code></td>
+<td>CLI (<code>script run [--emulator]</code>, <code>debug session --rhai</code>)</td>
+<td>— (documented in <code>docs/CLI.md</code> § Script)</td>
+</tr>
+<tr>
+<td>Rhai decomp / xrefs / db bindings</td>
+<td>—</td>
+<td>absent</td>
+<td>keep: an agent drives the CLI directly; bindings would be a second API to keep stable</td>
+</tr>
+<tr>
+<td><code>ScriptLimits</code> beyond <code>--timeout-ms</code></td>
+<td><code>fission-script</code></td>
+<td>partial (<code>--emulator</code>/<code>--rhai</code> hardcode 30 s, 100M ops)</td>
+<td>wire later if a user hits the cap</td>
+</tr>
+<tr>
+<td><code>ProjectApplyReport</code></td>
+<td><code>fission-project</code></td>
+<td>partial (<code>--verbose</code> stderr only)</td>
+<td>wire later into the <code>db</code> JSON</td>
+</tr>
+<tr>
+<td><code>db</code> crash recovery (<code>inspect_recovery</code>, <code>remove_stale_lock</code>, <code>recover_abandoned_temps</code>)</td>
+<td><code>fission-project</code></td>
+<td>internal (tests)</td>
+<td>wire later as <code>db recover</code> if a stale lock is ever reported</td>
+</tr>
+<tr>
+<td>Which <code>fission.toml</code> was loaded, cache directory</td>
+<td><code>fission-core</code></td>
+<td>config path printed once on stderr; cache dir not shown</td>
+<td>wire later into <code>resources status --json</code></td>
+</tr>
+<tr>
+<td><code>config_store</code> (<code>SettingsState</code>, <code>TomlUiConfig</code>, <code>load</code>/<code>save</code>)</td>
+<td><code>fission-core</code></td>
+<td>dead (GUI leftover; <code>write_file_atomically</code> in the same module is live)</td>
+<td><strong>delete</strong> candidate</td>
+</tr>
+<tr>
+<td><code>fission-plugin</code></td>
+<td>whole crate</td>
+<td>dead from the CLI (only <code>PluginAPI</code> impls are in tests; linked through <code>fission-dynamic</code>'s unused <code>app</code>)</td>
+<td>keep pending issues #557/#451</td>
+</tr>
+</tbody>
+</table>
+<h2 id="environment-variables">Environment variables<a class="headerlink" href="#environment-variables" title="Permanent link">&para;</a></h2>
+<p>Production reads only (test-only variables omitted).</p>
+<table>
+<thead>
+<tr>
+<th>Variable</th>
+<th>Flag</th>
+<th>Decision</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>FISSION_RESOURCE_ROOT</code>, <code>FISSION_SIGNATURE_PATH</code></td>
+<td><code>--resource-root</code>, <code>--signature-path</code></td>
+<td>—</td>
+</tr>
+<tr>
+<td><code>FISSION_CONTRACT</code></td>
+<td><code>--contract</code></td>
+<td>—</td>
+</tr>
+<tr>
+<td><code>FISSION_ENABLE_DYNLINK</code>, <code>FISSION_LAZY_BIND</code>, <code>FISSION_LD_SO</code>, <code>FISSION_LIB_PATH</code></td>
+<td><code>sandbox --dynlink/--lazy-bind/--ld-so/--lib-path</code></td>
+<td>—</td>
+</tr>
+<tr>
+<td><code>FISSION_CONFIG</code></td>
+<td>none</td>
+<td>keep env: process-wide, like <code>--resource-root</code>'s env form; document it</td>
+</tr>
+<tr>
+<td><code>FISSION_LOG_LEVEL</code>, <code>FISSION_LOG_FILE</code>, <code>RUST_LOG</code></td>
+<td>none</td>
+<td>keep env; document</td>
+</tr>
+<tr>
+<td><code>FISSION_RUST_DECOMP_WORKERS</code></td>
+<td>none</td>
+<td><strong>flag candidate</strong> (<code>decomp --all --jobs N</code>): affects only throughput, output is order-stable</td>
+</tr>
+<tr>
+<td><code>FISSION_SLEIGH_CACHE_DIR</code>, <code>FISSION_GHIDRA_DATA_DIR</code>, <code>FISSION_SLEIGH_SPEC_DIR</code>, <code>FISSION_SLA_DIR</code>, <code>XDG_DATA_HOME</code></td>
+<td>none</td>
+<td>keep env (packaging/resource layout); document</td>
+</tr>
+<tr>
+<td><code>FISSION_SENTRY</code>, <code>SENTRY_*</code></td>
+<td>none</td>
+<td>keep env: telemetry stays off unless set (<code>docs/TELEMETRY.md</code>)</td>
+</tr>
+<tr>
+<td><code>FISSION_STRUCTURING_ENGINE</code>, <code>FISSION_SELECT_BY_NODE_ESTIMATE</code>, <code>FISSION_DREAM</code>, <code>FISSION_MATCH_FOLD</code>, <code>FISSION_REGION_IDENTIFIER</code>, <code>FISSION_COLLAPSE_LOOP</code>, <code>FISSION_ENABLE_*</code>, <code>FISSION_GOTO_WEIGHT</code>, <code>FISSION_DIAMOND_ALWAYS</code>, <code>FISSION_USE_COUNT_EXPLICIT</code>, <code>FISSION_EXPERIMENTAL_STRUCTURING_ORACLE*</code>, <code>FISSION_NIR_CONSERVATIVE_IRREDUCIBLE_FALLBACK</code></td>
+<td>none</td>
+<td>keep env: developer kill switches and experiments that change output; a flag would make them part of the contract and a benchmark knob</td>
+</tr>
+<tr>
+<td><code>FISSION_VERIFY_IR</code></td>
+<td>none</td>
+<td>keep env: midend pass-validation level for developers (unrelated to <code>verify</code>)</td>
+</tr>
+<tr>
+<td><code>FISSION_*_DIAG</code>, <code>FISSION_*_TRACE</code>, <code>FISSION_PREVIEW_*</code>, <code>FISSION_BUILD_DEBUG</code>, <code>FISSION_KEYDBG</code>, <code>FISSION_TY_MISMATCH</code></td>
+<td>none</td>
+<td>keep env: developer diagnostics</td>
+</tr>
+<tr>
+<td><code>FISSION_DECOMP_SUBPROCESS_ISOLATION</code>, <code>FISSION_FORCE_IN_PROCESS</code>, <code>FISSION_NIR_WORKER</code>, <code>FISSION_PREVIEW_WORKER</code>, <code>FISSION_RUST_DECOMP_STACK_MB</code>, <code>FISSION_ROOT</code></td>
+<td>none</td>
+<td>keep env: packaging and worker plumbing</td>
+</tr>
+<tr>
+<td><code>FISSION_CONTRACT_CHILD</code>, <code>FISSION_WORKER_PARENT_PID</code></td>
+<td>—</td>
+<td>internal IPC</td>
+</tr>
+</tbody>
+</table>
+<h2 id="feature-builds">Feature builds<a class="headerlink" href="#feature-builds" title="Permanent link">&para;</a></h2>
+<ul>
+<li>Default features: <code>allocator-mimalloc</code>, <code>debugger</code> (<code>fission-dynamic</code> with
+  <code>interactive_runtime</code>, <code>fission-script/emulator</code>).</li>
+<li><code>--no-default-features</code>: every subcommand still parses. <code>debug</code> fails at run
+  time with "Debugger support is not compiled into this build";
+  <code>script run --emulator</code> has no <code>machine</code>. <code>sandbox</code>, <code>verify</code>, <code>call</code>,
+  <code>quotient</code> and <code>evidence</code> do not depend on a feature.</li>
+<li><code>softfloat</code> and <code>windows_native_debugger</code> are never enabled by the CLI.</li>
+</ul>
+<h2 id="docs-drift">Docs drift<a class="headerlink" href="#docs-drift" title="Permanent link">&para;</a></h2>
+<p>Fixed with this audit: <code>docs/CLI.md</code>'s summary table lacked <code>evidence</code> and
+<code>quotient</code>, and <code>script</code> (Rhai, <code>--emulator</code>) had no section; the <code>script</code>
+help still said "read-only" although <code>--emulator</code> runs the program in the
+emulator; <code>crates/fission-cli/AGENTS.md</code> lacked <code>evidence</code>.</p>
+<p>Guarded from now on by
+<code>crates/fission-cli/tests/integration/docs_command_drift_cli.rs</code> (<code>--help</code> vs the
+summary table) and <code>src/cli/skill.rs</code> (every <code>fission_cli</code> line in the
+READMEs, <code>docs/CLI.md</code>, <code>docs/EVALUATION.md</code>, <code>docs/CRACKME_WORKFLOW.md</code>,
+<code>docs/VERIFY_REPLAY.md</code>, <code>skills/fission/SKILL.md</code> and the CLI AGENTS.md
+parses against the real command tree, flags included).</p>
+<p>Still open: <code>docs/roadmap/1.0-criteria.md</code> describes <code>script</code> as
+"read-only", and the <code>debug</code> help says macOS native process control is not
+implemented while <code>fission-dynamic/src/debug/platform/macos</code> exists. Both
+need a decision on what is promised, not a wording fix.</p>
+
+
+
+
+
+
+
+
+
+
+
+
+                
+              </article>
+            </div>
+          
+          
+<script>var target=document.getElementById(location.hash.slice(1));target&&target.name&&(target.checked=target.name.startsWith("__tabbed_"))</script>
+        </div>
+        
+          <button type="button" class="md-top md-icon" data-md-component="top" hidden>
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M13 20h-2V8l-5.5 5.5-1.42-1.42L12 4.16l7.92 7.92-1.42 1.42L13 8z"/></svg>
+  Back to top
+</button>
+        
+      </main>
+      
+        <footer class="md-footer">
+  
+  <div class="md-footer-meta md-typeset">
+    <div class="md-footer-meta__inner md-grid">
+      <div class="md-copyright">
+  
+  
+    Made with
+    <a href="https://squidfunk.github.io/mkdocs-material/" target="_blank" rel="noopener">
+      Material for MkDocs
+    </a>
+  
+</div>
+      
+    </div>
+  </div>
+</footer>
+      
+    </div>
+    <div class="md-dialog" data-md-component="dialog">
+      <div class="md-dialog__inner md-typeset"></div>
+    </div>
+    
+    
+    
+      
+      
+      <script id="__config" type="application/json">{"annotate": null, "base": "..", "features": ["navigation.tabs", "navigation.sections", "navigation.expand", "navigation.top", "search.suggest", "search.highlight", "content.code.copy"], "search": "../assets/javascripts/workers/search.2c215733.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": null}</script>
+    
+    
+      <script src="../assets/javascripts/bundle.d7400e89.min.js"></script>
+      
+    
+  </body>
+</html>

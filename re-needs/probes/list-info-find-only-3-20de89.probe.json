@@ -1,0 +1,22 @@
+{
+  "cmd": [
+    "list",
+    "{{BIN}}",
+    "--json"
+  ],
+  "contract": false,
+  "expect": [
+    {
+      "exit": 0
+    },
+    {
+      "op": "contains",
+      "path": "[*].address",
+      "value": "0x101051c"
+    }
+  ],
+  "repeat": 2,
+  "schema": "fission-repipe/probe/v1",
+  "target": "switch_router.Os.aarch64",
+  "timeout_s": 120
+}

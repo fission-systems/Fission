@@ -1,0 +1,3124 @@
+
+<!doctype html>
+<html lang="en" class="no-js">
+  <head>
+    
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width,initial-scale=1">
+      
+        <meta name="description" content="A cross-platform, Rust-powered reverse engineering and decompilation framework.">
+      
+      
+      
+      
+      
+      
+        
+      
+      
+      <link rel="icon" href="../../assets/images/favicon.png">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.7.7">
+    
+    
+      
+        <title>CSIC P0/P1/P2: contract, fork reality, a counterfactual runner and a solver-backed joint search - Fission</title>
+      
+    
+    
+      <link rel="stylesheet" href="../../assets/stylesheets/main.ec1eaa64.min.css">
+      
+        
+        <link rel="stylesheet" href="../../assets/stylesheets/palette.ab4e12ef.min.css">
+      
+      
+
+
+    
+    
+      
+    
+    
+      
+        
+        
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+        <link rel="stylesheet" href="https://fonts.googleapis.com/css?family=Roboto:300,300i,400,400i,700,700i%7CRoboto+Mono:400,400i,700,700i&display=fallback">
+        <style>:root{--md-text-font:"Roboto";--md-code-font:"Roboto Mono"}</style>
+      
+    
+    
+    <script>__md_scope=new URL("../..",location),__md_hash=e=>[...e].reduce(((e,_)=>(e<<5)-e+_.charCodeAt(0)),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    
+      
+
+    
+    
+  </head>
+  
+  
+    
+    
+      
+    
+    
+    
+    
+    <body dir="ltr" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo">
+  
+    
+    <input class="md-toggle" data-md-toggle="drawer" type="checkbox" id="__drawer" autocomplete="off">
+    <input class="md-toggle" data-md-toggle="search" type="checkbox" id="__search" autocomplete="off">
+    <label class="md-overlay" for="__drawer"></label>
+    <div data-md-component="skip">
+      
+        
+        <a href="#csic-p0p1p2-contract-fork-reality-a-counterfactual-runner-and-a-solver-backed-joint-search" class="md-skip">
+          Skip to content
+        </a>
+      
+    </div>
+    <div data-md-component="announce">
+      
+    </div>
+    
+    
+      
+
+<header class="md-header" data-md-component="header">
+  <nav class="md-header__inner md-grid" aria-label="Header">
+    <a href="../.." title="Fission" class="md-header__button md-logo" aria-label="Fission" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54"/></svg>
+
+    </a>
+    <label class="md-header__button md-icon" for="__drawer">
+      
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M3 6h18v2H3zm0 5h18v2H3zm0 5h18v2H3z"/></svg>
+    </label>
+    <div class="md-header__title" data-md-component="header-title">
+      <div class="md-header__ellipsis">
+        <div class="md-header__topic">
+          <span class="md-ellipsis">
+            Fission
+          </span>
+        </div>
+        <div class="md-header__topic" data-md-component="header-topic">
+          <span class="md-ellipsis">
+            
+              CSIC P0/P1/P2: contract, fork reality, a counterfactual runner and a solver-backed joint search
+            
+          </span>
+        </div>
+      </div>
+    </div>
+    
+      
+        <form class="md-header__option" data-md-component="palette">
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme)" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="Switch to light mode"  type="radio" name="__palette" id="__palette_0">
+    
+      <label class="md-header__button md-icon" title="Switch to light mode" for="__palette_1" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="m14.3 16-.7-2h-3.2l-.7 2H7.8L11 7h2l3.2 9zM20 8.69V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12zm-9.15 3.96h2.3L12 9z"/></svg>
+      </label>
+    
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: light)" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="Switch to dark mode"  type="radio" name="__palette" id="__palette_1">
+    
+      <label class="md-header__button md-icon" title="Switch to dark mode" for="__palette_2" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a4 4 0 0 0-4 4 4 4 0 0 0 4 4 4 4 0 0 0 4-4 4 4 0 0 0-4-4m0 10a6 6 0 0 1-6-6 6 6 0 0 1 6-6 6 6 0 0 1 6 6 6 6 0 0 1-6 6m8-9.31V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12z"/></svg>
+      </label>
+    
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: dark)" data-md-color-scheme="slate" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="Switch to system preference"  type="radio" name="__palette" id="__palette_2">
+    
+      <label class="md-header__button md-icon" title="Switch to system preference" for="__palette_0" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 18c-.89 0-1.74-.2-2.5-.55C11.56 16.5 13 14.42 13 12s-1.44-4.5-3.5-5.45C10.26 6.2 11.11 6 12 6a6 6 0 0 1 6 6 6 6 0 0 1-6 6m8-9.31V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12z"/></svg>
+      </label>
+    
+  
+</form>
+      
+    
+    
+      <script>var palette=__md_get("__palette");if(palette&&palette.color){if("(prefers-color-scheme)"===palette.color.media){var media=matchMedia("(prefers-color-scheme: light)"),input=document.querySelector(media.matches?"[data-md-color-media='(prefers-color-scheme: light)']":"[data-md-color-media='(prefers-color-scheme: dark)']");palette.color.media=input.getAttribute("data-md-color-media"),palette.color.scheme=input.getAttribute("data-md-color-scheme"),palette.color.primary=input.getAttribute("data-md-color-primary"),palette.color.accent=input.getAttribute("data-md-color-accent")}for(var[key,value]of Object.entries(palette.color))document.body.setAttribute("data-md-color-"+key,value)}</script>
+    
+    
+    
+      
+      
+        <label class="md-header__button md-icon" for="__search">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        </label>
+        <div class="md-search" data-md-component="search" role="dialog">
+  <label class="md-search__overlay" for="__search"></label>
+  <div class="md-search__inner" role="search">
+    <form class="md-search__form" name="search">
+      <input type="text" class="md-search__input" name="query" aria-label="Search" placeholder="Search" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" data-md-component="search-query" required>
+      <label class="md-search__icon md-icon" for="__search">
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11z"/></svg>
+      </label>
+      <nav class="md-search__options" aria-label="Search">
+        
+        <button type="reset" class="md-search__icon md-icon" title="Clear" aria-label="Clear" tabindex="-1">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
+        </button>
+      </nav>
+      
+        <div class="md-search__suggest" data-md-component="search-suggest"></div>
+      
+    </form>
+    <div class="md-search__output">
+      <div class="md-search__scrollwrap" tabindex="0" data-md-scrollfix>
+        <div class="md-search-result" data-md-component="search-result">
+          <div class="md-search-result__meta">
+            Initializing search
+          </div>
+          <ol class="md-search-result__list" role="presentation"></ol>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+      
+    
+    
+      <div class="md-header__source">
+        <a href="https://github.com/fission-systems/Fission" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    fission-systems/Fission
+  </div>
+</a>
+      </div>
+    
+  </nav>
+  
+</header>
+    
+    <div class="md-container" data-md-component="container">
+      
+      
+        
+          
+            
+<nav class="md-tabs" aria-label="Tabs" data-md-component="tabs">
+  <div class="md-grid">
+    <ul class="md-tabs__list">
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../.." class="md-tabs__link">
+        
+  
+  
+    
+  
+  Home
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../PROJECT_MAP/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Project Map
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../CLI/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  CLI Guide
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../architecture/ARCHITECTURE/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Architecture
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../BENCHMARK_FRESHBENCH/" class="md-tabs__link">
+          
+  
+  
+  Benchmarks
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../EVALUATION/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Evaluation
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../contributing/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Contributing
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../MALWARE_SAMPLE_POLICY/" class="md-tabs__link">
+          
+  
+  
+  Developer Policies
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../changelog/v0.7.0/" class="md-tabs__link">
+          
+  
+  
+  Release Notes
+
+        </a>
+      </li>
+    
+  
+
+      
+    </ul>
+  </div>
+</nav>
+          
+        
+      
+      <main class="md-main" data-md-component="main">
+        <div class="md-main__inner md-grid">
+          
+            
+              
+              <div class="md-sidebar md-sidebar--primary" data-md-component="sidebar" data-md-type="navigation" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+
+  
+
+
+<nav class="md-nav md-nav--primary md-nav--lifted" aria-label="Navigation" data-md-level="0">
+  <label class="md-nav__title" for="__drawer">
+    <a href="../.." title="Fission" class="md-nav__button md-logo" aria-label="Fission" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54"/></svg>
+
+    </a>
+    Fission
+  </label>
+  
+    <div class="md-nav__source">
+      <a href="https://github.com/fission-systems/Fission" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    fission-systems/Fission
+  </div>
+</a>
+    </div>
+  
+  <ul class="md-nav__list" data-md-scrollfix>
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../.." class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Home
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../PROJECT_MAP/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Project Map
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../CLI/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    CLI Guide
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../architecture/ARCHITECTURE/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Architecture
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+          
+        
+        <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_5" >
+        
+          
+          <label class="md-nav__link" for="__nav_5" id="__nav_5_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Benchmarks
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_5_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_5">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Benchmarks
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../BENCHMARK_FRESHBENCH/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    FreshBench
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../QUALITY_METRICS/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Quality metrics
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../EVALUATION/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Evaluation
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../contributing/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Contributing
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+          
+        
+        <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_8" >
+        
+          
+          <label class="md-nav__link" for="__nav_8" id="__nav_8_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Developer Policies
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_8_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_8">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Developer Policies
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../MALWARE_SAMPLE_POLICY/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Malware Sample Policy
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../VERSIONING/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Versioning
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../CI_RELEASE_GATES/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    CI and release gates
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../RELEASE/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Release
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../DISTRIBUTION/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Distribution channels
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+          
+        
+        <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_9" >
+        
+          
+          <label class="md-nav__link" for="__nav_9" id="__nav_9_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Release Notes
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_9_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_9">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Release Notes
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.7.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.7.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.6.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.6.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.5.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.5.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.4.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.4.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.3.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.3.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.2.3/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.2.3
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.2.2/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.2.2
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.2.1/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.2.1
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.2.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.2.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.1.9/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.9
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.1.8/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.8
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.1.7/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.7
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.1.6/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.6
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.1.5/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.5
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.1.4/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.4
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.1.3/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.3
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.1.2/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.2
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+  </ul>
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+            
+              
+              <div class="md-sidebar md-sidebar--secondary" data-md-component="sidebar" data-md-type="toc" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#1-what-was-built" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        1. What was built
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#2-api-inventory-p0" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        2. API inventory (P0)
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="2. API inventory (P0)">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#time-travel-debugging-fission-ttd-emulatorttd_" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Time-travel debugging (fission-ttd, Emulator::ttd_*)
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#snapshot-restore-and-fork" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Snapshot, restore and fork
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#replay-determinism" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Replay determinism
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#taint-fission-emulatortaint" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Taint (fission-emulator::taint)
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#solver-for-later-joint-cause-encoding" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Solver (for later joint-cause encoding)
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#3-contract-v1" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        3. Contract v1
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#4-runner" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        4. Runner
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#5-results" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        5. Results
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="5. Results">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#explanations-against-ground-truth-input-bytes-tpfpfn" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Explanations against ground truth (input bytes; TP/FP/FN)
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#what-each-case-shows" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        What each case shows
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#native-execution" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Native execution
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#cost" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Cost
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#6-limitations-what-the-runner-cannot-do-yet" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        6. Limitations: what the runner cannot do yet
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#7-recommendation-for-p2p3" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        7. Recommendation for P2/P3
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#8-p2-input-first-candidates-and-a-solver-backed-joint-search" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        8. P2: input-first candidates and a solver-backed joint search
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="8. P2: input-first candidates and a solver-backed joint search">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#81-setup-on-main" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        8.1 Setup on main
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#82-two-more-emulator-defects-pr-1202" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        8.2 Two more emulator defects (PR #1202)
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#83-what-changed-in-the-runner-contract-csicv2" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        8.3 What changed in the runner (contract csic/v2)
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#84-oracle-executions-before-and-after-the-16-p1-cases" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        8.4 Oracle executions, before and after (the 16 P1 cases)
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#85-joint-search-results-with-replay-evidence" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        8.5 Joint search results, with replay evidence
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#86-new-cases" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        8.6 New cases
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#87-native-agreement" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        8.7 Native agreement
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#88-limits" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        8.8 Limits
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#89-recommendation-for-p3" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        8.9 Recommendation for P3
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+          
+          
+            <div class="md-content" data-md-component="content">
+              
+              <article class="md-content__inner md-typeset">
+                
+                  
+
+
+  
+  
+
+
+<h1 id="csic-p0p1p2-contract-fork-reality-a-counterfactual-runner-and-a-solver-backed-joint-search">CSIC P0/P1/P2: contract, fork reality, a counterfactual runner and a solver-backed joint search<a class="headerlink" href="#csic-p0p1p2-contract-fork-reality-a-counterfactual-runner-and-a-solver-backed-joint-search" title="Permanent link">&para;</a></h1>
+<p><strong>RFC:</strong> #1101, Track B (CSIC, counterfactual machine-state causality)
+<strong>Crate:</strong> <code>crates/fission-causal</code> (experimental; no production crate depends on it)
+<strong>Status:</strong> P0, P1 and P2 done on this crate's own fixtures (P2: section 8). Evidence is mechanical plus
+native execution of the fixtures. Nothing here is adopted, and decompiler output
+does not change.</p>
+<h2 id="1-what-was-built">1. What was built<a class="headerlink" href="#1-what-was-built" title="Permanent link">&para;</a></h2>
+<ul>
+<li>A v1 <strong>contract</strong> (<code>src/contract.rs</code>): the sink predicate Φ, legal interventions,
+  a replay fingerprint, and six verdicts.</li>
+<li>A single-step <strong>recorder</strong> (<code>src/trace.rs</code>). It records each retired instruction's
+  register and memory reads and writes (registers from p-code, memory from the
+  emulator's own memory trace), syscalls, delivered input bytes and dynamic
+  control parents.</li>
+<li><strong>Static control dependence</strong> (<code>src/cfg.rs</code>): per-function CFGs, postdominators
+  and Ferrante–Ottenstein–Warren control dependence, all from p-code.</li>
+<li>A <strong>checkpoint fork</strong> (<code>Replayer</code> in <code>src/runner.rs</code>): a <code>MachineState</code> clone plus
+  the emulator fields a run changes, restored into a pooled emulator. Every
+  checkpoint is validated by a null-intervention replay before it is used.</li>
+<li>The <strong>one-variable runner</strong> (<code>run_case</code>):</li>
+<li>record the incident;</li>
+<li>apply the determinism gates;</li>
+<li>slice backward;</li>
+<li>test candidates;</li>
+<li>verify every flip with a fresh replay from the initial state;</li>
+<li>run a bounded pair search when no single-location witness exists.</li>
+<li><strong>Baselines</strong>:</li>
+<li>Fission's own taint engine, as direct data and as data plus control;</li>
+<li>the runner's own dynamic slice before any intervention;</li>
+<li>a pinned conservative static slice (<code>src/static_slice.rs</code>);</li>
+<li>an exhaustive single-byte sweep, as the recall reference.</li>
+<li><strong>16 controlled cases</strong> on 15 fixture binaries (11 C sources; x86-64 -O0 and -O2,
+  AArch64 -O0), in <code>src/eval.rs</code>, <code>testdata/src/</code>.</li>
+<li>The <strong>harness</strong> <code>examples/csic_eval.rs</code> and a <strong>native check</strong>
+  <code>testdata/native/verify_native.py</code>.</li>
+</ul>
+<p>There is <strong>no CLI subcommand</strong>. A <code>fission_cli causal-trace</code> would make the
+production CLI depend on this crate, which the isolation rule forbids. The
+harness example is the entry point instead.</p>
+<h2 id="2-api-inventory-p0">2. API inventory (P0)<a class="headerlink" href="#2-api-inventory-p0" title="Permanent link">&para;</a></h2>
+<p>Every finding was checked by reading the code and running the fixtures.</p>
+<h3 id="time-travel-debugging-fission-ttd-emulatorttd_">Time-travel debugging (<code>fission-ttd</code>, <code>Emulator::ttd_*</code>)<a class="headerlink" href="#time-travel-debugging-fission-ttd-emulatorttd_" title="Permanent link">&para;</a></h3>
+<p><strong>What a snapshot holds.</strong> <code>TTDRecorder</code> stores one <code>ExecutionSnapshot</code> every
+<code>ttd_snapshot_interval</code> instructions. Each holds:
+- the maximal registers, by name, with vector registers as bytes;
+- the memory and shadow deltas written since the previous snapshot.</p>
+<p><strong>How <code>ttd_seek(step)</code> works.</strong> It restores the nearest snapshot at or before the
+target by undoing or redoing deltas, then re-executes forward to the target.</p>
+<p><strong>What it does not restore.</strong> The emulator's OS-side state:
+- the VFS (including stdin's cursor);
+- <code>heap_cursor</code>, <code>fs_base</code>, signals and <code>exit_code</code>;
+- the Linux task scheduler.</p>
+<p><code>core.rs</code> says so itself ("the OS layer's own state ... is not in a
+snapshot"). A seek is exact only while replaying the recorded timeline.</p>
+<p><strong>One timeline only.</strong> Recording after a rewind truncates the future
+(<code>prepare_slot</code>, <code>ttd_discard_future</code>).</p>
+<p>So TTD is a single-timeline debugger, not a branching counterfactual store. CSIC
+does not use it.</p>
+<h3 id="snapshot-restore-and-fork">Snapshot, restore and fork<a class="headerlink" href="#snapshot-restore-and-fork" title="Permanent link">&para;</a></h3>
+<ul>
+<li><code>EmulatorSnapshot::capture/restore_into</code> clones <code>MachineState</code> and the PC. It
+  carries none of the fields above, and always flushes the JIT cache.</li>
+<li><strong>There is no copy-on-write fork API, and <code>Emulator</code> is not <code>Clone</code>.</strong> It holds
+  <code>Box&lt;dyn OsEnvironment&gt;</code> with a mutex-guarded scheduler, and the JIT.</li>
+<li><strong>The COW primitive does exist one level down.</strong> <code>AddressSpace.pages</code> is an
+  <code>im::HashMap</code> of <code>Arc&lt;Vec&lt;u8&gt;&gt;</code> pages, so cloning <code>MachineState</code> shares every
+  page until it is written. A clone costs:</li>
+<li>the 32 KiB host register file (which <em>is</em> the register file: clearing it
+    zeroes every register);</li>
+<li>the page-map bookkeeping.</li>
+<li><strong>Built for P1:</strong> <code>Checkpoint</code>, which is <code>MachineState</code> plus 15 emulator fields.</li>
+<li>The VFS is shared between checkpoints with the same file state, because the
+    VFS carries the program image three times as seeded paths.</li>
+<li>A checkpoint is restored into a pooled emulator, and the JIT cache is kept
+    unless the recording wrote an executable page.</li>
+<li>The OS layer's private state is the pooled emulator's own. This is the one
+    unsoundness a checkpoint could carry, which is why each checkpoint must pass
+    a null-intervention replay (same Φ, same exit status and stdout) before it
+    is trusted. <em>Measured: 595 checkpoints over the 16 cases; 0 failed
+    validation.</em> A restore costs a median of 43 µs per case.</li>
+<li><strong><code>Emulator::new</code> is expensive.</strong> <code>register_map_for_load_spec</code> and
+  <code>userop_map_for_load_spec</code> each re-read and re-parse the compiled <code>.sla</code>, with no
+  cache. <em>Measured: a median of 845 ms per emulator (369–2163 ms on a loaded
+  machine).</em> A fork therefore cannot be "build a new
+  emulator"; that would dominate every experiment.</li>
+</ul>
+<h3 id="replay-determinism">Replay determinism<a class="headerlink" href="#replay-determinism" title="Permanent link">&para;</a></h3>
+<ul>
+<li><strong>Inputs and time.</strong> Stdin is a seeded mock, and host stdin is off by default.
+  The environment syscalls are deterministic stubs:</li>
+<li><code>time</code>, <code>clock_gettime</code> and <code>gettimeofday</code> return 1 700 000 000;</li>
+<li><code>getrandom</code> returns a fixed pattern;</li>
+<li><code>get*id</code> returns 1000;</li>
+<li><code>uname</code> is fixed;</li>
+<li><code>RDTSC</code> is a counter.</li>
+<li><strong>That determinism hides native non-determinism.</strong> A replay always agrees with
+  itself, even when the native program would not. CSIC therefore classifies
+  these sources by syscall name (ISA-independent) and refuses to attribute when
+  Φ depends on one (section 3).</li>
+<li><strong>Engines agree on end state.</strong> JIT and interpreter end states (exit status and
+  stdout) agreed on every recorded fixture run, and two fresh JIT replays always
+  agreed.</li>
+</ul>
+<p><strong><code>max_inst</code> is not exact under the JIT.</strong>
+- Of 50 sampled budgets, 8 to 13 per fixture retired <code>n + 1</code> instructions, on
+  x86-64 and AArch64. One sample: <code>with_max_inst(Some(129))</code> gave 130.
+- The interpreter is exact.
+- CSIC therefore positions with the interpreter and finishes replays on the JIT.
+- This contradicts the comment on <code>run_instruction</code>, and is worth an emulator
+  issue.</p>
+<p><strong>Memory faults are not delivered to the guest as <code>SIGSEGV</code>.</strong> The run returns
+<code>Err</code>.
+- The JIT's message names the guest PC; the interpreter's does not.
+- CSIC takes the fault PC from single-stepping.
+- A program that handles <code>SIGSEGV</code> would behave differently natively.</p>
+<h3 id="taint-fission-emulatortaint">Taint (<code>fission-emulator::taint</code>)<a class="headerlink" href="#taint-fission-emulatortaint" title="Permanent link">&para;</a></h3>
+<p>Fission's taint engine has two parts:
+- per-byte provenance with interned sets;
+- bounded implicit-flow (control) scopes from static reconvergence.</p>
+<p>It is reusable, so the taint baseline uses it rather than a new one. Two defects
+came up, both reproducible with this crate's fixtures:</p>
+<ol>
+<li><strong>The interpreter panics on a store through a tainted pointer.</strong></li>
+<li>The panic is in <code>memory_mixin.rs:71</code>: <code>unwrap</code> on a <code>None</code> solver node.
+     <code>handle_symbolic_write</code> receives a taint set id as if it were a solver node.</li>
+<li>Fixtures that hit it: <code>rfc_auth</code>, <code>real_alias</code>, <code>crash_null</code>.</li>
+<li><strong>The JIT's taint loses direct-data provenance through a memory store that the
+   interpreter keeps.</strong></li>
+<li>On <code>false_alias_ptr</code>, <code>cfg.flag = req[0] &amp; 1</code> gives <code>{in[0]}</code> under the
+     interpreter and <code>{}</code> under the JIT.</li>
+<li>The JIT does propagate pointer taint, which the interpreter cannot reach
+     because of defect 1.</li>
+</ol>
+<p>The baseline runs the interpreter first and falls back to the JIT when the
+interpreter panics. The engine used is recorded per case.</p>
+<h3 id="solver-for-later-joint-cause-encoding">Solver (for later joint-cause encoding)<a class="headerlink" href="#solver-for-later-joint-cause-encoding" title="Permanent link">&para;</a></h3>
+<p><code>fission-solver</code> provides:
+- pure-Rust QF_BV plus arrays;
+- CDCL with conflict budgets;
+- an explicit <code>Unknown</code>;
+- a z3 differential test.</p>
+<p><code>ShadowMode::Symbolic</code> already builds a <code>SymExpr</code> per operation, makes stdin bytes
+8-bit variables, and records <code>SymBranch</code> events with condition nodes. That is
+enough to encode "Φ's guard under a contingency" over input bytes for P2. P1 does
+not use the solver.</p>
+<h2 id="3-contract-v1">3. Contract v1<a class="headerlink" href="#3-contract-v1" title="Permanent link">&para;</a></h2>
+<p><strong>Φ (<code>SinkSpec</code>)</strong> is one of:
+- <code>FaultAt { pc }</code>;
+- <code>CallTo { target, args: [Option&lt;u64&gt;] }</code>, read through the language's
+  calling convention;
+- <code>BranchOutcome { pc, occurrence, taken }</code>;
+- <code>MemoryValue { addr, len, Equals | NonZero, at: Exit | Step | PcHit }</code>.</p>
+<p>Recording and every replay evaluate Φ through the same <code>SinkMonitor</code>. Φ is
+three-valued: <code>Holds</code>, <code>DoesNotHold</code>, or <code>Undecided</code> (instruction budget).</p>
+<p><strong>Interventions.</strong> <code>do(location := value)</code> happens right before the instruction
+at <code>step</code>, after exactly <code>step</code> instructions have retired. A location is a named
+register from the language's register map, or a RAM range.</p>
+<p>An intervention is invalid (<code>InvalidReason</code>) if:
+- the register is unknown;
+- it targets the program counter;
+- the memory is unmapped;
+- the memory is executable (that would be patching code);
+- the value is the wrong width;
+- the value equals the recorded one (a no-op);
+- it is at or after the sink step.</p>
+<p>The stack pointer and program counter are never <em>generated</em> as candidates. They
+change frame or control structure, not a value.</p>
+<p><strong>Fingerprint (<code>ReplayFingerprint</code>)</strong> records:
+- the contract version and the binary's BLAKE3;
+- the language id;
+- the input stream's BLAKE3 and length;
+- argv and envp;
+- the BLAKE3 of the initial register file and every mapped page;
+- every environment source the run consumed, with its status;
+- the engine.</p>
+<p><strong>Environment sources</strong> are classified by syscall name:
+- non-deterministic natively: time, clock, entropy, pids, <code>set_tid_address</code>,
+  host file reads;
+- host-stable: uid, uname.</p>
+<p>A non-deterministic source is:
+- <code>InSinkSlice</code> if the slice of Φ reaches its output;
+- <code>PerturbationChangesSink</code> if a counterfactual on its outputs flips Φ;
+- otherwise <code>OutsideSliceStable</code>, which is flagged but not refused.</p>
+<p>Either of the first two refuses the whole case.</p>
+<p><strong>Verdicts:</strong>
+- <code>CounterfactualWitness</code>: a one-location flip, confirmed by a fresh replay from
+  the initial state and by the other engine.
+- <code>NotACause</code>: holds for the listed values, in this experiment.
+- <code>InvalidIntervention</code>.
+- <code>NonDeterministic</code>: the fork and the fresh replay disagree, or the case was
+  refused.
+- <code>BudgetBounded</code>.
+- <code>Unsupported</code>.</p>
+<p>A case-level <code>JointStatus</code> adds <code>JointWitness</code>, <code>NoWitnessWithinBudget</code> (which
+is explicitly <em>not</em> "no cause"), <code>NotNeeded</code> and <code>Refused</code>.</p>
+<p><strong>What a witness is not.</strong> It is not Halpern–Pearl actual causation. No
+contingency set was searched, AC2/AC3 were not checked, and no minimality is
+claimed. A <code>JointWitness</code> means only that no single tried location sufficed and
+this pair did.</p>
+<h2 id="4-runner">4. Runner<a class="headerlink" href="#4-runner" title="Permanent link">&para;</a></h2>
+<ol>
+<li><strong>Record.</strong> Single-step the interpreter from the initial state, run to the
+   end, and decide Φ.</li>
+<li><strong>Gates.</strong> Two fresh JIT replays must agree with each other and with the
+   recording. Φ must be decided. Then come the environment checks above.</li>
+<li><strong>Candidates.</strong></li>
+<li>The backward dynamic slice from Φ's criterion. Data is exact, because
+     memory addresses are concrete. Control dependence uses each activation's
+     dynamic control parent from static postdominators; a call opens a new
+     activation whose parent is the call.</li>
+<li>Potential dependence: a branch executed between a value's last definition
+     and its use counts when the arm it did not take could have redefined the
+     value. That arm is the static region up to the branch's immediate
+     postdominator, and "could have redefined" means a store or call, or a
+     write to the same register bytes.</li>
+<li>Ordered as: input bytes by offset (intervened right after the read that
+     delivered them), then every location a slice step read, nearest the sink
+     first.</li>
+<li><strong>Values per candidate</strong>, deterministic, at most 6:</li>
+<li>low-bit flip, 0 (or 1), top-bit flip, complement, +1, −1;</li>
+<li>then the comparison constants seen in slice steps.</li>
+<li><strong>Oracle.</strong></li>
+<li>Restore the closest checkpoint at or before the step (thinned to one per 16
+     steps) and replay the rest of the way on the interpreter.</li>
+<li>Intervene, then finish on the JIT with breakpoints on the sink's addresses.
+     A fault sink single-steps instead.</li>
+<li><strong>Verification.</strong> Every flip is replayed from step 0 with interpreter
+   continuation. The first verification of a case uses a brand-new emulator;
+   later ones use a second pooled emulator that holds only the initial
+   checkpoint. The JIT end state must match too.</li>
+<li><strong>Joint search.</strong> When no single witness exists, for each input-byte
+   candidate:</li>
+<li>record the counterfactual run with its first tried value;</li>
+<li>slice that run;</li>
+<li>pair the byte with every input byte either slice reaches (dual slicing).
+   The search is bounded (64 pairs), and every hit is verified fresh.</li>
+</ol>
+<h2 id="5-results">5. Results<a class="headerlink" href="#5-results" title="Permanent link">&para;</a></h2>
+<p>Run with <code>cargo run --profile quick-release -p fission-causal --example csic_eval -- --out report.json</code>
+and the default <code>Config</code>:
+- at most 600 candidates and 6 values each;
+- at most 4 000 oracle executions and 64 pairs;
+- a checkpoint every 16 steps or more;
+- control and potential dependence on.</p>
+<p>Each case ran in its own process. The machine was shared with two DecBench
+sweeps and another build, so absolute times are pessimistic and noisy; the counts
+are deterministic.</p>
+<h3 id="explanations-against-ground-truth-input-bytes-tpfpfn">Explanations against ground truth (input bytes; TP/FP/FN)<a class="headerlink" href="#explanations-against-ground-truth-input-bytes-tpfpfn" title="Permanent link">&para;</a></h3>
+<table>
+<thead>
+<tr>
+<th>Case</th>
+<th>Property</th>
+<th>Truth</th>
+<th>Static slice</th>
+<th>Dynamic slice</th>
+<th>Taint (data)</th>
+<th>Taint (data+ctrl)</th>
+<th>CSIC</th>
+<th>Exhaustive</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>rfc_auth_x64_O0</code></td>
+<td>RFC case</td>
+<td>{3}</td>
+<td>32 bytes 1/31/0</td>
+<td>{3} 1/0/0</td>
+<td>{} 0/0/1</td>
+<td>{} 0/0/1</td>
+<td>{3} 1/0/0</td>
+<td>{3}</td>
+</tr>
+<tr>
+<td><code>rfc_auth_x64_O2</code></td>
+<td>RFC case at -O2 (the branch may become data flow)</td>
+<td>{3}</td>
+<td>32 bytes 1/31/0</td>
+<td>{3} 1/0/0</td>
+<td>{} 0/0/1</td>
+<td>{} 0/0/1</td>
+<td>{3} 1/0/0</td>
+<td>{3}</td>
+</tr>
+<tr>
+<td><code>rfc_auth_a64_O0</code></td>
+<td>RFC case on AArch64 (ISA-agnostic path)</td>
+<td>{3}</td>
+<td>32 bytes 1/31/0</td>
+<td>{3} 1/0/0</td>
+<td>{} 0/0/1</td>
+<td>{3} 1/0/0</td>
+<td>{3} 1/0/0</td>
+<td>{3}</td>
+</tr>
+<tr>
+<td><code>invalid_interventions</code></td>
+<td>contract violations are refused; valid positive/negative controls judged</td>
+<td>{3}</td>
+<td>32 bytes 1/31/0</td>
+<td>{3} 1/0/0</td>
+<td>{} 0/0/1</td>
+<td>{} 0/0/1</td>
+<td>{3} 1/0/0</td>
+<td>{3}</td>
+</tr>
+<tr>
+<td><code>implicit_call_arg</code></td>
+<td>implicit flow</td>
+<td>{5}</td>
+<td>16 bytes 1/15/0</td>
+<td>{5} 1/0/0</td>
+<td>{} 0/0/1</td>
+<td>{5} 1/0/0</td>
+<td>{5} 1/0/0</td>
+<td>{5}</td>
+</tr>
+<tr>
+<td><code>false_alias_ptr</code></td>
+<td>false alias</td>
+<td>{0}</td>
+<td>16 bytes 1/15/0</td>
+<td>{0} 1/0/0</td>
+<td>{0} 1/0/0</td>
+<td>{0} 1/0/0</td>
+<td>{0} 1/0/0</td>
+<td>{0}</td>
+</tr>
+<tr>
+<td><code>real_alias</code></td>
+<td>real alias</td>
+<td>{2,9}</td>
+<td>16 bytes 2/14/0</td>
+<td>{2,9} 2/0/0</td>
+<td>{2,9} 2/0/0</td>
+<td>{2,9} 2/0/0</td>
+<td>{2,9} 2/0/0</td>
+<td>{2,9}</td>
+</tr>
+<tr>
+<td><code>joint_or</code></td>
+<td>overdetermined grant (A</td>
+<td></td>
+<td>B, both true)</td>
+<td>joint{0,1}</td>
+<td>16 bytes 2/14/0</td>
+<td>{0} 1/0/1</td>
+<td>{} 0/0/2</td>
+<td>{} 0/0/2</td>
+</tr>
+<tr>
+<td><code>joint_and</code></td>
+<td>conjunctive grant (K &amp;&amp; Y)</td>
+<td>{0,1}</td>
+<td>16 bytes 2/14/0</td>
+<td>{0,1} 2/0/0</td>
+<td>{} 0/0/2</td>
+<td>{} 0/0/2</td>
+<td>{0,1} 2/0/0</td>
+<td>{0,1}</td>
+</tr>
+<tr>
+<td><code>nondet_time</code></td>
+<td>grant depends on the wall clock</td>
+<td>refuse</td>
+<td>16 bytes 1/15/0</td>
+<td>{0} 1/0/0</td>
+<td>{} 0/0/1</td>
+<td>{} 0/0/1</td>
+<td>refused 0/0/1</td>
+<td>{0}</td>
+</tr>
+<tr>
+<td><code>nondet_random</code></td>
+<td>grant depends on getrandom</td>
+<td>refuse</td>
+<td>16 bytes 1/15/0</td>
+<td>{0} 1/0/0</td>
+<td>{} 0/0/1</td>
+<td>{} 0/0/1</td>
+<td>refused 0/0/1</td>
+<td>{0}</td>
+</tr>
+<tr>
+<td><code>crash_null_x64</code></td>
+<td>crash</td>
+<td>{0}</td>
+<td>8 bytes 1/7/0</td>
+<td>{0,1} 1/1/0</td>
+<td>{0,1} 1/1/0</td>
+<td>{0,1} 1/1/0</td>
+<td>{0} 1/0/0</td>
+<td>{0}</td>
+</tr>
+<tr>
+<td><code>crash_null_a64</code></td>
+<td>the crash case on AArch64</td>
+<td>{0}</td>
+<td>8 bytes 1/7/0</td>
+<td>{0,1} 1/1/0</td>
+<td>{0,1} 1/1/0</td>
+<td>{0,1} 1/1/0</td>
+<td>{0} 1/0/0</td>
+<td>{0}</td>
+</tr>
+<tr>
+<td><code>password_x64</code></td>
+<td>authorization sink</td>
+<td>{0,1,2,3}</td>
+<td>16 bytes 4/12/0</td>
+<td>{0,1,2,3} 4/0/0</td>
+<td>{} 0/0/4</td>
+<td>{} 0/0/4</td>
+<td>{0,1,2,3} 4/0/0</td>
+<td>{0,1,2,3}</td>
+</tr>
+<tr>
+<td><code>password_a64</code></td>
+<td>the authorization case on AArch64</td>
+<td>{0,1,2,3}</td>
+<td>16 bytes 4/12/0</td>
+<td>{0,1,2,3} 4/0/0</td>
+<td>{} 0/0/4</td>
+<td>{} 0/0/4</td>
+<td>{0,1,2,3} 4/0/0</td>
+<td>{0,1,2,3}</td>
+</tr>
+<tr>
+<td><code>branch_len</code></td>
+<td>branch-outcome sink with direct data flow (positive control for taint)</td>
+<td>{0}</td>
+<td>16 bytes 1/15/0</td>
+<td>{0} 1/0/0</td>
+<td>{0} 1/0/0</td>
+<td>{0} 1/0/0</td>
+<td>{0} 1/0/0</td>
+<td>{0}</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Legend.</strong>
+- <em>Static slice</em>: the pinned conservative slice defined in
+  <code>src/static_slice.rs</code>. Its scope is every function the run entered, decoded
+  completely. It is interprocedural and context-insensitive, with no points-to
+  analysis: an unresolved access may alias all memory. Libc is analysed, not
+  modelled. Indirect targets are the observed ones. Its node count is static
+  instructions in the slice.
+- <em>Dynamic slice</em>: the runner's own data, control and potential slice, before
+  any intervention.
+- <em>Taint</em>: Fission's taint engine with one label per input byte. <em>data</em> is the
+  direct-data projection; <em>data+ctrl</em> adds Fission's implicit-flow scopes.
+  - An event sink with no value ("the call happened") is read at the branch
+    that guards it.
+  - The taint engine is the interpreter unless it panics, and then the JIT.
+    In spot checks, <code>rfc_auth</code>, <code>real_alias</code> and <code>crash_null</code> used the JIT and
+    <code>false_alias_ptr</code> used the interpreter. This report does not record the
+    engine for each case.
+- <em>CSIC</em>: input bytes with a verified single-byte witness, plus the members of
+  a verified joint pair.
+- <em>Exhaustive</em>: every delivered byte tried alone with the runner's values; the
+  recall reference for single-byte causes.</p>
+<p><strong>Totals over the 14 attributable cases</strong> (the two refusals excluded):</p>
+<table>
+<thead>
+<tr>
+<th>Method</th>
+<th>TP</th>
+<th>FP</th>
+<th>FN</th>
+<th>Precision</th>
+<th>Recall</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Static slice</td>
+<td>23</td>
+<td>249</td>
+<td>0</td>
+<td>0.08</td>
+<td>1.00</td>
+</tr>
+<tr>
+<td>Dynamic slice (data + control + potential)</td>
+<td>22</td>
+<td>2</td>
+<td>1</td>
+<td>0.92</td>
+<td>0.96</td>
+</tr>
+<tr>
+<td>Taint, data</td>
+<td>6</td>
+<td>2</td>
+<td>17</td>
+<td>0.75</td>
+<td>0.26</td>
+</tr>
+<tr>
+<td>Taint, data + control</td>
+<td>8</td>
+<td>2</td>
+<td>15</td>
+<td>0.80</td>
+<td>0.35</td>
+</tr>
+<tr>
+<td><strong>CSIC</strong></td>
+<td><strong>23</strong></td>
+<td><strong>0</strong></td>
+<td><strong>0</strong></td>
+<td><strong>1.00</strong></td>
+<td><strong>1.00</strong></td>
+</tr>
+<tr>
+<td>Exhaustive single-byte</td>
+<td>21</td>
+<td>0</td>
+<td>2</td>
+<td>1.00</td>
+<td>0.91</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Refusals.</strong> Both non-deterministic cases were refused (<code>clock_gettime</code>,
+<code>getrandom</code> in the sink slice), and no other case was. Every case consumed
+<code>set_tid_address</code> (musl start-up); it was flagged <code>OutsideSliceStable</code> every time.</p>
+<p><strong>Invalid interventions</strong> (<code>invalid_interventions</code>):
+- Positive control: <code>req_buf[3] := 0</code> is a witness.
+- Negative control: <code>req_buf[9] := 0</code> is <code>NotACause</code>.
+- Each of the seven violations got its own reason: <code>ProgramCounter</code>,
+  <code>UnknownRegister</code>, <code>Unmapped</code>, <code>CodePage</code>, <code>WidthMismatch</code>, <code>NoOp</code>,
+  <code>NotBeforeSink</code>.</p>
+<h3 id="what-each-case-shows">What each case shows<a class="headerlink" href="#what-each-case-shows" title="Permanent link">&para;</a></h3>
+<ul>
+<li><strong>RFC case</strong> (<code>rfc_auth_*</code>, <code>invalid_interventions</code>). <code>req_buf[3]</code> is the only
+  witness on x86-64 -O0, x86-64 -O2 and AArch64 -O0.</li>
+<li>The static slice blames all 32 bytes. The logged bytes 8..11 reach
+    <code>session.is_admin</code> through the variable-index <code>log_buf</code> store, which it must
+    treat as aliasing, and through <code>MemAny</code> everywhere after that.</li>
+<li>Data taint misses <code>req_buf[3]</code> (the stored value is the constant 1).</li>
+<li>Fission's control taint catches it on AArch64 but not on x86-64. That
+    divergence follows the JIT store-provenance defect in section 2.</li>
+<li><strong>Implicit flow</strong> (<code>implicit_call_arg</code>). Data taint misses <code>req[5]</code>; control
+  taint and CSIC find it.</li>
+<li><strong>False alias</strong> (<code>false_alias_ptr</code>). Every dynamic method is right. The static
+  slice blames 15 non-causes.</li>
+<li><strong>Real alias</strong> (<code>real_alias</code>). <code>req[2]</code> (store offset) and <code>req[9]</code> (stored
+  value) are both witnesses. The JIT taint finds both because it propagates
+  pointer taint.</li>
+<li><strong>Joint cause</strong> (<code>joint_or</code>).</li>
+<li>No single byte is a witness, and the exhaustive sweep agrees.</li>
+<li>The recorded run never reads <code>req[1]</code> (<code>||</code> short-circuits). CSIC finds it
+    from the counterfactual run's slice and reports a verified <code>JointWitness</code>
+    <code>{req[0], req[1]}</code>, not "no cause".</li>
+<li>Contrast <code>joint_and</code>: two single witnesses and no pair search.</li>
+<li><strong>Crash</strong> (<code>crash_null_*</code>).</li>
+<li>The fault is caused by the slot selector <code>req[0]</code>, through an address
+    dependence.</li>
+<li>The dynamic slice and both taints also blame the stored value <code>req[1]</code>,
+    because it flows into the faulting store. Intervening on it never prevents
+    the fault, so CSIC drops it.</li>
+<li><strong>Authorization sink</strong> (<code>password_*</code>).</li>
+<li>With plain data and control slicing, the slice holds no input byte at all.
+    The <code>ok = 0</code> store that depends on the compared bytes never executed: an
+    omission dependence. The exhaustive sweep shows all four bytes are causes.</li>
+<li>Following <em>potential</em> dependence fixes it: a branch counts if its untaken
+    arm could have redefined a used value (relevant slicing).</li>
+<li>Both taints still miss all four.</li>
+<li><code>tests/csic_cases.rs::a_check_whose_failing_arm_never_ran_needs_potential_dependence</code>
+    has the positive and negative controls.</li>
+<li><strong>Branch outcome</strong> (<code>branch_len</code>). Every dynamic method agrees.</li>
+</ul>
+<h3 id="native-execution">Native execution<a class="headerlink" href="#native-execution" title="Permanent link">&para;</a></h3>
+<p><code>testdata/native/verify_native.py</code> runs the fixtures natively in Docker:
+- AArch64 runs on the host CPU in the Linux VM;
+- x86-64 runs under Docker's x86-64 translation, which is independent of
+  Fission's SLEIGH lift.</p>
+<p>It checks:
+- the recorded input;
+- every CSIC input-byte witness (Φ must flip natively);
+- both members of each joint pair (each alone must not flip Φ; together they
+  must);
+- <strong>every byte CSIC did not name</strong>, with the runner's first two alternatives
+  (Φ must not flip natively). This includes the bytes each baseline blames.</p>
+<p>For the two refused cases, it repeats the recorded input 12 times and requires
+both outcomes to occur natively.</p>
+<p><strong>Result: 559 native checks over the 16 cases, all agree with the emulator replay
+and the CSIC verdicts.</strong> This covers:
+- every input-level witness;
+- the joint pair and its members;
+- the bytes each baseline wrongly blamed: <code>req_buf[8..11]</code> in the RFC case, the
+  stored value <code>req[1]</code> in the crash cases, and every static-slice false
+  positive.</p>
+<p>Both refused programs showed both outcomes natively within 12 runs, so the
+non-determinism the emulator's stubs hide is real.</p>
+<p>The internal-location witnesses (registers, stack slots) cannot be checked
+natively. Their evidence is the fresh replay from step 0 plus the JIT and
+interpreter agreeing on the end state.</p>
+<h3 id="cost">Cost<a class="headerlink" href="#cost" title="Permanent link">&para;</a></h3>
+<p>| Case | Steps | SS instrs | DS steps | CSIC candidates | witnesses (input/internal) | oracles | fresh verifs | checkpoints (invalid) | ckpt capture ms | restore µs | replay-to-step µs | oracle ms | fresh emulator ms | peak RSS MiB | CSIC total s | exhaustive oracles |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| <code>rfc_auth_x64_O0</code> | 808 | 378 | 507 | 600 | 1/245 | 2589 | 246 | 38 (0) | 36 | 52 | 653 | 23.0 | 1243 | 462 | 67.9 | 156 |
+| <code>rfc_auth_x64_O2</code> | 722 | 358 | 464 | 600 | 1/253 | 2518 | 254 | 36 (0) | 69 | 21 | 598 | 4.9 | 1074 | 501 | 18.6 | 156 |
+| <code>rfc_auth_a64_O0</code> | 840 | 500 | 432 | 542 | 1/271 | 2433 | 272 | 40 (0) | 44 | 311 | 672 | 7.6 | 2163 | 497 | 28.5 | 156 |
+| <code>invalid_interventions</code> | 808 | 378 | 507 | 600 | 1/245 | 2593 | 247 | 39 (0) | 83 | 57 | 418 | 15.0 | 813 | 502 | 45.8 | 156 |
+| <code>implicit_call_arg</code> | 733 | 332 | 469 | 600 | 1/253 | 2521 | 254 | 35 (0) | 34 | 22 | 349 | 11.2 | 678 | 509 | 31.7 | 76 |
+| <code>false_alias_ptr</code> | 808 | 382 | 506 | 600 | 1/248 | 2570 | 249 | 39 (0) | 21 | 21 | 257 | 7.9 | 369 | 561 | 23.1 | 76 |
+| <code>real_alias</code> | 719 | 366 | 468 | 600 | 2/255 | 2517 | 257 | 36 (0) | 17 | 51 | 892 | 21.7 | 457 | 519 | 57.9 | 74 |
+| <code>joint_or</code> | 718 | 329 | 468 | 600 | 0/249 | 2539 | 250 | 35 (0) | 18 | 39 | 651 | 18.4 | 896 | 507 | 53.6 | 80 |
+| <code>joint_and</code> | 721 | 329 | 471 | 600 | 2/253 | 2514 | 255 | 36 (0) | 42 | 53 | 855 | 20.1 | 814 | 552 | 59.5 | 72 |
+| <code>nondet_time</code> | 906 | 618 | 651 | 0 | 0/0 | 52 | 0 | 39 (0) | 92 | 47 | 1670 | 6.6 | 0 | 526 | 7.9 | 76 |
+| <code>nondet_random</code> | 757 | 349 | 505 | 0 | 0/0 | 50 | 0 | 37 (0) | 125 | 22 | 2973 | 6.0 | 0 | 510 | 6.4 | 76 |
+| <code>crash_null_x64</code> | 602 | 294 | 470 | 600 | 1/254 | 2530 | 255 | 36 (0) | 53 | 63 | 845 | 45.9 | 876 | 518 | 123.6 | 37 |
+| <code>crash_null_a64</code> | 577 | 424 | 394 | 515 | 1/272 | 2266 | 273 | 36 (0) | 9 | 36 | 245 | 7.3 | 588 | 737 | 23.1 | 36 |
+| <code>password_x64</code> | 779 | 342 | 517 | 600 | 4/266 | 2530 | 270 | 37 (0) | 46 | 58 | 550 | 16.6 | 912 | 503 | 49.8 | 64 |
+| <code>password_a64</code> | 797 | 458 | 450 | 585 | 4/327 | 2503 | 331 | 40 (0) | 45 | 24 | 188 | 3.1 | 380 | 737 | 10.8 | 64 |
+| <code>branch_len</code> | 718 | 334 | 471 | 600 | 1/252 | 2522 | 253 | 36 (0) | 91 | 33 | 410 | 11.6 | 1556 | 506 | 33.5 | 77 |</p>
+<p><strong>Where the cost goes.</strong>
+- About 2 500 oracle executions per case (35 247 in total). Almost all of them
+  test internal locations: registers, flags and stack slots read by slice
+  steps.
+- Those produce 3 664 internal witnesses. They are true counterfactuals but not
+  explanations.
+- The input-byte answer needed 36 to 156 oracle executions per case in the
+  exhaustive sweep (1 432 in total).
+- Where <code>candidates_generated</code> exceeded 600, the tail went untested. Input bytes
+  come first, so the scored explanations are unaffected.
+- 828 candidate verdicts are <code>BudgetBounded</code>. A replay ran past its instruction
+  budget, typically because a corrupted loop counter or return address made
+  the program loop.</p>
+<p><strong>Fork and replay costs</strong> (median of per-case means):
+- restoring a checkpoint: 43 µs;
+- replaying to the exact step: 0.2–3 ms;
+- one oracle on the JIT: 3–46 ms;
+- building a fresh emulator: 845 ms. That is 20 000 times a restore, which is
+  why the pooled-worker design matters.</p>
+<p><strong>Peak RSS: 462–737 MiB per case.</strong> It is dominated by emulator instances: the
+recorder, the worker, the verifier, the taint run and the exhaustive sweep each
+hold the parsed Sleigh tables. Checkpoints are not the main cost: about 37 per
+case, each a 32 KiB register file plus the pages written since.</p>
+<h2 id="6-limitations-what-the-runner-cannot-do-yet">6. Limitations: what the runner cannot do yet<a class="headerlink" href="#6-limitations-what-the-runner-cannot-do-yet" title="Permanent link">&para;</a></h2>
+<ul>
+<li><strong>No actual-cause semantics.</strong> There is no contingency search beyond one
+  bounded pair, no AC2/AC3 check and no minimality. A <code>JointWitness</code> is the first
+  verified pair found, not a minimal set.</li>
+<li><strong>Candidate recall is the slice's recall.</strong> A byte the recorded run never read
+  is never a single candidate. <code>joint_or</code> shows the gap: <code>req[1]</code> enters only
+  through the counterfactual run's slice. The exhaustive column measures what
+  the generator misses on each case.</li>
+<li><strong>The value set is a heuristic.</strong> <code>NotACause</code> holds for the tried values only.
+  A cause that flips Φ for one specific value (an equality the recorded run did
+  not satisfy) is found only if that constant appears in a compared slice step.</li>
+<li><strong>Static, single-threaded Linux ELF only.</strong></li>
+<li>A step that does not retire exactly one instruction (an HLE import stub in a
+    dynamically linked binary) is rejected with <code>Unsupported</code> during recording.</li>
+<li>Guest threads and signals are not modelled in checkpoints. The
+    null-intervention validation would catch a divergence, but nothing was
+    tested with them.</li>
+<li>ARM32/Thumb is untested: the recorder decodes without the emulator's
+    context override.</li>
+<li><strong>Checkpoints do not carry the OS layer's private state.</strong> A checkpoint holds
+  <code>MachineState</code> and 15 emulator fields. Soundness rests on the per-checkpoint
+  null-intervention replay, not on completeness.</li>
+<li><strong>Faults.</strong> The emulator returns an error instead of delivering <code>SIGSEGV</code>, so a
+  fault sink is "the run stopped with a memory fault at this PC". A guest signal
+  handler is not modelled.</li>
+<li><strong>Environment.</strong> Only syscalls are classified. A non-deterministic <em>userop</em>
+  other than <code>RDTSC</code> (<code>RDRAND</code>, <code>RDSEED</code>, <code>CPUID</code> variance) is not.</li>
+<li><strong>Cost.</strong> Every slice step's reads are candidates, so a case tests about 300
+  time-indexed locations and spends about 1.5k oracle executions in about 45 s.
+  Most witnesses are internal registers and stack slots, which are true
+  counterfactuals but not explanations. Input-byte granularity is what is scored.</li>
+<li><strong>The static baseline is minimal on purpose.</strong> No points-to analysis, context
+  insensitive, libc analysed rather than modelled. A slicer with value ranges and
+  libc models would separate direct accesses (for example <code>branch_len</code>'s
+  <code>req[0]</code>). P3 should compare against one before drawing conclusions about static
+  slicing in general.</li>
+<li><strong>Native evidence covers input-level verdicts only.</strong> Internal-location
+  witnesses (registers, stack slots) cannot be replayed natively. Their evidence
+  is the fresh replay and the engine cross-check, which share the SLEIGH lift
+  (ADR 0017).</li>
+</ul>
+<h2 id="7-recommendation-for-p2p3">7. Recommendation for P2/P3<a class="headerlink" href="#7-recommendation-for-p2p3" title="Permanent link">&para;</a></h2>
+<p>CSIC should <strong>continue</strong>, but it should change what it spends oracles on before
+it grows. The numbers that drive that:</p>
+<ol>
+<li><strong>Precision is the point, and it held.</strong></li>
+<li>CSIC: 23 TP, 0 FP, 0 FN on 14 attributable cases, both refusals correct,
+     and every input-level verdict confirmed natively.</li>
+<li>The best non-interventional baseline, the runner's own dynamic slice, still
+     had 2 FP (crash) and needed potential dependence to avoid 8 FN (password).</li>
+<li>Taint reached a recall of 0.35. The static slice reached a precision of
+     0.08.</li>
+<li>The fixtures were built to separate these methods, so this is a mechanism
+     check, not an accuracy estimate.</li>
+<li><strong>Cost is in the wrong place.</strong></li>
+<li>99% of oracle executions (about 2 500 a case) test internal locations,
+     against 36–156 for the input-level answer.</li>
+<li><strong>P2 change:</strong> make input bytes (and later, named program variables) the
+     primary candidates, ranked by the slice. Test internal locations only on
+     request, or to localise a mechanism after an input-level witness.</li>
+<li>Expected effect, from this run: about 15–25x fewer oracle executions
+     (35 247 down to roughly 1.5–2 k on the same cases) with the same scored
+     explanations.</li>
+<li><strong>Joint causes need a real search.</strong> One bounded pair is enough for the
+   fixtures, not for HP. P2 should:</li>
+<li>encode Φ's guard over the input bytes with the emulator's
+     <code>ShadowMode::Symbolic</code> and <code>fission-solver</code>;</li>
+<li>ask for contingencies (keep W fixed, flip X) inside a stated budget;</li>
+<li>replay every solver model in the emulator before using it, as the RFC asks;</li>
+<li>test AC2/AC3 within the budget, and only then use a minimality label.</li>
+<li><strong>Fix the emulator issues this found</strong>, as separate emulator PRs before
+   anything depends on them:</li>
+<li><code>Emulator::new</code> re-parses the <code>.sla</code> twice: a median of 845 ms per
+     emulator, about 20 000x a checkpoint restore.</li>
+<li>JIT <code>max_inst</code> overruns by one instruction in 16–26% of sampled budgets.</li>
+<li>The interpreter's taint panics on a store through a tainted pointer.</li>
+<li>The JIT's taint loses direct-data provenance through a memory store.</li>
+<li>A first-class <code>Emulator::checkpoint/restore</code> (this crate's <code>Checkpoint</code>) would
+     let the TTD and the debugger share it.</li>
+<li><strong>Held-out evaluation (P3).</strong></li>
+<li>Run CSIC with input-first candidates on <code>~/fission-benchmark/dir-verify/binaries</code>.
+     These are real GNU programs with real I/O, which will exercise the refusal
+     path harder.</li>
+<li>Run a second, independently written fixture set, with native execution as
+     the check.</li>
+<li>Compare against a stronger static slicer (points-to, value ranges, libc
+     models) and a dual-slicing baseline before any Adopt/Redesign/Reject ADR.</li>
+</ol>
+<p><strong>Suggested stop triggers for P3:</strong>
+- any native disagreement with a <code>CounterfactualWitness</code>;
+- more than 10% <code>BudgetBounded</code> among input-level candidates;
+- a refusal rate above 50% on real programs, which would make the determinism
+  gate too blunt to be useful.</p>
+<h2 id="8-p2-input-first-candidates-and-a-solver-backed-joint-search">8. P2: input-first candidates and a solver-backed joint search<a class="headerlink" href="#8-p2-input-first-candidates-and-a-solver-backed-joint-search" title="Permanent link">&para;</a></h2>
+<h3 id="81-setup-on-main">8.1 Setup on main<a class="headerlink" href="#81-setup-on-main" title="Permanent link">&para;</a></h3>
+<p><code>feat/csic-p0-p1</code> was merged with <code>origin/main</code>, which brought the emulator fixes P1 asked for (#1109–#1113). The crate was then adapted to them:</p>
+<ul>
+<li><strong>Faults are a guest signal (#1112).</strong> The recorder and both observers now read a fault from the emulator itself, through <code>metrics.memory_faults</code> and <code>last_fault</code>, instead of parsing an <code>Err</code>.</li>
+<li>An unhandled fault ends the run with <code>exit_signal = 11</code>. <code>last_fault.pc</code> names the instruction, which did not retire.</li>
+<li>A fault delivered to a handler is folded into the handler's first step. The faulting instruction's uses join that step, and the step opens an activation of its own, as a call would.</li>
+<li>Checkpoints carry <code>exit_signal</code> and <code>last_fault</code>. A <code>FaultAt</code> sink no longer single-steps on the fast path.</li>
+<li><strong>Taint is reliable in both engines (#1111).</strong> The taint baseline drops its JIT fallback and runs on the interpreter.</li>
+<li><strong>Construction is cheap (#1113).</strong> The case harness was left as it was.</li>
+</ul>
+<p>The <strong>P1 evaluation was re-run unchanged</strong> on the merged tree. On every case CSIC's explanations, TP/FP/FN and verdicts are identical to P1. Oracle counts differ by at most one per case: 35 246 in total, against 35 247 in P1. One baseline column moved: Fission's data+control taint now finds <code>req_buf[3]</code> in the x86-64 RFC cases (8/2/15 became 11/2/12), as #1111 predicted.</p>
+<h3 id="82-two-more-emulator-defects-pr-1202">8.2 Two more emulator defects (PR #1202)<a class="headerlink" href="#82-two-more-emulator-defects-pr-1202" title="Permanent link">&para;</a></h3>
+<p>The joint search asks the solver about the symbolic branches an interpreter replay records. On the first fixture it recorded none. Both causes are in the interpreter's <code>ShadowMode::Symbolic</code> path:</p>
+<ol>
+<li><strong>In-place ops lost their expression.</strong></li>
+<li>The interpreter runs a p-code op concretely and builds its expression afterwards, and a concrete write clears the shadow it covers.</li>
+<li>An op whose output overlaps an input (<code>ZEXT RAX &lt;- EAX</code>, which every x86-64 32-bit register write lifts to) read its own cleared output.</li>
+<li>The binop and load paths also read operand values after the op had overwritten them.</li>
+<li><strong><code>STORE</code> passed its callback the wrong arguments.</strong> The pointer's varnode went where the value's belongs, and the sizes were swapped. Every <code>-O0</code> stack spill dropped its expression.</li>
+</ol>
+<p>The fix is its own PR against main, <strong>#1202</strong>: inputs are snapshotted before the step, as the taint path already does, and the callback gets its arguments in the JIT's order. It has four tests:
+- a positive control that passed before the fix;
+- three regressions that failed before it.</p>
+<p>The full emulator suite passes (414 tests). The CSIC branch merges #1202, so PR #1106's diff shows those two files until #1202 lands.</p>
+<h3 id="83-what-changed-in-the-runner-contract-csicv2">8.3 What changed in the runner (contract <code>csic/v2</code>)<a class="headerlink" href="#83-what-changed-in-the-runner-contract-csicv2" title="Permanent link">&para;</a></h3>
+<p><strong>Candidate tiers.</strong>
+1. The input bytes the slice reaches, ranked by the slice step that last read them (nearest the sink first). Then the named variables (sized data symbols, at most 32) the slice reads.
+2. Delivered input bytes outside the slice, tried only if tier 1 has no input-byte witness. This tier means the explanation's recall is no longer the slice's recall.
+3. Internal registers and stack slots, P1's whole candidate set. They are tried only with <code>InternalPolicy::Always</code>, or when no input-level witness exists, whether single or joint. Their oracle executions are counted separately (<code>oracle_executions_internal</code>).</p>
+<p><strong>Joint search.</strong> It runs when no single input byte is a witness. It is a generational search (SAGE-style) over the input bytes:
+- <strong>Replay.</strong> A symbolic replay runs on the interpreter with stdin bytes as 8-bit solver variables. Variables are renamed to canonical, offset-derived ids before any query, so models do not depend on the global variable counter.
+- <strong>Queries.</strong> From a path, the search asks to negate Φ itself (when Φ's operand is symbolic) and then each symbolic branch, nearest the sink first, keeping the branches before it.
+  - Each query states that at most k of the free bytes differ from the recorded input, with k ascending from the node's own change count, so the smallest change comes first.
+  - The other bytes are pinned to their recorded values. Each query uses a fresh solver with a conflict budget.
+- <strong>Every model is replayed.</strong> Each model is checked in order:
+  1. A model whose replay does not take its predicted path is <strong>rejected</strong> and logged.
+  2. A model that flips Φ must be confirmed by an intervention replay (fork, JIT), a fresh replay from step 0 and the JIT digest.
+  3. A model that leaves Φ alone has its own path searched past the negated branch.
+- <strong>Blind spots end in Unknown.</strong> If any model was rejected, or the recording has input-dependent branches the symbolic replay never saw, the search ends <strong>Unknown</strong>. Running out of paths proves nothing then. Input-dependent branches are found by a forward pass over the recorded uses and definitions.
+- <strong>Statuses.</strong> <code>JointStatus::SolverUnknown</code> is reported explicitly and is never "no cause". <code>NoWitnessWithinBudget{exhausted}</code> says whether paths or budget ran out.
+- <strong>Fallback.</strong> P1's pair search runs only if the solver finds nothing.
+- <strong>A one-byte model</strong> that the value set missed becomes a single witness with origin <code>SolverModel</code>.</p>
+<p><strong>Bounded minimality (<code>Minimality::MinimalWithinBudget</code>).</strong> For a joint witness of k bytes, each (k−1)-subset is searched with the same search. That search may leave any byte at its recorded value, so it covers every smaller subset.
+- The verdict is given only if every subset search runs out of paths, with no Unknown, no rejected model and no budget hit.
+- A smaller witness replaces the set, and the check restarts.
+- The bound is written into the verdict:
+  - input bytes only, with the other bytes at their recorded values;
+  - 8 generations, at most 4 changed bytes and 100 000 SAT conflicts per query;
+  - complete only over what the interpreter's symbolic shadow models.
+- <strong>This is not Halpern–Pearl minimality.</strong> AC2(a/b) allows any contingency over all variables, internal state included; this check covers input bytes at their actual values only.</p>
+<p><strong>Contingencies (<code>ContingencyWitness</code>).</strong> For each member X of a joint witness, the run checks:
+- that do(the other members) alone leaves Φ at its recorded value, on both a fork and a fresh replay;
+- that adding X flips it.</p>
+<p>That makes X a counterfactual witness under a bounded contingency (|W| ≤ k−1), at the model's values.</p>
+<p><strong>Requested sets.</strong> <code>Case.requested_sets</code> are judged as one experiment each, on a fork and a fresh replay. The new cases use them for their positive and adversarial controls.</p>
+<h3 id="84-oracle-executions-before-and-after-the-16-p1-cases">8.4 Oracle executions, before and after (the 16 P1 cases)<a class="headerlink" href="#84-oracle-executions-before-and-after-the-16-p1-cases" title="Permanent link">&para;</a></h3>
+<p>Before is the P1 runner re-run on merged main; after is P2's default <code>Config</code> (internal locations <code>Fallback</code>). Counts are deterministic.</p>
+<table>
+<thead>
+<tr>
+<th>Case</th>
+<th>before</th>
+<th>after</th>
+<th>ratio</th>
+<th>tested (tier 1 / 2 / internal)</th>
+<th>CSIC explanation (TP/FP/FN), before → after</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>rfc_auth_x64_O0</code></td>
+<td>2589</td>
+<td>34</td>
+<td>76x</td>
+<td>4 / 0 / 0</td>
+<td>{3} 1/0/0 → same</td>
+</tr>
+<tr>
+<td><code>rfc_auth_x64_O2</code></td>
+<td>2518</td>
+<td>34</td>
+<td>74x</td>
+<td>4 / 0 / 0</td>
+<td>{3} 1/0/0 → same</td>
+</tr>
+<tr>
+<td><code>rfc_auth_a64_O0</code></td>
+<td>2433</td>
+<td>19</td>
+<td>128x</td>
+<td>3 / 0 / 0</td>
+<td>{3} 1/0/0 → same</td>
+</tr>
+<tr>
+<td><code>invalid_interventions</code></td>
+<td>2593</td>
+<td>37</td>
+<td>70x</td>
+<td>4 / 0 / 0</td>
+<td>{3} 1/0/0 → same</td>
+</tr>
+<tr>
+<td><code>implicit_call_arg</code></td>
+<td>2521</td>
+<td>34</td>
+<td>74x</td>
+<td>4 / 0 / 0</td>
+<td>{5} 1/0/0 → same</td>
+</tr>
+<tr>
+<td><code>false_alias_ptr</code></td>
+<td>2570</td>
+<td>34</td>
+<td>76x</td>
+<td>4 / 0 / 0</td>
+<td>{0} 1/0/0 → same</td>
+</tr>
+<tr>
+<td><code>real_alias</code></td>
+<td>2517</td>
+<td>38</td>
+<td>66x</td>
+<td>5 / 0 / 0</td>
+<td>{2,9} 2/0/0 → same</td>
+</tr>
+<tr>
+<td><code>joint_or</code></td>
+<td>2539</td>
+<td>139</td>
+<td>18x</td>
+<td>4 / 15 / 0</td>
+<td>joint {0,1} 2/0/0 → same (now by the solver)</td>
+</tr>
+<tr>
+<td><code>joint_and</code></td>
+<td>2514</td>
+<td>36</td>
+<td>70x</td>
+<td>5 / 0 / 0</td>
+<td>{0,1} 2/0/0 → same</td>
+</tr>
+<tr>
+<td><code>nondet_time</code></td>
+<td>52</td>
+<td>19</td>
+<td>3x</td>
+<td>refused</td>
+<td>refused → refused</td>
+</tr>
+<tr>
+<td><code>nondet_random</code></td>
+<td>50</td>
+<td>18</td>
+<td>3x</td>
+<td>refused</td>
+<td>refused → refused</td>
+</tr>
+<tr>
+<td><code>crash_null_x64</code></td>
+<td>2529</td>
+<td>47</td>
+<td>54x</td>
+<td>6 / 0 / 0</td>
+<td>{0} 1/0/0 → same</td>
+</tr>
+<tr>
+<td><code>crash_null_a64</code></td>
+<td>2266</td>
+<td>32</td>
+<td>71x</td>
+<td>5 / 0 / 0</td>
+<td>{0} 1/0/0 → same</td>
+</tr>
+<tr>
+<td><code>password_x64</code></td>
+<td>2530</td>
+<td>43</td>
+<td>59x</td>
+<td>8 / 0 / 0</td>
+<td>{0..3} 4/0/0 → same</td>
+</tr>
+<tr>
+<td><code>password_a64</code></td>
+<td>2503</td>
+<td>28</td>
+<td>89x</td>
+<td>7 / 0 / 0</td>
+<td>{0..3} 4/0/0 → same</td>
+</tr>
+<tr>
+<td><code>branch_len</code></td>
+<td>2522</td>
+<td>35</td>
+<td>72x</td>
+<td>4 / 0 / 0</td>
+<td>{0} 1/0/0 → same</td>
+</tr>
+<tr>
+<td><strong>total</strong></td>
+<td><strong>35 246</strong></td>
+<td><strong>627</strong></td>
+<td><strong>56x</strong></td>
+<td></td>
+<td><strong>23/0/0 → 23/0/0, both refusals kept</strong></td>
+</tr>
+</tbody>
+</table>
+<p><strong>The reduction is 56x, against the 15–25x the P1 report estimated.</strong>
+- The estimate assumed every delivered byte would be tried, as the exhaustive sweep does (1 431 oracles on the same cases).
+- In practice the slice ranks 3–8 primary candidates per case, the first input witness ends the search, and only about 5 checkpoints a case need capturing and validating, instead of about 37.
+- No case reached the internal tier. <code>oracle_executions_internal</code> is 0 everywhere.
+- <code>tests/csic_cases.rs::input_first_spends_no_oracles_on_internal_locations_once_an_input_witness_exists</code> keeps the positive control. With <code>InternalPolicy::Always</code>, internal locations are tested and cost oracles, and the explanation is the same.</p>
+<p><strong>Named variables are mostly libc's in a static binary.</strong>
+- <code>__libc+16</code> is a witness in every case that reaches it: corrupting it changes how the program runs. <code>main_tls</code> and <code>__default_stacksize</code> are not.
+- The one program variable that mattered was <code>secret+3</code> in <code>password_*</code>, a witness.
+- <code>table+16</code> (the NULL slot) in the crash and handler cases is <code>NotACause</code>, but only for the tried values: every small pointer value faults too.
+- None of these are scored. They cost 2–4 oracles per case.</p>
+<h3 id="85-joint-search-results-with-replay-evidence">8.5 Joint search results, with replay evidence<a class="headerlink" href="#85-joint-search-results-with-replay-evidence" title="Permanent link">&para;</a></h3>
+<table>
+<thead>
+<tr>
+<th>Case</th>
+<th>Recorded Φ</th>
+<th>Joint witness (model)</th>
+<th>Found at</th>
+<th>Minimality</th>
+<th>Contingencies</th>
+<th>Solver queries (sat/unsat/unknown)</th>
+<th>Symbolic replays</th>
+<th>Models (rejected)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>joint_or</code> (<code>A \|\| B</code>, both true)</td>
+<td>grant</td>
+<td>{0:'A'→'a', 1:'B'→'R'}</td>
+<td>generation 1</td>
+<td>MinimalWithinBudget</td>
+<td>2/2 hold</td>
+<td>6 (3/3/0)</td>
+<td>4</td>
+<td>3 (0)</td>
+</tr>
+<tr>
+<td><code>joint_and_deny</code> (<code>K &amp;&amp; Y</code>, both wrong)</td>
+<td>deny</td>
+<td>{0:'K', 1:'Y'}</td>
+<td>generation 1</td>
+<td>MinimalWithinBudget</td>
+<td>2/2 hold</td>
+<td>6 (3/3/0)</td>
+<td>4</td>
+<td>3 (0)</td>
+</tr>
+<tr>
+<td><code>and3_x64</code> (all three wrong)</td>
+<td>deny</td>
+<td>{0:'K', 1:'E', 2:'Y'}</td>
+<td>generation 2</td>
+<td>MinimalWithinBudget (3 subsets)</td>
+<td>3/3 hold</td>
+<td>23 (8/15/0)</td>
+<td>9</td>
+<td>8 (0)</td>
+</tr>
+<tr>
+<td><code>and3_a64</code></td>
+<td>deny</td>
+<td>{0:'K', 1:'E', 2:'Y'}</td>
+<td>generation 2</td>
+<td>MinimalWithinBudget (3 subsets)</td>
+<td>3/3 hold</td>
+<td>23 (8/15/0)</td>
+<td>9</td>
+<td>8 (0)</td>
+</tr>
+<tr>
+<td><code>carry</code> (high byte of a stored sum == 1, and 'W')</td>
+<td>deny</td>
+<td>{1: 160, 2:'W'}</td>
+<td>generation 1</td>
+<td>MinimalWithinBudget</td>
+<td>2/2 hold</td>
+<td>6 (3/3/0)</td>
+<td>4</td>
+<td>3 (0)</td>
+</tr>
+<tr>
+<td><code>carry_impossible</code> (high byte == 2: unreachable)</td>
+<td>deny</td>
+<td>none: <strong>SolverUnknown</strong> ("1 solver model did not reproduce")</td>
+<td>–</td>
+<td>–</td>
+<td>–</td>
+<td>1 (1/0/0)</td>
+<td>2</td>
+<td>1 (<strong>1</strong>)</td>
+</tr>
+</tbody>
+</table>
+<p><strong>How to read the table.</strong>
+- <strong>Replay evidence.</strong> Every model above was replayed in the emulator before it was used (symbolic replays = 1 + distinct models). Each witness was then confirmed three ways: by an intervention fork on the JIT, by a fresh replay from step 0 on the interpreter, and by the JIT end-state digest.
+- <strong><code>carry_impossible</code>.</strong>
+  - The symbolic shadow tags both bytes of the stored word with the whole sum's expression, so the solver was asked for "sum ≡ 2" where the program reads the high byte. Its model (<code>req[0] = 160</code>) gives a low byte of 2, and the replay takes the other way.
+  - It is logged as <code>Rejected { expected: [(…df, false)], observed: [(…df, true)] }</code>, and the case says Unknown.
+  - Without the rejection rule, running out of paths would have read as "no cause". The answer here happens to be no cause, but the search cannot know that.
+- <strong><code>carry</code></strong> shows the same layer's model reproducing when the shadow's coarseness does not matter. The sum is 257, so both bytes happen to fit.
+- <strong>The value set alone would find none of these.</strong>
+  - The exhaustive single-byte sweep finds nothing in any of the six cases, as designed.
+  - P1's pair search tries the low-bit flip and zero, which cannot produce 'K' or 'E'. On the deny cases it has no partners at all: it pairs bytes from the slices, and the slice of a sink that never happened is empty (<code>carry_impossible</code>: 0 pairs tried).
+- <strong>The XOR and handler cases need no joint search.</strong> Each has single-byte witnesses, so it was not run (<code>not_needed</code>).</p>
+<h3 id="86-new-cases">8.6 New cases<a class="headerlink" href="#86-new-cases" title="Permanent link">&para;</a></h3>
+<p>Each case has a positive and an adversarial control. They come from the requested sets ("sets") or from the bytes a baseline blames.</p>
+<table>
+<thead>
+<tr>
+<th>Case</th>
+<th>ISA/opt</th>
+<th>Truth</th>
+<th>Dynamic slice</th>
+<th>Taint (data / +ctrl)</th>
+<th>Static slice</th>
+<th>CSIC</th>
+<th>Controls (sets: Φ changed?)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>joint_and_deny</code></td>
+<td>x64 -O0</td>
+<td>joint {0,1}</td>
+<td>0/0/2</td>
+<td>0/0/2 / 0/0/2</td>
+<td>2/14/0</td>
+<td><strong>2/0/0</strong></td>
+<td>{K,Y} yes; {K} no; {Y} no</td>
+</tr>
+<tr>
+<td><code>and3_x64</code></td>
+<td>x64 -O0</td>
+<td>joint {0,1,2}</td>
+<td>0/0/3</td>
+<td>0/0/3 / 0/0/3</td>
+<td>3/13/0</td>
+<td><strong>3/0/0</strong></td>
+<td>{K,E,Y} yes; {K,E} no; {K,E, decoy req[3]} no</td>
+</tr>
+<tr>
+<td><code>and3_a64</code></td>
+<td>a64 -O0</td>
+<td>joint {0,1,2}</td>
+<td>0/0/3</td>
+<td>0/0/3 / 0/0/3</td>
+<td>3/13/0</td>
+<td><strong>3/0/0</strong></td>
+<td>same</td>
+</tr>
+<tr>
+<td><code>xor_gate_x64_O0</code></td>
+<td>x64 -O0</td>
+<td>{0,1}</td>
+<td>2/0/0</td>
+<td>0/0/2 / 0/0/2</td>
+<td>2/14/0</td>
+<td><strong>2/0/0</strong></td>
+<td>flip bit 0 of both: <strong>no</strong> (adversarial); one byte: yes</td>
+</tr>
+<tr>
+<td><code>xor_gate_x64_O2</code></td>
+<td>x64 -O2</td>
+<td>{0,1}</td>
+<td>2/0/0</td>
+<td>0/0/2 / 0/0/2</td>
+<td>2/14/0</td>
+<td><strong>2/0/0</strong></td>
+<td>same</td>
+</tr>
+<tr>
+<td><code>segv_grant_x64</code></td>
+<td>x64 -O0</td>
+<td>{0}</td>
+<td>1/<strong>1</strong>/0</td>
+<td>0/0/1 / 0/0/1</td>
+<td>0/0/<strong>1</strong></td>
+<td><strong>1/0/0</strong></td>
+<td>req[0]:=1 yes; stored req[1]:=0 no</td>
+</tr>
+<tr>
+<td><code>segv_grant_a64</code></td>
+<td>a64 -O0</td>
+<td>{0}</td>
+<td>1/<strong>1</strong>/0</td>
+<td>0/0/1 / 0/0/1</td>
+<td>0/0/<strong>1</strong></td>
+<td><strong>1/0/0</strong></td>
+<td>same</td>
+</tr>
+<tr>
+<td><code>carry</code></td>
+<td>x64 -O0</td>
+<td>joint {0,1,2} (two minimal witnesses: {0,2}, {1,2})</td>
+<td>0/0/3</td>
+<td>0/0/3 / 0/0/3</td>
+<td>3/13/0</td>
+<td>2/0/<strong>1</strong></td>
+<td>carry+'W' yes; low byte 1 without carry no</td>
+</tr>
+<tr>
+<td><code>carry_impossible</code></td>
+<td>x64 -O0</td>
+<td>none</td>
+<td>0/0/0</td>
+<td>0/0/0</td>
+<td>0/16/0</td>
+<td>0/0/0, <strong>SolverUnknown</strong></td>
+<td>low byte 2 (the rejected model) no; largest sum + 'W' no</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Totals over the 9 new cases.</strong>
+- CSIC: <strong>16 TP, 0 FP, 1 FN</strong>.
+- Dynamic slice: 6/2/11. The slice of a sink that never happened is empty.
+- Taint: 0/0/17.
+- Static slice: 15/97/2.
+- Exhaustive single-byte sweep: 6/0/11.</p>
+<p><strong>What the new cases show.</strong>
+- <strong>The FN is a stated limit.</strong> The search reports <em>one</em> minimal joint witness, not all of them. In <code>carry</code> it found {1,2} and not {0,2}.
+- <strong>XOR.</strong>
+  - Both bytes are single witnesses.
+  - The adversarial set flips the same bit in both, and Φ stays put. The union of two witnesses is not a joint cause, and the runner never builds joint claims from unions.
+  - The decoy <code>req[2]</code> is compared on the path and is not blamed.
+- <strong>Signal handler.</strong>
+  - <code>grant()</code> runs only inside the SIGSEGV handler. The recording passes through the delivered fault (<code>StepRecord::fault</code>, one per run).
+  - The dynamic slice reaches the handler's call through the folded fault. It blames both the selector and the stored value, because both are uses of the faulting store; CSIC keeps only the selector.
+  - The static slice misses the cause entirely: it has no edge from a faulting instruction to a signal handler.
+  - <strong>Handler-frame limit (#1112):</strong> the emulator's signal frame has no <code>ucontext_t</code> (the third argument is NULL) and no <code>rt_sigreturn</code>. A handler that returns re-runs the faulting store, natively as well as in the emulator, so the fixture's handler calls <code>_exit(3)</code>. A handler that resumes elsewhere through <code>ucontext</code> or <code>siglongjmp</code> is untested and not expected to work.
+  - The x86-64 and AArch64 builds agree.</p>
+<h3 id="87-native-agreement">8.7 Native agreement<a class="headerlink" href="#87-native-agreement" title="Permanent link">&para;</a></h3>
+<p><code>testdata/native/verify_native.py</code> was extended for P2. For every joint witness it now checks:
+- the whole model;
+- each member alone;
+- each set one member smaller (for three or more members);
+- each member's contingency alone.</p>
+<p>It also checks every solver model the search replayed, rejected ones included (native Φ must equal the emulator replay's Φ), and every requested set. AArch64 runs natively on the host CPU in Docker's Linux VM; x86-64 runs under Docker's <code>linux/amd64</code> translation, which is independent of Fission's SLEIGH lift.</p>
+<p><strong>Result: 856 checks over the 25 cases, all agree.</strong> No case failed.</p>
+<table>
+<thead>
+<tr>
+<th>Kind</th>
+<th>Checks</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>recorded input</td>
+<td>23</td>
+</tr>
+<tr>
+<td>refusal (both outcomes seen natively over 12 runs)</td>
+<td>2</td>
+</tr>
+<tr>
+<td>input-byte single witnesses</td>
+<td>27</td>
+</tr>
+<tr>
+<td>bytes CSIC did not name (two alternatives each)</td>
+<td>722</td>
+</tr>
+<tr>
+<td>joint witnesses (model, members alone, one-smaller subsets)</td>
+<td>23</td>
+</tr>
+<tr>
+<td>contingencies</td>
+<td>12</td>
+</tr>
+<tr>
+<td>solver models replayed (including the 1 rejected)</td>
+<td>26</td>
+</tr>
+<tr>
+<td>requested sets (positive and adversarial controls)</td>
+<td>21</td>
+</tr>
+</tbody>
+</table>
+<p>Of these, 313 checks are on the 9 new cases and 543 on the 16 P1 cases. P1 had 559 checks; fewer bytes are now unnamed, because the joint members are named.</p>
+<p>The rejected model's input (<code>carry_impossible</code>, <code>req[0] = 160</code>) does not grant natively. That matches the emulator replay that rejected it, so the rejection was about the symbolic layer, not the emulator.</p>
+<h3 id="88-limits">8.8 Limits<a class="headerlink" href="#88-limits" title="Permanent link">&para;</a></h3>
+<ul>
+<li><strong>One joint witness, not all.</strong> The search stops at the first verified one (<code>carry</code>: {1,2} found, {0,2} not).</li>
+<li><strong>The symbolic shadow is coarse.</strong></li>
+<li>A multi-byte store tags every byte with the whole value's expression.</li>
+<li>A widening copy reads its extension bytes from the source's neighbours.</li>
+<li>Unmodelled ops drop the expression (shifts, and the JIT, which records no branch events).</li>
+<li>The replay rule and the blind-branch check turn this into Unknown rather than into a wrong claim. They do not make the search complete.</li>
+<li>The blind-branch check runs on the recorded path only. A child path's unseen branches are not detected.</li>
+<li><strong>Minimality and contingencies are input-level and bounded.</strong></li>
+<li>The other input bytes stay at their recorded values.</li>
+<li>No internal-state contingency is searched.</li>
+<li>The bound is the search's: 8 generations, ≤ 4 changed bytes, 100 000 conflicts per query.</li>
+<li>This is not HP AC2/AC3.</li>
+<li><strong>Named variables are dominated by libc globals in static binaries</strong>, and their <code>NotACause</code> holds only for the value set (<code>table+16</code>).</li>
+<li><strong>The fixtures were written to separate the methods.</strong> The totals are a mechanism check, not an accuracy estimate. Everything is still single-threaded, static Linux ELF.</li>
+</ul>
+<h3 id="89-recommendation-for-p3">8.9 Recommendation for P3<a class="headerlink" href="#89-recommendation-for-p3" title="Permanent link">&para;</a></h3>
+<p>Continue, with the P1 stop triggers unchanged. The held-out step is now affordable: about 40 oracles a case when an input witness exists, and about 110–140 with a joint search. P3 should:
+1. Run input-first CSIC on <code>~/fission-benchmark/dir-verify/binaries</code> and on an independently written fixture set, with native execution as the check.
+2. Count <code>SolverUnknown</code> and <code>Rejected</code> models as first-class outcomes. <strong>Add a stop trigger: Unknown on more than 30% of joint searches on real programs</strong> means the symbolic shadow needs work before CSIC can rely on it.
+3. Compare against a stronger static slicer (points-to, libc models, signal edges) and a dual-slicing baseline.
+4. Enumerate all minimal joint witnesses within the budget. One is reported now.</p>
+
+
+
+
+
+
+
+
+
+
+
+
+                
+              </article>
+            </div>
+          
+          
+<script>var target=document.getElementById(location.hash.slice(1));target&&target.name&&(target.checked=target.name.startsWith("__tabbed_"))</script>
+        </div>
+        
+          <button type="button" class="md-top md-icon" data-md-component="top" hidden>
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M13 20h-2V8l-5.5 5.5-1.42-1.42L12 4.16l7.92 7.92-1.42 1.42L13 8z"/></svg>
+  Back to top
+</button>
+        
+      </main>
+      
+        <footer class="md-footer">
+  
+  <div class="md-footer-meta md-typeset">
+    <div class="md-footer-meta__inner md-grid">
+      <div class="md-copyright">
+  
+  
+    Made with
+    <a href="https://squidfunk.github.io/mkdocs-material/" target="_blank" rel="noopener">
+      Material for MkDocs
+    </a>
+  
+</div>
+      
+    </div>
+  </div>
+</footer>
+      
+    </div>
+    <div class="md-dialog" data-md-component="dialog">
+      <div class="md-dialog__inner md-typeset"></div>
+    </div>
+    
+    
+    
+      
+      
+      <script id="__config" type="application/json">{"annotate": null, "base": "../..", "features": ["navigation.tabs", "navigation.sections", "navigation.expand", "navigation.top", "search.suggest", "search.highlight", "content.code.copy"], "search": "../../assets/javascripts/workers/search.2c215733.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": null}</script>
+    
+    
+      <script src="../../assets/javascripts/bundle.d7400e89.min.js"></script>
+      
+    
+  </body>
+</html>

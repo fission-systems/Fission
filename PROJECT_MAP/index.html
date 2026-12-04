@@ -21,7 +21,7 @@
       
       
       <link rel="icon" href="../assets/images/favicon.png">
-      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.2">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.7.7">
     
     
       
@@ -29,10 +29,10 @@
       
     
     
-      <link rel="stylesheet" href="../assets/stylesheets/main.57a0d79d.min.css">
+      <link rel="stylesheet" href="../assets/stylesheets/main.ec1eaa64.min.css">
       
         
-        <link rel="stylesheet" href="../assets/stylesheets/palette.fb2fffe2.min.css">
+        <link rel="stylesheet" href="../assets/stylesheets/palette.ab4e12ef.min.css">
       
       
 
@@ -313,7 +313,7 @@
     
     
       <li class="md-tabs__item">
-        <a href="../BENCHMARK_DECBENCH/" class="md-tabs__link">
+        <a href="../BENCHMARK_FRESHBENCH/" class="md-tabs__link">
           
   
   
@@ -391,7 +391,7 @@
     
     
       <li class="md-tabs__item">
-        <a href="../changelog/v0.4.0/" class="md-tabs__link">
+        <a href="../changelog/v0.7.0/" class="md-tabs__link">
           
   
   
@@ -697,14 +697,14 @@
   
   
     <li class="md-nav__item">
-      <a href="../BENCHMARK_DECBENCH/" class="md-nav__link">
+      <a href="../BENCHMARK_FRESHBENCH/" class="md-nav__link">
         
   
   
   <span class="md-ellipsis">
     
   
-    DecBench
+    FreshBench
   
 
     
@@ -973,6 +973,34 @@
 
               
             
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../DISTRIBUTION/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Distribution channels
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
           </ul>
         </nav>
       
@@ -1033,6 +1061,90 @@
 
           </label>
           <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../changelog/v0.7.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.7.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../changelog/v0.6.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.6.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../changelog/v0.5.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.5.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
             
               
                 
@@ -1525,6 +1637,10 @@
 </thead>
 <tbody>
 <tr>
+<td><a href="../crates/fission-util"><code>crates/fission-util</code></a></td>
+<td>In-house replacements for small external crates: SHA-256, LRU cache, platform directories, hex (leaf; only OS bindings; see <a href="../DEPENDENCY_REDUCTION/">DEPENDENCY_REDUCTION.md</a>)</td>
+</tr>
+<tr>
 <td><a href="https://github.com/fission-systems/Fission/tree/main/crates/fission-core"><code>crates/fission-core</code></a></td>
 <td>Shared core types/utilities</td>
 </tr>
@@ -1543,6 +1659,14 @@
 <tr>
 <td><a href="https://github.com/fission-systems/Fission/tree/main/crates/fission-project"><code>crates/fission-project</code></a></td>
 <td>Persistent analyst decisions, binary identity binding, and edit history for <code>db</code></td>
+</tr>
+<tr>
+<td><a href="../crates/fission-evidence"><code>crates/fission-evidence</code></a></td>
+<td>Image identity, code location, runtime mapping and evidence contracts (leaf; ADR 0020)</td>
+</tr>
+<tr>
+<td><a href="../crates/fission-analysis-kernel"><code>crates/fission-analysis-kernel</code></a></td>
+<td>Thin orchestration over engine facades: runtime trace capture, evidence import and evidence-aware views (ADR 0020); only surfaces depend on it</td>
 </tr>
 <tr>
 <td><a href="https://github.com/fission-systems/Fission/tree/main/crates/fission-pcode-ir"><code>crates/fission-pcode-ir</code></a></td>
@@ -1574,7 +1698,11 @@
 </tr>
 <tr>
 <td><code>crates/fission-dir</code></td>
-<td>Experimental P-code-rooted DIR product, native pure-region reconstruction, emulator/solver observation verification, and transition diagnostics (ADR 0014)</td>
+<td>Internal verification tool: checks the printed output against the p-code with the emulator and solver (<code>verify</code>, <code>call</code>); not an output surface (ADR 0021). The retired DIR-product code (<code>product</code>, <code>native</code>) awaits removal</td>
+</tr>
+<tr>
+<td><code>crates/fission-quotient</code></td>
+<td>Experimental WBCQ prototype (RFC #1093): minimal observable state machines of P-code slices, learned against the emulator and certified by the solver; reached only through the experimental <code>fission_cli quotient</code></td>
 </tr>
 <tr>
 <td><a href="https://github.com/fission-systems/Fission/tree/main/crates/fission-signatures"><code>crates/fission-signatures</code></a></td>
@@ -1601,12 +1729,24 @@
 <td>Time-travel / trace-adjacent support</td>
 </tr>
 <tr>
+<td><code>crates/fission-fuzz</code></td>
+<td>Coverage-guided fuzzing of guest code inside the emulator (<code>docs/proposals/2026-12-04-fission-fuzz.md</code>); dynamic side only, reached through <code>fission_cli fuzz</code> behind the <code>fuzz</code> cargo feature</td>
+</tr>
+<tr>
+<td><code>crates/fission-causal</code></td>
+<td>Experimental CSIC (RFC #1101 Track B): one-variable counterfactual interventions on emulator replays; no production dependents</td>
+</tr>
+<tr>
 <td><a href="https://github.com/fission-systems/Fission/tree/main/crates/fission-plugin"><code>crates/fission-plugin</code></a></td>
 <td>Plugin contracts (<code>contracts</code>), manager/loader/hooks (<code>interactive_runtime</code>)</td>
 </tr>
 <tr>
 <td><a href="https://github.com/fission-systems/Fission/tree/main/crates/fission-cli"><code>crates/fission-cli</code></a></td>
 <td>CLI product (<code>fission_cli</code>)</td>
+</tr>
+<tr>
+<td><code>crates/fission-wasm</code></td>
+<td>The CLI's JSON contract (<code>info</code>, <code>list</code>, <code>disasm</code>, <code>decomp --addr</code>) and an emulator debug session as a <code>wasm32-wasip1</code> module: bytes in, JSON out, resources embedded, no filesystem, no processes; a library and contract, no UI (see its README)</td>
 </tr>
 <tr>
 <td><a href="https://github.com/fission-systems/Fission/tree/main/crates/fission-script"><code>crates/fission-script</code></a></td>
@@ -1620,6 +1760,10 @@
 <td><a href="https://github.com/fission-systems/Fission/tree/main/crates/fission-sleigh"><code>crates/fission-sleigh</code></a></td>
 <td>Sleigh decode/lift; CFG skeleton</td>
 </tr>
+<tr>
+<td><a href="https://github.com/fission-systems/Fission/tree/main/crates/fission-slacomp"><code>crates/fission-slacomp</code></a></td>
+<td>Build-time SLEIGH compiler (<code>.slaspec</code> to <code>.sla</code>, <code>fission_slacomp</code>); its parity test reproduces every checked-in <code>.sla</code> (#1199)</td>
+</tr>
 </tbody>
 </table>
 <h2 id="top-level-directories">Top-level directories<a class="headerlink" href="#top-level-directories" title="Permanent link">&para;</a></h2>
@@ -1632,16 +1776,36 @@
 </thead>
 <tbody>
 <tr>
+<td><a href="https://github.com/fission-systems/Fission/tree/main/bench"><code>bench/</code></a></td>
+<td>Emulator throughput comparison against Unicorn and Ghidra's <code>PcodeEmulator</code>, with the sources to reproduce it</td>
+</tr>
+<tr>
 <td><a href="https://github.com/fission-systems/Fission/tree/main/benchmark"><code>benchmark/</code></a></td>
-<td>Corpus configs and patch-validation pool (see <a href="../BENCHMARK_DECBENCH/"><code>BENCHMARK_DECBENCH.md</code></a>)</td>
+<td>Corpus configs and patch-validation pool (benchmark: see <a href="../BENCHMARK_FRESHBENCH/"><code>BENCHMARK_FRESHBENCH.md</code></a>)</td>
 </tr>
 <tr>
 <td><a href="../"><code>docs/</code></a></td>
 <td>Versioned guides: architecture, CLI, evaluation, changelog, onboarding (this tree)</td>
 </tr>
 <tr>
+<td><a href="https://github.com/fission-systems/Fission/tree/main/image"><code>image/</code></a></td>
+<td>Logo and mark artwork (the READMEs link <code>fission-logo.svg</code>)</td>
+</tr>
+<tr>
+<td><a href="https://github.com/fission-systems/Fission/tree/main/nix"><code>nix/</code></a>, <code>flake.nix</code></td>
+<td>Nix package (source build), checked by <code>distribution-smoke.yml</code>; see <a href="../DISTRIBUTION/"><code>DISTRIBUTION.md</code></a></td>
+</tr>
+<tr>
+<td><a href="https://github.com/fission-systems/Fission/tree/main/packaging"><code>packaging/</code></a></td>
+<td>Container image definition, built from the release archives</td>
+</tr>
+<tr>
 <td><a href="https://github.com/fission-systems/Fission/tree/main/scripts"><code>scripts/</code></a></td>
 <td>Benchmark/test helpers (<code>scripts/quality</code>, <code>scripts/ci</code>, <code>scripts/release</code>, <code>scripts/test</code>)</td>
+</tr>
+<tr>
+<td><a href="https://github.com/fission-systems/Fission/tree/main/skills"><code>skills/</code></a></td>
+<td>Agent usage skill, embedded in and printed by <code>fission_cli skill</code></td>
 </tr>
 <tr>
 <td><a href="https://github.com/fission-systems/Fission/tree/main/utils"><code>utils/</code></a></td>
@@ -1649,7 +1813,11 @@
 </tr>
 <tr>
 <td><code>vendor/</code> (local)</td>
-<td>Optional reference trees described in <a href="https://github.com/fission-systems/Fission/blob/main/THIRD_PARTY.md"><code>THIRD_PARTY.md</code></a></td>
+<td>Optional reference trees described in <a href="https://github.com/fission-systems/Fission/blob/main/THIRD_PARTY.md"><code>THIRD_PARTY.md</code></a>; gitignored, never committed</td>
+</tr>
+<tr>
+<td><a href="https://github.com/fission-systems/Fission/tree/main/xtask"><code>xtask/</code></a></td>
+<td><code>cargo xtask preflight</code> (the CI Fast Gate checks, run locally), <code>cleanup</code>, <code>remote</code></td>
 </tr>
 <tr>
 <td><a href="https://github.com/fission-systems/Fission/tree/main/.github/workflows"><code>.github/workflows/</code></a></td>
@@ -1721,10 +1889,10 @@
     
       
       
-      <script id="__config" type="application/json">{"annotate": null, "base": "..", "features": ["navigation.tabs", "navigation.sections", "navigation.expand", "navigation.top", "search.suggest", "search.highlight", "content.code.copy"], "search": "../assets/javascripts/workers/search.a7633da7.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": null}</script>
+      <script id="__config" type="application/json">{"annotate": null, "base": "..", "features": ["navigation.tabs", "navigation.sections", "navigation.expand", "navigation.top", "search.suggest", "search.highlight", "content.code.copy"], "search": "../assets/javascripts/workers/search.2c215733.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": null}</script>
     
     
-      <script src="../assets/javascripts/bundle.a5f9d56c.min.js"></script>
+      <script src="../assets/javascripts/bundle.d7400e89.min.js"></script>
       
     
   </body>

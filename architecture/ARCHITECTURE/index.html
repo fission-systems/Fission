@@ -14,14 +14,14 @@
         <link rel="prev" href="../../CLI/">
       
       
-        <link rel="next" href="../../BENCHMARK_DECBENCH/">
+        <link rel="next" href="../../BENCHMARK_FRESHBENCH/">
       
       
         
       
       
       <link rel="icon" href="../../assets/images/favicon.png">
-      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.2">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.7.7">
     
     
       
@@ -29,10 +29,10 @@
       
     
     
-      <link rel="stylesheet" href="../../assets/stylesheets/main.57a0d79d.min.css">
+      <link rel="stylesheet" href="../../assets/stylesheets/main.ec1eaa64.min.css">
       
         
-        <link rel="stylesheet" href="../../assets/stylesheets/palette.fb2fffe2.min.css">
+        <link rel="stylesheet" href="../../assets/stylesheets/palette.ab4e12ef.min.css">
       
       
 
@@ -313,7 +313,7 @@
     
     
       <li class="md-tabs__item">
-        <a href="../../BENCHMARK_DECBENCH/" class="md-tabs__link">
+        <a href="../../BENCHMARK_FRESHBENCH/" class="md-tabs__link">
           
   
   
@@ -391,7 +391,7 @@
     
     
       <li class="md-tabs__item">
-        <a href="../../changelog/v0.4.0/" class="md-tabs__link">
+        <a href="../../changelog/v0.7.0/" class="md-tabs__link">
           
   
   
@@ -813,14 +813,14 @@
   
   
     <li class="md-nav__item">
-      <a href="../../BENCHMARK_DECBENCH/" class="md-nav__link">
+      <a href="../../BENCHMARK_FRESHBENCH/" class="md-nav__link">
         
   
   
   <span class="md-ellipsis">
     
   
-    DecBench
+    FreshBench
   
 
     
@@ -1089,6 +1089,34 @@
 
               
             
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../DISTRIBUTION/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Distribution channels
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
           </ul>
         </nav>
       
@@ -1149,6 +1177,90 @@
 
           </label>
           <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.7.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.7.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.6.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.6.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.5.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.5.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
             
               
                 
@@ -1753,7 +1865,7 @@
 <li>Static normalization: <code>fission-midend-normalize</code></li>
 <li>Structuring owner: <code>fission-midend-structuring</code> plus the
   <code>fission-pcode::midend::structuring</code> host</li>
-<li>Validated reconstruction product: <code>fission-dir</code></li>
+<li>Verification tool (checks the printed output against the p-code; not an output surface, ADR 0021): <code>fission-dir</code></li>
 <li>Orchestration owner: <code>fission-decompiler</code></li>
 <li>Facts and native preparation owner: <code>fission-static</code></li>
 <li>Printer surfaces: consume-only</li>
@@ -1778,6 +1890,13 @@ executes foundation observations with the emulator, and uses the solver for a
 universal proof or replayable counterexample. Until the foundation carries
 SLEIGH address-space classes, the caller must explicitly admit non-memory value
 spaces and the report remains conditionally proven on that classification.
+When concrete emulator traces agree but symbolic proof returns <code>Unknown</code> or
+errors, the verifier reports <code>ValidationVerdict::Equivalent</code> at
+<code>EvidenceStrength::Traces</code> (<code>AssuranceBand::TraceValidated</code> /
+<code>AssuranceClassification::TraceSampledOnly</code>) with preserved assumptions and
+unresolved effects; consumers must query <code>AssuranceReport::is_proven()</code> or
+<code>AssuranceReport::classification()</code> rather than treating <code>ValidationVerdict::Equivalent</code>
+alone as universal proof.
 Memory, calls, control flow, and overlapping varnodes remain explicit
 unsupported boundaries.
 See ADR 0014.</p>
@@ -1919,8 +2038,9 @@ CI/dashboard boundary. A benchmark row, AI review prompt, Ghidra comparison, or
 validation-pool result may motivate a change, but none of those surfaces own the
 semantic decision, and none of them is a correctness oracle: Ghidra shares
 Fission's Sleigh input (<a href="../../adr/0017-ghidra-is-not-an-oracle/">ADR 0017</a>) and
-DecBench measures similarity to the source
-(<a href="../../adr/0018-decbench-is-not-a-correctness-oracle/">ADR 0018</a>).</p>
+a benchmark such as FreshBench measures similarity to the source, not
+correctness (ADR 0018, carried over by
+<a href="../../adr/0019-freshbench-is-the-benchmark/">ADR 0019</a>).</p>
 <p>The architectural admission path is:</p>
 <ol>
 <li>Identify the canonical owner: SLEIGH/raw p-code, builder/materialize,
@@ -2017,10 +2137,10 @@ source of the contract.</p>
     
       
       
-      <script id="__config" type="application/json">{"annotate": null, "base": "../..", "features": ["navigation.tabs", "navigation.sections", "navigation.expand", "navigation.top", "search.suggest", "search.highlight", "content.code.copy"], "search": "../../assets/javascripts/workers/search.a7633da7.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": null}</script>
+      <script id="__config" type="application/json">{"annotate": null, "base": "../..", "features": ["navigation.tabs", "navigation.sections", "navigation.expand", "navigation.top", "search.suggest", "search.highlight", "content.code.copy"], "search": "../../assets/javascripts/workers/search.2c215733.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": null}</script>
     
     
-      <script src="../../assets/javascripts/bundle.a5f9d56c.min.js"></script>
+      <script src="../../assets/javascripts/bundle.d7400e89.min.js"></script>
       
     
   </body>

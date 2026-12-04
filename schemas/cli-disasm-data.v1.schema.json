@@ -1,0 +1,91 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://fission.sh/schemas/cli-disasm-data.v1.schema.json",
+  "title": "fission_cli disasm data (v1)",
+  "description": "Typed `data` payload emitted by `fission_cli disasm --json` and `fission_cli --contract v1 disasm`.",
+  "oneOf": [
+    {
+      "type": "object",
+      "description": "Function-scoped disassembly.",
+      "required": ["function", "instructions"],
+      "properties": {
+        "function": {
+          "type": "object",
+          "required": ["address", "name", "name_is_generic", "size", "size_bytes", "size_unknown_reason"],
+          "properties": {
+            "address": { "type": "string" },
+            "name": {
+              "type": "string",
+              "description": "The function's symbol, or `sub_<hex address>` when it has none; the same name `list` and `decomp` give it."
+            },
+            "name_is_generic": {
+              "type": "boolean",
+              "description": "True when `name` was made from the address alone rather than read from a symbol; the same value as the `list` row."
+            },
+            "size": {
+              "type": "string",
+              "description": "Kept for v1 readers: `size_bytes` as a decimal string, or prose when it is null. Read `size_bytes` instead."
+            },
+            "size_bytes": {
+              "type": ["integer", "null"],
+              "minimum": 1,
+              "description": "The function's recorded extent in bytes, or null when none was recorded (the disassembly then runs to the first return)."
+            },
+            "size_unknown_reason": {
+              "type": ["string", "null"],
+              "enum": ["not_recorded", null],
+              "description": "Why `size_bytes` is null; null when it is a number."
+            }
+          },
+          "additionalProperties": true
+        },
+        "instructions": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["address", "bytes", "instruction"],
+            "properties": {
+              "address": { "type": "string" },
+              "bytes": { "type": "string" },
+              "instruction": { "type": "string" },
+              "source": {
+                "type": ["object", "null"],
+                "properties": {
+                  "file": { "type": "string" },
+                  "line": { "type": "integer", "minimum": 0 }
+                },
+                "additionalProperties": true
+              },
+              "refers_to": {}
+            },
+            "additionalProperties": true
+          }
+        }
+      },
+      "additionalProperties": true
+    },
+    {
+      "type": "array",
+      "description": "Address-window disassembly.",
+      "items": {
+        "type": "object",
+        "required": ["address", "bytes", "instruction"],
+        "properties": {
+          "address": { "type": "string" },
+          "bytes": { "type": "string" },
+          "instruction": { "type": "string" },
+          "source": {
+            "type": ["object", "null"],
+            "properties": {
+              "file": { "type": "string" },
+              "line": { "type": "integer", "minimum": 0 }
+            },
+            "additionalProperties": true
+          },
+          "refers_to": {}
+        },
+        "additionalProperties": true
+      }
+    }
+  ]
+}

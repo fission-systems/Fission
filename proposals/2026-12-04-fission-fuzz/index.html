@@ -1,0 +1,2532 @@
+
+<!doctype html>
+<html lang="en" class="no-js">
+  <head>
+    
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width,initial-scale=1">
+      
+        <meta name="description" content="A cross-platform, Rust-powered reverse engineering and decompilation framework.">
+      
+      
+      
+      
+      
+      
+        
+      
+      
+      <link rel="icon" href="../../assets/images/favicon.png">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.7.7">
+    
+    
+      
+        <title>RFC: fission-fuzz, coverage-guided fuzzing inside the emulator - Fission</title>
+      
+    
+    
+      <link rel="stylesheet" href="../../assets/stylesheets/main.ec1eaa64.min.css">
+      
+        
+        <link rel="stylesheet" href="../../assets/stylesheets/palette.ab4e12ef.min.css">
+      
+      
+
+
+    
+    
+      
+    
+    
+      
+        
+        
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+        <link rel="stylesheet" href="https://fonts.googleapis.com/css?family=Roboto:300,300i,400,400i,700,700i%7CRoboto+Mono:400,400i,700,700i&display=fallback">
+        <style>:root{--md-text-font:"Roboto";--md-code-font:"Roboto Mono"}</style>
+      
+    
+    
+    <script>__md_scope=new URL("../..",location),__md_hash=e=>[...e].reduce(((e,_)=>(e<<5)-e+_.charCodeAt(0)),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    
+      
+
+    
+    
+  </head>
+  
+  
+    
+    
+      
+    
+    
+    
+    
+    <body dir="ltr" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo">
+  
+    
+    <input class="md-toggle" data-md-toggle="drawer" type="checkbox" id="__drawer" autocomplete="off">
+    <input class="md-toggle" data-md-toggle="search" type="checkbox" id="__search" autocomplete="off">
+    <label class="md-overlay" for="__drawer"></label>
+    <div data-md-component="skip">
+      
+        
+        <a href="#rfc-fission-fuzz-coverage-guided-fuzzing-inside-the-emulator" class="md-skip">
+          Skip to content
+        </a>
+      
+    </div>
+    <div data-md-component="announce">
+      
+    </div>
+    
+    
+      
+
+<header class="md-header" data-md-component="header">
+  <nav class="md-header__inner md-grid" aria-label="Header">
+    <a href="../.." title="Fission" class="md-header__button md-logo" aria-label="Fission" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54"/></svg>
+
+    </a>
+    <label class="md-header__button md-icon" for="__drawer">
+      
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M3 6h18v2H3zm0 5h18v2H3zm0 5h18v2H3z"/></svg>
+    </label>
+    <div class="md-header__title" data-md-component="header-title">
+      <div class="md-header__ellipsis">
+        <div class="md-header__topic">
+          <span class="md-ellipsis">
+            Fission
+          </span>
+        </div>
+        <div class="md-header__topic" data-md-component="header-topic">
+          <span class="md-ellipsis">
+            
+              RFC: fission-fuzz, coverage-guided fuzzing inside the emulator
+            
+          </span>
+        </div>
+      </div>
+    </div>
+    
+      
+        <form class="md-header__option" data-md-component="palette">
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme)" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="Switch to light mode"  type="radio" name="__palette" id="__palette_0">
+    
+      <label class="md-header__button md-icon" title="Switch to light mode" for="__palette_1" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="m14.3 16-.7-2h-3.2l-.7 2H7.8L11 7h2l3.2 9zM20 8.69V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12zm-9.15 3.96h2.3L12 9z"/></svg>
+      </label>
+    
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: light)" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="Switch to dark mode"  type="radio" name="__palette" id="__palette_1">
+    
+      <label class="md-header__button md-icon" title="Switch to dark mode" for="__palette_2" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a4 4 0 0 0-4 4 4 4 0 0 0 4 4 4 4 0 0 0 4-4 4 4 0 0 0-4-4m0 10a6 6 0 0 1-6-6 6 6 0 0 1 6-6 6 6 0 0 1 6 6 6 6 0 0 1-6 6m8-9.31V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12z"/></svg>
+      </label>
+    
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: dark)" data-md-color-scheme="slate" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="Switch to system preference"  type="radio" name="__palette" id="__palette_2">
+    
+      <label class="md-header__button md-icon" title="Switch to system preference" for="__palette_0" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 18c-.89 0-1.74-.2-2.5-.55C11.56 16.5 13 14.42 13 12s-1.44-4.5-3.5-5.45C10.26 6.2 11.11 6 12 6a6 6 0 0 1 6 6 6 6 0 0 1-6 6m8-9.31V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12z"/></svg>
+      </label>
+    
+  
+</form>
+      
+    
+    
+      <script>var palette=__md_get("__palette");if(palette&&palette.color){if("(prefers-color-scheme)"===palette.color.media){var media=matchMedia("(prefers-color-scheme: light)"),input=document.querySelector(media.matches?"[data-md-color-media='(prefers-color-scheme: light)']":"[data-md-color-media='(prefers-color-scheme: dark)']");palette.color.media=input.getAttribute("data-md-color-media"),palette.color.scheme=input.getAttribute("data-md-color-scheme"),palette.color.primary=input.getAttribute("data-md-color-primary"),palette.color.accent=input.getAttribute("data-md-color-accent")}for(var[key,value]of Object.entries(palette.color))document.body.setAttribute("data-md-color-"+key,value)}</script>
+    
+    
+    
+      
+      
+        <label class="md-header__button md-icon" for="__search">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        </label>
+        <div class="md-search" data-md-component="search" role="dialog">
+  <label class="md-search__overlay" for="__search"></label>
+  <div class="md-search__inner" role="search">
+    <form class="md-search__form" name="search">
+      <input type="text" class="md-search__input" name="query" aria-label="Search" placeholder="Search" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" data-md-component="search-query" required>
+      <label class="md-search__icon md-icon" for="__search">
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11z"/></svg>
+      </label>
+      <nav class="md-search__options" aria-label="Search">
+        
+        <button type="reset" class="md-search__icon md-icon" title="Clear" aria-label="Clear" tabindex="-1">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
+        </button>
+      </nav>
+      
+        <div class="md-search__suggest" data-md-component="search-suggest"></div>
+      
+    </form>
+    <div class="md-search__output">
+      <div class="md-search__scrollwrap" tabindex="0" data-md-scrollfix>
+        <div class="md-search-result" data-md-component="search-result">
+          <div class="md-search-result__meta">
+            Initializing search
+          </div>
+          <ol class="md-search-result__list" role="presentation"></ol>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+      
+    
+    
+      <div class="md-header__source">
+        <a href="https://github.com/fission-systems/Fission" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    fission-systems/Fission
+  </div>
+</a>
+      </div>
+    
+  </nav>
+  
+</header>
+    
+    <div class="md-container" data-md-component="container">
+      
+      
+        
+          
+            
+<nav class="md-tabs" aria-label="Tabs" data-md-component="tabs">
+  <div class="md-grid">
+    <ul class="md-tabs__list">
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../.." class="md-tabs__link">
+        
+  
+  
+    
+  
+  Home
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../PROJECT_MAP/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Project Map
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../CLI/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  CLI Guide
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../architecture/ARCHITECTURE/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Architecture
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../BENCHMARK_FRESHBENCH/" class="md-tabs__link">
+          
+  
+  
+  Benchmarks
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../EVALUATION/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Evaluation
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../contributing/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Contributing
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../MALWARE_SAMPLE_POLICY/" class="md-tabs__link">
+          
+  
+  
+  Developer Policies
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../changelog/v0.7.0/" class="md-tabs__link">
+          
+  
+  
+  Release Notes
+
+        </a>
+      </li>
+    
+  
+
+      
+    </ul>
+  </div>
+</nav>
+          
+        
+      
+      <main class="md-main" data-md-component="main">
+        <div class="md-main__inner md-grid">
+          
+            
+              
+              <div class="md-sidebar md-sidebar--primary" data-md-component="sidebar" data-md-type="navigation" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+
+  
+
+
+<nav class="md-nav md-nav--primary md-nav--lifted" aria-label="Navigation" data-md-level="0">
+  <label class="md-nav__title" for="__drawer">
+    <a href="../.." title="Fission" class="md-nav__button md-logo" aria-label="Fission" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54"/></svg>
+
+    </a>
+    Fission
+  </label>
+  
+    <div class="md-nav__source">
+      <a href="https://github.com/fission-systems/Fission" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    fission-systems/Fission
+  </div>
+</a>
+    </div>
+  
+  <ul class="md-nav__list" data-md-scrollfix>
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../.." class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Home
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../PROJECT_MAP/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Project Map
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../CLI/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    CLI Guide
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../architecture/ARCHITECTURE/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Architecture
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+          
+        
+        <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_5" >
+        
+          
+          <label class="md-nav__link" for="__nav_5" id="__nav_5_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Benchmarks
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_5_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_5">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Benchmarks
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../BENCHMARK_FRESHBENCH/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    FreshBench
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../QUALITY_METRICS/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Quality metrics
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../EVALUATION/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Evaluation
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../contributing/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Contributing
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+          
+        
+        <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_8" >
+        
+          
+          <label class="md-nav__link" for="__nav_8" id="__nav_8_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Developer Policies
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_8_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_8">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Developer Policies
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../MALWARE_SAMPLE_POLICY/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Malware Sample Policy
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../VERSIONING/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Versioning
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../CI_RELEASE_GATES/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    CI and release gates
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../RELEASE/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Release
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../DISTRIBUTION/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Distribution channels
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+          
+        
+        <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_9" >
+        
+          
+          <label class="md-nav__link" for="__nav_9" id="__nav_9_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Release Notes
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_9_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_9">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Release Notes
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.7.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.7.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.6.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.6.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.5.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.5.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.4.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.4.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.3.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.3.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.2.3/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.2.3
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.2.2/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.2.2
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.2.1/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.2.1
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.2.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.2.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.1.9/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.9
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.1.8/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.8
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.1.7/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.7
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.1.6/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.6
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.1.5/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.5
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.1.4/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.4
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.1.3/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.3
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.1.2/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.2
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+  </ul>
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+            
+              
+              <div class="md-sidebar md-sidebar--secondary" data-md-component="sidebar" data-md-type="toc" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#1-why-built-in-and-what-it-is-not" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        1. Why built in, and what it is not
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#2-harness-model" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        2. Harness model
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#3-snapshot-unit-and-restore-cost" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        3. Snapshot unit and restore cost
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#4-coverage" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        4. Coverage
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#5-mutation" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        5. Mutation
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#6-crash-oracle" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        6. Crash oracle
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#7-timeouts-and-determinism" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        7. Timeouts and determinism
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#8-outputs" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        8. Outputs
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#9-boundaries" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        9. Boundaries
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#10-plugin-points-later" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        10. Plugin points (later)
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#11-phasing" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        11. Phasing
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#12-measurement-plan-and-phase-2-measurements" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        12. Measurement plan and Phase 2 measurements
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#13-risks-and-open-questions" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        13. Risks and open questions
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+          
+          
+            <div class="md-content" data-md-component="content">
+              
+              <article class="md-content__inner md-typeset">
+                
+                  
+
+
+  
+  
+
+
+<h1 id="rfc-fission-fuzz-coverage-guided-fuzzing-inside-the-emulator">RFC: <code>fission-fuzz</code>, coverage-guided fuzzing inside the emulator<a class="headerlink" href="#rfc-fission-fuzz-coverage-guided-fuzzing-inside-the-emulator" title="Permanent link">&para;</a></h1>
+<ul>
+<li><strong>Status:</strong> proposed (Phase 1). The MVP (Phase 2) is a separate PR.</li>
+<li><strong>Date:</strong> 2026-12-04</li>
+<li><strong>Surface:</strong> <code>fission_cli fuzz</code> (CLI JSON contract), behind the cargo feature <code>fuzz</code>.</li>
+<li><strong>Owner crate:</strong> <code>crates/fission-fuzz</code> (new). It is dynamic-side only.</li>
+</ul>
+<p>Every number below is labelled <strong>MEASURED</strong> (with the command that produced
+it) or <strong>ESTIMATED</strong>. All measurements ran in a 4-core Linux cloud container,
+not on the shared Mac. The build was <code>quick-release</code> unless the line says
+<code>release</code>. The prototype the numbers come from is the Phase 2 PR.</p>
+<p><strong>Not to be confused with <code>fuzz.yml</code>.</strong> That workflow runs <code>cargo fuzz</code>
+(libFuzzer) on Fission's own parsers (<code>crates/{fission-loader,fission-sleigh,
+fission-decompiler}/fuzz/</code>) to find panics in Fission. <code>fission_cli fuzz</code>
+fuzzes the <em>guest binary</em> inside the emulator. They share no code, and
+neither replaces the other.</p>
+<h2 id="1-why-built-in-and-what-it-is-not">1. Why built in, and what it is not<a class="headerlink" href="#1-why-built-in-and-what-it-is-not" title="Permanent link">&para;</a></h2>
+<p>Fuzzing needs per-execution access to emulator internals: restoring a
+checkpoint in place, the block hook, comparison operands and the fault
+record. A plugin sees none of these at the cost a hot loop allows.
+<code>fission-fuzz</code> is therefore a workspace crate that drives
+<code>fission-emulator</code> directly. Plugins come later, and only for data-shaped
+extension points (§10).</p>
+<p>Non-goals:</p>
+<ul>
+<li><strong>No host execution.</strong> No guest byte runs natively: no fork server, no
+  ptrace, no LD_PRELOAD harness. Every instruction runs in the emulator's
+  interpreter (the JIT was removed in #1607).</li>
+<li><strong>No external fuzzers.</strong> No LibAFL, libFuzzer, AFL or Unicorn, and no
+  bindings. No new external dependencies: the crate uses <code>anyhow</code>, <code>serde</code>
+  and <code>serde_json</code>, which the workspace already has.</li>
+<li><strong>No GUI or TUI.</strong> The surface is one CLI command, its JSON report and an
+  output directory.</li>
+<li><strong>No second execution engine.</strong> Coverage, cmp-log and crash detection are
+  observers and fields on the existing interpreter.</li>
+<li><strong>Wall-clock time never decides a result.</strong> Timeouts are instruction
+  budgets.</li>
+</ul>
+<h2 id="2-harness-model">2. Harness model<a class="headerlink" href="#2-harness-model" title="Permanent link">&para;</a></h2>
+<p>Two harness kinds, both from one loaded image:</p>
+<table>
+<thead>
+<tr>
+<th>Harness</th>
+<th>Selected by</th>
+<th>Input bound as</th>
+<th>Ends when</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Whole program</td>
+<td>no <code>--addr</code> or <code>--name</code></td>
+<td>stdin (default), or the guest file <code>--file PATH</code></td>
+<td>the guest exits, faults, or spends its budget</td>
+</tr>
+<tr>
+<td>One function</td>
+<td><code>--addr HEX</code> or <code>--name NAME</code></td>
+<td>a guest memory buffer; arguments from <code>--arg ptr\|len\|INT</code> (default <code>ptr len</code>)</td>
+<td>the function returns to a sentinel address, faults, or spends its budget</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Whole program.</strong> The image is loaded the way <code>sandbox</code> loads it, with
+<code>argv</code> from <code>--argv</code>. The Linux HLE runs an ELF from its entry point; the
+Windows HLE runs a PE from its entry point, with <code>--argv</code> joined into the
+command line.
+The input is bound under HLE, not by patching the guest:</p>
+<ul>
+<li><strong>stdin:</strong> the HLE's stdin buffer is seeded per execution, and host stdin is
+  never read;</li>
+<li><strong>file:</strong> the VFS <code>path_seeds</code> entry for the guest path is replaced per
+  execution, so <code>open</code>/<code>read</code> of that path see the input;</li>
+<li><strong>argv:</strong> fixed per run in the MVP. Fuzzing argv bytes is future work:
+  argv lives on the initial stack, so it needs fixed-size placeholder slots
+  written in place after restore.</li>
+</ul>
+<p><code>--snapshot-at ADDR</code> runs the program once to <code>ADDR</code> (for example, past
+libc start-up) and checkpoints there.</p>
+<p><strong>One function.</strong> After the image is loaded, the harness maps an input
+region. The page right after the input's last byte is left <strong>unmapped</strong>, so
+a read one past the end faults (the guard-page trick). Each execution:</p>
+<ol>
+<li>writes the input so that it ends at the guard page;</li>
+<li>sets the integer arguments through the emulator's own calling-convention
+   tables (<code>arch.cc</code>, <code>Emulator::set_call_frame</code>), with a return address
+   that nothing maps;</li>
+<li>runs to that sentinel.</li>
+</ol>
+<p>The fuzzer hand-codes no ISA detail. Registers, argument slots, stack
+alignment and the return-address convention come from cspec/SLEIGH-backed
+<code>ArchInfo</code>, as in <code>fission_cli call</code>. <code>Harness::build</code> accepts any ELF
+(Linux HLE) or PE (Windows HLE) whose architecture <code>ArchInfo</code> supports, and
+refuses other formats. <strong>Tested targets: ELF on x86-64, x86-32 and AArch64;
+PE on x86-64 and x86-32.</strong> Each is tested by a planted-bug fixture built
+from the same source.</p>
+<ul>
+<li>AArch64 needed no harness code, only a fixture.</li>
+<li>x86-32 needed one fix: the function harness's return sentinel must fit
+  the guest's pointer width (§12).</li>
+<li>PE needed the Windows image loader and one crash rule. The Windows HLE
+  delivers no fault signals, so a fault that stops the run is a
+  <code>memory_fault</code> crash (§12).</li>
+</ul>
+<p>Other targets need a fixture of their own before being claimed (§11).</p>
+<p>Typed arguments beyond integers (structs, a second buffer, a length that
+must match a field) are a harness description: future work, and a plugin
+point (§10).</p>
+<h2 id="3-snapshot-unit-and-restore-cost">3. Snapshot unit and restore cost<a class="headerlink" href="#3-snapshot-unit-and-restore-cost" title="Permanent link">&para;</a></h2>
+<p><strong>Unit: the existing <code>ConcolicPathState</code></strong> (<code>fission-emulator</code>
+<code>sym/state.rs</code>). It is not a new checkpoint type and not a <code>fission-ttd</code>
+checkpoint. <code>ConcolicPathState</code> is already the emulator's whole-run
+checkpoint: the <code>MachineState</code> (memory, page map, registers), the VFS, the
+signal state, the heap cursor, the exit status and the OS task scheduler.
+Concolic exploration already relies on it. A TTD checkpoint records a
+trace for replay; a fuzzer needs a fast, repeated rewind, and keeps no
+trace.</p>
+<p>Memory is already copy-on-write: <code>MachineState</code> holds an <code>im::HashMap</code> of
+<code>Arc</code>'d 4 KiB pages. Capturing a checkpoint is O(pages touched), and
+restoring is a clone of the persistent map. What it lacked for fuzzing, and
+Phase 2 adds:</p>
+<ol>
+<li><strong><code>ConcolicPathState::restore_keeping_translations</code>.</strong> <code>restore()</code>
+   flushes the decoded-block cache, so every execution re-decoded and
+   re-lifted every block. The new restore keeps a block unless:</li>
+<li>its page was written after it was decoded, by the existing
+     self-modifying-code tracking (<code>BlockCache::note_exec_write</code>); or</li>
+<li>its page was first decoded after the checkpoint and is not executable
+     in the restored image (<code>BlockCache::drop_blocks_for_restore</code>).</li>
+<li><strong><code>MachineState::restore_from</code> and <code>SimVFS::restore_from</code>.</strong> These restore
+   into the existing buffers instead of reallocating:</li>
+<li>the 32 KiB register file is copied in place;</li>
+<li>the unique (temporary) space is kept, since a temporary never outlives
+     an instruction;</li>
+<li><code>restore_from</code> destructures its source in full, so a field added to
+     <code>MachineState</code> does not compile until it says how it is restored.</li>
+</ol>
+<p><strong>MEASURED restore cost</strong> (<code>cargo run --profile quick-release -p fission-fuzz
+--example exec_cost -- 20000</code>, 3 runs). The fixture runs the whole program
+(<code>planted_x64.elf</code>, 4-byte stdin) between restores; only the restore is
+timed:</p>
+<table>
+<thead>
+<tr>
+<th>Restore</th>
+<th>ns per restore</th>
+<th>ns per run after it</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>restore()</code> (flushes the block cache)</td>
+<td>30,935 – 33,925</td>
+<td>232,075 – 247,321</td>
+</tr>
+<tr>
+<td><code>restore_keeping_translations()</code></td>
+<td>6,333 – 6,669</td>
+<td>23,169 – 24,311</td>
+</tr>
+</tbody>
+</table>
+<p>Keeping translations makes the restore about 5x cheaper and the run after it
+about 10x cheaper, because the run no longer re-lifts its blocks.</p>
+<p>Known remaining costs (ESTIMATED: read off callgrind profiles taken during
+development, with no profile data attached; not yet separated in a timed
+run):</p>
+<ul>
+<li>the 32 KiB register-file copy;</li>
+<li>the Linux task scheduler capturing a thread context on the exit path.</li>
+</ul>
+<h2 id="4-coverage">4. Coverage<a class="headerlink" href="#4-coverage" title="Permanent link">&para;</a></h2>
+<p><strong>Block-edge coverage from the decoded-block cache.</strong> The emulator already
+calls <code>Observer::on_block(pc)</code> on entry to every translation block when an
+observer asks for blocks (<code>ObserveMask::block</code>). It decides this per block
+at decode time, so a run without the observer pays nothing. <code>EdgeObserver</code>
+hashes edges AFL-style into a 64 Ki map:</p>
+<ul>
+<li><code>map[(h(cur) ^ prev) &amp; mask]</code>, with <code>prev = h(cur) &gt;&gt; 1</code>;</li>
+<li>8 hit-count buckets;</li>
+<li>a touched-index list, so clearing and classifying a run costs what the run
+  touched, not the map size.</li>
+</ul>
+<p>A translation block is at most 8 instructions and also ends at a branch.
+So a block boundary is not always a CFG edge, but it is always a
+deterministic function of the path, which is what feedback needs.</p>
+<p><strong>MEASURED hook cost</strong> (<code>exec_cost -- 20000</code>, 3 runs, per execution):</p>
+<table>
+<thead>
+<tr>
+<th>Case</th>
+<th>No observer</th>
+<th>Edge coverage</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>parse</code>, 4-byte input, 8 guest insns</td>
+<td>3.92 – 4.18 µs</td>
+<td>3.98 – 5.06 µs</td>
+</tr>
+<tr>
+<td><code>checksum</code>, 1 KiB input, 6,151 guest insns</td>
+<td>562 – 571 µs</td>
+<td>576 – 611 µs</td>
+</tr>
+<tr>
+<td>whole program, 4-byte stdin, 26 guest insns</td>
+<td>36.5 – 38.6 µs</td>
+<td>35.2 – 36.0 µs</td>
+</tr>
+</tbody>
+</table>
+<p>On the 6,151-instruction loop that is about 2–7% (per run: +2.4%, +4.7%,
++6.9%). On the short runs the difference is inside run-to-run noise.</p>
+<p>On the long loop the interpreter costs about 92 ns per guest instruction;
+that, not coverage, bounds execs/s on long runs. Short runs are dominated by
+fixed per-execution cost (restore, input write, HLE exit path): about 500 ns
+per instruction for <code>parse</code> and 1.4 µs for the whole program.</p>
+<p><strong>Cmp-log, optional, on by default.</strong> A new <code>ObserveMask::cmp</code> and
+<code>Observer::on_cmp(pc, size, a, b)</code> report the operands of integer comparison
+p-code ops (<code>INT_EQUAL</code>, <code>INT_NOTEQUAL</code>, <code>INT_[S]LESS[EQUAL]</code>,
+<code>INT_SBORROW</code>; width ≤ 8 bytes). Notes:</p>
+<ul>
+<li><strong>Placement.</strong> The hook runs before the interpreter's dead-op skip. An x86
+  <code>CMP</code> defines its flags through ops (the <code>INT_LESS</code> behind CF, for example)
+  whose results the next branch often never reads, and those ops would
+  otherwise be skipped.</li>
+<li><strong>Read at run time.</strong> The interpreter reads the hook as it runs, not at
+  block decode. Turning it on or off leaves decoded blocks valid, so a
+  cmp-only mask change no longer flushes the cache (<code>recompute_observe_mask</code>).</li>
+<li><strong>Registered per run.</strong> The observer is registered only for a cmp-log run
+  and then removed (<code>Emulator::remove_observers</code>). An idle one cost 30–40% on
+  the compare-heavy loop (<strong>MEASURED</strong>: <code>checksum</code> 799 – 818 µs with an
+  idle cmp-log observer, against 576 – 611 µs without).</li>
+</ul>
+<h2 id="5-mutation">5. Mutation<a class="headerlink" href="#5-mutation" title="Permanent link">&para;</a></h2>
+<ul>
+<li><strong>Byte-level havoc.</strong> A stack of 2, 4, 8 or 16 mutations from 13 kinds: bit flip;
+  interesting 8/16/32-bit values; ±35 arithmetic; random byte; delete;
+  insert; overwrite-with-copy; dictionary insert and overwrite; splice with
+  another corpus entry. A uniform corpus parent is picked per execution.</li>
+<li><strong>Dictionary.</strong> <code>--dict FILE</code>, plus an automatic dictionary of comparison
+  operands seen by cmp-log (capped at 256 tokens).</li>
+<li><strong>Cmp-log input-to-state ("Redqueen-lite").</strong> Run once on every input
+  admitted to the corpus, bounded by <code>cmplog_execs</code> (256) per input and by
+  the remaining budget. For each comparison <code>(a, b)</code> it records, wherever
+  <code>a</code>'s bytes appear in the input (little and big endian, at most 8
+  positions) it tries <code>b</code>, and vice versa. Candidates that reach new
+  coverage are admitted and get their own cmp-log pass.</li>
+<li><strong>Solver: later, bounded, concolic only.</strong> <code>fission-solver</code> is not in the
+  MVP. The plan is to use it only on stuck branches: branches seen with only
+  one outcome over the last N executions. It would solve the path
+  constraint the existing concolic machinery (<code>sym/</code>) already collects, for
+  the other side, under a fixed per-query conflict budget and a fixed
+  per-campaign query count. A solver result is an input to try, never a
+  finding. The cmp-log stage already covers the cheap case: direct
+  comparisons against values the input carries.</li>
+</ul>
+<h2 id="6-crash-oracle">6. Crash oracle<a class="headerlink" href="#6-crash-oracle" title="Permanent link">&para;</a></h2>
+<p>A finding is a guest fault, classified from emulator state, never from host
+signals:</p>
+<table>
+<thead>
+<tr>
+<th><code>kind</code></th>
+<th>Emulator evidence</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>memory_fault</code></td>
+<td>The Linux HLE delivered SIGSEGV/SIGBUS. Under the Windows HLE, which models no SEH dispatch, it is a fault that stopped the run, as an unhandled access violation ends the process. <code>last_fault</code> has the faulting PC, address, access (read/write/execute) and whether the page was mapped.</td>
+</tr>
+<tr>
+<td><code>abort</code></td>
+<td>SIGABRT: libc <code>abort</code>, <code>assert</code> failures and stack-protector failures, which raise it through <code>tkill</code>/<code>tgkill</code>.</td>
+</tr>
+<tr>
+<td><code>fatal_signal</code></td>
+<td>Any other signal that killed the guest.</td>
+</tr>
+<tr>
+<td><code>undecodable_instruction</code></td>
+<td>The run stopped on bytes SLEIGH cannot decode (<code>metrics.decode_errors</code> rose).</td>
+</tr>
+</tbody>
+</table>
+<p>Not findings:</p>
+<ul>
+<li><code>timeout</code> (instruction budget spent), which is counted;</li>
+<li><code>emulator_stop</code> (an HLE-unsupported syscall or an internal limit), which
+  is counted with its reason. It says the emulator could not continue, not
+  that the guest is wrong.</li>
+</ul>
+<p>Crashes are deduplicated by <code>(kind, pc)</code>. For each new one the report
+records:</p>
+<ul>
+<li>the input;</li>
+<li>the minimized input, plus whether the minimized input <strong>reproduces</strong> the
+  same <code>(kind, pc)</code> on replay;</li>
+<li>the fault record;</li>
+<li>the last 64 block-entry PCs;</li>
+<li>general registers and 16 stack words at the fault.</li>
+</ul>
+<p><strong>Minimization</strong> is deterministic and budget-bounded (<code>--minimize-execs</code>):</p>
+<ol>
+<li>delete chunks, halving the chunk size down to 1 byte;</li>
+<li>then replace bytes with zero;</li>
+</ol>
+<p>keeping every step that still crashes with the same signature.</p>
+<h2 id="7-timeouts-and-determinism">7. Timeouts and determinism<a class="headerlink" href="#7-timeouts-and-determinism" title="Permanent link">&para;</a></h2>
+<ul>
+<li><strong>Timeouts.</strong> A timeout is <code>--max-inst</code> guest instructions per execution.
+  The emulator counts instructions it retires; wall-clock time is reported
+  in <code>timing</code> and decides nothing.</li>
+<li><strong>Randomness.</strong> One seeded xoshiro256** (seeded by SplitMix64, Lemire
+  bounded draws) makes every random choice.</li>
+<li><strong>Determinism.</strong> Same binary, same flags and same <code>--seed</code> give the same
+  corpus, the same crashes and the same minimized inputs: every report
+  field but <code>timing</code>. A test (§12) checks this by comparing two runs'
+  reports and corpus directories byte for byte.</li>
+</ul>
+<h2 id="8-outputs">8. Outputs<a class="headerlink" href="#8-outputs" title="Permanent link">&para;</a></h2>
+<p>The JSON report is the payload of <code>fission_cli fuzz --json</code>, and of the
+<code>--contract v1</code> envelope's <code>data</code>. Its schema is <code>fission.fuzz.v1</code>:</p>
+<ul>
+<li><code>binary</code>, <code>harness</code>, <code>seed</code>, <code>feedback</code>, <code>cmplog</code>, <code>budget</code>;</li>
+<li><code>execs</code>, <code>cmplog_execs</code>, <code>instructions</code>;</li>
+<li><code>coverage</code> (<code>edges</code>, <code>map_size</code>);</li>
+<li><code>corpus</code> (<code>entries</code>, <code>dir</code>);</li>
+<li><code>crashes[]</code>;</li>
+<li><code>timeouts</code>, <code>emulator_stops</code>, <code>first_crash_at_exec</code>;</li>
+<li><code>timing</code> (<code>wall_seconds</code>, <code>execs_per_second</code>), measured and never compared.</li>
+</ul>
+<p>With <code>--out DIR</code>:</p>
+<ul>
+<li><code>DIR/corpus/&lt;fnv1a-64 hex&gt;</code>: every corpus entry;</li>
+<li><code>DIR/crashes/&lt;id&gt;.input</code> and <code>.min</code>: each crash, as found and minimized;</li>
+<li><code>DIR/report.json</code>.</li>
+</ul>
+<p>A crash id is <code>crash-&lt;n&gt;-&lt;kind&gt;-&lt;pc&gt;</code>.</p>
+<h2 id="9-boundaries">9. Boundaries<a class="headerlink" href="#9-boundaries" title="Permanent link">&para;</a></h2>
+<ul>
+<li><strong>Dependencies.</strong> <code>fission-fuzz</code> depends on <code>fission-emulator</code>,
+  <code>fission-loader</code> and <code>fission-sleigh</code>. <code>fission-solver</code> and <code>fission-ttd</code>
+  are allowed but not yet used. It must never depend on the decompiler or
+  static side.</li>
+<li><strong>Artifacts only.</strong> The static side reaches the fuzzer only through
+  artifacts: a dictionary file, a seed corpus directory, an address or name
+  on the command line, the report.</li>
+<li><strong>No check script on main.</strong> The task named
+  <code>scripts/check_no_fission_analysis_dependency.sh</code>; <strong>it does not exist on
+  <code>main</code></strong>. Phase 2 adds the check as a test instead:
+  <code>crates/fission-fuzz/tests/dependency_boundary.rs</code>. It reads the workspace
+  manifests (normal and build path dependencies; dev-dependencies excluded)
+  and fails if:</li>
+<li>fission-fuzz names a direct dependency outside the allowlist;</li>
+<li>any decompiler-side crate is reachable: <code>fission-pcode</code>,
+    <code>fission-decompiler</code>, <code>fission-midend-{prehir,normalize,structuring}</code>,
+    <code>fission-dir</code>, <code>fission-cli</code>, <code>fission-causal</code> or <code>fission-quotient</code>;
+    since the leak below was removed, also <code>fission-static</code>,
+    <code>fission-midend-core</code> or <code>fission-analysis-db</code>.</li>
+</ul>
+<p>It runs in the normal test lane whenever fission-fuzz or any of its
+  dependencies change (CI selects reverse dependencies).
+- <strong>A leak that already exists.</strong> <code>fission-emulator</code> depends on
+  <code>fission-static</code> for one function, <code>decode_context_for_address</code> (the
+  ARM/Thumb decode context of an address, <code>core.rs</code>, <code>Emulator::new</code>). That
+  dependency pulls <code>fission-static</code>, <code>fission-cspec</code>, <code>fission-midend-core</code>
+  and <code>fission-analysis-db</code> into everything that depends on the emulator,
+  <code>fission-fuzz</code> included. The boundary test recorded these four as a
+  ratchet. <strong>Removed after the MVP:</strong> the image facts the rule reads (Thumb
+  image, Cortex-M vector table, known Thumb functions) moved to
+  <code>fission-loader</code> (<code>LoadedBinary::decodes_in_low_bit_mode</code>), which the
+  emulator applies directly. <code>fission-static</code> keeps
+  <code>decode_context_for_address</code> as the static side's composition of that fact
+  with the frontend's context override. The emulator no longer depends on
+  <code>fission-static</code>.
+- <strong>Feature gate.</strong> <code>fission_cli fuzz</code> is behind the non-default cargo
+  feature <code>fuzz</code>, and the subcommand always parses. A build without the
+  feature answers "Fuzzing support is not compiled into this build", as the
+  debugger did before it became default. <code>schema --capabilities</code> lists the
+  gate. Binary size, on and off, is in §12.</p>
+<h2 id="10-plugin-points-later">10. Plugin points (later)<a class="headerlink" href="#10-plugin-points-later" title="Permanent link">&para;</a></h2>
+<p>Plugins come through <code>fission-plugin</code>, are data-shaped, and stay off the
+per-execution hot path:</p>
+<ul>
+<li><strong>Custom mutators.</strong> A plugin returns a batch of candidate inputs for a
+  given corpus entry. The engine calls it once per scheduling round, not per
+  execution, and the candidates run like any other input.</li>
+<li><strong>Harness descriptions.</strong> A declarative file naming the target function,
+  typed arguments (buffers, lengths tied to buffers, constants, struct
+  layouts), a snapshot point and the input binding. It is data only; the
+  built-in harness interprets it.</li>
+<li><strong>Crash oracles.</strong> A plugin can promote an ordinary end to a finding by
+  inspecting the end-of-run record: return value, exit code, written bytes,
+  stdout. Example: "returned −1 on a valid input". It runs once per
+  execution end, on a copied record, never inside the run.</li>
+</ul>
+<h2 id="11-phasing">11. Phasing<a class="headerlink" href="#11-phasing" title="Permanent link">&para;</a></h2>
+<ol>
+<li><strong>This RFC.</strong></li>
+<li><strong>MVP</strong> (separate PR): x86-64 ELF, function and whole-program harnesses,
+   checkpoint restore, edge coverage, havoc and dictionary, cmp-log, crash
+   classification, minimization, JSON report, <code>fission_cli fuzz</code> behind
+   <code>fuzz</code>. Tests:</li>
+<li>the planted bug is found within a fixed seed and execution budget,
+     through both harnesses;</li>
+<li>the same seed gives the same corpus and crashes;</li>
+<li>without coverage feedback the same budget finds nothing (this fails if
+     feedback is disabled);</li>
+<li>the emulator pieces each have a test that fails without them.</li>
+<li><strong>Next.</strong></li>
+<li>AArch64 ELF behind a planted-bug fixture built from source (done:
+     <code>planted_aarch64.elf</code>, §12);</li>
+<li>x86-32 ELF behind a planted-bug fixture (done: <code>planted_x86_32.elf</code>,
+     §12);</li>
+<li>PE behind planted-bug fixtures built from source (done:
+     <code>planted_x64.exe</code>, <code>planted_x86_32.exe</code>, §12);</li>
+<li>on PE, a Windows HLE that dispatches faults to SEH handlers, and a
+     <code>CreateFile</code>/<code>ReadFile</code> model that reads <code>--file</code>. Today <code>ReadFile</code>
+     reads standard input whatever the handle;</li>
+<li>argv placeholders;</li>
+<li>a harder fixture (a checksum-gated or word-compared magic) to evaluate
+     mutation apart from cmp-log;</li>
+<li>the bounded solver stage;</li>
+<li>deciding whether <code>fuzz</code> joins the default features.</li>
+</ol>
+<h2 id="12-measurement-plan-and-phase-2-measurements">12. Measurement plan and Phase 2 measurements<a class="headerlink" href="#12-measurement-plan-and-phase-2-measurements" title="Permanent link">&para;</a></h2>
+<p>The plan:</p>
+<ul>
+<li><strong>Execs/s</strong> on the small checked-in fixtures.</li>
+<li><strong>Time to first crash</strong>, in executions (not seconds), on a planted-bug
+  fixture built from source in the repo (<code>crates/fission-fuzz/testdata/src/
+  planted.c</code>, rebuilt by <code>build.sh</code>). The fixture hides a store to an
+  unmapped address behind a four-byte magic (<code>F Z ! 0x7f</code>) checked one byte
+  at a time.</li>
+<li><strong>An honest baseline:</strong> the same harness and budget with feedback off, and
+  uniform random inputs.</li>
+<li><strong>No comparison with external fuzzers.</strong></li>
+</ul>
+<p><strong>MEASURED time to first crash</strong> (<code>fission_cli fuzz planted_x64.elf ...
+--execs N --max-inst 10000 --max-len 64 --stop-on-crash --json</code>; seeds 0–19;
+values are <code>found_at_exec</code>):</p>
+<table>
+<thead>
+<tr>
+<th>Harness</th>
+<th>Mode</th>
+<th>Budget</th>
+<th>Seeds that found it</th>
+<th>Executions to the crash</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>function (<code>--name parse</code>)</td>
+<td>coverage + cmp-log</td>
+<td>20,000</td>
+<td>20/20</td>
+<td>166 on every seed</td>
+</tr>
+<tr>
+<td>whole program (<code>--stdin</code>)</td>
+<td>coverage + cmp-log</td>
+<td>20,000</td>
+<td>20/20</td>
+<td>212 on every seed</td>
+</tr>
+<tr>
+<td>function</td>
+<td>coverage, <code>--no-cmplog</code></td>
+<td>20,000</td>
+<td>3/20</td>
+<td>16,457; 16,994; 18,158</td>
+</tr>
+<tr>
+<td>whole program</td>
+<td>coverage, <code>--no-cmplog</code></td>
+<td>20,000</td>
+<td>3/20</td>
+<td>16,457; 16,994; 18,158</td>
+</tr>
+<tr>
+<td>both</td>
+<td>seeds only or uniform random</td>
+<td>20,000</td>
+<td>0/20</td>
+<td>—</td>
+</tr>
+<tr>
+<td>function</td>
+<td>coverage, <code>--no-cmplog</code></td>
+<td>200,000</td>
+<td>20/20</td>
+<td>median 33,074, mean ≈40,000 (16,457 – 81,837)</td>
+</tr>
+<tr>
+<td>function</td>
+<td>seeds only (<code>--feedback none</code>), with or without cmp-log</td>
+<td>200,000</td>
+<td>0/20</td>
+<td>—</td>
+</tr>
+<tr>
+<td>function</td>
+<td>uniform random (<code>--feedback random</code>)</td>
+<td>200,000</td>
+<td>0/20</td>
+<td>—</td>
+</tr>
+</tbody>
+</table>
+<p>The same execution count on every seed is most likely because, from the
+16-byte zero seed input, the cmp-log chain reads each magic byte off its
+comparison without drawing on the random generator (an inference from the
+identical counts; not separately measured). So this fixture measures the
+cmp-log stage and the coverage feedback that admits each step of it. It
+does not measure havoc. On the function harness, coverage alone gets through
+by havoc in tens of thousands of executions; the 200,000 baselines were run
+on the function harness only. Without coverage feedback nothing is admitted, and
+a uniform random input matches the magic with probability 2^-32 per try
+(ESTIMATED: about 4.3 × 10^9 executions expected).</p>
+<p><strong>MEASURED execs/s</strong> (quick-release, from <code>exec_cost</code>): <code>parse</code>
+239,000 – 255,000/s; whole program with 4-byte stdin 25,900 – 27,400/s.
+During development the same <code>exec_cost</code> whole-program case measured about
+208 µs per exec. That was before linear register-name scans on the exit path
+were replaced with a direct lookup (<code>Emulator::register_location</code>); it is a
+single development run and is not repeated here.</p>
+<p><strong>MEASURED, <code>release</code> profile (fat LTO, stripped), whole engine</strong> (mutation,
+coverage, corpus; <code>fission_cli fuzz planted_x64.elf {--name parse|--stdin}
+--seed 1 --execs 200000 --max-inst 10000 --max-len 64 --no-cmplog --json</code>,
+<code>timing.execs_per_second</code>, 3 runs):</p>
+<ul>
+<li>function harness: 255,600 – 270,100 execs/s;</li>
+<li>whole program: 46,000 – 48,600 execs/s.</li>
+</ul>
+<p><strong>AArch64, MEASURED.</strong> <code>planted_aarch64.elf</code> is the same <code>planted.c</code>,
+built by clang 18 and LLD 18 (<code>--target=aarch64-linux-gnu</code>, same flags;
+<code>build.sh</code>). The acceptance tests in <code>tests/planted.rs</code> run on both
+fixtures. Time to first crash, with the same command and seeds 0–19 as the
+x86-64 table:</p>
+<table>
+<thead>
+<tr>
+<th>Harness</th>
+<th>Mode</th>
+<th>Budget</th>
+<th>Seeds that found it</th>
+<th>Executions to the crash</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>function (<code>--name parse</code>)</td>
+<td>coverage + cmp-log</td>
+<td>20,000</td>
+<td>20/20</td>
+<td>131 on every seed</td>
+</tr>
+<tr>
+<td>whole program (<code>--stdin</code>)</td>
+<td>coverage + cmp-log</td>
+<td>20,000</td>
+<td>20/20</td>
+<td>774 on every seed</td>
+</tr>
+<tr>
+<td>function</td>
+<td>coverage, <code>--no-cmplog</code></td>
+<td>20,000</td>
+<td>3/20</td>
+<td>16,457; 16,994; 18,158</td>
+</tr>
+<tr>
+<td>whole program</td>
+<td>coverage, <code>--no-cmplog</code></td>
+<td>20,000</td>
+<td>2/20</td>
+<td>11,703; 17,459</td>
+</tr>
+<tr>
+<td>both</td>
+<td>seeds only or uniform random</td>
+<td>20,000</td>
+<td>0/20</td>
+<td>—</td>
+</tr>
+</tbody>
+</table>
+<p>Execs/s, quick-release, <code>--seed 1 --execs 20000 --max-inst 10000 --max-len
+64 --json</code>, 3 runs each, same 4-core container for both ISAs:</p>
+<table>
+<thead>
+<tr>
+<th>Fixture</th>
+<th>function harness</th>
+<th>whole program</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>planted_x64.elf</code></td>
+<td>233,000 – 239,500</td>
+<td>37,200 – 41,800</td>
+</tr>
+<tr>
+<td><code>planted_aarch64.elf</code></td>
+<td>298,700 – 316,300</td>
+<td>10,500 – 11,100</td>
+</tr>
+</tbody>
+</table>
+<p>The AArch64 whole program is slower because it runs more guest code, not
+because of the harness. With <code>--feedback none --no-cmplog</code> it retires 118
+instructions per execution against 26 on x86-64 (MEASURED, <code>instructions /
+execs</code>). gcc drops the <code>checksum</code> call in <code>_start</code>, whose result is masked
+with <code>&amp; 0</code>; clang keeps it, and that loop runs over the bytes read (seen in
+the disassembly).</p>
+<p><strong>x86-32, MEASURED.</strong> <code>planted_x86_32.elf</code> is the same <code>planted.c</code>, built
+by the same gcc with <code>-m32</code> (<code>build.sh</code>). <code>parse</code> is cdecl, so both of its
+arguments are on the stack: this fixture also tests stack-argument
+placement. Writing it found a harness bug. The first return-sentinel
+candidate, <code>0x7FF0_F155_0000</code>, does not fit a 4-byte pointer. Written
+truncated to <code>0xF155_0000</code>, it sent <code>parse</code> back to an address the harness
+was not waiting at. Every execution ended as an <code>undecodable_instruction</code>
+crash at <code>0xf1550000</code>. The harness now skips candidates wider than the
+guest's pointer. <code>Emulator::set_call_frame</code> now refuses a return address
+that does not fit, instead of truncating it.</p>
+<p>Same command and seeds as the tables above:</p>
+<table>
+<thead>
+<tr>
+<th>Harness</th>
+<th>Mode</th>
+<th>Budget</th>
+<th>Seeds that found it</th>
+<th>Executions to the crash</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>function (<code>--name parse</code>)</td>
+<td>coverage + cmp-log</td>
+<td>20,000</td>
+<td>20/20</td>
+<td>144 on every seed</td>
+</tr>
+<tr>
+<td>whole program (<code>--stdin</code>)</td>
+<td>coverage + cmp-log</td>
+<td>20,000</td>
+<td>20/20</td>
+<td>192 on every seed</td>
+</tr>
+<tr>
+<td>function</td>
+<td>coverage, <code>--no-cmplog</code></td>
+<td>20,000</td>
+<td>3/20</td>
+<td>16,457; 16,994; 18,158</td>
+</tr>
+<tr>
+<td>whole program</td>
+<td>coverage, <code>--no-cmplog</code></td>
+<td>20,000</td>
+<td>3/20</td>
+<td>16,457; 16,994; 18,158</td>
+</tr>
+<tr>
+<td>both</td>
+<td>seeds only or uniform random</td>
+<td>20,000</td>
+<td>0/20</td>
+<td>—</td>
+</tr>
+</tbody>
+</table>
+<p>Execs/s, same command and machine as the AArch64 table, 3 runs: function
+harness 234,600 – 236,600; whole program 39,100 – 42,700. With <code>--feedback
+none --no-cmplog</code> the whole program retires 24 instructions per execution.
+As on x86-64, gcc drops the <code>checksum</code> call.</p>
+<p><strong>PE, MEASURED.</strong> <code>planted_x64.exe</code> and <code>planted_x86_32.exe</code> are the same
+<code>planted.c</code>, built by clang 18 and lld-link for <code>{x86_64,i686}-pc-windows-msvc</code>
+with no CRT (<code>build.sh</code>). Their only imports are <code>GetStdHandle</code>, <code>ReadFile</code>
+and <code>ExitProcess</code> from kernel32, linked through import libraries that
+llvm-dlltool makes from <code>.def</code> files in the repo. Both rebuild
+byte-for-byte. There is no symbol table, so <code>--addr</code> names <code>parse</code>.</p>
+<p>Two harness changes:</p>
+<ul>
+<li><code>Harness::build</code> loads a PE with the Windows HLE.</li>
+<li>A fault that stops the run with <code>last_fault</code> set is a <code>memory_fault</code>
+  crash. Without that rule the planted fault was an emulator stop, and the
+  guided run found nothing in 20,001 executions (MEASURED: the acceptance
+  test with the rule disabled).</li>
+</ul>
+<p>Same command and seeds as the tables above:</p>
+<table>
+<thead>
+<tr>
+<th>Fixture</th>
+<th>Harness</th>
+<th>coverage + cmp-log</th>
+<th>coverage, <code>--no-cmplog</code></th>
+<th>seeds only / random</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>planted_x64.exe</code></td>
+<td>function (<code>--addr 0x140001000</code>)</td>
+<td>20/20, 166 every seed</td>
+<td>3/20 (16,457; 16,994; 18,158)</td>
+<td>0/20</td>
+</tr>
+<tr>
+<td><code>planted_x64.exe</code></td>
+<td>whole program (<code>--stdin</code>)</td>
+<td>20/20, 774 every seed</td>
+<td>2/20 (11,703; 17,459)</td>
+<td>0/20</td>
+</tr>
+<tr>
+<td><code>planted_x86_32.exe</code></td>
+<td>function (<code>--addr 0x401000</code>)</td>
+<td>20/20, 136 every seed</td>
+<td>3/20 (16,457; 16,994; 18,158)</td>
+<td>0/20</td>
+</tr>
+<tr>
+<td><code>planted_x86_32.exe</code></td>
+<td>whole program (<code>--stdin</code>)</td>
+<td>20/20, 774 every seed</td>
+<td>0/20</td>
+<td>0/20</td>
+</tr>
+</tbody>
+</table>
+<p>Execs/s, same machine as the AArch64 table, 3 runs each:</p>
+<table>
+<thead>
+<tr>
+<th>Fixture</th>
+<th>function harness</th>
+<th>whole program</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>planted_x64.exe</code></td>
+<td>279,400 – 280,400</td>
+<td>23,000 – 25,300</td>
+</tr>
+<tr>
+<td><code>planted_x86_32.exe</code></td>
+<td>265,200 – 271,700</td>
+<td>18,500 – 29,200</td>
+</tr>
+</tbody>
+</table>
+<p>The whole-program runs retire 155 (x64) and 176 (x86-32) instructions per
+execution with <code>--feedback none --no-cmplog</code>. Like the AArch64 build, clang
+keeps the <code>checksum</code> call.</p>
+<p><strong>MEASURED binary size</strong> (<code>cargo build -p fission-cli --release --locked</code>,
+with and without <code>--features fuzz</code>, same tree):</p>
+<table>
+<thead>
+<tr>
+<th>Build</th>
+<th><code>fission_cli</code> bytes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>default features</td>
+<td>39,724,056</td>
+</tr>
+<tr>
+<td><code>--features fuzz</code></td>
+<td>39,961,688 (+237,632, +0.60%)</td>
+</tr>
+</tbody>
+</table>
+<h2 id="13-risks-and-open-questions">13. Risks and open questions<a class="headerlink" href="#13-risks-and-open-questions" title="Permanent link">&para;</a></h2>
+<ul>
+<li><strong>A crash is an emulator-semantics finding.</strong> The crash comes from the
+  emulator's model of the guest: SLEIGH semantics plus the Linux or
+  Windows HLE.
+  Fission's emulator is the accepted execution oracle (AGENTS.md;
+  ADR 0018/0021), and the host never runs the guest. Upstream SLEIGH specs
+  and HLE models can still be wrong. Before calling a finding a bug in the
+  target, check the faulting instruction's raw p-code against the
+  architecture manual, and any syscall on the path against the HLE's model.
+  <code>verify</code> and <code>call</code> remain the tools for decompiler correctness; <code>fuzz</code>
+  does not feed them.</li>
+<li>
+<p><strong>Run-time resources.</strong> The fuzzer lifts with the compiled <code>.sla</code> under
+  <code>utils/sleigh-specs/</code>, resolved through <code>PathConfig</code>
+  (<code>--resource-root</code>). It adds no resource paths. Its test fixtures
+  <code>planted_x64.elf</code> (9 KiB), <code>planted_x86_32.elf</code> (8.6 KiB),
+  <code>planted_aarch64.elf</code> (1.4 KiB), <code>planted_x64.exe</code> (2.5 KiB) and
+  <code>planted_x86_32.exe</code> (3 KiB) are checked-in binaries, rebuilt from <code>testdata/src/planted.c</code> by <code>build.sh</code>.</p>
+</li>
+<li>
+<p><strong>Translation blocks vs CFG edges.</strong> Block boundaries split basic blocks
+  every 8 instructions. That adds edges; that it never loses path
+  information is ESTIMATED (an edge between split halves is fixed by the
+  block, so it should add no distinguishing power, but this is untested). If map pressure shows up on large targets, key edges on
+  branch-target blocks only.</p>
+</li>
+<li><strong>HLE coverage of real programs.</strong> A whole-program harness stops at the
+  first syscall the HLE does not model (<code>emulator_stop</code>, counted and never a
+  finding). The report's stop count, with the first reason, makes that
+  visible.</li>
+<li><strong>Default feature.</strong> Whether <code>fuzz</code> becomes default is the owner's call,
+  once the size numbers are in.</li>
+</ul>
+
+
+
+
+
+
+
+
+
+
+
+
+                
+              </article>
+            </div>
+          
+          
+<script>var target=document.getElementById(location.hash.slice(1));target&&target.name&&(target.checked=target.name.startsWith("__tabbed_"))</script>
+        </div>
+        
+          <button type="button" class="md-top md-icon" data-md-component="top" hidden>
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M13 20h-2V8l-5.5 5.5-1.42-1.42L12 4.16l7.92 7.92-1.42 1.42L13 8z"/></svg>
+  Back to top
+</button>
+        
+      </main>
+      
+        <footer class="md-footer">
+  
+  <div class="md-footer-meta md-typeset">
+    <div class="md-footer-meta__inner md-grid">
+      <div class="md-copyright">
+  
+  
+    Made with
+    <a href="https://squidfunk.github.io/mkdocs-material/" target="_blank" rel="noopener">
+      Material for MkDocs
+    </a>
+  
+</div>
+      
+    </div>
+  </div>
+</footer>
+      
+    </div>
+    <div class="md-dialog" data-md-component="dialog">
+      <div class="md-dialog__inner md-typeset"></div>
+    </div>
+    
+    
+    
+      
+      
+      <script id="__config" type="application/json">{"annotate": null, "base": "../..", "features": ["navigation.tabs", "navigation.sections", "navigation.expand", "navigation.top", "search.suggest", "search.highlight", "content.code.copy"], "search": "../../assets/javascripts/workers/search.2c215733.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": null}</script>
+    
+    
+      <script src="../../assets/javascripts/bundle.d7400e89.min.js"></script>
+      
+    
+  </body>
+</html>

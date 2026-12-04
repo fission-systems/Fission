@@ -17,7 +17,7 @@
       
       
       <link rel="icon" href="../assets/images/favicon.png">
-      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.2">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.7.7">
     
     
       
@@ -25,10 +25,10 @@
       
     
     
-      <link rel="stylesheet" href="../assets/stylesheets/main.57a0d79d.min.css">
+      <link rel="stylesheet" href="../assets/stylesheets/main.ec1eaa64.min.css">
       
         
-        <link rel="stylesheet" href="../assets/stylesheets/palette.fb2fffe2.min.css">
+        <link rel="stylesheet" href="../assets/stylesheets/palette.ab4e12ef.min.css">
       
       
 
@@ -307,7 +307,7 @@
     
     
       <li class="md-tabs__item">
-        <a href="../BENCHMARK_DECBENCH/" class="md-tabs__link">
+        <a href="../BENCHMARK_FRESHBENCH/" class="md-tabs__link">
           
   
   
@@ -385,7 +385,7 @@
     
     
       <li class="md-tabs__item">
-        <a href="../changelog/v0.4.0/" class="md-tabs__link">
+        <a href="../changelog/v0.7.0/" class="md-tabs__link">
           
   
   
@@ -611,14 +611,14 @@
   
   
     <li class="md-nav__item">
-      <a href="../BENCHMARK_DECBENCH/" class="md-nav__link">
+      <a href="../BENCHMARK_FRESHBENCH/" class="md-nav__link">
         
   
   
   <span class="md-ellipsis">
     
   
-    DecBench
+    FreshBench
   
 
     
@@ -887,6 +887,34 @@
 
               
             
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../DISTRIBUTION/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Distribution channels
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
           </ul>
         </nav>
       
@@ -947,6 +975,90 @@
 
           </label>
           <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../changelog/v0.7.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.7.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../changelog/v0.6.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.6.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../changelog/v0.5.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.5.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
             
               
                 
@@ -1467,6 +1579,22 @@
 <td><a href="0018-decbench-is-not-a-correctness-oracle/">0018</a></td>
 <td>DecBench measures similarity, not correctness — a comparative and regression metric; correct fixes may score worse (amends 0006)</td>
 </tr>
+<tr>
+<td><a href="0019-freshbench-is-the-benchmark/">0019</a></td>
+<td>FreshBench is the benchmark — replaces DecBench for quality measurement; historical records keep their numbers; CI moves its inputs without losing a gate (amends 0018)</td>
+</tr>
+<tr>
+<td><a href="0020-unified-evidence-contracts/">0020</a></td>
+<td>Evidence contracts live in the leaf crate <code>fission-evidence</code>; the analysis kernel sits above the engines</td>
+</tr>
+<tr>
+<td><a href="0021-dir-is-a-verification-tool/">0021</a></td>
+<td>DIR is an internal verification tool, not an output surface; semantic equivalence (<code>verify</code>) is the primary quality target, goto count is not a failure (supersedes the DIR-product parts of 0014; amends 0006, 0018)</td>
+</tr>
+<tr>
+<td><a href="0022-one-binary-embedded-resources/">0022</a></td>
+<td>One binary — SLEIGH spec source and small packs embedded, FID external and optional with local <code>fid build</code>, packs built by Rust only, <code>utils/</code> removed</td>
+</tr>
 </tbody>
 </table>
 <p>New decisions: copy <a href="0000-template/"><code>0000-template.md</code></a>, bump the next number, link from this table.</p>
@@ -1525,10 +1653,10 @@
     
       
       
-      <script id="__config" type="application/json">{"annotate": null, "base": "..", "features": ["navigation.tabs", "navigation.sections", "navigation.expand", "navigation.top", "search.suggest", "search.highlight", "content.code.copy"], "search": "../assets/javascripts/workers/search.a7633da7.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": null}</script>
+      <script id="__config" type="application/json">{"annotate": null, "base": "..", "features": ["navigation.tabs", "navigation.sections", "navigation.expand", "navigation.top", "search.suggest", "search.highlight", "content.code.copy"], "search": "../assets/javascripts/workers/search.2c215733.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": null}</script>
     
     
-      <script src="../assets/javascripts/bundle.a5f9d56c.min.js"></script>
+      <script src="../assets/javascripts/bundle.d7400e89.min.js"></script>
       
     
   </body>

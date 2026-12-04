@@ -1,0 +1,2135 @@
+
+<!doctype html>
+<html lang="en" class="no-js">
+  <head>
+    
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width,initial-scale=1">
+      
+        <meta name="description" content="A cross-platform, Rust-powered reverse engineering and decompilation framework.">
+      
+      
+      
+      
+      
+      
+        
+      
+      
+      <link rel="icon" href="../../assets/images/favicon.png">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.7.7">
+    
+    
+      
+        <title>WebAssembly feasibility, measured (2026-12-04) - Fission</title>
+      
+    
+    
+      <link rel="stylesheet" href="../../assets/stylesheets/main.ec1eaa64.min.css">
+      
+        
+        <link rel="stylesheet" href="../../assets/stylesheets/palette.ab4e12ef.min.css">
+      
+      
+
+
+    
+    
+      
+    
+    
+      
+        
+        
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+        <link rel="stylesheet" href="https://fonts.googleapis.com/css?family=Roboto:300,300i,400,400i,700,700i%7CRoboto+Mono:400,400i,700,700i&display=fallback">
+        <style>:root{--md-text-font:"Roboto";--md-code-font:"Roboto Mono"}</style>
+      
+    
+    
+    <script>__md_scope=new URL("../..",location),__md_hash=e=>[...e].reduce(((e,_)=>(e<<5)-e+_.charCodeAt(0)),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    
+      
+
+    
+    
+  </head>
+  
+  
+    
+    
+      
+    
+    
+    
+    
+    <body dir="ltr" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo">
+  
+    
+    <input class="md-toggle" data-md-toggle="drawer" type="checkbox" id="__drawer" autocomplete="off">
+    <input class="md-toggle" data-md-toggle="search" type="checkbox" id="__search" autocomplete="off">
+    <label class="md-overlay" for="__drawer"></label>
+    <div data-md-component="skip">
+      
+        
+        <a href="#webassembly-feasibility-measured-2026-12-04" class="md-skip">
+          Skip to content
+        </a>
+      
+    </div>
+    <div data-md-component="announce">
+      
+    </div>
+    
+    
+      
+
+<header class="md-header" data-md-component="header">
+  <nav class="md-header__inner md-grid" aria-label="Header">
+    <a href="../.." title="Fission" class="md-header__button md-logo" aria-label="Fission" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54"/></svg>
+
+    </a>
+    <label class="md-header__button md-icon" for="__drawer">
+      
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M3 6h18v2H3zm0 5h18v2H3zm0 5h18v2H3z"/></svg>
+    </label>
+    <div class="md-header__title" data-md-component="header-title">
+      <div class="md-header__ellipsis">
+        <div class="md-header__topic">
+          <span class="md-ellipsis">
+            Fission
+          </span>
+        </div>
+        <div class="md-header__topic" data-md-component="header-topic">
+          <span class="md-ellipsis">
+            
+              WebAssembly feasibility, measured (2026-12-04)
+            
+          </span>
+        </div>
+      </div>
+    </div>
+    
+      
+        <form class="md-header__option" data-md-component="palette">
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme)" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="Switch to light mode"  type="radio" name="__palette" id="__palette_0">
+    
+      <label class="md-header__button md-icon" title="Switch to light mode" for="__palette_1" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="m14.3 16-.7-2h-3.2l-.7 2H7.8L11 7h2l3.2 9zM20 8.69V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12zm-9.15 3.96h2.3L12 9z"/></svg>
+      </label>
+    
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: light)" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="Switch to dark mode"  type="radio" name="__palette" id="__palette_1">
+    
+      <label class="md-header__button md-icon" title="Switch to dark mode" for="__palette_2" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a4 4 0 0 0-4 4 4 4 0 0 0 4 4 4 4 0 0 0 4-4 4 4 0 0 0-4-4m0 10a6 6 0 0 1-6-6 6 6 0 0 1 6-6 6 6 0 0 1 6 6 6 6 0 0 1-6 6m8-9.31V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12z"/></svg>
+      </label>
+    
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: dark)" data-md-color-scheme="slate" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="Switch to system preference"  type="radio" name="__palette" id="__palette_2">
+    
+      <label class="md-header__button md-icon" title="Switch to system preference" for="__palette_0" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 18c-.89 0-1.74-.2-2.5-.55C11.56 16.5 13 14.42 13 12s-1.44-4.5-3.5-5.45C10.26 6.2 11.11 6 12 6a6 6 0 0 1 6 6 6 6 0 0 1-6 6m8-9.31V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12z"/></svg>
+      </label>
+    
+  
+</form>
+      
+    
+    
+      <script>var palette=__md_get("__palette");if(palette&&palette.color){if("(prefers-color-scheme)"===palette.color.media){var media=matchMedia("(prefers-color-scheme: light)"),input=document.querySelector(media.matches?"[data-md-color-media='(prefers-color-scheme: light)']":"[data-md-color-media='(prefers-color-scheme: dark)']");palette.color.media=input.getAttribute("data-md-color-media"),palette.color.scheme=input.getAttribute("data-md-color-scheme"),palette.color.primary=input.getAttribute("data-md-color-primary"),palette.color.accent=input.getAttribute("data-md-color-accent")}for(var[key,value]of Object.entries(palette.color))document.body.setAttribute("data-md-color-"+key,value)}</script>
+    
+    
+    
+      
+      
+        <label class="md-header__button md-icon" for="__search">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        </label>
+        <div class="md-search" data-md-component="search" role="dialog">
+  <label class="md-search__overlay" for="__search"></label>
+  <div class="md-search__inner" role="search">
+    <form class="md-search__form" name="search">
+      <input type="text" class="md-search__input" name="query" aria-label="Search" placeholder="Search" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" data-md-component="search-query" required>
+      <label class="md-search__icon md-icon" for="__search">
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11z"/></svg>
+      </label>
+      <nav class="md-search__options" aria-label="Search">
+        
+        <button type="reset" class="md-search__icon md-icon" title="Clear" aria-label="Clear" tabindex="-1">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
+        </button>
+      </nav>
+      
+        <div class="md-search__suggest" data-md-component="search-suggest"></div>
+      
+    </form>
+    <div class="md-search__output">
+      <div class="md-search__scrollwrap" tabindex="0" data-md-scrollfix>
+        <div class="md-search-result" data-md-component="search-result">
+          <div class="md-search-result__meta">
+            Initializing search
+          </div>
+          <ol class="md-search-result__list" role="presentation"></ol>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+      
+    
+    
+      <div class="md-header__source">
+        <a href="https://github.com/fission-systems/Fission" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    fission-systems/Fission
+  </div>
+</a>
+      </div>
+    
+  </nav>
+  
+</header>
+    
+    <div class="md-container" data-md-component="container">
+      
+      
+        
+          
+            
+<nav class="md-tabs" aria-label="Tabs" data-md-component="tabs">
+  <div class="md-grid">
+    <ul class="md-tabs__list">
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../.." class="md-tabs__link">
+        
+  
+  
+    
+  
+  Home
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../PROJECT_MAP/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Project Map
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../CLI/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  CLI Guide
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../architecture/ARCHITECTURE/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Architecture
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../BENCHMARK_FRESHBENCH/" class="md-tabs__link">
+          
+  
+  
+  Benchmarks
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../EVALUATION/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Evaluation
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../contributing/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Contributing
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../MALWARE_SAMPLE_POLICY/" class="md-tabs__link">
+          
+  
+  
+  Developer Policies
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../changelog/v0.7.0/" class="md-tabs__link">
+          
+  
+  
+  Release Notes
+
+        </a>
+      </li>
+    
+  
+
+      
+    </ul>
+  </div>
+</nav>
+          
+        
+      
+      <main class="md-main" data-md-component="main">
+        <div class="md-main__inner md-grid">
+          
+            
+              
+              <div class="md-sidebar md-sidebar--primary" data-md-component="sidebar" data-md-type="navigation" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+
+  
+
+
+<nav class="md-nav md-nav--primary md-nav--lifted" aria-label="Navigation" data-md-level="0">
+  <label class="md-nav__title" for="__drawer">
+    <a href="../.." title="Fission" class="md-nav__button md-logo" aria-label="Fission" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54"/></svg>
+
+    </a>
+    Fission
+  </label>
+  
+    <div class="md-nav__source">
+      <a href="https://github.com/fission-systems/Fission" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    fission-systems/Fission
+  </div>
+</a>
+    </div>
+  
+  <ul class="md-nav__list" data-md-scrollfix>
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../.." class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Home
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../PROJECT_MAP/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Project Map
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../CLI/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    CLI Guide
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../architecture/ARCHITECTURE/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Architecture
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+          
+        
+        <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_5" >
+        
+          
+          <label class="md-nav__link" for="__nav_5" id="__nav_5_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Benchmarks
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_5_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_5">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Benchmarks
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../BENCHMARK_FRESHBENCH/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    FreshBench
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../QUALITY_METRICS/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Quality metrics
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../EVALUATION/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Evaluation
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../contributing/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Contributing
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+          
+        
+        <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_8" >
+        
+          
+          <label class="md-nav__link" for="__nav_8" id="__nav_8_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Developer Policies
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_8_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_8">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Developer Policies
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../MALWARE_SAMPLE_POLICY/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Malware Sample Policy
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../VERSIONING/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Versioning
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../CI_RELEASE_GATES/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    CI and release gates
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../RELEASE/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Release
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../DISTRIBUTION/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Distribution channels
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+          
+        
+        <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_9" >
+        
+          
+          <label class="md-nav__link" for="__nav_9" id="__nav_9_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Release Notes
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_9_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_9">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Release Notes
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.7.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.7.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.6.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.6.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.5.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.5.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.4.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.4.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.3.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.3.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.2.3/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.2.3
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.2.2/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.2.2
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.2.1/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.2.1
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.2.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.2.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.1.9/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.9
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.1.8/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.8
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.1.7/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.7
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.1.6/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.6
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.1.5/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.5
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.1.4/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.4
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.1.3/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.3
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.1.2/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.2
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+  </ul>
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+            
+              
+              <div class="md-sidebar md-sidebar--secondary" data-md-component="sidebar" data-md-type="toc" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#method" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Method
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#compile-and-link-blockers" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Compile and link blockers
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#what-ran-under-nodewasi" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        What ran under node:wasi
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="What ran under node:wasi">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#timing" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Timing
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#every-runtime-file-access" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Every runtime file access
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#the-2026-08-29-spike-re-verified" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        The 2026-08-29 spike, re-verified
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#size" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Size
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#what-phase-2-has-to-do" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        What phase 2 has to do
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+          
+          
+            <div class="md-content" data-md-component="content">
+              
+              <article class="md-content__inner md-typeset">
+                
+                  
+
+
+  
+  
+
+
+<h1 id="webassembly-feasibility-measured-2026-12-04">WebAssembly feasibility, measured (2026-12-04)<a class="headerlink" href="#webassembly-feasibility-measured-2026-12-04" title="Permanent link">&para;</a></h1>
+<p>Can Fission's static analysis (<code>info</code>, <code>list</code>, <code>disasm</code>, <code>decomp --addr</code>) and
+emulator-based debugging run inside a WebAssembly module with no backend?
+This is phase 1 of that question: measurement only, no production change.</p>
+<p><strong>Answer: yes, on <code>wasm32-wasip1</code>, today, with two caveats that phase 2 has to
+fix.</strong> On <code>wasm32-unknown-unknown</code> everything compiles and links, but it cannot
+get past loading a binary without resources in memory, and after that it would
+need its ~108 clock reads replaced.</p>
+<h2 id="method">Method<a class="headerlink" href="#method" title="Permanent link">&para;</a></h2>
+<ul>
+<li><strong>Base.</strong> <code>main</code> at <code>a6ef6ad1</code> (after #1726, the runtime artifact; before
+  #1732, the spec embedding, which is still open).</li>
+<li><strong>Toolchain.</strong> rustc 1.97.0, targets <code>wasm32-unknown-unknown</code> and
+  <code>wasm32-wasip1</code>, node v22.23.5 (<code>node:wasi</code>, preview1). The cloud container
+  had 4 vCPUs. No build or run used the shared Mac.</li>
+<li><strong>Probe.</strong> <a href="wasm-probe/"><code>wasm-probe/</code></a> is a throwaway crate outside the
+  workspace. It depends on <code>fission-loader</code>, <code>fission-sleigh</code>,
+  <code>fission-decompiler</code> and <code>fission-emulator</code> (plus <code>fission-static</code> for
+  discovery and the fact store). It embeds the fixture with <code>include_bytes!</code>,
+  so the input never comes from a file. It runs 14 steps, each printing one
+  JSON line:</li>
+<li><code>load</code>: <code>LoadedBinary::from_bytes</code>.</li>
+<li><code>discover</code>: <code>discover_functions_with_runtime</code>, the CLI's one discovery.</li>
+<li><code>info</code>.</li>
+<li><code>list</code>.</li>
+<li><code>disasm</code>: of the target function.</li>
+<li><code>decomp</code>: <code>decompile_with_rust_sleigh_with_facts</code> with <code>cli_defaults()</code>,
+     the call the CLI's <code>decomp --addr</code> makes.</li>
+<li>The emulator, built exactly as <code>fission-dynamic</code>'s <code>EmulatorBackend::launch</code>
+     builds it (<code>load_elf</code>, the load spec's SLEIGH frontend, <code>LinuxEnv</code>), with
+     TTD recording every instruction.</li>
+<li>The emulator calls <code>sum_bytes(buf, 5)</code> with <code>buf = {1,2,3,4,5}</code> written
+     into guest memory and the entry point as the return address.</li>
+<li>A breakpoint is set on the function's third instruction, then the
+     emulator resumes.</li>
+<li>One single-step.</li>
+<li>A register read.</li>
+<li>A memory read of <code>buf</code>.</li>
+<li>A reverse step (<code>ttd_seek(n-1)</code>), then a forward step back to <code>n</code>.</li>
+<li>The emulator runs to the return address and reads <code>RAX</code>.</li>
+<li><strong>Fixture.</strong> <code>crates/fission-dir/testdata/ground_truth_fixture.elf</code> (3,360
+  bytes, x86-64, static, <code>-nostdlib</code>, with its C source beside it). Only
+  this checked-in fixture is executed, and only under Fission's emulator.</li>
+<li><strong>Native baseline.</strong> The same probe built for x86-64 Linux, run from an
+  empty directory with the same two resource variables.</li>
+<li><strong>Measurement aids not in any build.</strong> A WASI sysroot (wasi-sdk 25's
+  <code>wasi-sysroot-25.0</code>, for one C dependency) and binaryen 132's <code>wasm-opt</code>
+  (size only).</li>
+</ul>
+<h2 id="compile-and-link-blockers">Compile and link blockers<a class="headerlink" href="#compile-and-link-blockers" title="Permanent link">&para;</a></h2>
+<p><code>cargo check --locked --target &lt;t&gt; -p &lt;crate&gt;</code>, each crate alone, so a blocker
+is attributed to the crate that pulls it in. <code>ok</code> means it compiles.</p>
+<table>
+<thead>
+<tr>
+<th>crate</th>
+<th><code>wasm32-unknown-unknown</code></th>
+<th><code>wasm32-wasip1</code></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>fission-core</code></td>
+<td>ok</td>
+<td>ok</td>
+</tr>
+<tr>
+<td><code>fission-loader</code></td>
+<td>ok</td>
+<td><strong><code>zstd-sys</code></strong>, see below</td>
+</tr>
+<tr>
+<td><code>fission-sleigh</code></td>
+<td>ok</td>
+<td>ok</td>
+</tr>
+<tr>
+<td><code>fission-decompiler</code></td>
+<td>ok</td>
+<td><strong><code>zstd-sys</code></strong></td>
+</tr>
+<tr>
+<td><code>fission-emulator</code></td>
+<td>ok</td>
+<td><strong><code>zstd-sys</code></strong></td>
+</tr>
+<tr>
+<td><code>fission-dynamic</code> (no features: emulator backend only)</td>
+<td>ok</td>
+<td>ok (with the sysroot)</td>
+</tr>
+<tr>
+<td><code>fission-dir</code></td>
+<td>ok</td>
+<td>ok (with the sysroot)</td>
+</tr>
+<tr>
+<td><code>fission-script</code></td>
+<td><strong><code>getrandom</code> 0.3.4</strong> (<code>rhai</code> → <code>ahash</code>): needs the <code>wasm_js</code> cfg</td>
+<td>ok (with the sysroot)</td>
+</tr>
+<tr>
+<td><code>fission-cli --no-default-features</code></td>
+<td><code>getrandom</code> (via <code>fission-script</code>)</td>
+<td><strong>8 errors</strong>: <code>fission_core::logging::{span_trace_context, LoggingOptions::from_config}</code> are compiled out on <code>wasm32</code> (<code>tracing-subscriber</code> is native-only), and <code>oneshot/mod.rs</code> calls them unconditionally</td>
+</tr>
+<tr>
+<td><code>fission-cli</code> (default, <code>debugger</code> on)</td>
+<td><code>getrandom</code></td>
+<td>also <strong><code>fission-plugin</code></strong>: <code>dylib.rs</code> has no <code>sys</code> module for wasm (dynamic loading), pulled in by <code>fission-dynamic/interactive_runtime</code></td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li><strong><code>zstd-sys</code></strong> (C) comes from <code>fission-signatures</code> → <code>zstd 0.14</code>, which
+  decodes the <code>.fpk</code> packs.</li>
+<li>On <code>wasm32-unknown-unknown</code> it builds with its own <code>wasm-shim</code> and the
+    host clang.</li>
+<li>On <code>wasm32-wasip1</code> the host clang finds no libc headers
+    (<code>'bits/libc-header-start.h' file not found</code>).</li>
+<li>It builds once <code>CFLAGS_wasm32_wasip1=--sysroot=&lt;wasi-sysroot&gt;</code> is set. It
+    is the only C code on the path.</li>
+<li><strong>Linking.</strong> The probe links on both targets.</li>
+<li><code>wasm32-unknown-unknown</code> imports nothing at all, so plain
+    <code>WebAssembly.instantiate(module, {})</code> runs it.</li>
+<li><code>wasm32-wasip1</code> imports 24 <code>wasi_snapshot_preview1</code> functions: args, env,
+    clock, random, <code>fd_*</code>, <code>path_*</code>, <code>poll_oneoff</code>, <code>proc_exit</code> and
+    <code>sched_yield</code>.</li>
+<li><strong>Threads.</strong> <code>rayon</code> (used by discovery and the loader) needs nothing: on a
+  target that cannot spawn threads, <code>rayon-core</code> 1.13 runs the work on the
+  calling thread. Nothing on the probe's path calls <code>thread::spawn</code>.</li>
+<li>The CLI's own <code>decomp</code> does call it: every function renders on a
+    large-stack thread (<code>rust_decomp/workers.rs</code>,
+    <code>render_on_large_stack_with_pool</code>).</li>
+<li>So a wasm entry point has to render inline.</li>
+<li>The wasm stack is 1 MiB unless the module is linked with a larger one.</li>
+</ul>
+<h2 id="what-ran-under-nodewasi">What ran under <code>node:wasi</code><a class="headerlink" href="#what-ran-under-nodewasi" title="Permanent link">&para;</a></h2>
+<p><code>wasm32-wasip1</code>, release profile, in three environments:</p>
+<table>
+<thead>
+<tr>
+<th>environment</th>
+<th>what it is</th>
+<th>result</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>bare</strong></td>
+<td>no preopened directory, no environment: what a browser has</td>
+<td><code>load</code> fails cleanly: <code>Loader error: missing language for ELF: no Ghidra language definitions were loaded</code>. Nothing panics; every later step reports <code>no binary</code> / <code>no emu</code></td>
+</tr>
+<tr>
+<td><strong>specs</strong></td>
+<td><code>utils/</code> preopened, <code>FISSION_SLEIGH_SPEC_DIR</code> and <code>FISSION_GHIDRA_DATA_DIR</code> pointing into it, no writable cache root</td>
+<td><strong>all 14 steps pass on unpatched <code>main</code>; every output is byte-identical to native</strong></td>
+</tr>
+<tr>
+<td><strong>utils</strong></td>
+<td>the whole repository preopened, <code>FISSION_ROOT</code> set, a writable cache root</td>
+<td><strong>panics</strong> <code>no pids on this platform</code> at the first cache write: <code>write_file_atomically</code> (<code>fission-core/src/core/config_store.rs</code>) names its temp file with <code>std::process::id()</code>. With that call replaced on wasm (measurement-only patch, below), all 14 steps pass and the caches are written and reused</td>
+</tr>
+</tbody>
+</table>
+<p>What the 14 steps returned, identical on wasm and native:</p>
+<ul>
+<li><strong><code>info</code>.</strong> ELF64, <code>["x86",64]</code>, entry <code>0x201690</code>, 10 sections; 21
+  functions, 21 exports.</li>
+<li><strong><code>disasm</code>.</strong> <code>sum_bytes</code> at <code>0x201470</code>: <code>and ESI,0xf</code>, <code>jz 0x20148f</code>,
+  <code>mov ECX,ESI</code>, …</li>
+<li><strong><code>decomp</code>.</strong> <code>unsigned long long sum_bytes(uchar * param_1, uint param_2)</code>
+  with the <code>% 16</code> bound and the <code>do … while</code> byte loop.</li>
+<li><strong>Breakpoint.</strong> It stopped at <code>0x201475</code> (<code>HitBreakpoint</code>, 2 instructions
+  retired).</li>
+<li><strong>Single-step and reads.</strong> The step moved to <code>0x201477</code>. Registers read
+  <code>RDI = buf</code>, <code>RSI = RCX = 5</code>, <code>RAX = 0</code>. Memory at <code>buf</code> read <code>[1,2,3,4,5,0,0,0]</code>.</li>
+<li><strong>Reverse step.</strong> <code>ttd_seek(2)</code> returned to <code>0x201475</code>, the breakpoint, and
+  <code>ttd_seek(3)</code> came back to <code>0x201477</code>.</li>
+<li><strong>Run to return.</strong> It stopped at the return address after 32 instructions
+  with <strong><code>RAX = 15</code></strong>, which is 1+2+3+4+5. The C source's
+  <code>for (i = 0; i &lt; (n &amp; 15); i++) total += p[i]</code> agrees, so the emulator's
+  answer is checked against the source, not just against itself.</li>
+</ul>
+<p><code>wasm32-unknown-unknown</code>, in node with an empty import object: <code>load</code> fails
+with the same message as <strong>bare</strong>. The module cannot see <code>utils/</code> (no
+filesystem, no environment), so nothing past loading can run until resources
+are in memory. The next blockers are visible in the source, though they were
+not run:</p>
+<ul>
+<li><strong>Clock reads.</strong> 108 <code>Instant::now</code>/<code>SystemTime::now</code> sites panic on this
+  target:</li>
+<li><code>fission-decompiler</code> 28, <code>fission-loader</code> 15, <code>fission-pcode</code> 12,
+    <code>fission-midend-normalize</code> 9;</li>
+<li><code>fission-core</code>, <code>fission-static</code> 5 each;</li>
+<li>34 more in other crates.</li>
+<li>The first one is at the top of <code>decompile_with_rust_sleigh_with_facts</code>.</li>
+<li><strong>Process ids.</strong> 7 production <code>std::process::id()</code> calls on the path, all
+  naming temp files: <code>config_store</code>, <code>slaspec_cache</code>, <code>frontend_cache</code>,
+  <code>frontend_artifact</code>, the emulator's <code>snapshot.rs</code>, <code>fission-util</code>'s
+  <code>tempdir</code>, and <code>fission-dynamic</code>'s <code>forensics.rs</code>.</li>
+</ul>
+<h3 id="timing">Timing<a class="headerlink" href="#timing" title="Permanent link">&para;</a></h3>
+<p>Median of 3 runs, ms per step:</p>
+<ul>
+<li><em>native cold</em>: a fresh <code>XDG_CACHE_HOME</code> per run.</li>
+<li><em>native warm</em>: the same cache again.</li>
+<li><em>wasm</em>: the <strong>specs</strong> environment, which has no cache, so every run compiles
+  the x86-64 frontend.</li>
+</ul>
+<table>
+<thead>
+<tr>
+<th>step</th>
+<th>native cold</th>
+<th>native warm</th>
+<th>wasm (node:wasi)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>load</code></td>
+<td>27</td>
+<td>16</td>
+<td>70</td>
+</tr>
+<tr>
+<td><code>discover</code> (first SLEIGH frontend)</td>
+<td>1,380</td>
+<td>41</td>
+<td>2,544</td>
+</tr>
+<tr>
+<td><code>disasm</code></td>
+<td>2</td>
+<td>2</td>
+<td>17</td>
+</tr>
+<tr>
+<td><code>decomp</code></td>
+<td>60</td>
+<td>20</td>
+<td>242</td>
+</tr>
+<tr>
+<td><code>emu_create</code> (second frontend)</td>
+<td>684</td>
+<td>763</td>
+<td>814</td>
+</tr>
+<tr>
+<td>breakpoint, step, regs, mem, reverse, finish</td>
+<td>2</td>
+<td>1</td>
+<td>8</td>
+</tr>
+<tr>
+<td><strong>sum of steps</strong></td>
+<td><strong>2,203</strong></td>
+<td><strong>849</strong></td>
+<td><strong>3,723</strong></td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li><strong>Process totals.</strong> The node process takes 3.9 s wall and 7.4 s user; the
+  extra CPU is V8 compiling the module on background threads. Native takes
+  2.2 s cold and 0.9 s warm.</li>
+<li><strong>Memory.</strong> Linear memory peaked at 344,653,824 bytes (329 MiB). A wasm32
+  module can address 4 GiB.</li>
+<li><strong>Cold cost.</strong> Wasm is 1.7× native cold. The bulk is the one-off frontend
+  compile in <code>discover</code>. Steady-state steps (decomp, emulation) are 4–12×
+  native, measured on very short functions.</li>
+</ul>
+<h2 id="every-runtime-file-access">Every runtime file access<a class="headerlink" href="#every-runtime-file-access" title="Permanent link">&para;</a></h2>
+<p>Every <code>path_open</code> in the <strong>utils</strong> run (the patched build, cold cache, so
+every cache was missed and then written): 295 distinct paths, plus 5,146
+<code>path_filestat_get</code> calls. The <strong>specs</strong> run opens the same resource files
+without the cache paths.</p>
+<table>
+<thead>
+<tr>
+<th>what</th>
+<th>count</th>
+<th>read by</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>directory listings: <code>sleigh-specs/languages/**</code>, <code>ghidra-data/Ghidra/**</code></td>
+<td>165</td>
+<td>language/opinion discovery walks</td>
+</tr>
+<tr>
+<td><code>*.ldefs</code>, every language</td>
+<td>52</td>
+<td><code>fission-core</code> <code>architecture.rs</code> (<code>OpinionDatabase::load</code>) and <code>fission-cspec</code> <code>ldefs.rs</code></td>
+</tr>
+<tr>
+<td><code>*.opinion</code>, every processor + <code>FileFormats</code></td>
+<td>31</td>
+<td><code>OpinionDatabase::load</code></td>
+</tr>
+<tr>
+<td>x86 <code>.slaspec</code> and every <code>.sinc</code> it includes</td>
+<td>27</td>
+<td>the frontend source fingerprint (cache key) and register definitions (<code>fission-cspec</code> <code>slaspec_parse</code>)</td>
+</tr>
+<tr>
+<td>Ghidra <code>Base/data</code>: 5 <code>*FunctionsThatDoNotReturn</code>, <code>noReturnFunctionConstraints.xml</code>, 4 <code>kernel32</code>/<code>msvcrt</code> <code>.hints</code></td>
+<td>10</td>
+<td><code>fission-core</code> <code>ghidra_no_return.rs</code>, loader hints</td>
+</tr>
+<tr>
+<td><code>compiled/x86/x86-64.sla</code></td>
+<td>1</td>
+<td>SLEIGH frontend</td>
+</tr>
+<tr>
+<td><code>x86-64.pspec</code>, <code>x86-64-gcc.cspec</code>, <code>ghidra_language_manifest.json</code></td>
+<td>3</td>
+<td><code>fission-cspec</code>, language manifest</td>
+</tr>
+<tr>
+<td>caches: <code>opinion_cache.json</code>, <code>die_default_cache.v2.*.json</code>, <code>fission-sleigh/register-defs/x86-64.*.bin</code> (57,700 B), <code>fission-sleigh/runtime/x86-64.rt2.*.bin</code> (<strong>22,583,493 B</strong>)</td>
+<td>4 read + 4 written</td>
+<td><code>fission-core</code>, <code>fission-loader</code> (DIE), <code>fission-cspec</code>, <code>fission-sleigh</code> <code>frontend_artifact.rs</code> (#1726)</td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li><strong>Native-only reads.</strong> Native additionally reads <code>fission.toml</code> from the
+  working directory. It also probes <code>signatures/die/pe_signatures.json</code> in six
+  relative locations (all missing, then falls back to the embedded DIE).</li>
+<li><strong>Already embedded.</strong> Signatures are compiled in today (<code>fission-resources</code>,
+  ADR 0022) and caused no file access.</li>
+<li><strong>Still on disk.</strong> Everything in the table above is still read from disk.
+  #1732 embeds the spec source, but unpacks it to <code>&lt;cache&gt;/sleigh-specs/&lt;id&gt;</code>
+  and keeps every reader on files, so it does not remove these reads by itself.</li>
+<li><strong>Silent cache misses.</strong> With no writable cache root every cache write is
+  skipped without an error, and every process recompiles the frontend. That is
+  why <code>emu_create</code> costs a second compile in the same process.</li>
+</ul>
+<h2 id="the-2026-08-29-spike-re-verified">The 2026-08-29 spike, re-verified<a class="headerlink" href="#the-2026-08-29-spike-re-verified" title="Permanent link">&para;</a></h2>
+<p>It still holds, with two corrections:</p>
+<ul>
+<li><strong>Two variables are enough.</strong> <code>FISSION_SLEIGH_SPEC_DIR</code> and
+  <code>FISSION_GHIDRA_DATA_DIR</code> suffice.</li>
+<li><strong>A writable cache root panics.</strong> Setting the third (<code>FISSION_ROOT</code>), or any
+  other writable cache root, turns a working run into a panic at the first
+  cache write.</li>
+<li><strong>Decomp and the emulator now run too.</strong> The spike covered loader, sleigh,
+  pcode, decompiler and static. This run adds the emulator, breakpoints,
+  stepping and TTD reverse-seek.</li>
+</ul>
+<h2 id="size">Size<a class="headerlink" href="#size" title="Permanent link">&para;</a></h2>
+<p><code>wasm32-wasip1</code> probe, release profile (thin LTO, <code>codegen-units = 1</code>,
+<code>strip</code>). Compressed with node's zlib (gzip level 9, brotli quality 11,
+window 24).</p>
+<table>
+<thead>
+<tr>
+<th>build</th>
+<th>raw</th>
+<th>gzip -9</th>
+<th>brotli -11</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>release (<code>opt-level = 3</code>)</td>
+<td>22,901,090 B (21.84 MiB)</td>
+<td>12.22 MiB</td>
+<td><strong>10.34 MiB</strong></td>
+</tr>
+<tr>
+<td>release + <code>wasm-opt -Oz</code></td>
+<td>21,092,434 B (20.12 MiB)</td>
+<td>12.11 MiB</td>
+<td>10.38 MiB</td>
+</tr>
+<tr>
+<td>release, <code>opt-level = "z"</code></td>
+<td>18,621,422 B (17.76 MiB)</td>
+<td>10.83 MiB</td>
+<td><strong>9.49 MiB</strong></td>
+</tr>
+<tr>
+<td><code>wasm32-unknown-unknown</code>, release (<code>opt-level = 3</code>)</td>
+<td>20,947,442 B (19.98 MiB)</td>
+<td>11.68 MiB</td>
+<td>10.00 MiB</td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li><strong>Sections.</strong> At <code>opt-level = 3</code>: code 12.29 MiB, data 9.54 MiB. 8.57 MiB
+  of the data is <code>fission-resources</code> (typeinfo, ordinals, patterns, DIE).
+  Those packs are already zstd-compressed, which is why brotli gains little
+  and <code>wasm-opt</code> nothing.</li>
+<li><strong>Size vs speed.</strong> <code>opt-level = "z"</code> saves 0.85 MiB brotli and costs 20% wall
+  time (4.45 s vs 3.73 s).</li>
+<li><strong>Not yet included: SLEIGH and Ghidra data.</strong> The numbers above contain none
+  of it. A self-contained module adds:</li>
+<li>the compiled <code>.sla</code> of each language it ships: x86 0.94 MiB, AArch64
+    1.9 MiB, ARM 2.5 MiB, all 137 languages 13 MiB;</li>
+<li>or, after #1732, the 1.23 MB compressed spec source, plus the compiler and
+    one compile per language per session;</li>
+<li>plus <code>ghidra-data</code>, 1.7 MiB raw.</li>
+</ul>
+<h2 id="what-phase-2-has-to-do">What phase 2 has to do<a class="headerlink" href="#what-phase-2-has-to-do" title="Permanent link">&para;</a></h2>
+<ol>
+<li><strong>Target <code>wasm32-wasip1</code>.</strong></li>
+<li>It has a clock, so the 108 clock reads need no change.</li>
+<li>A browser runs it with a small WASI shim: args, env, clock, random and
+     <code>fd_write</code>, with every filesystem call answered <code>EBADF</code>. (Its size is not
+     measured here.)</li>
+<li><code>wasm32-unknown-unknown</code> would need every clock read behind a shim first.</li>
+<li><strong>Resources in memory.</strong> Readers listed above must go through a seam that
+   serves embedded bytes. This is ADR 0022's "read in place", applied to SLEIGH
+   specs and <code>ghidra-data</code>.</li>
+<li>
+<h1 id="1732-alone-still-needs-a-filesystem-it-unpacks-the-specs-to-a-disk-cache">1732 alone still needs a filesystem: it unpacks the specs to a disk cache.<a class="headerlink" href="#1732-alone-still-needs-a-filesystem-it-unpacks-the-specs-to-a-disk-cache" title="Permanent link">&para;</a></h1>
+</li>
+<li>The SLEIGH frontend cache and runtime artifact need an in-memory home for
+     the session, so the second frontend in a process is not a second compile.</li>
+<li><strong>No <code>process::id()</code> on wasm.</strong> Every temp-file name that uses it panics
+   there.</li>
+<li><strong>A JSON-returning entry point per command.</strong> The CLI prints its JSON from
+   inside the command functions (<code>binary_info.rs</code>, <code>functions.rs</code>,
+   <code>disasm.rs</code>, <code>rust_decomp/</code>), so the contract has no form a library can
+   return.</li>
+<li><strong>Render inline.</strong> Decomp must render on the calling thread, and the module
+   needs a bigger stack than 1 MiB.</li>
+<li><strong>Gate what cannot run.</strong></li>
+<li>The <code>debugger</code> feature (<code>fission-plugin</code>, ptrace/Mach/Win32), worker
+     subprocesses (<code>fission-decompiler/orchestration/worker.rs</code>) and the script
+     host stay off for wasm.</li>
+<li><code>fission-cli</code>'s logging calls need wasm gates if the CLI crate is reused.</li>
+<li><strong><code>zstd-sys</code> needs a WASI sysroot for <code>wasm32-wasip1</code></strong> (a 2 MB download in
+   CI). A pure-Rust zstd decoder would remove the only C dependency, but it
+   would be a new dependency.</li>
+</ol>
+<h2 id="measurement-only-patch">Measurement-only patch<a class="headerlink" href="#measurement-only-patch" title="Permanent link">&para;</a></h2>
+<p>Applied only to get past the panic in the <strong>utils</strong> environment, then reverted.
+It replaces every <code>std::process::id()</code> in 9 files (the production temp-file
+names above, plus test helpers in the same files):</p>
+<div class="language-rust highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="p">{</span><span class="w"> </span><span class="cp">#[cfg(target_family = </span><span class="s">"wasm"</span><span class="cp">)]</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="mi">0</span><span class="k">u32</span><span class="w"> </span><span class="p">}</span><span class="w"> </span><span class="cp">#[cfg(not(target_family = </span><span class="s">"wasm"</span><span class="cp">))]</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="n">std</span><span class="p">::</span><span class="n">process</span><span class="p">::</span><span class="n">id</span><span class="p">()</span><span class="w"> </span><span class="p">}</span><span class="w"> </span><span class="p">}</span>
+</span></code></pre></div>
+<h2 id="reproduce">Reproduce<a class="headerlink" href="#reproduce" title="Permanent link">&para;</a></h2>
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-1-1"><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a><span class="c1"># from the repository root</span>
+</span><span id="__span-1-2"><a id="__codelineno-1-2" name="__codelineno-1-2" href="#__codelineno-1-2"></a>cp<span class="w"> </span>Cargo.lock<span class="w"> </span>docs/validation/wasm-probe/
+</span><span id="__span-1-3"><a id="__codelineno-1-3" name="__codelineno-1-3" href="#__codelineno-1-3"></a><span class="nb">cd</span><span class="w"> </span>docs/validation/wasm-probe
+</span><span id="__span-1-4"><a id="__codelineno-1-4" name="__codelineno-1-4" href="#__codelineno-1-4"></a>rustup<span class="w"> </span>target<span class="w"> </span>add<span class="w"> </span>wasm32-wasip1<span class="w"> </span>wasm32-unknown-unknown
+</span><span id="__span-1-5"><a id="__codelineno-1-5" name="__codelineno-1-5" href="#__codelineno-1-5"></a><span class="c1"># zstd-sys needs libc headers for wasip1 (wasi-sdk 25's wasi-sysroot-25.0)</span>
+</span><span id="__span-1-6"><a id="__codelineno-1-6" name="__codelineno-1-6" href="#__codelineno-1-6"></a><span class="nv">CFLAGS_wasm32_wasip1</span><span class="o">=</span>--sysroot<span class="o">=</span><span class="nv">$WASI_SYSROOT</span><span class="w"> </span>cargo<span class="w"> </span>build<span class="w"> </span>--release<span class="w"> </span>--target<span class="w"> </span>wasm32-wasip1
+</span><span id="__span-1-7"><a id="__codelineno-1-7" name="__codelineno-1-7" href="#__codelineno-1-7"></a>cargo<span class="w"> </span>build<span class="w"> </span>--release<span class="w"> </span>--target<span class="w"> </span>wasm32-unknown-unknown<span class="w"> </span>--lib
+</span><span id="__span-1-8"><a id="__codelineno-1-8" name="__codelineno-1-8" href="#__codelineno-1-8"></a>node<span class="w"> </span>run-wasi.mjs<span class="w"> </span>target/wasm32-wasip1/release/fission_wasm_probe.wasm<span class="w"> </span>specs<span class="w">   </span><span class="c1"># bare | specs | utils</span>
+</span><span id="__span-1-9"><a id="__codelineno-1-9" name="__codelineno-1-9" href="#__codelineno-1-9"></a>node<span class="w"> </span>run-unknown.mjs<span class="w"> </span>target/wasm32-unknown-unknown/release/fission_wasm_probe.wasm
+</span><span id="__span-1-10"><a id="__codelineno-1-10" name="__codelineno-1-10" href="#__codelineno-1-10"></a>node<span class="w"> </span>sizes.mjs<span class="w"> </span>target/wasm32-*/release/fission_wasm_probe.wasm
+</span></code></pre></div>
+<h2 id="not-done">Not done<a class="headerlink" href="#not-done" title="Permanent link">&para;</a></h2>
+<ul>
+<li><strong>Other ISAs.</strong> No ARM, AArch64 or x86-32 fixture was run under wasm; only
+  x86-64 was.</li>
+<li><strong>TTD settings.</strong> TTD ran only with a snapshot every instruction.</li>
+<li><strong>Workloads.</strong> No PE ran under the emulator, and no large function was
+  decompiled (so the 1 MiB stack was not stressed).</li>
+<li><strong>Browsers.</strong> The module did not run in an actual browser; node was the
+  only host.</li>
+</ul>
+
+
+
+
+
+
+
+
+
+
+
+
+                
+              </article>
+            </div>
+          
+          
+<script>var target=document.getElementById(location.hash.slice(1));target&&target.name&&(target.checked=target.name.startsWith("__tabbed_"))</script>
+        </div>
+        
+          <button type="button" class="md-top md-icon" data-md-component="top" hidden>
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M13 20h-2V8l-5.5 5.5-1.42-1.42L12 4.16l7.92 7.92-1.42 1.42L13 8z"/></svg>
+  Back to top
+</button>
+        
+      </main>
+      
+        <footer class="md-footer">
+  
+  <div class="md-footer-meta md-typeset">
+    <div class="md-footer-meta__inner md-grid">
+      <div class="md-copyright">
+  
+  
+    Made with
+    <a href="https://squidfunk.github.io/mkdocs-material/" target="_blank" rel="noopener">
+      Material for MkDocs
+    </a>
+  
+</div>
+      
+    </div>
+  </div>
+</footer>
+      
+    </div>
+    <div class="md-dialog" data-md-component="dialog">
+      <div class="md-dialog__inner md-typeset"></div>
+    </div>
+    
+    
+    
+      
+      
+      <script id="__config" type="application/json">{"annotate": null, "base": "../..", "features": ["navigation.tabs", "navigation.sections", "navigation.expand", "navigation.top", "search.suggest", "search.highlight", "content.code.copy"], "search": "../../assets/javascripts/workers/search.2c215733.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": null}</script>
+    
+    
+      <script src="../../assets/javascripts/bundle.d7400e89.min.js"></script>
+      
+    
+  </body>
+</html>

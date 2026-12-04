@@ -11,7 +11,7 @@
       
       
       
-        <link rel="prev" href="../BENCHMARK_DECBENCH/">
+        <link rel="prev" href="../BENCHMARK_FRESHBENCH/">
       
       
         <link rel="next" href="../EVALUATION/">
@@ -21,7 +21,7 @@
       
       
       <link rel="icon" href="../assets/images/favicon.png">
-      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.2">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.7.7">
     
     
       
@@ -29,10 +29,10 @@
       
     
     
-      <link rel="stylesheet" href="../assets/stylesheets/main.57a0d79d.min.css">
+      <link rel="stylesheet" href="../assets/stylesheets/main.ec1eaa64.min.css">
       
         
-        <link rel="stylesheet" href="../assets/stylesheets/palette.fb2fffe2.min.css">
+        <link rel="stylesheet" href="../assets/stylesheets/palette.ab4e12ef.min.css">
       
       
 
@@ -313,7 +313,7 @@
     
     
       <li class="md-tabs__item md-tabs__item--active">
-        <a href="../BENCHMARK_DECBENCH/" class="md-tabs__link">
+        <a href="../BENCHMARK_FRESHBENCH/" class="md-tabs__link">
           
   
   
@@ -391,7 +391,7 @@
     
     
       <li class="md-tabs__item">
-        <a href="../changelog/v0.4.0/" class="md-tabs__link">
+        <a href="../changelog/v0.7.0/" class="md-tabs__link">
           
   
   
@@ -620,14 +620,14 @@
   
   
     <li class="md-nav__item">
-      <a href="../BENCHMARK_DECBENCH/" class="md-nav__link">
+      <a href="../BENCHMARK_FRESHBENCH/" class="md-nav__link">
         
   
   
   <span class="md-ellipsis">
     
   
-    DecBench
+    FreshBench
   
 
     
@@ -708,10 +708,10 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
-  <a href="#decbench-sweep-reports" class="md-nav__link">
+  <a href="#freshbench-sweep-reports" class="md-nav__link">
     <span class="md-ellipsis">
       
-        DecBench sweep reports
+        FreshBench sweep reports
       
     </span>
   </a>
@@ -976,6 +976,34 @@
 
               
             
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../DISTRIBUTION/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Distribution channels
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
           </ul>
         </nav>
       
@@ -1036,6 +1064,90 @@
 
           </label>
           <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../changelog/v0.7.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.7.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../changelog/v0.6.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.6.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../changelog/v0.5.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.5.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
             
               
                 
@@ -1463,10 +1575,10 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
-  <a href="#decbench-sweep-reports" class="md-nav__link">
+  <a href="#freshbench-sweep-reports" class="md-nav__link">
     <span class="md-ellipsis">
       
-        DecBench sweep reports
+        FreshBench sweep reports
       
     </span>
   </a>
@@ -1516,14 +1628,15 @@
 
 
 <h1 id="quality-metrics-and-trend-artifacts">Quality metrics and trend artifacts<a class="headerlink" href="#quality-metrics-and-trend-artifacts" title="Permanent link">&para;</a></h1>
-<h2 id="decbench-sweep-reports">DecBench sweep reports<a class="headerlink" href="#decbench-sweep-reports" title="Permanent link">&para;</a></h2>
-<p>The <a href="../CI_RELEASE_GATES/#nightly-decbench">nightly DecBench sweep</a> reports row
-coverage, status, output hashes, GED perfect count and total distance, and
-type-match coverage and scores. Link the run and its artifacts when reporting
-a regression. Cite cache-disabled before/after full sweeps on matching corpus
-and scorer revisions for quality claims. The
-<a href="../BENCHMARK_DECBENCH/">benchmark guide</a> explains how to compare results and
-when a local sample-set check is useful.</p>
+<h2 id="freshbench-sweep-reports">FreshBench sweep reports<a class="headerlink" href="#freshbench-sweep-reports" title="Permanent link">&para;</a></h2>
+<p><code>freshbench sweep report</code> gives scores, failures and timing for a run, split
+by source size band: GED distance and perfect count, types, recompilation and
+call sites. <code>sweep diff</code> compares output hashes before scores. Link the run
+directory (<code>runs/&lt;label&gt;/</code>) when reporting a regression. Cite before/after
+full M1 runs with the same corpus id and scorer for quality claims. The
+<a href="../BENCHMARK_FRESHBENCH/">benchmark guide</a> explains how to compare results and
+when a <code>--builds</code> / <code>--only</code> slice is useful. CI's scheduled sweeps are
+described in <a href="../CI_RELEASE_GATES/">CI and release gates</a>.</p>
 <h2 id="decompiler-telemetry">Decompiler telemetry<a class="headerlink" href="#decompiler-telemetry" title="Permanent link">&para;</a></h2>
 <p><a href="https://github.com/fission-systems/Fission/blob/main/crates/fission-midend-core/src/ir/build_stats.rs"><code>NirBuildStats</code></a>
 owns decompiler counters for validation, normalization, structuring, and timing.
@@ -1590,10 +1703,10 @@ snake-case key. See the <a href="../CLI/#info-command">binary metadata reference
     
       
       
-      <script id="__config" type="application/json">{"annotate": null, "base": "..", "features": ["navigation.tabs", "navigation.sections", "navigation.expand", "navigation.top", "search.suggest", "search.highlight", "content.code.copy"], "search": "../assets/javascripts/workers/search.a7633da7.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": null}</script>
+      <script id="__config" type="application/json">{"annotate": null, "base": "..", "features": ["navigation.tabs", "navigation.sections", "navigation.expand", "navigation.top", "search.suggest", "search.highlight", "content.code.copy"], "search": "../assets/javascripts/workers/search.2c215733.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": null}</script>
     
     
-      <script src="../assets/javascripts/bundle.a5f9d56c.min.js"></script>
+      <script src="../assets/javascripts/bundle.d7400e89.min.js"></script>
       
     
   </body>

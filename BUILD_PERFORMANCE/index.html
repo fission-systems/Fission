@@ -1,0 +1,2063 @@
+
+<!doctype html>
+<html lang="en" class="no-js">
+  <head>
+    
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width,initial-scale=1">
+      
+        <meta name="description" content="A cross-platform, Rust-powered reverse engineering and decompilation framework.">
+      
+      
+      
+      
+      
+      
+        
+      
+      
+      <link rel="icon" href="../assets/images/favicon.png">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.7.7">
+    
+    
+      
+        <title>Build time and build disk: what was measured, what was kept - Fission</title>
+      
+    
+    
+      <link rel="stylesheet" href="../assets/stylesheets/main.ec1eaa64.min.css">
+      
+        
+        <link rel="stylesheet" href="../assets/stylesheets/palette.ab4e12ef.min.css">
+      
+      
+
+
+    
+    
+      
+    
+    
+      
+        
+        
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+        <link rel="stylesheet" href="https://fonts.googleapis.com/css?family=Roboto:300,300i,400,400i,700,700i%7CRoboto+Mono:400,400i,700,700i&display=fallback">
+        <style>:root{--md-text-font:"Roboto";--md-code-font:"Roboto Mono"}</style>
+      
+    
+    
+    <script>__md_scope=new URL("..",location),__md_hash=e=>[...e].reduce(((e,_)=>(e<<5)-e+_.charCodeAt(0)),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    
+      
+
+    
+    
+  </head>
+  
+  
+    
+    
+      
+    
+    
+    
+    
+    <body dir="ltr" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo">
+  
+    
+    <input class="md-toggle" data-md-toggle="drawer" type="checkbox" id="__drawer" autocomplete="off">
+    <input class="md-toggle" data-md-toggle="search" type="checkbox" id="__search" autocomplete="off">
+    <label class="md-overlay" for="__drawer"></label>
+    <div data-md-component="skip">
+      
+        
+        <a href="#build-time-and-build-disk-what-was-measured-what-was-kept" class="md-skip">
+          Skip to content
+        </a>
+      
+    </div>
+    <div data-md-component="announce">
+      
+    </div>
+    
+    
+      
+
+<header class="md-header" data-md-component="header">
+  <nav class="md-header__inner md-grid" aria-label="Header">
+    <a href=".." title="Fission" class="md-header__button md-logo" aria-label="Fission" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54"/></svg>
+
+    </a>
+    <label class="md-header__button md-icon" for="__drawer">
+      
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M3 6h18v2H3zm0 5h18v2H3zm0 5h18v2H3z"/></svg>
+    </label>
+    <div class="md-header__title" data-md-component="header-title">
+      <div class="md-header__ellipsis">
+        <div class="md-header__topic">
+          <span class="md-ellipsis">
+            Fission
+          </span>
+        </div>
+        <div class="md-header__topic" data-md-component="header-topic">
+          <span class="md-ellipsis">
+            
+              Build time and build disk: what was measured, what was kept
+            
+          </span>
+        </div>
+      </div>
+    </div>
+    
+      
+        <form class="md-header__option" data-md-component="palette">
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme)" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="Switch to light mode"  type="radio" name="__palette" id="__palette_0">
+    
+      <label class="md-header__button md-icon" title="Switch to light mode" for="__palette_1" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="m14.3 16-.7-2h-3.2l-.7 2H7.8L11 7h2l3.2 9zM20 8.69V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12zm-9.15 3.96h2.3L12 9z"/></svg>
+      </label>
+    
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: light)" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="Switch to dark mode"  type="radio" name="__palette" id="__palette_1">
+    
+      <label class="md-header__button md-icon" title="Switch to dark mode" for="__palette_2" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a4 4 0 0 0-4 4 4 4 0 0 0 4 4 4 4 0 0 0 4-4 4 4 0 0 0-4-4m0 10a6 6 0 0 1-6-6 6 6 0 0 1 6-6 6 6 0 0 1 6 6 6 6 0 0 1-6 6m8-9.31V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12z"/></svg>
+      </label>
+    
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: dark)" data-md-color-scheme="slate" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="Switch to system preference"  type="radio" name="__palette" id="__palette_2">
+    
+      <label class="md-header__button md-icon" title="Switch to system preference" for="__palette_0" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 18c-.89 0-1.74-.2-2.5-.55C11.56 16.5 13 14.42 13 12s-1.44-4.5-3.5-5.45C10.26 6.2 11.11 6 12 6a6 6 0 0 1 6 6 6 6 0 0 1-6 6m8-9.31V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12z"/></svg>
+      </label>
+    
+  
+</form>
+      
+    
+    
+      <script>var palette=__md_get("__palette");if(palette&&palette.color){if("(prefers-color-scheme)"===palette.color.media){var media=matchMedia("(prefers-color-scheme: light)"),input=document.querySelector(media.matches?"[data-md-color-media='(prefers-color-scheme: light)']":"[data-md-color-media='(prefers-color-scheme: dark)']");palette.color.media=input.getAttribute("data-md-color-media"),palette.color.scheme=input.getAttribute("data-md-color-scheme"),palette.color.primary=input.getAttribute("data-md-color-primary"),palette.color.accent=input.getAttribute("data-md-color-accent")}for(var[key,value]of Object.entries(palette.color))document.body.setAttribute("data-md-color-"+key,value)}</script>
+    
+    
+    
+      
+      
+        <label class="md-header__button md-icon" for="__search">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        </label>
+        <div class="md-search" data-md-component="search" role="dialog">
+  <label class="md-search__overlay" for="__search"></label>
+  <div class="md-search__inner" role="search">
+    <form class="md-search__form" name="search">
+      <input type="text" class="md-search__input" name="query" aria-label="Search" placeholder="Search" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" data-md-component="search-query" required>
+      <label class="md-search__icon md-icon" for="__search">
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11z"/></svg>
+      </label>
+      <nav class="md-search__options" aria-label="Search">
+        
+        <button type="reset" class="md-search__icon md-icon" title="Clear" aria-label="Clear" tabindex="-1">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
+        </button>
+      </nav>
+      
+        <div class="md-search__suggest" data-md-component="search-suggest"></div>
+      
+    </form>
+    <div class="md-search__output">
+      <div class="md-search__scrollwrap" tabindex="0" data-md-scrollfix>
+        <div class="md-search-result" data-md-component="search-result">
+          <div class="md-search-result__meta">
+            Initializing search
+          </div>
+          <ol class="md-search-result__list" role="presentation"></ol>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+      
+    
+    
+      <div class="md-header__source">
+        <a href="https://github.com/fission-systems/Fission" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    fission-systems/Fission
+  </div>
+</a>
+      </div>
+    
+  </nav>
+  
+</header>
+    
+    <div class="md-container" data-md-component="container">
+      
+      
+        
+          
+            
+<nav class="md-tabs" aria-label="Tabs" data-md-component="tabs">
+  <div class="md-grid">
+    <ul class="md-tabs__list">
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href=".." class="md-tabs__link">
+        
+  
+  
+    
+  
+  Home
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../PROJECT_MAP/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Project Map
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../CLI/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  CLI Guide
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../architecture/ARCHITECTURE/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Architecture
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../BENCHMARK_FRESHBENCH/" class="md-tabs__link">
+          
+  
+  
+  Benchmarks
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../EVALUATION/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Evaluation
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../contributing/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Contributing
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../MALWARE_SAMPLE_POLICY/" class="md-tabs__link">
+          
+  
+  
+  Developer Policies
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../changelog/v0.7.0/" class="md-tabs__link">
+          
+  
+  
+  Release Notes
+
+        </a>
+      </li>
+    
+  
+
+      
+    </ul>
+  </div>
+</nav>
+          
+        
+      
+      <main class="md-main" data-md-component="main">
+        <div class="md-main__inner md-grid">
+          
+            
+              
+              <div class="md-sidebar md-sidebar--primary" data-md-component="sidebar" data-md-type="navigation" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+
+  
+
+
+<nav class="md-nav md-nav--primary md-nav--lifted" aria-label="Navigation" data-md-level="0">
+  <label class="md-nav__title" for="__drawer">
+    <a href=".." title="Fission" class="md-nav__button md-logo" aria-label="Fission" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54"/></svg>
+
+    </a>
+    Fission
+  </label>
+  
+    <div class="md-nav__source">
+      <a href="https://github.com/fission-systems/Fission" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    fission-systems/Fission
+  </div>
+</a>
+    </div>
+  
+  <ul class="md-nav__list" data-md-scrollfix>
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href=".." class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Home
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../PROJECT_MAP/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Project Map
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../CLI/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    CLI Guide
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../architecture/ARCHITECTURE/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Architecture
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+          
+        
+        <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_5" >
+        
+          
+          <label class="md-nav__link" for="__nav_5" id="__nav_5_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Benchmarks
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_5_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_5">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Benchmarks
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../BENCHMARK_FRESHBENCH/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    FreshBench
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../QUALITY_METRICS/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Quality metrics
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../EVALUATION/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Evaluation
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../contributing/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Contributing
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+          
+        
+        <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_8" >
+        
+          
+          <label class="md-nav__link" for="__nav_8" id="__nav_8_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Developer Policies
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_8_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_8">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Developer Policies
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../MALWARE_SAMPLE_POLICY/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Malware Sample Policy
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../VERSIONING/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Versioning
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../CI_RELEASE_GATES/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    CI and release gates
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../RELEASE/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Release
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../DISTRIBUTION/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Distribution channels
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+          
+        
+        <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_9" >
+        
+          
+          <label class="md-nav__link" for="__nav_9" id="__nav_9_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Release Notes
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_9_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_9">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Release Notes
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../changelog/v0.7.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.7.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../changelog/v0.6.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.6.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../changelog/v0.5.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.5.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../changelog/v0.4.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.4.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../changelog/v0.3.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.3.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../changelog/v0.2.3/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.2.3
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../changelog/v0.2.2/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.2.2
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../changelog/v0.2.1/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.2.1
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../changelog/v0.2.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.2.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../changelog/v0.1.9/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.9
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../changelog/v0.1.8/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.8
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../changelog/v0.1.7/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.7
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../changelog/v0.1.6/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.6
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../changelog/v0.1.5/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.5
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../changelog/v0.1.4/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.4
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../changelog/v0.1.3/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.3
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../changelog/v0.1.2/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.2
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+  </ul>
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+            
+              
+              <div class="md-sidebar md-sidebar--secondary" data-md-component="sidebar" data-md-type="toc" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#how-it-was-measured-and-why-that-way" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        How it was measured, and why that way
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#results" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Results
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Results">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#1-one-integration-test-binary-per-crate-kept" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        1. One integration-test binary per crate — kept
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#2-release-profile-thin-lto-stays-fat-lto-measured" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        2. Release profile: thin LTO stays, fat LTO measured
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#3-linker-nothing-to-change" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        3. Linker — nothing to change
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#4-debug-info-not-changed" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        4. Debug info — not changed
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#5-disk-on-the-development-machine" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        5. Disk on the development machine
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#6-macos" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        6. macOS
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#what-was-not-done" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        What was not done
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+          
+          
+            <div class="md-content" data-md-component="content">
+              
+              <article class="md-content__inner md-typeset">
+                
+                  
+
+
+  
+  
+
+
+<h1 id="build-time-and-build-disk-what-was-measured-what-was-kept">Build time and build disk: what was measured, what was kept<a class="headerlink" href="#build-time-and-build-disk-what-was-measured-what-was-kept" title="Permanent link">&para;</a></h1>
+<p>Measured 2026-12-02/03 on main <code>487a3225a</code>, rustc/cargo 1.100.0, on
+GitHub-hosted runners (<code>ubuntu-24.04</code>: 4 vCPU, <code>macos-15</code>: 3 CPU) with no
+cache of any kind, <code>CARGO_INCREMENTAL=0</code> as in CI. The workflows that did the
+measuring lived only on <code>remote/build-timing*</code> and <code>remote/profile-identity*</code>
+branches and were never merged; their runs are linked per table.</p>
+<h2 id="how-it-was-measured-and-why-that-way">How it was measured, and why that way<a class="headerlink" href="#how-it-was-measured-and-why-that-way" title="Permanent link">&para;</a></h2>
+<p>A first pass ran one variant per runner (run
+<a href="https://github.com/fission-systems/Fission/actions/runs/46982100461">46982100461</a>).
+Its numbers are not usable for time: <code>debug = 0</code>, which can only do less work
+than <code>debug = 1</code>, cost 15% <em>more</em> CPU than the base on another runner. Hosted
+runners differ in hardware by more than most of the effects measured here.</p>
+<p>So every time comparison below comes from one runner building the base and the
+variant alternately, <strong>A B A B</strong>, from an empty <code>target/</code> each time (run
+<a href="https://github.com/fission-systems/Fission/actions/runs/46987909124">46987909124</a>).
+The two repeats of a side agree within about 2% except where noted. Disk
+sizes (<code>du -sk target</code>) do not depend on the runner and agree in both runs.</p>
+<p>Per side and repeat:</p>
+<ul>
+<li><strong>clean</strong>: <code>cargo nextest run --workspace --locked --no-run</code>, the build of
+  the CI test lane, from nothing (dependencies already fetched).</li>
+<li><strong>touch <code>fission-pcode-ir</code></strong>: touch a low crate most of the workspace
+  depends on, rebuild. Everything above it recompiles and every test binary
+  relinks.</li>
+<li><strong>touch <code>fission-emulator</code></strong>: the same for the crate that had 60 test files.</li>
+<li><strong>edit an emulator test file</strong>: append a comment to one integration test
+  file, rebuild.</li>
+</ul>
+<p>CPU is user + system time of the build's process tree. The CI test build is
+bound by total CPU, not by a chain of crates: <code>cargo --timings</code> shows an
+average concurrency of 3.98 on the 4-vCPU runner. A crate split that
+shortens the critical path (for example <code>fission-pcode</code>, the largest unit at
+150 s for its unit tests) cannot help CI there, so none was made.</p>
+<h2 id="results">Results<a class="headerlink" href="#results" title="Permanent link">&para;</a></h2>
+<h3 id="1-one-integration-test-binary-per-crate-kept">1. One integration-test binary per crate — kept<a class="headerlink" href="#1-one-integration-test-binary-per-crate-kept" title="Permanent link">&para;</a></h3>
+<p>Every <code>tests/*.rs</code> file is a test binary of its own, linked against the whole
+dependency graph. The ten crates with the most (<code>fission-emulator</code> 60,
+<code>fission-cli</code> 36, <code>fission-solver</code> 18, <code>fission-dir</code> 14, <code>fission-loader</code> 11,
+<code>fission-dynamic</code> 8, <code>fission-static</code> 5, <code>fission-analysis-db</code> 4,
+<code>fission-evidence</code> 3, <code>fission-sleigh</code> 3) now keep them as modules of
+<code>tests/integration/main.rs</code>. Test binaries in the workspace (including each
+crate's unit-test binary): <strong>215 → 73</strong>.</p>
+<p>Linux, <code>ubuntu-24.04</code>, mean of two A B pairs:</p>
+<table>
+<thead>
+<tr>
+<th>Build</th>
+<th>Base</th>
+<th>One binary per crate</th>
+<th>Change</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>clean, wall</td>
+<td>387 s</td>
+<td>358 s</td>
+<td>−7.4%</td>
+</tr>
+<tr>
+<td>clean, CPU</td>
+<td>1,481 s</td>
+<td>1,392 s</td>
+<td>−6.0%</td>
+</tr>
+<tr>
+<td><code>target/</code> after clean</td>
+<td>21.5 GiB</td>
+<td>10.5 GiB</td>
+<td><strong>−51%</strong></td>
+</tr>
+<tr>
+<td>touch <code>fission-pcode-ir</code>, wall</td>
+<td>213 s</td>
+<td>179 s</td>
+<td>−15.9%</td>
+</tr>
+<tr>
+<td>touch <code>fission-emulator</code>, wall</td>
+<td>112 s</td>
+<td>81 s</td>
+<td>−27.7%</td>
+</tr>
+<tr>
+<td>edit one emulator test file, wall</td>
+<td>3.7 / 6.9 s</td>
+<td>5.8 s</td>
+<td>about the same</td>
+</tr>
+<tr>
+<td>edit one emulator test file, CPU</td>
+<td>2.9 s</td>
+<td>17.1 s</td>
+<td>+14 s</td>
+</tr>
+</tbody>
+</table>
+<p>macOS, <code>macos-15</code>: <code>target/</code> −28%, times within the runner's noise, and
++10 s to rebuild after editing one test file (section 6).</p>
+<p>The cost is the last row: editing one test file now recompiles all of its
+crate's integration tests (58 modules for the emulator) instead of one file.
+On the developer machine incremental compilation is on, which shrinks this;
+in CI every build is a clean or touch build, which is where the gains are.</p>
+<p>In CI the test job's sccache is nearly all hits on the cacheable part (main
+push run 46991726229: 30 cacheable requests, 96.67% hits) and <strong>148 of 178
+compile requests are not cacheable</strong>: those are the test binaries and their
+links. That is the part this change shrinks.</p>
+<p>What did not move into the shared binary, and why:</p>
+<ul>
+<li>run by name in CI or docs (<code>--test</code>): <code>native_differential</code>,
+  <code>debug_session_cli</code>, <code>differential_z3</code>, <code>linux_debug_launch</code>, <code>macos_live</code>,
+  <code>corpus_dev_sweep</code>;</li>
+<li>installs a global allocator or a panic hook, which would apply to every
+  test in the binary: <code>forensic_provenance_memory</code>, the loader's three
+  <code>*_malformed_headers</code> sweeps (<code>support/mutation.rs</code>);</li>
+<li>sets a process-wide environment variable it documents no other test reads:
+  <code>linux_guest_abi</code> (<code>FISSION_LIB_PATH</code>).</li>
+</ul>
+<p><code>fission-plugin</code> (4 files) was left alone: its security tests set
+host-secret environment variables for worker processes.</p>
+<p>Test names change from <code>&lt;binary&gt; &lt;test&gt;</code> to <code>integration &lt;file&gt;::&lt;test&gt;</code>.
+nextest still runs every test in a process of its own, so the change in
+isolation is only for <code>cargo test</code> users, who now share a process across what
+were separate files. Each <code>main.rs</code> has <code>every_file_is_a_module</code>, which fails
+when a <code>.rs</code> file in its directory is not declared, so a new test file cannot
+be silently left out.</p>
+<h3 id="2-release-profile-thin-lto-stays-fat-lto-measured">2. Release profile: thin LTO stays, fat LTO measured<a class="headerlink" href="#2-release-profile-thin-lto-stays-fat-lto-measured" title="Permanent link">&para;</a></h3>
+<p><code>.cargo/config.toml</code> defined <code>[profile.release]</code> with <code>lto = "thin"</code>, which
+overrode Cargo.toml's <code>lto = true</code> key by key. Every release since at least
+2026-09-24 was built with <strong>thin</strong> LTO, while Cargo.toml, <code>ci.yml</code> and several
+<code>docs/validation/</code> notes said fat. (<code>cargo build --release -v</code> shows
+<code>-C lto=thin</code>.)</p>
+<p>Fat against thin, <code>cargo build --locked --release -p fission-cli</code> on one runner,
+A B A B:</p>
+<table>
+<thead>
+<tr>
+<th></th>
+<th>thin (shipped)</th>
+<th>fat</th>
+<th>Change</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>wall</td>
+<td>266 s (269, 262)</td>
+<td>316 s (325, 307)</td>
+<td>+19%</td>
+</tr>
+<tr>
+<td>CPU</td>
+<td>948 s</td>
+<td>832 s</td>
+<td>−12%</td>
+</tr>
+<tr>
+<td>peak RSS</td>
+<td>1.24 GiB</td>
+<td>2.18 GiB</td>
+<td>+75%</td>
+</tr>
+<tr>
+<td>binary size</td>
+<td>29,433,880 B</td>
+<td>28,058,200 B</td>
+<td>−4.7%</td>
+</tr>
+<tr>
+<td>instructions executed (speed sample)</td>
+<td>88.267e9</td>
+<td>88.273e9</td>
+<td>+0.007%</td>
+</tr>
+</tbody>
+</table>
+<p>Instructions are <code>scripts/ci/speed_compare.py</code> (valgrind cachegrind, six
+FreshBench M1 binaries, 15 functions each); per-binary moves were within
+±1.7% in both directions. Thin LTO with <code>codegen-units = 16</code> instead of 1
+built in 265 s wall in run 1 but <strong>executed 5.4% more instructions</strong> (three of
+six binaries past the 3% threshold) and gave a 34.4 MB binary.</p>
+<p>Output identity: the three CLIs, and the thin one run a second time as a
+control, decompiled the first twelve stripped speed-sample binaries
+(<code>decomp --all --limit 200</code>, 2,213 functions). With the timing fields
+(<code>decomp_sec</code> and other <code>*_sec</code>/<code>*_ms</code>/<code>*_stats</code> keys) removed, all four
+outputs hash the same (run
+<a href="https://github.com/fission-systems/Fission/actions/runs/46991106015">46991106015</a>).
+Comparing raw stdout reports every pair as different, the control included,
+because of those timing fields.</p>
+<p>Decision: keep thin. Fat buys 1.4 MB of binary for 50 s more release wall time
+and nearly 1 GiB more peak memory, and no runtime. All profiles now live in Cargo.toml
+only; <code>xtask</code>'s <code>build_profiles_are_defined_only_in_cargo_toml</code> fails if a
+<code>[profile</code> appears in <code>.cargo/config.toml</code> again.</p>
+<h3 id="3-linker-nothing-to-change">3. Linker — nothing to change<a class="headerlink" href="#3-linker-nothing-to-change" title="Permanent link">&para;</a></h3>
+<p>Linux: Rust 1.90 and later link <code>x86_64-unknown-linux-gnu</code> with the bundled
+<code>rust-lld</code> by default, so CI already uses LLD. mold, A B A B against that
+default (RUSTFLAGS <code>-C link-arg=-fuse-ld=mold</code>):</p>
+<table>
+<thead>
+<tr>
+<th></th>
+<th>default (rust-lld)</th>
+<th>mold</th>
+<th>Change</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>clean, wall</td>
+<td>421 s</td>
+<td>461 s (485, 436)</td>
+<td>+9.4%</td>
+</tr>
+<tr>
+<td>clean, CPU</td>
+<td>1,617 s</td>
+<td>1,610 s</td>
+<td>−0.4%</td>
+</tr>
+<tr>
+<td>touch <code>fission-emulator</code>, wall</td>
+<td>125 s</td>
+<td>143 s</td>
+<td>+14.6%</td>
+</tr>
+</tbody>
+</table>
+<p>No gain; not adopted. macOS: the default <code>ld-prime</code> was not changed.</p>
+<h3 id="4-debug-info-not-changed">4. Debug info — not changed<a class="headerlink" href="#4-debug-info-not-changed" title="Permanent link">&para;</a></h3>
+<p><code>debug = "line-tables-only"</code> instead of 1 for the dev and test profiles
+(backtraces keep file and line; debuggers lose variables):</p>
+<table>
+<thead>
+<tr>
+<th>Linux, A B A B</th>
+<th>debug = 1</th>
+<th>line-tables-only</th>
+<th>Change</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>clean, wall</td>
+<td>429 s</td>
+<td>422 s</td>
+<td>−1.5%</td>
+</tr>
+<tr>
+<td>clean, CPU</td>
+<td>1,631 s</td>
+<td>1,631 s</td>
+<td>0.0%</td>
+</tr>
+<tr>
+<td>touch <code>fission-pcode-ir</code>, wall</td>
+<td>230 s</td>
+<td>226 s</td>
+<td>−1.7%</td>
+</tr>
+<tr>
+<td><code>target/</code></td>
+<td>21.5 GiB</td>
+<td>16.3 GiB</td>
+<td>−24%</td>
+</tr>
+</tbody>
+</table>
+<p>Together with section 1, <code>target/</code> goes from 21.5 to 8.0 GiB (−63%), and the
+times are those of section 1 alone. Debug-info generation is not where the
+time goes, and on macOS (<code>split-debuginfo = "unpacked"</code>, the debug info stays
+in the object files) <code>target/</code> barely moved in run 1 (4.5 → 4.4 GiB). The
+default stays <code>debug = 1</code>. On a Linux machine short of disk,
+<code>CARGO_PROFILE_DEV_DEBUG=line-tables-only CARGO_PROFILE_TEST_DEBUG=line-tables-only</code>
+gives the quarter back without touching anyone else.</p>
+<p><code>split-debuginfo = "unpacked"</code> on Linux and <code>debug = 0</code> were measured in run 1
+only; they are not reported because that run cannot separate them from the
+runner.</p>
+<h3 id="5-disk-on-the-development-machine">5. Disk on the development machine<a class="headerlink" href="#5-disk-on-the-development-machine" title="Permanent link">&para;</a></h3>
+<p>Measured 2026-12-03 on the maintainer's machine (read-only):</p>
+<ul>
+<li>The main checkout's <code>target/</code> was 62 GiB: <code>debug/incremental</code> 27.7 GiB,
+  <code>debug/build</code> 23.7 GiB, <code>debug/deps</code> 7.9 GiB. <code>debug/incremental</code> held 2,009
+  crate directories, 50 of them for <code>fission_cli</code> alone: incremental state is
+  kept per crate <em>variant</em> (features, profile, test or not, toolchain), and
+  nothing removes a variant that is no longer built. Deleting
+  <code>target/debug/incremental</code> is safe; the next build of each workspace crate
+  is then non-incremental once.</li>
+<li><code>cargo xtask cleanup</code> (report mode) found 17.0 GB of removable build
+  directories in finished worktrees and 3.1 GB of finished worktrees.</li>
+<li>One shared <code>CARGO_TARGET_DIR</code> for all worktrees is <strong>not</strong> recommended:
+  concurrent builds of different branches in one target directory raced and
+  once tested another branch's code. Keep one target directory per worktree,
+  and reclaim it with <code>cargo xtask cleanup --apply</code> (it skips any directory a
+  running build uses or that was written in the last 24 hours).</li>
+</ul>
+<p>Section 1 halves what each Linux worktree's test build writes; on macOS it
+cuts it by about a quarter (section 6).</p>
+<h3 id="6-macos">6. macOS<a class="headerlink" href="#6-macos" title="Permanent link">&para;</a></h3>
+<p><code>macos-15</code> (3 CPU), A B A B on one runner. The two repeats of a side moved
+12–15% apart here, more than most of the effects, so only the disk rows and
+the test-file row are clear.</p>
+<table>
+<thead>
+<tr>
+<th>One binary per crate</th>
+<th>Base</th>
+<th>Consolidated</th>
+<th>Change</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>clean, wall</td>
+<td>799 s (852, 745)</td>
+<td>790 s (794, 785)</td>
+<td>−1.2%</td>
+</tr>
+<tr>
+<td>clean, CPU</td>
+<td>2,196 s</td>
+<td>2,163 s</td>
+<td>−1.5%</td>
+</tr>
+<tr>
+<td><code>target/</code> after clean</td>
+<td>4.5 GiB</td>
+<td>3.2 GiB</td>
+<td><strong>−28%</strong></td>
+</tr>
+<tr>
+<td>touch <code>fission-pcode-ir</code>, wall</td>
+<td>395 s</td>
+<td>383 s</td>
+<td>−3.1%</td>
+</tr>
+<tr>
+<td>touch <code>fission-emulator</code>, wall</td>
+<td>181 s</td>
+<td>168 s</td>
+<td>−7.2%</td>
+</tr>
+<tr>
+<td>edit one emulator test file, wall</td>
+<td>3.5 s</td>
+<td>13.9 s</td>
+<td><strong>+10 s</strong></td>
+</tr>
+</tbody>
+</table>
+<table>
+<thead>
+<tr>
+<th>line-tables-only</th>
+<th>debug = 1</th>
+<th>line-tables-only</th>
+<th>Change</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>clean, wall</td>
+<td>717 s (767, 667)</td>
+<td>667 s (620, 714)</td>
+<td>−6.9%, inside the spread</td>
+</tr>
+<tr>
+<td><code>target/</code> after clean</td>
+<td>4.4 GiB</td>
+<td>4.4 GiB</td>
+<td>−1.3%</td>
+</tr>
+</tbody>
+</table>
+<p>On macOS the linker is already fast and debug info stays in the object files,
+so per-binary link cost is small: consolidation is a disk change there, not a
+time change, and editing one test file in a large suite costs about 10 s more
+with <code>CARGO_INCREMENTAL=0</code> (the measurement's setting; the default local
+build is incremental, which was not measured).</p>
+<h2 id="what-was-not-done">What was not done<a class="headerlink" href="#what-was-not-done" title="Permanent link">&para;</a></h2>
+<ul>
+<li><strong>Splitting <code>fission-pcode</code></strong>: CI is CPU-bound (concurrency 3.98/4), so a
+  shorter critical path does not shorten it.</li>
+<li><strong><code>zstd-sys</code></strong>: its build script compiles the C library on every clean
+  build (61–69 s of the first minute); dropping the dependency is a
+  dependency-reduction decision, not a build setting.</li>
+<li><strong>sccache writes from main only</strong>: suggested by the cache-pressure work in
+  #1541; not measured here.</li>
+</ul>
+
+
+
+
+
+
+
+
+
+
+
+
+                
+              </article>
+            </div>
+          
+          
+<script>var target=document.getElementById(location.hash.slice(1));target&&target.name&&(target.checked=target.name.startsWith("__tabbed_"))</script>
+        </div>
+        
+          <button type="button" class="md-top md-icon" data-md-component="top" hidden>
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M13 20h-2V8l-5.5 5.5-1.42-1.42L12 4.16l7.92 7.92-1.42 1.42L13 8z"/></svg>
+  Back to top
+</button>
+        
+      </main>
+      
+        <footer class="md-footer">
+  
+  <div class="md-footer-meta md-typeset">
+    <div class="md-footer-meta__inner md-grid">
+      <div class="md-copyright">
+  
+  
+    Made with
+    <a href="https://squidfunk.github.io/mkdocs-material/" target="_blank" rel="noopener">
+      Material for MkDocs
+    </a>
+  
+</div>
+      
+    </div>
+  </div>
+</footer>
+      
+    </div>
+    <div class="md-dialog" data-md-component="dialog">
+      <div class="md-dialog__inner md-typeset"></div>
+    </div>
+    
+    
+    
+      
+      
+      <script id="__config" type="application/json">{"annotate": null, "base": "..", "features": ["navigation.tabs", "navigation.sections", "navigation.expand", "navigation.top", "search.suggest", "search.highlight", "content.code.copy"], "search": "../assets/javascripts/workers/search.2c215733.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": null}</script>
+    
+    
+      <script src="../assets/javascripts/bundle.d7400e89.min.js"></script>
+      
+    
+  </body>
+</html>

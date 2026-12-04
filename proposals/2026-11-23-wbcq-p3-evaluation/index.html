@@ -1,0 +1,4161 @@
+
+<!doctype html>
+<html lang="en" class="no-js">
+  <head>
+    
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width,initial-scale=1">
+      
+        <meta name="description" content="A cross-platform, Rust-powered reverse engineering and decompilation framework.">
+      
+      
+      
+      
+      
+      
+        
+      
+      
+      <link rel="icon" href="../../assets/images/favicon.png">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.7.7">
+    
+    
+      
+        <title>WBCQ P3 evaluation: behavioural quotients on compiled, obfuscated and real code - Fission</title>
+      
+    
+    
+      <link rel="stylesheet" href="../../assets/stylesheets/main.ec1eaa64.min.css">
+      
+        
+        <link rel="stylesheet" href="../../assets/stylesheets/palette.ab4e12ef.min.css">
+      
+      
+
+
+    
+    
+      
+    
+    
+      
+        
+        
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+        <link rel="stylesheet" href="https://fonts.googleapis.com/css?family=Roboto:300,300i,400,400i,700,700i%7CRoboto+Mono:400,400i,700,700i&display=fallback">
+        <style>:root{--md-text-font:"Roboto";--md-code-font:"Roboto Mono"}</style>
+      
+    
+    
+    <script>__md_scope=new URL("../..",location),__md_hash=e=>[...e].reduce(((e,_)=>(e<<5)-e+_.charCodeAt(0)),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    
+      
+
+    
+    
+  </head>
+  
+  
+    
+    
+      
+    
+    
+    
+    
+    <body dir="ltr" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo">
+  
+    
+    <input class="md-toggle" data-md-toggle="drawer" type="checkbox" id="__drawer" autocomplete="off">
+    <input class="md-toggle" data-md-toggle="search" type="checkbox" id="__search" autocomplete="off">
+    <label class="md-overlay" for="__drawer"></label>
+    <div data-md-component="skip">
+      
+        
+        <a href="#wbcq-p3-evaluation-behavioural-quotients-on-compiled-obfuscated-and-real-code" class="md-skip">
+          Skip to content
+        </a>
+      
+    </div>
+    <div data-md-component="announce">
+      
+    </div>
+    
+    
+      
+
+<header class="md-header" data-md-component="header">
+  <nav class="md-header__inner md-grid" aria-label="Header">
+    <a href="../.." title="Fission" class="md-header__button md-logo" aria-label="Fission" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54"/></svg>
+
+    </a>
+    <label class="md-header__button md-icon" for="__drawer">
+      
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M3 6h18v2H3zm0 5h18v2H3zm0 5h18v2H3z"/></svg>
+    </label>
+    <div class="md-header__title" data-md-component="header-title">
+      <div class="md-header__ellipsis">
+        <div class="md-header__topic">
+          <span class="md-ellipsis">
+            Fission
+          </span>
+        </div>
+        <div class="md-header__topic" data-md-component="header-topic">
+          <span class="md-ellipsis">
+            
+              WBCQ P3 evaluation: behavioural quotients on compiled, obfuscated and real code
+            
+          </span>
+        </div>
+      </div>
+    </div>
+    
+      
+        <form class="md-header__option" data-md-component="palette">
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme)" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="Switch to light mode"  type="radio" name="__palette" id="__palette_0">
+    
+      <label class="md-header__button md-icon" title="Switch to light mode" for="__palette_1" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="m14.3 16-.7-2h-3.2l-.7 2H7.8L11 7h2l3.2 9zM20 8.69V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12zm-9.15 3.96h2.3L12 9z"/></svg>
+      </label>
+    
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: light)" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="Switch to dark mode"  type="radio" name="__palette" id="__palette_1">
+    
+      <label class="md-header__button md-icon" title="Switch to dark mode" for="__palette_2" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a4 4 0 0 0-4 4 4 4 0 0 0 4 4 4 4 0 0 0 4-4 4 4 0 0 0-4-4m0 10a6 6 0 0 1-6-6 6 6 0 0 1 6-6 6 6 0 0 1 6 6 6 6 0 0 1-6 6m8-9.31V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12z"/></svg>
+      </label>
+    
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: dark)" data-md-color-scheme="slate" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="Switch to system preference"  type="radio" name="__palette" id="__palette_2">
+    
+      <label class="md-header__button md-icon" title="Switch to system preference" for="__palette_0" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 18c-.89 0-1.74-.2-2.5-.55C11.56 16.5 13 14.42 13 12s-1.44-4.5-3.5-5.45C10.26 6.2 11.11 6 12 6a6 6 0 0 1 6 6 6 6 0 0 1-6 6m8-9.31V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12z"/></svg>
+      </label>
+    
+  
+</form>
+      
+    
+    
+      <script>var palette=__md_get("__palette");if(palette&&palette.color){if("(prefers-color-scheme)"===palette.color.media){var media=matchMedia("(prefers-color-scheme: light)"),input=document.querySelector(media.matches?"[data-md-color-media='(prefers-color-scheme: light)']":"[data-md-color-media='(prefers-color-scheme: dark)']");palette.color.media=input.getAttribute("data-md-color-media"),palette.color.scheme=input.getAttribute("data-md-color-scheme"),palette.color.primary=input.getAttribute("data-md-color-primary"),palette.color.accent=input.getAttribute("data-md-color-accent")}for(var[key,value]of Object.entries(palette.color))document.body.setAttribute("data-md-color-"+key,value)}</script>
+    
+    
+    
+      
+      
+        <label class="md-header__button md-icon" for="__search">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        </label>
+        <div class="md-search" data-md-component="search" role="dialog">
+  <label class="md-search__overlay" for="__search"></label>
+  <div class="md-search__inner" role="search">
+    <form class="md-search__form" name="search">
+      <input type="text" class="md-search__input" name="query" aria-label="Search" placeholder="Search" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" data-md-component="search-query" required>
+      <label class="md-search__icon md-icon" for="__search">
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11z"/></svg>
+      </label>
+      <nav class="md-search__options" aria-label="Search">
+        
+        <button type="reset" class="md-search__icon md-icon" title="Clear" aria-label="Clear" tabindex="-1">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
+        </button>
+      </nav>
+      
+        <div class="md-search__suggest" data-md-component="search-suggest"></div>
+      
+    </form>
+    <div class="md-search__output">
+      <div class="md-search__scrollwrap" tabindex="0" data-md-scrollfix>
+        <div class="md-search-result" data-md-component="search-result">
+          <div class="md-search-result__meta">
+            Initializing search
+          </div>
+          <ol class="md-search-result__list" role="presentation"></ol>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+      
+    
+    
+      <div class="md-header__source">
+        <a href="https://github.com/fission-systems/Fission" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    fission-systems/Fission
+  </div>
+</a>
+      </div>
+    
+  </nav>
+  
+</header>
+    
+    <div class="md-container" data-md-component="container">
+      
+      
+        
+          
+            
+<nav class="md-tabs" aria-label="Tabs" data-md-component="tabs">
+  <div class="md-grid">
+    <ul class="md-tabs__list">
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../.." class="md-tabs__link">
+        
+  
+  
+    
+  
+  Home
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../PROJECT_MAP/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Project Map
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../CLI/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  CLI Guide
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../architecture/ARCHITECTURE/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Architecture
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../BENCHMARK_FRESHBENCH/" class="md-tabs__link">
+          
+  
+  
+  Benchmarks
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../EVALUATION/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Evaluation
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../contributing/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Contributing
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../MALWARE_SAMPLE_POLICY/" class="md-tabs__link">
+          
+  
+  
+  Developer Policies
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../changelog/v0.7.0/" class="md-tabs__link">
+          
+  
+  
+  Release Notes
+
+        </a>
+      </li>
+    
+  
+
+      
+    </ul>
+  </div>
+</nav>
+          
+        
+      
+      <main class="md-main" data-md-component="main">
+        <div class="md-main__inner md-grid">
+          
+            
+              
+              <div class="md-sidebar md-sidebar--primary" data-md-component="sidebar" data-md-type="navigation" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+
+  
+
+
+<nav class="md-nav md-nav--primary md-nav--lifted" aria-label="Navigation" data-md-level="0">
+  <label class="md-nav__title" for="__drawer">
+    <a href="../.." title="Fission" class="md-nav__button md-logo" aria-label="Fission" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54"/></svg>
+
+    </a>
+    Fission
+  </label>
+  
+    <div class="md-nav__source">
+      <a href="https://github.com/fission-systems/Fission" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    fission-systems/Fission
+  </div>
+</a>
+    </div>
+  
+  <ul class="md-nav__list" data-md-scrollfix>
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../.." class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Home
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../PROJECT_MAP/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Project Map
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../CLI/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    CLI Guide
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../architecture/ARCHITECTURE/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Architecture
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+          
+        
+        <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_5" >
+        
+          
+          <label class="md-nav__link" for="__nav_5" id="__nav_5_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Benchmarks
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_5_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_5">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Benchmarks
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../BENCHMARK_FRESHBENCH/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    FreshBench
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../QUALITY_METRICS/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Quality metrics
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../EVALUATION/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Evaluation
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../contributing/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Contributing
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+          
+        
+        <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_8" >
+        
+          
+          <label class="md-nav__link" for="__nav_8" id="__nav_8_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Developer Policies
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_8_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_8">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Developer Policies
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../MALWARE_SAMPLE_POLICY/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Malware Sample Policy
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../VERSIONING/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Versioning
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../CI_RELEASE_GATES/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    CI and release gates
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../RELEASE/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Release
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../DISTRIBUTION/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Distribution channels
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+          
+        
+        <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_9" >
+        
+          
+          <label class="md-nav__link" for="__nav_9" id="__nav_9_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Release Notes
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_9_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_9">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Release Notes
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.7.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.7.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.6.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.6.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.5.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.5.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.4.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.4.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.3.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.3.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.2.3/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.2.3
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.2.2/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.2.2
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.2.1/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.2.1
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.2.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.2.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.1.9/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.9
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.1.8/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.8
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.1.7/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.7
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.1.6/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.6
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.1.5/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.5
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.1.4/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.4
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.1.3/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.3
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.1.2/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.2
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+  </ul>
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+            
+              
+              <div class="md-sidebar md-sidebar--secondary" data-md-component="sidebar" data-md-type="toc" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#1-what-was-measured" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        1. What was measured
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#2-corpus-states-learned-against-ground-truth" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        2. Corpus: states learned against ground truth
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#3-structural-complexity-75-machines" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        3. Structural complexity (75 machines)
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#4-ablation-black-box-learning-rfc-baseline-4" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        4. Ablation: black-box learning (RFC baseline 4)
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#5-real-binaries-decbench-300-of-728-step-shaped-functions" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        5. Real binaries (DecBench, 300 of 728 step-shaped functions)
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#6-verdict-against-the-rfcs-p3-criteria" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        6. Verdict against the RFC's P3 criteria
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#7-recommendation-for-p4" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        7. Recommendation for P4
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#8-threats-to-validity" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        8. Threats to validity
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#9-engine-fixes-found-by-this-evaluation" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        9. Engine fixes found by this evaluation
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#10-p4-step-1-calls-are-effects-not-refusals" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        10. P4 step 1: calls are effects, not refusals
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="10. P4 step 1: calls are effects, not refusals">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#101-the-model-change" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        10.1 The model change
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#102-corpus-call-using-machines-and-their-controls" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        10.2 Corpus: call-using machines and their controls
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#103-the-full-p3-evaluation-re-run" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        10.3 The full P3 evaluation, re-run
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#104-real-binary-reach-dir-verify-gnu-programs" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        10.4 Real-binary reach (dir-verify GNU programs)
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#105-engine-fix-found-by-this-step" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        10.5 Engine fix found by this step
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#106-outcome-and-the-next-step" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        10.6 Outcome and the next step
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#11-p4-step-2-data-computed-addresses" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        11. P4 step 2: data-computed addresses
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="11. P4 step 2: data-computed addresses">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#111-what-the-94-were" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        11.1 What the 94 were
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#112-the-model-change" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        11.2 The model change
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#113-setup-step-1-re-run-on-mains-emulator-fixes" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        11.3 Setup: step 1 re-run on main's emulator fixes
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+          
+          
+            <div class="md-content" data-md-component="content">
+              
+              <article class="md-content__inner md-typeset">
+                
+                  
+
+
+  
+  
+
+
+<h1 id="wbcq-p3-evaluation-behavioural-quotients-on-compiled-obfuscated-and-real-code">WBCQ P3 evaluation: behavioural quotients on compiled, obfuscated and real code<a class="headerlink" href="#wbcq-p3-evaluation-behavioural-quotients-on-compiled-obfuscated-and-real-code" title="Permanent link">&para;</a></h1>
+<p>Date: 2026-11-23. RFC: #1093, stage P3. Status: <strong>measured</strong>. Engine at the
+commit of this document's PR (<code>fission-quotient</code>, <code>fission_cli quotient</code>).</p>
+<p>This is not a decompiler-quality claim. <code>quotient</code> is a separate experimental
+command, and nothing here changes decompiler output or DecBench results. The
+question is the RFC's own (section 11):</p>
+<ul>
+<li><strong>H1.</strong> On flattened, state-machine and protocol-parser code, the quotient
+  cuts node/edge complexity by at least 50% against CFG structuring. It
+  preserves behaviour on at least 99% of checks, with no spurious state.</li>
+<li><strong>H0.</strong> The gain is not significant against constant propagation plus
+  opaque-predicate removal. Or 60% or more of real binaries degenerate to
+  <code>Unknown</code>/<code>PartialFrontier</code>.</li>
+</ul>
+<h2 id="1-what-was-measured">1. What was measured<a class="headerlink" href="#1-what-was-measured" title="Permanent link">&para;</a></h2>
+<table>
+<thead>
+<tr>
+<th>Corpus</th>
+<th>What</th>
+<th>Size</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>(a)+(b) state machines</td>
+<td>10 machines from published descriptions (RFC 793 TCP, HTTP/1.x request line, RFC 3629 UTF-8, Telnet, SLIP, keypad lock, debouncer, coin acceptor, traffic light, Base64) and 1 large one (XOR-checksummed frame). Each is a step function <code>unsigned step(ctx *, unsigned in)</code>.</td>
+<td>11 functions</td>
+</tr>
+<tr>
+<td>negatives</td>
+<td>SHA-256 round, linked-list walk, <code>rdtsc</code>, a system call (RFC section 11's intentional negatives)</td>
+<td>4 functions</td>
+</tr>
+<tr>
+<td>builds</td>
+<td>{x86-64, AArch64} x {O0, O1, O1+flattening, O1+opaque-predicates+flattening}</td>
+<td>8 binaries, 120 runs</td>
+</tr>
+<tr>
+<td>(c) real binaries</td>
+<td>DecBench x86-64 ELF functions whose DWARF signature is <code>&lt;int&gt; f(&lt;struct&gt; *, &lt;int&gt;)</code>. Selected by signature only, so the body (calls, globals, loops) is not filtered. One copy per (project, opt).</td>
+<td>728 found, 300 sampled</td>
+</tr>
+</tbody>
+</table>
+<p>Tooling (all under <code>scripts/quality/wbcq/</code>):</p>
+<ul>
+<li><code>obfuscator/WbcqObfuscator.cpp</code>: OLLVM-style <code>opt</code> plugin.</li>
+<li><code>wbcq-fla</code>: dispatcher switch on a stack state variable, with pseudo-random 32-bit case numbers.</li>
+<li><code>wbcq-bcf</code>: <code>(x*(x+1)) &amp; 1 == 0</code> opaque predicates with junk blocks.</li>
+<li>It runs on the -O1 IR after the optimizer, and only <code>llc</code> lowers it, so no IR pass can undo the obfuscation (OLLVM's order).</li>
+<li><code>build_corpus.py</code>: builds every (ISA, variant), plus a native library.</li>
+<li><code>ground_truth.py</code>: the minimal machine, computed without Fission.</li>
+<li>It calls the natively compiled source through <code>ctypes</code>.</li>
+<li>It explores the reachable contexts breadth-first over all 256 input bytes.</li>
+<li>Moore partition refinement then merges contexts no input word tells apart.</li>
+<li><code>evaluate.py</code> drives <code>crates/fission-quotient/examples/p3_eval.rs</code>. For each function, it runs:</li>
+<li>the white-box quotient;</li>
+<li>200 random words of length 24, replayed on the emulator and on the learned machine;</li>
+<li>a W-method conformance suite (every state's access word, times every alphabet symbol, times every distinguishing suffix), replayed the same way;</li>
+<li>a black-box ablation: the same L# learner and emulator oracle, but with a 16-value sampled alphabet, random-walk equivalence, and no P-code summaries or solver;</li>
+<li><code>fission_cli decomp</code>, measured as text (lines, gotos) as the CFG-structuring baseline.</li>
+<li><code>select_decbench.py</code> picks the real-binary sample, and <code>evaluate.py decbench</code> runs it.</li>
+</ul>
+<p>Reproduce (about 40 min for the corpus, 5 min for DecBench, on 14 cores):</p>
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a>python3<span class="w"> </span>scripts/quality/wbcq/build_corpus.py<span class="w"> </span>--out<span class="w"> </span>~/fission-benchmark/wbcq-p3/corpus
+</span><span id="__span-0-2"><a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a>python3<span class="w"> </span>scripts/quality/wbcq/ground_truth.py<span class="w"> </span>~/fission-benchmark/wbcq-p3/corpus/manifest.json<span class="w"> </span><span class="se">\</span>
+</span><span id="__span-0-3"><a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a><span class="w">  </span>--out<span class="w"> </span>~/fission-benchmark/wbcq-p3/ground_truth.json
+</span><span id="__span-0-4"><a id="__codelineno-0-4" name="__codelineno-0-4" href="#__codelineno-0-4"></a>cargo<span class="w"> </span>build<span class="w"> </span>--release<span class="w"> </span>-p<span class="w"> </span>fission-cli<span class="w"> </span>-p<span class="w"> </span>fission-quotient<span class="w"> </span>--example<span class="w"> </span>p3_eval
+</span><span id="__span-0-5"><a id="__codelineno-0-5" name="__codelineno-0-5" href="#__codelineno-0-5"></a>python3<span class="w"> </span>scripts/quality/wbcq/evaluate.py<span class="w"> </span>run<span class="w"> </span>--corpus<span class="w"> </span>~/fission-benchmark/wbcq-p3/corpus<span class="w"> </span><span class="se">\</span>
+</span><span id="__span-0-6"><a id="__codelineno-0-6" name="__codelineno-0-6" href="#__codelineno-0-6"></a><span class="w">  </span>--out<span class="w"> </span>~/fission-benchmark/wbcq-p3/results<span class="w"> </span>--eval<span class="w"> </span>target/release/examples/p3_eval<span class="w"> </span><span class="se">\</span>
+</span><span id="__span-0-7"><a id="__codelineno-0-7" name="__codelineno-0-7" href="#__codelineno-0-7"></a><span class="w">  </span>--cli<span class="w"> </span>target/release/fission_cli<span class="w"> </span>-j<span class="w"> </span><span class="m">8</span>
+</span><span id="__span-0-8"><a id="__codelineno-0-8" name="__codelineno-0-8" href="#__codelineno-0-8"></a>python3<span class="w"> </span>scripts/quality/wbcq/evaluate.py<span class="w"> </span>summarize<span class="w"> </span>--out<span class="w"> </span>~/fission-benchmark/wbcq-p3/results<span class="w"> </span><span class="se">\</span>
+</span><span id="__span-0-9"><a id="__codelineno-0-9" name="__codelineno-0-9" href="#__codelineno-0-9"></a><span class="w">  </span>--truth<span class="w"> </span>~/fission-benchmark/wbcq-p3/ground_truth.json
+</span><span id="__span-0-10"><a id="__codelineno-0-10" name="__codelineno-0-10" href="#__codelineno-0-10"></a>python3<span class="w"> </span>scripts/quality/wbcq/select_decbench.py<span class="w"> </span>~/fission-benchmark/decbench-data<span class="w"> </span><span class="se">\</span>
+</span><span id="__span-0-11"><a id="__codelineno-0-11" name="__codelineno-0-11" href="#__codelineno-0-11"></a><span class="w">  </span>--out<span class="w"> </span>~/fission-benchmark/wbcq-p3/decbench_candidates.json
+</span><span id="__span-0-12"><a id="__codelineno-0-12" name="__codelineno-0-12" href="#__codelineno-0-12"></a>python3<span class="w"> </span>scripts/quality/wbcq/evaluate.py<span class="w"> </span>decbench<span class="w"> </span><span class="se">\</span>
+</span><span id="__span-0-13"><a id="__codelineno-0-13" name="__codelineno-0-13" href="#__codelineno-0-13"></a><span class="w">  </span>--candidates<span class="w"> </span>~/fission-benchmark/wbcq-p3/decbench_candidates.json<span class="w"> </span><span class="se">\</span>
+</span><span id="__span-0-14"><a id="__codelineno-0-14" name="__codelineno-0-14" href="#__codelineno-0-14"></a><span class="w">  </span>--out<span class="w"> </span>~/fission-benchmark/wbcq-p3/decbench<span class="w"> </span>--eval<span class="w"> </span>target/release/examples/p3_eval<span class="w"> </span>-j<span class="w"> </span><span class="m">6</span>
+</span></code></pre></div>
+<p>Results stay under <code>~/fission-benchmark/wbcq-p3/</code>, not in the repository.</p>
+<h2 id="2-corpus-states-learned-against-ground-truth">2. Corpus: states learned against ground truth<a class="headerlink" href="#2-corpus-states-learned-against-ground-truth" title="Permanent link">&para;</a></h2>
+<p><code>=</code> means the count equals the minimal machine of the natively compiled
+source. Statuses:
+- <strong>P</strong>: <code>proved_under_model</code>;
+- <strong>F</strong>: <code>partial_frontier</code>;
+- <strong>U</strong>: <code>unsupported_semantics</code>.</p>
+<table>
+<thead>
+<tr>
+<th>function</th>
+<th>truth</th>
+<th>a64 O0</th>
+<th>a64 O1</th>
+<th>a64 fla</th>
+<th>a64 bcf+fla</th>
+<th>x64 O0</th>
+<th>x64 O1</th>
+<th>x64 fla</th>
+<th>x64 bcf+fla</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>tcp_step</code></td>
+<td>11</td>
+<td>P 11=</td>
+<td>P 11=</td>
+<td>P 11=</td>
+<td>P 11=</td>
+<td>P 11=</td>
+<td>P 11=</td>
+<td>P 11=</td>
+<td>P 11=</td>
+</tr>
+<tr>
+<td><code>http_reqline_step</code></td>
+<td>22</td>
+<td>P 22=</td>
+<td>P 22=</td>
+<td>P 22=</td>
+<td>P 22=</td>
+<td>P 22=</td>
+<td>P 22=</td>
+<td>P 22=</td>
+<td>P 22=</td>
+</tr>
+<tr>
+<td><code>utf8_step</code></td>
+<td>9</td>
+<td>P 9=</td>
+<td>P 9=</td>
+<td>P 9=</td>
+<td>P 9=</td>
+<td>P 9=</td>
+<td>P 9=</td>
+<td>P 9=</td>
+<td>P 9=</td>
+</tr>
+<tr>
+<td><code>telnet_step</code></td>
+<td>5</td>
+<td>P 5=</td>
+<td>P 5=</td>
+<td>P 5=</td>
+<td>P 5=</td>
+<td>P 5=</td>
+<td>P 5=</td>
+<td>P 5=</td>
+<td>P 5=</td>
+</tr>
+<tr>
+<td><code>slip_step</code></td>
+<td>2</td>
+<td>P 2=</td>
+<td>P 2=</td>
+<td>P 2=</td>
+<td>P 2=</td>
+<td>P 2=</td>
+<td>P 2=</td>
+<td>P 2=</td>
+<td>P 2=</td>
+</tr>
+<tr>
+<td><code>pin_step</code></td>
+<td>13</td>
+<td>P 13=</td>
+<td>P 13=</td>
+<td>P 13=</td>
+<td>P 13=</td>
+<td>P 13=</td>
+<td>P 13=</td>
+<td>P 13=</td>
+<td>P 13=</td>
+</tr>
+<tr>
+<td><code>debounce_step</code></td>
+<td>7</td>
+<td>P 7=</td>
+<td>P 7=</td>
+<td>P 7=</td>
+<td>P 7=</td>
+<td>P 7=</td>
+<td>P 7=</td>
+<td>P 7=</td>
+<td>P 7=</td>
+</tr>
+<tr>
+<td><code>vending_step</code></td>
+<td>5</td>
+<td>U</td>
+<td>P 5=</td>
+<td>P 5=</td>
+<td>P 5=</td>
+<td>U</td>
+<td>U</td>
+<td>U</td>
+<td>U</td>
+</tr>
+<tr>
+<td><code>traffic_step</code></td>
+<td>7</td>
+<td>P 7=</td>
+<td>P 7=</td>
+<td>P 7=</td>
+<td>P 7=</td>
+<td>P 7=</td>
+<td>P 7=</td>
+<td>P 7=</td>
+<td>P 7=</td>
+</tr>
+<tr>
+<td><code>base64_step</code></td>
+<td>4</td>
+<td>P 4=</td>
+<td>P 4=</td>
+<td>P 4=</td>
+<td>P 4=</td>
+<td>P 4=</td>
+<td>P 4=</td>
+<td>P 4=</td>
+<td>P 4=</td>
+</tr>
+<tr>
+<td><code>frame_step</code></td>
+<td>2051</td>
+<td>F</td>
+<td>F</td>
+<td>F</td>
+<td>F</td>
+<td>F</td>
+<td>F</td>
+<td>F</td>
+<td>F</td>
+</tr>
+<tr>
+<td><code>sha256_round_step</code></td>
+<td>-</td>
+<td>U</td>
+<td>F</td>
+<td>F</td>
+<td>F</td>
+<td>U</td>
+<td>F</td>
+<td>F</td>
+<td>F</td>
+</tr>
+<tr>
+<td><code>list_walk_step</code></td>
+<td>-</td>
+<td>U</td>
+<td>U</td>
+<td>U</td>
+<td>U</td>
+<td>U</td>
+<td>U</td>
+<td>U</td>
+<td>U</td>
+</tr>
+<tr>
+<td><code>clock_step</code></td>
+<td>-</td>
+<td>U</td>
+<td>U</td>
+<td>U</td>
+<td>U</td>
+<td>U</td>
+<td>U</td>
+<td>U</td>
+<td>U</td>
+</tr>
+<tr>
+<td><code>syscall_step</code></td>
+<td>-</td>
+<td>U</td>
+<td>U</td>
+<td>U</td>
+<td>U</td>
+<td>U</td>
+<td>U</td>
+<td>U</td>
+<td>U</td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li><strong>Correctness.</strong> All 75 machines have exactly the ground-truth state count.
+  The count is the same across optimization level, flattening, opaque
+  predicates and ISA.</li>
+<li>The solver proved every one (<code>proved_under_model</code>), to horizons of 16–54
+    steps (median 39).</li>
+<li>All apartness witnesses re-ran on the emulator.</li>
+<li>Random replay agreed on 15,000/15,000 words, and W-method conformance on
+    102,450/102,450 words. No spurious state and no wrong transition was
+    observed.</li>
+<li><strong>No machine (fail-closed).</strong> Every function without a machine is either
+  outside the model or larger than the budget.</li>
+<li><code>vending_step</code>: the x86 build divides by 5 through a 128-bit multiply,
+    and the AArch64 -O0 build uses a divide by a value the summary cannot
+    prove non-zero.</li>
+<li><code>frame_step</code>: 2,051 states, past K_max = 32.</li>
+<li>The four negatives: a call at -O0, then a state count past the budget,
+    a data-computed address, and effects outside the P-code. Not one
+    negative produced a machine.</li>
+</ul>
+<h2 id="3-structural-complexity-75-machines">3. Structural complexity (75 machines)<a class="headerlink" href="#3-structural-complexity-75-machines" title="Permanent link">&para;</a></h2>
+<table>
+<thead>
+<tr>
+<th>build</th>
+<th>median P-code CFG blocks</th>
+<th>median HIR lines / gotos (<code>decomp</code>)</th>
+<th>median quotient states / transitions</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>O0</td>
+<td>30</td>
+<td>76 / 2.5</td>
+<td>7 / 24</td>
+</tr>
+<tr>
+<td>O1</td>
+<td>17</td>
+<td>52 / 0</td>
+<td>7 / 24</td>
+</tr>
+<tr>
+<td>O1 + flattening</td>
+<td>30</td>
+<td>156 / 14</td>
+<td>7 / 24</td>
+</tr>
+<tr>
+<td>O1 + opaque + flattening</td>
+<td>66</td>
+<td>257 / 32</td>
+<td>7 / 24</td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li><strong>Reduction.</strong> Median node reduction is 80% against the P-code CFG and 80%
+  against the pruned CFG. Median edge reduction is 59% and 56%.</li>
+<li><strong>The pruned CFG (H0 baseline)</strong> is the CFG left after path-sensitive
+  constant propagation and pruning of solver-refuted branch sides: the blocks
+  and edges some feasible path uses. Opaque-predicate removal alone shrinks
+  the obfuscated CFGs by 0–15% and leaves the dispatcher intact.</li>
+<li><strong>Sensitivity to obfuscation.</strong> Obfuscation multiplies the CFG (O1 → bcf+fla:
+  17 → 66 median blocks) and the decompiled text (52 → 257 lines, 0 → 32
+  gotos). It leaves the quotient unchanged.</li>
+<li><strong>Where the reduction is negative.</strong> For a counter machine, the reduction
+  is negative: <code>debounce_step</code>, <code>traffic_step</code>, and <code>pin_step</code> at O0/O1 have
+  more states than CFG blocks. Their state is data that the CFG does not show,
+  so the CFG is not a smaller description of the behaviour; it describes less
+  of it. The node-reduction figure compares two different things there, and
+  is reported as measured.</li>
+</ul>
+<h2 id="4-ablation-black-box-learning-rfc-baseline-4">4. Ablation: black-box learning (RFC baseline 4)<a class="headerlink" href="#4-ablation-black-box-learning-rfc-baseline-4" title="Permanent link">&para;</a></h2>
+<table>
+<thead>
+<tr>
+<th>function</th>
+<th>truth</th>
+<th>white box = truth</th>
+<th>black box = truth</th>
+<th>black box states (median)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>tcp_step</code></td>
+<td>11</td>
+<td>8/8</td>
+<td>0/8</td>
+<td>2</td>
+</tr>
+<tr>
+<td><code>http_reqline_step</code></td>
+<td>22</td>
+<td>8/8</td>
+<td>0/8</td>
+<td>1</td>
+</tr>
+<tr>
+<td><code>utf8_step</code></td>
+<td>9</td>
+<td>8/8</td>
+<td>0/8</td>
+<td>4</td>
+</tr>
+<tr>
+<td><code>telnet_step</code></td>
+<td>5</td>
+<td>8/8</td>
+<td>0/8</td>
+<td>1</td>
+</tr>
+<tr>
+<td><code>slip_step</code></td>
+<td>2</td>
+<td>8/8</td>
+<td>0/8</td>
+<td>1</td>
+</tr>
+<tr>
+<td><code>pin_step</code></td>
+<td>13</td>
+<td>8/8</td>
+<td>0/8</td>
+<td>3</td>
+</tr>
+<tr>
+<td><code>debounce_step</code></td>
+<td>7</td>
+<td>8/8</td>
+<td>8/8</td>
+<td>7</td>
+</tr>
+<tr>
+<td><code>vending_step</code></td>
+<td>5</td>
+<td>3/8</td>
+<td>8/8</td>
+<td>5</td>
+</tr>
+<tr>
+<td><code>traffic_step</code></td>
+<td>7</td>
+<td>8/8</td>
+<td>8/8</td>
+<td>7</td>
+</tr>
+<tr>
+<td><code>base64_step</code></td>
+<td>4</td>
+<td>8/8</td>
+<td>0/8</td>
+<td>2</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Black-box results.</strong>
+- The black box misses every machine whose transitions hinge on specific
+  input values: TCP events, protocol keywords, UTF-8 lead bytes. It recovers
+  the three whose inputs are small and dense.
+- It also reports "consistent" on machines it got wrong: random-walk
+  equivalence cannot see a keyword it never sampled. The white box takes its
+  alphabet from the branch guards and its counterexamples from the solver.
+- <strong>Cost.</strong> Median membership queries were 55 for the white box and 263 for
+  the black box.
+- <strong>Caveat:</strong> a black box given all 256 byte values would do better on these
+  byte machines. This is not true of 32-bit inputs, where a magic value is one
+  in 2^32.</p>
+<h2 id="5-real-binaries-decbench-300-of-728-step-shaped-functions">5. Real binaries (DecBench, 300 of 728 step-shaped functions)<a class="headerlink" href="#5-real-binaries-decbench-300-of-728-step-shaped-functions" title="Permanent link">&para;</a></h2>
+<table>
+<thead>
+<tr>
+<th>status</th>
+<th>O0</th>
+<th>O2-noinline</th>
+<th>O2</th>
+<th>all</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>proved_under_model</code></td>
+<td>3</td>
+<td>3</td>
+<td>4</td>
+<td>10 (3%)</td>
+</tr>
+<tr>
+<td><code>unsupported_semantics</code></td>
+<td>107</td>
+<td>104</td>
+<td>79</td>
+<td>290 (97%)</td>
+</tr>
+<tr>
+<td><code>partial_frontier</code> / <code>empirically_consistent</code></td>
+<td>0</td>
+<td>0</td>
+<td>0</td>
+<td>0 (0%)</td>
+</tr>
+</tbody>
+</table>
+<p>The 10 machines are single-state (the result is a function of the input
+alone). Every replay agreed.</p>
+<p>Why there is no machine (290):</p>
+<table>
+<thead>
+<tr>
+<th>Reason</th>
+<th>Count</th>
+<th>Share</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>a call (callee effects are outside the slice)</td>
+<td>123</td>
+<td>42%</td>
+</tr>
+<tr>
+<td>a load or store through an address computed from data (pointer fields, heap)</td>
+<td>87</td>
+<td>30%</td>
+</tr>
+<tr>
+<td>absolute memory (globals)</td>
+<td>38</td>
+<td>13%</td>
+</tr>
+<tr>
+<td>a branch on a pointer comparison, such as an <code>if (ctx == NULL)</code> guard</td>
+<td>20</td>
+<td>7%</td>
+</tr>
+<tr>
+<td>a jump outside the function, such as a tail call</td>
+<td>15</td>
+<td>5%</td>
+</tr>
+<tr>
+<td>floating point</td>
+<td>4</td>
+<td>1%</td>
+</tr>
+<tr>
+<td>other (context bounds, wide values)</td>
+<td>3</td>
+<td>1%</td>
+</tr>
+</tbody>
+</table>
+<h2 id="6-verdict-against-the-rfcs-p3-criteria">6. Verdict against the RFC's P3 criteria<a class="headerlink" href="#6-verdict-against-the-rfcs-p3-criteria" title="Permanent link">&para;</a></h2>
+<table>
+<thead>
+<tr>
+<th>Criterion (RFC section 11)</th>
+<th>Result</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>State complexity cut by at least 50%</td>
+<td><strong>Met on the corpus</strong>: median nodes -80%, edges -59%. The cut holds against the pruned-CFG baseline (-80% / -56%), so the H0 "no gain over constant propagation + opaque removal" branch is rejected <em>for this baseline</em>.</td>
+</tr>
+<tr>
+<td>At least 99% behaviour preservation, no spurious state</td>
+<td><strong>Met</strong>: 75/75 state counts equal the ground truth; 117,450/117,450 replayed words agree; every witness reproduces.</td>
+</tr>
+<tr>
+<td>No false positive on negative cases</td>
+<td><strong>Met</strong>: 0 of 32 negative runs produced a machine.</td>
+</tr>
+<tr>
+<td>Better counterexample discovery than black-box learning</td>
+<td><strong>Met</strong>: 7 of 10 machines are found only by the white box.</td>
+</tr>
+<tr>
+<td>Stop: at least 60% of real binaries <code>PartialFrontier</code> (or <code>Unknown</code>)</td>
+<td><strong>Not triggered</strong>: 0%. But 97% of step-shaped real functions are <strong>outside the model</strong> (<code>unsupported_semantics</code>), and the 3% inside it are trivial.</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Conclusion.</strong> The mechanism does what the RFC claims, inside its model.
+Flattening and opaque predicates do not change its answer on either ISA, and
+every claim it made was right. The model, however, does not reach real code.
+Calls, pointer-carrying contexts and globals account for 86% of the
+rejections.</p>
+<h2 id="7-recommendation-for-p4">7. Recommendation for P4<a class="headerlink" href="#7-recommendation-for-p4" title="Permanent link">&para;</a></h2>
+<p><strong>Redesign, not adopt or reject.</strong> P4 should be an ADR that keeps the engine
+experimental and extends the model in the order the measurement ranks it,
+re-running this evaluation after each step:</p>
+<ol>
+<li><strong>Calls (42%).</strong> Stub them as <code>verify --tier ground-truth</code> already does:
+   the call becomes an observable event with its arguments, and its result is
+   a fresh input.</li>
+<li><strong>Pointer fields and data-computed addresses (30%).</strong> Give context fields
+   of pointer type their own regions, with an explicit no-alias assumption
+   reported in <code>assumptions</code>.</li>
+<li><strong>Globals (13%).</strong> Treat read-only data as constants from the image, and
+   writable globals as more context.</li>
+<li><strong><code>ctx == NULL</code> guards (7%).</strong> The context pointer is non-null by
+   construction of the boundary; compare it with 0 accordingly.</li>
+<li><strong>Tail calls (5%), 128-bit multiply-high, floating point.</strong></li>
+</ol>
+<p>The stop rule for the redesign stays the RFC's. If, after (1)-(3), more than
+60% of the step-shaped DecBench sample is still outside the model or
+degenerate, pivot to the runner-up (AEQ).</p>
+<h2 id="8-threats-to-validity">8. Threats to validity<a class="headerlink" href="#8-threats-to-validity" title="Permanent link">&para;</a></h2>
+<ul>
+<li><strong>The corpus machines were written for this evaluation.</strong> They follow
+  published specifications and were not tuned against Fission's output. But
+  they are step functions in the supported subset by construction, so the
+  corpus tests the mechanism, not its reach. Section 5 measures the reach.</li>
+<li><strong>The obfuscator is an OLLVM-style reimplementation</strong>: flattening and
+  opaque predicates only, with no MBA, virtualization or self-modification.
+  A stronger obfuscator could defeat the summary.</li>
+<li><strong>Proofs are relative to the memory model and the horizon reached.</strong> The
+  Moore-bound deepening makes the horizon <code>n + K_max</code>, so the minimality claim
+  assumes the true machine has at most K_max states.</li>
+<li><strong>Baselines.</strong> The CFG-structuring baseline is Fission's own HIR, measured as
+  text. Ghidra, angr and dedicated deflattening tools were not run (scope
+  decision). The pruned-CFG baseline is weaker than a real deflattener.</li>
+<li><strong>Ground truth inputs are bytes.</strong> All corpus machines read a byte or a
+  small value. The engine's own inputs are 32-bit, and guards and solver
+  proofs cover the full width.</li>
+<li><strong>Single ISA for real binaries.</strong> The DecBench sample is x86-64 ELF only,
+  and part (c) draws on the scored DecBench binaries. Nothing was tuned on
+  them.</li>
+</ul>
+<h2 id="9-engine-fixes-found-by-this-evaluation">9. Engine fixes found by this evaluation<a class="headerlink" href="#9-engine-fixes-found-by-this-evaluation" title="Permanent link">&para;</a></h2>
+<p>Each one was a wrong or refused answer on a compiled corpus function, and was
+fixed before the final run (see the PR):</p>
+<ul>
+<li>a branch into the middle of a block (<code>cmov</code>);</li>
+<li>a context slot wider than a value (overlapping 8-byte stores). The engine's
+  own summary-vs-emulator check caught it and failed closed;</li>
+<li><code>xor r, r</code> on a register holding a pointer;</li>
+<li><code>refuted</code> reported while the control machine was still incomplete;</li>
+<li>a bounded H = 4 certificate merging states only a long word separates. The
+  fix is Moore-bound deepening, which took TCP from 6 to 11 states and the
+  HTTP request line from 10 to 22.</li>
+</ul>
+<h2 id="10-p4-step-1-calls-are-effects-not-refusals">10. P4 step 1: calls are effects, not refusals<a class="headerlink" href="#10-p4-step-1-calls-are-effects-not-refusals" title="Permanent link">&para;</a></h2>
+<p>Date: 2026-11-23. Status: <strong>measured</strong>. The first P4 step widens the model
+where section 5 ranked the most rejections: calls (42% there) and tail calls
+(5%). Nothing in the decompiler changes; only <code>fission-quotient</code>, the
+<code>quotient</code> command's text output, its schema and these scripts do.</p>
+<h3 id="101-the-model-change">10.1 The model change<a class="headerlink" href="#101-the-model-change" title="Permanent link">&para;</a></h3>
+<p>A call inside the slice is an observable effect, and its callee is never run.
+Both sides stub it, the way <code>verify --tier ground-truth</code> does:</p>
+<ul>
+<li><strong>The P-code summary</strong> stops at the <code>CALL</code>. It records the call's target
+  and its argument registers. Then it continues at the fall-through, with the
+  registers as the callee leaves them:</li>
+<li>the convention's preserved registers keep their values;</li>
+<li>the stack pointer has the return address popped, when the convention
+    pushed one;</li>
+<li>the return register holds the next <strong>call-return input port</strong> <code>retN</code>;</li>
+<li>every other register is poison.</li>
+<li><strong>The emulator oracle</strong> uses <code>EmulatorHarness::call_stubbed</code> with the
+  function's <code>fission_dir::call_sites</code>. It stops at each call instruction,
+  records the argument registers, and puts the symbol's <code>retN</code> value in the
+  return register.</li>
+</ul>
+<p>A call's return is therefore an input the environment chooses. A symbol is
+the boundary's ports followed by one value per call of the step, in dynamic
+order. Guards over <code>retN</code> come from the same summaries as guards over the
+input, and the solver's bounded-equivalence proof covers every value of it.
+So the quotient holds for every value a callee could return.</p>
+<p>What a step shows is now <code>(exit, result, calls)</code>, and each call is
+<code>(target, observed arguments)</code>. Which argument registers are observed, and
+how wide, is decided once per call site from the summary. Both sides then
+read it through the same <code>CallModel</code>.</p>
+<p><strong>Callees are told apart by facts, never guessed:</strong></p>
+<table>
+<thead>
+<tr>
+<th>Callee</th>
+<th>Fact source</th>
+<th>Treatment</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>proven no-return</td>
+<td><code>fission_dir::call_sites</code> (static no-return analysis)</td>
+<td>The step ends there with exit <code>no_return</code>, and the machine halts. Every later step observes <code>halted</code>, so the quotient has a sink state.</td>
+</tr>
+<tr>
+<td>library</td>
+<td>a prototype in the signature library (<code>fission-signatures</code>, resolved through <code>PathConfig</code>), by symbol or PLT name</td>
+<td>Exactly its declared parameters are observed. Each must be defined by the boundary at least as wide as its type, when the type is informative. A variadic prototype counts as unknown.</td>
+</tr>
+<tr>
+<td>unknown</td>
+<td>neither</td>
+<td>Every argument register the boundary defines is observed, at the widest defined low part (64/32/16/8 bits).</td>
+</tr>
+</tbody>
+</table>
+<p><strong>A jump out of the slice</strong> that <code>call_sites</code> lists as a tail jump is a call
+whose return is the step's return.</p>
+<p><strong>Fail closed.</strong> The summary stops with a reason when:
+- an unknown callee gets an address of the context or the frame in any
+  argument register, or a library callee gets one in a declared parameter
+  (the callee may write through it);
+- a call is indirect;
+- the call sites cannot all be listed;
+- a step makes more than 8 calls;
+- the convention names no caller-saved registers.</p>
+<p>A register the summary poisoned and the slice then reads also stops it, as
+before. Every assumption the quotient now depends on is in its
+<code>assumptions</code>:
+- what a call returns is chosen by the environment;
+- a callee writes no memory the slice reads, and holds no alias of the
+  context of its own;
+- which registers a callee preserves;
+- the library prototypes used;
+- that an unknown callee's arity is not known, and that stack arguments are
+  not observed;
+- which callees are no-return;
+- which jumps are tail calls.</p>
+<p>The <code>quotient.v1</code> schema gains:
+- <code>calls</code>, the call sites and how they are observed;
+- <code>transitions[].calls</code> and <code>transitions[].exit</code>;
+- <code>calls</code> on each observation, and the exit <code>no_return</code>.</p>
+<p>These are additions. Existing fields keep their meaning.</p>
+<h3 id="102-corpus-call-using-machines-and-their-controls">10.2 Corpus: call-using machines and their controls<a class="headerlink" href="#102-corpus-call-using-machines-and-their-controls" title="Permanent link">&para;</a></h3>
+<p>There are five new machines in <code>scripts/quality/wbcq/corpus/call_machines.c</code>.
+Each calls out in a different way:</p>
+<table>
+<thead>
+<tr>
+<th>function</th>
+<th>the call</th>
+<th>callee class</th>
+<th>ground truth</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>lex_step</code></td>
+<td>a lexer that classifies each byte with <code>isdigit</code>, then <code>isalpha</code> (up to 2 calls per step)</td>
+<td>library</td>
+<td>3</td>
+</tr>
+<tr>
+<td><code>door_step</code></td>
+<td>a garage door controller that logs each change of motion with <code>putchar</code></td>
+<td>library</td>
+<td>5</td>
+</tr>
+<tr>
+<td><code>turnstile_step</code></td>
+<td>a coin turnstile with an application logger, <code>wbcq_log</code>, that no library describes</td>
+<td>unknown</td>
+<td>2</td>
+</tr>
+<tr>
+<td><code>hs_step</code></td>
+<td>a greeting handshake that calls <code>abort()</code> on a NUL byte</td>
+<td>no-return</td>
+<td>4 (3 + halted)</td>
+</tr>
+<tr>
+<td><code>emit_step</code></td>
+<td>a parity reporter whose result is what <code>putchar</code> returned (<code>jmp putchar</code> at -O1)</td>
+<td>library, tail call</td>
+<td>2</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Ground truth.</strong> It is computed without Fission. <code>ground_truth.py</code> runs the
+natively compiled source against <code>call_env_native.c</code>, which stands in for
+every callee: it records the call (which function, which argument) and
+returns a scripted value. <code>abort</code> records itself and unwinds out of the step.
+- A symbol is an input byte plus one return value per call, drawn from
+  {0, 1, 0xffffffff}.
+- An observation is the result (or "did not return") plus the call trace.
+- After a step that does not return, the machine is halted.
+- Moore refinement then gives the minimal machine, as in section 2.</p>
+<p>This is the semantics the engine uses: a callee's return is an input. The
+ground truth observes the <em>declared</em> arguments. For the unknown callee, the
+engine observes every defined argument register, so a match there also tests
+that the over-observation did not split states.</p>
+<p><strong>Positive controls.</strong> Before this change, all 40 builds (5 machines x 8
+builds) were <code>unsupported_semantics</code>:
+- 34 were rejected as "a call: the callee's effects are outside the slice";
+- 6 <code>emit_step</code> builds were rejected as "a branch outside the slice": the tail
+  <code>jmp putchar</code>. At -O0 and on the flattened x86 builds the tail call is a
+  plain call.</p>
+<p>The control runs are kept in <code>~/fission-benchmark/wbcq-p4/controls-before/</code>.</p>
+<p><strong>Unit fixtures</strong> (<code>testdata/quotient_fixture.S</code>, assembled):
+- <code>digits_step</code>: a classifier call with an environment-chosen return;
+- <code>guarded_step</code>: <code>abort()</code> halts the machine;
+- <code>tail_step</code>: <code>jmp isdigit</code>;
+- <code>padded_select_step</code>: a <code>cmov</code> followed by a <code>nop</code>;
+- <code>calling_step</code>, which now fails closed because an unknown callee is handed
+  the context pointer.</p>
+<h3 id="103-the-full-p3-evaluation-re-run">10.3 The full P3 evaluation, re-run<a class="headerlink" href="#103-the-full-p3-evaluation-re-run" title="Permanent link">&para;</a></h3>
+<p>This is the whole of section 1, re-run on the corpus with the five call
+machines added: 20 functions x 8 builds = 160 runs. The binaries were rebuilt
+from the same sources, and <code>call_env.c</code> is now linked in.</p>
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-1-1"><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a>python3<span class="w"> </span>scripts/quality/wbcq/build_corpus.py<span class="w"> </span>--out<span class="w"> </span>~/fission-benchmark/wbcq-p4/corpus
+</span><span id="__span-1-2"><a id="__codelineno-1-2" name="__codelineno-1-2" href="#__codelineno-1-2"></a>python3<span class="w"> </span>scripts/quality/wbcq/ground_truth.py<span class="w"> </span>~/fission-benchmark/wbcq-p4/corpus/manifest.json<span class="w"> </span><span class="se">\</span>
+</span><span id="__span-1-3"><a id="__codelineno-1-3" name="__codelineno-1-3" href="#__codelineno-1-3"></a><span class="w">  </span>--out<span class="w"> </span>~/fission-benchmark/wbcq-p4/ground_truth.json
+</span><span id="__span-1-4"><a id="__codelineno-1-4" name="__codelineno-1-4" href="#__codelineno-1-4"></a>cargo<span class="w"> </span>build<span class="w"> </span>--profile<span class="w"> </span>quick-release<span class="w"> </span>-p<span class="w"> </span>fission-quotient<span class="w"> </span>--example<span class="w"> </span>p3_eval
+</span><span id="__span-1-5"><a id="__codelineno-1-5" name="__codelineno-1-5" href="#__codelineno-1-5"></a>cargo<span class="w"> </span>build<span class="w"> </span>--profile<span class="w"> </span>quick-release<span class="w"> </span>-p<span class="w"> </span>fission-cli<span class="w"> </span>--bin<span class="w"> </span>fission_cli
+</span><span id="__span-1-6"><a id="__codelineno-1-6" name="__codelineno-1-6" href="#__codelineno-1-6"></a>python3<span class="w"> </span>scripts/quality/wbcq/evaluate.py<span class="w"> </span>run<span class="w"> </span>--corpus<span class="w"> </span>~/fission-benchmark/wbcq-p4/corpus<span class="w"> </span><span class="se">\</span>
+</span><span id="__span-1-7"><a id="__codelineno-1-7" name="__codelineno-1-7" href="#__codelineno-1-7"></a><span class="w">  </span>--out<span class="w"> </span>~/fission-benchmark/wbcq-p4/results<span class="w"> </span>--eval<span class="w"> </span>&lt;p3_eval&gt;<span class="w"> </span>--cli<span class="w"> </span>&lt;fission_cli&gt;<span class="w"> </span>-j<span class="w"> </span><span class="m">2</span>
+</span><span id="__span-1-8"><a id="__codelineno-1-8" name="__codelineno-1-8" href="#__codelineno-1-8"></a>python3<span class="w"> </span>scripts/quality/wbcq/evaluate.py<span class="w"> </span>summarize<span class="w"> </span>--out<span class="w"> </span>~/fission-benchmark/wbcq-p4/results<span class="w"> </span><span class="se">\</span>
+</span><span id="__span-1-9"><a id="__codelineno-1-9" name="__codelineno-1-9" href="#__codelineno-1-9"></a><span class="w">  </span>--truth<span class="w"> </span>~/fission-benchmark/wbcq-p4/ground_truth.json
+</span></code></pre></div>
+<table>
+<thead>
+<tr>
+<th>function</th>
+<th>truth</th>
+<th>a64 O0</th>
+<th>a64 O1</th>
+<th>a64 fla</th>
+<th>a64 bcf+fla</th>
+<th>x64 O0</th>
+<th>x64 O1</th>
+<th>x64 fla</th>
+<th>x64 bcf+fla</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>lex_step</code></td>
+<td>3</td>
+<td>P 3=</td>
+<td>U*</td>
+<td>U*</td>
+<td>U*</td>
+<td>P 3=</td>
+<td>P 3=</td>
+<td>P 3=</td>
+<td>P 3=</td>
+</tr>
+<tr>
+<td><code>door_step</code></td>
+<td>5</td>
+<td>P 5=</td>
+<td>P 5=</td>
+<td>P 5=</td>
+<td>P 5=</td>
+<td>P 5=</td>
+<td>P 5=</td>
+<td>P 5=</td>
+<td>P 5=</td>
+</tr>
+<tr>
+<td><code>turnstile_step</code></td>
+<td>2</td>
+<td>P 2=</td>
+<td>P 2=</td>
+<td>P 2=</td>
+<td>P 2=</td>
+<td>P 2=</td>
+<td>P 2=</td>
+<td>P 2=</td>
+<td>P 2=</td>
+</tr>
+<tr>
+<td><code>hs_step</code></td>
+<td>4</td>
+<td>P 4=</td>
+<td>P 4=</td>
+<td>P 4=</td>
+<td>P 4=</td>
+<td>P 4=</td>
+<td>P 4=</td>
+<td>P 4=</td>
+<td>P 4=</td>
+</tr>
+<tr>
+<td><code>emit_step</code></td>
+<td>2</td>
+<td>P 2=</td>
+<td>P 2=</td>
+<td>P 2=</td>
+<td>P 2=</td>
+<td>P 2=</td>
+<td>P 2=</td>
+<td>P 2=</td>
+<td>P 2=</td>
+</tr>
+<tr>
+<td><code>sha256_round_step</code> (negative)</td>
+<td>-</td>
+<td><strong>F</strong> (was U)</td>
+<td>F</td>
+<td>F</td>
+<td>F</td>
+<td>U</td>
+<td>F</td>
+<td>F</td>
+<td>F</td>
+</tr>
+</tbody>
+</table>
+<p>The other 14 functions have the same row as in section 2.</p>
+<table>
+<thead>
+<tr>
+<th></th>
+<th>P3 (#1102)</th>
+<th>P4 step 1</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Machines equal to the ground truth</td>
+<td>75/75</td>
+<td><strong>112/112</strong> (the 75 plus 37 of the 40 call-machine builds)</td>
+</tr>
+<tr>
+<td>P3's 120 runs: status, states, transitions, witnesses, replay</td>
+<td>-</td>
+<td><strong>119 identical</strong>. The one difference is a negative: <code>sha256_round_step</code> a64 O0 was refused at its call to <code>rotr</code> and now runs into the state budget (33 &gt; K_max). It is still not a machine.</td>
+</tr>
+<tr>
+<td>Witnesses re-run on the emulator</td>
+<td>all</td>
+<td>all (0 unverified among 112)</td>
+</tr>
+<tr>
+<td>Random replay (200 words of length 24 per machine)</td>
+<td>15,000/15,000</td>
+<td><strong>22,400/22,400</strong></td>
+</tr>
+<tr>
+<td>W-method conformance</td>
+<td>102,450/102,450</td>
+<td><strong>103,833/103,833</strong></td>
+</tr>
+<tr>
+<td>Negatives producing a machine</td>
+<td>0/32</td>
+<td><strong>0/32</strong>. x64 O0 <code>sha256</code> now fails closed because the unknown callee <code>rotr</code> finds a context address left in <code>rdx</code>.</td>
+</tr>
+<tr>
+<td>Median node / edge reduction vs the P-code CFG</td>
+<td>-80% / -59%</td>
+<td>-80% / -62%</td>
+</tr>
+</tbody>
+</table>
+<p>* <strong>The three <code>U</code> cells for AArch64 <code>lex_step</code> are an emulator bug, caught by
+the engine.</strong>
+- The engine refuses these builds because the P-code summary and the
+  emulator disagree: "the P-code summary predicts control state [2] where the
+  emulator left [0]".
+- The emulator is wrong. The same disagreement reproduces without any stub,
+  in plain <code>EmulatorHarness::call</code>.
+- It also reproduces in a five-instruction function with no calls:
+  <code>cmp w1,#2; mov w8,#2; csel w10,wzr,w8,eq; mov w0,w8; ret</code> returns 0 under
+  <code>fission_cli call</code>, where hardware returns 2.
+- The raw P-code is right (it never writes <code>x8</code>), so the summary is right.
+- The repro is in <code>~/fission-benchmark/wbcq-p4/emulator-csel-repro/</code>. The
+  owner is <code>fission-emulator</code>, which this step does not touch.</p>
+<p>This is the summary-vs-emulator check doing its job: a disagreement is
+refused, never learned. All 37 call-machine builds that are not affected
+equal the ground truth.
+- The library, no-return and tail-call paths are each exercised on both
+  ISAs, at every optimisation level and with every obfuscation.
+- The unknown-callee machine, <code>turnstile_step</code>, observes extra defined
+  registers (<code>rsi</code>, and on the flattened x64 build <code>rcx</code>). It still equals the
+  ground truth, which observes only the declared argument.</p>
+<p><strong>Black box.</strong> It is given the same port count, with sampled return values. It
+finds <code>lex_step</code>, <code>turnstile_step</code> and <code>emit_step</code>, finds <code>door_step</code> 7 times
+out of 8, and misses <code>hs_step</code> 8 times out of 8. That machine's halt sits
+behind one input byte (<code>'H'</code>, then NUL).</p>
+<h3 id="104-real-binary-reach-dir-verify-gnu-programs">10.4 Real-binary reach (dir-verify GNU programs)<a class="headerlink" href="#104-real-binary-reach-dir-verify-gnu-programs" title="Permanent link">&para;</a></h3>
+<p><strong>Policy deviation, recorded.</strong> Section 5 ran the engine, and with it the
+emulator, on DecBench binaries. That deviates from the policy that DecBench
+and evalkit binaries are not emulated, and it is not repeated here. P4 runs
+on the GNU programs in <code>~/fission-benchmark/dir-verify/binaries</code> instead.</p>
+<p>But those are not independent of DecBench. 15 of the 16 are stripped
+byte-identical copies of DecBench builds: the <code>.text</code> has the same address,
+size and SHA-256. <code>unopt_*</code> are DecBench <code>O0</code> and <code>inlin_*</code> are DecBench <code>O2</code>.
+<code>inlin_dash_dash.elf</code> has no match and is skipped. So emulating them is, in
+substance, the same deviation. It is flagged here rather than hidden.
+Nothing was tuned on them.</p>
+<p><strong>Selection.</strong> The binaries are stripped, so <code>select_dir_verify.py</code> reads the
+DWARF of the byte-identical unstripped build. It uses P3's signature rule,
+<code>&lt;int&gt; f(&lt;struct&gt; *, &lt;int&gt;)</code>, and does not filter by body. That gives 186
+step-shaped functions in 15 binaries, all of them kept (no sampling). The
+same 186 were run before (#1102's engine) and after this change, with the same
+flags.</p>
+<table>
+<thead>
+<tr>
+<th>outcome</th>
+<th>before</th>
+<th>after</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>proved_under_model</code></td>
+<td>8 (4%)</td>
+<td><strong>10 (5%)</strong></td>
+</tr>
+<tr>
+<td>data-computed address</td>
+<td>78 (42%)</td>
+<td>94 (51%)</td>
+</tr>
+<tr>
+<td>globals (absolute memory)</td>
+<td>20 (11%)</td>
+<td>26 (14%)</td>
+</tr>
+<tr>
+<td>a call (refused outright)</td>
+<td>56 (30%)</td>
+<td>0</td>
+</tr>
+<tr>
+<td>call: an unknown callee is given the context (<code>helper(ctx, ...)</code>)</td>
+<td>-</td>
+<td>16 (9%)</td>
+</tr>
+<tr>
+<td>call: a library callee is given an address of the frame (<code>setsockopt</code>)</td>
+<td>-</td>
+<td>2 (1%)</td>
+</tr>
+<tr>
+<td>call: indirect</td>
+<td>-</td>
+<td>1 (1%)</td>
+</tr>
+<tr>
+<td>call: more than 8 calls in one step</td>
+<td>-</td>
+<td>1 (1%)</td>
+</tr>
+<tr>
+<td>floating point</td>
+<td>7 (4%)</td>
+<td>15 (8%)</td>
+</tr>
+<tr>
+<td>branch on a pointer (<code>ctx == NULL</code>)</td>
+<td>12 (6%)</td>
+<td>12 (6%)</td>
+</tr>
+<tr>
+<td>wide values (&gt; 8 bytes)</td>
+<td>4 (2%)</td>
+<td>6 (3%)</td>
+</tr>
+<tr>
+<td>a jump out of the function</td>
+<td>1 (1%)</td>
+<td>0</td>
+</tr>
+<tr>
+<td>harness timeout (600 s)</td>
+<td>0</td>
+<td>3 (2%)</td>
+</tr>
+</tbody>
+</table>
+<p>Where the 56 call rejections went:
+- 16 to a data-computed address;
+- 15 to an unknown callee given the context (one more came from the former
+  out-of-function jump, a tail call to a helper with <code>ctx</code>);
+- 8 to floating point;
+- 6 to globals;
+- 3 to the harness timeout (<code>tar_checksum</code> at both levels and
+  <code>check_identifier</code> -O0; they now get past the call and then run out of the
+  600 s budget);
+- 2 to a frame address given to a library callee;
+- 2 to wide values;
+- 1 to an indirect call;
+- 1 to the call budget;
+- <strong>2 became machines.</strong></p>
+<p>No function was lost.</p>
+<p><strong>Newly supported:</strong></p>
+<table>
+<thead>
+<tr>
+<th>function</th>
+<th>build</th>
+<th>states / transitions</th>
+<th>ports</th>
+<th>calls</th>
+<th>witnesses</th>
+<th>replay</th>
+<th>conformance</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>re_node_set_alloc</code> (tar, gnulib regex)</td>
+<td>O0</td>
+<td>1 / 2</td>
+<td>2</td>
+<td><code>malloc</code> (library)</td>
+<td>none needed (1 state)</td>
+<td>100/100</td>
+<td>2/2</td>
+</tr>
+<tr>
+<td><code>re_string_realloc_buffers</code> (tar, gnulib regex)</td>
+<td>O2</td>
+<td>1 / 1</td>
+<td>4</td>
+<td>3 x <code>realloc</code> (library)</td>
+<td>none needed</td>
+<td>100/100</td>
+<td>5/5</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Spot checks against the disassembly</strong> (only two functions are newly
+supported, so there are two):</p>
+<ul>
+<li><strong><code>re_node_set_alloc</code></strong> (<code>unopt_tar_tar.elf</code> 0x65350). The machine code:</li>
+<li>stores <code>size</code> to <code>set-&gt;alloc</code> and 0 to <code>set-&gt;nelem</code>;</li>
+<li>calls <code>malloc(size &lt;&lt; 3)</code> and stores the result to <code>set-&gt;elems</code>;</li>
+<li>returns 12 (<code>REG_ESPACE</code>) when that is NULL, and 0 otherwise.</li>
+</ul>
+<p>The quotient has one state and two transitions, both
+  <code>malloc((in &lt;&lt; 3))</code>. One returns <code>0xc</code> when <code>ret0 == 0</code>, the other returns 0.
+  Both update <code>ctx[0x0] := in</code>, <code>ctx[0x8] := 0</code> and <code>ctx[0x10] := ret0</code> as
+  data registers. <strong>Exact.</strong>
+- <strong><code>re_string_realloc_buffers</code></strong> (<code>inlin_tar_tar.elf</code> 0x50530). Two
+  context fields guard the three <code>realloc</code> calls:
+  - <code>cmpl $1, 0x90(%rdi); jle</code> (<code>mb_cur_max &gt; 1</code>);
+  - <code>cmpb $0, 0x8b(%rbx); jne</code>.</p>
+<p>The step never writes either field, so from the zeroed context no call is
+  ever reached. The step only stores <code>in</code> to <code>0x40</code> (<code>bufs_len</code>) and returns
+  0. The quotient is exactly that: one state, <code>if true / returns 0;
+  ctx[0x40:8] := in</code>. <strong>Correct, but degenerate.</strong> Modelling calls is what
+  let the summary run at all. The machine itself never exercises a call,
+  because the boundary's initial context (zeroed) cannot reach one.</p>
+<p>Both new machines are single-state, like all 8 earlier ones.</p>
+<p><strong>What the 16 <code>helper(ctx, ...)</code> rejections are.</strong> These are not leftovers
+of unoptimised register use. Each passes the context pointer itself to an
+in-binary helper in argument register 0, for example:
+- <code>argp_fmtstream_set_{l,r,w}margin</code> → <code>__argp_fmtstream_update(fs)</code>;
+- <code>rtnl_open</code> → <code>rtnl_open_byproto(rth, ...)</code>;
+- <code>tuntap_filter_req</code> → <code>addattr_nest(nlh, ...)</code>.</p>
+<p>The callee may write the context, so this is fail-closed by design.</p>
+<h3 id="105-engine-fix-found-by-this-step">10.5 Engine fix found by this step<a class="headerlink" href="#105-engine-fix-found-by-this-step" title="Permanent link">&para;</a></h3>
+<p>A branch to an instruction without P-code of its own (a <code>nop</code>) was taken for
+a jump out of the slice. The flattened x64 <code>door_step</code> places a <code>nop</code> right
+after a <code>cmov</code>, and x86 lifts <code>cmov</code> as a branch to the next instruction. The
+summary now follows such a branch to the next decoded instruction that has
+P-code, using the instruction list <code>call_sites</code> decodes. The fixture is
+<code>padded_select_step</code>.</p>
+<h3 id="106-outcome-and-the-next-step">10.6 Outcome and the next step<a class="headerlink" href="#106-outcome-and-the-next-step" title="Permanent link">&para;</a></h3>
+<p><strong>The model change works, and the reach barely moves.</strong>
+- Calls, tail calls and no-return calls are now effects. On the corpus every
+  answer is still right:
+  - 112/112 machines equal the ground truth;
+  - 126,233/126,233 replayed words agree (22,400 random plus 103,833 W-method);
+  - no negative produces a machine.
+- On the 186 step-shaped dir-verify functions, machines go from 8 (4%) to
+  <strong>10 (5%)</strong>. Both new ones are single-state, and one is degenerate (its calls
+  are unreachable from a zeroed context). 95% are still outside the model.</p>
+<p>Calls were the <em>first</em> refusal, not the only one. Of the 56 functions they
+blocked, 54 had another blocker behind them:
+- 16 a data-computed address;
+- 17 a context or frame address handed to a callee (15 unknown helpers, 2
+  library);
+- 8 floating point;
+- 6 globals;
+- 3 run out of time;
+- 2 wide values;
+- 2 more call limits (1 indirect call, 1 step over the call budget).</p>
+<p><strong>Recommended next step: P4 step 2, data-computed addresses.</strong> That means
+pointer fields in the context as their own regions, under a recorded no-alias
+assumption. It is now the first refusal for <strong>94 of 186 (51%)</strong>, up from 42%,
+because it was hiding behind calls.</p>
+<p>The second largest call-related remainder is <strong>interprocedural</strong>. 16 functions
+(9%) hand the context itself to an in-binary helper (<code>helper(ctx, ...)</code>). The
+fix is to compose the helper's own summary (its effect on the context) rather
+than stub it. This is a natural step 2b, because it reuses this step's call
+plumbing.</p>
+<p><strong>Stop rule.</strong> It is the RFC's: if after steps (1)-(3) more than 60% of the
+step-shaped sample is still outside the model or degenerate, pivot to AEQ.
+After step (1) that figure is 95%. Step 2 has to move the 51% bucket a lot for
+the redesign to continue.</p>
+<h2 id="11-p4-step-2-data-computed-addresses">11. P4 step 2: data-computed addresses<a class="headerlink" href="#11-p4-step-2-data-computed-addresses" title="Permanent link">&para;</a></h2>
+<p>Date: 2026-11-24. Status: <strong>measured</strong>. The second P4 step widens the model
+where section 10.4 ranked the most first refusals: a load or store through
+an address computed from data (94 of 186, 51%). As before, only
+<code>fission-quotient</code>, the <code>quotient</code> command, its schema and these scripts
+change; nothing in the decompiler does.</p>
+<h3 id="111-what-the-94-were">11.1 What the 94 were<a class="headerlink" href="#111-what-the-94-were" title="Permanent link">&para;</a></h3>
+<p>Before changing anything, each of the 94 refusal sites was read in the
+disassembly. <strong>Half of the bucket was not a data pointer at all.</strong></p>
+<table>
+<thead>
+<tr>
+<th>instruction at the refusal</th>
+<th>count</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>mov rax, qword ptr fs:[0x28]</code>: the stack protector reading its canary from thread-local storage</td>
+<td>47</td>
+</tr>
+<tr>
+<td>a load or store through a pointer the function computed (a context field, a call's result, a field of a field)</td>
+<td>47</td>
+</tr>
+</tbody>
+</table>
+<p>The canary load's address is the thread pointer (<code>FS_OFFSET</code>, a register the
+caller set up) plus a constant. Step 1 reported it with the same words as a
+pointer field. This step gives it its own reason (11.2), and leaves it
+unmodelled (11.6).</p>
+<h3 id="112-the-model-change">11.2 The model change<a class="headerlink" href="#112-the-model-change" title="Permanent link">&para;</a></h3>
+<p><strong>Pointer fields are regions of their own.</strong> A pointer the slice reads out of
+the context and dereferences is a memory region with a symbolic base:
+- The model never knows its address, only offsets within it, the same way it
+  treats the context.
+- Its bytes are hidden state like the context's. The context and every
+  region are laid out in one byte space (<code>QuotientBoundary::layout</code>), so a
+  slot of a region is a slot like any other: <code>ctx[0x8]-&gt;[0x10:1]</code>.
+- The emulator oracle maps the context and the regions as one buffer and
+  writes each region's real address into its pointer field.</p>
+<p><strong>Where regions come from.</strong> Either:
+- the boundary declares them (<code>--region FIELD=HEX</code> or <code>FIELD:SIZE</code>), or
+- the summary discovers them. A load or store whose address is a pointer
+  read straight out of memory (one slot of pointer width, unchanged in the
+  step) plus an offset names that field. The field gets a zeroed region and
+  the summary runs again, until no new field turns up.</p>
+<p>A discovered region starts at 64 bytes. It grows, up to 4096, to cover:
+- every constant offset the slice reads;
+- every place a bounded index can reach (the solver's maximum of the index
+  under the path).</p>
+<p>A pointer read out of a region is a nested region, at most 2 deep. At most 4
+regions are discovered.</p>
+<p><strong>Indexed access</strong> (<code>buf[i]</code>, <code>i</code> computed from data) is an array access
+within the region:
+- the path splits where the index would leave the region;
+- inside, the solver gives the range and stride of the places the index can
+  take;
+- a read is the value at each place, chosen by the index; a write updates
+  each place unless the index chose another;
+- at most 512 places per access.</p>
+<p>The side of the split that leaves the region ends in <code>LeftRegion</code>. That is
+not behaviour of the machine; the model has nothing to say about it. If any
+input takes that side from a state the learner reached, the quotient is
+<code>unsupported</code>, and the certificate's unrolling sees it as a difference from
+every automaton. So <code>buf[head]</code> with an unmasked head is fine as long as no
+reachable state lets the head out.</p>
+<p><strong>A region's pointer is not null</strong>: the boundary gives every region an
+allocation. A null check on it folds; nothing else about its value is
+known.</p>
+<p><strong>Fail closed.</strong> Each of these stops the summary with its reason:
+- a store over a region's pointer field (the region would move);
+- an address stored to memory (an alias the model cannot follow), such as
+  <code>ctx-&gt;a = ctx-&gt;b</code>;
+- an indexed read of a pointer (which region it names is data);
+- a comparison between the addresses of two regions (whether they alias is
+  what the model assumes, not what it knows);
+- a region's pointer passed to a callee (step 1's rule, now naming the
+  region);
+- a region more pointers deep, or more regions, than the budget;
+- a constant access outside a region's bytes;
+- an indexed access with more places than the budget;
+- an access at a constant offset from a register the caller set up
+  (thread-local storage). This last one is a new reason, not a new
+  refusal.</p>
+<p><strong>Assumptions</strong>, in <code>assumptions</code> whenever there is a region:
+- each named pointer points to a region of its own that aliases nothing
+  else: not the context, not the frame, not another region, and no callee
+  holds an alias of it; the pointers are not null and never change;
+- each region is exactly as long as its bytes, listed per region;
+- a discovered region's bytes start zeroed, so the quotient holds for that
+  initial memory only.</p>
+<p>The certificate's <code>model_id</code> is then
+<code>separated-registers-frame-context-regions.v1</code>; a quotient without regions
+keeps <code>separated-registers-frame-context.v1</code>.</p>
+<p><strong>Schema</strong> (<code>quotient.v1</code>, additions only): <code>boundary.regions</code> (parent,
+field, initial bytes, discovered), <code>slots[].region</code> (<code>offset</code> is then within
+the region), and five budget fields. Transition text renders an indexed read
+of a table as <code>lookup(key; 0x2e: 2, 0x30-0x39: 1; else 0)</code>.</p>
+<p><strong>Engine fix found by this step.</strong> A cell (a guard once the control state is
+fixed) that the solver proves empty was refused ("a cell the guard folding
+kept has no input"). Folding cannot always see such a guard is false: a table
+read through a region folds to a lookup, not to a constant. The cell has no
+input and adds no transition, so it is now skipped. The <code>-O0</code> keyword matcher
+found it; no earlier run hit it.</p>
+<h3 id="113-setup-step-1-re-run-on-mains-emulator-fixes">11.3 Setup: step 1 re-run on main's emulator fixes<a class="headerlink" href="#113-setup-step-1-re-run-on-mains-emulator-fixes" title="Permanent link">&para;</a></h3>
+<h1 id="1107s-branch-was-merged-with-main-merge-commit-no-rebase-this-brought">1107's branch was merged with main (merge commit, no rebase). This brought<a class="headerlink" href="#1107s-branch-was-merged-with-main-merge-commit-no-rebase-this-brought" title="Permanent link">&para;</a></h1>
+<p>in the emulator fixes #1109-#1113, including #1109, the AArch64 <code>csel</code>
+miscompile in the JIT that section 10.3 caught. The whole of 10.3 and 10.4
+was then re-run with the merged engine before anything in this step
+changed.</p>
+<table>
+<thead>
+<tr>
+<th></th>
+<th>P4 step 1 (#1107)</th>
+<th>step 1 on merged main</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>corpus runs (160) identical in status, states, transitions, witnesses, replay and conformance</td>
+<td>-</td>
+<td><strong>157</strong></td>
+</tr>
+<tr>
+<td>AArch64 <code>lex_step</code> O1 / O1-fla / O1-bcf-fla</td>
+<td><code>U</code> (summary and emulator disagree)</td>
+<td><strong><code>P 3=</code></strong> each</td>
+</tr>
+<tr>
+<td>machines equal to the ground truth</td>
+<td>112/112</td>
+<td><strong>115/115</strong></td>
+</tr>
+<tr>
+<td>random replay</td>
+<td>22,400/22,400</td>
+<td>23,000/23,000</td>
+</tr>
+<tr>
+<td>W-method conformance</td>
+<td>103,833/103,833</td>
+<td>103,914/103,914</td>
+</tr>
+<tr>
+<td>negatives producing a machine</td>
+<td>0/32</td>
+<td>0/32</td>
+</tr>
+<tr>
+<td>dir-verify functions identical (status, reason, states, replay)</td>
+<td>-</td>
+<td><strong>185/186</strong></td>
+</tr>
+<tr>
+<td>dir-verify machines</td>
+<td>10</td>
+<td>11</td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li><strong>The three <code>lex_step</code> builds now match.</strong> They have 3 states and 9
+  transitions, equal to the ground truth. Replay agrees 200/200 and
+  conformance 27/27 on each.</li>
+<li><strong>The one dir-verify difference is timing, not the model.</strong>
+  <code>check_identifier</code> (bash, -O0) hit the 600 s harness timeout under step 1.
+  It now finishes in 588 s and is proved: 1 state, 4 transitions, replay
+  100/100. It sits at the edge of the budget.</li>
+</ul>
+<h3 id="114-corpus-machines-behind-a-context-pointer-and-their-controls">11.4 Corpus: machines behind a context pointer, and their controls<a class="headerlink" href="#114-corpus-machines-behind-a-context-pointer-and-their-controls" title="Permanent link">&para;</a></h3>
+<p>Three new machines are in <code>scripts/quality/wbcq/corpus/region_machines.c</code>.
+Their tables come from <code>region_tables.py</code>. The engine gets them with
+<code>--region FIELD=HEX</code>, and the ground truth gets the same bytes in buffers of
+its own.</p>
+<table>
+<thead>
+<tr>
+<th>function</th>
+<th>through the pointer</th>
+<th>index</th>
+<th>ground truth</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>tdfa_step</code></td>
+<td>a number lexer: a 256-byte class table at <code>ctx-&gt;cls</code> and a 5x4 transition table at <code>ctx-&gt;delta</code> (accept bit in bit 7)</td>
+<td>the input byte; then <code>state * 4 + class</code></td>
+<td>5</td>
+</tr>
+<tr>
+<td><code>kw_step</code></td>
+<td>the keyword <code>HELO</code> at <code>ctx-&gt;word</code>, read at the match position</td>
+<td>the machine's own state</td>
+<td>4</td>
+</tr>
+<tr>
+<td><code>ring_step</code></td>
+<td>a 4-cell ring of bits at <code>ctx-&gt;ring</code>; each step returns the bit from four steps ago and writes the new one</td>
+<td>the head, unmasked</td>
+<td>16</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Ground truth.</strong> <code>ground_truth.py</code> explores each one natively. It uses all
+256 input bytes, with the context and every buffer as the state, and Moore
+refinement gives the minimal machine, as in section 2. It also checks that
+no step moves a pointer.</p>
+<p><strong>Positive controls.</strong> The merged engine from 11.3, given no regions, ran on
+all 24 builds (3 machines x 8). All 24 were <code>unsupported_semantics</code>: "a load
+through an address computed from data". The runs are in
+<code>~/fission-benchmark/wbcq-p4s2/controls-before/</code>.</p>
+<p><strong>The full evaluation</strong>: 23 functions x 8 builds = 184 runs, with the corpus
+rebuilt from the same sources plus <code>region_machines.c</code>.</p>
+<table>
+<thead>
+<tr>
+<th>function</th>
+<th>truth</th>
+<th>a64 O0</th>
+<th>a64 O1</th>
+<th>a64 fla</th>
+<th>a64 bcf+fla</th>
+<th>x64 O0</th>
+<th>x64 O1</th>
+<th>x64 fla</th>
+<th>x64 bcf+fla</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>tdfa_step</code></td>
+<td>5</td>
+<td>P 5=</td>
+<td>U*</td>
+<td>U*</td>
+<td>U*</td>
+<td>P 5=</td>
+<td>P 5=</td>
+<td>P 5=</td>
+<td>P 5=</td>
+</tr>
+<tr>
+<td><code>kw_step</code></td>
+<td>4</td>
+<td>P 4=</td>
+<td>P 4=</td>
+<td>P 4=</td>
+<td>P 4=</td>
+<td>P 4=</td>
+<td>P 4=</td>
+<td>P 4=</td>
+<td>P 4=</td>
+</tr>
+<tr>
+<td><code>ring_step</code></td>
+<td>16</td>
+<td>P 16=</td>
+<td>P 16=</td>
+<td>P 16=</td>
+<td>P 16=</td>
+<td>P 16=</td>
+<td>P 16=</td>
+<td>P 16=</td>
+<td>P 16=</td>
+</tr>
+<tr>
+<td><code>lex_step</code></td>
+<td>3</td>
+<td>P 3=</td>
+<td>P 3=</td>
+<td>P 3=</td>
+<td>P 3=</td>
+<td>P 3=</td>
+<td>P 3=</td>
+<td>P 3=</td>
+<td>P 3=</td>
+</tr>
+</tbody>
+</table>
+<p>The other 19 functions keep their rows.</p>
+<table>
+<thead>
+<tr>
+<th></th>
+<th>step 1 on merged main</th>
+<th>P4 step 2</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>the 160 earlier runs: status, states, transitions, witnesses, replay, conformance</td>
+<td>-</td>
+<td><strong>160/160 identical</strong></td>
+</tr>
+<tr>
+<td>machines equal to the ground truth</td>
+<td>115/115</td>
+<td><strong>136/136</strong> (21 of the 24 new builds)</td>
+</tr>
+<tr>
+<td>witnesses re-run on the emulator</td>
+<td>all</td>
+<td>all</td>
+</tr>
+<tr>
+<td>random replay (200 words of length 24)</td>
+<td>23,000/23,000</td>
+<td><strong>27,200/27,200</strong> (new machines: 4,200/4,200)</td>
+</tr>
+<tr>
+<td>W-method conformance</td>
+<td>103,914/103,914</td>
+<td><strong>106,334/106,334</strong> (new machines: 2,420/2,420)</td>
+</tr>
+<tr>
+<td>negatives producing a machine</td>
+<td>0/32</td>
+<td><strong>0/32</strong></td>
+</tr>
+<tr>
+<td>median node / edge reduction vs the P-code CFG</td>
+<td>-80% / -62%</td>
+<td>-77% / -51%</td>
+</tr>
+</tbody>
+</table>
+<p>* <strong>The three <code>U</code> cells fail closed on folding precision, not on the region
+model.</strong>
+- The AArch64 -O1 builds index the class table with <code>and x10, x1, #0xff</code>, a
+  64-bit mask of the 32-bit argument.
+- The value is the input's low byte. But the folder keeps the mask over
+  <code>concat(x1's undefined upper half, in)</code> rather than narrowing it. So the
+  index still names the upper half, and the summary refuses: "an index
+  depends on values outside the boundary: X1_upper_bits".
+- The fix is a folding rule in <code>expr.rs</code>: a constant mask that clears a
+  concatenation's high part narrows to the low part. It is left for a
+  follow-up, because it touches every function and would need this whole
+  evaluation re-run.</p>
+<p><strong>Reductions.</strong> The median reductions dropped because <code>tdfa_step</code> and
+<code>ring_step</code> are one-block functions whose state lives in tables. Section 3
+noted the same for counters: the CFG does not show that state, so the
+"reduction" is negative, and it is reported as measured.</p>
+<p><strong>Black box.</strong> It misses <code>tdfa_step</code> and <code>kw_step</code> 8 of 8 times (median 1
+state), and finds <code>ring_step</code> 8 of 8. The ring's input is one bit.</p>
+<p><strong>Unit fixtures</strong> (<code>testdata/quotient_fixture.S</code>):
+- <code>table_step</code>: a declared class table, 3 states; the null check on the
+  pointer folds.
+- the same function undeclared: the region is discovered, zeroed and grown
+  to 256 bytes, giving 1 state.
+- <code>ring_step</code>: an indexed write at an unmasked head, 16 states.
+- <code>nested_step</code>: two pointers deep; the depth budget refuses it at depth 1.
+- Fail-closed fixtures, each with its reason:
+  - <code>escape_step</code>: an unbounded index;
+  - <code>retarget_step</code>: <code>ctx-&gt;a = ctx-&gt;b</code>;
+  - <code>alias_step</code>: comparing two regions' addresses;
+  - <code>tls_step</code>: thread-local storage.
+- CLI tests: <code>--region</code>, schema conformance, and the text output.</p>
+<h3 id="115-real-binary-reach-dir-verify-gnu-programs">11.5 Real-binary reach (dir-verify GNU programs)<a class="headerlink" href="#115-real-binary-reach-dir-verify-gnu-programs" title="Permanent link">&para;</a></h3>
+<p>The same 186 functions and flags as 10.4. The policy deviation recorded in
+10.4 applies unchanged: 15 of the 16 binaries are stripped byte-identical
+copies of DecBench builds, so this emulates DecBench code. Nothing was
+tuned on them. "Before" is step 1 on merged main (11.3).</p>
+<table>
+<thead>
+<tr>
+<th>first refusal</th>
+<th>before</th>
+<th>after</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>proved_under_model</code></td>
+<td>11 (6%)</td>
+<td><strong>12 (6%)</strong></td>
+</tr>
+<tr>
+<td>data-computed address</td>
+<td>94 (51%)</td>
+<td>16 (9%)</td>
+</tr>
+<tr>
+<td>thread-local storage (stack protector canary), named in this step</td>
+<td>(inside the 94)</td>
+<td>47 (25%)</td>
+</tr>
+<tr>
+<td>globals (absolute memory)</td>
+<td>26 (14%)</td>
+<td>29 (16%)</td>
+</tr>
+<tr>
+<td>floating point</td>
+<td>15 (8%)</td>
+<td>27 (15%)</td>
+</tr>
+<tr>
+<td>call: unknown callee given an address of the context or frame</td>
+<td>16 (9%)</td>
+<td>18 (10%)</td>
+</tr>
+<tr>
+<td>branch on a pointer (<code>ctx == NULL</code>)</td>
+<td>12 (6%)</td>
+<td>13 (7%)</td>
+</tr>
+<tr>
+<td>wide values (&gt; 8 bytes)</td>
+<td>6 (3%)</td>
+<td>6 (3%)</td>
+</tr>
+<tr>
+<td>harness timeout (600 s)</td>
+<td>2 (1%)</td>
+<td>5 (3%)</td>
+</tr>
+<tr>
+<td>budget (paths; region retries)</td>
+<td>0</td>
+<td>4 (2%)</td>
+</tr>
+<tr>
+<td>call: indirect</td>
+<td>1 (1%)</td>
+<td>3 (2%)</td>
+</tr>
+<tr>
+<td>call: library callee given an address of the frame</td>
+<td>2 (1%)</td>
+<td>2 (1%)</td>
+</tr>
+<tr>
+<td>call: more calls per step than ports</td>
+<td>1 (1%)</td>
+<td>1 (1%)</td>
+</tr>
+<tr>
+<td>region: a pointer field overwritten</td>
+<td>-</td>
+<td>1 (1%)</td>
+</tr>
+<tr>
+<td>region: an index may leave its region</td>
+<td>-</td>
+<td>1 (1%)</td>
+</tr>
+<tr>
+<td>region: an indexed access with too many places</td>
+<td>-</td>
+<td>1 (1%)</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Where the 47 pointer-like refusals of 11.1 went:</strong>
+- 1 became a machine;
+- 12 to floating point;
+- 4 to the path or region-retry budget;
+- 4 to the harness timeout (loops over a region array bounded by a context
+  field: <code>search_cur_bkref_entry</code> x2, <code>re_node_set_contains</code>,
+  <code>calc_state_hash</code>);
+- 3 to globals;
+- 2 to indirect calls;
+- 1 to a context address given to a callee;
+- 1 to a pointer branch;
+- 3 to the new region refusals;
+- 16 still refuse at a data-computed address. None of these pointers is held
+  by a context field. Each is a call's result (<code>malloc</code>, <code>realloc</code>,
+  <code>strcpy</code>, <code>__errno_location</code>), or a pointer the step loaded and then
+  advanced or indexed (<code>*fs-&gt;p++</code>, an array of pointers).</p>
+<p>No function was lost.</p>
+<p><strong>All 27 floating-point refusals are one compiler artefact.</strong> Every one is
+an <code>fldz</code> in the <code>-fzero-call-used-regs</code> epilogue that clears the x87 stack
+before <code>ret</code> (<code>fldz</code> x8, <code>fstp st(0)</code> x8). That code is dead to every
+observation; the summary refuses it only because it refuses an unsupported
+operation where it appears, not where its value is used.</p>
+<p><strong>Newly supported:</strong></p>
+<table>
+<thead>
+<tr>
+<th>function</th>
+<th>build</th>
+<th>states / transitions</th>
+<th>ports</th>
+<th>calls</th>
+<th>regions</th>
+<th>replay</th>
+<th>conformance</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>sshpkt_put_u64</code> (openssh)</td>
+<td>O2</td>
+<td>1 / 1</td>
+<td>2</td>
+<td>tail call to <code>0x5d340</code> (unknown)</td>
+<td><code>ctx[0x0]</code>, discovered</td>
+<td>100/100</td>
+<td>1/1</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Spot checks against the disassembly.</strong> Only one function is newly
+supported, so the other two checks are new region refusals.</p>
+<ul>
+<li><strong><code>sshpkt_put_u64</code></strong> (<code>inlin_openssh-portable_sshd.elf</code> 0x81ea0):
+  <code>mov rax, [rdi]; mov rdi, [rax+0x30]; jmp 0x5d340</code>. That is
+  <code>sshbuf_put_u64(ssh-&gt;state-&gt;outgoing_packet, val)</code> as a tail call.</li>
+<li>The field at 0 is discovered as a region because the step dereferences
+    it.</li>
+<li>The quotient is one state: <code>0 -&gt; 0 if true / calls 0x5d340(0, in);
+    returns ret0</code>.</li>
+<li>The first argument is 0 because the discovered region starts zeroed.</li>
+<li><strong>Exact, and degenerate.</strong></li>
+<li><strong><code>re_string_wchar_at</code></strong> (<code>unopt_tar_tar.elf</code> 0x62911):
+  <code>if (pstr-&gt;mb_cur_max == 1) return pstr-&gt;mbs[idx]; return pstr-&gt;wcs[idx];</code></li>
+<li>From a zeroed context the step takes the <code>wcs</code> side.</li>
+<li>The index is the input itself, scaled by 4. Input 16 already reaches
+    past the discovered 64-byte region.</li>
+<li>Refused: "an index leaves its pointer region's bytes (state 0, input
+    [16])".</li>
+<li><strong>Correct.</strong> The real bound is the string's length, a contract of the
+    caller that the function never checks.</li>
+<li><strong><code>re_node_set_insert_last</code></strong> (<code>unopt_tar_tar.elf</code> 0x662b9): when
+  <code>alloc == nelem</code> it reallocates <code>set-&gt;elems</code> and stores the new pointer at
+  0x6633c (<code>mov [rax+0x10], rdx</code>).</li>
+<li>Refused: "a store over the pointer to the region ctx[0x10]: the region
+    would move".</li>
+<li><strong>Correct.</strong> The region moves. The <code>realloc(set-&gt;elems, ...)</code> call before
+    it would also be refused, because it hands a region's address to a
+    callee.</li>
+</ul>
+<h3 id="116-what-this-step-does-not-model-and-why">11.6 What this step does not model, and why<a class="headerlink" href="#116-what-this-step-does-not-model-and-why" title="Permanent link">&para;</a></h3>
+<p><strong>Thread-local storage (47 functions, 25%).</strong> It is now named rather than
+counted as a data-computed address.</p>
+<p>Modelling it was tried and taken out, because it can never produce a
+machine with the current harness:
+- The emulator's call harness maps no thread-local block. A fixture's
+  <code>fs:[0x28]</code> load faults there, and the summary and emulator then disagree.
+- The canary check's reload follows the step's calls. A call leaves every
+  register the convention does not name as poison, and the thread pointer
+  is one of them.</p>
+<p>The fix has two parts, both outside this step's crates:
+- a thread-local block in <code>fission-dir</code>'s harness;
+- the thread pointer as a callee-preserved register, a calling-convention
+  fact.</p>
+<p><strong>Step 2b, composing in-binary helpers (<code>helper(ctx, ...)</code>, 18 functions):
+not done.</strong> It does not compose naturally with step 1's plumbing:
+- The emulator side stubs exactly the call sites <code>fission_dir::call_sites</code>
+  lists for the entry function. Running a helper instead of stubbing it
+  would run that helper's own calls unstubbed (into unresolved PLT stubs).
+  That needs per-callee stub sets in <code>fission-dir</code>.
+- The summary side would need the helper's P-code lifted and executed in
+  the caller's frame.</p>
+<p>It is left to a later step.</p>
+<p><strong>Also seen:</strong>
+- Two functions exhausted the 64 summary retries while their regions grew
+  ("the pointer regions did not settle"). Each growth jumps only to the
+  offset that asked for it.
+- Five functions hit the 600 s harness timeout. Three of them are new: once
+  the region was modelled, their array loops became reachable.</p>
+<h3 id="117-outcome-and-the-recommendation">11.7 Outcome and the recommendation<a class="headerlink" href="#117-outcome-and-the-recommendation" title="Permanent link">&para;</a></h3>
+<p><strong>The model change works, and the reach barely moves again.</strong>
+- On the corpus every answer is still right:
+  - 136/136 machines equal the native ground truth, with no earlier run
+    changed;
+  - 133,534/133,534 replayed words agree;
+  - no negative produces a machine;
+  - every region refusal on a fixture is the one intended.
+- On the 186 dir-verify functions, machines go from 11 to <strong>12 (6%)</strong>. The
+  new one is single-state and degenerate, like all 11 before it.
+- The "data-computed address" bucket shrank from 94 to 16. But it did not
+  turn into machines:
+  - half of it was never a pointer field (thread-local storage);
+  - of the 47 that were, 46 had another blocker behind them, as calls did in
+    step 1.</p>
+<p><strong>The first refusals are now dominated by things that are not the slice's
+semantics.</strong>
+- The stack protector's canary: 47 (25%).
+- The <code>-fzero-call-used-regs</code> epilogue: 27 (15%).
+- Together they are the first refusal for 74 of 186 (40%). Both are compiler
+  hardening that no observation can see.
+- Globals are 29 (16%) and helpers given the context are 18 (10%).</p>
+<p><strong>Against the RFC's stop rule</strong> (pivot to AEQ if, after steps 1-3, more than
+60% of the sample is outside the model or degenerate):
+- After step 2 the figure is <strong>94% outside the model, and 100% of the
+  machines are single-state.</strong>
+- Each of the last two steps removed its bucket and converted about 1% into
+  machines. In step 1, 54 of 56 had a second blocker; here 46 of 47 did.
+- Step 3 (globals, 16%) cannot bring the outside share under 60% even if
+  every global function became a machine.</p>
+<p><strong>Recommendation.</strong>
+1. Run step 3 as a bounded, last measurement. Widen it to globals plus the
+   two hardening artefacts, because they are cheap and block 40% outright:
+   - the dead <code>fldz</code> epilogue: an unsupported operation's result becomes
+     poison, refused only where it is observed;
+   - the canary: a thread-local block in the harness, and the thread pointer
+     as a preserved register.</p>
+<p>Without them, the stop rule would judge the model on the compiler's
+   hardening rather than on its semantics.
+2. Do not build step 2b first. Its 18 functions would meet the same second
+   blockers.
+3. Unless step 3 moves real machines (more than single-state) into double
+   digits, <strong>pivot to AEQ</strong> as the RFC's stop rule says. On current evidence,
+   that is the expected outcome.</p>
+<p>Reproduce (after section 10's corpus build; about 3 h on a loaded 14-core
+host):</p>
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-2-1"><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a>python3<span class="w"> </span>scripts/quality/wbcq/build_corpus.py<span class="w"> </span>--out<span class="w"> </span>~/fission-benchmark/wbcq-p4s2/corpus
+</span><span id="__span-2-2"><a id="__codelineno-2-2" name="__codelineno-2-2" href="#__codelineno-2-2"></a>python3<span class="w"> </span>scripts/quality/wbcq/ground_truth.py<span class="w"> </span>~/fission-benchmark/wbcq-p4s2/corpus/manifest.json<span class="w"> </span><span class="se">\</span>
+</span><span id="__span-2-3"><a id="__codelineno-2-3" name="__codelineno-2-3" href="#__codelineno-2-3"></a><span class="w">  </span>--out<span class="w"> </span>~/fission-benchmark/wbcq-p4s2/ground_truth.json
+</span><span id="__span-2-4"><a id="__codelineno-2-4" name="__codelineno-2-4" href="#__codelineno-2-4"></a>python3<span class="w"> </span>scripts/quality/wbcq/evaluate.py<span class="w"> </span>run<span class="w"> </span>--corpus<span class="w"> </span>~/fission-benchmark/wbcq-p4s2/corpus<span class="w"> </span><span class="se">\</span>
+</span><span id="__span-2-5"><a id="__codelineno-2-5" name="__codelineno-2-5" href="#__codelineno-2-5"></a><span class="w">  </span>--out<span class="w"> </span>~/fission-benchmark/wbcq-p4s2/results<span class="w"> </span>--eval<span class="w"> </span>&lt;p3_eval&gt;<span class="w"> </span>--cli<span class="w"> </span>&lt;fission_cli&gt;<span class="w"> </span>-j<span class="w"> </span><span class="m">3</span>
+</span><span id="__span-2-6"><a id="__codelineno-2-6" name="__codelineno-2-6" href="#__codelineno-2-6"></a><span class="c1"># positive controls: the engine before this step, no regions declared</span>
+</span><span id="__span-2-7"><a id="__codelineno-2-7" name="__codelineno-2-7" href="#__codelineno-2-7"></a>python3<span class="w"> </span>scripts/quality/wbcq/evaluate.py<span class="w"> </span>run<span class="w"> </span>--corpus<span class="w"> </span>~/fission-benchmark/wbcq-p4s2/corpus<span class="w"> </span><span class="se">\</span>
+</span><span id="__span-2-8"><a id="__codelineno-2-8" name="__codelineno-2-8" href="#__codelineno-2-8"></a><span class="w">  </span>--out<span class="w"> </span>~/fission-benchmark/wbcq-p4s2/controls-before<span class="w"> </span>--eval<span class="w"> </span>&lt;old<span class="w"> </span>p3_eval&gt;<span class="w"> </span>--cli<span class="w"> </span>&lt;old<span class="w"> </span>fission_cli&gt;<span class="w"> </span><span class="se">\</span>
+</span><span id="__span-2-9"><a id="__codelineno-2-9" name="__codelineno-2-9" href="#__codelineno-2-9"></a><span class="w">  </span>--only<span class="w"> </span>tdfa_step<span class="w"> </span>kw_step<span class="w"> </span>ring_step<span class="w"> </span>--no-regions
+</span><span id="__span-2-10"><a id="__codelineno-2-10" name="__codelineno-2-10" href="#__codelineno-2-10"></a>python3<span class="w"> </span>scripts/quality/wbcq/evaluate.py<span class="w"> </span>decbench<span class="w"> </span><span class="se">\</span>
+</span><span id="__span-2-11"><a id="__codelineno-2-11" name="__codelineno-2-11" href="#__codelineno-2-11"></a><span class="w">  </span>--candidates<span class="w"> </span>~/fission-benchmark/wbcq-p4/dir_verify_candidates.json<span class="w"> </span><span class="se">\</span>
+</span><span id="__span-2-12"><a id="__codelineno-2-12" name="__codelineno-2-12" href="#__codelineno-2-12"></a><span class="w">  </span>--out<span class="w"> </span>~/fission-benchmark/wbcq-p4s2/dirverify-step2<span class="w"> </span>--eval<span class="w"> </span>&lt;p3_eval&gt;<span class="w"> </span>-j<span class="w"> </span><span class="m">2</span>
+</span><span id="__span-2-13"><a id="__codelineno-2-13" name="__codelineno-2-13" href="#__codelineno-2-13"></a>python3<span class="w"> </span>scripts/quality/wbcq/evaluate.py<span class="w"> </span>compare-reach<span class="w"> </span><span class="se">\</span>
+</span><span id="__span-2-14"><a id="__codelineno-2-14" name="__codelineno-2-14" href="#__codelineno-2-14"></a><span class="w">  </span>--before<span class="w"> </span>~/fission-benchmark/wbcq-p4/dirverify-merged<span class="w"> </span>--after<span class="w"> </span>~/fission-benchmark/wbcq-p4s2/dirverify-step2
+</span></code></pre></div>
+<h2 id="12-p4-step-3-globals-hardening-artefacts-and-the-decision">12. P4 step 3: globals, hardening artefacts, and the decision<a class="headerlink" href="#12-p4-step-3-globals-hardening-artefacts-and-the-decision" title="Permanent link">&para;</a></h2>
+<p>Date: 2026-11-24. Status: <strong>measured</strong>. This is the last bounded measurement
+before the RFC's stop rule is applied (section 7):
+- <strong>Continue WBCQ</strong> if more than 40% of the step-shaped sample is inside the
+  model, and machines with more than one state reach double digits.
+- <strong>Otherwise pivot to AEQ.</strong></p>
+<p>The step widens the model where section 11.7 ranked what remained:
+- globals: 29 first refusals (16%);
+- two compiler-hardening artefacts that no observation can see, together the
+  first refusal for 74 of 186 (40%).</p>
+<p>It also fixes 11.4's folding gap. Only <code>fission-quotient</code>, the <code>quotient</code>
+command, its schema, these scripts and two harness methods in <code>fission-dir</code>
+change.</p>
+<h3 id="121-the-model-change">12.1 The model change<a class="headerlink" href="#121-the-model-change" title="Permanent link">&para;</a></h3>
+<p><strong>Global memory is a region anchored at its address.</strong>
+- <strong>Placing an access.</strong> A load or store whose address is a constant plus an
+  optional index is placed in global memory when two things hold:
+  - the constant lies in an addressable section of the image (a loaded ELF
+    header is not a section);
+  - the rest of the address is not a pointer read out of memory, or a
+    register the caller set up. There the constant is an offset.
+- <strong>The region.</strong> It covers the bytes the step reaches. Nearby ranges in one
+  section share a region, so a table read at an index covers what the index
+  can reach.
+- <strong>Initial bytes.</strong> Its bytes are hidden state, starting as the emulator's
+  loaded baseline holds them (relocated, with <code>.bss</code> zeroed).
+- <strong>The oracle.</strong> It copies the region's bytes to their real address before
+  each step and reads them back after it.
+- <strong>Pointers.</strong> A pointer read out of a global and dereferenced is a nested
+  region, as in step 2.
+- <strong>Budget.</strong> At most 8 global regions of at most 4096 bytes.
+- <strong>Fail closed:</strong>
+  - an address stored to global memory;
+  - an absolute address outside the image's sections;
+  - an indexed global access that can run past its section.
+- <strong>Assumption.</strong> The global memory listed is state of this step function
+  alone: nothing else (no callee, no other thread, no signal handler) reads
+  or writes it between or during steps.</p>
+<p><strong>The thread pointer's block is a region anchored at the register.</strong> An
+access at a non-negative constant offset from a register the caller set up
+and the step never writes (on x86-64, <code>FS_OFFSET</code>) makes that register
+anchor a region.
+- <strong>The oracle.</strong> It maps a block for the region and points the register at
+  it, through the new <code>install_register_block</code> harness method.
+- <strong>The canary.</strong> The stack protector's canary is then a slot of that block.
+  Its saved copy and its reload are the same value, so the check folds.
+- <strong>Across calls.</strong> A call keeps the register when the calling convention
+  does not list it as changed by a call. This is the same table step 1 reads
+  for caller-saved registers, now consulted for an anchoring register too.
+- <strong>Assumption.</strong> The block starts zeroed, so the canary is 0, and only this
+  step function writes it.
+- <strong>Still refused:</strong> a negative offset (a variable in the initial TLS block,
+  <code>fs:[-8]</code>).</p>
+<p><strong>Floating point and wide registers are poison until observed.</strong>
+- A floating-point operation's result, and any register or temporary wider
+  than 8 bytes (x87), is now poison rather than an immediate refusal.
+- The <code>-fzero-call-used-regs</code> epilogue loads zeros onto the x87 stack and
+  pops them, and nothing observes that.
+- A result, branch, context field or call argument that depends on such a
+  value is still refused ("the result is a floating-point value").</p>
+<p><strong>Folding.</strong> A constant mask that clears a concatenation's high part keeps
+only the low part. <code>and x10, x1, #0xff</code> of a 32-bit argument no longer names
+the register's undefined upper half (11.4).</p>
+<p><strong><code>fission-dir</code> changes</strong> (<code>EmulatorHarness</code>, two methods, nothing else):
+- <code>write_baseline(addr, bytes)</code>: write bytes into the restored baseline at a
+  mapped address, so every later call starts with them. It is skipped when
+  the bytes are already there, so read-only data passes through unchanged.
+- <code>install_register_block(register, contents)</code>: map a readable and writable
+  block, fill it, and point the register at it, all in the baseline.</p>
+<p><strong>Other changes.</strong>
+- The summary's region retries rise from 64 to 256 (11.6).
+- <strong>Schema:</strong> regions gain <code>address</code> and <code>register</code>, and the budget gains
+  <code>max_global_regions</code>. These are additive.</p>
+<h3 id="122-corpus-machines-whose-state-is-global">12.2 Corpus: machines whose state is global<a class="headerlink" href="#122-corpus-machines-whose-state-is-global" title="Permanent link">&para;</a></h3>
+<p>Three new machines are in <code>scripts/quality/wbcq/corpus/global_machines.c</code>.
+<code>ground_truth.py</code> explores them natively, keeping the globals the manifest
+lists as state: it restores them before every step and reads them back
+after, as the engine's oracle does.</p>
+<table>
+<thead>
+<tr>
+<th>function</th>
+<th>global state</th>
+<th>access</th>
+<th>ground truth</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>gcmd_step</code></td>
+<td>a command parser: its mode in <code>g_mode</code>, letters, digits and <code>;</code> classified by the constant table <code>g_kind[256]</code> (<code>.rodata</code>)</td>
+<td>read-only table indexed by the input byte; writable scalar</td>
+<td>4</td>
+</tr>
+<tr>
+<td><code>abp_step</code></td>
+<td>an alternating-bit receiver: the expected bit in <code>g_expect</code></td>
+<td>writable scalar</td>
+<td>2</td>
+</tr>
+<tr>
+<td><code>gring_step</code></td>
+<td>a four-bit delay line behind the global pointer <code>g_ring</code>, its head in <code>g_head</code></td>
+<td>a region behind a pointer held in global memory; indexed write</td>
+<td>16</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Positive controls.</strong> The step-2 engine ran all 24 builds, and all 24 were
+<code>unsupported_semantics</code>:
+- 11: "absolute memory at ... (globals are outside the model)";
+- 11: "a load from absolute address ...";
+- 2: "a load through an address computed from data".</p>
+<p>The runs are in <code>~/fission-benchmark/wbcq-p4s3/controls-before/</code>.</p>
+<p><strong>The full evaluation.</strong> 26 functions x 8 builds = 208 runs, with the corpus
+rebuilt from the same sources plus <code>global_machines.c</code>.</p>
+<table>
+<thead>
+<tr>
+<th>function</th>
+<th>truth</th>
+<th>a64 O0</th>
+<th>a64 O1</th>
+<th>a64 fla</th>
+<th>a64 bcf+fla</th>
+<th>x64 O0</th>
+<th>x64 O1</th>
+<th>x64 fla</th>
+<th>x64 bcf+fla</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>gcmd_step</code></td>
+<td>4</td>
+<td>P 4=</td>
+<td>P 4=</td>
+<td>P 4=</td>
+<td>P 4=</td>
+<td>P 4=</td>
+<td>P 4=</td>
+<td>P 4=</td>
+<td>P 4=</td>
+</tr>
+<tr>
+<td><code>abp_step</code></td>
+<td>2</td>
+<td>P 2=</td>
+<td>P 2=</td>
+<td>P 2=</td>
+<td>P 2=</td>
+<td>P 2=</td>
+<td>P 2=</td>
+<td>P 2=</td>
+<td>P 2=</td>
+</tr>
+<tr>
+<td><code>gring_step</code></td>
+<td>16</td>
+<td>P 16=</td>
+<td>P 16=</td>
+<td>P 16=</td>
+<td>P 16=</td>
+<td>P 16=</td>
+<td>P 16=</td>
+<td>P 16=</td>
+<td>P 16=</td>
+</tr>
+<tr>
+<td><code>tdfa_step</code></td>
+<td>5</td>
+<td>P 5=</td>
+<td><strong>P 5=</strong> (was U)</td>
+<td><strong>P 5=</strong> (was U)</td>
+<td><strong>P 5=</strong> (was U)</td>
+<td>P 5=</td>
+<td>P 5=</td>
+<td>P 5=</td>
+<td>P 5=</td>
+</tr>
+<tr>
+<td><code>vending_step</code></td>
+<td>5</td>
+<td>U</td>
+<td>P 5=</td>
+<td>P 5=</td>
+<td>P 5=</td>
+<td>U</td>
+<td><strong>P 5=</strong> (was U)</td>
+<td><strong>P 5=</strong> (was U)</td>
+<td><strong>P 5=</strong> (was U)</td>
+</tr>
+</tbody>
+</table>
+<table>
+<thead>
+<tr>
+<th></th>
+<th>P4 step 2</th>
+<th>P4 step 3</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>earlier 184 runs identical (status, states, transitions, witnesses, replay, conformance)</td>
+<td>-</td>
+<td><strong>178/184</strong>. The other 6 went from <code>U</code> to a machine equal to the ground truth, and nothing went the other way.</td>
+</tr>
+<tr>
+<td>machines equal to the ground truth</td>
+<td>136/136</td>
+<td><strong>166/166</strong></td>
+</tr>
+<tr>
+<td>witnesses re-run on the emulator</td>
+<td>all</td>
+<td>all</td>
+</tr>
+<tr>
+<td>random replay</td>
+<td>27,200/27,200</td>
+<td><strong>33,200/33,200</strong> (global machines: 4,800/4,800)</td>
+</tr>
+<tr>
+<td>W-method conformance</td>
+<td>106,334/106,334</td>
+<td><strong>108,514/108,514</strong> (global machines: 1,600/1,600)</td>
+</tr>
+<tr>
+<td>negatives producing a machine</td>
+<td>0/32</td>
+<td><strong>0/32</strong></td>
+</tr>
+</tbody>
+</table>
+<p><strong>The six changed runs:</strong>
+- <strong><code>tdfa_step</code> on AArch64 at -O1, fla and bcf+fla.</strong> These are the folding
+  gap of 11.4, now closed.
+- <strong><code>vending_step</code> on x86-64 at -O1, fla and bcf+fla.</strong> Section 2 recorded
+  them as refused at a 128-bit multiply. The 16-byte value turned out to be
+  a temporary nothing observes. It is poison now, and the machines equal the
+  ground truth, with replay 200/200 each.</p>
+<p><code>vending_step</code> at -O0 on both ISAs still refuses its division by a value the
+summary cannot prove non-zero.</p>
+<p><strong>Black box.</strong> It finds <code>abp_step</code> and <code>gring_step</code> 8 of 8 times. It misses
+<code>gcmd_step</code> 8 of 8: the command classes sit behind specific letters.</p>
+<p><strong>Unit fixtures</strong> (<code>testdata/quotient_fixture.S</code>):
+- <code>gcount_step</code>: a global counter over a <code>.rodata</code> class table, 3 states;
+- <code>gptr_step</code>: the context's address stored in a global, refused;
+- <code>canary_step</code>: a stack-protector check around a toggle, 2 states; the
+  canary is a slot of the thread pointer's block;
+- <code>tls_step</code>: <code>fs:[-8]</code>, refused;
+- <code>zeroed_step</code>: the <code>fldz</code>/<code>fstp</code> epilogue after a toggle, 2 states;
+- <code>float_step</code>: a result through <code>cvtsi2sd</code>/<code>cvttsd2si</code>, refused;
+- a CLI test that both kinds of anchored region conform to the schema.</p>
+<h3 id="123-real-binary-reach-dir-verify-gnu-programs">12.3 Real-binary reach (dir-verify GNU programs)<a class="headerlink" href="#123-real-binary-reach-dir-verify-gnu-programs" title="Permanent link">&para;</a></h3>
+<p>These are the same 186 functions and flags. The DecBench-copy deviation of
+10.4 applies unchanged. "Before" is P4 step 2 (11.5).</p>
+<table>
+<thead>
+<tr>
+<th>first refusal</th>
+<th>before</th>
+<th>after</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong><code>proved_under_model</code></strong></td>
+<td>12 (6%)</td>
+<td><strong>24 (13%)</strong></td>
+</tr>
+<tr>
+<td>thread-local storage (stack protector canary)</td>
+<td>47 (25%)</td>
+<td>0</td>
+</tr>
+<tr>
+<td>globals (absolute memory)</td>
+<td>29 (16%)</td>
+<td>0</td>
+</tr>
+<tr>
+<td>floating point</td>
+<td>27 (15%)</td>
+<td>0</td>
+</tr>
+<tr>
+<td>call: unknown callee given an address of the context or frame</td>
+<td>18 (10%)</td>
+<td>38 (20%)</td>
+</tr>
+<tr>
+<td>call: library callee given an address of the frame</td>
+<td>2 (1%)</td>
+<td>16 (9%)</td>
+</tr>
+<tr>
+<td>call: more calls per step than ports</td>
+<td>1 (1%)</td>
+<td>11 (6%)</td>
+</tr>
+<tr>
+<td>call: indirect</td>
+<td>3 (2%)</td>
+<td>7 (4%)</td>
+</tr>
+<tr>
+<td>data-computed address</td>
+<td>16 (9%)</td>
+<td>22 (12%)</td>
+</tr>
+<tr>
+<td>branch on a pointer (<code>ctx == NULL</code>)</td>
+<td>13 (7%)</td>
+<td>22 (12%)</td>
+</tr>
+<tr>
+<td>a store or branch through a stack byte read before it is written</td>
+<td>0</td>
+<td>14 (8%)</td>
+</tr>
+<tr>
+<td>an access past the context's declared size</td>
+<td>0</td>
+<td>6 (3%)</td>
+</tr>
+<tr>
+<td>region refusals (all kinds)</td>
+<td>3 (2%)</td>
+<td>11 (6%)</td>
+</tr>
+<tr>
+<td>harness timeout (600 s)</td>
+<td>5 (3%)</td>
+<td>8 (4%)</td>
+</tr>
+<tr>
+<td>other (wide values, budget, division, indirect branch)</td>
+<td>10 (5%)</td>
+<td>7 (4%)</td>
+</tr>
+</tbody>
+</table>
+<p>All three targeted buckets are empty:
+- 47 thread-local storage;
+- 29 globals;
+- 27 floating point.</p>
+<p>Of these 103 functions, <strong>13 became machines</strong>. The other 90 moved to the
+next blocker behind them:
+- calls handed an address of the context or the frame (31);
+- the frame read before it is written (13);
+- more calls than the step budget (10);
+- a branch on a pointer (9);
+- a data-computed address (7);
+- an access past the context's declared size (6);
+- the region budgets (6);
+- indirect calls or branches (5);
+- the rest (3).</p>
+<p>One machine was lost to timing: <code>check_identifier</code> at -O0, proved in 588 s
+in 11.3, hit the 600 s harness timeout here.</p>
+<p><strong>Newly supported (13):</strong></p>
+<table>
+<thead>
+<tr>
+<th>function</th>
+<th>builds</th>
+<th>states / transitions</th>
+<th>replay</th>
+<th>conformance</th>
+<th>what unblocked it</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>ssh_packet_set_maxsize</code> (openssh)</td>
+<td>O2, O0</td>
+<td><strong>2</strong> / 3</td>
+<td>100/100 each</td>
+<td>8/8, 12/12</td>
+<td>the <code>fldz</code> epilogue</td>
+</tr>
+<tr>
+<td><code>sshkey_enable_maxsign</code></td>
+<td>O2, O0</td>
+<td>1 / 1</td>
+<td>100/100</td>
+<td>1/1</td>
+<td>globals, <code>fldz</code></td>
+</tr>
+<tr>
+<td><code>sshpkt_add_padding</code></td>
+<td>O2, O0</td>
+<td>1 / 1</td>
+<td>100/100</td>
+<td>1/1</td>
+<td><code>fldz</code></td>
+</tr>
+<tr>
+<td><code>bitmap_test_bit</code></td>
+<td>O2, O0</td>
+<td>1 / 1</td>
+<td>100/100</td>
+<td>3/3</td>
+<td><code>fldz</code></td>
+</tr>
+<tr>
+<td><code>sshpkt_put_u8</code> / <code>_u32</code> / <code>_u64</code></td>
+<td>O0</td>
+<td>1 / 1</td>
+<td>100/100</td>
+<td>1/1</td>
+<td><code>fldz</code></td>
+</tr>
+<tr>
+<td><code>reserve</code> (openssh)</td>
+<td>O0</td>
+<td>1 / 1</td>
+<td>100/100</td>
+<td>4/4</td>
+<td><code>fldz</code></td>
+</tr>
+<tr>
+<td><code>should_optimize_fork</code> (bash)</td>
+<td>O0</td>
+<td>1 / 1</td>
+<td>100/100</td>
+<td>5/5</td>
+<td>globals</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Spot checks against the disassembly:</strong></p>
+<ul>
+<li><strong><code>ssh_packet_set_maxsize</code></strong> (<code>inlin_openssh-portable_sshd.elf</code> 0x80f60):</li>
+<li>If <code>state-&gt;set_maxsize_called</code> (<code>[rbp+0x1e8]</code>) is set, it logs and
+    returns -1.</li>
+<li>Otherwise, if <code>s - 0x1000 &gt; 0xff000</code> (<code>lea eax,[rsi-0x1000]; cmp eax,
+    0xff000; ja</code>), it logs and returns -1.</li>
+<li>Otherwise it sets <code>set_maxsize_called = 1</code>, logs, stores <code>s</code> to
+    <code>max_packet_size</code> (<code>[rbp+0x138]</code>), and returns <code>s</code>. The <code>fldz</code> x8 /
+    <code>fstp</code> x8 epilogue follows.</li>
+<li>The quotient has 2 states:<ul>
+<li><code>0 -&gt; 1</code> when <code>0x1000 &lt;= in &lt;= 0x100000</code>, returning <code>in</code> with
+  <code>ctx[0x0]-&gt;[0x138:4] := in</code>;</li>
+<li><code>0 -&gt; 0</code> otherwise, returning <code>0xffffffff</code>;</li>
+<li><code>1 -&gt; 1</code> always, returning <code>0xffffffff</code>.</li>
+</ul>
+</li>
+<li>Each transition calls <code>sshlog(file, func, line, 1, level, 0)</code>. Lines
+    0x847, 0x843 and 0x83e are the three log sites.</li>
+<li><strong>Exact.</strong> It is a one-shot setter: the only machine in this sample whose
+    state changes behaviour.</li>
+<li><strong><code>bitmap_test_bit</code></strong> (<code>unopt_openssh-portable_sshd.elf</code> 0xd537f): <code>if
+  (b-&gt;top &gt;= b-&gt;len) return 0; if (b-&gt;len == 0 || n/32 &gt; b-&gt;top) return 0;
+  return (b-&gt;d[n/32] &gt;&gt; (n &amp; 31)) &amp; 1;</code>, followed by the epilogue.</li>
+<li>From a zeroed bitmap <code>top &gt;= len</code>, so the quotient is one state
+    returning 0.</li>
+<li>The region behind <code>b-&gt;d</code> was discovered and the indexed read was
+    modelled, but nothing reaches it.</li>
+<li><strong>Exact, and degenerate.</strong></li>
+<li><strong><code>sshpkt_add_padding</code></strong> (<code>inlin_openssh-portable_sshd.elf</code> 0x83f60):
+  <code>mov rax,[rdi]; mov [rax+0x1c0], sil; xor eax,eax</code>, then the epilogue.
+  That is <code>ssh-&gt;state-&gt;extra_pad = pad; return 0</code>.</li>
+<li>The quotient: one state, <code>returns 0; ctx[0x0]-&gt;[0x1c0:1] := in</code>.</li>
+<li><strong>Exact.</strong></li>
+</ul>
+<h3 id="124-the-decision">12.4 The decision<a class="headerlink" href="#124-the-decision" title="Permanent link">&para;</a></h3>
+<p>The RFC's stop rule is set in section 7 and in this step's brief: continue
+WBCQ only if the share outside the model falls to 60% or less, and machines
+with more than one state reach double digits.</p>
+<table>
+<thead>
+<tr>
+<th></th>
+<th>needed to continue</th>
+<th>after P4 steps 1-3</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>share of the 186 step-shaped functions outside the model</td>
+<td>at most 60%</td>
+<td><strong>87%</strong> (162 of 186)</td>
+</tr>
+<tr>
+<td>machines with more than one state</td>
+<td>at least 10</td>
+<td><strong>2</strong>: one function, <code>ssh_packet_set_maxsize</code>, at two optimisation levels, each with 2 states</td>
+</tr>
+<tr>
+<td>machines in all</td>
+<td>-</td>
+<td>24 (13%), 22 of them single-state</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Verdict: pivot to AEQ.</strong> Both conditions fail by a wide margin.</p>
+<p>The mechanism was never the problem:
+- every machine it built, on the corpus and on real code, was right;
+- 166/166 equal the native ground truth;
+- every one of 141,714 replayed corpus words agrees, and every real-binary
+  replay agrees.</p>
+<p>What fails is the premise that real step-shaped functions are state
+machines over their arguments:
+- <strong>Each P4 step emptied its bucket and moved the functions to the next
+  blocker.</strong> Steps 1, 2 and 3 converted 2, 1 and 13 functions respectively;
+  step 3 sent 90 of its 103 on to the next blocker.
+  The new blockers are the context or frame handed to callees, pointer
+  branches, and the caller's frame, none of them state-machine semantics.
+- <strong>Of 24 machines, 22 have one state.</strong> In those, the result is a function
+  of the input, or the interesting path is unreachable from a zeroed
+  context.
+- <strong>The one real multi-state machine is a one-shot setter.</strong></p>
+<p>Real code in this sample keeps its state in heap structures it shares with
+callees. That is AEQ's territory, not WBCQ's.</p>
+<p><strong>AEQ, first step (outline only; not started).</strong></p>
+<p>AEQ characterises a data structure by the algebraic laws its operations
+satisfy, rather than by its byte layout.
+1. <strong>Group operations by object.</strong> Cluster entry points that act on the same
+   object type: functions sharing a pointer parameter whose dereferenced
+   fields overlap, found with this step's region discovery.
+2. <strong>Probe the laws on the emulator.</strong> For each pair of operations, run
+   concrete probes with WBCQ's stubbed calls and region layout:
+   - <code>pop(push(s, x)) = (s, x)</code>: inverse;
+   - <code>op_a; op_b = op_b; op_a</code>: commutation;
+   - <code>op; op = op</code>: idempotence;
+   - <code>size(insert(s, x)) = size(s) + 1</code>.
+3. <strong>Corpus experiment, the RFC's own:</strong> a ring buffer, a stack, a set and a
+   map, each compiled at -O0 and -O2 and with reordered fields, with native
+   ground truth for each law.
+4. <strong>Criterion:</strong> at least 80% of containers classified the same across
+   layouts. Check whether the dir-verify sample's context structs (<code>sshbuf</code>,
+   <code>re_node_set</code>, <code>bitmap</code>) fall into those classes.</p>
+<p>From WBCQ it would reuse:
+- the emulator oracle with stubbed calls;
+- pointer, global and register-anchored regions;
+- the native-ground-truth harness;
+- the fail-closed reasons.</p>
+<p>It would drop the automaton learner and the bounded-equivalence certificate.</p>
+<p>Reproduce (about 3 h on a loaded 14-core host):</p>
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-3-1"><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a>python3<span class="w"> </span>scripts/quality/wbcq/build_corpus.py<span class="w"> </span>--out<span class="w"> </span>~/fission-benchmark/wbcq-p4s3/corpus
+</span><span id="__span-3-2"><a id="__codelineno-3-2" name="__codelineno-3-2" href="#__codelineno-3-2"></a>python3<span class="w"> </span>scripts/quality/wbcq/ground_truth.py<span class="w"> </span>~/fission-benchmark/wbcq-p4s3/corpus/manifest.json<span class="w"> </span><span class="se">\</span>
+</span><span id="__span-3-3"><a id="__codelineno-3-3" name="__codelineno-3-3" href="#__codelineno-3-3"></a><span class="w">  </span>--out<span class="w"> </span>~/fission-benchmark/wbcq-p4s3/ground_truth.json
+</span><span id="__span-3-4"><a id="__codelineno-3-4" name="__codelineno-3-4" href="#__codelineno-3-4"></a>python3<span class="w"> </span>scripts/quality/wbcq/evaluate.py<span class="w"> </span>run<span class="w"> </span>--corpus<span class="w"> </span>~/fission-benchmark/wbcq-p4s3/corpus<span class="w"> </span><span class="se">\</span>
+</span><span id="__span-3-5"><a id="__codelineno-3-5" name="__codelineno-3-5" href="#__codelineno-3-5"></a><span class="w">  </span>--out<span class="w"> </span>~/fission-benchmark/wbcq-p4s3/results<span class="w"> </span>--eval<span class="w"> </span>&lt;p3_eval&gt;<span class="w"> </span>--cli<span class="w"> </span>&lt;fission_cli&gt;<span class="w"> </span>-j<span class="w"> </span><span class="m">3</span>
+</span><span id="__span-3-6"><a id="__codelineno-3-6" name="__codelineno-3-6" href="#__codelineno-3-6"></a>python3<span class="w"> </span>scripts/quality/wbcq/evaluate.py<span class="w"> </span>run<span class="w"> </span>--corpus<span class="w"> </span>~/fission-benchmark/wbcq-p4s3/corpus<span class="w"> </span><span class="se">\</span>
+</span><span id="__span-3-7"><a id="__codelineno-3-7" name="__codelineno-3-7" href="#__codelineno-3-7"></a><span class="w">  </span>--out<span class="w"> </span>~/fission-benchmark/wbcq-p4s3/controls-before<span class="w"> </span>--eval<span class="w"> </span>&lt;step-2<span class="w"> </span>p3_eval&gt;<span class="w"> </span><span class="se">\</span>
+</span><span id="__span-3-8"><a id="__codelineno-3-8" name="__codelineno-3-8" href="#__codelineno-3-8"></a><span class="w">  </span>--cli<span class="w"> </span>&lt;step-2<span class="w"> </span>fission_cli&gt;<span class="w"> </span>--only<span class="w"> </span>gcmd_step<span class="w"> </span>abp_step<span class="w"> </span>gring_step
+</span><span id="__span-3-9"><a id="__codelineno-3-9" name="__codelineno-3-9" href="#__codelineno-3-9"></a>python3<span class="w"> </span>scripts/quality/wbcq/evaluate.py<span class="w"> </span>decbench<span class="w"> </span><span class="se">\</span>
+</span><span id="__span-3-10"><a id="__codelineno-3-10" name="__codelineno-3-10" href="#__codelineno-3-10"></a><span class="w">  </span>--candidates<span class="w"> </span>~/fission-benchmark/wbcq-p4/dir_verify_candidates.json<span class="w"> </span><span class="se">\</span>
+</span><span id="__span-3-11"><a id="__codelineno-3-11" name="__codelineno-3-11" href="#__codelineno-3-11"></a><span class="w">  </span>--out<span class="w"> </span>~/fission-benchmark/wbcq-p4s3/dirverify-step3<span class="w"> </span>--eval<span class="w"> </span>&lt;p3_eval&gt;<span class="w"> </span>-j<span class="w"> </span><span class="m">3</span>
+</span><span id="__span-3-12"><a id="__codelineno-3-12" name="__codelineno-3-12" href="#__codelineno-3-12"></a>python3<span class="w"> </span>scripts/quality/wbcq/evaluate.py<span class="w"> </span>compare-reach<span class="w"> </span><span class="se">\</span>
+</span><span id="__span-3-13"><a id="__codelineno-3-13" name="__codelineno-3-13" href="#__codelineno-3-13"></a><span class="w">  </span>--before<span class="w"> </span>~/fission-benchmark/wbcq-p4s2/dirverify-step2<span class="w"> </span>--after<span class="w"> </span>~/fission-benchmark/wbcq-p4s3/dirverify-step3
+</span></code></pre></div>
+
+
+
+
+
+
+
+
+
+
+
+
+                
+              </article>
+            </div>
+          
+          
+<script>var target=document.getElementById(location.hash.slice(1));target&&target.name&&(target.checked=target.name.startsWith("__tabbed_"))</script>
+        </div>
+        
+          <button type="button" class="md-top md-icon" data-md-component="top" hidden>
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M13 20h-2V8l-5.5 5.5-1.42-1.42L12 4.16l7.92 7.92-1.42 1.42L13 8z"/></svg>
+  Back to top
+</button>
+        
+      </main>
+      
+        <footer class="md-footer">
+  
+  <div class="md-footer-meta md-typeset">
+    <div class="md-footer-meta__inner md-grid">
+      <div class="md-copyright">
+  
+  
+    Made with
+    <a href="https://squidfunk.github.io/mkdocs-material/" target="_blank" rel="noopener">
+      Material for MkDocs
+    </a>
+  
+</div>
+      
+    </div>
+  </div>
+</footer>
+      
+    </div>
+    <div class="md-dialog" data-md-component="dialog">
+      <div class="md-dialog__inner md-typeset"></div>
+    </div>
+    
+    
+    
+      
+      
+      <script id="__config" type="application/json">{"annotate": null, "base": "../..", "features": ["navigation.tabs", "navigation.sections", "navigation.expand", "navigation.top", "search.suggest", "search.highlight", "content.code.copy"], "search": "../../assets/javascripts/workers/search.2c215733.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": null}</script>
+    
+    
+      <script src="../../assets/javascripts/bundle.d7400e89.min.js"></script>
+      
+    
+  </body>
+</html>

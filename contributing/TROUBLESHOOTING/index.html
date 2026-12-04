@@ -17,7 +17,7 @@
       
       
       <link rel="icon" href="../../assets/images/favicon.png">
-      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.2">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.7.7">
     
     
       
@@ -25,10 +25,10 @@
       
     
     
-      <link rel="stylesheet" href="../../assets/stylesheets/main.57a0d79d.min.css">
+      <link rel="stylesheet" href="../../assets/stylesheets/main.ec1eaa64.min.css">
       
         
-        <link rel="stylesheet" href="../../assets/stylesheets/palette.fb2fffe2.min.css">
+        <link rel="stylesheet" href="../../assets/stylesheets/palette.ab4e12ef.min.css">
       
       
 
@@ -307,7 +307,7 @@
     
     
       <li class="md-tabs__item">
-        <a href="../../BENCHMARK_DECBENCH/" class="md-tabs__link">
+        <a href="../../BENCHMARK_FRESHBENCH/" class="md-tabs__link">
           
   
   
@@ -385,7 +385,7 @@
     
     
       <li class="md-tabs__item">
-        <a href="../../changelog/v0.4.0/" class="md-tabs__link">
+        <a href="../../changelog/v0.7.0/" class="md-tabs__link">
           
   
   
@@ -611,14 +611,14 @@
   
   
     <li class="md-nav__item">
-      <a href="../../BENCHMARK_DECBENCH/" class="md-nav__link">
+      <a href="../../BENCHMARK_FRESHBENCH/" class="md-nav__link">
         
   
   
   <span class="md-ellipsis">
     
   
-    DecBench
+    FreshBench
   
 
     
@@ -887,6 +887,34 @@
 
               
             
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../DISTRIBUTION/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Distribution channels
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
           </ul>
         </nav>
       
@@ -947,6 +975,90 @@
 
           </label>
           <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.7.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.7.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.6.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.6.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.5.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.5.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
             
               
                 
@@ -1382,6 +1494,23 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="Troubleshooting">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#reclaiming-disk-cargo-xtask-cleanup" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Reclaiming disk: cargo xtask cleanup
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
       
         <li class="md-nav__item">
@@ -1470,8 +1599,42 @@ codebase and its docs assume.</p>
 <td>A test passes locally but CI fails</td>
 <td>Check LFS pulls, OS-specific paths, feature flags, and reusable workflow inputs.</td>
 </tr>
+<tr>
+<td>Disk nearly full</td>
+<td>Stale <code>target-*</code> build dirs and finished worktrees: <code>cargo xtask cleanup</code> (see below).</td>
+</tr>
 </tbody>
 </table>
+<h3 id="reclaiming-disk-cargo-xtask-cleanup">Reclaiming disk: <code>cargo xtask cleanup</code><a class="headerlink" href="#reclaiming-disk-cargo-xtask-cleanup" title="Permanent link">&para;</a></h3>
+<p>Every worktree builds its own <code>target/</code> (often 5-30 GB), and scratch
+<code>target-*</code> dirs pile up at the repo root, so a machine with many worktrees
+fills its disk. <code>cargo xtask cleanup</code> lists what is safe to remove; it changes
+nothing unless <code>--apply</code> is given.</p>
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a>git<span class="w"> </span>fetch<span class="w"> </span>origin<span class="w">                              </span><span class="c1"># "merged" is judged against origin/main</span>
+</span><span id="__span-0-2"><a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a>cargo<span class="w"> </span>xtask<span class="w"> </span>cleanup<span class="w">                           </span><span class="c1"># report: candidates, size, age, reason</span>
+</span><span id="__span-0-3"><a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a>cargo<span class="w"> </span>xtask<span class="w"> </span>cleanup<span class="w"> </span>--apply<span class="w">                   </span><span class="c1"># prints the removal list, then removes it</span>
+</span><span id="__span-0-4"><a id="__codelineno-0-4" name="__codelineno-0-4" href="#__codelineno-0-4"></a>cargo<span class="w"> </span>xtask<span class="w"> </span>cleanup<span class="w"> </span>--min-age-hours<span class="w"> </span><span class="m">1</span><span class="w">         </span><span class="c1"># also take output written in the last day</span>
+</span><span id="__span-0-5"><a id="__codelineno-0-5" name="__codelineno-0-5" href="#__codelineno-0-5"></a>cargo<span class="w"> </span>xtask<span class="w"> </span>cleanup<span class="w"> </span>--include-main-target<span class="w">     </span><span class="c1"># also consider the main checkout's target/</span>
+</span></code></pre></div>
+<p>Candidates:</p>
+<ul>
+<li><strong>Build dirs</strong>: <code>target</code> and <code>target-*</code> directly inside the main checkout,
+  any worktree of this repo (wherever it lives), and any dir under
+  <code>.claude/worktrees/</code>. Kept if a process uses it (cwd, an open file of
+  cargo/rustc/rust-analyzer/<code>fission_*</code>, or a path on any command line), if
+  anything in it was written within <code>--min-age-hours</code> (default 24), or if it
+  is the main checkout's <code>target/</code> and <code>--include-main-target</code> is absent.
+  Symlinks are never followed or deleted.</li>
+<li><strong>Worktrees</strong> (<code>git worktree list</code>): the newest PR for the branch is merged
+  or closed (<code>gh pr list</code>; skipped with <code>--no-gh</code> or when <code>gh</code> is missing), or
+  HEAD is already in <code>origin/main</code>. Kept if dirty or with untracked files, if
+  any commit is on no remote ref, if locked, if a process's cwd is inside it,
+  or if git touched it within <code>--min-age-hours</code>. Removal is
+  <code>git worktree remove</code> (no <code>--force</code>) then <code>git worktree prune</code>; branches
+  are left alone.</li>
+</ul>
+<p><code>~/fission-benchmark/*</code> sizes are printed as hints (<code>--hints DIR</code>,
+<code>--no-hints</code>); nothing there is ever removed.</p>
 <h2 id="glossary">Glossary<a class="headerlink" href="#glossary" title="Permanent link">&para;</a></h2>
 <table>
 <thead>
@@ -1632,10 +1795,10 @@ codebase and its docs assume.</p>
     
       
       
-      <script id="__config" type="application/json">{"annotate": null, "base": "../..", "features": ["navigation.tabs", "navigation.sections", "navigation.expand", "navigation.top", "search.suggest", "search.highlight", "content.code.copy"], "search": "../../assets/javascripts/workers/search.a7633da7.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": null}</script>
+      <script id="__config" type="application/json">{"annotate": null, "base": "../..", "features": ["navigation.tabs", "navigation.sections", "navigation.expand", "navigation.top", "search.suggest", "search.highlight", "content.code.copy"], "search": "../../assets/javascripts/workers/search.2c215733.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": null}</script>
     
     
-      <script src="../../assets/javascripts/bundle.a5f9d56c.min.js"></script>
+      <script src="../../assets/javascripts/bundle.d7400e89.min.js"></script>
       
     
   </body>

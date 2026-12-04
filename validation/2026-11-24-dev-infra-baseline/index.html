@@ -1,0 +1,2155 @@
+
+<!doctype html>
+<html lang="en" class="no-js">
+  <head>
+    
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width,initial-scale=1">
+      
+        <meta name="description" content="A cross-platform, Rust-powered reverse engineering and decompilation framework.">
+      
+      
+      
+      
+      
+      
+        
+      
+      
+      <link rel="icon" href="../../assets/images/favicon.png">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.7.7">
+    
+    
+      
+        <title>Dev-infra baseline, 2026-11-24 - Fission</title>
+      
+    
+    
+      <link rel="stylesheet" href="../../assets/stylesheets/main.ec1eaa64.min.css">
+      
+        
+        <link rel="stylesheet" href="../../assets/stylesheets/palette.ab4e12ef.min.css">
+      
+      
+
+
+    
+    
+      
+    
+    
+      
+        
+        
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+        <link rel="stylesheet" href="https://fonts.googleapis.com/css?family=Roboto:300,300i,400,400i,700,700i%7CRoboto+Mono:400,400i,700,700i&display=fallback">
+        <style>:root{--md-text-font:"Roboto";--md-code-font:"Roboto Mono"}</style>
+      
+    
+    
+    <script>__md_scope=new URL("../..",location),__md_hash=e=>[...e].reduce(((e,_)=>(e<<5)-e+_.charCodeAt(0)),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    
+      
+
+    
+    
+  </head>
+  
+  
+    
+    
+      
+    
+    
+    
+    
+    <body dir="ltr" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo">
+  
+    
+    <input class="md-toggle" data-md-toggle="drawer" type="checkbox" id="__drawer" autocomplete="off">
+    <input class="md-toggle" data-md-toggle="search" type="checkbox" id="__search" autocomplete="off">
+    <label class="md-overlay" for="__drawer"></label>
+    <div data-md-component="skip">
+      
+        
+        <a href="#dev-infra-baseline-2026-11-24" class="md-skip">
+          Skip to content
+        </a>
+      
+    </div>
+    <div data-md-component="announce">
+      
+    </div>
+    
+    
+      
+
+<header class="md-header" data-md-component="header">
+  <nav class="md-header__inner md-grid" aria-label="Header">
+    <a href="../.." title="Fission" class="md-header__button md-logo" aria-label="Fission" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54"/></svg>
+
+    </a>
+    <label class="md-header__button md-icon" for="__drawer">
+      
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M3 6h18v2H3zm0 5h18v2H3zm0 5h18v2H3z"/></svg>
+    </label>
+    <div class="md-header__title" data-md-component="header-title">
+      <div class="md-header__ellipsis">
+        <div class="md-header__topic">
+          <span class="md-ellipsis">
+            Fission
+          </span>
+        </div>
+        <div class="md-header__topic" data-md-component="header-topic">
+          <span class="md-ellipsis">
+            
+              Dev-infra baseline, 2026-11-24
+            
+          </span>
+        </div>
+      </div>
+    </div>
+    
+      
+        <form class="md-header__option" data-md-component="palette">
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme)" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="Switch to light mode"  type="radio" name="__palette" id="__palette_0">
+    
+      <label class="md-header__button md-icon" title="Switch to light mode" for="__palette_1" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="m14.3 16-.7-2h-3.2l-.7 2H7.8L11 7h2l3.2 9zM20 8.69V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12zm-9.15 3.96h2.3L12 9z"/></svg>
+      </label>
+    
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: light)" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="Switch to dark mode"  type="radio" name="__palette" id="__palette_1">
+    
+      <label class="md-header__button md-icon" title="Switch to dark mode" for="__palette_2" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a4 4 0 0 0-4 4 4 4 0 0 0 4 4 4 4 0 0 0 4-4 4 4 0 0 0-4-4m0 10a6 6 0 0 1-6-6 6 6 0 0 1 6-6 6 6 0 0 1 6 6 6 6 0 0 1-6 6m8-9.31V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12z"/></svg>
+      </label>
+    
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: dark)" data-md-color-scheme="slate" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="Switch to system preference"  type="radio" name="__palette" id="__palette_2">
+    
+      <label class="md-header__button md-icon" title="Switch to system preference" for="__palette_0" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 18c-.89 0-1.74-.2-2.5-.55C11.56 16.5 13 14.42 13 12s-1.44-4.5-3.5-5.45C10.26 6.2 11.11 6 12 6a6 6 0 0 1 6 6 6 6 0 0 1-6 6m8-9.31V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12z"/></svg>
+      </label>
+    
+  
+</form>
+      
+    
+    
+      <script>var palette=__md_get("__palette");if(palette&&palette.color){if("(prefers-color-scheme)"===palette.color.media){var media=matchMedia("(prefers-color-scheme: light)"),input=document.querySelector(media.matches?"[data-md-color-media='(prefers-color-scheme: light)']":"[data-md-color-media='(prefers-color-scheme: dark)']");palette.color.media=input.getAttribute("data-md-color-media"),palette.color.scheme=input.getAttribute("data-md-color-scheme"),palette.color.primary=input.getAttribute("data-md-color-primary"),palette.color.accent=input.getAttribute("data-md-color-accent")}for(var[key,value]of Object.entries(palette.color))document.body.setAttribute("data-md-color-"+key,value)}</script>
+    
+    
+    
+      
+      
+        <label class="md-header__button md-icon" for="__search">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        </label>
+        <div class="md-search" data-md-component="search" role="dialog">
+  <label class="md-search__overlay" for="__search"></label>
+  <div class="md-search__inner" role="search">
+    <form class="md-search__form" name="search">
+      <input type="text" class="md-search__input" name="query" aria-label="Search" placeholder="Search" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" data-md-component="search-query" required>
+      <label class="md-search__icon md-icon" for="__search">
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11z"/></svg>
+      </label>
+      <nav class="md-search__options" aria-label="Search">
+        
+        <button type="reset" class="md-search__icon md-icon" title="Clear" aria-label="Clear" tabindex="-1">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
+        </button>
+      </nav>
+      
+        <div class="md-search__suggest" data-md-component="search-suggest"></div>
+      
+    </form>
+    <div class="md-search__output">
+      <div class="md-search__scrollwrap" tabindex="0" data-md-scrollfix>
+        <div class="md-search-result" data-md-component="search-result">
+          <div class="md-search-result__meta">
+            Initializing search
+          </div>
+          <ol class="md-search-result__list" role="presentation"></ol>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+      
+    
+    
+      <div class="md-header__source">
+        <a href="https://github.com/fission-systems/Fission" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    fission-systems/Fission
+  </div>
+</a>
+      </div>
+    
+  </nav>
+  
+</header>
+    
+    <div class="md-container" data-md-component="container">
+      
+      
+        
+          
+            
+<nav class="md-tabs" aria-label="Tabs" data-md-component="tabs">
+  <div class="md-grid">
+    <ul class="md-tabs__list">
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../.." class="md-tabs__link">
+        
+  
+  
+    
+  
+  Home
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../PROJECT_MAP/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Project Map
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../CLI/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  CLI Guide
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../architecture/ARCHITECTURE/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Architecture
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../BENCHMARK_FRESHBENCH/" class="md-tabs__link">
+          
+  
+  
+  Benchmarks
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../EVALUATION/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Evaluation
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../contributing/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Contributing
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../MALWARE_SAMPLE_POLICY/" class="md-tabs__link">
+          
+  
+  
+  Developer Policies
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../changelog/v0.7.0/" class="md-tabs__link">
+          
+  
+  
+  Release Notes
+
+        </a>
+      </li>
+    
+  
+
+      
+    </ul>
+  </div>
+</nav>
+          
+        
+      
+      <main class="md-main" data-md-component="main">
+        <div class="md-main__inner md-grid">
+          
+            
+              
+              <div class="md-sidebar md-sidebar--primary" data-md-component="sidebar" data-md-type="navigation" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+
+  
+
+
+<nav class="md-nav md-nav--primary md-nav--lifted" aria-label="Navigation" data-md-level="0">
+  <label class="md-nav__title" for="__drawer">
+    <a href="../.." title="Fission" class="md-nav__button md-logo" aria-label="Fission" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54"/></svg>
+
+    </a>
+    Fission
+  </label>
+  
+    <div class="md-nav__source">
+      <a href="https://github.com/fission-systems/Fission" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    fission-systems/Fission
+  </div>
+</a>
+    </div>
+  
+  <ul class="md-nav__list" data-md-scrollfix>
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../.." class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Home
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../PROJECT_MAP/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Project Map
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../CLI/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    CLI Guide
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../architecture/ARCHITECTURE/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Architecture
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+          
+        
+        <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_5" >
+        
+          
+          <label class="md-nav__link" for="__nav_5" id="__nav_5_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Benchmarks
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_5_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_5">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Benchmarks
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../BENCHMARK_FRESHBENCH/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    FreshBench
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../QUALITY_METRICS/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Quality metrics
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../EVALUATION/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Evaluation
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../contributing/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Contributing
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+          
+        
+        <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_8" >
+        
+          
+          <label class="md-nav__link" for="__nav_8" id="__nav_8_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Developer Policies
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_8_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_8">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Developer Policies
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../MALWARE_SAMPLE_POLICY/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Malware Sample Policy
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../VERSIONING/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Versioning
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../CI_RELEASE_GATES/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    CI and release gates
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../RELEASE/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Release
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../DISTRIBUTION/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Distribution channels
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+          
+        
+        <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_9" >
+        
+          
+          <label class="md-nav__link" for="__nav_9" id="__nav_9_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Release Notes
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_9_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_9">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Release Notes
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.7.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.7.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.6.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.6.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.5.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.5.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.4.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.4.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.3.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.3.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.2.3/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.2.3
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.2.2/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.2.2
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.2.1/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.2.1
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.2.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.2.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.1.9/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.9
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.1.8/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.8
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.1.7/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.7
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.1.6/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.6
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.1.5/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.5
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.1.4/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.4
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.1.3/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.3
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.1.2/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.2
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+  </ul>
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+            
+              
+              <div class="md-sidebar md-sidebar--secondary" data-md-component="sidebar" data-md-type="toc" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#method" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Method
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#what-the-concurrency-data-shows-and-what-it-does-not" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        What the concurrency data shows, and what it does not
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#maintainer-intervention-proxy" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Maintainer-intervention proxy
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#snapshot" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Snapshot
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Snapshot">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#action-required" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Action required
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+          
+          
+            <div class="md-content" data-md-component="content">
+              
+              <article class="md-content__inner md-typeset">
+                
+                  
+
+
+  
+  
+
+
+<h1 id="dev-infra-baseline-2026-11-24">Dev-infra baseline, 2026-11-24<a class="headerlink" href="#dev-infra-baseline-2026-11-24" title="Permanent link">&para;</a></h1>
+<p>This snapshot is taken before the following land, so their effect can be measured later with the same method:</p>
+<ul>
+<li><code>cargo xtask preflight</code></li>
+<li>the review policy</li>
+<li>the area labeler</li>
+<li>the daily flow report</li>
+<li>the org's move from GitHub Free to Team on 2026-11-24 at about 06:30 to 06:45Z.</li>
+</ul>
+<p>The upgrade moves the documented job concurrency limit from 20 to 60. That limit is not read here: the limits API needs <code>admin:org</code>, so both numbers are unverified. The concurrency table below is what actually ran at once.</p>
+<p><strong>Window:</strong> 2026-11-17 06:30Z to 2026-11-24 06:30Z, ending before the upgrade. The open-PR state is as of 2026-11-24T06:55Z, because GitHub keeps no history of it. Numbers: <code>2026-11-24-dev-infra-baseline.json</code>, from the script's <code>--json-out</code>. The collection made 781 GitHub API calls.</p>
+<p><strong>Comparing after the upgrade:</strong> once 24 to 48 hours of post-upgrade data exist, run the same method over the new window:</p>
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a>python3<span class="w"> </span>scripts/report/dev_metrics.py<span class="w"> </span>--runner-metrics<span class="w"> </span><span class="se">\</span>
+</span><span id="__span-0-2"><a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a><span class="w">  </span>--since<span class="w"> </span><span class="m">2026</span>-11-24T06:45:00Z<span class="w"> </span>--until<span class="w"> </span>&lt;now&gt;<span class="w"> </span><span class="se">\</span>
+</span><span id="__span-0-3"><a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a><span class="w">  </span>--compare<span class="w"> </span>docs/validation/2026-11-24-dev-infra-baseline.json
+</span></code></pre></div>
+<p>The workloads differ, so every time comes with its sample count (n, runs, jobs) and the workload in jobs per hour. Read a delta against those, not alone.</p>
+<h2 id="method">Method<a class="headerlink" href="#method" title="Permanent link">&para;</a></h2>
+<ul>
+<li><strong>Lead time:</strong> merged PRs that went through the merge queue. The split is:</li>
+<li>last push to required checks done: the earliest <code>pull_request</code> check suite on the head commit, to the last <code>Detect changes</code> or <code>CI Summary</code> completion before the last queue add;</li>
+<li>checks done to added to the queue;</li>
+<li>queue to merged (enqueue to merge).</li>
+</ul>
+<p>Only the two required checks count. The report-only base-vs-head job does not.
+- <strong>Approval to enqueue cannot be measured.</strong> No GitHub approvals are recorded (<code>required_approving_review_count</code> is 0). The proxy is "checks done to added to the queue". An auto-merge enabled before the checks finish counts as 0.
+- <strong>Merged without the queue:</strong> counted separately and left out of the lead time.
+  - The first queued merge was at 2026-11-22 13:16Z. 77 of the 78 unqueued merges predate it; #1010 (2026-11-23) went around the queue.
+  - Only 45 merges feed the lead-time split. A later window will be all-queue, so compare the queue-only rows.
+- <strong>CI failure rate:</strong> the required <code>CI Summary</code> job's conclusion per Fast Gate (<code>ci.yml</code>) run created in the window. The denominator is success plus failure. Cancelled runs, and runs with no <code>CI Summary</code>, are reported apart.
+- <strong>Merge-queue ejections:</strong> counted separately, as <code>RemovedFromMergeQueueEvent</code> with a reason other than <code>merged</code>.
+- <strong>Runners: the jobs of every workflow's runs created in the window.</strong> All workflows share the concurrency limit.
+  - Job queue is <code>started_at - created_at</code>; job run is <code>completed_at - started_at</code>. Skipped jobs are excluded.
+  - Run start is run <code>created_at</code> to its first job's <code>started_at</code>.
+- <strong>Peak concurrent jobs:</strong> a sweep over job start and completion times, per runner label.
+  - A completion sorts before a start at the same instant.
+  - Jobs shorter than 5 s are excluded, since skips get a runner for a moment.
+  - A job running across an hour counts in that hour.
+  - "all but macOS" is the Linux and Windows pool. macOS has its own, smaller limit.
+- <strong>Fast Gate only:</strong> runner minutes per merged PR, merge-group regenerations and duplicate cost.
+  - A <code>pull_request</code> run belongs to the PRs it lists, or to the merged PR whose head branch it ran on while that PR was open. The API drops the list once the branch is deleted.
+  - A <code>merge_group</code> run belongs to the PR in its <code>gh-readonly-queue/main/pr-N-*</code> branch.
+  - <strong>No group-size division.</strong> The queue (<code>max_entries_to_build: 4</code>, <code>max_entries_to_merge: 4</code>, ALLGREEN) builds one run per entry, so each run is charged to its own PR.
+  - <strong>Duplicate cost:</strong> the merge-group minutes of jobs whose name also ran in the PR's last <code>pull_request</code> run on its merged head.
+  - All of these are wall-clock job minutes, not billed minutes.</p>
+<h2 id="what-the-concurrency-data-shows-and-what-it-does-not">What the concurrency data shows, and what it does not<a class="headerlink" href="#what-the-concurrency-data-shows-and-what-it-does-not" title="Permanent link">&para;</a></h2>
+<ul>
+<li><strong>Plateaus at 20.</strong> Peak concurrent jobs sit at exactly 20 in many hours, for example six of the seven hours 2026-11-24 00 to 06Z and every hour 2026-11-21 13 to 17Z. That fits the Free plan's documented 20-job limit.</li>
+<li><strong>Peaks above 20 are unexplained.</strong> 2026-11-23 02 to 06Z peaks at 27 to 30, also on the Linux and Windows pool alone. That contradicts a hard 20-job limit, and nothing here explains it. Possible causes, none of them checked:</li>
+<li>jobs whose <code>started_at</code> is set before a runner is held;</li>
+<li>re-run attempts overlapping;</li>
+<li>a limit that is not what the documentation says.</li>
+<li><strong>Queue time follows the plateaus.</strong> Job queue p95 is about 5 to 6.5 minutes over the week, and the worst waits (18 to 21 minutes) are on 2026-11-24 05 to 06Z, just before the upgrade.</li>
+</ul>
+<h2 id="maintainer-intervention-proxy">Maintainer-intervention proxy<a class="headerlink" href="#maintainer-intervention-proxy" title="Permanent link">&para;</a></h2>
+<p>The API has no field for "a maintainer stepped in". The proxy counts events that need a person, or an agent acting for one, in PRs merged in the window or open at its end:</p>
+<table>
+<thead>
+<tr>
+<th>Signal</th>
+<th>What it captures</th>
+<th>What it misses</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>merge-main commits</td>
+<td>a two-parent commit titled <code>Merge branch 'main'</code> / <code>Merge remote-tracking branch 'origin/main'</code>: catching a PR up by hand</td>
+<td>rebases (see force pushes), catch-ups squashed away, differently titled "Update branch" commits</td>
+</tr>
+<tr>
+<td>force pushes</td>
+<td><code>HeadRefForcePushedEvent</code>: rebases, amended fixes</td>
+<td>why the push happened</td>
+</tr>
+<tr>
+<td>re-queues after an ejection</td>
+<td>a queue add after a non-merge removal</td>
+<td>a fix re-queued as a fresh PR</td>
+</tr>
+<tr>
+<td>workflow re-runs</td>
+<td>Fast Gate runs with <code>run_attempt &gt; 1</code></td>
+<td>re-runs of other workflows; pushes made only to retrigger CI</td>
+</tr>
+<tr>
+<td>queue adds by actor</td>
+<td>who pressed merge, by login</td>
+<td>human vs agent: both use the same account, so they cannot be told apart from the API</td>
+</tr>
+</tbody>
+</table>
+<p>It does not capture review time, local investigation, or any work that leaves no GitHub event.</p>
+<h2 id="snapshot">Snapshot<a class="headerlink" href="#snapshot" title="Permanent link">&para;</a></h2>
+<p>fission-systems/Fission. Open-PR state as of 2026-11-24T06:55Z.</p>
+<h3 id="action-required">Action required<a class="headerlink" href="#action-required" title="Permanent link">&para;</a></h3>
+<p><strong>Ready to enqueue</strong> (merge conditions met, not queued): <code>gh pr merge N --merge --match-head-commit &lt;reviewed_sha&gt;</code></p>
+<ul>
+<li>
+<h1 id="1073-testemulator-native-single-instruction-differential-against-the-sleigh-lift-x86-64-aarch64">1073 test(emulator): native single-instruction differential against the SLEIGH lift (x86-64 + AArch64)<a class="headerlink" href="#1073-testemulator-native-single-instruction-differential-against-the-sleigh-lift-x86-64-aarch64" title="Permanent link">&para;</a></h1>
+</li>
+<li>
+<h1 id="1096-quotient-wbcq-prototype-behavioural-quotients-of-p-code-slices-rfc-1093-p0p1">1096 quotient: WBCQ prototype -- behavioural quotients of P-code slices (RFC #1093, P0/P1)<a class="headerlink" href="#1096-quotient-wbcq-prototype-behavioural-quotients-of-p-code-slices-rfc-1093-p0p1" title="Permanent link">&para;</a></h1>
+</li>
+<li>
+<h1 id="1106-causal-csic-p0p1p2-counterfactual-runner-input-first-candidates-solver-backed-joint-search-rfc-1101-track-b">1106 causal: CSIC P0/P1/P2 -- counterfactual runner, input-first candidates, solver-backed joint search (RFC #1101 Track B)<a class="headerlink" href="#1106-causal-csic-p0p1p2-counterfactual-runner-input-first-candidates-solver-backed-joint-search-rfc-1101-track-b" title="Permanent link">&para;</a></h1>
+</li>
+<li>
+<h1 id="1285-fixnormalize-preserve-offsets-strides-and-structured-reads-in-memssa-and-rle">1285 fix(normalize): preserve offsets, strides, and structured reads in MemSSA and RLE<a class="headerlink" href="#1285-fixnormalize-preserve-offsets-strides-and-structured-reads-in-memssa-and-rle" title="Permanent link">&para;</a></h1>
+</li>
+<li>
+<h1 id="1292-fixnormalize-eliminate-nonenone-control-flow-leak-and-1-biteffect-bugs-in-double_precision-and-three_way">1292 fix(normalize): eliminate None==None, control-flow leak, and 1-bit/effect bugs in double_precision and three_way<a class="headerlink" href="#1292-fixnormalize-eliminate-nonenone-control-flow-leak-and-1-biteffect-bugs-in-double_precision-and-three_way" title="Permanent link">&para;</a></h1>
+</li>
+<li>
+<h1 id="1294-fixmidend-normalize-fix-constant-folding-cast-stripping-iblock-phi-and-subvar-flow-soundness-875">1294 fix(midend-normalize): fix constant folding, cast stripping, iblock phi, and subvar flow soundness (#875)<a class="headerlink" href="#1294-fixmidend-normalize-fix-constant-folding-cast-stripping-iblock-phi-and-subvar-flow-soundness-875" title="Permanent link">&para;</a></h1>
+</li>
+<li>
+<h1 id="1295-docs-adopt-correctness-first-implementation-and-validation-workflow-for-fission-10">1295 docs: adopt correctness-first implementation and validation workflow for Fission 1.0<a class="headerlink" href="#1295-docs-adopt-correctness-first-implementation-and-validation-workflow-for-fission-10" title="Permanent link">&para;</a></h1>
+</li>
+<li>
+<h1 id="1300-fixmidend-normalize-fix-soundness-bugs-across-cleanup-and-global_opt-passes-890">1300 fix(midend-normalize): fix soundness bugs across cleanup and global_opt passes (#890)<a class="headerlink" href="#1300-fixmidend-normalize-fix-soundness-bugs-across-cleanup-and-global_opt-passes-890" title="Permanent link">&para;</a></h1>
+</li>
+<li>
+<h1 id="1306-fixnormalize-resolve-soundness-bugs-in-copy_prop-sccp-post_assign-subflow-split_flow-loops_conds-and-rule_normalizer">1306 fix(normalize): resolve soundness bugs in copy_prop, sccp, post_assign, subflow, split_flow, loops_conds, and rule_normalizer<a class="headerlink" href="#1306-fixnormalize-resolve-soundness-bugs-in-copy_prop-sccp-post_assign-subflow-split_flow-loops_conds-and-rule_normalizer" title="Permanent link">&para;</a></h1>
+</li>
+</ul>
+<p><strong>Conflicting or more than 50 commits behind main</strong> (author):</p>
+<ul>
+<li>
+<h1 id="176-project-fission-a-unified-semantic-engine-conflicting">176 Project Fission: A Unified Semantic Engine (conflicting)<a class="headerlink" href="#176-project-fission-a-unified-semantic-engine-conflicting" title="Permanent link">&para;</a></h1>
+</li>
+<li>
+<h1 id="1045-fixdebug-windows-session-reads-the-thread-it-stopped-no-poll-error-while-frozen-141-behind">1045 fix(debug): Windows session reads the thread it stopped; no poll error while frozen (141 behind)<a class="headerlink" href="#1045-fixdebug-windows-session-reads-the-thread-it-stopped-no-poll-error-while-frozen-141-behind" title="Permanent link">&para;</a></h1>
+</li>
+<li>
+<h1 id="1073-testemulator-native-single-instruction-differential-against-the-sleigh-lift-x86-64-aarch64-62-behind">1073 test(emulator): native single-instruction differential against the SLEIGH lift (x86-64 + AArch64) (62 behind)<a class="headerlink" href="#1073-testemulator-native-single-instruction-differential-against-the-sleigh-lift-x86-64-aarch64-62-behind" title="Permanent link">&para;</a></h1>
+</li>
+<li>
+<h1 id="1099-structuring-opt-in-sailr-driver-fourth-candidate-141-behind">1099 structuring: opt-in SAILR driver (fourth candidate) (141 behind)<a class="headerlink" href="#1099-structuring-opt-in-sailr-driver-fourth-candidate-141-behind" title="Permanent link">&para;</a></h1>
+</li>
+</ul>
+<p><strong>Open more than 7 days</strong> (land, split or close):</p>
+<ul>
+<li>
+<h1 id="176-project-fission-a-unified-semantic-engine-55-d">176 Project Fission: A Unified Semantic Engine (55 d)<a class="headerlink" href="#176-project-fission-a-unified-semantic-engine-55-d" title="Permanent link">&para;</a></h1>
+</li>
+</ul>
+<h3 id="who-acts-next">Who acts next<a class="headerlink" href="#who-acts-next" title="Permanent link">&para;</a></h3>
+<table>
+<thead>
+<tr>
+<th>State</th>
+<th>Next actor</th>
+<th>PRs</th>
+<th>Oldest in state</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Queued</td>
+<td>merge queue</td>
+<td>11</td>
+<td>0.2 h</td>
+</tr>
+<tr>
+<td>Waiting for CI</td>
+<td>Actions</td>
+<td>7</td>
+<td>0.3 h</td>
+</tr>
+<tr>
+<td>Changes requested</td>
+<td>author</td>
+<td>0</td>
+<td>n/a</td>
+</tr>
+<tr>
+<td>Waiting for dependency</td>
+<td>the other PR</td>
+<td>4</td>
+<td>22.8 h</td>
+</tr>
+<tr>
+<td>Ready to enqueue</td>
+<td>merger</td>
+<td>9</td>
+<td>22.7 h</td>
+</tr>
+<tr>
+<td>Waiting for review</td>
+<td>reviewer</td>
+<td>0</td>
+<td>n/a</td>
+</tr>
+</tbody>
+</table>
+<details><summary>Queued (11)</summary>
+
+- #1094 structuring: a loop that exits from the middle of its body is a loop (0.0 h in state)
+- #1114 fix(emulator): support half-precision (2-byte) float varnodes (0.1 h in state)
+- #1115 fix(emulator): handle wide (>16-byte) integer shifts and ops in evaluator and JIT (0.1 h in state)
+- #1148 fix(sleigh): sign-extend AArch64 W-register byte/halfword loads to 32 bits (0.1 h in state)
+- #1156 fix(dynamic): overlay breakpoints, guard handles, rollback step-off, reset timeline (0.2 h in state)
+- #1169 fix(emulator): fix ET_EXEC relocation bias and sync Windows heap base (0.1 h in state)
+- #1202 fix(emulator): keep symbolic expressions through the interpreter's in-place ops and stores (0.1 h in state)
+- #1214 fix(sleigh): Thumb stmia Rn! writeback and Thumb-2 logical-op carry (0.1 h in state)
+- #1240 fix(structuring): validate and tombstone rotated loop bodies by sorted position (0.2 h in state)
+- #1299 chore: establish managed issue labels and correctness-first PR lifecycle (0.2 h in state)
+- #1301 ci: remove unnecessary Linux test dependency from CLI smoke critical path (0.2 h in state)
+
+</details>
+
+<details><summary>Waiting for CI (7)</summary>
+
+- #1116 fix(emulator): enforce ISA NaN propagation rules in float evaluation (0.3 h in state)
+- #1128 fix(emulator): implement SSE/MMX and AArch64 NEON vector userops (0.2 h in state)
+- #1302 fix(midend-normalize): fix arithmetic soundness, width, and overflow bugs across arith passes (#906) (0.1 h in state)
+- #1303 docs: defect intake needs a probe and an acceptance check (0.0 h in state)
+- #1304 docs: review policy by area and risk, with SHA-bound review records (0.0 h in state)
+- #1305 ci: label pull requests with area:* from changed paths (0.0 h in state)
+- #1307 release: draft notes from merged PRs and open the Release PR (0.0 h in state)
+
+</details>
+
+<details><summary>Waiting for dependency (4)</summary>
+
+- #1097 cli: `quotient` -- WBCQ behavioural quotients from the CLI (RFC #1093, P2) (22.8 h in state)
+- #1102 quotient: P3 evaluation -- obfuscated corpus, native ground truth, DecBench reach (RFC #1093) (18.9 h in state)
+- #1107 quotient: calls are effects, not refusals (WBCQ P4 step 1, RFC #1093) (15.3 h in state)
+- #1229 quotient: pointer fields are regions of their own (WBCQ P4 step 2, RFC #1093) (2.5 h in state)
+
+</details>
+
+<details><summary>Ready to enqueue (9)</summary>
+
+- #1073 test(emulator): native single-instruction differential against the SLEIGH lift (x86-64 + AArch64) (0.0 h in state)
+- #1096 quotient: WBCQ prototype -- behavioural quotients of P-code slices (RFC #1093, P0/P1) (22.7 h in state)
+- #1106 causal: CSIC P0/P1/P2 -- counterfactual runner, input-first candidates, solver-backed joint search (RFC #1101 Track B) (0.3 h in state)
+- #1285 fix(normalize): preserve offsets, strides, and structured reads in MemSSA and RLE (0.5 h in state)
+- #1292 fix(normalize): eliminate None==None, control-flow leak, and 1-bit/effect bugs in double_precision and three_way (0.5 h in state)
+- #1294 fix(midend-normalize): fix constant folding, cast stripping, iblock phi, and subvar flow soundness (#875) (0.0 h in state)
+- #1295 docs: adopt correctness-first implementation and validation workflow for Fission 1.0 (0.4 h in state)
+- #1300 fix(midend-normalize): fix soundness bugs across cleanup and global_opt passes (#890) (0.0 h in state)
+- #1306 fix(normalize): resolve soundness bugs in copy_prop, sccp, post_assign, subflow, split_flow, loops_conds, and rule_normalizer (0.0 h in state)
+
+</details>
+
+<h3 id="flow">Flow<a class="headerlink" href="#flow" title="Permanent link">&para;</a></h3>
+<table>
+<thead>
+<tr>
+<th>Lead time (h)</th>
+<th>p50</th>
+<th>p95</th>
+<th>max</th>
+<th>n</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>last push -&gt; required checks done</td>
+<td>0.2</td>
+<td>3.9</td>
+<td>12.7</td>
+<td>45</td>
+</tr>
+<tr>
+<td>checks done -&gt; added to merge queue</td>
+<td>0.9</td>
+<td>20.6</td>
+<td>22.8</td>
+<td>45</td>
+</tr>
+<tr>
+<td>queue -&gt; merged</td>
+<td>0.4</td>
+<td>0.7</td>
+<td>0.8</td>
+<td>45</td>
+</tr>
+<tr>
+<td>last push -&gt; merged</td>
+<td>2.2</td>
+<td>21.3</td>
+<td>23.6</td>
+<td>45</td>
+</tr>
+</tbody>
+</table>
+<p>Approval -&gt; enqueue cannot be measured: no approvals are recorded (no review is required), so "checks done -&gt; added to merge queue" is the proxy, and an auto-merge enabled before the checks finish counts as 0.
+- Merged: 123 (17.6/day, 0.73/hour, peak 13 in one hour). Not through the queue: 78; queued without required checks on head: 0.
+- Merge queue ejections: 7 {'failed_checks': 4, 'invalid_merge_commit': 3}; re-queued after an ejection: 6.
+- Required CI failure rate: pull_request 25.9 (79/305), merge_group 12.5 (8/64); cancelled runs not counted (0 + 0).
+- Issues: 231 opened, 54 closed; 190 open without a label.
+- Open PRs: 34 (3 draft), age p50 0.2 d, oldest 54.8 d.
+- Intervention proxy: 27 merge-main commits, 12 force pushes, 6 re-queues, 7 workflow re-runs; queue adds by {'sjkim1127': 58}.</p>
+<h3 id="runners-all-workflows">Runners (all workflows)<a class="headerlink" href="#runners-all-workflows" title="Permanent link">&para;</a></h3>
+<p>Runner minutes, regenerations and duplicate cost below are Fast Gate (ci.yml) only.</p>
+<table>
+<thead>
+<tr>
+<th>Event</th>
+<th>Runs</th>
+<th>Run start p50 / p95 / max (min)</th>
+<th>Jobs</th>
+<th>Jobs/hour</th>
+<th>Job queue p50 / p95 / max (min)</th>
+<th>Job run p50 / p95 (min)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>pull_request</td>
+<td>312</td>
+<td>0.1 / 4.4 / 13.7</td>
+<td>3342</td>
+<td>19.9</td>
+<td>0.0 / 5.1 / 21.2</td>
+<td>1.2 / 12.0</td>
+</tr>
+<tr>
+<td>merge_group</td>
+<td>64</td>
+<td>0.1 / 1.1 / 2.6</td>
+<td>680</td>
+<td>4.0</td>
+<td>0.1 / 6.5 / 18.7</td>
+<td>1.3 / 10.4</td>
+</tr>
+<tr>
+<td>push</td>
+<td>155</td>
+<td>0.1 / 6.1 / 9.7</td>
+<td>918</td>
+<td>5.5</td>
+<td>0.0 / 2.9 / 18.5</td>
+<td>1.1 / 8.5</td>
+</tr>
+</tbody>
+</table>
+<p>Peak concurrent jobs (jobs of at least 5 s; the plan's limit is not read from the API, which needs admin:org):</p>
+<table>
+<thead>
+<tr>
+<th>Runner label</th>
+<th>Peak</th>
+<th>Median hourly peak</th>
+<th>Hours</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>all</td>
+<td>30</td>
+<td>10</td>
+<td>93</td>
+</tr>
+<tr>
+<td>all but macOS</td>
+<td>30</td>
+<td>9</td>
+<td>93</td>
+</tr>
+<tr>
+<td>macos-15-intel</td>
+<td>3</td>
+<td>1</td>
+<td>6</td>
+</tr>
+<tr>
+<td>macos-latest</td>
+<td>5</td>
+<td>2</td>
+<td>51</td>
+</tr>
+<tr>
+<td>ubuntu-22.04</td>
+<td>3</td>
+<td>1</td>
+<td>22</td>
+</tr>
+<tr>
+<td>ubuntu-22.04-arm</td>
+<td>3</td>
+<td>1</td>
+<td>6</td>
+</tr>
+<tr>
+<td>ubuntu-24.04</td>
+<td>12</td>
+<td>3</td>
+<td>42</td>
+</tr>
+<tr>
+<td>ubuntu-24.04-arm</td>
+<td>1</td>
+<td>1</td>
+<td>5</td>
+</tr>
+<tr>
+<td>ubuntu-cca-77785908-7ef3-498a-9ae0-bbebb95125d3</td>
+<td>1</td>
+<td>1</td>
+<td>1</td>
+</tr>
+<tr>
+<td>ubuntu-latest</td>
+<td>21</td>
+<td>9</td>
+<td>89</td>
+</tr>
+<tr>
+<td>windows-latest</td>
+<td>5</td>
+<td>2</td>
+<td>33</td>
+</tr>
+</tbody>
+</table>
+<details><summary>Peak concurrent jobs per hour, all labels (UTC)</summary>
+
+| Hour | Peak |
+|---|---|
+| 2026-11-17 07:00 | 1 |
+| 2026-11-17 09:00 | 2 |
+| 2026-11-17 10:00 | 7 |
+| 2026-11-17 11:00 | 2 |
+| 2026-11-18 01:00 | 1 |
+| 2026-11-18 09:00 | 2 |
+| 2026-11-18 10:00 | 7 |
+| 2026-11-18 12:00 | 15 |
+| 2026-11-18 13:00 | 3 |
+| 2026-11-18 22:00 | 5 |
+| 2026-11-19 02:00 | 8 |
+| 2026-11-19 05:00 | 7 |
+| 2026-11-19 06:00 | 6 |
+| 2026-11-19 07:00 | 6 |
+| 2026-11-19 08:00 | 1 |
+| 2026-11-19 09:00 | 2 |
+| 2026-11-19 10:00 | 11 |
+| 2026-11-19 11:00 | 11 |
+| 2026-11-19 12:00 | 11 |
+| 2026-11-19 14:00 | 5 |
+| 2026-11-19 15:00 | 5 |
+| 2026-11-19 16:00 | 5 |
+| 2026-11-20 01:00 | 10 |
+| 2026-11-20 02:00 | 10 |
+| 2026-11-20 03:00 | 11 |
+| 2026-11-20 04:00 | 6 |
+| 2026-11-20 05:00 | 6 |
+| 2026-11-20 06:00 | 6 |
+| 2026-11-20 07:00 | 7 |
+| 2026-11-20 08:00 | 8 |
+| 2026-11-20 09:00 | 2 |
+| 2026-11-20 10:00 | 7 |
+| 2026-11-20 11:00 | 12 |
+| 2026-11-20 12:00 | 7 |
+| 2026-11-20 13:00 | 1 |
+| 2026-11-20 14:00 | 5 |
+| 2026-11-20 21:00 | 8 |
+| 2026-11-20 22:00 | 5 |
+| 2026-11-20 23:00 | 8 |
+| 2026-11-21 00:00 | 7 |
+| 2026-11-21 05:00 | 10 |
+| 2026-11-21 06:00 | 4 |
+| 2026-11-21 08:00 | 2 |
+| 2026-11-21 09:00 | 20 |
+| 2026-11-21 10:00 | 20 |
+| 2026-11-21 11:00 | 10 |
+| 2026-11-21 12:00 | 18 |
+| 2026-11-21 13:00 | 20 |
+| 2026-11-21 14:00 | 20 |
+| 2026-11-21 15:00 | 20 |
+| 2026-11-21 16:00 | 20 |
+| 2026-11-21 17:00 | 20 |
+| 2026-11-21 18:00 | 1 |
+| 2026-11-22 03:00 | 13 |
+| 2026-11-22 04:00 | 19 |
+| 2026-11-22 05:00 | 9 |
+| 2026-11-22 06:00 | 6 |
+| 2026-11-22 08:00 | 12 |
+| 2026-11-22 09:00 | 20 |
+| 2026-11-22 10:00 | 20 |
+| 2026-11-22 13:00 | 20 |
+| 2026-11-22 14:00 | 20 |
+| 2026-11-22 15:00 | 13 |
+| 2026-11-22 16:00 | 14 |
+| 2026-11-22 17:00 | 8 |
+| 2026-11-22 20:00 | 15 |
+| 2026-11-22 21:00 | 11 |
+| 2026-11-22 22:00 | 2 |
+| 2026-11-23 00:00 | 13 |
+| 2026-11-23 01:00 | 9 |
+| 2026-11-23 02:00 | 28 |
+| 2026-11-23 03:00 | 30 |
+| 2026-11-23 04:00 | 20 |
+| 2026-11-23 05:00 | 20 |
+| 2026-11-23 06:00 | 27 |
+| 2026-11-23 07:00 | 20 |
+| 2026-11-23 08:00 | 3 |
+| 2026-11-23 09:00 | 12 |
+| 2026-11-23 10:00 | 15 |
+| 2026-11-23 11:00 | 10 |
+| 2026-11-23 12:00 | 3 |
+| 2026-11-23 14:00 | 20 |
+| 2026-11-23 15:00 | 17 |
+| 2026-11-23 20:00 | 1 |
+| 2026-11-23 21:00 | 6 |
+| 2026-11-23 22:00 | 1 |
+| 2026-11-24 00:00 | 20 |
+| 2026-11-24 01:00 | 20 |
+| 2026-11-24 02:00 | 20 |
+| 2026-11-24 03:00 | 20 |
+| 2026-11-24 04:00 | 4 |
+| 2026-11-24 05:00 | 20 |
+| 2026-11-24 06:00 | 20 |
+
+</details>
+
+<ul>
+<li>Runner minutes per merged PR: p50 33.5, p95 332.6, mean 80.6.</li>
+<li>Merge-group regenerations (runs beyond the first per merged PR): 13; cancelled merge_group runs: 0.</li>
+<li>PR-vs-merge-group duplicate cost: 1310.4 runner-min; top jobs: Tests (Linux) / test (core) 290, Native fixture replay and Python port 258, Tests (Linux) / test (extras) 167, decomp-corpus / Binary fixtures (ubuntu-latest) 133, CLI Smoke (Linux · PE sample) / Smoke 80.</li>
+</ul>
+
+
+
+
+
+
+
+
+
+
+
+
+                
+              </article>
+            </div>
+          
+          
+<script>var target=document.getElementById(location.hash.slice(1));target&&target.name&&(target.checked=target.name.startsWith("__tabbed_"))</script>
+        </div>
+        
+          <button type="button" class="md-top md-icon" data-md-component="top" hidden>
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M13 20h-2V8l-5.5 5.5-1.42-1.42L12 4.16l7.92 7.92-1.42 1.42L13 8z"/></svg>
+  Back to top
+</button>
+        
+      </main>
+      
+        <footer class="md-footer">
+  
+  <div class="md-footer-meta md-typeset">
+    <div class="md-footer-meta__inner md-grid">
+      <div class="md-copyright">
+  
+  
+    Made with
+    <a href="https://squidfunk.github.io/mkdocs-material/" target="_blank" rel="noopener">
+      Material for MkDocs
+    </a>
+  
+</div>
+      
+    </div>
+  </div>
+</footer>
+      
+    </div>
+    <div class="md-dialog" data-md-component="dialog">
+      <div class="md-dialog__inner md-typeset"></div>
+    </div>
+    
+    
+    
+      
+      
+      <script id="__config" type="application/json">{"annotate": null, "base": "../..", "features": ["navigation.tabs", "navigation.sections", "navigation.expand", "navigation.top", "search.suggest", "search.highlight", "content.code.copy"], "search": "../../assets/javascripts/workers/search.2c215733.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": null}</script>
+    
+    
+      <script src="../../assets/javascripts/bundle.d7400e89.min.js"></script>
+      
+    
+  </body>
+</html>

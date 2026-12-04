@@ -17,7 +17,7 @@
       
       
       <link rel="icon" href="../../assets/images/favicon.png">
-      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.2">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.7.7">
     
     
       
@@ -25,10 +25,10 @@
       
     
     
-      <link rel="stylesheet" href="../../assets/stylesheets/main.57a0d79d.min.css">
+      <link rel="stylesheet" href="../../assets/stylesheets/main.ec1eaa64.min.css">
       
         
-        <link rel="stylesheet" href="../../assets/stylesheets/palette.fb2fffe2.min.css">
+        <link rel="stylesheet" href="../../assets/stylesheets/palette.ab4e12ef.min.css">
       
       
 
@@ -307,7 +307,7 @@
     
     
       <li class="md-tabs__item">
-        <a href="../../BENCHMARK_DECBENCH/" class="md-tabs__link">
+        <a href="../../BENCHMARK_FRESHBENCH/" class="md-tabs__link">
           
   
   
@@ -385,7 +385,7 @@
     
     
       <li class="md-tabs__item">
-        <a href="../../changelog/v0.4.0/" class="md-tabs__link">
+        <a href="../../changelog/v0.7.0/" class="md-tabs__link">
           
   
   
@@ -611,14 +611,14 @@
   
   
     <li class="md-nav__item">
-      <a href="../../BENCHMARK_DECBENCH/" class="md-nav__link">
+      <a href="../../BENCHMARK_FRESHBENCH/" class="md-nav__link">
         
   
   
   <span class="md-ellipsis">
     
   
-    DecBench
+    FreshBench
   
 
     
@@ -887,6 +887,34 @@
 
               
             
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../DISTRIBUTION/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Distribution channels
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
           </ul>
         </nav>
       
@@ -947,6 +975,90 @@
 
           </label>
           <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.7.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.7.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.6.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.6.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.5.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.5.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
             
               
                 
@@ -1473,11 +1585,11 @@
 <h1 id="decompiler-change-proposal-loop-carried-matrix-store-bindings">Decompiler Change Proposal: Loop-Carried Matrix Store Bindings<a class="headerlink" href="#decompiler-change-proposal-loop-carried-matrix-store-bindings" title="Permanent link">&para;</a></h1>
 <h2 id="1-baseline-row-anchor">1. Baseline Row Anchor<a class="headerlink" href="#1-baseline-row-anchor" title="Permanent link">&para;</a></h2>
 <ul>
-<li>Binary: <code>/Users/sjkim1127/fission-benchmark/corpus/dev/binaries/c/memory_layouts_gcc_O2.exe</code></li>
+<li>Binary: <code>~/fission-benchmark/corpus/dev/binaries/c/memory_layouts_gcc_O2.exe</code></li>
 <li>Function: <code>matrix_multiply</code></li>
 <li>Address: <code>0x140001570</code></li>
 <li>Corpus row or benchmark command:
-  <code>cd /Users/sjkim1127/fission-benchmark &amp;&amp; .venv/bin/python runner/runner.py --corpus dev --function matrix_multiply --decompilers fission,ghidra --run-mode local --no-resume --output results/issue77_baseline_matrix_multiply.json</code></li>
+  <code>cd ~/fission-benchmark &amp;&amp; .venv/bin/python runner/runner.py --corpus dev --function matrix_multiply --decompilers fission,ghidra --run-mode local --no-resume --output results/issue77_baseline_matrix_multiply.json</code></li>
 <li>Current output summary: raw p-code contains the correct indexed store and the correct XMM1 low-lane value, but NIR/HIR emits <code>*rbx = xmm1_da</code> and loses the <code>r9 * 4</code> output index.</li>
 <li>Semantic cases passed / total: GCC O2 <code>0/5</code>; across the nine focused Fission rows, <code>6/45</code> cases passed. Clang O0 is the only complete row (<code>5/5</code>).</li>
 <li>Failure category: GCC O2 <code>runtime_error</code> with an emitted <code>0/5</code> harness result; related variants include compile and runtime failures.</li>
@@ -1650,10 +1762,10 @@ back to the lane hardware name instead of the definition-scoped accumulator.</p>
     
       
       
-      <script id="__config" type="application/json">{"annotate": null, "base": "../..", "features": ["navigation.tabs", "navigation.sections", "navigation.expand", "navigation.top", "search.suggest", "search.highlight", "content.code.copy"], "search": "../../assets/javascripts/workers/search.a7633da7.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": null}</script>
+      <script id="__config" type="application/json">{"annotate": null, "base": "../..", "features": ["navigation.tabs", "navigation.sections", "navigation.expand", "navigation.top", "search.suggest", "search.highlight", "content.code.copy"], "search": "../../assets/javascripts/workers/search.2c215733.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": null}</script>
     
     
-      <script src="../../assets/javascripts/bundle.a5f9d56c.min.js"></script>
+      <script src="../../assets/javascripts/bundle.d7400e89.min.js"></script>
       
     
   </body>

@@ -14,14 +14,14 @@
         <link rel="prev" href="../CI_RELEASE_GATES/">
       
       
-        <link rel="next" href="../changelog/v0.4.0/">
+        <link rel="next" href="../DISTRIBUTION/">
       
       
         
       
       
       <link rel="icon" href="../assets/images/favicon.png">
-      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.2">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.7.7">
     
     
       
@@ -29,10 +29,10 @@
       
     
     
-      <link rel="stylesheet" href="../assets/stylesheets/main.57a0d79d.min.css">
+      <link rel="stylesheet" href="../assets/stylesheets/main.ec1eaa64.min.css">
       
         
-        <link rel="stylesheet" href="../assets/stylesheets/palette.fb2fffe2.min.css">
+        <link rel="stylesheet" href="../assets/stylesheets/palette.ab4e12ef.min.css">
       
       
 
@@ -311,7 +311,7 @@
     
     
       <li class="md-tabs__item">
-        <a href="../BENCHMARK_DECBENCH/" class="md-tabs__link">
+        <a href="../BENCHMARK_FRESHBENCH/" class="md-tabs__link">
           
   
   
@@ -391,7 +391,7 @@
     
     
       <li class="md-tabs__item">
-        <a href="../changelog/v0.4.0/" class="md-tabs__link">
+        <a href="../changelog/v0.7.0/" class="md-tabs__link">
           
   
   
@@ -617,14 +617,14 @@
   
   
     <li class="md-nav__item">
-      <a href="../BENCHMARK_DECBENCH/" class="md-nav__link">
+      <a href="../BENCHMARK_FRESHBENCH/" class="md-nav__link">
         
   
   
   <span class="md-ellipsis">
     
   
-    DecBench
+    FreshBench
   
 
     
@@ -935,10 +935,10 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
-  <a href="#1-select-and-verify-the-candidate" class="md-nav__link">
+  <a href="#1-prepare-review-and-merge-the-release-pr" class="md-nav__link">
     <span class="md-ellipsis">
       
-        1. Select and verify the candidate
+        1. Prepare, review and merge the Release PR
       
     </span>
   </a>
@@ -982,6 +982,34 @@
   
 </nav>
       
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../DISTRIBUTION/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Distribution channels
+  
+
+    
+  </span>
+  
+  
+
+      </a>
     </li>
   
 
@@ -1047,6 +1075,90 @@
 
           </label>
           <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../changelog/v0.7.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.7.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../changelog/v0.6.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.6.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../changelog/v0.5.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.5.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
             
               
                 
@@ -1474,10 +1586,10 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
-  <a href="#1-select-and-verify-the-candidate" class="md-nav__link">
+  <a href="#1-prepare-review-and-merge-the-release-pr" class="md-nav__link">
     <span class="md-ellipsis">
       
-        1. Select and verify the candidate
+        1. Prepare, review and merge the Release PR
       
     </span>
   </a>
@@ -1543,21 +1655,23 @@ repository setup. The <a href="https://github.com/fission-systems/Fission/blob/m
 checks the candidate, calls <a href="https://github.com/fission-systems/Fission/blob/main/.github/workflows/release-e2e.yml">release E2E</a>
 and <a href="https://github.com/fission-systems/Fission/blob/main/.github/workflows/cd.yml">package verification</a>, and publishes the
 verified artifacts.</p>
-<h2 id="1-select-and-verify-the-candidate">1. Select and verify the candidate<a class="headerlink" href="#1-select-and-verify-the-candidate" title="Permanent link">&para;</a></h2>
-<ul>
-<li>Choose the version following <a href="../VERSIONING/">Versioning</a>. Summarize visible
-  changes, compatibility changes and known issues in the release notes.</li>
-<li>Choose an exact commit already included in <code>main</code>. Confirm a successful
-  Fast Gate run from a push to <code>main</code> (L0) and a successful scheduled or
-  manually dispatched Heavy run (L1) on that SHA.</li>
-<li>Dispatch from <code>main</code> with that SHA and version tag.</li>
-</ul>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a>gh<span class="w"> </span>workflow<span class="w"> </span>run<span class="w"> </span><span class="s2">"Release Tag (CI green)"</span><span class="w"> </span>--ref<span class="w"> </span>main<span class="w"> </span>-f<span class="w"> </span><span class="nv">tag</span><span class="o">=</span>vX.Y.Z<span class="w"> </span>-f<span class="w"> </span><span class="nv">ref</span><span class="o">=</span>&lt;candidate-sha&gt;
+<h2 id="1-prepare-review-and-merge-the-release-pr">1. Prepare, review and merge the Release PR<a class="headerlink" href="#1-prepare-review-and-merge-the-release-pr" title="Permanent link">&para;</a></h2>
+<p>Follow the <a href="../CI_RELEASE_GATES/#release-process">release process</a>:</p>
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a>gh<span class="w"> </span>workflow<span class="w"> </span>run<span class="w"> </span><span class="s2">"Prepare Release PR"</span><span class="w"> </span>--ref<span class="w"> </span>main<span class="w"> </span>-f<span class="w"> </span><span class="nv">version</span><span class="o">=</span>vX.Y.Z
 </span></code></pre></div>
-<p>A SemVer tag pushed directly triggers the same gates. In the dispatch path the
-workflow creates the tag only after release E2E (L2) and all package checks
-(L3) succeed. Retry a failed publication with the same SHA and tag. The
-workflow refuses to overwrite published releases.</p>
+<p>Choose the version following <a href="../VERSIONING/">Versioning</a>. The workflow
+bumps the version, drafts <code>docs/changelog/vX.Y.Z.md</code> from the merged PRs and
+opens <code>release: vX.Y.Z</code>. Review the notes, fill every <code>TODO(release)</code> block
+(the benchmark table and, when no issue is labelled, the known
+limitations), and merge it. Then confirm a Fast Gate main push run (L0) and
+dispatch Heavy (L1) on the merge commit, and dispatch the tag:</p>
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-1-1"><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a>gh<span class="w"> </span>workflow<span class="w"> </span>run<span class="w"> </span><span class="s2">"Release Tag (CI green)"</span><span class="w"> </span>--ref<span class="w"> </span>main<span class="w"> </span>-f<span class="w"> </span><span class="nv">ref</span><span class="o">=</span>&lt;merge-sha&gt;
+</span></code></pre></div>
+<p>The tag defaults to the version the Release PR recorded. The workflow
+refuses a commit that is not the Release PR's merge on top of its candidate,
+and notes with an unfilled block. It creates the tag only after release E2E
+(L2) and all package checks (L3) succeed. Retry a failed publication with the
+same SHA. The workflow refuses to overwrite published releases.</p>
 <h2 id="2-check-the-packages">2. Check the packages<a class="headerlink" href="#2-check-the-packages" title="Permanent link">&para;</a></h2>
 <table>
 <thead>
@@ -1601,17 +1715,22 @@ that changes relevant packaging paths rehearses the same matrix and uploads
 candidate artifacts to Actions. The release workflow publishes those exact
 verified bytes from its own candidate run.</p>
 <p>Local package smoke on Apple Silicon:</p>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-1-1"><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a>cargo<span class="w"> </span>build<span class="w"> </span>-p<span class="w"> </span>fission-cli<span class="w"> </span>--locked<span class="w"> </span>--release
-</span><span id="__span-1-2"><a id="__codelineno-1-2" name="__codelineno-1-2" href="#__codelineno-1-2"></a>scripts/release/package.sh<span class="w"> </span>binary<span class="w"> </span>aarch64-apple-darwin<span class="w"> </span>target/release/fission_cli<span class="w"> </span>dist
-</span><span id="__span-1-3"><a id="__codelineno-1-3" name="__codelineno-1-3" href="#__codelineno-1-3"></a>scripts/release/smoke_package.sh<span class="w"> </span>dist/fission-aarch64-apple-darwin.tar.gz<span class="w"> </span><span class="se">\</span>
-</span><span id="__span-1-4"><a id="__codelineno-1-4" name="__codelineno-1-4" href="#__codelineno-1-4"></a><span class="w">  </span>crates/fission-sleigh/testdata/a64_csel_select.so
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-2-1"><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a>cargo<span class="w"> </span>build<span class="w"> </span>-p<span class="w"> </span>fission-cli<span class="w"> </span>--locked<span class="w"> </span>--release
+</span><span id="__span-2-2"><a id="__codelineno-2-2" name="__codelineno-2-2" href="#__codelineno-2-2"></a>scripts/release/package.sh<span class="w"> </span>binary<span class="w"> </span>aarch64-apple-darwin<span class="w"> </span>target/release/fission_cli<span class="w"> </span>dist
+</span><span id="__span-2-3"><a id="__codelineno-2-3" name="__codelineno-2-3" href="#__codelineno-2-3"></a>scripts/release/smoke_package.sh<span class="w"> </span>dist/fission-aarch64-apple-darwin.tar.gz<span class="w"> </span><span class="se">\</span>
+</span><span id="__span-2-4"><a id="__codelineno-2-4" name="__codelineno-2-4" href="#__codelineno-2-4"></a><span class="w">  </span>crates/fission-sleigh/testdata/a64_csel_select.so
 </span></code></pre></div>
 <p>For a manual spot check, use the Windows x64 fixture in the
 <a href="../EVALUATION/">external evaluation guide</a>.</p>
 <h2 id="3-verify-the-release-attachments">3. Verify the release attachments<a class="headerlink" href="#3-verify-the-release-attachments" title="Permanent link">&para;</a></h2>
 <ul>
-<li>Five <code>fission-&lt;target&gt;.tar.gz</code> archives (<code>.zip</code> on Windows), each with
+<li>Six <code>fission-&lt;target&gt;.tar.gz</code> archives (<code>.zip</code> on Windows), each with
   <code>bin/fission_cli</code> (<code>fission_cli.exe</code> on Windows) and <code>share/fission/</code>.</li>
+<li><code>fission-cli_{amd64,arm64}.deb</code>, <code>fission-cli.{x86_64,aarch64}.rpm</code> and the
+  AUR <code>fission-cli-bin.PKGBUILD</code> / <code>.SRCINFO</code>, the Scoop manifest
+  <code>fission-cli.scoop.json</code> and the three <code>FissionSystems.FissionCli*.yaml</code>
+  winget manifests; see
+  <a href="../DISTRIBUTION/">Distribution channels</a>.</li>
 <li><code>fission-resources.tar.gz</code> for installs that need a separate resource bundle.</li>
 <li><code>fission-cli.rb</code> for the
   <a href="https://github.com/fission-systems/homebrew-tap">Homebrew tap</a>.</li>
@@ -1623,10 +1742,11 @@ verified bytes from its own candidate run.</p>
 creates or updates the draft, downloads the attachments and checks them before
 publication.</p>
 <h2 id="4-attach-quality-evidence-when-claiming-an-improvement">4. Attach quality evidence when claiming an improvement<a class="headerlink" href="#4-attach-quality-evidence-when-claiming-an-improvement" title="Permanent link">&para;</a></h2>
-<p>Link cache-disabled before/after full sweeps on matching rows, dataset revision
-and scorer. Report output changes, failure transitions, GED perfect count and
-total distance, and type results. Follow the
-<a href="../BENCHMARK_DECBENCH/">DecBench evidence rules</a>.</p>
+<p>Link before/after full FreshBench M1 runs with the same corpus id and scorer
+(<code>freshbench sweep diff</code> refuses runs scored by different scorers). Report
+output changes, failure transitions, GED perfect count next to distance, and
+type results. Follow the
+<a href="../BENCHMARK_FRESHBENCH/">FreshBench evidence rules</a>.</p>
 
 
 
@@ -1682,10 +1802,10 @@ total distance, and type results. Follow the
     
       
       
-      <script id="__config" type="application/json">{"annotate": null, "base": "..", "features": ["navigation.tabs", "navigation.sections", "navigation.expand", "navigation.top", "search.suggest", "search.highlight", "content.code.copy"], "search": "../assets/javascripts/workers/search.a7633da7.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": null}</script>
+      <script id="__config" type="application/json">{"annotate": null, "base": "..", "features": ["navigation.tabs", "navigation.sections", "navigation.expand", "navigation.top", "search.suggest", "search.highlight", "content.code.copy"], "search": "../assets/javascripts/workers/search.2c215733.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": null}</script>
     
     
-      <script src="../assets/javascripts/bundle.a5f9d56c.min.js"></script>
+      <script src="../assets/javascripts/bundle.d7400e89.min.js"></script>
       
     
   </body>

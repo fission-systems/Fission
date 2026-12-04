@@ -17,7 +17,7 @@
       
       
       <link rel="icon" href="../../assets/images/favicon.png">
-      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.2">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.7.7">
     
     
       
@@ -25,10 +25,10 @@
       
     
     
-      <link rel="stylesheet" href="../../assets/stylesheets/main.57a0d79d.min.css">
+      <link rel="stylesheet" href="../../assets/stylesheets/main.ec1eaa64.min.css">
       
         
-        <link rel="stylesheet" href="../../assets/stylesheets/palette.fb2fffe2.min.css">
+        <link rel="stylesheet" href="../../assets/stylesheets/palette.ab4e12ef.min.css">
       
       
 
@@ -307,7 +307,7 @@
     
     
       <li class="md-tabs__item">
-        <a href="../../BENCHMARK_DECBENCH/" class="md-tabs__link">
+        <a href="../../BENCHMARK_FRESHBENCH/" class="md-tabs__link">
           
   
   
@@ -385,7 +385,7 @@
     
     
       <li class="md-tabs__item">
-        <a href="../../changelog/v0.4.0/" class="md-tabs__link">
+        <a href="../../changelog/v0.7.0/" class="md-tabs__link">
           
   
   
@@ -611,14 +611,14 @@
   
   
     <li class="md-nav__item">
-      <a href="../../BENCHMARK_DECBENCH/" class="md-nav__link">
+      <a href="../../BENCHMARK_FRESHBENCH/" class="md-nav__link">
         
   
   
   <span class="md-ellipsis">
     
   
-    DecBench
+    FreshBench
   
 
     
@@ -887,6 +887,34 @@
 
               
             
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../DISTRIBUTION/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Distribution channels
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
           </ul>
         </nav>
       
@@ -947,6 +975,90 @@
 
           </label>
           <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.7.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.7.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.6.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.6.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.5.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.5.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
             
               
                 
@@ -1705,8 +1817,8 @@ that was read as a machine address.</p>
 <li><strong>Every cell loads and decompiles without a hard failure.</strong> None of the
   "unmeasured" cells is broken at the container level.</li>
 <li><strong>x86-64, x86-32, ARM32 and PPC64 (ELF), and PE x64/x86, are clean</strong> on this
-  probe. ELF x86-64, x86-32, ARM and PE x64 are also the cells DecBench or the
-  checked-in samples cover.</li>
+  probe. x86-64, x86-32, ARM32 and AArch64 are also the architectures the
+  FreshBench M1 corpus covers; PE x64 is covered by the checked-in samples.</li>
 <li><strong>AArch64, MIPS and PE ARM64 had a real defect, fixed in #842.</strong> The
   tiny-address calls came from one cause: an instruction-internal conditional
   (AArch64 <code>csel</code>, <code>cinc</code>, <code>cset</code>; MIPS equivalents) lifted to a <code>CBranch</code> whose
@@ -1747,10 +1859,13 @@ each platform's native compiler; "returns code" includes wrong code (the AArch64
 </tr>
 <tr>
 <td><strong>Best effort (documented, not promised)</strong></td>
-<td>ELF AArch64, MIPS, PPC32/64, RISC-V; PE ARM64; Mach-O x86-64, arm64; NE, a.out, Intel HEX, Motorola HEX</td>
+<td>ELF AArch64, MIPS, PPC32/64, RISC-V; PE ARM64; Mach-O x86-64, arm64; Intel HEX, Motorola S-record (with <code>--language</code>)</td>
 </tr>
 </tbody>
 </table>
+<p>NE and a.out were listed here before 2026-11-26, but neither loads: both
+parse their header and then fail with <code>LoadSpecNotFound</code>
+(<code>docs/architecture/LOADER_FORMAT_COVERAGE.md</code>).</p>
 <p>AArch64 is the first candidate for "promised": the <code>csel</code> defect is fixed
 (#842), what is left is the <code>x0</code> parameter/counter naming above, and the probe
 cannot yet say how many other functions share it. It is the most common non-x86
@@ -1853,10 +1968,10 @@ support matrix above and has a reproduction.</p>
     
       
       
-      <script id="__config" type="application/json">{"annotate": null, "base": "../..", "features": ["navigation.tabs", "navigation.sections", "navigation.expand", "navigation.top", "search.suggest", "search.highlight", "content.code.copy"], "search": "../../assets/javascripts/workers/search.a7633da7.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": null}</script>
+      <script id="__config" type="application/json">{"annotate": null, "base": "../..", "features": ["navigation.tabs", "navigation.sections", "navigation.expand", "navigation.top", "search.suggest", "search.highlight", "content.code.copy"], "search": "../../assets/javascripts/workers/search.2c215733.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": null}</script>
     
     
-      <script src="../../assets/javascripts/bundle.a5f9d56c.min.js"></script>
+      <script src="../../assets/javascripts/bundle.d7400e89.min.js"></script>
       
     
   </body>

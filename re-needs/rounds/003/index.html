@@ -1,0 +1,4439 @@
+
+<!doctype html>
+<html lang="en" class="no-js">
+  <head>
+    
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width,initial-scale=1">
+      
+        <meta name="description" content="A cross-platform, Rust-powered reverse engineering and decompilation framework.">
+      
+      
+      
+      
+      
+      
+        
+      
+      
+      <link rel="icon" href="../../../assets/images/favicon.png">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.7.7">
+    
+    
+      
+        <title>RE-friction round 3 - Fission</title>
+      
+    
+    
+      <link rel="stylesheet" href="../../../assets/stylesheets/main.ec1eaa64.min.css">
+      
+        
+        <link rel="stylesheet" href="../../../assets/stylesheets/palette.ab4e12ef.min.css">
+      
+      
+
+
+    
+    
+      
+    
+    
+      
+        
+        
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+        <link rel="stylesheet" href="https://fonts.googleapis.com/css?family=Roboto:300,300i,400,400i,700,700i%7CRoboto+Mono:400,400i,700,700i&display=fallback">
+        <style>:root{--md-text-font:"Roboto";--md-code-font:"Roboto Mono"}</style>
+      
+    
+    
+    <script>__md_scope=new URL("../../..",location),__md_hash=e=>[...e].reduce(((e,_)=>(e<<5)-e+_.charCodeAt(0)),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    
+      
+
+    
+    
+  </head>
+  
+  
+    
+    
+      
+    
+    
+    
+    
+    <body dir="ltr" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo">
+  
+    
+    <input class="md-toggle" data-md-toggle="drawer" type="checkbox" id="__drawer" autocomplete="off">
+    <input class="md-toggle" data-md-toggle="search" type="checkbox" id="__search" autocomplete="off">
+    <label class="md-overlay" for="__drawer"></label>
+    <div data-md-component="skip">
+      
+        
+        <a href="#re-friction-round-3" class="md-skip">
+          Skip to content
+        </a>
+      
+    </div>
+    <div data-md-component="announce">
+      
+    </div>
+    
+    
+      
+
+<header class="md-header" data-md-component="header">
+  <nav class="md-header__inner md-grid" aria-label="Header">
+    <a href="../../.." title="Fission" class="md-header__button md-logo" aria-label="Fission" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54"/></svg>
+
+    </a>
+    <label class="md-header__button md-icon" for="__drawer">
+      
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M3 6h18v2H3zm0 5h18v2H3zm0 5h18v2H3z"/></svg>
+    </label>
+    <div class="md-header__title" data-md-component="header-title">
+      <div class="md-header__ellipsis">
+        <div class="md-header__topic">
+          <span class="md-ellipsis">
+            Fission
+          </span>
+        </div>
+        <div class="md-header__topic" data-md-component="header-topic">
+          <span class="md-ellipsis">
+            
+              RE-friction round 3
+            
+          </span>
+        </div>
+      </div>
+    </div>
+    
+      
+        <form class="md-header__option" data-md-component="palette">
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme)" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="Switch to light mode"  type="radio" name="__palette" id="__palette_0">
+    
+      <label class="md-header__button md-icon" title="Switch to light mode" for="__palette_1" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="m14.3 16-.7-2h-3.2l-.7 2H7.8L11 7h2l3.2 9zM20 8.69V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12zm-9.15 3.96h2.3L12 9z"/></svg>
+      </label>
+    
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: light)" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="Switch to dark mode"  type="radio" name="__palette" id="__palette_1">
+    
+      <label class="md-header__button md-icon" title="Switch to dark mode" for="__palette_2" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a4 4 0 0 0-4 4 4 4 0 0 0 4 4 4 4 0 0 0 4-4 4 4 0 0 0-4-4m0 10a6 6 0 0 1-6-6 6 6 0 0 1 6-6 6 6 0 0 1 6 6 6 6 0 0 1-6 6m8-9.31V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12z"/></svg>
+      </label>
+    
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: dark)" data-md-color-scheme="slate" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="Switch to system preference"  type="radio" name="__palette" id="__palette_2">
+    
+      <label class="md-header__button md-icon" title="Switch to system preference" for="__palette_0" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 18c-.89 0-1.74-.2-2.5-.55C11.56 16.5 13 14.42 13 12s-1.44-4.5-3.5-5.45C10.26 6.2 11.11 6 12 6a6 6 0 0 1 6 6 6 6 0 0 1-6 6m8-9.31V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12z"/></svg>
+      </label>
+    
+  
+</form>
+      
+    
+    
+      <script>var palette=__md_get("__palette");if(palette&&palette.color){if("(prefers-color-scheme)"===palette.color.media){var media=matchMedia("(prefers-color-scheme: light)"),input=document.querySelector(media.matches?"[data-md-color-media='(prefers-color-scheme: light)']":"[data-md-color-media='(prefers-color-scheme: dark)']");palette.color.media=input.getAttribute("data-md-color-media"),palette.color.scheme=input.getAttribute("data-md-color-scheme"),palette.color.primary=input.getAttribute("data-md-color-primary"),palette.color.accent=input.getAttribute("data-md-color-accent")}for(var[key,value]of Object.entries(palette.color))document.body.setAttribute("data-md-color-"+key,value)}</script>
+    
+    
+    
+      
+      
+        <label class="md-header__button md-icon" for="__search">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        </label>
+        <div class="md-search" data-md-component="search" role="dialog">
+  <label class="md-search__overlay" for="__search"></label>
+  <div class="md-search__inner" role="search">
+    <form class="md-search__form" name="search">
+      <input type="text" class="md-search__input" name="query" aria-label="Search" placeholder="Search" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" data-md-component="search-query" required>
+      <label class="md-search__icon md-icon" for="__search">
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11z"/></svg>
+      </label>
+      <nav class="md-search__options" aria-label="Search">
+        
+        <button type="reset" class="md-search__icon md-icon" title="Clear" aria-label="Clear" tabindex="-1">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
+        </button>
+      </nav>
+      
+        <div class="md-search__suggest" data-md-component="search-suggest"></div>
+      
+    </form>
+    <div class="md-search__output">
+      <div class="md-search__scrollwrap" tabindex="0" data-md-scrollfix>
+        <div class="md-search-result" data-md-component="search-result">
+          <div class="md-search-result__meta">
+            Initializing search
+          </div>
+          <ol class="md-search-result__list" role="presentation"></ol>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+      
+    
+    
+      <div class="md-header__source">
+        <a href="https://github.com/fission-systems/Fission" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    fission-systems/Fission
+  </div>
+</a>
+      </div>
+    
+  </nav>
+  
+</header>
+    
+    <div class="md-container" data-md-component="container">
+      
+      
+        
+          
+            
+<nav class="md-tabs" aria-label="Tabs" data-md-component="tabs">
+  <div class="md-grid">
+    <ul class="md-tabs__list">
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../.." class="md-tabs__link">
+        
+  
+  
+    
+  
+  Home
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../../PROJECT_MAP/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Project Map
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../../CLI/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  CLI Guide
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../../architecture/ARCHITECTURE/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Architecture
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../../BENCHMARK_FRESHBENCH/" class="md-tabs__link">
+          
+  
+  
+  Benchmarks
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../../EVALUATION/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Evaluation
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../../contributing/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Contributing
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../../MALWARE_SAMPLE_POLICY/" class="md-tabs__link">
+          
+  
+  
+  Developer Policies
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../../changelog/v0.7.0/" class="md-tabs__link">
+          
+  
+  
+  Release Notes
+
+        </a>
+      </li>
+    
+  
+
+      
+    </ul>
+  </div>
+</nav>
+          
+        
+      
+      <main class="md-main" data-md-component="main">
+        <div class="md-main__inner md-grid">
+          
+            
+              
+              <div class="md-sidebar md-sidebar--primary" data-md-component="sidebar" data-md-type="navigation" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+
+  
+
+
+<nav class="md-nav md-nav--primary md-nav--lifted" aria-label="Navigation" data-md-level="0">
+  <label class="md-nav__title" for="__drawer">
+    <a href="../../.." title="Fission" class="md-nav__button md-logo" aria-label="Fission" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54"/></svg>
+
+    </a>
+    Fission
+  </label>
+  
+    <div class="md-nav__source">
+      <a href="https://github.com/fission-systems/Fission" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    fission-systems/Fission
+  </div>
+</a>
+    </div>
+  
+  <ul class="md-nav__list" data-md-scrollfix>
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../.." class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Home
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../PROJECT_MAP/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Project Map
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../CLI/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    CLI Guide
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../architecture/ARCHITECTURE/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Architecture
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+          
+        
+        <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_5" >
+        
+          
+          <label class="md-nav__link" for="__nav_5" id="__nav_5_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Benchmarks
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_5_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_5">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Benchmarks
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../BENCHMARK_FRESHBENCH/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    FreshBench
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../QUALITY_METRICS/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Quality metrics
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../EVALUATION/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Evaluation
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../contributing/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Contributing
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+          
+        
+        <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_8" >
+        
+          
+          <label class="md-nav__link" for="__nav_8" id="__nav_8_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Developer Policies
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_8_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_8">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Developer Policies
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../MALWARE_SAMPLE_POLICY/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Malware Sample Policy
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../VERSIONING/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Versioning
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../CI_RELEASE_GATES/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    CI and release gates
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../RELEASE/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Release
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../DISTRIBUTION/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Distribution channels
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+          
+        
+        <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_9" >
+        
+          
+          <label class="md-nav__link" for="__nav_9" id="__nav_9_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Release Notes
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_9_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_9">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Release Notes
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../changelog/v0.7.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.7.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../changelog/v0.6.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.6.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../changelog/v0.5.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.5.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../changelog/v0.4.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.4.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../changelog/v0.3.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.3.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../changelog/v0.2.3/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.2.3
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../changelog/v0.2.2/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.2.2
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../changelog/v0.2.1/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.2.1
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../changelog/v0.2.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.2.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../changelog/v0.1.9/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.9
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../changelog/v0.1.8/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.8
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../changelog/v0.1.7/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.7
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../changelog/v0.1.6/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.6
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../changelog/v0.1.5/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.5
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../changelog/v0.1.4/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.4
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../changelog/v0.1.3/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.3
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../changelog/v0.1.2/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.2
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+  </ul>
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+            
+              
+              <div class="md-sidebar md-sidebar--secondary" data-md-component="sidebar" data-md-type="toc" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#testers" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Testers
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#gate" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Gate
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#observations" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Observations
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+          
+          
+            <div class="md-content" data-md-component="content">
+              
+              <article class="md-content__inner md-typeset">
+                
+                  
+
+
+  
+  
+
+
+<h1 id="re-friction-round-3">RE-friction round 3<a class="headerlink" href="#re-friction-round-3" title="Permanent link">&para;</a></h1>
+<p>Gated on <code>e8e36012b6ac</code> (fission_cli sha256 <code>97f23b034a7d</code>).</p>
+<h2 id="testers">Testers<a class="headerlink" href="#testers" title="Permanent link">&para;</a></h2>
+<table>
+<thead>
+<tr>
+<th>target</th>
+<th>model</th>
+<th>outcome</th>
+<th>grade</th>
+<th>cost (USD)</th>
+<th>turns</th>
+<th>wall (s)</th>
+<th>fission calls</th>
+<th>refused</th>
+<th>reports</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>crc_gate.O0.aarch64</td>
+<td>claude-haiku-5-5</td>
+<td>solved</td>
+<td>emulator-accepts</td>
+<td>0.0122</td>
+<td>18</td>
+<td>123.4</td>
+<td>22</td>
+<td>0</td>
+<td>3</td>
+</tr>
+<tr>
+<td>crc_gate.O0.x86_64</td>
+<td>claude-haiku-5-5</td>
+<td>solved</td>
+<td>emulator-accepts</td>
+<td>0.0164</td>
+<td>34</td>
+<td>115.0</td>
+<td>25</td>
+<td>0</td>
+<td>4</td>
+</tr>
+<tr>
+<td>crc_gate.O2.x86_64</td>
+<td>claude-haiku-5-5</td>
+<td>—</td>
+<td>no-report</td>
+<td>0.0857</td>
+<td>76</td>
+<td>713.4</td>
+<td>169</td>
+<td>1</td>
+<td>3</td>
+</tr>
+<tr>
+<td>crc_gate.Os.aarch64</td>
+<td>claude-haiku-5-5</td>
+<td>solved</td>
+<td>emulator-accepts</td>
+<td>0.0166</td>
+<td>30</td>
+<td>135.7</td>
+<td>27</td>
+<td>0</td>
+<td>4</td>
+</tr>
+<tr>
+<td>crc_gate.Os.x86_64</td>
+<td>claude-haiku-5-5</td>
+<td>solved</td>
+<td>emulator-accepts</td>
+<td>0.0113</td>
+<td>17</td>
+<td>97.9</td>
+<td>7</td>
+<td>0</td>
+<td>3</td>
+</tr>
+<tr>
+<td>dispatch_table.O0.aarch64</td>
+<td>claude-haiku-5-5</td>
+<td>solved</td>
+<td>emulator-accepts</td>
+<td>0.0267</td>
+<td>48</td>
+<td>224.4</td>
+<td>37</td>
+<td>0</td>
+<td>5</td>
+</tr>
+<tr>
+<td>dispatch_table.O0.x86_64</td>
+<td>claude-haiku-5-5</td>
+<td>solved</td>
+<td>emulator-accepts</td>
+<td>0.021</td>
+<td>40</td>
+<td>155.1</td>
+<td>29</td>
+<td>0</td>
+<td>4</td>
+</tr>
+<tr>
+<td>dispatch_table.O2.aarch64</td>
+<td>claude-haiku-5-5</td>
+<td>solved</td>
+<td>emulator-accepts</td>
+<td>0.0379</td>
+<td>68</td>
+<td>279.2</td>
+<td>52</td>
+<td>0</td>
+<td>5</td>
+</tr>
+<tr>
+<td>dispatch_table.O2.x86_64</td>
+<td>claude-haiku-5-5</td>
+<td>solved</td>
+<td>emulator-accepts</td>
+<td>0.0455</td>
+<td>71</td>
+<td>241.5</td>
+<td>40</td>
+<td>0</td>
+<td>4</td>
+</tr>
+<tr>
+<td>dispatch_table.Os.aarch64</td>
+<td>claude-haiku-5-5</td>
+<td>solved</td>
+<td>emulator-accepts</td>
+<td>0.0234</td>
+<td>42</td>
+<td>199.3</td>
+<td>31</td>
+<td>0</td>
+<td>4</td>
+</tr>
+<tr>
+<td>dispatch_table.Os.x86_64</td>
+<td>claude-haiku-5-5</td>
+<td>solved</td>
+<td>emulator-accepts</td>
+<td>0.0336</td>
+<td>51</td>
+<td>185.0</td>
+<td>39</td>
+<td>0</td>
+<td>3</td>
+</tr>
+<tr>
+<td>float_gate.O0.aarch64</td>
+<td>claude-haiku-5-5</td>
+<td>solved</td>
+<td>emulator-accepts</td>
+<td>0.0135</td>
+<td>24</td>
+<td>102.4</td>
+<td>25</td>
+<td>0</td>
+<td>3</td>
+</tr>
+<tr>
+<td>float_gate.O0.x86_64</td>
+<td>claude-haiku-5-5</td>
+<td>solved</td>
+<td>emulator-accepts</td>
+<td>0.0116</td>
+<td>15</td>
+<td>80.9</td>
+<td>19</td>
+<td>0</td>
+<td>3</td>
+</tr>
+<tr>
+<td>float_gate.O2.aarch64</td>
+<td>claude-haiku-5-5</td>
+<td>solved</td>
+<td>emulator-accepts</td>
+<td>0.0114</td>
+<td>19</td>
+<td>88.7</td>
+<td>21</td>
+<td>0</td>
+<td>3</td>
+</tr>
+<tr>
+<td>float_gate.O2.x86_64</td>
+<td>claude-haiku-5-5</td>
+<td>solved</td>
+<td>emulator-accepts</td>
+<td>0.0118</td>
+<td>15</td>
+<td>76.2</td>
+<td>16</td>
+<td>0</td>
+<td>4</td>
+</tr>
+<tr>
+<td>float_gate.Os.aarch64</td>
+<td>claude-haiku-5-5</td>
+<td>solved</td>
+<td>emulator-accepts</td>
+<td>0.0115</td>
+<td>17</td>
+<td>74.3</td>
+<td>16</td>
+<td>0</td>
+<td>3</td>
+</tr>
+<tr>
+<td>float_gate.Os.x86_64</td>
+<td>claude-haiku-5-5</td>
+<td>solved</td>
+<td>emulator-accepts</td>
+<td>0.007</td>
+<td>13</td>
+<td>45.2</td>
+<td>12</td>
+<td>0</td>
+<td>3</td>
+</tr>
+<tr>
+<td>frame_parser.O0.aarch64</td>
+<td>claude-haiku-5-5</td>
+<td>solved</td>
+<td>emulator-accepts</td>
+<td>0.0106</td>
+<td>20</td>
+<td>81.3</td>
+<td>24</td>
+<td>0</td>
+<td>3</td>
+</tr>
+<tr>
+<td>frame_parser.O0.x86_64</td>
+<td>claude-haiku-5-5</td>
+<td>solved</td>
+<td>emulator-accepts</td>
+<td>0.0098</td>
+<td>18</td>
+<td>65.6</td>
+<td>15</td>
+<td>0</td>
+<td>3</td>
+</tr>
+<tr>
+<td>frame_parser.O2.aarch64</td>
+<td>claude-haiku-5-5</td>
+<td>solved</td>
+<td>emulator-accepts</td>
+<td>0.0119</td>
+<td>16</td>
+<td>73.4</td>
+<td>11</td>
+<td>0</td>
+<td>4</td>
+</tr>
+<tr>
+<td>frame_parser.O2.x86_64</td>
+<td>claude-haiku-5-5</td>
+<td>solved</td>
+<td>emulator-accepts</td>
+<td>0.0136</td>
+<td>21</td>
+<td>77.9</td>
+<td>17</td>
+<td>0</td>
+<td>4</td>
+</tr>
+<tr>
+<td>frame_parser.Os.aarch64</td>
+<td>claude-haiku-5-5</td>
+<td>solved</td>
+<td>emulator-accepts</td>
+<td>0.0133</td>
+<td>20</td>
+<td>89.1</td>
+<td>17</td>
+<td>0</td>
+<td>5</td>
+</tr>
+<tr>
+<td>frame_parser.Os.x86_64</td>
+<td>claude-haiku-5-5</td>
+<td>solved</td>
+<td>emulator-accepts</td>
+<td>0.0092</td>
+<td>16</td>
+<td>66.4</td>
+<td>16</td>
+<td>0</td>
+<td>3</td>
+</tr>
+<tr>
+<td>multi_fn.O0.aarch64</td>
+<td>claude-haiku-5-5</td>
+<td>solved</td>
+<td>emulator-accepts</td>
+<td>0.0171</td>
+<td>27</td>
+<td>113.5</td>
+<td>26</td>
+<td>0</td>
+<td>4</td>
+</tr>
+<tr>
+<td>multi_fn.O0.x86_64</td>
+<td>claude-haiku-5-5</td>
+<td>solved</td>
+<td>emulator-accepts</td>
+<td>0.0168</td>
+<td>33</td>
+<td>126.4</td>
+<td>36</td>
+<td>0</td>
+<td>4</td>
+</tr>
+<tr>
+<td>multi_fn.O2.aarch64</td>
+<td>claude-haiku-5-5</td>
+<td>solved</td>
+<td>emulator-accepts</td>
+<td>0.0183</td>
+<td>17</td>
+<td>106.5</td>
+<td>16</td>
+<td>0</td>
+<td>4</td>
+</tr>
+<tr>
+<td>multi_fn.O2.x86_64</td>
+<td>claude-haiku-5-5</td>
+<td>solved</td>
+<td>emulator-accepts</td>
+<td>0.0227</td>
+<td>22</td>
+<td>147.5</td>
+<td>24</td>
+<td>0</td>
+<td>3</td>
+</tr>
+<tr>
+<td>multi_fn.Os.aarch64</td>
+<td>claude-haiku-5-5</td>
+<td>solved</td>
+<td>emulator-accepts</td>
+<td>0.0268</td>
+<td>30</td>
+<td>258.6</td>
+<td>30</td>
+<td>0</td>
+<td>4</td>
+</tr>
+<tr>
+<td>multi_fn.Os.x86_64</td>
+<td>claude-haiku-5-5</td>
+<td>solved</td>
+<td>emulator-accepts</td>
+<td>0.0146</td>
+<td>20</td>
+<td>103.2</td>
+<td>22</td>
+<td>0</td>
+<td>4</td>
+</tr>
+<tr>
+<td>recursion.O0.aarch64</td>
+<td>claude-haiku-5-5</td>
+<td>solved</td>
+<td>emulator-accepts</td>
+<td>0.0179</td>
+<td>30</td>
+<td>107.8</td>
+<td>24</td>
+<td>0</td>
+<td>3</td>
+</tr>
+<tr>
+<td>recursion.O0.x86_64</td>
+<td>claude-haiku-5-5</td>
+<td>solved</td>
+<td>emulator-accepts</td>
+<td>0.0067</td>
+<td>17</td>
+<td>109.8</td>
+<td>17</td>
+<td>0</td>
+<td>3</td>
+</tr>
+<tr>
+<td>recursion.O2.aarch64</td>
+<td>claude-haiku-5-5</td>
+<td>solved</td>
+<td>emulator-accepts</td>
+<td>0.0212</td>
+<td>41</td>
+<td>186.9</td>
+<td>33</td>
+<td>1</td>
+<td>5</td>
+</tr>
+<tr>
+<td>recursion.O2.x86_64</td>
+<td>claude-haiku-5-5</td>
+<td>solved</td>
+<td>emulator-accepts</td>
+<td>0.0171</td>
+<td>27</td>
+<td>119.8</td>
+<td>20</td>
+<td>0</td>
+<td>4</td>
+</tr>
+<tr>
+<td>recursion.Os.aarch64</td>
+<td>claude-haiku-5-5</td>
+<td>solved</td>
+<td>emulator-accepts</td>
+<td>0.0105</td>
+<td>15</td>
+<td>61.9</td>
+<td>13</td>
+<td>0</td>
+<td>3</td>
+</tr>
+<tr>
+<td>recursion.Os.x86_64</td>
+<td>claude-haiku-5-5</td>
+<td>solved</td>
+<td>emulator-accepts</td>
+<td>0.0074</td>
+<td>16</td>
+<td>56.7</td>
+<td>12</td>
+<td>0</td>
+<td>3</td>
+</tr>
+<tr>
+<td>serial_check.O0.x86_64</td>
+<td>claude-haiku-5-5</td>
+<td>solved</td>
+<td>emulator-accepts</td>
+<td>0.006</td>
+<td>15</td>
+<td>41.9</td>
+<td>17</td>
+<td>0</td>
+<td>3</td>
+</tr>
+<tr>
+<td>serial_check.O2.aarch64</td>
+<td>claude-haiku-5-5</td>
+<td>solved</td>
+<td>emulator-accepts</td>
+<td>0.0118</td>
+<td>15</td>
+<td>66.3</td>
+<td>17</td>
+<td>0</td>
+<td>3</td>
+</tr>
+<tr>
+<td>serial_check.O2.x86_64</td>
+<td>claude-haiku-5-5</td>
+<td>solved</td>
+<td>emulator-accepts</td>
+<td>0.0094</td>
+<td>12</td>
+<td>55.9</td>
+<td>9</td>
+<td>0</td>
+<td>3</td>
+</tr>
+<tr>
+<td>serial_check.Os.aarch64</td>
+<td>claude-haiku-5-5</td>
+<td>solved</td>
+<td>emulator-accepts</td>
+<td>0.0093</td>
+<td>15</td>
+<td>56.4</td>
+<td>13</td>
+<td>0</td>
+<td>3</td>
+</tr>
+<tr>
+<td>serial_check.Os.x86_64</td>
+<td>claude-haiku-5-5</td>
+<td>solved</td>
+<td>emulator-accepts</td>
+<td>0.0089</td>
+<td>12</td>
+<td>45.2</td>
+<td>7</td>
+<td>0</td>
+<td>4</td>
+</tr>
+<tr>
+<td>state_machine.O0.aarch64</td>
+<td>claude-haiku-5-5</td>
+<td>solved</td>
+<td>emulator-accepts</td>
+<td>0.014</td>
+<td>19</td>
+<td>83.4</td>
+<td>17</td>
+<td>0</td>
+<td>3</td>
+</tr>
+<tr>
+<td>state_machine.O0.x86_64</td>
+<td>claude-haiku-5-5</td>
+<td>solved</td>
+<td>emulator-accepts</td>
+<td>0.0074</td>
+<td>18</td>
+<td>45.4</td>
+<td>18</td>
+<td>0</td>
+<td>4</td>
+</tr>
+<tr>
+<td>state_machine.O2.aarch64</td>
+<td>claude-haiku-5-5</td>
+<td>solved</td>
+<td>emulator-accepts</td>
+<td>0.0078</td>
+<td>16</td>
+<td>48.4</td>
+<td>18</td>
+<td>0</td>
+<td>3</td>
+</tr>
+<tr>
+<td>state_machine.O2.x86_64</td>
+<td>claude-haiku-5-5</td>
+<td>solved</td>
+<td>emulator-accepts</td>
+<td>0.0078</td>
+<td>16</td>
+<td>56.6</td>
+<td>15</td>
+<td>0</td>
+<td>3</td>
+</tr>
+<tr>
+<td>state_machine.Os.aarch64</td>
+<td>claude-haiku-5-5</td>
+<td>solved</td>
+<td>emulator-accepts</td>
+<td>0.0095</td>
+<td>16</td>
+<td>50.7</td>
+<td>14</td>
+<td>0</td>
+<td>3</td>
+</tr>
+<tr>
+<td>state_machine.Os.x86_64</td>
+<td>claude-haiku-5-5</td>
+<td>solved</td>
+<td>emulator-accepts</td>
+<td>0.0071</td>
+<td>14</td>
+<td>46.8</td>
+<td>15</td>
+<td>0</td>
+<td>3</td>
+</tr>
+<tr>
+<td>strobf.O0.aarch64</td>
+<td>claude-haiku-5-5</td>
+<td>solved</td>
+<td>emulator-accepts</td>
+<td>0.0178</td>
+<td>22</td>
+<td>99.2</td>
+<td>21</td>
+<td>0</td>
+<td>3</td>
+</tr>
+<tr>
+<td>strobf.O0.x86_64</td>
+<td>claude-haiku-5-5</td>
+<td>solved</td>
+<td>emulator-accepts</td>
+<td>0.0177</td>
+<td>34</td>
+<td>95.5</td>
+<td>37</td>
+<td>0</td>
+<td>3</td>
+</tr>
+<tr>
+<td>strobf.O2.aarch64</td>
+<td>claude-haiku-5-5</td>
+<td>solved</td>
+<td>emulator-accepts</td>
+<td>0.0164</td>
+<td>24</td>
+<td>90.6</td>
+<td>23</td>
+<td>0</td>
+<td>5</td>
+</tr>
+<tr>
+<td>strobf.O2.x86_64</td>
+<td>claude-haiku-5-5</td>
+<td>solved</td>
+<td>emulator-accepts</td>
+<td>0.015</td>
+<td>15</td>
+<td>76.5</td>
+<td>14</td>
+<td>0</td>
+<td>3</td>
+</tr>
+<tr>
+<td>strobf.Os.aarch64</td>
+<td>claude-haiku-5-5</td>
+<td>solved</td>
+<td>emulator-accepts</td>
+<td>0.0155</td>
+<td>17</td>
+<td>95.3</td>
+<td>16</td>
+<td>0</td>
+<td>3</td>
+</tr>
+<tr>
+<td>strobf.Os.x86_64</td>
+<td>claude-haiku-5-5</td>
+<td>solved</td>
+<td>emulator-accepts</td>
+<td>0.0145</td>
+<td>20</td>
+<td>89.7</td>
+<td>20</td>
+<td>0</td>
+<td>3</td>
+</tr>
+<tr>
+<td>struct_union.O0.aarch64</td>
+<td>claude-haiku-5-5</td>
+<td>solved</td>
+<td>emulator-accepts</td>
+<td>0.0115</td>
+<td>17</td>
+<td>60.4</td>
+<td>17</td>
+<td>0</td>
+<td>4</td>
+</tr>
+<tr>
+<td>struct_union.O0.x86_64</td>
+<td>claude-haiku-5-5</td>
+<td>solved</td>
+<td>emulator-accepts</td>
+<td>0.0099</td>
+<td>16</td>
+<td>54.3</td>
+<td>14</td>
+<td>0</td>
+<td>3</td>
+</tr>
+<tr>
+<td>struct_union.O2.aarch64</td>
+<td>claude-haiku-5-5</td>
+<td>solved</td>
+<td>emulator-accepts</td>
+<td>0.0197</td>
+<td>16</td>
+<td>101.9</td>
+<td>15</td>
+<td>0</td>
+<td>3</td>
+</tr>
+<tr>
+<td>struct_union.O2.x86_64</td>
+<td>claude-haiku-5-5</td>
+<td>solved</td>
+<td>emulator-accepts</td>
+<td>0.0194</td>
+<td>12</td>
+<td>121.2</td>
+<td>11</td>
+<td>0</td>
+<td>3</td>
+</tr>
+<tr>
+<td>struct_union.Os.aarch64</td>
+<td>claude-haiku-5-5</td>
+<td>solved</td>
+<td>emulator-accepts</td>
+<td>0.0109</td>
+<td>19</td>
+<td>74.2</td>
+<td>15</td>
+<td>0</td>
+<td>3</td>
+</tr>
+<tr>
+<td>struct_union.Os.x86_64</td>
+<td>claude-haiku-5-5</td>
+<td>solved</td>
+<td>emulator-accepts</td>
+<td>0.0109</td>
+<td>16</td>
+<td>61.9</td>
+<td>16</td>
+<td>0</td>
+<td>3</td>
+</tr>
+<tr>
+<td>switch_router.O0.aarch64</td>
+<td>claude-haiku-5-5</td>
+<td>partial</td>
+<td>no-answer</td>
+<td>0.0275</td>
+<td>35</td>
+<td>158.2</td>
+<td>23</td>
+<td>0</td>
+<td>3</td>
+</tr>
+<tr>
+<td>switch_router.O0.x86_64</td>
+<td>claude-haiku-5-5</td>
+<td>partial</td>
+<td>no-answer</td>
+<td>0.0297</td>
+<td>28</td>
+<td>199.1</td>
+<td>18</td>
+<td>0</td>
+<td>3</td>
+</tr>
+<tr>
+<td>switch_router.O2.aarch64</td>
+<td>claude-haiku-5-5</td>
+<td>solved</td>
+<td>emulator-accepts</td>
+<td>0.0373</td>
+<td>43</td>
+<td>192.5</td>
+<td>39</td>
+<td>0</td>
+<td>5</td>
+</tr>
+<tr>
+<td>switch_router.O2.x86_64</td>
+<td>claude-haiku-5-5</td>
+<td>partial</td>
+<td>no-answer</td>
+<td>0.0252</td>
+<td>33</td>
+<td>157.3</td>
+<td>23</td>
+<td>0</td>
+<td>3</td>
+</tr>
+<tr>
+<td>switch_router.Os.aarch64</td>
+<td>claude-haiku-5-5</td>
+<td>partial</td>
+<td>no-answer</td>
+<td>0.0187</td>
+<td>22</td>
+<td>115.5</td>
+<td>20</td>
+<td>0</td>
+<td>3</td>
+</tr>
+<tr>
+<td>switch_router.Os.x86_64</td>
+<td>claude-haiku-5-5</td>
+<td>partial</td>
+<td>no-answer</td>
+<td>0.0227</td>
+<td>27</td>
+<td>130.7</td>
+<td>21</td>
+<td>0</td>
+<td>3</td>
+</tr>
+<tr>
+<td>tiny_vm.O0.aarch64</td>
+<td>claude-haiku-5-5</td>
+<td>solved</td>
+<td>emulator-accepts</td>
+<td>0.0136</td>
+<td>23</td>
+<td>79.5</td>
+<td>21</td>
+<td>0</td>
+<td>5</td>
+</tr>
+<tr>
+<td>tiny_vm.O0.x86_64</td>
+<td>claude-haiku-5-5</td>
+<td>solved</td>
+<td>emulator-accepts</td>
+<td>0.0103</td>
+<td>14</td>
+<td>61.0</td>
+<td>14</td>
+<td>0</td>
+<td>4</td>
+</tr>
+<tr>
+<td>tiny_vm.O2.aarch64</td>
+<td>claude-haiku-5-5</td>
+<td>solved</td>
+<td>emulator-accepts</td>
+<td>0.0131</td>
+<td>18</td>
+<td>77.2</td>
+<td>17</td>
+<td>0</td>
+<td>4</td>
+</tr>
+<tr>
+<td>tiny_vm.O2.x86_64</td>
+<td>claude-haiku-5-5</td>
+<td>solved</td>
+<td>emulator-accepts</td>
+<td>0.0133</td>
+<td>16</td>
+<td>85.6</td>
+<td>22</td>
+<td>0</td>
+<td>3</td>
+</tr>
+<tr>
+<td>tiny_vm.Os.aarch64</td>
+<td>claude-haiku-5-5</td>
+<td>solved</td>
+<td>emulator-accepts</td>
+<td>0.0391</td>
+<td>28</td>
+<td>219.4</td>
+<td>26</td>
+<td>0</td>
+<td>3</td>
+</tr>
+<tr>
+<td>tiny_vm.Os.x86_64</td>
+<td>claude-haiku-5-5</td>
+<td>solved</td>
+<td>emulator-accepts</td>
+<td>0.0136</td>
+<td>15</td>
+<td>78.7</td>
+<td>16</td>
+<td>0</td>
+<td>3</td>
+</tr>
+<tr>
+<td>vault.O0.aarch64</td>
+<td>claude-haiku-5-5</td>
+<td>solved</td>
+<td>emulator-accepts</td>
+<td>0.014</td>
+<td>29</td>
+<td>69.2</td>
+<td>24</td>
+<td>0</td>
+<td>4</td>
+</tr>
+<tr>
+<td>vault.O0.x86_64</td>
+<td>claude-haiku-5-5</td>
+<td>solved</td>
+<td>emulator-accepts</td>
+<td>0.0081</td>
+<td>16</td>
+<td>49.9</td>
+<td>14</td>
+<td>0</td>
+<td>4</td>
+</tr>
+<tr>
+<td>vault.O2.aarch64</td>
+<td>claude-haiku-5-5</td>
+<td>solved</td>
+<td>emulator-accepts</td>
+<td>0.0099</td>
+<td>20</td>
+<td>54.5</td>
+<td>22</td>
+<td>0</td>
+<td>3</td>
+</tr>
+<tr>
+<td>vault.O2.x86_64</td>
+<td>claude-haiku-5-5</td>
+<td>solved</td>
+<td>emulator-accepts</td>
+<td>0.0121</td>
+<td>27</td>
+<td>66.3</td>
+<td>26</td>
+<td>0</td>
+<td>3</td>
+</tr>
+<tr>
+<td>vault.Os.aarch64</td>
+<td>claude-haiku-5-5</td>
+<td>solved</td>
+<td>emulator-accepts</td>
+<td>0.0098</td>
+<td>18</td>
+<td>55.2</td>
+<td>21</td>
+<td>0</td>
+<td>3</td>
+</tr>
+<tr>
+<td>vault.Os.x86_64</td>
+<td>claude-haiku-5-5</td>
+<td>partial</td>
+<td>emulator-rejects</td>
+<td>0.0195</td>
+<td>34</td>
+<td>109.6</td>
+<td>31</td>
+<td>0</td>
+<td>4</td>
+</tr>
+</tbody>
+</table>
+<p>Total tester cost: USD 1.2782.</p>
+<h2 id="gate">Gate<a class="headerlink" href="#gate" title="Permanent link">&para;</a></h2>
+<table>
+<thead>
+<tr>
+<th>verdict</th>
+<th>count</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>admitted</td>
+<td>131</td>
+</tr>
+<tr>
+<td>already-supported</td>
+<td>11</td>
+</tr>
+<tr>
+<td>flaky</td>
+<td>0</td>
+</tr>
+<tr>
+<td>not-reproducible</td>
+<td>62</td>
+</tr>
+<tr>
+<td>overspecified</td>
+<td>54</td>
+</tr>
+<tr>
+<td>unprobeable</td>
+<td>0</td>
+</tr>
+<tr>
+<td>unrunnable</td>
+<td>6</td>
+</tr>
+</tbody>
+</table>
+<h2 id="observations">Observations<a class="headerlink" href="#observations" title="Permanent link">&para;</a></h2>
+<table>
+<thead>
+<tr>
+<th>id</th>
+<th>category</th>
+<th>verdict</th>
+<th>need</th>
+<th>title</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>r003-crc_gate.O0.aarch64-1</code></td>
+<td>costly</td>
+<td>not-reproducible</td>
+<td>—</td>
+<td>sandbox --json dumps ~2MB of debug log to stdout/stderr before the result</td>
+</tr>
+<tr>
+<td><code>r003-crc_gate.O0.aarch64-2</code></td>
+<td>wrong</td>
+<td>overspecified</td>
+<td>—</td>
+<td>decomp of the init_array routine at 0x10109a4 returns only param_1, dropping a ~40-instruction body</td>
+</tr>
+<tr>
+<td><code>r003-crc_gate.O0.aarch64-3</code></td>
+<td>confusing</td>
+<td>admitted</td>
+<td><a href="../../main-identified-start-passes-main-3c520c/">main-identified-start-passes-main-3c520c</a></td>
+<td>main is not identified: _start passes main as a literal address, list shows only sub_10105b4 and a bogus global</td>
+</tr>
+<tr>
+<td><code>r003-crc_gate.O0.x86_64-1</code></td>
+<td>costly</td>
+<td>not-reproducible</td>
+<td>—</td>
+<td>sandbox --json floods output with INFO/DEBUG loader and trace logs (754KB) for a trivial run</td>
+</tr>
+<tr>
+<td><code>r003-crc_gate.O0.x86_64-2</code></td>
+<td>missing</td>
+<td>admitted</td>
+<td><a href="../../hex-refuses-addresses-inside-pt-c9d1a3/">hex-refuses-addresses-inside-pt-c9d1a3</a></td>
+<td>hex refuses addresses inside a PT_LOAD segment that has no section header (.bss-like runtime table)</td>
+</tr>
+<tr>
+<td><code>r003-crc_gate.O0.x86_64-3</code></td>
+<td>wrong</td>
+<td>admitted</td>
+<td><a href="../../decomp-crc-table-builder-drops-aabd55/">decomp-crc-table-builder-drops-aabd55</a></td>
+<td>decomp of CRC-table builder drops the store into the global table and returns an uninitialised value</td>
+</tr>
+<tr>
+<td><code>r003-crc_gate.O0.x86_64-4</code></td>
+<td>confusing</td>
+<td>admitted</td>
+<td><a href="../../script-run-discards-script-s-63420c/">script-run-discards-script-s-63420c</a></td>
+<td>script run discards the script's final expression value and has no documented output call; emit() is unknown</td>
+</tr>
+<tr>
+<td><code>r003-crc_gate.O2.x86_64-1</code></td>
+<td>costly</td>
+<td>not-reproducible</td>
+<td>—</td>
+<td>sandbox JSON output buries the guest result under ~60KB of INFO/DEBUG log lines on stdout</td>
+</tr>
+<tr>
+<td><code>r003-crc_gate.O2.x86_64-2</code></td>
+<td>confusing</td>
+<td>not-reproducible</td>
+<td>—</td>
+<td>Rhai script 'print' output is silently dropped; only a thrown error shows values, and machine/emulator API is undiscoverable</td>
+</tr>
+<tr>
+<td><code>r003-crc_gate.O2.x86_64-3</code></td>
+<td>wrong</td>
+<td>overspecified</td>
+<td>—</td>
+<td>decompiled main drops the else-branch of the hex-digit parse, leaving an empty if-body and a wrong hi-nibble check</td>
+</tr>
+<tr>
+<td><code>r003-crc_gate.Os.aarch64-1</code></td>
+<td>missing</td>
+<td>not-reproducible</td>
+<td>—</td>
+<td>Function whose address is only taken via adr (main passed to __libc_start_main) is not discovered by list</td>
+</tr>
+<tr>
+<td><code>r003-crc_gate.Os.aarch64-2</code></td>
+<td>wrong</td>
+<td>admitted</td>
+<td><a href="../../decompiled-table-generation-loop-assigns-ffc06e/">decompiled-table-generation-loop-assigns-ffc06e</a></td>
+<td>Decompiled table-generation loop assigns x15 (never set) instead of the computed w15 value</td>
+</tr>
+<tr>
+<td><code>r003-crc_gate.Os.aarch64-3</code></td>
+<td>confusing</td>
+<td>not-reproducible</td>
+<td>—</td>
+<td>script help advertises an emit() function that does not exist; print() output is silently dropped</td>
+</tr>
+<tr>
+<td><code>r003-crc_gate.Os.aarch64-4</code></td>
+<td>costly</td>
+<td>not-reproducible</td>
+<td>—</td>
+<td>sandbox --json mixes INFO/DEBUG tracing lines into the output stream; the JSON is unusable without 2&gt;/dev/null and grep</td>
+</tr>
+<tr>
+<td><code>r003-crc_gate.Os.x86_64-1</code></td>
+<td>wrong</td>
+<td>admitted</td>
+<td><a href="../../decomp-crc-table-builder-drops-ffc06e/">decomp-crc-table-builder-drops-ffc06e</a></td>
+<td>decomp of CRC table builder drops the 0x2f polynomial XOR and the 8-iteration bit loop</td>
+</tr>
+<tr>
+<td><code>r003-crc_gate.Os.x86_64-2</code></td>
+<td>costly</td>
+<td>not-reproducible</td>
+<td>—</td>
+<td>sandbox --json dumps ~490KB of DEBUG/INFO log lines before the JSON result</td>
+</tr>
+<tr>
+<td><code>r003-crc_gate.Os.x86_64-3</code></td>
+<td>confusing</td>
+<td>admitted</td>
+<td><a href="../../main-identified-start-passes-main-3c520c/">main-identified-start-passes-main-3c520c</a></td>
+<td>list only reports eh_frame FDE stubs for main; the real main (0x100152c) is not a named function</td>
+</tr>
+<tr>
+<td><code>r003-dispatch_table.O0.aarch64-1</code></td>
+<td>wrong</td>
+<td>overspecified</td>
+<td>—</td>
+<td>decomp of main uses strlen's return value as the dispatch accumulator; real accumulator is a stack slot initialised to 42</td>
+</tr>
+<tr>
+<td><code>r003-dispatch_table.O0.aarch64-2</code></td>
+<td>wrong</td>
+<td>admitted</td>
+<td><a href="../../decomp-main-drops-puts-call-043614/">decomp-main-drops-puts-call-043614</a></td>
+<td>decomp of main silently drops the 'dispatch accepted' branch (first-vs-last byte check and puts call)</td>
+</tr>
+<tr>
+<td><code>r003-dispatch_table.O0.aarch64-3</code></td>
+<td>costly</td>
+<td>admitted</td>
+<td><a href="../../sandbox-json-floods-output-info-404a76/">sandbox-json-floods-output-info-404a76</a></td>
+<td>sandbox --json floods output with INFO/DEBUG trace lines (one per executed instruction) before the JSON</td>
+</tr>
+<tr>
+<td><code>r003-dispatch_table.O0.aarch64-4</code></td>
+<td>confusing</td>
+<td>not-reproducible</td>
+<td>—</td>
+<td>script run: print() output is silently dropped from --json; emit() signature is not documented in --help</td>
+</tr>
+<tr>
+<td><code>r003-dispatch_table.O0.aarch64-5</code></td>
+<td>confusing</td>
+<td>overspecified</td>
+<td>—</td>
+<td>list shows the real functions (main, handlers) as unnamed or eh_frame entries; main is absent by name</td>
+</tr>
+<tr>
+<td><code>r003-dispatch_table.O0.x86_64-1</code></td>
+<td>wrong</td>
+<td>admitted</td>
+<td><a href="../../decomp-dispatcher-shows-function-pointer-ffc06e/">decomp-dispatcher-shows-function-pointer-ffc06e</a></td>
+<td>decomp of dispatcher shows the function-pointer table as raw arithmetic instead of resolving table entries</td>
+</tr>
+<tr>
+<td><code>r003-dispatch_table.O0.x86_64-2</code></td>
+<td>missing</td>
+<td>unrunnable</td>
+<td>—</td>
+<td>tiny leaf handlers (0x1001730..0x10017c0) are unnamed eh_frame-only entries; no function records for them</td>
+</tr>
+<tr>
+<td><code>r003-dispatch_table.O0.x86_64-3</code></td>
+<td>confusing</td>
+<td>unrunnable</td>
+<td>—</td>
+<td>script run: print() output is discarded and emit() is undefined; no documented way to return results other than throwing</td>
+</tr>
+<tr>
+<td><code>r003-dispatch_table.O0.x86_64-4</code></td>
+<td>slow</td>
+<td>admitted</td>
+<td><a href="../../script-run-hits-hard-500ms-7c149d/">script-run-hits-hard-500ms-7c149d</a></td>
+<td>script run hits a hard 500ms / 1M-operation limit on a 262k-iteration search with no partial output or documented budget flag</td>
+</tr>
+<tr>
+<td><code>r003-dispatch_table.O2.aarch64-1</code></td>
+<td>missing</td>
+<td>not-reproducible</td>
+<td>—</td>
+<td>main is not listed as a function; only reachable via adr in _start's __libc_start_main call</td>
+</tr>
+<tr>
+<td><code>r003-dispatch_table.O2.aarch64-2</code></td>
+<td>wrong</td>
+<td>overspecified</td>
+<td>—</td>
+<td>decompile of the init routine at 0x1010744 collapses to 'return param_1' though it loops over an init array calling blr</td>
+</tr>
+<tr>
+<td><code>r003-dispatch_table.O2.aarch64-3</code></td>
+<td>confusing</td>
+<td>admitted</td>
+<td><a href="../../decompile-main-renders-data-rel-a3795c/">decompile-main-renders-data-rel-a3795c</a></td>
+<td>decompile of main renders the .data.rel.ro dispatch table as raw address arithmetic (16910368 + i&lt;&lt;4)</td>
+</tr>
+<tr>
+<td><code>r003-dispatch_table.O2.aarch64-4</code></td>
+<td>confusing</td>
+<td>not-reproducible</td>
+<td>—</td>
+<td>script API: emit() only takes non-string types and print() output is not surfaced; only throw() shows data</td>
+</tr>
+<tr>
+<td><code>r003-dispatch_table.O2.aarch64-5</code></td>
+<td>costly</td>
+<td>not-reproducible</td>
+<td>—</td>
+<td>script run limits (1M ops, 500 ms wall clock) make a 8^5 brute force need many manual slices; limits are not tunable from the CLI</td>
+</tr>
+<tr>
+<td><code>r003-dispatch_table.O2.x86_64-1</code></td>
+<td>wrong</td>
+<td>admitted</td>
+<td><a href="../../decomp-main-drops-puts-call-043614/">decomp-main-drops-puts-call-043614</a></td>
+<td>decomp of main drops the puts() accept/refuse message path and returns a bare value</td>
+</tr>
+<tr>
+<td><code>r003-dispatch_table.O2.x86_64-2</code></td>
+<td>confusing</td>
+<td>not-reproducible</td>
+<td>—</td>
+<td>script emit() takes only a map; emit(string) fails at runtime with 'Function not found' and no usage hint</td>
+</tr>
+<tr>
+<td><code>r003-dispatch_table.O2.x86_64-3</code></td>
+<td>costly</td>
+<td>not-reproducible</td>
+<td>—</td>
+<td>script engine op budget (1M ops) is hit by a 5-deep nested loop of ~32k iterations with no warning of the budget</td>
+</tr>
+<tr>
+<td><code>r003-dispatch_table.O2.x86_64-4</code></td>
+<td>wrong</td>
+<td>admitted</td>
+<td><a href="../../decomp-init-array-loop-0x1001780-043614/">decomp-init-array-loop-0x1001780-043614</a></td>
+<td>decomp of the init-array loop at 0x1001780 is a 2-line stub that drops the loop and indirect calls</td>
+</tr>
+<tr>
+<td><code>r003-dispatch_table.Os.aarch64-1</code></td>
+<td>wrong</td>
+<td>admitted</td>
+<td><a href="../../decomp-dispatcher-shows-function-pointer-ffc06e/">decomp-dispatcher-shows-function-pointer-ffc06e</a></td>
+<td>Decompiler drops the second argument of an indirect call loaded from a function-pointer table</td>
+</tr>
+<tr>
+<td><code>r003-dispatch_table.Os.aarch64-2</code></td>
+<td>wrong</td>
+<td>admitted</td>
+<td><a href="../../main-0x10105ac-function-list-labelled-46190b/">main-0x10105ac-function-list-labelled-46190b</a></td>
+<td>main at 0x10105ac is not a function in the list; it is labelled as eh_frame data</td>
+</tr>
+<tr>
+<td><code>r003-dispatch_table.Os.aarch64-3</code></td>
+<td>wrong</td>
+<td>overspecified</td>
+<td>—</td>
+<td>decomp of 0x10106b8 collapses to <code>return param_1</code> although the bytes are a multi-block loop</td>
+</tr>
+<tr>
+<td><code>r003-dispatch_table.Os.aarch64-4</code></td>
+<td>confusing</td>
+<td>not-reproducible</td>
+<td>—</td>
+<td>script run: print() output is silent, emit is not registered, and loops hit an opaque 'Too many operations' limit</td>
+</tr>
+<tr>
+<td><code>r003-dispatch_table.Os.x86_64-1</code></td>
+<td>wrong</td>
+<td>admitted</td>
+<td><a href="../../decomp-drops-mov-eax-0x2a-cde275/">decomp-drops-mov-eax-0x2a-cde275</a></td>
+<td>decomp drops the mov EAX,0x2a that seeds the accumulator in main; uses strlen result instead</td>
+</tr>
+<tr>
+<td><code>r003-dispatch_table.Os.x86_64-2</code></td>
+<td>confusing</td>
+<td>admitted</td>
+<td><a href="../../script-run-discards-script-s-63420c/">script-run-discards-script-s-63420c</a></td>
+<td>script run --json silently drops print() output; only emit(#{kind,value}) reaches findings, and its signature is undocumented</td>
+</tr>
+<tr>
+<td><code>r003-dispatch_table.Os.x86_64-3</code></td>
+<td>costly</td>
+<td>already-supported</td>
+<td>—</td>
+<td>sandbox --json puts exit_code and guest stdout at the end of a multi-KB behaviour event log</td>
+</tr>
+<tr>
+<td><code>r003-float_gate.O0.aarch64-1</code></td>
+<td>wrong</td>
+<td>admitted</td>
+<td><a href="../../aarch64-decompile-main-drops-whole-addc15/">aarch64-decompile-main-drops-whole-addc15</a></td>
+<td>AArch64 decompile of main drops the whole FP-arithmetic and the 'gate open' branch</td>
+</tr>
+<tr>
+<td><code>r003-float_gate.O0.aarch64-2</code></td>
+<td>missing</td>
+<td>overspecified</td>
+<td>—</td>
+<td>Function list has no real function for main or the helpers; sub_1010810 (size 0) is a bogus entry</td>
+</tr>
+<tr>
+<td><code>r003-float_gate.O0.aarch64-3</code></td>
+<td>costly</td>
+<td>admitted</td>
+<td><a href="../../sandbox-json-prints-hundreds-info-bfdb07/">sandbox-json-prints-hundreds-info-bfdb07</a></td>
+<td>sandbox --json prints hundreds of INFO/DEBUG log lines and a huge event trace; guest stdout is a byte array</td>
+</tr>
+<tr>
+<td><code>r003-float_gate.O0.x86_64-1</code></td>
+<td>wrong</td>
+<td>admitted</td>
+<td><a href="../../decomp-main-misstates-polynomial-mulsd-5786b5/">decomp-main-misstates-polynomial-mulsd-5786b5</a></td>
+<td>decomp of main misstates the polynomial: mulsd by x emitted where asm multiplies 2.5 by x only (x<em>x</em>2.5 instead of 2.5*x)</td>
+</tr>
+<tr>
+<td><code>r003-float_gate.O0.x86_64-2</code></td>
+<td>wrong</td>
+<td>overspecified</td>
+<td>—</td>
+<td>Inferred prototype for fabs helper sub_10017c0 is <code>double sub_10017c0(void)</code> though it takes a double argument in XMM0</td>
+</tr>
+<tr>
+<td><code>r003-float_gate.O0.x86_64-3</code></td>
+<td>costly</td>
+<td>admitted</td>
+<td><a href="../../sandbox-json-writes-megabytes-debug-e4bb8b/">sandbox-json-writes-megabytes-debug-e4bb8b</a></td>
+<td>sandbox prints ~200 INFO/DEBUG trace lines per run into the tool output even with --json</td>
+</tr>
+<tr>
+<td><code>r003-float_gate.O2.aarch64-1</code></td>
+<td>missing</td>
+<td>not-reproducible</td>
+<td>—</td>
+<td>Function discovery misses main: entry's __libc_start_main argument 0x10104dc is not listed</td>
+</tr>
+<tr>
+<td><code>r003-float_gate.O2.aarch64-2</code></td>
+<td>wrong</td>
+<td>admitted</td>
+<td><a href="../../decompiled-main-drops-decimal-digit-132cb3/">decompiled-main-drops-decimal-digit-132cb3</a></td>
+<td>Decompiled main drops the decimal digit accumulation loop (accumulator never updated)</td>
+</tr>
+<tr>
+<td><code>r003-float_gate.O2.aarch64-3</code></td>
+<td>confusing</td>
+<td>overspecified</td>
+<td>—</td>
+<td>decomp --addr on a non-main helper (0x1010620) returns a one-line function with no hint it is an init-array walker</td>
+</tr>
+<tr>
+<td><code>r003-float_gate.O2.x86_64-1</code></td>
+<td>wrong</td>
+<td>overspecified</td>
+<td>—</td>
+<td>decomp of main renders the fabs idiom (xorpd+maxsd on sign mask) as an integer XOR/compare and leaves rodata double constants as unnamed tmp_ symbols</td>
+</tr>
+<tr>
+<td><code>r003-float_gate.O2.x86_64-2</code></td>
+<td>confusing</td>
+<td>overspecified</td>
+<td>—</td>
+<td>The entry-point main (passed to __libc_start_main, and shown by sandbox as main=0x10014F0) is listed and decompiled as sub_10014f0 with no name 'main'</td>
+</tr>
+<tr>
+<td><code>r003-float_gate.O2.x86_64-3</code></td>
+<td>costly</td>
+<td>admitted</td>
+<td><a href="../../disasm-addr-silently-stops-after-1bff8f/">disasm-addr-silently-stops-after-1bff8f</a></td>
+<td>disasm --addr on a function silently truncates at the default 20 instructions; the --function flag that returns the whole body is easy to miss</td>
+</tr>
+<tr>
+<td><code>r003-float_gate.O2.x86_64-4</code></td>
+<td>costly</td>
+<td>admitted</td>
+<td><a href="../../sandbox-without-json-streams-one-09ccfd/">sandbox-without-json-streams-one-09ccfd</a></td>
+<td>sandbox without --json streams one DEBUG line per executed instruction to stderr, flooding the output (~120 lines per run)</td>
+</tr>
+<tr>
+<td><code>r003-float_gate.Os.aarch64-1</code></td>
+<td>wrong</td>
+<td>admitted</td>
+<td><a href="../../aarch64-decompile-renders-fp-constant-ffc06e/">aarch64-decompile-renders-fp-constant-ffc06e</a></td>
+<td>AArch64 decompile renders FP constant loads (adrp+ldr d / fmov) as string literals, garbling the comparison logic</td>
+</tr>
+<tr>
+<td><code>r003-float_gate.Os.aarch64-2</code></td>
+<td>missing</td>
+<td>overspecified</td>
+<td>—</td>
+<td>function list misses the real main (0x10104dc, reached via __libc_start_main); only a stub 'sub_1010608' is listed</td>
+</tr>
+<tr>
+<td><code>r003-float_gate.Os.aarch64-3</code></td>
+<td>costly</td>
+<td>admitted</td>
+<td><a href="../../sandbox-json-writes-megabytes-debug-e4bb8b/">sandbox-json-writes-megabytes-debug-e4bb8b</a></td>
+<td>sandbox run floods stderr with per-instruction DEBUG trace lines, burying the program output</td>
+</tr>
+<tr>
+<td><code>r003-float_gate.Os.x86_64-1</code></td>
+<td>wrong</td>
+<td>admitted</td>
+<td><a href="../../decomp-renders-cvttsd2si-range-checks-ffc06e/">decomp-renders-cvttsd2si-range-checks-ffc06e</a></td>
+<td>decomp renders cvttsd2si range checks as huge magic integer constants</td>
+</tr>
+<tr>
+<td><code>r003-float_gate.Os.x86_64-2</code></td>
+<td>missing</td>
+<td>overspecified</td>
+<td>—</td>
+<td>decomp does not inline .rodata double constants loaded by movsd/addsd</td>
+</tr>
+<tr>
+<td><code>r003-float_gate.Os.x86_64-3</code></td>
+<td>confusing</td>
+<td>admitted</td>
+<td><a href="../../ucomisd-comisd-comparisons-decompiled-calls-5cc5cc/">ucomisd-comisd-comparisons-decompiled-calls-5cc5cc</a></td>
+<td>ucomisd/comisd comparisons decompiled as calls to __isnan with no arguments</td>
+</tr>
+<tr>
+<td><code>r003-frame_parser.O0.aarch64-1</code></td>
+<td>wrong</td>
+<td>admitted</td>
+<td><a href="../../list-omits-real-main-function-a0dd7c/">list-omits-real-main-function-a0dd7c</a></td>
+<td>list omits the real main function; _start's __libc_start_main main pointer is not followed, so main appears only as an eh_frame entry with no name</td>
+</tr>
+<tr>
+<td><code>r003-frame_parser.O0.aarch64-2</code></td>
+<td>wrong</td>
+<td>overspecified</td>
+<td>—</td>
+<td>decomp of a loop-based init function (adr of init_array, indirect calls) collapses to 'return param_1'</td>
+</tr>
+<tr>
+<td><code>r003-frame_parser.O0.aarch64-3</code></td>
+<td>costly</td>
+<td>admitted</td>
+<td><a href="../../sandbox-json-writes-megabytes-debug-e4bb8b/">sandbox-json-writes-megabytes-debug-e4bb8b</a></td>
+<td>sandbox --json prints per-ELF-segment DEBUG logs on stderr (~76KB for one run), flooding context</td>
+</tr>
+<tr>
+<td><code>r003-frame_parser.O0.x86_64-1</code></td>
+<td>confusing</td>
+<td>admitted</td>
+<td><a href="../../entry-decompile-shows-main-bogus-685621/">entry-decompile-shows-main-bogus-685621</a></td>
+<td>Entry decompile shows main as a bogus global and main is never named in list</td>
+</tr>
+<tr>
+<td><code>r003-frame_parser.O0.x86_64-2</code></td>
+<td>wrong</td>
+<td>admitted</td>
+<td><a href="../../decompile-prologue-like-address-0x1001a34-fe7c7f/">decompile-prologue-like-address-0x1001a34-fe7c7f</a></td>
+<td>Decompile of prologue-like address 0x1001a34 yields an empty body with an undefined read</td>
+</tr>
+<tr>
+<td><code>r003-frame_parser.O0.x86_64-3</code></td>
+<td>costly</td>
+<td>admitted</td>
+<td><a href="../../decompiled-loop-field-struct-output-61ccc9/">decompiled-loop-field-struct-output-61ccc9</a></td>
+<td>Decompiled loop/field struct output hides the frame layout; no way to name struct fields</td>
+</tr>
+<tr>
+<td><code>r003-frame_parser.O2.aarch64-1</code></td>
+<td>costly</td>
+<td>not-reproducible</td>
+<td>—</td>
+<td>sandbox run floods output with one DEBUG line per emulated instruction</td>
+</tr>
+<tr>
+<td><code>r003-frame_parser.O2.aarch64-2</code></td>
+<td>missing</td>
+<td>not-reproducible</td>
+<td>—</td>
+<td>list omits the program's main function (only reachable via __libc_start_main)</td>
+</tr>
+<tr>
+<td><code>r003-frame_parser.O2.aarch64-3</code></td>
+<td>wrong</td>
+<td>overspecified</td>
+<td>—</td>
+<td>decomp of main names PLT stubs sub_1010890/sub_10108a0 instead of puts/printf and leaves temporaries undefined</td>
+</tr>
+<tr>
+<td><code>r003-frame_parser.O2.aarch64-4</code></td>
+<td>costly</td>
+<td>admitted</td>
+<td><a href="../../xrefs-pcode-dumps-61kb-json-0fe34e/">xrefs-pcode-dumps-61kb-json-0fe34e</a></td>
+<td>xrefs --pcode dumps ~61KB of JSON with no filter or per-address option</td>
+</tr>
+<tr>
+<td><code>r003-frame_parser.O2.x86_64-1</code></td>
+<td>wrong</td>
+<td>admitted</td>
+<td><a href="../../decomp-main-drops-puts-call-043614/">decomp-main-drops-puts-call-043614</a></td>
+<td>decomp of main drops the XOR-0x5c running checksum and compares the wrong variable against the frame's last byte</td>
+</tr>
+<tr>
+<td><code>r003-frame_parser.O2.x86_64-2</code></td>
+<td>wrong</td>
+<td>admitted</td>
+<td><a href="../../decomp-main-passes-wrong-argument-5786b5/">decomp-main-passes-wrong-argument-5786b5</a></td>
+<td>decomp of main passes the wrong argument to puts: string literal addresses are replaced by a register value</td>
+</tr>
+<tr>
+<td><code>r003-frame_parser.O2.x86_64-3</code></td>
+<td>confusing</td>
+<td>admitted</td>
+<td><a href="../../disasm-addr-function-start-defaults-d3dc37/">disasm-addr-function-start-defaults-d3dc37</a></td>
+<td>disasm --addr on a function start defaults to 20 instructions, silently truncating; the function size is only shown with --function</td>
+</tr>
+<tr>
+<td><code>r003-frame_parser.O2.x86_64-4</code></td>
+<td>costly</td>
+<td>already-supported</td>
+<td>—</td>
+<td>sandbox --json dumps the full per-instruction HLE event log and metrics (~10 KB) to answer a one-line stdout question</td>
+</tr>
+<tr>
+<td><code>r003-frame_parser.Os.aarch64-1</code></td>
+<td>missing</td>
+<td>already-supported</td>
+<td>—</td>
+<td>list omits the real main() although _start passes it to __libc_start_main</td>
+</tr>
+<tr>
+<td><code>r003-frame_parser.Os.aarch64-2</code></td>
+<td>wrong</td>
+<td>overspecified</td>
+<td>—</td>
+<td>decomp of the init-array loop at 0x101077c drops the loop and the indirect calls entirely</td>
+</tr>
+<tr>
+<td><code>r003-frame_parser.Os.aarch64-3</code></td>
+<td>confusing</td>
+<td>admitted</td>
+<td><a href="../../decomp-frame-parser-main-goto-5cc5cc/">decomp-frame-parser-main-goto-5cc5cc</a></td>
+<td>decomp of frame_parser main is goto-soup with a bogus struct s2 for the byte buffer; hex decode and checksum logic are hard to recover</td>
+</tr>
+<tr>
+<td><code>r003-frame_parser.Os.aarch64-4</code></td>
+<td>costly</td>
+<td>already-supported</td>
+<td>—</td>
+<td>sandbox --json returns a full behavior trace and stdout as a byte array; the answer is buried and DEBUG logs flood stderr</td>
+</tr>
+<tr>
+<td><code>r003-frame_parser.Os.aarch64-5</code></td>
+<td>confusing</td>
+<td>admitted</td>
+<td><a href="../../disasm-arch-single-arch-elf-715a96/">disasm-arch-single-arch-elf-715a96</a></td>
+<td>disasm --arch on a single-arch ELF fails with a universal-binary error instead of accepting or checking the arch</td>
+</tr>
+<tr>
+<td><code>r003-frame_parser.Os.x86_64-1</code></td>
+<td>wrong</td>
+<td>overspecified</td>
+<td>—</td>
+<td>decomp of main: hex-parse loop and jump-table switch come out as goto spaghetti with garbage names and absolute case values</td>
+</tr>
+<tr>
+<td><code>r003-frame_parser.Os.x86_64-2</code></td>
+<td>missing</td>
+<td>admitted</td>
+<td><a href="../../list-report-real-main-function-59a276/">list-report-real-main-function-59a276</a></td>
+<td>list does not report the real main function (0x100157c); only eh_frame fragments with empty names and size-0 sub_ stubs appear</td>
+</tr>
+<tr>
+<td><code>r003-frame_parser.Os.x86_64-3</code></td>
+<td>confusing</td>
+<td>already-supported</td>
+<td>—</td>
+<td>sandbox prints hundreds of DEBUG/INFO lines on stderr and the stdout JSON is buried; the --json flag does not silence logs</td>
+</tr>
+<tr>
+<td><code>r003-multi_fn.O0.aarch64-1</code></td>
+<td>wrong</td>
+<td>overspecified</td>
+<td>—</td>
+<td>decomp drops the address-of on the out-pointer passed to sub_101078c, so the token pointer is an uninitialised local</td>
+</tr>
+<tr>
+<td><code>r003-multi_fn.O0.aarch64-2</code></td>
+<td>wrong</td>
+<td>overspecified</td>
+<td>—</td>
+<td>decomp of sub_1010a20 loses the arguments of its second call to sub_1010aac</td>
+</tr>
+<tr>
+<td><code>r003-multi_fn.O0.aarch64-3</code></td>
+<td>missing</td>
+<td>overspecified</td>
+<td>—</td>
+<td>PLT imports (__libc_start_main, puts) are not named at their call sites in decompiled code</td>
+</tr>
+<tr>
+<td><code>r003-multi_fn.O0.aarch64-4</code></td>
+<td>costly</td>
+<td>admitted</td>
+<td><a href="../../sandbox-json-writes-megabytes-debug-e4bb8b/">sandbox-json-writes-megabytes-debug-e4bb8b</a></td>
+<td>sandbox prints a long INFO/DEBUG trace on stderr (one line per executed PC) for every run</td>
+</tr>
+<tr>
+<td><code>r003-multi_fn.O0.x86_64-1</code></td>
+<td>wrong</td>
+<td>admitted</td>
+<td><a href="../../decomp-sub-1001a10-uses-wrong-64d591/">decomp-sub-1001a10-uses-wrong-64d591</a></td>
+<td>decomp of sub_1001a10 uses wrong constant multiplier (s+1 instead of k+1); verify diverges</td>
+</tr>
+<tr>
+<td><code>r003-multi_fn.O0.x86_64-2</code></td>
+<td>wrong</td>
+<td>overspecified</td>
+<td>—</td>
+<td>decomp types sub_1001930 as void although it returns the hash that its caller consumes</td>
+</tr>
+<tr>
+<td><code>r003-multi_fn.O0.x86_64-3</code></td>
+<td>missing</td>
+<td>not-reproducible</td>
+<td>—</td>
+<td>call cannot pass a byte buffer/string, so string-hashing helpers can't be tested directly</td>
+</tr>
+<tr>
+<td><code>r003-multi_fn.O0.x86_64-4</code></td>
+<td>confusing</td>
+<td>overspecified</td>
+<td>—</td>
+<td>decomp of entry shows the real main pointer as a bogus global variable declaration</td>
+</tr>
+<tr>
+<td><code>r003-multi_fn.O2.aarch64-1</code></td>
+<td>wrong</td>
+<td>overspecified</td>
+<td>—</td>
+<td>decomp of the init routine (0x10106dc, passed as __libc_start_main init) collapses to 'return param_1'</td>
+</tr>
+<tr>
+<td><code>r003-multi_fn.O2.aarch64-2</code></td>
+<td>wrong</td>
+<td>not-reproducible</td>
+<td>—</td>
+<td>decomp of the real main (0x10104c4) drops loop-carried hash state and reads never-assigned registers (w16)</td>
+</tr>
+<tr>
+<td><code>r003-multi_fn.O2.aarch64-3</code></td>
+<td>missing</td>
+<td>admitted</td>
+<td><a href="../../list-shows-named-function-main-54130b/">list-shows-named-function-main-54130b</a></td>
+<td>list shows no named function for main (0x10104c4); only an unnamed eh_frame entry, and main is only discoverable by reading _start's adr operands</td>
+</tr>
+<tr>
+<td><code>r003-multi_fn.O2.aarch64-4</code></td>
+<td>costly</td>
+<td>not-reproducible</td>
+<td>—</td>
+<td>sandbox --json floods the output with per-instruction DEBUG/INFO tracing (~hundreds of lines) before the JSON result</td>
+</tr>
+<tr>
+<td><code>r003-multi_fn.O2.x86_64-1</code></td>
+<td>wrong</td>
+<td>not-reproducible</td>
+<td>—</td>
+<td>decomp of 0x1001750 (constructor-table loop calling [R12]) yields an empty body with 'return rax'</td>
+</tr>
+<tr>
+<td><code>r003-multi_fn.O2.x86_64-2</code></td>
+<td>confusing</td>
+<td>not-reproducible</td>
+<td>—</td>
+<td>decomp of main emits invalid pointer arithmetic and uninitialised register variables for the token check</td>
+</tr>
+<tr>
+<td><code>r003-multi_fn.O2.x86_64-3</code></td>
+<td>confusing</td>
+<td>admitted</td>
+<td><a href="../../disasm-silently-stops-after-20-aa629f/">disasm-silently-stops-after-20-aa629f</a></td>
+<td>disasm silently stops after 20 instructions by default, truncating function listings</td>
+</tr>
+<tr>
+<td><code>r003-multi_fn.Os.aarch64-1</code></td>
+<td>missing</td>
+<td>not-reproducible</td>
+<td>—</td>
+<td>list/function discovery misses main; only found by hand-reading _start's adr operand</td>
+</tr>
+<tr>
+<td><code>r003-multi_fn.Os.aarch64-2</code></td>
+<td>wrong</td>
+<td>admitted</td>
+<td><a href="../../decomp-init-array-loop-0x1001780-043614/">decomp-init-array-loop-0x1001780-043614</a></td>
+<td>decomp of 0x1010620 (init-array loop, arm64) collapses to a single return of its first argument</td>
+</tr>
+<tr>
+<td><code>r003-multi_fn.Os.aarch64-3</code></td>
+<td>wrong</td>
+<td>admitted</td>
+<td><a href="../../decomp-main-0x10104bc-garbled-undefined-ffc06e/">decomp-main-0x10104bc-garbled-undefined-ffc06e</a></td>
+<td>decomp of main (0x10104bc) is garbled: undefined loop variables, goto spaghetti, and a hex-digit expression that is not the digit value</td>
+</tr>
+<tr>
+<td><code>r003-multi_fn.Os.aarch64-4</code></td>
+<td>confusing</td>
+<td>admitted</td>
+<td><a href="../../sandbox-coverage-reports-block-addresses-79b778/">sandbox-coverage-reports-block-addresses-79b778</a></td>
+<td>sandbox --coverage reports block addresses as bare decimal integers, and ttd_state registers are decimal too</td>
+</tr>
+<tr>
+<td><code>r003-multi_fn.Os.x86_64-1</code></td>
+<td>wrong</td>
+<td>overspecified</td>
+<td>—</td>
+<td>decomp of main uses a constant loop bound for the token-hash loop (colon index rcx replaced by iVar0 which is always 0)</td>
+</tr>
+<tr>
+<td><code>r003-multi_fn.Os.x86_64-2</code></td>
+<td>missing</td>
+<td>not-reproducible</td>
+<td>—</td>
+<td>list omits main (0x10014ac), which is only referenced as the __libc_start_main argument</td>
+</tr>
+<tr>
+<td><code>r003-multi_fn.Os.x86_64-3</code></td>
+<td>costly</td>
+<td>admitted</td>
+<td><a href="../../disasm-addr-silently-stops-after-1bff8f/">disasm-addr-silently-stops-after-1bff8f</a></td>
+<td>disasm silently stops after 20 instructions by default, and the first 90-line dumps hid the rest of main</td>
+</tr>
+<tr>
+<td><code>r003-multi_fn.Os.x86_64-4</code></td>
+<td>costly</td>
+<td>admitted</td>
+<td><a href="../../sandbox-json-prints-whole-info-41b5f8/">sandbox-json-prints-whole-info-41b5f8</a></td>
+<td>sandbox --json prints the whole INFO/DEBUG loader log and returns guest stdout as a byte array</td>
+</tr>
+<tr>
+<td><code>r003-recursion.O0.aarch64-1</code></td>
+<td>wrong</td>
+<td>admitted</td>
+<td><a href="../../aarch64-decompile-main-drops-whole-addc15/">aarch64-decompile-main-drops-whole-addc15</a></td>
+<td>decomp of main (AArch64) drops the whole check body: recursive calls and 'fixed point found' path are missing</td>
+</tr>
+<tr>
+<td><code>r003-recursion.O0.aarch64-2</code></td>
+<td>missing</td>
+<td>not-reproducible</td>
+<td>—</td>
+<td>list/function discovery misses main and the bl-called helper functions in a binary with no symbols</td>
+</tr>
+<tr>
+<td><code>r003-recursion.O0.aarch64-3</code></td>
+<td>confusing</td>
+<td>not-reproducible</td>
+<td>—</td>
+<td>script run: print() output is invisible and emit() does not exist; results only surface via thrown errors, ops budget undocumented</td>
+</tr>
+<tr>
+<td><code>r003-recursion.O0.x86_64-1</code></td>
+<td>confusing</td>
+<td>overspecified</td>
+<td>—</td>
+<td>list names no recursive functions; many entries are unnamed eh_frame stubs or sleigh-scan fragments inside .text</td>
+</tr>
+<tr>
+<td><code>r003-recursion.O0.x86_64-2</code></td>
+<td>wrong</td>
+<td>overspecified</td>
+<td>—</td>
+<td>main decompile types argv[1] as char** and the entry stub declares a data symbol as a variable</td>
+</tr>
+<tr>
+<td><code>r003-recursion.O0.x86_64-3</code></td>
+<td>costly</td>
+<td>admitted</td>
+<td><a href="../../sandbox-json-writes-68kb-debug-1ce3de/">sandbox-json-writes-68kb-debug-1ce3de</a></td>
+<td>sandbox --json writes ~68KB of DEBUG/INFO logs to the terminal, burying the result</td>
+</tr>
+<tr>
+<td><code>r003-recursion.O2.aarch64-1</code></td>
+<td>costly</td>
+<td>admitted</td>
+<td><a href="../../sandbox-json-writes-megabytes-debug-e4bb8b/">sandbox-json-writes-megabytes-debug-e4bb8b</a></td>
+<td>sandbox --json dumps tens of KB of DEBUG section/trace logs on stderr before the result</td>
+</tr>
+<tr>
+<td><code>r003-recursion.O2.aarch64-2</code></td>
+<td>wrong</td>
+<td>admitted</td>
+<td><a href="../../disasm-resolves-adr-operands-libc-e368a9/">disasm-resolves-adr-operands-libc-e368a9</a></td>
+<td>disasm resolves the adr operands of __libc_csu_init-style init_array loop to 0x1000000 (both bounds identical)</td>
+</tr>
+<tr>
+<td><code>r003-recursion.O2.aarch64-3</code></td>
+<td>wrong</td>
+<td>not-reproducible</td>
+<td>—</td>
+<td>decomp of the init_array loop at 0x1010604 returns a stub that ignores the indirect blr calls</td>
+</tr>
+<tr>
+<td><code>r003-recursion.O2.aarch64-4</code></td>
+<td>wrong</td>
+<td>admitted</td>
+<td><a href="../../list-reports-real-main-entry-e05236/">list-reports-real-main-entry-e05236</a></td>
+<td>list reports the real main (entry's argument, 0x10104c4) as kind eh_frame with no function kind</td>
+</tr>
+<tr>
+<td><code>r003-recursion.O2.aarch64-5</code></td>
+<td>confusing</td>
+<td>not-reproducible</td>
+<td>—</td>
+<td>script run: emit(int) fails with 'Function not found: emit (i64)' and print() is silently dropped; only emit(map) works</td>
+</tr>
+<tr>
+<td><code>r003-recursion.O2.x86_64-1</code></td>
+<td>wrong</td>
+<td>admitted</td>
+<td><a href="../../decomp-main-0x10014b0-emits-unstructured-8798d3/">decomp-main-0x10014b0-emits-unstructured-8798d3</a></td>
+<td>decomp of main (0x10014b0) emits unstructured goto-style control flow with uninitialized variables; the Collatz loop and the gcd loop are not recovered</td>
+</tr>
+<tr>
+<td><code>r003-recursion.O2.x86_64-2</code></td>
+<td>confusing</td>
+<td>unrunnable</td>
+<td>—</td>
+<td>script run: the emit() API is undocumented; emit(array) and emit(int) fail with 'Function not found' and only emit(map) works</td>
+</tr>
+<tr>
+<td><code>r003-recursion.O2.x86_64-3</code></td>
+<td>costly</td>
+<td>admitted</td>
+<td><a href="../../sandbox-json-guest-stdout-byte-adf2bd/">sandbox-json-guest-stdout-byte-adf2bd</a></td>
+<td>sandbox --json: guest stdout is a byte array of integers and the envelope is dominated by a per-instruction trace, so the answer is buried</td>
+</tr>
+<tr>
+<td><code>r003-recursion.O2.x86_64-4</code></td>
+<td>costly</td>
+<td>not-reproducible</td>
+<td>—</td>
+<td>script run: hard 1M-operation and 500ms budget with no way to raise it; a plain 100k-iteration search aborts with 'Too many operations'</td>
+</tr>
+<tr>
+<td><code>r003-recursion.Os.aarch64-1</code></td>
+<td>missing</td>
+<td>not-reproducible</td>
+<td>—</td>
+<td>list omits main: the __libc_start_main main pointer in _start is not promoted to a function</td>
+</tr>
+<tr>
+<td><code>r003-recursion.Os.aarch64-2</code></td>
+<td>wrong</td>
+<td>admitted</td>
+<td><a href="../../decomp-main-drops-final-puts-addc15/">decomp-main-drops-final-puts-addc15</a></td>
+<td>decomp of main drops the final puts call and its string; control flow of the Collatz and digit-parse loops is garbled</td>
+</tr>
+<tr>
+<td><code>r003-recursion.Os.aarch64-3</code></td>
+<td>costly</td>
+<td>not-reproducible</td>
+<td>—</td>
+<td>sandbox --json floods output with per-instruction DEBUG/INFO trace lines before the JSON</td>
+</tr>
+<tr>
+<td><code>r003-recursion.Os.x86_64-1</code></td>
+<td>wrong</td>
+<td>overspecified</td>
+<td>—</td>
+<td>decomp of main renders Collatz/popcount/gcd loops with undefined and misattributed variables</td>
+</tr>
+<tr>
+<td><code>r003-recursion.Os.x86_64-2</code></td>
+<td>missing</td>
+<td>overspecified</td>
+<td>—</td>
+<td>main is not named or recovered as main; list shows it only as sub_10014ac</td>
+</tr>
+<tr>
+<td><code>r003-recursion.Os.x86_64-3</code></td>
+<td>costly</td>
+<td>already-supported</td>
+<td>—</td>
+<td>sandbox --json floods stderr with DEBUG/INFO logs on every run</td>
+</tr>
+<tr>
+<td><code>r003-serial_check.O0.x86_64-1</code></td>
+<td>missing</td>
+<td>overspecified</td>
+<td>—</td>
+<td>Entry-called main is not identified; list shows only sub_ names even though __libc_start_main passes main as first arg</td>
+</tr>
+<tr>
+<td><code>r003-serial_check.O0.x86_64-2</code></td>
+<td>wrong</td>
+<td>admitted</td>
+<td><a href="../../decompile-key-checker-treats-4-ffc06e/">decompile-key-checker-treats-4-ffc06e</a></td>
+<td>Decompile of key checker treats 4-byte dword load at param as struct field access (param_1-&gt;field_0) and casts bytes oddly</td>
+</tr>
+<tr>
+<td><code>r003-serial_check.O0.x86_64-3</code></td>
+<td>costly</td>
+<td>admitted</td>
+<td><a href="../../hex-digit-helper-decompile-full-61ccc9/">hex-digit-helper-decompile-full-61ccc9</a></td>
+<td>Hex-digit helper decompile is full of decompiler temporaries (_<em>gvn_join</em>*, uVar25/uVar35/uVar47) that obscure a simple range mapping</td>
+</tr>
+<tr>
+<td><code>r003-serial_check.O2.aarch64-1</code></td>
+<td>wrong</td>
+<td>admitted</td>
+<td><a href="../../decomp-aarch64-main-0x1010544-passed-4df26e/">decomp-aarch64-main-0x1010544-passed-4df26e</a></td>
+<td>decomp of AArch64 main (0x1010544, passed to __libc_start_main) collapses the whole body to 'return 1/2'</td>
+</tr>
+<tr>
+<td><code>r003-serial_check.O2.aarch64-2</code></td>
+<td>missing</td>
+<td>admitted</td>
+<td><a href="../../list-info-identify-main-libc-25544b/">list-info-identify-main-libc-25544b</a></td>
+<td>list/info do not identify main; __libc_start_main's main argument is not surfaced as a function</td>
+</tr>
+<tr>
+<td><code>r003-serial_check.O2.aarch64-3</code></td>
+<td>confusing</td>
+<td>admitted</td>
+<td><a href="../../disasm-addr-function-start-defaults-d3dc37/">disasm-addr-function-start-defaults-d3dc37</a></td>
+<td>disasm defaults to 20 instructions and silently truncates long functions; --function flag is not the default</td>
+</tr>
+<tr>
+<td><code>r003-serial_check.O2.x86_64-1</code></td>
+<td>wrong</td>
+<td>admitted</td>
+<td><a href="../../decomp-crc-table-builder-drops-ffc06e/">decomp-crc-table-builder-drops-ffc06e</a></td>
+<td>decomp drops 16-bit masking of a rotate-left idiom (rol16 shown as (A&lt;&lt;5)|(A/2048) on a uint)</td>
+</tr>
+<tr>
+<td><code>r003-serial_check.O2.x86_64-2</code></td>
+<td>confusing</td>
+<td>admitted</td>
+<td><a href="../../decomp-emits-sign-checks-registers-5cc5cc/">decomp-emits-sign-checks-registers-5cc5cc</a></td>
+<td>decomp emits sign checks on registers r12-r15 and argv that were never assigned in main</td>
+</tr>
+<tr>
+<td><code>r003-serial_check.O2.x86_64-3</code></td>
+<td>costly</td>
+<td>admitted</td>
+<td><a href="../../sandbox-json-writes-68kb-debug-1ce3de/">sandbox-json-writes-68kb-debug-1ce3de</a></td>
+<td>sandbox prints ~230 lines of INFO/DEBUG logs to stderr before the JSON, with no quiet option</td>
+</tr>
+<tr>
+<td><code>r003-serial_check.Os.aarch64-1</code></td>
+<td>wrong</td>
+<td>admitted</td>
+<td><a href="../../decomp-license-check-drops-16-bcd75b/">decomp-license-check-drops-16-bcd75b</a></td>
+<td>decomp of main drops the puts() call and mis-lowers the bitfield rotate in the license check</td>
+</tr>
+<tr>
+<td><code>r003-serial_check.Os.aarch64-2</code></td>
+<td>missing</td>
+<td>overspecified</td>
+<td>—</td>
+<td>list/info report only 3 functions; main is not discovered although _start passes it to __libc_start_main</td>
+</tr>
+<tr>
+<td><code>r003-serial_check.Os.aarch64-3</code></td>
+<td>confusing</td>
+<td>admitted</td>
+<td><a href="../../sandbox-output-buried-info-debug-ca1427/">sandbox-output-buried-info-debug-ca1427</a></td>
+<td>sandbox output is buried in INFO/DEBUG log lines on stderr and --json stdout is the only clean channel</td>
+</tr>
+<tr>
+<td><code>r003-serial_check.Os.x86_64-1</code></td>
+<td>wrong</td>
+<td>admitted</td>
+<td><a href="../../aarch64-decompile-main-drops-whole-addc15/">aarch64-decompile-main-drops-whole-addc15</a></td>
+<td>Hex-digit decode in main drops the A-F branch: letters reuse previous digit value</td>
+</tr>
+<tr>
+<td><code>r003-serial_check.Os.x86_64-2</code></td>
+<td>confusing</td>
+<td>admitted</td>
+<td><a href="../../magic-4-byte-compare-shown-8cd9c8/">magic-4-byte-compare-shown-8cd9c8</a></td>
+<td>Magic 4-byte compare is shown as decimal 760107846 instead of the 'FSN-' string</td>
+</tr>
+<tr>
+<td><code>r003-serial_check.Os.x86_64-3</code></td>
+<td>confusing</td>
+<td>overspecified</td>
+<td>—</td>
+<td>main is not named: entry's __libc_start_main main argument shows as sub_10014ec with no 'main' name</td>
+</tr>
+<tr>
+<td><code>r003-serial_check.Os.x86_64-4</code></td>
+<td>costly</td>
+<td>not-reproducible</td>
+<td>—</td>
+<td>sandbox --json interleaves hundreds of DEBUG/INFO trace lines (one per instruction) with the JSON result</td>
+</tr>
+<tr>
+<td><code>r003-state_machine.O0.aarch64-1</code></td>
+<td>wrong</td>
+<td>overspecified</td>
+<td>—</td>
+<td>decomp of main drops the second acceptance check (counter == 2) and leaves the counter unused</td>
+</tr>
+<tr>
+<td><code>r003-state_machine.O0.aarch64-2</code></td>
+<td>missing</td>
+<td>not-reproducible</td>
+<td>—</td>
+<td>main (passed to __libc_start_main) is not listed as a function; list shows only _start and a bogus sub_10106e0</td>
+</tr>
+<tr>
+<td><code>r003-state_machine.O0.aarch64-3</code></td>
+<td>costly</td>
+<td>admitted</td>
+<td><a href="../../sandbox-json-writes-68kb-debug-1ce3de/">sandbox-json-writes-68kb-debug-1ce3de</a></td>
+<td>sandbox dumps hundreds of DEBUG/INFO lines per run to stderr, flooding context unless redirected</td>
+</tr>
+<tr>
+<td><code>r003-state_machine.O0.x86_64-1</code></td>
+<td>missing</td>
+<td>admitted</td>
+<td><a href="../../list-info-identify-main-libc-25544b/">list-info-identify-main-libc-25544b</a></td>
+<td>main is not identified in function list; entry's __libc_start_main main argument is not followed</td>
+</tr>
+<tr>
+<td><code>r003-state_machine.O0.x86_64-2</code></td>
+<td>wrong</td>
+<td>overspecified</td>
+<td>—</td>
+<td>Entry stub decompile declares a bogus global 'sub_1001550' and assigns local_8 = rax before rax is defined</td>
+</tr>
+<tr>
+<td><code>r003-state_machine.O0.x86_64-3</code></td>
+<td>confusing</td>
+<td>admitted</td>
+<td><a href="../../decompiled-main-shows-transition-table-4947d5/">decompiled-main-shows-transition-table-4947d5</a></td>
+<td>Decompiled main shows the transition table as a raw integer offset with no data annotation</td>
+</tr>
+<tr>
+<td><code>r003-state_machine.O0.x86_64-4</code></td>
+<td>costly</td>
+<td>admitted</td>
+<td><a href="../../sandbox-json-prints-hundreds-info-bfdb07/">sandbox-json-prints-hundreds-info-bfdb07</a></td>
+<td>sandbox --json returns guest stdout only as a byte-number array plus a very large event/metrics dump</td>
+</tr>
+<tr>
+<td><code>r003-state_machine.O2.aarch64-1</code></td>
+<td>wrong</td>
+<td>admitted</td>
+<td><a href="../../aarch64-decompile-drops-state-feedback-de04d8/">aarch64-decompile-drops-state-feedback-de04d8</a></td>
+<td>AArch64 decompile drops state feedback: x9 (loop state) is never updated from the ldrb w9 result</td>
+</tr>
+<tr>
+<td><code>r003-state_machine.O2.aarch64-2</code></td>
+<td>wrong</td>
+<td>admitted</td>
+<td><a href="../../unsigned-length-bound-b-hi-ccc982/">unsigned-length-bound-b-hi-ccc982</a></td>
+<td>Unsigned length bound 'b.hi' (len &gt; 24) decompiled as '&gt;= 24 &amp;&amp; != 24'</td>
+</tr>
+<tr>
+<td><code>r003-state_machine.O2.aarch64-3</code></td>
+<td>confusing</td>
+<td>overspecified</td>
+<td>—</td>
+<td>main is not recognised from __libc_start_main call; list shows only _start and sub_10105f4, real main sub_101052c is unnamed</td>
+</tr>
+<tr>
+<td><code>r003-state_machine.O2.x86_64-1</code></td>
+<td>wrong</td>
+<td>admitted</td>
+<td><a href="../../decomp-main-uses-wrong-transition-8798d3/">decomp-main-uses-wrong-transition-8798d3</a></td>
+<td>decomp of main uses wrong transition-table base (0x1000400 instead of 0x1000440)</td>
+</tr>
+<tr>
+<td><code>r003-state_machine.O2.x86_64-2</code></td>
+<td>confusing</td>
+<td>admitted</td>
+<td><a href="../../main-identified-start-passes-main-3c520c/">main-identified-start-passes-main-3c520c</a></td>
+<td>main is not named or listed as a function; list shows only unnamed eh_frame entries</td>
+</tr>
+<tr>
+<td><code>r003-state_machine.O2.x86_64-3</code></td>
+<td>costly</td>
+<td>admitted</td>
+<td><a href="../../sandbox-json-writes-megabytes-debug-e4bb8b/">sandbox-json-writes-megabytes-debug-e4bb8b</a></td>
+<td>sandbox --json writes INFO/DEBUG log lines to stderr for every run, drowning useful output</td>
+</tr>
+<tr>
+<td><code>r003-state_machine.Os.aarch64-1</code></td>
+<td>wrong</td>
+<td>admitted</td>
+<td><a href="../../decomp-aarch64-main-loses-loop-8798d3/">decomp-aarch64-main-loses-loop-8798d3</a></td>
+<td>decomp of AArch64 main loses the loop-carried state: x9 is shown as never reassigned, so table lookup looks stateless</td>
+</tr>
+<tr>
+<td><code>r003-state_machine.Os.aarch64-2</code></td>
+<td>missing</td>
+<td>overspecified</td>
+<td>—</td>
+<td>list/functions omits the real main (called via __libc_start_main) and names only a stub at 0x10105e0</td>
+</tr>
+<tr>
+<td><code>r003-state_machine.Os.aarch64-3</code></td>
+<td>costly</td>
+<td>not-reproducible</td>
+<td>—</td>
+<td>sandbox --json floods the output with INFO/DEBUG tracing (per-instruction 'Executing PC=' lines) before the JSON</td>
+</tr>
+<tr>
+<td><code>r003-state_machine.Os.x86_64-1</code></td>
+<td>missing</td>
+<td>admitted</td>
+<td><a href="../../list-info-identify-main-libc-25544b/">list-info-identify-main-libc-25544b</a></td>
+<td>list/info never surface main: real main at 0x100150c is only reachable via __libc_start_main arg in entry stub</td>
+</tr>
+<tr>
+<td><code>r003-state_machine.Os.x86_64-2</code></td>
+<td>confusing</td>
+<td>admitted</td>
+<td><a href="../../decomp-prints-rodata-table-address-5cc5cc/">decomp-prints-rodata-table-address-5cc5cc</a></td>
+<td>decomp of main shows jump/transition table lookup as raw decimal address with no data symbol or typed array</td>
+</tr>
+<tr>
+<td><code>r003-state_machine.Os.x86_64-3</code></td>
+<td>confusing</td>
+<td>overspecified</td>
+<td>—</td>
+<td>same address named sub_100150c from the entry stub but main when decompiled directly</td>
+</tr>
+<tr>
+<td><code>r003-strobf.O0.aarch64-1</code></td>
+<td>wrong</td>
+<td>admitted</td>
+<td><a href="../../decomp-main-drops-strcmp-match-440a1c/">decomp-main-drops-strcmp-match-440a1c</a></td>
+<td>decomp of main drops the strcmp-match branches, so two of the five decoded strings never appear</td>
+</tr>
+<tr>
+<td><code>r003-strobf.O0.aarch64-2</code></td>
+<td>missing</td>
+<td>overspecified</td>
+<td>—</td>
+<td>PLT stubs for imported functions (puts, strcmp) are shown as sub_XXXX instead of their import names</td>
+</tr>
+<tr>
+<td><code>r003-strobf.O0.aarch64-3</code></td>
+<td>costly</td>
+<td>already-supported</td>
+<td>—</td>
+<td>sandbox --json dumps ~40KB of DEBUG logs on stderr/stdout and guest stdout is a raw byte array</td>
+</tr>
+<tr>
+<td><code>r003-strobf.O0.x86_64-1</code></td>
+<td>confusing</td>
+<td>not-reproducible</td>
+<td>—</td>
+<td>script run: print() and unknown emit() give no visible output; findings silently empty</td>
+</tr>
+<tr>
+<td><code>r003-strobf.O0.x86_64-2</code></td>
+<td>missing</td>
+<td>admitted</td>
+<td><a href="../../list-info-identify-main-libc-25544b/">list-info-identify-main-libc-25544b</a></td>
+<td>list does not name main (0x10015b0); only eh_frame and sub_ names appear</td>
+</tr>
+<tr>
+<td><code>r003-strobf.O0.x86_64-3</code></td>
+<td>wrong</td>
+<td>admitted</td>
+<td><a href="../../decomp-main-uses-wrong-transition-8798d3/">decomp-main-uses-wrong-transition-8798d3</a></td>
+<td>decomp of decoder loop leaves the key table as a raw integer offset (16778453) instead of a rodata reference</td>
+</tr>
+<tr>
+<td><code>r003-strobf.O2.aarch64-1</code></td>
+<td>wrong</td>
+<td>overspecified</td>
+<td>—</td>
+<td>decomp of the init-array loop at 0x1010734 reduces it to 'return param_1' and drops the blr loop</td>
+</tr>
+<tr>
+<td><code>r003-strobf.O2.aarch64-2</code></td>
+<td>missing</td>
+<td>not-reproducible</td>
+<td>—</td>
+<td>function discovery misses main at 0x101055c (only referenced via adr from _start, passed as a function pointer)</td>
+</tr>
+<tr>
+<td><code>r003-strobf.O2.aarch64-3</code></td>
+<td>confusing</td>
+<td>admitted</td>
+<td><a href="../../hex-rejects-n-count-flag-b4d751/">hex-rejects-n-count-flag-b4d751</a></td>
+<td>hex rejects -n (count flag is --count) while disasm takes -n; no hint in the error</td>
+</tr>
+<tr>
+<td><code>r003-strobf.O2.aarch64-4</code></td>
+<td>costly</td>
+<td>not-reproducible</td>
+<td>—</td>
+<td>sandbox --json returns a multi-KB event log with stdout as a decimal byte array; the verdict is hard to read</td>
+</tr>
+<tr>
+<td><code>r003-strobf.O2.aarch64-5</code></td>
+<td>confusing</td>
+<td>admitted</td>
+<td><a href="../../decompiled-main-uses-raw-register-5cc5cc/">decompiled-main-uses-raw-register-5cc5cc</a></td>
+<td>decompiled main uses raw register names (xVar282, x29, sp + 64) instead of stack locals and argv names</td>
+</tr>
+<tr>
+<td><code>r003-strobf.O2.x86_64-1</code></td>
+<td>wrong</td>
+<td>admitted</td>
+<td><a href="../../decomp-main-uses-never-assigned-ffc06e/">decomp-main-uses-never-assigned-ffc06e</a></td>
+<td>decomp of main uses a never-assigned 'char rdx' as loop state in the tail loops</td>
+</tr>
+<tr>
+<td><code>r003-strobf.O2.x86_64-2</code></td>
+<td>costly</td>
+<td>admitted</td>
+<td><a href="../../sandbox-json-writes-68kb-debug-1ce3de/">sandbox-json-writes-68kb-debug-1ce3de</a></td>
+<td>sandbox prints ~250 lines of INFO/DEBUG trace per run, including per-instruction 'Executing PC' lines, with no quiet option</td>
+</tr>
+<tr>
+<td><code>r003-strobf.O2.x86_64-3</code></td>
+<td>confusing</td>
+<td>admitted</td>
+<td><a href="../../main-identified-start-passes-main-3c520c/">main-identified-start-passes-main-3c520c</a></td>
+<td>main is not discovered: list shows only sub_ names and the entry stub decompiles main's address as a global variable</td>
+</tr>
+<tr>
+<td><code>r003-strobf.Os.aarch64-1</code></td>
+<td>wrong</td>
+<td>admitted</td>
+<td><a href="../../decomp-main-shows-first-decode-ffc06e/">decomp-main-shows-first-decode-ffc06e</a></td>
+<td>decomp of main shows first decode loop as constant subtract 92, but the machine code updates the subtrahend each iteration (w11 = 5*w11+3)</td>
+</tr>
+<tr>
+<td><code>r003-strobf.Os.aarch64-2</code></td>
+<td>missing</td>
+<td>not-reproducible</td>
+<td>—</td>
+<td>list/info do not report main for a stripped AArch64 ELF whose entry calls __libc_start_main with a main pointer</td>
+</tr>
+<tr>
+<td><code>r003-strobf.Os.aarch64-3</code></td>
+<td>costly</td>
+<td>admitted</td>
+<td><a href="../../sandbox-guest-output-stdout-raw-5716e6/">sandbox-guest-output-stdout-raw-5716e6</a></td>
+<td>sandbox guest_output.stdout is a raw byte array and the event log is very large for a one-line program</td>
+</tr>
+<tr>
+<td><code>r003-strobf.Os.x86_64-1</code></td>
+<td>wrong</td>
+<td>not-reproducible</td>
+<td>—</td>
+<td>decompiler drops the 0x5c seed of the byte-decode loops, emitting an undefined 'rdx' instead</td>
+</tr>
+<tr>
+<td><code>r003-strobf.Os.x86_64-2</code></td>
+<td>costly</td>
+<td>admitted</td>
+<td><a href="../../sandbox-json-prints-whole-info-41b5f8/">sandbox-json-prints-whole-info-41b5f8</a></td>
+<td>sandbox guest_output.stdout is only a decimal byte array; no decoded text field</td>
+</tr>
+<tr>
+<td><code>r003-strobf.Os.x86_64-3</code></td>
+<td>confusing</td>
+<td>admitted</td>
+<td><a href="../../disasm-addr-function-start-defaults-d3dc37/">disasm-addr-function-start-defaults-d3dc37</a></td>
+<td>disasm without --function silently stops at 20 instructions, cutting through the middle of main</td>
+</tr>
+<tr>
+<td><code>r003-struct_union.O0.aarch64-1</code></td>
+<td>missing</td>
+<td>overspecified</td>
+<td>—</td>
+<td>list does not report the real user functions (main, parser, validators) in a stripped AArch64 ELF</td>
+</tr>
+<tr>
+<td><code>r003-struct_union.O0.aarch64-2</code></td>
+<td>wrong</td>
+<td>admitted</td>
+<td><a href="../../decomp-main-drops-strcmp-match-440a1c/">decomp-main-drops-strcmp-match-440a1c</a></td>
+<td>decomp of main (0x10105d4) drops the 'packet malformed' branch and the 0x10108dc validator call</td>
+</tr>
+<tr>
+<td><code>r003-struct_union.O0.aarch64-3</code></td>
+<td>wrong</td>
+<td>overspecified</td>
+<td>—</td>
+<td>_start decompile treats the __libc_start_main main argument as a global data variable instead of main</td>
+</tr>
+<tr>
+<td><code>r003-struct_union.O0.aarch64-4</code></td>
+<td>costly</td>
+<td>admitted</td>
+<td><a href="../../sandbox-json-writes-68kb-debug-1ce3de/">sandbox-json-writes-68kb-debug-1ce3de</a></td>
+<td>sandbox --json dumps ~50 lines of INFO/DEBUG logs (PT_LOAD, section list) to stderr on every run</td>
+</tr>
+<tr>
+<td><code>r003-struct_union.O0.x86_64-1</code></td>
+<td>costly</td>
+<td>not-reproducible</td>
+<td>—</td>
+<td>sandbox --json dumps the full per-instruction trace and every HLE event; no way to get just exit code and guest stdout</td>
+</tr>
+<tr>
+<td><code>r003-struct_union.O0.x86_64-2</code></td>
+<td>confusing</td>
+<td>overspecified</td>
+<td>—</td>
+<td>list names only eh_frame entries with empty names; the real main (0x10015b0) and its callees are unnamed while sub_1001830..sub_10018a0 size-0 stubs are named</td>
+</tr>
+<tr>
+<td><code>r003-struct_union.O0.x86_64-3</code></td>
+<td>confusing</td>
+<td>admitted</td>
+<td><a href="../../decomp-address-below-image-base-4444e6/">decomp-address-below-image-base-4444e6</a></td>
+<td>decomp on an address below the image base gives 'unable to read bytes' with no hint to add the 0x1000000 image base</td>
+</tr>
+<tr>
+<td><code>r003-struct_union.O2.aarch64-1</code></td>
+<td>missing</td>
+<td>not-reproducible</td>
+<td>—</td>
+<td>main is not recovered as a function; only reachable as __libc_start_main's first argument</td>
+</tr>
+<tr>
+<td><code>r003-struct_union.O2.aarch64-2</code></td>
+<td>wrong</td>
+<td>admitted</td>
+<td><a href="../../aarch64-decompile-hex-parsing-main-8798d3/">aarch64-decompile-hex-parsing-main-8798d3</a></td>
+<td>AArch64 decompile of a hex-parsing main drops the per-char offset constants and mis-renders letter/digit paths</td>
+</tr>
+<tr>
+<td><code>r003-struct_union.O2.aarch64-3</code></td>
+<td>costly</td>
+<td>admitted</td>
+<td><a href="../../sandbox-json-writes-megabytes-debug-e4bb8b/">sandbox-json-writes-megabytes-debug-e4bb8b</a></td>
+<td>sandbox --json writes ~12KB of INFO/DEBUG per-instruction trace to stderr on every run</td>
+</tr>
+<tr>
+<td><code>r003-struct_union.O2.x86_64-1</code></td>
+<td>wrong</td>
+<td>admitted</td>
+<td><a href="../../decomp-main-emits-nonsense-popcount-8781dc/">decomp-main-emits-nonsense-popcount-8781dc</a></td>
+<td>decomp of main emits nonsense (__popcount of argc, rsp % 256, dead iVar/xVar locals) for a simple hex-parsing main</td>
+</tr>
+<tr>
+<td><code>r003-struct_union.O2.x86_64-2</code></td>
+<td>missing</td>
+<td>admitted</td>
+<td><a href="../../list-info-identify-main-libc-25544b/">list-info-identify-main-libc-25544b</a></td>
+<td>Entry point's __libc_start_main call target is not identified as main; main is left as sub_1001510 with no name</td>
+</tr>
+<tr>
+<td><code>r003-struct_union.O2.x86_64-3</code></td>
+<td>confusing</td>
+<td>not-reproducible</td>
+<td>—</td>
+<td>sandbox --json writes INFO/DEBUG tracing lines to the same stream as the JSON result</td>
+</tr>
+<tr>
+<td><code>r003-struct_union.Os.aarch64-1</code></td>
+<td>wrong</td>
+<td>not-reproducible</td>
+<td>—</td>
+<td>decomp of AArch64 main garbles the hex-parse loop (references undefined w14/w15, reuses x13 as both flag and char)</td>
+</tr>
+<tr>
+<td><code>r003-struct_union.Os.aarch64-2</code></td>
+<td>confusing</td>
+<td>admitted</td>
+<td><a href="../../main-identified-start-passes-main-3c520c/">main-identified-start-passes-main-3c520c</a></td>
+<td>main (address passed to __libc_start_main) is listed as an unnamed eh_frame entry, not as a function named main</td>
+</tr>
+<tr>
+<td><code>r003-struct_union.Os.aarch64-3</code></td>
+<td>costly</td>
+<td>admitted</td>
+<td><a href="../../disasm-addr-silently-stops-after-1bff8f/">disasm-addr-silently-stops-after-1bff8f</a></td>
+<td>disasm --addr prints only 20 instructions by default with no truncation notice; a function-sized view needs --function</td>
+</tr>
+<tr>
+<td><code>r003-struct_union.Os.x86_64-1</code></td>
+<td>wrong</td>
+<td>admitted</td>
+<td><a href="../../decomp-main-drops-8-byte-8798d3/">decomp-main-drops-8-byte-8798d3</a></td>
+<td>decomp of main drops the 8-byte hex-decode loop and invents a do/while around puts()</td>
+</tr>
+<tr>
+<td><code>r003-struct_union.Os.x86_64-2</code></td>
+<td>confusing</td>
+<td>overspecified</td>
+<td>—</td>
+<td>main is not named; list shows only sub_ names and decomp --addr on a mid-function address silently decompiles the containing function</td>
+</tr>
+<tr>
+<td><code>r003-struct_union.Os.x86_64-3</code></td>
+<td>confusing</td>
+<td>already-supported</td>
+<td>—</td>
+<td>disasm defaults to 20 instructions with no hint, and --function is undocumented in the usage line</td>
+</tr>
+<tr>
+<td><code>r003-switch_router.O0.aarch64-1</code></td>
+<td>wrong</td>
+<td>overspecified</td>
+<td>—</td>
+<td>decomp of main drops the 0x1337 accumulator: loop seeds the fold with the strlen() result register</td>
+</tr>
+<tr>
+<td><code>r003-switch_router.O0.aarch64-2</code></td>
+<td>confusing</td>
+<td>admitted</td>
+<td><a href="../../main-identified-start-passes-main-3c520c/">main-identified-start-passes-main-3c520c</a></td>
+<td>list/info never names main; the real main (passed to __libc_start_main from _start) is an unnamed eh_frame entry</td>
+</tr>
+<tr>
+<td><code>r003-switch_router.O0.aarch64-3</code></td>
+<td>costly</td>
+<td>unrunnable</td>
+<td>—</td>
+<td>script run hard-caps Rhai at 1,000,000 ops / 500 ms with no flag to raise it, so a 16^4 meet-in-the-middle table cannot be built</td>
+</tr>
+<tr>
+<td><code>r003-switch_router.O0.x86_64-1</code></td>
+<td>costly</td>
+<td>not-reproducible</td>
+<td>—</td>
+<td>script run caps Rhai at 1,000,000 ops / 500ms with no override, so a 65k-state meet-in-the-middle cannot run in one script</td>
+</tr>
+<tr>
+<td><code>r003-switch_router.O0.x86_64-2</code></td>
+<td>confusing</td>
+<td>overspecified</td>
+<td>—</td>
+<td>Caller's extern prototype for a callee disagrees with the callee's own decompiled signature</td>
+</tr>
+<tr>
+<td><code>r003-switch_router.O0.x86_64-3</code></td>
+<td>missing</td>
+<td>admitted</td>
+<td><a href="../../list-info-identify-main-libc-25544b/">list-info-identify-main-libc-25544b</a></td>
+<td>main is not recovered as a named function; it appears only as an unnamed eh_frame entry</td>
+</tr>
+<tr>
+<td><code>r003-switch_router.O2.aarch64-1</code></td>
+<td>wrong</td>
+<td>admitted</td>
+<td><a href="../../decomp-crc-table-builder-drops-ffc06e/">decomp-crc-table-builder-drops-ffc06e</a></td>
+<td>decomp leaves a byte-indexed jump table unresolved (__fission_branchind) in the dispatch loop of an AArch64 function</td>
+</tr>
+<tr>
+<td><code>r003-switch_router.O2.aarch64-2</code></td>
+<td>missing</td>
+<td>already-supported</td>
+<td>—</td>
+<td>main is not discovered: list omits 0x1010524, the function whose address _start passes to __libc_start_main</td>
+</tr>
+<tr>
+<td><code>r003-switch_router.O2.aarch64-3</code></td>
+<td>confusing</td>
+<td>not-reproducible</td>
+<td>—</td>
+<td>script print() output is silently dropped; only emit() reaches findings and nothing reports the discard</td>
+</tr>
+<tr>
+<td><code>r003-switch_router.O2.aarch64-4</code></td>
+<td>costly</td>
+<td>not-reproducible</td>
+<td>—</td>
+<td>script limits (1M ops, 500 ms, not configurable) and no way to pass parameters make 16^4 meet-in-the-middle impossible; each prefix needs its own script file</td>
+</tr>
+<tr>
+<td><code>r003-switch_router.O2.aarch64-5</code></td>
+<td>costly</td>
+<td>admitted</td>
+<td><a href="../../sandbox-json-prints-whole-info-41b5f8/">sandbox-json-prints-whole-info-41b5f8</a></td>
+<td>sandbox --json returns guest stdout as a decimal byte array and buries it after a long events trace</td>
+</tr>
+<tr>
+<td><code>r003-switch_router.O2.x86_64-1</code></td>
+<td>costly</td>
+<td>not-reproducible</td>
+<td>—</td>
+<td>script run: 1M-operation / 500ms Rhai limits are undocumented in --help and the text error gives no budget or way to chunk</td>
+</tr>
+<tr>
+<td><code>r003-switch_router.O2.x86_64-2</code></td>
+<td>wrong</td>
+<td>admitted</td>
+<td><a href="../../decomp-crc-table-builder-drops-ffc06e/">decomp-crc-table-builder-drops-ffc06e</a></td>
+<td>decomp of main renders the 16-way indirect jmp table dispatch as an indirect CALL through a function pointer and loses the loop structure</td>
+</tr>
+<tr>
+<td><code>r003-switch_router.O2.x86_64-3</code></td>
+<td>confusing</td>
+<td>admitted</td>
+<td><a href="../../main-identified-start-passes-main-3c520c/">main-identified-start-passes-main-3c520c</a></td>
+<td>list shows main (0x1001530) as an unnamed eh_frame stub while decomp names the same address main</td>
+</tr>
+<tr>
+<td><code>r003-switch_router.Os.aarch64-1</code></td>
+<td>missing</td>
+<td>admitted</td>
+<td><a href="../../script-run-has-way-raise-31a297/">script-run-has-way-raise-31a297</a></td>
+<td>script run has no way to raise the Rhai operation limit, so a 17^4 meet-in-the-middle search aborts with 'Too many operations'</td>
+</tr>
+<tr>
+<td><code>r003-switch_router.Os.aarch64-2</code></td>
+<td>wrong</td>
+<td>admitted</td>
+<td><a href="../../decomp-real-main-0x101051c-drops-8798d3/">decomp-real-main-0x101051c-drops-8798d3</a></td>
+<td>decomp of the real main (0x101051c) drops the 0x17 jump-table bounds check and the per-letter switch, emitting __fission_branchind with a raw table expression</td>
+</tr>
+<tr>
+<td><code>r003-switch_router.Os.aarch64-3</code></td>
+<td>missing</td>
+<td>admitted</td>
+<td><a href="../../list-info-find-only-3-20de89/">list-info-find-only-3-20de89</a></td>
+<td>list/info find only 3 functions: the real main at 0x101051c (passed to __libc_start_main) is not discovered, and the 'function' at 0x1010664 is actually __libc_csu_init-style code</td>
+</tr>
+<tr>
+<td><code>r003-switch_router.Os.x86_64-1</code></td>
+<td>wrong</td>
+<td>admitted</td>
+<td><a href="../../decomp-real-main-0x101051c-drops-8798d3/">decomp-real-main-0x101051c-drops-8798d3</a></td>
+<td>decomp renders a jump-table switch dispatch as an indirect function call and drops every case body</td>
+</tr>
+<tr>
+<td><code>r003-switch_router.Os.x86_64-2</code></td>
+<td>costly</td>
+<td>not-reproducible</td>
+<td>—</td>
+<td>script run hits a hidden 1,000,000-operation cap after ~65k loop iterations and the error gives no partial progress</td>
+</tr>
+<tr>
+<td><code>r003-switch_router.Os.x86_64-3</code></td>
+<td>confusing</td>
+<td>not-reproducible</td>
+<td>—</td>
+<td>script print() output is silently dropped; status Ok with findings empty gives no sign the script ran</td>
+</tr>
+<tr>
+<td><code>r003-tiny_vm.O0.aarch64-1</code></td>
+<td>wrong</td>
+<td>not-reproducible</td>
+<td>—</td>
+<td>decomp of AArch64 main drops the 'accepted' print branch (only 'nope' survives)</td>
+</tr>
+<tr>
+<td><code>r003-tiny_vm.O0.aarch64-2</code></td>
+<td>wrong</td>
+<td>overspecified</td>
+<td>—</td>
+<td>decomp of 0x1010ac0 (init-array style loop) collapses to 'return param_1'</td>
+</tr>
+<tr>
+<td><code>r003-tiny_vm.O0.aarch64-3</code></td>
+<td>missing</td>
+<td>admitted</td>
+<td><a href="../../list-info-identify-main-libc-25544b/">list-info-identify-main-libc-25544b</a></td>
+<td>main is not identified: _start passes it to __libc_start_main but no 'main' symbol is recovered</td>
+</tr>
+<tr>
+<td><code>r003-tiny_vm.O0.aarch64-4</code></td>
+<td>costly</td>
+<td>not-reproducible</td>
+<td>—</td>
+<td>decomp of the bytecode interpreter (0x1010670) is ~280 lines of phantom locals and duplicated goto blocks, no switch/dispatch recovery</td>
+</tr>
+<tr>
+<td><code>r003-tiny_vm.O0.aarch64-5</code></td>
+<td>costly</td>
+<td>admitted</td>
+<td><a href="../../sandbox-json-prints-whole-info-41b5f8/">sandbox-json-prints-whole-info-41b5f8</a></td>
+<td>sandbox --json dumps the whole event log and metrics; guest stdout is a raw byte array with no text or stdout-only option</td>
+</tr>
+<tr>
+<td><code>r003-tiny_vm.O0.x86_64-1</code></td>
+<td>wrong</td>
+<td>admitted</td>
+<td><a href="../../decompiler-emits-tautological-ternary-0-ffc06e/">decompiler-emits-tautological-ternary-0-ffc06e</a></td>
+<td>Decompiler emits tautological ternary '? 0 : 0' for a two-way return</td>
+</tr>
+<tr>
+<td><code>r003-tiny_vm.O0.x86_64-2</code></td>
+<td>confusing</td>
+<td>admitted</td>
+<td><a href="../../decomp-prints-rodata-table-address-5cc5cc/">decomp-prints-rodata-table-address-5cc5cc</a></td>
+<td>Bytecode table in .rodata is shown as a raw integer address, not a named data object</td>
+</tr>
+<tr>
+<td><code>r003-tiny_vm.O0.x86_64-3</code></td>
+<td>costly</td>
+<td>admitted</td>
+<td><a href="../../decompiling-bytecode-interpreter-emits-goto-61ccc9/">decompiling-bytecode-interpreter-emits-goto-61ccc9</a></td>
+<td>Decompiling the bytecode interpreter emits a goto-spaghetti dispatch with dozens of duplicated temporaries</td>
+</tr>
+<tr>
+<td><code>r003-tiny_vm.O0.x86_64-4</code></td>
+<td>costly</td>
+<td>not-reproducible</td>
+<td>—</td>
+<td>sandbox --json dumps a full HLE/trace log (~126KB) for a one-line program run</td>
+</tr>
+<tr>
+<td><code>r003-tiny_vm.O2.aarch64-1</code></td>
+<td>missing</td>
+<td>not-reproducible</td>
+<td>—</td>
+<td>list/info miss main: only _start and a stub are reported, real main at 0x101055c (passed via adr x0 to __libc_start_main) is not a named function</td>
+</tr>
+<tr>
+<td><code>r003-tiny_vm.O2.aarch64-2</code></td>
+<td>wrong</td>
+<td>admitted</td>
+<td><a href="../../decomp-vm-dispatcher-0x101055c-goto-1a739c/">decomp-vm-dispatcher-0x101055c-goto-1a739c</a></td>
+<td>decomp of the VM dispatcher at 0x101055c is goto-spaghetti and drops the pc-advance / jump-target assignments, so the bytecode semantics cannot be read</td>
+</tr>
+<tr>
+<td><code>r003-tiny_vm.O2.aarch64-3</code></td>
+<td>costly</td>
+<td>not-reproducible</td>
+<td>—</td>
+<td>sandbox --json dumps the entire libc/HLE event trace (~82KB) to stdout when only exit_code and guest stdout are needed</td>
+</tr>
+<tr>
+<td><code>r003-tiny_vm.O2.aarch64-4</code></td>
+<td>confusing</td>
+<td>already-supported</td>
+<td>—</td>
+<td>hex takes --count, not --len, and the error gives no hint; the section-end clipping message is easy to miss</td>
+</tr>
+<tr>
+<td><code>r003-tiny_vm.O2.x86_64-1</code></td>
+<td>wrong</td>
+<td>admitted</td>
+<td><a href="../../decomp-aarch64-main-loses-loop-8798d3/">decomp-aarch64-main-loses-loop-8798d3</a></td>
+<td>decomp of main drops the jump-table bytecode interpreter; dispatch shown as __fission_callind_opaque</td>
+</tr>
+<tr>
+<td><code>r003-tiny_vm.O2.x86_64-2</code></td>
+<td>costly</td>
+<td>admitted</td>
+<td><a href="../../sandbox-json-writes-megabytes-debug-e4bb8b/">sandbox-json-writes-megabytes-debug-e4bb8b</a></td>
+<td>sandbox --json floods stderr with INFO/DEBUG loader logs (about 44KB per run)</td>
+</tr>
+<tr>
+<td><code>r003-tiny_vm.O2.x86_64-3</code></td>
+<td>confusing</td>
+<td>admitted</td>
+<td><a href="../../hex-count-rejects-hexadecimal-literals-b93632/">hex-count-rejects-hexadecimal-literals-b93632</a></td>
+<td>hex --count rejects hexadecimal literals such as 0xE0 that --addr accepts</td>
+</tr>
+<tr>
+<td><code>r003-tiny_vm.Os.aarch64-1</code></td>
+<td>missing</td>
+<td>not-reproducible</td>
+<td>—</td>
+<td>Function list misses main (0x1010554), which _start passes to __libc_start_main</td>
+</tr>
+<tr>
+<td><code>r003-tiny_vm.Os.aarch64-2</code></td>
+<td>wrong</td>
+<td>overspecified</td>
+<td>—</td>
+<td>decomp of _start renders the address of main as a data variable and loses it as a function pointer</td>
+</tr>
+<tr>
+<td><code>r003-tiny_vm.Os.aarch64-3</code></td>
+<td>costly</td>
+<td>admitted</td>
+<td><a href="../../decompiling-bytecode-interpreter-emits-goto-61ccc9/">decompiling-bytecode-interpreter-emits-goto-61ccc9</a></td>
+<td>decomp of the bytecode interpreter (main, 133 insns) is goto-soup; the dispatch chain is unreadable</td>
+</tr>
+<tr>
+<td><code>r003-tiny_vm.Os.x86_64-1</code></td>
+<td>wrong</td>
+<td>admitted</td>
+<td><a href="../../decomp-crc-table-builder-drops-ffc06e/">decomp-crc-table-builder-drops-ffc06e</a></td>
+<td>Jump-table switch in bytecode VM main is decompiled as an indirect function call returning the call result</td>
+</tr>
+<tr>
+<td><code>r003-tiny_vm.Os.x86_64-2</code></td>
+<td>wrong</td>
+<td>overspecified</td>
+<td>—</td>
+<td>Decompiler drops the argv-byte load in the VM (opcode 0x11) and shows garbage for it</td>
+</tr>
+<tr>
+<td><code>r003-tiny_vm.Os.x86_64-3</code></td>
+<td>costly</td>
+<td>not-reproducible</td>
+<td>—</td>
+<td>sandbox --json emits a ~50KB trace (all modelled calls, DEBUG section dump) for a one-line program</td>
+</tr>
+<tr>
+<td><code>r003-vault.O0.aarch64-1</code></td>
+<td>missing</td>
+<td>not-reproducible</td>
+<td>—</td>
+<td>list omits the real main function (0x101059c) on AArch64 ELF; function discovery only finds _start and an init stub</td>
+</tr>
+<tr>
+<td><code>r003-vault.O0.aarch64-2</code></td>
+<td>wrong</td>
+<td>overspecified</td>
+<td>—</td>
+<td>decomp --addr 0x101059c names the function sub_101059c and first emits it as a data variable declaration; _start is also garbled</td>
+</tr>
+<tr>
+<td><code>r003-vault.O0.aarch64-3</code></td>
+<td>wrong</td>
+<td>overspecified</td>
+<td>—</td>
+<td>decomp of sub_10107a8 (a loop calling function pointers through blr) collapses to 'return param_1;'</td>
+</tr>
+<tr>
+<td><code>r003-vault.O0.aarch64-4</code></td>
+<td>confusing</td>
+<td>not-reproducible</td>
+<td>—</td>
+<td>script run cannot report values: emit() is not found and print() output is silently dropped</td>
+</tr>
+<tr>
+<td><code>r003-vault.O0.x86_64-1</code></td>
+<td>missing</td>
+<td>overspecified</td>
+<td>—</td>
+<td>list does not name main; entry point's _<em>libc_start_main callback stays sub</em> with no main symbol</td>
+</tr>
+<tr>
+<td><code>r003-vault.O0.x86_64-2</code></td>
+<td>noisy</td>
+<td>unrunnable</td>
+<td>—</td>
+<td>list emits size-0 sleigh-scan-inferred sub_ functions at every byte inside an instruction</td>
+</tr>
+<tr>
+<td><code>r003-vault.O0.x86_64-3</code></td>
+<td>wrong</td>
+<td>overspecified</td>
+<td>—</td>
+<td>decomp at a mid-function address (0x1001724) emits a bogus stub instead of refusing or resolving to the containing function</td>
+</tr>
+<tr>
+<td><code>r003-vault.O0.x86_64-4</code></td>
+<td>confusing</td>
+<td>admitted</td>
+<td><a href="../../main-s-argv-access-typed-5cc5cc/">main-s-argv-access-typed-5cc5cc</a></td>
+<td>main's argv access is typed as integer arithmetic on a long long pointer slot</td>
+</tr>
+<tr>
+<td><code>r003-vault.O2.aarch64-1</code></td>
+<td>wrong</td>
+<td>overspecified</td>
+<td>—</td>
+<td>decomp of main (AArch64, vector-register XOR/OR loop) produces garbled, non-equivalent C</td>
+</tr>
+<tr>
+<td><code>r003-vault.O2.aarch64-2</code></td>
+<td>missing</td>
+<td>admitted</td>
+<td><a href="../../list-info-identify-main-libc-25544b/">list-info-identify-main-libc-25544b</a></td>
+<td>main is not identified: __libc_start_main's first argument is never named, and list shows it as an eh_frame entry</td>
+</tr>
+<tr>
+<td><code>r003-vault.O2.aarch64-3</code></td>
+<td>confusing</td>
+<td>admitted</td>
+<td><a href="../../hex-subcommand-has-length-flag-b4d751/">hex-subcommand-has-length-flag-b4d751</a></td>
+<td>hex subcommand has no length flag named -n/--offset; sandbox prints INFO/DEBUG logs to stdout-ish stream before JSON</td>
+</tr>
+<tr>
+<td><code>r003-vault.O2.x86_64-1</code></td>
+<td>wrong</td>
+<td>not-reproducible</td>
+<td>—</td>
+<td>Decompiled stack byte stores use struct pointer arithmetic (&amp;stack_frame + rax) with 88-byte stride</td>
+</tr>
+<tr>
+<td><code>r003-vault.O2.x86_64-2</code></td>
+<td>missing</td>
+<td>overspecified</td>
+<td>—</td>
+<td>Function at 0x1001510 (passed to __libc_start_main as main) is not discovered/named; entry decomp shows it as a global variable</td>
+</tr>
+<tr>
+<td><code>r003-vault.O2.x86_64-3</code></td>
+<td>confusing</td>
+<td>not-reproducible</td>
+<td>—</td>
+<td>script --help advertises an emit function that Rhai scripts cannot call; the only output channel I found was throw</td>
+</tr>
+<tr>
+<td><code>r003-vault.Os.aarch64-1</code></td>
+<td>missing</td>
+<td>not-reproducible</td>
+<td>—</td>
+<td>list does not discover main, which is only reachable as a function pointer passed to __libc_start_main</td>
+</tr>
+<tr>
+<td><code>r003-vault.Os.aarch64-2</code></td>
+<td>wrong</td>
+<td>admitted</td>
+<td><a href="../../decomp-main-drops-puts-call-043614/">decomp-main-drops-puts-call-043614</a></td>
+<td>decomp of main drops the initial value of the rolling-hash accumulator (mov w11,#0xa7) and declares it uninitialized</td>
+</tr>
+<tr>
+<td><code>r003-vault.Os.aarch64-3</code></td>
+<td>wrong</td>
+<td>overspecified</td>
+<td>—</td>
+<td>decomp of main treats the stack buffer as the bare register 'sp' instead of a local array, and the 26-byte compare loop is unreadable</td>
+</tr>
+<tr>
+<td><code>r003-vault.Os.x86_64-1</code></td>
+<td>wrong</td>
+<td>admitted</td>
+<td><a href="../../decomp-init-array-loop-0x1001780-043614/">decomp-init-array-loop-0x1001780-043614</a></td>
+<td>decomp of main drops the loop-carried state update (rdx) in the first key-schedule loop</td>
+</tr>
+<tr>
+<td><code>r003-vault.Os.x86_64-2</code></td>
+<td>wrong</td>
+<td>admitted</td>
+<td><a href="../../function-discovery-reports-bogus-sub-4a7c3a/">function-discovery-reports-bogus-sub-4a7c3a</a></td>
+<td>Function discovery reports bogus sub_ entries at mid-instruction addresses (0x10015b8, 0x10015bc, 0x10015be...), and the real main is only found via eh_frame</td>
+</tr>
+<tr>
+<td><code>r003-vault.Os.x86_64-3</code></td>
+<td>confusing</td>
+<td>already-supported</td>
+<td>—</td>
+<td>sandbox reports 'access denied' for the passphrase that the static key schedule derives (cannot tell emulator bug from analysis error)</td>
+</tr>
+<tr>
+<td><code>r003-vault.Os.x86_64-4</code></td>
+<td>confusing</td>
+<td>unrunnable</td>
+<td>—</td>
+<td>script run: no visible output channel for computed values (print silent, emit not a function); throw is the only way to see data</td>
+</tr>
+</tbody>
+</table>
+<p>Reasons for every non-admitted verdict are in <code>gate.json</code>.</p>
+
+
+
+
+
+
+
+
+
+
+
+
+                
+              </article>
+            </div>
+          
+          
+<script>var target=document.getElementById(location.hash.slice(1));target&&target.name&&(target.checked=target.name.startsWith("__tabbed_"))</script>
+        </div>
+        
+          <button type="button" class="md-top md-icon" data-md-component="top" hidden>
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M13 20h-2V8l-5.5 5.5-1.42-1.42L12 4.16l7.92 7.92-1.42 1.42L13 8z"/></svg>
+  Back to top
+</button>
+        
+      </main>
+      
+        <footer class="md-footer">
+  
+  <div class="md-footer-meta md-typeset">
+    <div class="md-footer-meta__inner md-grid">
+      <div class="md-copyright">
+  
+  
+    Made with
+    <a href="https://squidfunk.github.io/mkdocs-material/" target="_blank" rel="noopener">
+      Material for MkDocs
+    </a>
+  
+</div>
+      
+    </div>
+  </div>
+</footer>
+      
+    </div>
+    <div class="md-dialog" data-md-component="dialog">
+      <div class="md-dialog__inner md-typeset"></div>
+    </div>
+    
+    
+    
+      
+      
+      <script id="__config" type="application/json">{"annotate": null, "base": "../../..", "features": ["navigation.tabs", "navigation.sections", "navigation.expand", "navigation.top", "search.suggest", "search.highlight", "content.code.copy"], "search": "../../../assets/javascripts/workers/search.2c215733.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": null}</script>
+    
+    
+      <script src="../../../assets/javascripts/bundle.d7400e89.min.js"></script>
+      
+    
+  </body>
+</html>

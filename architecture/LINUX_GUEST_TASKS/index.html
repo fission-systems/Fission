@@ -17,7 +17,7 @@
       
       
       <link rel="icon" href="../../assets/images/favicon.png">
-      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.2">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.7.7">
     
     
       
@@ -25,10 +25,10 @@
       
     
     
-      <link rel="stylesheet" href="../../assets/stylesheets/main.57a0d79d.min.css">
+      <link rel="stylesheet" href="../../assets/stylesheets/main.ec1eaa64.min.css">
       
         
-        <link rel="stylesheet" href="../../assets/stylesheets/palette.fb2fffe2.min.css">
+        <link rel="stylesheet" href="../../assets/stylesheets/palette.ab4e12ef.min.css">
       
       
 
@@ -307,7 +307,7 @@
     
     
       <li class="md-tabs__item">
-        <a href="../../BENCHMARK_DECBENCH/" class="md-tabs__link">
+        <a href="../../BENCHMARK_FRESHBENCH/" class="md-tabs__link">
           
   
   
@@ -385,7 +385,7 @@
     
     
       <li class="md-tabs__item">
-        <a href="../../changelog/v0.4.0/" class="md-tabs__link">
+        <a href="../../changelog/v0.7.0/" class="md-tabs__link">
           
   
   
@@ -611,14 +611,14 @@
   
   
     <li class="md-nav__item">
-      <a href="../../BENCHMARK_DECBENCH/" class="md-nav__link">
+      <a href="../../BENCHMARK_FRESHBENCH/" class="md-nav__link">
         
   
   
   <span class="md-ellipsis">
     
   
-    DecBench
+    FreshBench
   
 
     
@@ -887,6 +887,34 @@
 
               
             
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../DISTRIBUTION/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Distribution channels
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
           </ul>
         </nav>
       
@@ -947,6 +975,90 @@
 
           </label>
           <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.7.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.7.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.6.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.6.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.5.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.5.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
             
               
                 
@@ -1374,6 +1486,17 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
+  <a href="#guest-process-identity-and-lifecycle" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Guest process identity and lifecycle
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#supported-behavior" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1421,6 +1544,42 @@ model is deterministic and cooperative: all guest tasks execute on the same
 host thread and share one address space, VFS, file table, and process-level
 HLE state. Each task retains its own CPU registers, TLS base, signal mask and
 pending signal state, and <code>clear_child_tid</code> address.</p>
+<h2 id="guest-process-identity-and-lifecycle">Guest process identity and lifecycle<a class="headerlink" href="#guest-process-identity-and-lifecycle" title="Permanent link">&para;</a></h2>
+<ul>
+<li><strong>Explicit synthetic identity (<code>GuestProcessIdentity</code>)</strong>: The emulator owns a
+  single deterministic guest process with explicit positive IDs (<code>pid</code>/<code>tgid</code>,
+  <code>ppid</code>, <code>pgid</code>, <code>sid</code>, defaulting to <code>pid = 1000</code>, <code>ppid = 1</code>, <code>pgid = 1000</code>,
+  <code>sid = 1000</code>). Host PIDs, PPIDs, PGIDs, and signals are never inspected or
+  exposed to the guest.</li>
+<li><strong>Process-owned vs task-owned state</strong>:</li>
+<li>Process-owned: address space (<code>PageMap</code>), VFS / file descriptors, signal
+    actions (<code>SigAction</code> handlers, flags, masks), pending process-directed
+    signal mask, <code>GuestProcessIdentity</code>, and <code>GuestProcessLifecycle</code>
+    (<code>Running</code>, <code>Exited { status }</code>, <code>Signaled { signo }</code>, <code>Deadlocked</code>).</li>
+<li>Task-owned: CPU registers, <code>fs_base</code> / <code>gs_base</code> TLS bases, <code>clear_child_tid</code>
+    pointer, per-task blocked signal mask, and task-pending signal queue.</li>
+<li>The thread-group leader task uses <code>tid == pid</code> (default <code>1000</code>), and child
+    threads created via <code>clone</code> allocate strictly increasing TIDs (<code>1001+</code>)
+    sharing the same <code>pid</code>/<code>tgid</code>.</li>
+<li><strong>Identity queries</strong>: <code>getpid</code>, <code>getppid</code>, <code>getpgrp</code>, <code>getpgid</code>, and <code>getsid</code>
+  consult <code>GuestProcessIdentity</code> directly. Unknown PIDs in <code>getpgid</code> / <code>getsid</code>
+  return <code>-ESRCH</code>; negative PIDs return <code>-EINVAL</code>.</li>
+<li><strong>Process-directed (<code>kill</code>) vs task-directed (<code>tkill</code>, <code>tgkill</code>) signals</strong>:</li>
+<li><code>kill(pid, sig)</code> validates <code>sig in 0..=64</code> (<code>-EINVAL</code>), rejects broadcast
+    (<code>pid == -1</code>) and process-group targets (<code>pid == 0</code> or <code>pid == -pgid</code>) with
+    <code>-ENOSYS</code>, and rejects any other PID <code>!= identity.pid</code> (including instruction
+    counts or non-leader TIDs) with <code>-ESRCH</code>. For valid <code>pid == identity.pid</code>
+    and <code>sig &gt; 0</code>, the signal is delivered to the current task if unmasked (or
+    uncatchable <code>SIGKILL</code>/<code>SIGSTOP</code>), else routed to an unblocked live sibling
+    task, or queued once in the process pending mask until a task unblocks it.</li>
+<li><code>tkill(tid, sig)</code> and <code>tgkill(tgid, tid, sig)</code> require positive IDs (<code>-EINVAL</code>),
+    verify <code>tgid == identity.pid</code> (for <code>tgkill</code>) and a live task <code>tid</code> (<code>-ESRCH</code>),
+    and deliver strictly to that task.</li>
+<li><strong><code>exit_group</code> coherence</strong>: <code>exit_group</code> marks all live tasks <code>Exited(status &amp; 0xff)</code>,
+  clears runnable/futex queues, transitions <code>GuestProcessLifecycle</code> to
+  <code>Exited { status }</code>, and halts emulation with that status. <code>fork</code>, <code>vfork</code>,
+  <code>execve</code>, and <code>clone3</code> remain unmodeled (<code>-ENOSYS</code>).</li>
+</ul>
 <h2 id="supported-behavior">Supported behavior<a class="headerlink" href="#supported-behavior" title="Permanent link">&para;</a></h2>
 <ul>
 <li><code>clone</code> creates a thread only when the required shared-process flags are
@@ -1514,10 +1673,10 @@ is executed only inside Fission by <code>tests/linux_guest_tasks.rs</code>.</p>
     
       
       
-      <script id="__config" type="application/json">{"annotate": null, "base": "../..", "features": ["navigation.tabs", "navigation.sections", "navigation.expand", "navigation.top", "search.suggest", "search.highlight", "content.code.copy"], "search": "../../assets/javascripts/workers/search.a7633da7.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": null}</script>
+      <script id="__config" type="application/json">{"annotate": null, "base": "../..", "features": ["navigation.tabs", "navigation.sections", "navigation.expand", "navigation.top", "search.suggest", "search.highlight", "content.code.copy"], "search": "../../assets/javascripts/workers/search.2c215733.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": null}</script>
     
     
-      <script src="../../assets/javascripts/bundle.a5f9d56c.min.js"></script>
+      <script src="../../assets/javascripts/bundle.d7400e89.min.js"></script>
       
     
   </body>

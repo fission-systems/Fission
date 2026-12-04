@@ -17,7 +17,7 @@
       
       
       <link rel="icon" href="../../assets/images/favicon.png">
-      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.2">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.7.7">
     
     
       
@@ -25,10 +25,10 @@
       
     
     
-      <link rel="stylesheet" href="../../assets/stylesheets/main.57a0d79d.min.css">
+      <link rel="stylesheet" href="../../assets/stylesheets/main.ec1eaa64.min.css">
       
         
-        <link rel="stylesheet" href="../../assets/stylesheets/palette.fb2fffe2.min.css">
+        <link rel="stylesheet" href="../../assets/stylesheets/palette.ab4e12ef.min.css">
       
       
 
@@ -307,7 +307,7 @@
     
     
       <li class="md-tabs__item">
-        <a href="../../BENCHMARK_DECBENCH/" class="md-tabs__link">
+        <a href="../../BENCHMARK_FRESHBENCH/" class="md-tabs__link">
           
   
   
@@ -385,7 +385,7 @@
     
     
       <li class="md-tabs__item">
-        <a href="../../changelog/v0.4.0/" class="md-tabs__link">
+        <a href="../../changelog/v0.7.0/" class="md-tabs__link">
           
   
   
@@ -611,14 +611,14 @@
   
   
     <li class="md-nav__item">
-      <a href="../../BENCHMARK_DECBENCH/" class="md-nav__link">
+      <a href="../../BENCHMARK_FRESHBENCH/" class="md-nav__link">
         
   
   
   <span class="md-ellipsis">
     
   
-    DecBench
+    FreshBench
   
 
     
@@ -887,6 +887,34 @@
 
               
             
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../DISTRIBUTION/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Distribution channels
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
           </ul>
         </nav>
       
@@ -947,6 +975,90 @@
 
           </label>
           <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.7.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.7.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.6.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.6.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.5.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.5.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
             
               
                 
@@ -1395,6 +1507,17 @@
   
 </li>
       
+        <li class="md-nav__item">
+  <a href="#definition-scoped-type-evidence" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Definition-scoped type evidence
+      
+    </span>
+  </a>
+  
+</li>
+      
     </ul>
   
 </nav>
@@ -1457,6 +1580,34 @@ generated. No base, virtual-base, bitfield, RTTI or full class reconstruction is
 asserted. Transporting a field observation does not establish that a particular
 memory operation accesses it. Consumers must not award a full-object match from
 this partial context. A depth bound preserves unknown subtrees without guessing.</p>
+<h2 id="definition-scoped-type-evidence">Definition-scoped type evidence<a class="headerlink" href="#definition-scoped-type-evidence" title="Permanent link">&para;</a></h2>
+<p>A recovered variable that the decompiled body assigns may also carry
+<code>type_evidence</code>. It reports whether those assignments agree on a type, judged
+from every assignment and not just the first:</p>
+<ul>
+<li><code>definitions</code>: how many assignments the body has.</li>
+<li><code>agreement</code>:</li>
+<li><code>exact</code>: the assignments agree, and <code>joined_type</code> is that type.</li>
+<li><code>null_or_integer</code>: only integer zero constants.</li>
+<li><code>mixed_pointee</code>: pointers to different known types.</li>
+<li><code>mixed_signedness</code>: integers of one width with both signednesses. Use
+    evidence decides the signedness, not the assignments.</li>
+<li><code>conflict</code>: no common type.</li>
+<li><code>no_evidence</code>: no assignment carries a type.</li>
+<li><code>conflict</code>, present only on a conflict:</li>
+<li><code>pointer_integer</code>: a pointer and a non-null integer.</li>
+<li><code>width</code>: integers of different widths.</li>
+<li><code>class</code>: for example an integer and a float.</li>
+<li><code>inherited</code>: a copied value already conflicts.</li>
+</ul>
+<p>A copy <code>x = y</code> reads the assignments of <code>y</code> that reach that copy. If <code>y</code> has a
+declared type, the copy reads that type instead.</p>
+<p>The declared <code>type</code> is still the printed type. <code>type_evidence</code> says how strongly
+the body supports it. A <code>conflict</code> means the decompiler did not choose between
+the assignments' types by order.</p>
+<p>The field is absent for a variable the body never assigns. It is absent for
+every variable of a function whose analysis hit its bound: in that case nothing
+is published, rather than a partial answer.</p>
 
 
 
@@ -1512,10 +1663,10 @@ this partial context. A depth bound preserves unknown subtrees without guessing.
     
       
       
-      <script id="__config" type="application/json">{"annotate": null, "base": "../..", "features": ["navigation.tabs", "navigation.sections", "navigation.expand", "navigation.top", "search.suggest", "search.highlight", "content.code.copy"], "search": "../../assets/javascripts/workers/search.a7633da7.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": null}</script>
+      <script id="__config" type="application/json">{"annotate": null, "base": "../..", "features": ["navigation.tabs", "navigation.sections", "navigation.expand", "navigation.top", "search.suggest", "search.highlight", "content.code.copy"], "search": "../../assets/javascripts/workers/search.2c215733.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": null}</script>
     
     
-      <script src="../../assets/javascripts/bundle.a5f9d56c.min.js"></script>
+      <script src="../../assets/javascripts/bundle.d7400e89.min.js"></script>
       
     
   </body>

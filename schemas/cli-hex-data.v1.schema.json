@@ -1,0 +1,33 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://fission.sh/schemas/cli-hex-data.v1.schema.json",
+  "title": "fission_cli hex data (v1)",
+  "description": "Typed `data` payload emitted by `fission_cli hex --json` and `fission_cli --contract v1 hex`. A read stops at the end of the section holding `address`; when it does, `length` is less than `requested` and `warnings` says so. An address no section stores bytes for fails with `address_unmapped`.",
+  "type": "object",
+  "required": ["address", "section", "file_offset", "requested", "length", "bytes"],
+  "properties": {
+    "address": { "type": "string", "pattern": "^0x[0-9a-f]+$" },
+    "section": { "type": "string" },
+    "file_offset": { "type": "string", "pattern": "^0x[0-9a-f]+$" },
+    "requested": { "type": "integer", "minimum": 0 },
+    "length": { "type": "integer", "minimum": 0 },
+    "bytes": {
+      "type": "string",
+      "pattern": "^([0-9a-f]{2})*$",
+      "description": "Lowercase hexadecimal, two digits per byte; `length` bytes."
+    },
+    "warnings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["code", "message"],
+        "properties": {
+          "code": { "enum": ["truncated_at_section_end"] },
+          "message": { "type": "string" }
+        },
+        "additionalProperties": true
+      }
+    }
+  },
+  "additionalProperties": true
+}

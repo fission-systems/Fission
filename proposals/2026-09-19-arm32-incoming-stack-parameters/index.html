@@ -17,7 +17,7 @@
       
       
       <link rel="icon" href="../../assets/images/favicon.png">
-      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.2">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.7.7">
     
     
       
@@ -25,10 +25,10 @@
       
     
     
-      <link rel="stylesheet" href="../../assets/stylesheets/main.57a0d79d.min.css">
+      <link rel="stylesheet" href="../../assets/stylesheets/main.ec1eaa64.min.css">
       
         
-        <link rel="stylesheet" href="../../assets/stylesheets/palette.fb2fffe2.min.css">
+        <link rel="stylesheet" href="../../assets/stylesheets/palette.ab4e12ef.min.css">
       
       
 
@@ -307,7 +307,7 @@
     
     
       <li class="md-tabs__item">
-        <a href="../../BENCHMARK_DECBENCH/" class="md-tabs__link">
+        <a href="../../BENCHMARK_FRESHBENCH/" class="md-tabs__link">
           
   
   
@@ -385,7 +385,7 @@
     
     
       <li class="md-tabs__item">
-        <a href="../../changelog/v0.4.0/" class="md-tabs__link">
+        <a href="../../changelog/v0.7.0/" class="md-tabs__link">
           
   
   
@@ -611,14 +611,14 @@
   
   
     <li class="md-nav__item">
-      <a href="../../BENCHMARK_DECBENCH/" class="md-nav__link">
+      <a href="../../BENCHMARK_FRESHBENCH/" class="md-nav__link">
         
   
   
   <span class="md-ellipsis">
     
   
-    DecBench
+    FreshBench
   
 
     
@@ -887,6 +887,34 @@
 
               
             
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../DISTRIBUTION/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Distribution channels
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
           </ul>
         </nav>
       
@@ -947,6 +975,90 @@
 
           </label>
           <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.7.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.7.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.6.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.6.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.5.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.5.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
             
               
                 
@@ -1473,7 +1585,7 @@
 <h1 id="recover-arm32-incoming-stack-parameters-from-the-cspec-frame-contract">Recover ARM32 incoming stack parameters from the cspec frame contract<a class="headerlink" href="#recover-arm32-incoming-stack-parameters-from-the-cspec-frame-contract" title="Permanent link">&para;</a></h1>
 <h2 id="1-baseline-row-anchor">1. Baseline Row Anchor<a class="headerlink" href="#1-baseline-row-anchor" title="Permanent link">&para;</a></h2>
 <ul>
-<li>Binary: <code>/Users/sjkim1127/fission-benchmark/corpus/scale/binaries/O2-noinline/cleanflight/cleanflight_DALRCF405.elf</code></li>
+<li>Binary: <code>~/fission-benchmark/corpus/scale/binaries/O2-noinline/cleanflight/cleanflight_DALRCF405.elf</code></li>
 <li>Function: <code>uartOpen</code></li>
 <li>Address: <code>0x800b76a</code></li>
 <li>Corpus row or benchmark command: first 200 functions from the ARM ELF, measured with <code>target/debug/fission_cli decomp ... --all --limit 200 --json --layer nir --no-db --no-warnings</code></li>
@@ -1556,7 +1668,7 @@
 <li>Command: repeat the exact 200-function cache-free CLI measurement above and inspect <code>uartOpen</code> plus all changed ARM outputs.</li>
 <li>Result: <code>param_5</code> 0 -&gt; 3, <code>param_6</code> 0 -&gt; 1, <code>param_7</code> remains 0. <code>uartOpen</code> changes from three visible register parameters plus two locals to six formals, with the two byte stack loads as <code>uchar param_5</code> and <code>uchar param_6</code>.</li>
 <li>[x] Smoke or automation sample:</li>
-<li>Command: <code>target/debug/fission_cli decomp /Users/sjkim1127/fission-benchmark/corpus/scale/binaries/O2-noinline/cleanflight/cleanflight_DALRCF405.elf --all --limit 200 --json --layer nir --no-db --no-warnings -o /tmp/fission-arm-final.NsyrKM/after.json</code></li>
+<li>Command: <code>target/debug/fission_cli decomp ~/fission-benchmark/corpus/scale/binaries/O2-noinline/cleanflight/cleanflight_DALRCF405.elf --all --limit 200 --json --layer nir --no-db --no-warnings -o /tmp/fission-arm-final.NsyrKM/after.json</code></li>
 <li>Result: 200/200 functions emitted with zero fallbacks. Compared with the previous P0 output, only <code>SysTick_Config</code> changed: its prior <code>invalid scalar ssa</code> fallback was removed and it now emits <code>uint SysTick_Config(int param_1)</code>. Compared with the baseline, the new formal-bearing set is <code>__udivmoddi4</code>, <code>i2cWriteBuffer</code>, <code>i2cRead</code>, and <code>uartOpen</code>; all other signatures in the window stayed unchanged. The ARM window retains <code>param_5</code> 0 -&gt; 3, <code>param_6</code> 0 -&gt; 1, and <code>param_7</code> 0 -&gt; 0.</li>
 <li>[x] Optional related checks:</li>
 <li>Command: <code>cargo check -p fission-pcode -p fission-decompiler</code> and <code>cargo build --release -p fission-cli</code></li>
@@ -1632,10 +1744,10 @@
     
       
       
-      <script id="__config" type="application/json">{"annotate": null, "base": "../..", "features": ["navigation.tabs", "navigation.sections", "navigation.expand", "navigation.top", "search.suggest", "search.highlight", "content.code.copy"], "search": "../../assets/javascripts/workers/search.a7633da7.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": null}</script>
+      <script id="__config" type="application/json">{"annotate": null, "base": "../..", "features": ["navigation.tabs", "navigation.sections", "navigation.expand", "navigation.top", "search.suggest", "search.highlight", "content.code.copy"], "search": "../../assets/javascripts/workers/search.2c215733.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": null}</script>
     
     
-      <script src="../../assets/javascripts/bundle.a5f9d56c.min.js"></script>
+      <script src="../../assets/javascripts/bundle.d7400e89.min.js"></script>
       
     
   </body>

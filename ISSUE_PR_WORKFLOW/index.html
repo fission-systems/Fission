@@ -1,0 +1,2075 @@
+
+<!doctype html>
+<html lang="en" class="no-js">
+  <head>
+    
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width,initial-scale=1">
+      
+        <meta name="description" content="A cross-platform, Rust-powered reverse engineering and decompilation framework.">
+      
+      
+      
+      
+      
+      
+        
+      
+      
+      <link rel="icon" href="../assets/images/favicon.png">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.7.7">
+    
+    
+      
+        <title>Issue and PR governance - Fission</title>
+      
+    
+    
+      <link rel="stylesheet" href="../assets/stylesheets/main.ec1eaa64.min.css">
+      
+        
+        <link rel="stylesheet" href="../assets/stylesheets/palette.ab4e12ef.min.css">
+      
+      
+
+
+    
+    
+      
+    
+    
+      
+        
+        
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+        <link rel="stylesheet" href="https://fonts.googleapis.com/css?family=Roboto:300,300i,400,400i,700,700i%7CRoboto+Mono:400,400i,700,700i&display=fallback">
+        <style>:root{--md-text-font:"Roboto";--md-code-font:"Roboto Mono"}</style>
+      
+    
+    
+    <script>__md_scope=new URL("..",location),__md_hash=e=>[...e].reduce(((e,_)=>(e<<5)-e+_.charCodeAt(0)),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    
+      
+
+    
+    
+  </head>
+  
+  
+    
+    
+      
+    
+    
+    
+    
+    <body dir="ltr" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo">
+  
+    
+    <input class="md-toggle" data-md-toggle="drawer" type="checkbox" id="__drawer" autocomplete="off">
+    <input class="md-toggle" data-md-toggle="search" type="checkbox" id="__search" autocomplete="off">
+    <label class="md-overlay" for="__drawer"></label>
+    <div data-md-component="skip">
+      
+        
+        <a href="#issue-and-pr-governance" class="md-skip">
+          Skip to content
+        </a>
+      
+    </div>
+    <div data-md-component="announce">
+      
+    </div>
+    
+    
+      
+
+<header class="md-header" data-md-component="header">
+  <nav class="md-header__inner md-grid" aria-label="Header">
+    <a href=".." title="Fission" class="md-header__button md-logo" aria-label="Fission" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54"/></svg>
+
+    </a>
+    <label class="md-header__button md-icon" for="__drawer">
+      
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M3 6h18v2H3zm0 5h18v2H3zm0 5h18v2H3z"/></svg>
+    </label>
+    <div class="md-header__title" data-md-component="header-title">
+      <div class="md-header__ellipsis">
+        <div class="md-header__topic">
+          <span class="md-ellipsis">
+            Fission
+          </span>
+        </div>
+        <div class="md-header__topic" data-md-component="header-topic">
+          <span class="md-ellipsis">
+            
+              Issue and PR governance
+            
+          </span>
+        </div>
+      </div>
+    </div>
+    
+      
+        <form class="md-header__option" data-md-component="palette">
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme)" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="Switch to light mode"  type="radio" name="__palette" id="__palette_0">
+    
+      <label class="md-header__button md-icon" title="Switch to light mode" for="__palette_1" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="m14.3 16-.7-2h-3.2l-.7 2H7.8L11 7h2l3.2 9zM20 8.69V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12zm-9.15 3.96h2.3L12 9z"/></svg>
+      </label>
+    
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: light)" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="Switch to dark mode"  type="radio" name="__palette" id="__palette_1">
+    
+      <label class="md-header__button md-icon" title="Switch to dark mode" for="__palette_2" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a4 4 0 0 0-4 4 4 4 0 0 0 4 4 4 4 0 0 0 4-4 4 4 0 0 0-4-4m0 10a6 6 0 0 1-6-6 6 6 0 0 1 6-6 6 6 0 0 1 6 6 6 6 0 0 1-6 6m8-9.31V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12z"/></svg>
+      </label>
+    
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: dark)" data-md-color-scheme="slate" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="Switch to system preference"  type="radio" name="__palette" id="__palette_2">
+    
+      <label class="md-header__button md-icon" title="Switch to system preference" for="__palette_0" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 18c-.89 0-1.74-.2-2.5-.55C11.56 16.5 13 14.42 13 12s-1.44-4.5-3.5-5.45C10.26 6.2 11.11 6 12 6a6 6 0 0 1 6 6 6 6 0 0 1-6 6m8-9.31V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12z"/></svg>
+      </label>
+    
+  
+</form>
+      
+    
+    
+      <script>var palette=__md_get("__palette");if(palette&&palette.color){if("(prefers-color-scheme)"===palette.color.media){var media=matchMedia("(prefers-color-scheme: light)"),input=document.querySelector(media.matches?"[data-md-color-media='(prefers-color-scheme: light)']":"[data-md-color-media='(prefers-color-scheme: dark)']");palette.color.media=input.getAttribute("data-md-color-media"),palette.color.scheme=input.getAttribute("data-md-color-scheme"),palette.color.primary=input.getAttribute("data-md-color-primary"),palette.color.accent=input.getAttribute("data-md-color-accent")}for(var[key,value]of Object.entries(palette.color))document.body.setAttribute("data-md-color-"+key,value)}</script>
+    
+    
+    
+      
+      
+        <label class="md-header__button md-icon" for="__search">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        </label>
+        <div class="md-search" data-md-component="search" role="dialog">
+  <label class="md-search__overlay" for="__search"></label>
+  <div class="md-search__inner" role="search">
+    <form class="md-search__form" name="search">
+      <input type="text" class="md-search__input" name="query" aria-label="Search" placeholder="Search" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" data-md-component="search-query" required>
+      <label class="md-search__icon md-icon" for="__search">
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11z"/></svg>
+      </label>
+      <nav class="md-search__options" aria-label="Search">
+        
+        <button type="reset" class="md-search__icon md-icon" title="Clear" aria-label="Clear" tabindex="-1">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
+        </button>
+      </nav>
+      
+        <div class="md-search__suggest" data-md-component="search-suggest"></div>
+      
+    </form>
+    <div class="md-search__output">
+      <div class="md-search__scrollwrap" tabindex="0" data-md-scrollfix>
+        <div class="md-search-result" data-md-component="search-result">
+          <div class="md-search-result__meta">
+            Initializing search
+          </div>
+          <ol class="md-search-result__list" role="presentation"></ol>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+      
+    
+    
+      <div class="md-header__source">
+        <a href="https://github.com/fission-systems/Fission" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    fission-systems/Fission
+  </div>
+</a>
+      </div>
+    
+  </nav>
+  
+</header>
+    
+    <div class="md-container" data-md-component="container">
+      
+      
+        
+          
+            
+<nav class="md-tabs" aria-label="Tabs" data-md-component="tabs">
+  <div class="md-grid">
+    <ul class="md-tabs__list">
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href=".." class="md-tabs__link">
+        
+  
+  
+    
+  
+  Home
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../PROJECT_MAP/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Project Map
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../CLI/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  CLI Guide
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../architecture/ARCHITECTURE/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Architecture
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../BENCHMARK_FRESHBENCH/" class="md-tabs__link">
+          
+  
+  
+  Benchmarks
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../EVALUATION/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Evaluation
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../contributing/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Contributing
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../MALWARE_SAMPLE_POLICY/" class="md-tabs__link">
+          
+  
+  
+  Developer Policies
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../changelog/v0.7.0/" class="md-tabs__link">
+          
+  
+  
+  Release Notes
+
+        </a>
+      </li>
+    
+  
+
+      
+    </ul>
+  </div>
+</nav>
+          
+        
+      
+      <main class="md-main" data-md-component="main">
+        <div class="md-main__inner md-grid">
+          
+            
+              
+              <div class="md-sidebar md-sidebar--primary" data-md-component="sidebar" data-md-type="navigation" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+
+  
+
+
+<nav class="md-nav md-nav--primary md-nav--lifted" aria-label="Navigation" data-md-level="0">
+  <label class="md-nav__title" for="__drawer">
+    <a href=".." title="Fission" class="md-nav__button md-logo" aria-label="Fission" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54"/></svg>
+
+    </a>
+    Fission
+  </label>
+  
+    <div class="md-nav__source">
+      <a href="https://github.com/fission-systems/Fission" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    fission-systems/Fission
+  </div>
+</a>
+    </div>
+  
+  <ul class="md-nav__list" data-md-scrollfix>
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href=".." class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Home
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../PROJECT_MAP/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Project Map
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../CLI/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    CLI Guide
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../architecture/ARCHITECTURE/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Architecture
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+          
+        
+        <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_5" >
+        
+          
+          <label class="md-nav__link" for="__nav_5" id="__nav_5_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Benchmarks
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_5_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_5">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Benchmarks
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../BENCHMARK_FRESHBENCH/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    FreshBench
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../QUALITY_METRICS/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Quality metrics
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../EVALUATION/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Evaluation
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../contributing/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Contributing
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+          
+        
+        <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_8" >
+        
+          
+          <label class="md-nav__link" for="__nav_8" id="__nav_8_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Developer Policies
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_8_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_8">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Developer Policies
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../MALWARE_SAMPLE_POLICY/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Malware Sample Policy
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../VERSIONING/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Versioning
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../CI_RELEASE_GATES/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    CI and release gates
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../RELEASE/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Release
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../DISTRIBUTION/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Distribution channels
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+          
+        
+        <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_9" >
+        
+          
+          <label class="md-nav__link" for="__nav_9" id="__nav_9_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Release Notes
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_9_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_9">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Release Notes
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../changelog/v0.7.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.7.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../changelog/v0.6.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.6.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../changelog/v0.5.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.5.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../changelog/v0.4.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.4.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../changelog/v0.3.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.3.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../changelog/v0.2.3/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.2.3
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../changelog/v0.2.2/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.2.2
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../changelog/v0.2.1/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.2.1
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../changelog/v0.2.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.2.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../changelog/v0.1.9/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.9
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../changelog/v0.1.8/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.8
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../changelog/v0.1.7/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.7
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../changelog/v0.1.6/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.6
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../changelog/v0.1.5/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.5
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../changelog/v0.1.4/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.4
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../changelog/v0.1.3/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.3
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../changelog/v0.1.2/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.2
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+  </ul>
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+            
+              
+              <div class="md-sidebar md-sidebar--secondary" data-md-component="sidebar" data-md-type="toc" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#managed-labels" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Managed labels
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#issue-lifecycle" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Issue lifecycle
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#defect-intake-probe-and-acceptance-check" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Defect intake: probe and acceptance check
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#pr-lifecycle" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        PR lifecycle
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="PR lifecycle">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#free-model-drafts-agentfree" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Free-model drafts (agent:free)
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Free-model drafts (agent:free)">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#scheduler-free-agent-scheduleryml" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Scheduler (free-agent-scheduler.yml)
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#usage-measurement-free-agent-reportyml" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Usage measurement (free-agent-report.yml)
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#mined-issues-free-task-mineryml" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Mined issues (free-task-miner.yml)
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#bootstrap-and-migration" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Bootstrap and migration
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+          
+          
+            <div class="md-content" data-md-component="content">
+              
+              <article class="md-content__inner md-typeset">
+                
+                  
+
+
+  
+  
+
+
+<h1 id="issue-and-pr-governance">Issue and PR governance<a class="headerlink" href="#issue-and-pr-governance" title="Permanent link">&para;</a></h1>
+<p>This is the operational companion to <a href="https://github.com/fission-systems/Fission/issues/1293">#1293</a>.
+It does not replace #1121 release gates, #1168 ownership or AGENTS.md.</p>
+<h2 id="managed-labels">Managed labels<a class="headerlink" href="#managed-labels" title="Permanent link">&para;</a></h2>
+<p>The source of truth is <a href="https://github.com/fission-systems/Fission/blob/main/.github/labels.json"><code>labels.json</code></a>. Prefer existing
+GitHub <code>bug</code>, <code>enhancement</code>, and <code>documentation</code> labels over duplicate
+type aliases. New managed labels are additive. Unmanaged and legacy labels
+are never deleted or changed automatically.</p>
+<table>
+<thead>
+<tr>
+<th>Dimension</th>
+<th>Cardinality</th>
+<th>Rule</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>priority:P0</code>–<code>P3</code></td>
+<td>One after triage</td>
+<td>Risk and urgency; P0 candidates are not automatically release blockers</td>
+</tr>
+<tr>
+<td><code>area:*</code></td>
+<td>One or more</td>
+<td>Canonical code owner(s); on PRs added automatically from changed paths, owners the paths miss added by hand</td>
+</tr>
+<tr>
+<td><code>phase:*</code></td>
+<td>One primary</td>
+<td>#1293 execution phase</td>
+</tr>
+<tr>
+<td><code>bug</code> / <code>enhancement</code> / <code>documentation</code> / <code>type:*</code></td>
+<td>One primary</td>
+<td>Nature of the work</td>
+</tr>
+<tr>
+<td><code>status:needs-repro</code> / <code>confirmed</code></td>
+<td>At most one</td>
+<td>Evidence classification for defect reports</td>
+</tr>
+<tr>
+<td><code>status:blocked</code> / <code>ready</code></td>
+<td>At most one</td>
+<td>Triage readiness; can coexist with evidence classification</td>
+</tr>
+<tr>
+<td><code>risk:*</code></td>
+<td>As applicable</td>
+<td>Semantic, integrity, concurrency or compatibility review</td>
+</tr>
+<tr>
+<td><code>release:blocker</code></td>
+<td>Maintainer decision</td>
+<td>Reproduced or established risk within promised release scope</td>
+</tr>
+</tbody>
+</table>
+<p>P0: potentially critical false proof, corruption, loss, hang or release risk.
+P1: important correctness/reliability or measured bottleneck.
+P2: normal improvement/experimental work. P3: deferred work.
+Record the reason, dependencies and evidence status in the issue body.
+A candidate may be P0 + needs-repro; do not call it confirmed until evidence
+is recorded. GitHub native draft, review, check and merge status are the
+source of truth for PR state, not manually maintained duplicate labels.</p>
+<h2 id="issue-lifecycle">Issue lifecycle<a class="headerlink" href="#issue-lifecycle" title="Permanent link">&para;</a></h2>
+<p>Report → reproduce/establish evidence → triage ownership and dependencies →
+ready → implementation PR → independent review/validation → merge →
+acceptance verification → close. Blocked items must name their blocker.
+Use Refs rather than Closes for partial work or umbrella issues; do not close
+an issue before its acceptance criteria have been verified.</p>
+<h2 id="defect-intake-probe-and-acceptance-check">Defect intake: probe and acceptance check<a class="headerlink" href="#defect-intake-probe-and-acceptance-check" title="Permanent link">&para;</a></h2>
+<p>A defect report is a claim until something executable shows it. Each defect
+needs two checks, both run against a named <code>main</code> SHA:</p>
+<table>
+<thead>
+<tr>
+<th>Check</th>
+<th>What it shows</th>
+<th>Before the fix</th>
+<th>After the fix</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>Probe</strong></td>
+<td>The defect: wrong output, panic, divergence</td>
+<td>reproduces</td>
+<td>no longer reproduces</td>
+</tr>
+<tr>
+<td><strong>Acceptance check</strong></td>
+<td>The expected behaviour, stated as a test</td>
+<td>fails</td>
+<td>passes</td>
+</tr>
+</tbody>
+</table>
+<p>Each check is a command or test someone else can run: a <code>cargo nextest</code>
+filter, a <code>fission_cli</code> invocation on an in-repo fixture, or a native-replay
+witness.</p>
+<p><strong>Labels</strong>
+- An issue with both checks and their output on a named SHA gets
+  <code>status:confirmed</code>.
+- Anything less gets <code>status:needs-repro</code>, including audit findings that only
+  cite a file and line. A <code>status:needs-repro</code> issue is not handed to an
+  implementation agent; the first step is writing the probe.</p>
+<p><strong>Results that are not a defect.</strong> Triage closes or reclassifies these, and
+records the probe output either way:
+- Does not reproduce on current <code>main</code>: first check that the probe ran under
+  the report's original conditions: the same ISA, OS, host architecture,
+  compiler and flags, input, and feature set. Only then close it as not
+  planned, with the probe output and the conditions used. If those conditions
+  are not available, the result is an environment gap: record it and keep
+  <code>status:needs-repro</code>.
+- Already fixed: close and reference the fixing PR.
+- Flaky: the probe passes sometimes. Keep <code>status:needs-repro</code> and record the
+  pass rate. Never retry until green.
+- Environment error: the probe or check could not run, for example a missing
+  tool, a runner fault or a network failure. Record it and hold the verdict.
+  This is neither a reproduction nor a non-reproduction.</p>
+<p><strong>Defects no single run can show.</strong> Some defects cannot be shown by running
+one test: a false proof, a vacuous verification, an ownership or architecture
+violation. These may reach <code>status:confirmed</code> through recorded evidence
+instead, such as a counterexample, a mutation that the check fails to catch,
+or a cited invariant with the code path that breaks it. That evidence must be
+reviewed by someone other than the reporter, and the review must be noted on
+the issue. The fixing PR still adds a test that fails on the base wherever one
+can be written.</p>
+<p><strong>Promotion.</strong> The implementation PR commits the acceptance check as a
+regression test in the owning crate, so it stays in the suite permanently.
+The PR states that the test fails on the base and passes on the head. That is
+the positive control the PR template already requires.</p>
+<p><strong>Do not open an issue for work you are about to do.</strong> An agent fixing a
+defect in its own PR puts the problem statement, probe and acceptance check in
+the PR body and opens no issue. Open an issue only for work that is not being
+done now, and only with a probe; otherwise label it <code>status:needs-repro</code>.
+Never file every finding as an issue: an unbounded backlog costs more triage
+than it saves. On 2026-11-24, 168 issues were opened in one day and 190 open
+issues had no label.</p>
+<p><strong>Keep PRs small.</strong> One defect or one invariant per PR. Unrelated fixes found
+along the way go in their own PRs, or in an issue with a probe.</p>
+<h2 id="pr-lifecycle">PR lifecycle<a class="headerlink" href="#pr-lifecycle" title="Permanent link">&para;</a></h2>
+<ol>
+<li>Start from the linked issue and current main. State scope and invariant.</li>
+<li>Open draft for incomplete work; apply type/phase/risk labels manually
+   after reviewing actual changes. <code>area:*</code> labels are added automatically
+   from the changed paths (below); add any owner the paths miss. Carry
+   priority from the issue if appropriate.</li>
+<li>Include reproducer or preventive-work rationale, expected behavior, tests,
+   measured before/after evidence when required, and limitations. Use the PR template.</li>
+<li>Mark ready for review when the applicable evidence is present. Independent
+   reviewer checks ownership, correctness, failure paths, and compatibility.
+   Who reviews what, and the SHA-bound review record: <a href="../REVIEW_POLICY/">REVIEW_POLICY.md</a>.</li>
+<li>Resolve substantive review findings, then re-run applicable checks on the
+   final head. GitHub branch protection and existing CI/release policies govern
+   merging. Do not bypass them or assume a label proves CI passed.</li>
+<li>Merge after required checks and review; record evidence and verify issue
+   acceptance. If using Closes, verify all acceptance criteria before merge.</li>
+</ol>
+<p>Use small coherent PRs; don't mix unrelated fixes. Research remains isolated
+until qualification. No automatic merge or issue closing based on labels.</p>
+<h3 id="free-model-drafts-agentfree">Free-model drafts (<code>agent:free</code>)<a class="headerlink" href="#free-model-drafts-agentfree" title="Permanent link">&para;</a></h3>
+<p>Label a simple issue <code>agent:free</code>: a typo, a docs fix, or a small
+single-purpose code change. Do not use it on an issue whose body carries a log
+or decompiled output. <code>free-model-draft.yml</code> then asks OpenCode Zen free models
+for a fix and opens it as a draft PR labelled <code>agent:free-draft</code>. Free models
+have usage limits, so the run number picks which one goes first. A model
+that fails or leaves no acceptable edits hands over to the next, up to four,
+within the budgets and failure classes below.</p>
+<ul>
+<li>The model sees only the public checkout and the issue text. It can read
+  and edit files, nothing else.</li>
+<li>Its edits are kept only under <code>docs/</code>, in Markdown and in Rust under
+  <code>crates/</code>, small and text-only. Nothing in a proc-macro crate is kept,
+  because <code>cargo check</code> would run it.</li>
+<li>Build-error repair loop: when the edits touch Rust under <code>crates/</code>, the
+  workflow (the model has no shell) runs <code>cargo fmt</code> and
+  <code>cargo check --locked -p &lt;package&gt; --all-targets</code> on each touched package.
+  On a compiler error the model gets the diagnostics (the first ~6,000
+  characters) in a new run and fixes only those, at most 2 rounds per model,
+  with the edit check and cargo run again after each. A model that still
+  fails hands over to the next. The Rust toolchain is installed only when a
+  draft touches Rust, so a docs-only draft stays fast. The PR body says
+  whether <code>cargo check</code> passed and after how many repair rounds. That is a
+  compile check only: no test ran.</li>
+<li>Comment-only issues: an issue whose body carries the hidden marker
+  <code>&lt;!-- free-task-kind:comment-only --&gt;</code> is behaviour-neutral by design, so
+  the edit check also requires every added or removed line in a <code>*.rs</code> file to
+  be a comment (<code>//</code>, <code>///</code>, <code>//!</code>, or inside <code>/* */</code>) or blank. It judges the
+  lines of the staged zero-context diff: a line that has code before a <code>//</code>,
+  or sits inside a string, counts as code, and so does any deleted code line.
+  An added comment line that opens a code fence (three or more backticks or
+  tildes) or an indented code block is refused too, because rustdoc would run
+  it as a doctest. <code>#[doc = ...]</code> is code, so it is refused.
+  Markdown is not restricted further. The check runs in the model loop and
+  again in the job that opens the PR.</li>
+<li>Budgets, shared by model switches and repairs: at most 5 <code>opencode run</code>
+  calls per task (<code>MAX_INVOCATIONS_PER_TASK</code>, counted in the loop's state dir;
+  it fails with <code>BUDGET_EXHAUSTED</code> when spent, instead of the old worst case of
+  4 models x 3 calls). No opencode or cargo call starts if its timeout would
+  cross <code>BUDGET_SECS</code>: the timeout is shortened to the time left, or the call
+  is skipped (under 120 s for opencode, 300 s for cargo).</li>
+<li>Failure classes (<code>free_model_draft.py classify</code>, from the opencode exit
+  status, its <code>--format json</code> error events and text, and the cargo log). Each
+  attempt gets a row in the step summary.</li>
+</ul>
+<table>
+<thead>
+<tr>
+<th>Class</th>
+<th>Action</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>RATE_LIMITED</code> (429, "rate limit", "quota", "too many requests")</td>
+<td>stop the whole task, exit 75, Retry-After reported when seen</td>
+</tr>
+<tr>
+<td><code>PROVIDER_UNAVAILABLE</code> (connection refused, DNS, 5xx)</td>
+<td>stop the task, exit 76</td>
+</tr>
+<tr>
+<td><code>INFRA_FAILURE</code> (cargo cannot download or reach the registry)</td>
+<td>never sent to the model; cargo retried once, then stop, exit 77</td>
+</tr>
+<tr>
+<td><code>BUDGET_EXHAUSTED</code></td>
+<td>stop, exit 78</td>
+</tr>
+<tr>
+<td><code>MODEL_UNAVAILABLE</code>, <code>NO_CHANGES</code>, <code>POLICY_VIOLATION</code></td>
+<td>next model</td>
+</tr>
+<tr>
+<td><code>COMPILATION_ERROR</code></td>
+<td>repair loop; <code>cargo fmt</code> failures count (a rustfmt failure is almost always a syntax error and its message goes to the model)</td>
+</tr>
+</tbody>
+</table>
+<p>After <code>RATE_LIMITED</code> or <code>PROVIDER_UNAVAILABLE</code> the issue gets <code>agent:deferred</code>
+  with a comment (reason and time); the scheduler removes it after 6 hours. Any
+  other failed draft gets <code>agent:blocked</code>, so it is not retried until a human
+  removes the label. Run <code>python3 scripts/check/sync_github_labels.py --apply</code>
+  once so the labels exist.
+- Duplicate guard: before drafting, and again before opening the PR, the
+  workflow does nothing if an open PR labelled <code>agent:free-draft</code> says
+  <code>Fixes #&lt;issue&gt;</code> or an open PR comes from a branch <code>agent-free/issue-&lt;issue&gt;-*</code>.
+  The issue gets one comment saying so (checked first, so never repeated).
+- <code>scripts/ci/free_model_draft.py</code> holds the rules and their tests;
+  <code>scripts/ci/free_model_draft_loop.sh</code> is the model loop;
+  <code>scripts/ci/test_free_model_draft_loop.py</code> simulates it with a fake <code>opencode</code>.</p>
+<h4 id="scheduler-free-agent-scheduleryml">Scheduler (<code>free-agent-scheduler.yml</code>)<a class="headerlink" href="#scheduler-free-agent-scheduleryml" title="Permanent link">&para;</a></h4>
+<p>State lives in GitHub (issues, labels, runs, PRs, artifacts): no database, no
+state branch. A workflow <code>concurrency:</code> group keeps one pending run and cancels
+the rest, so it cannot queue tasks. Instead a cron (every 30 minutes,
+<code>scripts/ci/free_agent_scheduler.py tick</code>) starts one <code>free-model-draft.yml</code>
+run per tick, within <code>.github/free-agent-policy.json</code>:</p>
+<ul>
+<li><code>max_concurrent</code> (1): draft runs queued or in progress;</li>
+<li><code>max_daily_tasks</code> (10): draft runs started today (UTC), the only hard cap on usage;</li>
+<li><code>max_pending_draft_prs</code> (10): open <code>agent:free-draft</code> PRs, because review is
+  the bottleneck.</li>
+</ul>
+<p>It picks the oldest open <code>agent:free</code> issue with no open draft PR and no
+<code>agent:blocked</code> or <code>agent:deferred</code> label. At the start of each tick it removes
+<code>agent:deferred</code> from issues that have had it for 6 hours (the <code>labeled</code> event
+time in the issue timeline). Labelling an issue <code>agent:free</code> by hand still
+starts a run at once. Try it without side effects: run the workflow with
+<code>dry_run</code> (the default), or
+<code>python3 scripts/ci/free_agent_scheduler.py tick --dry-run</code>.</p>
+<h4 id="usage-measurement-free-agent-reportyml">Usage measurement (<code>free-agent-report.yml</code>)<a class="headerlink" href="#usage-measurement-free-agent-reportyml" title="Permanent link">&para;</a></h4>
+<p>The quota is measured from normal runs, never probed. <code>opencode run</code> uses
+<code>--format json</code>; each invocation's events go to <code>metrics/&lt;n&gt;.jsonl</code>, and every
+draft run uploads <code>free-agent-metrics-&lt;run_id&gt;</code> (90 days) with <code>metrics.json</code>:
+per invocation the model, kind (draft or repair), seconds, LLM requests (the
+<code>step_finish</code> count), tokens (in, out, reasoning, cache read), status codes,
+Retry-After and class. It holds numbers, model ids, class names and status codes
+only. A field the events lack is unknown (<code>?</code>), never 0, and opencode's internal
+retries are not events, so a rate-limited model may show only as slow
+invocations. <code>scripts/ci/free_agent_report.py</code> (daily, or on dispatch) writes
+per day and model: runs, invocations, requests, tokens, 429s, rate-limited runs,
+accepted drafts and mean seconds per invocation to the job summary. The
+scheduler prints today's totals on every tick.</p>
+<h4 id="mined-issues-free-task-mineryml">Mined issues (<code>free-task-miner.yml</code>)<a class="headerlink" href="#mined-issues-free-task-mineryml" title="Permanent link">&para;</a></h4>
+<p>A daily workflow (<code>scripts/ci/free_task_miner.py</code>) finds documentation work with
+a clear target, with no model involved in finding it. Findings that need writing
+(<code>missing-docs</code>, <code>rustdoc</code>) become <code>agent:free</code> + <code>area:docs</code> issues, at most 3
+per run in total (kinds take turns); the scheduler above starts their drafts
+(issues created with <code>GITHUB_TOKEN</code> trigger nothing, and the miner starts no
+draft itself). Findings with an exact before and after (<code>home-path</code>,
+<code>broken-link</code>) need no model: <code>--fix</code> applies one group of them, each
+replacement only if <code>before</code> occurs exactly once on the recorded file:line (a
+mismatch is skipped and reported), and the workflow runs
+<code>free_model_draft.py check</code> on the result and opens a draft PR labelled
+<code>agent:deterministic</code> on a branch <code>agent-fix/&lt;fingerprint&gt;</code>. No such PR is opened
+while 3 are open. Detectors:</p>
+<ul>
+<li><code>home-path</code>: an absolute home path in maintained Markdown, with the portable
+  replacement.</li>
+<li><code>broken-link</code>: a relative Markdown link whose target exists exactly once
+  elsewhere under the same name.</li>
+<li><code>missing-docs</code>: public items without a doc comment, from <code>missing_docs</code>
+  warnings of one crate (<code>cargo rustc -p &lt;crate&gt; --lib -- -W missing_docs</code>, so
+  only that crate is compiled with the lint). The issue asks for <code>///</code>
+  comments that describe only what the code visibly does.</li>
+<li><code>rustdoc</code>: rustdoc lint warnings of that crate (<code>cargo doc --no-deps</code>:
+  broken intra-doc links, invalid HTML tags, bare URLs, ...).</li>
+</ul>
+<p>The two Rust detectors run on one crate per run, picked by day of year from
+<code>DOC_CRATES</code> in the script, so a run stays bounded. Their issues carry the
+comment-only marker above, so a model cannot change logic. Groups are at most
+8 files and 15 items (Markdown kinds: 12 files and 40 replacements). Every
+finding has a hidden <code>free-task-item</code> key without a line number; a finding that
+any <code>agent:free</code> issue (open or closed) or any open <code>agent:deterministic</code> PR
+already carries is not filed or fixed again.
+Dry run locally: <code>python3 scripts/ci/free_task_miner.py --dry-run --doc-crate
+&lt;crate&gt;</code> (<code>--no-rust-docs</code> skips the cargo detectors).</p>
+<p>The draft gets no CI and cannot merge. An Opus review of the diff comes first.
+Marking it ready then starts CI, and the usual lifecycle above applies. If the
+model produced nothing acceptable, the workflow says so on the issue. Hand the
+issue to a stronger model.</p>
+<h2 id="bootstrap-and-migration">Bootstrap and migration<a class="headerlink" href="#bootstrap-and-migration" title="Permanent link">&para;</a></h2>
+<p>Maintainer with GitHub CLI access:</p>
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a>python3<span class="w"> </span>scripts/check/sync_github_labels.py
+</span><span id="__span-0-2"><a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a>python3<span class="w"> </span>scripts/check/sync_github_labels.py<span class="w"> </span>--apply
+</span></code></pre></div>
+<p>The first command is read-only; the second creates missing labels only.
+Existing metadata drift is reported, not overwritten. Review drift separately.
+GitHub CLI authentication and repository label-write permission are required.
+Optionally use the manual Sync managed labels workflow once merged.
+The one automatic labelling is <code>area:*</code> on pull requests: the Label PR areas
+workflow (<code>.github/labeler.yml</code>) adds them from the paths a PR changes, on
+open and push, and never removes a label. <code>risk:*</code>, type, priority, phase and
+status labels are never applied automatically, except by the Sentry triage
+below, on the issues it files. Otherwise no automatic mass
+labeling: classify small batches after reviewing issue content, and preserve
+existing labels. Start with #1296–#1298 and then the</p>
+<h1 id="1293-backlog-do-not-infer-confirmation-or-release-blocker-status-from-titles">1293 backlog. Do not infer confirmation or release-blocker status from titles.<a class="headerlink" href="#1293-backlog-do-not-infer-confirmation-or-release-blocker-status-from-titles" title="Permanent link">&para;</a></h1>
+<h2 id="sentry-triage">Sentry triage<a class="headerlink" href="#sentry-triage" title="Permanent link">&para;</a></h2>
+<p><code>.github/workflows/sentry-triage.yml</code> runs <code>scripts/ci/sentry_triage.py</code>
+every six hours. It reads unresolved Sentry issues of project <code>fission</code> and
+considers one only if its latest event follows the Sentry defect-event
+contract: environment <code>ci</code> or <code>nightly</code>, category <code>confirmed_semantic_defect</code>
+or <code>crash</code>, kind not <code>flaky_test</code>, and every contract tag present and valid,
+including <code>run_url</code>. It then checks the event against GitHub rather than
+trusting it: the run exists in this repository, was triggered by the event its
+environment stands for (<code>schedule</code> for <code>nightly</code>; <code>push</code>, <code>merge_group</code> or
+<code>workflow_dispatch</code> for <code>ci</code>), tested the reported commit, and that commit is on
+<code>main</code>. Anything else is ignored. The <code>main</code> check runs at triage time: a
+<code>merge_group</code> event names the queue's head commit, which becomes a <code>main</code>
+commit only when the group merges, so it is held until then and never filed if
+the group failed.</p>
+<p>The issue is built only from validated tags and Sentry's id, counts, first and
+last seen, and the suspect commit SHA if Sentry has one. No event text is
+copied. It carries a <code>Probe</code> section naming <code>repro_id</code> and <code>commit</code>, and an
+empty <code>Acceptance</code> section.</p>
+<table>
+<thead>
+<tr>
+<th>Label</th>
+<th>Rule</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>bug</code></td>
+<td>Every filed issue is a defect candidate</td>
+</tr>
+<tr>
+<td><code>status:needs-repro</code></td>
+<td>Always. The event names a probe but records neither its output nor an acceptance check, which <code>status:confirmed</code> requires (above), even when <code>repro_id</code> is an in-repo fixture</td>
+</tr>
+<tr>
+<td><code>priority:P1</code></td>
+<td>Both eligible categories are correctness or reliability defects; P0 is a maintainer's escalation, never automatic</td>
+</tr>
+<tr>
+<td><code>area:*</code></td>
+<td>From <code>component</code>, by the crate paths in <code>.github/labeler.yml</code>; none if no path matches</td>
+</tr>
+</tbody>
+</table>
+<p>Labels that do not already exist in the repository are dropped, never created.</p>
+<p>A hidden <code>&lt;!-- sentry-issue: &lt;id&gt; --&gt;</code> marker deduplicates: an issue with it,
+open or closed, is left alone. A closed one is never reopened or commented on.
+At most 5 issues are filed per run and 10 per UTC day.</p>
+<p>Every run is a dry run that writes the would-be issues to the job summary and
+the <code>sentry-triage-preview</code> artifact. Filing needs the repository variable
+<code>SENTRY_TRIAGE_ENABLED</code> set to <code>true</code>. The Sentry issue is not linked back to
+the GitHub issue: that needs a Sentry token with <code>event:write</code>, and the triage
+only reads Sentry.</p>
+
+
+
+
+
+
+
+
+
+
+
+
+                
+              </article>
+            </div>
+          
+          
+<script>var target=document.getElementById(location.hash.slice(1));target&&target.name&&(target.checked=target.name.startsWith("__tabbed_"))</script>
+        </div>
+        
+          <button type="button" class="md-top md-icon" data-md-component="top" hidden>
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M13 20h-2V8l-5.5 5.5-1.42-1.42L12 4.16l7.92 7.92-1.42 1.42L13 8z"/></svg>
+  Back to top
+</button>
+        
+      </main>
+      
+        <footer class="md-footer">
+  
+  <div class="md-footer-meta md-typeset">
+    <div class="md-footer-meta__inner md-grid">
+      <div class="md-copyright">
+  
+  
+    Made with
+    <a href="https://squidfunk.github.io/mkdocs-material/" target="_blank" rel="noopener">
+      Material for MkDocs
+    </a>
+  
+</div>
+      
+    </div>
+  </div>
+</footer>
+      
+    </div>
+    <div class="md-dialog" data-md-component="dialog">
+      <div class="md-dialog__inner md-typeset"></div>
+    </div>
+    
+    
+    
+      
+      
+      <script id="__config" type="application/json">{"annotate": null, "base": "..", "features": ["navigation.tabs", "navigation.sections", "navigation.expand", "navigation.top", "search.suggest", "search.highlight", "content.code.copy"], "search": "../assets/javascripts/workers/search.2c215733.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": null}</script>
+    
+    
+      <script src="../assets/javascripts/bundle.d7400e89.min.js"></script>
+      
+    
+  </body>
+</html>

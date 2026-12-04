@@ -1,0 +1,2532 @@
+
+<!doctype html>
+<html lang="en" class="no-js">
+  <head>
+    
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width,initial-scale=1">
+      
+        <meta name="description" content="A cross-platform, Rust-powered reverse engineering and decompilation framework.">
+      
+      
+      
+      
+      
+      
+        
+      
+      
+      <link rel="icon" href="../assets/images/favicon.png">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.7.7">
+    
+    
+      
+        <title>The RE-friction loop - Fission</title>
+      
+    
+    
+      <link rel="stylesheet" href="../assets/stylesheets/main.ec1eaa64.min.css">
+      
+        
+        <link rel="stylesheet" href="../assets/stylesheets/palette.ab4e12ef.min.css">
+      
+      
+
+
+    
+    
+      
+    
+    
+      
+        
+        
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+        <link rel="stylesheet" href="https://fonts.googleapis.com/css?family=Roboto:300,300i,400,400i,700,700i%7CRoboto+Mono:400,400i,700,700i&display=fallback">
+        <style>:root{--md-text-font:"Roboto";--md-code-font:"Roboto Mono"}</style>
+      
+    
+    
+    <script>__md_scope=new URL("..",location),__md_hash=e=>[...e].reduce(((e,_)=>(e<<5)-e+_.charCodeAt(0)),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    
+      
+
+    
+    
+  </head>
+  
+  
+    
+    
+      
+    
+    
+    
+    
+    <body dir="ltr" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo">
+  
+    
+    <input class="md-toggle" data-md-toggle="drawer" type="checkbox" id="__drawer" autocomplete="off">
+    <input class="md-toggle" data-md-toggle="search" type="checkbox" id="__search" autocomplete="off">
+    <label class="md-overlay" for="__drawer"></label>
+    <div data-md-component="skip">
+      
+        
+        <a href="#the-re-friction-loop" class="md-skip">
+          Skip to content
+        </a>
+      
+    </div>
+    <div data-md-component="announce">
+      
+    </div>
+    
+    
+      
+
+<header class="md-header" data-md-component="header">
+  <nav class="md-header__inner md-grid" aria-label="Header">
+    <a href=".." title="Fission" class="md-header__button md-logo" aria-label="Fission" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54"/></svg>
+
+    </a>
+    <label class="md-header__button md-icon" for="__drawer">
+      
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M3 6h18v2H3zm0 5h18v2H3zm0 5h18v2H3z"/></svg>
+    </label>
+    <div class="md-header__title" data-md-component="header-title">
+      <div class="md-header__ellipsis">
+        <div class="md-header__topic">
+          <span class="md-ellipsis">
+            Fission
+          </span>
+        </div>
+        <div class="md-header__topic" data-md-component="header-topic">
+          <span class="md-ellipsis">
+            
+              The RE-friction loop
+            
+          </span>
+        </div>
+      </div>
+    </div>
+    
+      
+        <form class="md-header__option" data-md-component="palette">
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme)" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="Switch to light mode"  type="radio" name="__palette" id="__palette_0">
+    
+      <label class="md-header__button md-icon" title="Switch to light mode" for="__palette_1" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="m14.3 16-.7-2h-3.2l-.7 2H7.8L11 7h2l3.2 9zM20 8.69V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12zm-9.15 3.96h2.3L12 9z"/></svg>
+      </label>
+    
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: light)" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="Switch to dark mode"  type="radio" name="__palette" id="__palette_1">
+    
+      <label class="md-header__button md-icon" title="Switch to dark mode" for="__palette_2" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a4 4 0 0 0-4 4 4 4 0 0 0 4 4 4 4 0 0 0 4-4 4 4 0 0 0-4-4m0 10a6 6 0 0 1-6-6 6 6 0 0 1 6-6 6 6 0 0 1 6 6 6 6 0 0 1-6 6m8-9.31V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12z"/></svg>
+      </label>
+    
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: dark)" data-md-color-scheme="slate" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="Switch to system preference"  type="radio" name="__palette" id="__palette_2">
+    
+      <label class="md-header__button md-icon" title="Switch to system preference" for="__palette_0" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 18c-.89 0-1.74-.2-2.5-.55C11.56 16.5 13 14.42 13 12s-1.44-4.5-3.5-5.45C10.26 6.2 11.11 6 12 6a6 6 0 0 1 6 6 6 6 0 0 1-6 6m8-9.31V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12z"/></svg>
+      </label>
+    
+  
+</form>
+      
+    
+    
+      <script>var palette=__md_get("__palette");if(palette&&palette.color){if("(prefers-color-scheme)"===palette.color.media){var media=matchMedia("(prefers-color-scheme: light)"),input=document.querySelector(media.matches?"[data-md-color-media='(prefers-color-scheme: light)']":"[data-md-color-media='(prefers-color-scheme: dark)']");palette.color.media=input.getAttribute("data-md-color-media"),palette.color.scheme=input.getAttribute("data-md-color-scheme"),palette.color.primary=input.getAttribute("data-md-color-primary"),palette.color.accent=input.getAttribute("data-md-color-accent")}for(var[key,value]of Object.entries(palette.color))document.body.setAttribute("data-md-color-"+key,value)}</script>
+    
+    
+    
+      
+      
+        <label class="md-header__button md-icon" for="__search">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        </label>
+        <div class="md-search" data-md-component="search" role="dialog">
+  <label class="md-search__overlay" for="__search"></label>
+  <div class="md-search__inner" role="search">
+    <form class="md-search__form" name="search">
+      <input type="text" class="md-search__input" name="query" aria-label="Search" placeholder="Search" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" data-md-component="search-query" required>
+      <label class="md-search__icon md-icon" for="__search">
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11z"/></svg>
+      </label>
+      <nav class="md-search__options" aria-label="Search">
+        
+        <button type="reset" class="md-search__icon md-icon" title="Clear" aria-label="Clear" tabindex="-1">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
+        </button>
+      </nav>
+      
+        <div class="md-search__suggest" data-md-component="search-suggest"></div>
+      
+    </form>
+    <div class="md-search__output">
+      <div class="md-search__scrollwrap" tabindex="0" data-md-scrollfix>
+        <div class="md-search-result" data-md-component="search-result">
+          <div class="md-search-result__meta">
+            Initializing search
+          </div>
+          <ol class="md-search-result__list" role="presentation"></ol>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+      
+    
+    
+      <div class="md-header__source">
+        <a href="https://github.com/fission-systems/Fission" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    fission-systems/Fission
+  </div>
+</a>
+      </div>
+    
+  </nav>
+  
+</header>
+    
+    <div class="md-container" data-md-component="container">
+      
+      
+        
+          
+            
+<nav class="md-tabs" aria-label="Tabs" data-md-component="tabs">
+  <div class="md-grid">
+    <ul class="md-tabs__list">
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href=".." class="md-tabs__link">
+        
+  
+  
+    
+  
+  Home
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../PROJECT_MAP/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Project Map
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../CLI/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  CLI Guide
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../architecture/ARCHITECTURE/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Architecture
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../BENCHMARK_FRESHBENCH/" class="md-tabs__link">
+          
+  
+  
+  Benchmarks
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../EVALUATION/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Evaluation
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../contributing/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Contributing
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../MALWARE_SAMPLE_POLICY/" class="md-tabs__link">
+          
+  
+  
+  Developer Policies
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../changelog/v0.7.0/" class="md-tabs__link">
+          
+  
+  
+  Release Notes
+
+        </a>
+      </li>
+    
+  
+
+      
+    </ul>
+  </div>
+</nav>
+          
+        
+      
+      <main class="md-main" data-md-component="main">
+        <div class="md-main__inner md-grid">
+          
+            
+              
+              <div class="md-sidebar md-sidebar--primary" data-md-component="sidebar" data-md-type="navigation" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+
+  
+
+
+<nav class="md-nav md-nav--primary md-nav--lifted" aria-label="Navigation" data-md-level="0">
+  <label class="md-nav__title" for="__drawer">
+    <a href=".." title="Fission" class="md-nav__button md-logo" aria-label="Fission" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54"/></svg>
+
+    </a>
+    Fission
+  </label>
+  
+    <div class="md-nav__source">
+      <a href="https://github.com/fission-systems/Fission" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    fission-systems/Fission
+  </div>
+</a>
+    </div>
+  
+  <ul class="md-nav__list" data-md-scrollfix>
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href=".." class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Home
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../PROJECT_MAP/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Project Map
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../CLI/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    CLI Guide
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../architecture/ARCHITECTURE/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Architecture
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+          
+        
+        <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_5" >
+        
+          
+          <label class="md-nav__link" for="__nav_5" id="__nav_5_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Benchmarks
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_5_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_5">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Benchmarks
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../BENCHMARK_FRESHBENCH/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    FreshBench
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../QUALITY_METRICS/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Quality metrics
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../EVALUATION/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Evaluation
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../contributing/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Contributing
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+          
+        
+        <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_8" >
+        
+          
+          <label class="md-nav__link" for="__nav_8" id="__nav_8_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Developer Policies
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_8_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_8">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Developer Policies
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../MALWARE_SAMPLE_POLICY/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Malware Sample Policy
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../VERSIONING/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Versioning
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../CI_RELEASE_GATES/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    CI and release gates
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../RELEASE/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Release
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../DISTRIBUTION/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Distribution channels
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+          
+        
+        <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_9" >
+        
+          
+          <label class="md-nav__link" for="__nav_9" id="__nav_9_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Release Notes
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_9_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_9">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Release Notes
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../changelog/v0.7.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.7.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../changelog/v0.6.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.6.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../changelog/v0.5.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.5.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../changelog/v0.4.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.4.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../changelog/v0.3.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.3.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../changelog/v0.2.3/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.2.3
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../changelog/v0.2.2/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.2.2
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../changelog/v0.2.1/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.2.1
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../changelog/v0.2.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.2.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../changelog/v0.1.9/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.9
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../changelog/v0.1.8/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.8
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../changelog/v0.1.7/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.7
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../changelog/v0.1.6/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.6
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../changelog/v0.1.5/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.5
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../changelog/v0.1.4/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.4
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../changelog/v0.1.3/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.3
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../changelog/v0.1.2/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.2
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+  </ul>
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+            
+              
+              <div class="md-sidebar md-sidebar--secondary" data-md-component="sidebar" data-md-type="toc" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#layout" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Layout
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#targets" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Targets
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Targets">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#the-build-matrix" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        The build matrix
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#containment" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Containment
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#running-a-round" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Running a round
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Running a round">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#paying-from-an-api-key" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Paying from an API key
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#the-report-schema" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        The report schema
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#the-gate" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        The gate
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#needs" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Needs
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#phase-2-one-need-per-builder" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Phase 2: one need per builder
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#verify" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Verify
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#phase-3" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Phase 3
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#round-1" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Round 1
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#round-2" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Round 2
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#round-3" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Round 3
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+          
+          
+            <div class="md-content" data-md-component="content">
+              
+              <article class="md-content__inner md-typeset">
+                
+                  
+
+
+  
+  
+
+
+<h1 id="the-re-friction-loop">The RE-friction loop<a class="headerlink" href="#the-re-friction-loop" title="Permanent link">&para;</a></h1>
+<p><strong>The question:</strong> where does <code>fission_cli</code> fail an agent that is actually trying
+to reverse-engineer a binary? The loop answers it with evidence and turns each
+answer into a gated, measurable fix:</p>
+<ol>
+<li><strong>Test.</strong> A low-cost agent tries to solve a crackme-style task with
+   <code>fission_cli</code> as its only tool and files a report every time Fission was
+   missing, wrong, slow, costly or confusing.</li>
+<li><strong>Gate.</strong> Every report carries two executable predicates. A machine replays
+   them on one pinned build; only reports whose <em>probe</em> (the bad behaviour)
+   passes and whose <em>acceptance</em> (the desired behaviour) fails survive.</li>
+<li><strong>Cluster.</strong> Survivors collapse deterministically into needs in
+   <a href="../re-needs/"><code>re-needs/</code></a>.</li>
+<li><strong>Build</strong> (phase 2). One need per session or PR; done means the acceptance
+   flips from FAIL to PASS with every usual gate green.</li>
+<li><strong>Verify.</strong> Re-run the acceptance suite on merged <code>main</code>, close what
+   flipped, and tell the next testers to attack what was fixed.</li>
+</ol>
+<p>The design follows the RE-pipeline of Kuna (Noelo-Lab/kuna, read at <code>42d7de0</code>)
+and is reimplemented here from that design, without its code. What Fission adds
+is its verifier: where a report is about decompiled code being wrong, the
+strongest predicate is a <code>fission_cli verify --tier ground-truth</code> verdict, which
+compares the pseudocode with the machine code in the emulator. Kuna has no such
+oracle; its "wrong" reports rest on text assertions. Each need records the
+strongest evidence behind it (<code>verifier</code> &gt; <code>emulator</code> &gt; <code>static</code>).</p>
+<p>Phase 1 (this document's scope) is run by hand, one round at a time. Nothing
+schedules it, nothing loops, and every step that spends money needs an
+explicit cap and <code>--confirm</code>.</p>
+<h2 id="layout">Layout<a class="headerlink" href="#layout" title="Permanent link">&para;</a></h2>
+<table>
+<thead>
+<tr>
+<th>Path</th>
+<th>What</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>scripts/repipe/repipe.py</code></td>
+<td>the CLI: <code>preflight</code>, <code>targets-check</code>, <code>round</code>, <code>gate</code>, <code>cluster</code>, <code>report</code>, <code>needs</code>, <code>brief</code></td>
+</tr>
+<tr>
+<td><code>scripts/repipe/probe.py</code></td>
+<td>the predicate evaluator every other step reduces to</td>
+</tr>
+<tr>
+<td><code>scripts/repipe/gate.py</code>, <code>cluster.py</code>, <code>needs.py</code></td>
+<td>two-arm gate, deterministic clustering, need records</td>
+</tr>
+<tr>
+<td><code>scripts/repipe/arena.py</code>, <code>tester.py</code>, <code>grade.py</code></td>
+<td>containment, the tester runner, emulator grading</td>
+</tr>
+<tr>
+<td><code>scripts/repipe/tester_prompt.md</code>, <code>builder_prompt.md</code></td>
+<td>the two agent briefs</td>
+</tr>
+<tr>
+<td><code>scripts/repipe/targets/</code></td>
+<td>self-written C targets, their build script, pinned manifest, tasks and answer keys</td>
+</tr>
+<tr>
+<td><code>docs/re-needs/</code></td>
+<td>the durable backlog: one record per need, its probes, and every round's raw results</td>
+</tr>
+</tbody>
+</table>
+<p>All of it is standard-library Python. Tests:
+<code>python3 -m unittest discover -s scripts/repipe -p 'test_*.py'</code> (run in CI's
+Script Checks job).</p>
+<h2 id="targets">Targets<a class="headerlink" href="#targets" title="Permanent link">&para;</a></h2>
+<p>Thirteen programs written for this loop, not taken from any dataset. Round 1's
+four: a license-key check (<code>serial_check</code>), a passphrase decrypted at run time
+(<code>vault</code>), a framed protocol parser with a checksum and a command switch
+(<code>frame_parser</code>), and a bytecode VM whose embedded program checks the input
+(<code>tiny_vm</code>). Round 2 adds nine, each aimed at something real RE needs:</p>
+<table>
+<thead>
+<tr>
+<th>Program</th>
+<th>Exercises</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>switch_router</code></td>
+<td>a 16-way dense <code>switch</code> lowered to a jump table, run over an accumulator</td>
+</tr>
+<tr>
+<td><code>dispatch_table</code></td>
+<td>a table of <code>{function pointer, constant}</code> records indexed by the input</td>
+</tr>
+<tr>
+<td><code>struct_union</code></td>
+<td>a <code>struct</code> overlaid on raw bytes through a <code>union</code>, validated by pointer: offsets, sizes, byte order</td>
+</tr>
+<tr>
+<td><code>float_gate</code></td>
+<td><code>double</code> arithmetic, int/double conversions and tolerance compares (no libm)</td>
+</tr>
+<tr>
+<td><code>recursion</code></td>
+<td>three recursions (an iteration count, a bit count, gcd) that must agree</td>
+</tr>
+<tr>
+<td><code>strobf</code></td>
+<td>every string obfuscated (repeating XOR key, then a rolling subtract), plus a decoy that trips a trap</td>
+</tr>
+<tr>
+<td><code>crc_gate</code></td>
+<td>a CRC-8 whose table is generated at run time, over a salt plus the name</td>
+</tr>
+<tr>
+<td><code>state_machine</code></td>
+<td>a table-driven DFA with a side counter in the acceptance condition</td>
+</tr>
+<tr>
+<td><code>multi_fn</code></td>
+<td><code>main</code> -&gt; <code>check_credentials</code> -&gt; <code>split</code>/<code>valid_user</code>/<code>parse_hex4</code>/<code>derive</code> -&gt; <code>hash_user</code>/<code>stretch</code> -&gt; <code>mix</code> -&gt; <code>rotl16</code></td>
+</tr>
+</tbody>
+</table>
+<p>Each has a task statement (<code>tasks.json</code>), an answer key with known-wrong inputs
+(<code>answer.json</code>, written by <code>gen_data.py</code>, which also generates the embedded
+tables) and is solved by static analysis plus Fission's emulator. Any input the
+program accepts is a valid answer; the key's <code>accepts</code> entry is a witness.</p>
+<h3 id="the-build-matrix">The build matrix<a class="headerlink" href="#the-build-matrix" title="Permanent link">&para;</a></h3>
+<p><code>scripts/repipe/targets/build.sh</code> cross-compiles with <code>zig cc</code> to stripped Linux
+ELF and pins every sha256 in <code>manifest.json</code>:</p>
+<ul>
+<li><code>&lt;program&gt;</code> (four entries): round 1's builds, x86-64, one optimization level
+  each, byte-for-byte what they were. The needs in <code>docs/re-needs/</code> name them.</li>
+<li><code>&lt;program&gt;.&lt;opt&gt;.&lt;arch&gt;</code> (78 entries): every program at <code>-O0</code>, <code>-O2</code> and <code>-Os</code>
+  for <code>x86_64</code> and <code>aarch64</code> (Linux, glibc 2.28 ABI).</li>
+</ul>
+<p><code>build.sh --check</code> rebuilds all 82 and fails on any byte that differs. A probe
+pointed at an entry whose sha256 no longer matches refuses to run. The matrix
+flags add <code>-fno-sanitize=undefined</code> (zig turns UBSan on at <code>-O0</code>) and
+<code>-Xclang -stack-protector -Xclang 0</code> (zig turns the stack protector on at <code>-O0</code>
+and ignores <code>-fno-stack-protector</code>; on AArch64 the canary is read from
+<code>__stack_chk_guard</code>, which the emulator does not provide, and every <code>-O0</code>
+AArch64 program faulted 34 instructions in). The matrix varies optimization,
+not those.</p>
+<p><strong>Calibration.</strong> <code>repipe.py targets-check</code> rebuilds, then runs every entry's
+answer and every wrong input in the emulator: the right answer must be accepted
+and each wrong input rejected, or the entry must be listed in
+<code>targets/ungradeable.json</code> and still fail. The list is checked in both
+directions, so an entry that starts to calibrate has to be taken off it.
+Current result: 81 of 82 calibrate. The one that does not,
+<code>crc_gate.O2.aarch64</code>, runs to a clean exit but the emulator rejects its right
+answer: at <code>-O2</code> the compiler vectorizes the CRC table fill into NEON code and
+the table stays zero in the emulator. A round skips it unless given
+<code>--include-ungradeable</code>.</p>
+<p><code>serial_check.O0.aarch64</code> was the second until the emulator modelled libc
+<code>memcmp</code>. That build calls it (every other build inlines it), and the missing
+model's fallback 0 let a wrong prefix, <code>XYZ-4D2B-BA55-3480</code>, print <code>license
+accepted</code>. Round 2 found it; the key's rejects include that input, and
+grading still treats any run with <code>metrics.hle_misses</code> as no evidence, so an
+unmodelled function cannot pass silently on another target. The sandbox now
+says so as well: a run with HLE misses carries a <code>hle_miss</code> entry in its JSON
+<code>warnings</code> (and in the <code>--contract v1</code> envelope's) and prints the same warning
+on stderr.</p>
+<p>One emulator gap surfaced while building the matrix and was routed around in
+the targets, not fixed: the AArch64 stack-protector canary above. (<code>strchr</code>,
+the other one, is modelled now; <code>multi_fn</code> still scans for the colon by hand.)
+It is a Fission need a tester that runs these programs may well report.</p>
+<p><strong>ARMv7 is not in the matrix.</strong> Grading is emulator-based, and <code>fission_cli
+sandbox</code> refuses a 32-bit ELF (<code>Unsupported binary format for sandbox loader:
+ELF32</code>); checked with <code>arm-linux-gnueabihf</code> builds of two programs. Adding
+ARMv7 needs 32-bit ELF support in the sandbox loader first.</p>
+<p>Adding a target: write the C file, add its name to <code>bases</code> in <code>build.sh</code>, its
+data and answer key to <code>gen_data.py</code>, its task statement to <code>tasks.json</code>, then
+run <code>build.sh</code> and <code>repipe.py targets-check</code>. External datasets need the user's
+approval first.</p>
+<h2 id="containment">Containment<a class="headerlink" href="#containment" title="Permanent link">&para;</a></h2>
+<p>There is no <code>bwrap</code> on macOS, where this loop runs. Three layers replace it,
+none of which relies on the prompt:</p>
+<ol>
+<li><strong>The agent's tools.</strong> A tester is <code>claude -p --restricted</code> with the arena as
+   its working directory: file tools confined to the arena, Bash allowed only
+   for <code>./fission</code>, writes only under <code>notes/</code>, no web tools, no MCP servers,
+   <code>--permission-mode dontAsk</code> so anything else is denied rather than asked.</li>
+<li><strong>The shim.</strong> <code>./fission</code> in the arena accepts only allowlisted subcommands
+   (no <code>debug</code>, which drives a native debugger, and no <code>patch</code>), refuses path
+   arguments that resolve outside the arena, meters every call into
+   <code>.meter/toolcalls.jsonl</code>, and runs the real <code>fission_cli</code> under
+   <code>sandbox-exec</code> with no network, no writes outside the arena, no <code>exec</code> of
+   anything except <code>fission_cli</code>, and no reads of <code>scripts/repipe/</code> or
+   <code>docs/re-needs/</code>, where the sources and answer keys live.</li>
+<li><strong>The targets.</strong> They are Linux ELF files (x86-64 and AArch64); the macOS
+   arm64 kernel cannot execute them: it runs Mach-O, not ELF, whatever the ISA,
+   so an AArch64 Linux binary is no more runnable on an Apple Silicon host than
+   an x86-64 one. <code>MatrixTests.test_no_target_can_run_natively_on_macos</code> checks
+   every manifest entry's header (ELF magic, System V ABI byte, machine 62 or
+   183) and that none carries a Mach-O, fat or PE magic; no Mach-O target may be
+   added. "Never run a target natively" holds even if both layers above failed. Dynamic analysis runs in Fission's emulator (<code>sandbox</code>, <code>call</code>,
+   <code>verify</code>), which interprets the target in-process, and grading does the same.</li>
+</ol>
+<p><code>arena.preflight</code> refuses a non-macOS host instead of running with less
+containment than documented. A transcript tripwire also marks a tester
+<code>contaminated</code> if any tool input mentions the sources or answer keys.</p>
+<h2 id="running-a-round">Running a round<a class="headerlink" href="#running-a-round" title="Permanent link">&para;</a></h2>
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a>cargo<span class="w"> </span>build<span class="w"> </span>-p<span class="w"> </span>fission-cli<span class="w"> </span>--release
+</span><span id="__span-0-2"><a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a>python3<span class="w"> </span>scripts/repipe/repipe.py<span class="w"> </span>preflight
+</span><span id="__span-0-3"><a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a>python3<span class="w"> </span>scripts/repipe/repipe.py<span class="w"> </span>targets-check<span class="w">        </span><span class="c1"># reproducible + every entry calibrated</span>
+</span><span id="__span-0-4"><a id="__codelineno-0-4" name="__codelineno-0-4" href="#__codelineno-0-4"></a>python3<span class="w"> </span>scripts/repipe/repipe.py<span class="w"> </span>round<span class="w"> </span>--round<span class="w"> </span><span class="m">1</span><span class="w"> </span>--usd-per-tester<span class="w"> </span><span class="m">1</span>.00
+</span></code></pre></div>
+<p>Without <code>--confirm</code>, <code>round</code> prints the plan -- the testers, model, auth mode,
+the per-tester cap, the round total and the estimate -- and spends nothing. With
+it, one tester per selected entry runs once (sequentially unless <code>--parallel N</code>;
+N is 1 to 4 and anything else is refused), each capped by <code>--max-budget-usd</code> and
+a wall-clock <code>--timeout</code>. The cap is hard-limited to USD 5 per tester in code.</p>
+<p>Selection:</p>
+<table>
+<thead>
+<tr>
+<th>Flag</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>--targets</code></td>
+<td><code>all</code>, or a comma list of program names (<code>vault</code>) and/or matrix keys (<code>vault.O2.aarch64</code>). Default: round 1's four</td>
+</tr>
+<tr>
+<td><code>--variants</code></td>
+<td><code>base</code> (round 1's builds, the default), <code>O0</code>, <code>O2</code>, <code>Os</code>, or <code>all</code></td>
+</tr>
+<tr>
+<td><code>--arch</code></td>
+<td><code>x86_64</code>, <code>aarch64</code> or <code>all</code>; default <code>x86_64</code></td>
+</tr>
+<tr>
+<td><code>--include-ungradeable</code></td>
+<td>also select entries the emulator cannot grade</td>
+</tr>
+<tr>
+<td><code>--model</code></td>
+<td>fixed: <code>claude-haiku-5-5</code> (<code>haiku</code> is accepted as its name); any other model is refused. Pinned 2026-12-03 so rounds stay comparable: the <code>haiku</code> alias would follow the next Haiku release, and a need's instance count or the solve rate would then move with the model, not with <code>fission_cli</code>. Changing it is an edit to <code>TESTER_MODEL</code> in <code>tester.py</code>, recorded with the round that first uses it</td>
+</tr>
+<tr>
+<td><code>--max-round-usd N</code></td>
+<td>a hard cap: the plan is refused if testers x <code>--usd-per-tester</code> exceeds it</td>
+</tr>
+</tbody>
+</table>
+<p>Then, on the same build:</p>
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-1-1"><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a>python3<span class="w"> </span>scripts/repipe/repipe.py<span class="w"> </span>gate<span class="w">    </span>--round<span class="w"> </span><span class="m">1</span><span class="w">     </span><span class="c1"># replay both arms</span>
+</span><span id="__span-1-2"><a id="__codelineno-1-2" name="__codelineno-1-2" href="#__codelineno-1-2"></a>python3<span class="w"> </span>scripts/repipe/repipe.py<span class="w"> </span>cluster<span class="w"> </span>--round<span class="w"> </span><span class="m">1</span><span class="w">     </span><span class="c1"># admitted reports -&gt; needs</span>
+</span><span id="__span-1-3"><a id="__codelineno-1-3" name="__codelineno-1-3" href="#__codelineno-1-3"></a>python3<span class="w"> </span>scripts/repipe/repipe.py<span class="w"> </span>report<span class="w">  </span>--round<span class="w"> </span><span class="m">1</span><span class="w">     </span><span class="c1"># rounds/001/README.md</span>
+</span></code></pre></div>
+<p>Commit <code>docs/re-needs/</code> (records, probes, <code>rounds/&lt;NNN&gt;/</code>). Arenas and
+transcripts stay in <code>~/.cache/fission-repipe</code> (<code>FISSION_REPIPE_STATE</code>) and are
+not committed.</p>
+<h3 id="paying-from-an-api-key">Paying from an API key<a class="headerlink" href="#paying-from-an-api-key" title="Permanent link">&para;</a></h3>
+<p><code>--auth login</code> (the default) is round 1's setup: the tester inherits HOME, so the
+operator's <code>claude</code> login is used and the round is paid from that plan.</p>
+<p><code>--auth keychain</code> pays from a dedicated Anthropic API key and requires
+<code>--max-round-usd</code>. Create the item yourself; this prompts for the value, which
+never goes into a chat, a file or a shell history:</p>
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-2-1"><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a>security<span class="w"> </span>add-generic-password<span class="w"> </span>-a<span class="w"> </span><span class="s2">"</span><span class="nv">$USER</span><span class="s2">"</span><span class="w"> </span>-s<span class="w"> </span>fission-repipe-anthropic<span class="w"> </span>-w
+</span></code></pre></div>
+<p>How the key is handled:</p>
+<ul>
+<li><code>tester_env()</code> reads it with <code>security find-generic-password -s
+  fission-repipe-anthropic -w</code> when a tester starts, and puts it as
+  <code>ANTHROPIC_API_KEY</code> in that tester's subprocess environment only. The
+  environment is built from scratch; the shim inside the arena builds its own
+  and forwards nothing, so <code>fission_cli</code> never sees it either.</li>
+<li>The tester is run as <code>claude --bare</code>. Measured on <code>claude</code> 2.1.334 with no
+  spend: under <code>--bare</code> Anthropic auth is strictly <code>ANTHROPIC_API_KEY</code>, and with
+  the key unset the same command fails with "Not logged in" although the
+  operator's login is present. A missing or wrong key can therefore never fall
+  back to the login's bill. <code>--bare</code> also skips hooks, plugin sync, auto-memory
+  and CLAUDE.md discovery, which a tester does not need.</li>
+<li>The key is not in the plan, <code>command_template</code>, <code>testers.json</code>, exception text
+  or <code>stderr_tail</code>. Everything that can carry tool output is passed through
+  <code>scrub()</code>, which removes the key and anything shaped like <code>sk-ant-...</code>, and the
+  transcript is rewritten without it as defence in depth (<code>transcript_scrubbed</code>
+  records that it had to be). <code>AuthTests.test_the_key_is_in_no_recorded_artifact</code>
+  runs a fake <code>claude</code> that prints the key into its transcript and stderr and
+  searches everything the run wrote.</li>
+<li>A dry run says <code>"auth": "keychain"</code> and whether the item exists
+  (<code>keychain_item</code>, checked without reading the secret, so no prompt). With
+  <code>--confirm</code>, a missing or empty item stops the round before any arena exists
+  and prints the command above.</li>
+<li>Round-level spend is bounded by the caps, not the estimate: the plan is
+  refused when testers x <code>--usd-per-tester</code> exceeds <code>--max-round-usd</code>.</li>
+</ul>
+<h3 id="the-report-schema">The report schema<a class="headerlink" href="#the-report-schema" title="Permanent link">&para;</a></h3>
+<p>A tester writes one <code>notes/obs-N.json</code> per report:</p>
+<table>
+<thead>
+<tr>
+<th>Field</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>category</code></td>
+<td><code>missing</code>, <code>wrong</code>, <code>slow</code>, <code>costly</code> (output too large to use) or <code>confusing</code></td>
+</tr>
+<tr>
+<td><code>title</code>, <code>command</code>, <code>expectation</code>, <code>actual</code></td>
+<td>what happened, in the tester's words</td>
+</tr>
+<tr>
+<td><code>minutes_lost</code>, <code>hypothesis</code></td>
+<td>optional; the hypothesis is advisory and never binding</td>
+</tr>
+<tr>
+<td><code>probe</code></td>
+<td>predicate asserting the bad behaviour; must PASS today</td>
+</tr>
+<tr>
+<td><code>acceptance</code></td>
+<td>predicate asserting the desired behaviour; must FAIL today</td>
+</tr>
+</tbody>
+</table>
+<p>A predicate is a command (<code>cmd</code>, the argument list after <code>fission_cli</code>, with
+the target written as <code>{{BIN}}</code>; optional <code>"contract": true</code> for
+<code>--contract v1</code>) and a conjunction of clauses on exit status, JSON paths of
+stdout (<code>[*]</code> maps over lists), stdout/stderr text, wall time or output size.
+Each runs <code>repeat</code> times (default 2); repeats that disagree make it <code>flaky</code>,
+which never counts as a pass. The full clause list is in <code>probe.py</code>'s docstring.</p>
+<h2 id="the-gate">The gate<a class="headerlink" href="#the-gate" title="Permanent link">&para;</a></h2>
+<table>
+<thead>
+<tr>
+<th>Verdict</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>admitted</code></td>
+<td>probe passes and acceptance fails: real and not already possible</td>
+</tr>
+<tr>
+<td><code>already-supported</code></td>
+<td>the acceptance already passes -- the tester was wrong</td>
+</tr>
+<tr>
+<td><code>not-reproducible</code></td>
+<td>the probe does not fire</td>
+</tr>
+<tr>
+<td><code>flaky</code></td>
+<td>repeats disagreed</td>
+</tr>
+<tr>
+<td><code>overspecified</code></td>
+<td>an assertion spells an auto-generated name (<code>uVar3</code>, <code>FUN_...</code>, <code>param_1</code>)</td>
+</tr>
+<tr>
+<td><code>unrunnable</code></td>
+<td>malformed, outside the allowlist, unknown target, or sha256 mismatch</td>
+</tr>
+<tr>
+<td><code>unprobeable</code></td>
+<td>no predicates; kept in the ledger, never built</td>
+</tr>
+</tbody>
+</table>
+<p><code>already-supported</code> and <code>not-reproducible</code> are the gate working. A round in
+which every report is admitted means the gate tested nothing. <code>overspecified</code>
+comes from Kuna's measured failure: a probe that asserted
+<code>secret_function(v2);</code> stopped matching when the fixed build printed the same
+defect as <code>v3</code>, and the defect was reported fixed. A probe must assert the
+property, never the spelling.</p>
+<p>The gate refuses to run with uncommitted changes under <code>crates/</code> or in
+<code>Cargo.lock</code> (<code>--allow-dirty</code> records it instead), and stores the git head and
+the <code>fission_cli</code> sha256 with every verdict.</p>
+<h2 id="needs">Needs<a class="headerlink" href="#needs" title="Permanent link">&para;</a></h2>
+<p><code>docs/re-needs/&lt;need_id&gt;.md</code> holds JSON-valued front matter (<code>status</code>,
+<code>category</code>, <code>track</code>, <code>subcommand</code>, <code>evidence</code>, <code>instances</code>, <code>targets</code>,
+<code>observations</code>, rounds, the gating build) and sections for the symptom, both
+predicates, every instance and the advisory hypotheses. The predicates
+themselves live in <code>docs/re-needs/probes/</code> so the builder, the verify step and
+any later CI job run the exact bytes the gate ran.</p>
+<p>The cluster key is <code>(category, subcommand, flag set, acceptance clause shape)</code>
+with every literal elided, so the same gap reported against two targets is one
+need; two reports that share a key but whose titles share no words are kept
+apart. Re-clustering is idempotent and bumps an existing need's instances
+across rounds.</p>
+<p>Tracks: <code>tooling</code> (a missing or broken capability; output must not change),
+<code>quality</code> (wrong pseudocode; the AGENTS.md Decompiler Quality Loop applies in
+full), <code>perf</code> (<code>slow</code>/<code>costly</code>; before/after timing with a noise floor).</p>
+<h2 id="phase-2-one-need-per-builder">Phase 2: one need per builder<a class="headerlink" href="#phase-2-one-need-per-builder" title="Permanent link">&para;</a></h2>
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-3-1"><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a>python3<span class="w"> </span>scripts/repipe/repipe.py<span class="w"> </span>brief<span class="w"> </span>--need<span class="w"> </span>&lt;id&gt;<span class="w">          </span><span class="c1"># the builder's prompt</span>
+</span><span id="__span-3-2"><a id="__codelineno-3-2" name="__codelineno-3-2" href="#__codelineno-3-2"></a>python3<span class="w"> </span>scripts/repipe/repipe.py<span class="w"> </span>needs<span class="w"> </span>check<span class="w"> </span>--need<span class="w"> </span>&lt;id&gt;<span class="w">    </span><span class="c1"># "flipped" == done</span>
+</span></code></pre></div>
+<p>A builder gets one need, starts from <code>origin/main</code>, and is done when <code>needs
+check</code> reports <code>"acceptance": "flipped"</code> on its release build with <code>cargo fmt</code>,
+the touched crates' nextest suites and <code>cargo xtask preflight</code> green. It merges
+through the existing rules: a PR, then
+<code>gh pr merge &lt;N&gt; --merge --auto --match-head-commit &lt;sha&gt;</code> and the merge
+queue's required checks. Changes that cross crate ownership, add a subsystem,
+change an existing <code>--contract v1</code> payload or exceed roughly 400 lines stop at
+a draft <code>[PROPOSAL]</code> PR for the user. <code>quality</code> needs additionally need the
+measured evidence AGENTS.md requires; a flipped acceptance is necessary, not
+sufficient.</p>
+<h2 id="verify">Verify<a class="headerlink" href="#verify" title="Permanent link">&para;</a></h2>
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-4-1"><a id="__codelineno-4-1" name="__codelineno-4-1" href="#__codelineno-4-1"></a>python3<span class="w"> </span>scripts/repipe/repipe.py<span class="w"> </span>needs<span class="w"> </span>check<span class="w">            </span><span class="c1"># every need, current build</span>
+</span><span id="__span-4-2"><a id="__codelineno-4-2" name="__codelineno-4-2" href="#__codelineno-4-2"></a>python3<span class="w"> </span>scripts/repipe/repipe.py<span class="w"> </span>needs<span class="w"> </span>check<span class="w"> </span>--write<span class="w">    </span><span class="c1"># record transitions</span>
+</span></code></pre></div>
+<p>On a fresh build of <code>main</code>: an open need whose acceptance passes and whose
+probe no longer fires becomes <code>closed</code> (with the closing build recorded); a
+closed need whose acceptance fails again becomes <code>regressed</code>. A need whose
+acceptance passes while its probe still fires is reported as
+<code>flipped-probe-still-fires</code> and left open for a person: one of its two
+predicates is wrong. The next round's tester prompt lists the closed needs and
+asks the testers to break them.</p>
+<h2 id="phase-3">Phase 3<a class="headerlink" href="#phase-3" title="Permanent link">&para;</a></h2>
+<p>Scheduling comes only after phases 1 and 2 have been shown to work, and only
+with the user's agreement. Every tester run spends the user's usage.</p>
+<h2 id="round-1">Round 1<a class="headerlink" href="#round-1" title="Permanent link">&para;</a></h2>
+<p>Run 2026-12-02, recorded in <a href="../re-needs/rounds/001/"><code>re-needs/rounds/001/</code></a>.</p>
+<p><strong>Testers.</strong> Four <code>haiku</code> testers, one per target, USD 1.00 cap each. All four
+solved their task, and every answer was graded <code>emulator-accepts</code> with the
+answer key's wrong inputs rejected by the same emulator. They spent <strong>USD 0.084
+in total</strong> (USD 0.019–0.023 each, 14–33 turns, 4–5.5 minutes) and made 84
+<code>fission_cli</code> calls. The transcript tripwire stayed clean. Each tester had one
+or two tool calls denied, all ordinary shell habits: piping through
+<code>grep</code>/<code>wc</code>, writing to <code>/tmp</code>, and one attempt to read a large tool output
+that Claude Code had saved outside the arena. Solving is a secondary signal,
+since these targets are small. The main output of a round is its gated reports.</p>
+<p><strong>Gate.</strong> 16 reports went in: 10 <code>admitted</code>, 5 <code>overspecified</code>, 1
+<code>not-reproducible</code>, 0 <code>already-supported</code>. The 10 collapsed into 9 needs; the
+two <code>sandbox --json</code> stderr-flood reports merged.</p>
+<ul>
+<li>The <code>not-reproducible</code> report claimed <code>list</code> omits <code>main</code>. In fact <code>list</code>
+  shows the address and only the <em>name</em> is missing. A second tester's
+  version of the same complaint, asserting the name, was admitted.</li>
+<li>Kuna's bar for a working gate is at least two <code>already-supported</code> rejections.
+  Measured against that bar, this round <strong>missed it</strong>. The rejections came from
+  <code>overspecified</code> and <code>not-reproducible</code> instead.</li>
+</ul>
+<p><strong>Two gate rules were added after reading the admitted predicates.</strong> The run
+above is the re-gate under those rules, on the same <code>fission_cli</code> binary.</p>
+<ul>
+<li>Fission's address-derived global names (<code>tmp_1003a00</code>) were not in the
+  auto-name list. A probe asserting one had been admitted. It is now
+  <code>overspecified</code>.</li>
+<li><code>serial_check</code>'s first report pairs a <code>decomp</code> spelling probe with a <code>verify</code>
+  acceptance. On inspection, the verifier diverges for a <em>different</em> reason,
+  the dropped call below. The gate now records <code>split_predicate</code> for any pair
+  that runs different subcommands, and the need record warns the builder. This
+  is Kuna's finding again: the symptom was real and the attached diagnosis was
+  not.</li>
+</ul>
+<p><strong>Checked by hand.</strong> The strongest need is code loss in the decompiled
+<code>main</code>, which drops the final <code>call puts</code>:</p>
+<ul>
+<li>In <code>vault</code>, the disassembly at <code>0x1001644</code> has the <code>call puts</code> and the
+  pseudocode has no call.</li>
+<li><code>verify --tier ground-truth</code> independently reports <code>serial_check</code>'s <code>main</code>
+  as <code>diverged</code> with "machine call #0 at 0x100175d is missing from the tree".
+  The prehir, HIR and emulator return values agree, so the divergence is the
+  lost call alone.</li>
+</ul>
+<p>This is the verifier giving evidence that a text assertion could not.</p>
+<p><strong>Weak predicates that still got through</strong> (left as filed, for the builder
+to judge):</p>
+<ul>
+<li>The <code>disasm</code> truncation need's acceptance asks for more instructions by
+  default, while the complaint is the missing truncation marker.</li>
+<li>The <code>sandbox</code> stdout need's acceptance asks for the decoded text in stdout.</li>
+<li>The mid-prologue <code>decomp</code> need is a downstream symptom of <code>list</code> reporting
+  functions at interior addresses (<code>sleigh-scan-inferred</code>, size 0). The two
+  reports that named that root cause were rejected for spelling the function
+  as <code>sub_&lt;addr&gt;</code>. The tester prompt now shows how to assert on <code>[*].address</code>
+  instead.</li>
+</ul>
+<p><strong>Not built yet.</strong> Phase 2 (builders) has not run. Every need is <code>open</code>.</p>
+<h2 id="round-2">Round 2<a class="headerlink" href="#round-2" title="Permanent link">&para;</a></h2>
+<p>Run 2026-12-03, recorded in <a href="../re-needs/rounds/002/"><code>re-needs/rounds/002/</code></a>:
+77 <code>haiku</code> testers over the whole matrix except <code>crc_gate.O2.aarch64</code>
+(13 programs x <code>-O0</code>/<code>-O2</code>/<code>-Os</code> x x86-64/AArch64), USD 0.09 cap each, paid from
+the API key (<code>--auth keychain</code>, <code>--max-round-usd 7.0</code>, <code>--parallel 4</code>).</p>
+<p><strong>Spend.</strong> USD 0.98 for the run (cap USD 6.93): USD 0.006-0.046 per tester,
+median 17 turns. An earlier attempt the same evening spent USD 0.29 and every
+tester gave up, on three harness bugs fixed before this run (#1656 and its
+follow-up): <code>tester_env</code> dropped <code>FISSION_RESOURCE_ROOT</code>, preflight did not run
+the CLI the way the shim does, and testers tried to write notes with Bash.</p>
+<p><strong>Solves.</strong> 64 solved, every one graded <code>emulator-accepts</code>; 10 partial, 1 gave
+up, 2 produced no report (<code>error_max_structured_output_retries</code>). The losses
+are concentrated: <code>switch_router</code> 0 of 6 and <code>dispatch_table</code> 1 of 6, every
+other program 5 or 6 of 6 (<code>tiny_vm</code> and <code>vault</code> each lost one to the missing
+report). By level, O0 20/26, O2 22/25, Os 22/26; by ISA, x86-64 32/39 and
+AArch64 32/38. The two hard programs need a search over 16^8 or 8^6 inputs and
+every tester that lost one said it could not create a script to run it.</p>
+<p><strong>Reports: none, a fourth harness bug.</strong> Under <code>--bare</code> (keychain auth)
+<code>claude</code> 2.1.334 offers only Bash, Read and Edit and drops Write from
+<code>--tools Bash,Read,Write</code> without an error. Every tester tried Write (165
+calls, all "No such tool available") and put its findings in the final
+report's free text instead. So the gate saw 0 observations and the round
+produced no needs. Round 1 ran under <code>--auth login</code>, which has Write, and
+did not hit this. Fixed:</p>
+<ul>
+<li>testers now get Edit and are told to create a file with an empty <code>old_string</code>;</li>
+<li><code>offered_tool_problems()</code> runs the tester's exact argv without a key before a
+  keychain round pays. It reads the <code>init</code> event's tool list and stops at "Not
+  logged in" at no cost. It refuses the round 2 argv and passes the new one.</li>
+</ul>
+<p>That Edit creates the files in practice is unverified until a canary has run.</p>
+<p><strong>Grading was unsound for one entry.</strong> A tester reported that the sandbox
+accepts a wrong <code>serial_check</code> prefix. That is reproduced on
+<code>serial_check.O0.aarch64</code> only: <code>XYZ-4D2B-BA55-3480</code> prints <code>license accepted</code>
+with <code>metrics.hle_misses = {"memcmp": 1}</code>. No other build calls libc <code>memcmp</code>
+(a survey of every entry's answer and rejects found no other HLE miss), and the
+key's rejects never exercised the prefix, so calibration passed. The tester's
+own answer there, <code>FSN-1234-59BE-F39E</code>, satisfies the key's rule, so round 2's
+grade stands. The grader now refuses a run with any HLE miss, the key has the
+prefix control, and the entry is listed as ungradeable.</p>
+<p>The transcript tripwire also flagged one tester as contaminated
+(<code>dispatch_table.Os.aarch64</code>). It was a false positive: its final report's prose
+said "targets/constants". The tripwire no longer reads the StructuredOutput
+report.</p>
+<p><strong>Ungated friction, from the 75 final reports.</strong> This is not gated evidence:
+no predicate was replayed, and the counts are keyword matches over free text,
+each report counted once per theme.</p>
+<table>
+<thead>
+<tr>
+<th>Reports</th>
+<th>Theme</th>
+<th>Existing need</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>35</td>
+<td><code>main</code> is not found or named. It is only the first argument to <code>__libc_start_main</code>, and <code>_start</code>'s pseudocode declares it as a data global (<code>unsigned long long sub_X;</code>)</td>
+<td><a href="../re-needs/main-named-listed-function-even-59a276/">main-named-listed-function-even-59a276</a></td>
+</tr>
+<tr>
+<td>30</td>
+<td><code>sandbox --json</code> floods stderr with DEBUG/INFO and per-instruction traces (38 KB to 2 MB a run); guest stdout is a byte array</td>
+<td><a href="../re-needs/sandbox-json-writes-megabytes-debug-e4bb8b/">sandbox-json-writes-megabytes-debug-e4bb8b</a>, <a href="../re-needs/sandbox-guest-output-stdout-array-ca1427/">sandbox-guest-output-stdout-array-ca1427</a></td>
+</tr>
+<tr>
+<td>23</td>
+<td>decomp drops a branch, store, call or FP operation (CRC table store, accept branch, <code>fmadd</code>/<code>fmul</code>, a <code>puts</code>)</td>
+<td><a href="../re-needs/decomp-main-drops-puts-call-043614/">decomp-main-drops-puts-call-043614</a> and new instances</td>
+</tr>
+<tr>
+<td>21</td>
+<td>loop-carried state lost: undefined or frozen registers (<code>rdx</code>, <code>w11 = 463</code>, <code>xVar26</code>, <code>sp</code>); four reports cite <code>verify --tier ground-truth</code> <code>Diverged</code></td>
+<td>new</td>
+</tr>
+<tr>
+<td>12</td>
+<td>jump tables and function-pointer tables are not resolved (<code>__fission_branchind</code>, <code>__fission_callind_opaque</code>; AArch64 <code>adr</code>+<code>ldrb</code>+<code>br</code>)</td>
+<td>new</td>
+</tr>
+<tr>
+<td>12</td>
+<td>constants and addresses print as decimal integers, and doubles as raw bit patterns or valueless <code>tmp_</code> globals</td>
+<td><a href="../re-needs/decomp-prints-rodata-table-address-5cc5cc/">decomp-prints-rodata-table-address-5cc5cc</a></td>
+</tr>
+<tr>
+<td>8</td>
+<td>no batch computation: <code>script run</code> needs a file, and <code>call</code> takes integer arguments only</td>
+<td>new (partly the Write bug)</td>
+</tr>
+<tr>
+<td>6</td>
+<td>spurious size-0 <code>sleigh-scan-inferred</code> functions; <code>disasm --function</code> stops after 2 instructions</td>
+<td><a href="../re-needs/decomp-mid-prologue-address-0x10017f4-1a739c/">decomp-mid-prologue-address-0x10017f4-1a739c</a></td>
+</tr>
+<tr>
+<td>3</td>
+<td><code>disasm</code> stops at 20 instructions without saying so</td>
+<td><a href="../re-needs/disasm-addr-silently-stops-after-1bff8f/">disasm-addr-silently-stops-after-1bff8f</a></td>
+</tr>
+</tbody>
+</table>
+<p><strong>Against round 1.</strong> Round 1 had 4 testers on 4 x86-64 builds: USD 0.084, all
+solved, 16 reports, 10 admitted, 9 needs. Round 2 had 19x the testers for 12x
+the spend, at 60% of the per-tester cost. It solved 83%, but filed no reports
+because of the Write bug. Its free text repeats six of round 1's nine needs on
+programs and ISAs round 1 never ran, and adds three themes: lost loop-carried
+state, unresolved jump and function-pointer tables, and batch computation. None
+of that is admitted until a round with working reports gates it.</p>
+<h2 id="round-3">Round 3<a class="headerlink" href="#round-3" title="Permanent link">&para;</a></h2>
+<p>Run 2026-12-03, recorded in <a href="../re-needs/rounds/003/"><code>re-needs/rounds/003/</code></a>:
+76 testers on <code>claude-haiku-5-5</code>, the model pinned in #1660. The matrix is
+round 2's less <code>serial_check.O0.aarch64</code>, which was ungradeable at the time.
+USD 0.08 cap each, <code>--max-round-usd 6.5</code>, <code>--parallel 4</code>, keychain auth. It ran
+on the same <code>fission_cli</code> build as round 2, before #1664, so the memcmp fix is
+not in it.</p>
+<p><strong>Canary first.</strong> Three testers (<code>serial_check</code>, <code>switch_router</code> and
+<code>dispatch_table</code>, at <code>-O2</code> on x86-64) spent USD 0.067 under the #1659 harness.
+They wrote 11 reports with Edit and solved all three targets.
+<code>switch_router</code> was solved through a Rhai search script under <code>notes/</code>. The
+canary's gate gave 5 admitted and 2 already-supported. Its records were not
+kept.</p>
+<p><strong>Spend and solves.</strong> USD 1.28 (median USD 0.014 a tester, max USD 0.086).</p>
+<table>
+<thead>
+<tr>
+<th>Outcome</th>
+<th>Testers</th>
+<th>Detail</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Solved</td>
+<td>69</td>
+<td>every one <code>emulator-accepts</code></td>
+</tr>
+<tr>
+<td><code>switch_router</code> partial</td>
+<td>5</td>
+<td>stopped by <code>script run</code>'s fixed 1M-operation / 500 ms limit</td>
+</tr>
+<tr>
+<td>Wrong answer</td>
+<td>1</td>
+<td><code>vault.Os.x86_64</code> submitted <code>cold-…</code> for <code>c0ld-…</code>, after the pseudocode dropped the key's loop-carried update; the emulator rejected it correctly</td>
+</tr>
+<tr>
+<td>No report</td>
+<td>1</td>
+<td>ran out of budget</td>
+</tr>
+</tbody>
+</table>
+<p>Every program other than <code>switch_router</code> was solved at least 5 of 6 times.</p>
+<p><strong>Reports.</strong> 264, between 3 and 5 per tester. The gate:</p>
+<table>
+<thead>
+<tr>
+<th>Verdict</th>
+<th>Count</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>admitted</td>
+<td>131</td>
+</tr>
+<tr>
+<td>already-supported</td>
+<td>11</td>
+</tr>
+<tr>
+<td>not-reproducible</td>
+<td>62</td>
+</tr>
+<tr>
+<td>overspecified</td>
+<td>54</td>
+</tr>
+<tr>
+<td>unrunnable</td>
+<td>6</td>
+</tr>
+</tbody>
+</table>
+<p>Kuna's bar of at least two <code>already-supported</code> verdicts is met for the first
+time. Clustering made 75 new needs and bumped 5, for 84 open needs.</p>
+<p><strong>Clusters are fine-grained.</strong> The key includes each report's flag set and
+acceptance clause shape, so one defect reported in different words lands in
+several needs. The sandbox log flood alone is about eight needs. This is
+deterministic and never over-merges. A builder's fix flips every need that
+shares the defect, and <code>needs check --write</code> closes them together. The
+families below group the 131 admitted reports by hand (subcommand plus title
+keywords). They are a reading aid, not the clustering.</p>
+<table>
+<thead>
+<tr>
+<th>Admitted</th>
+<th>Programs</th>
+<th>Evidence</th>
+<th>Family</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>25</td>
+<td>12</td>
+<td>static</td>
+<td><code>main</code> not identified: <code>list</code> shows an eh_frame stub or nothing, and <code>_start</code> passes it as a literal address</td>
+</tr>
+<tr>
+<td>25</td>
+<td>11</td>
+<td>static</td>
+<td>decomp drops a store, branch, call or loop update, or reads a never-assigned value (CRC table store x5, <code>puts</code> path)</td>
+</tr>
+<tr>
+<td>24</td>
+<td>11</td>
+<td>emulator</td>
+<td><code>sandbox</code> output: per-instruction INFO/DEBUG trace, and guest stdout as a byte array</td>
+</tr>
+<tr>
+<td>18</td>
+<td>10</td>
+<td>static</td>
+<td>decomp presentation: magic integers for float range checks, <code>__isnan()</code> with no argument, raw register names</td>
+</tr>
+<tr>
+<td>15</td>
+<td>4</td>
+<td>static</td>
+<td>jump tables and function-pointer tables unresolved (<code>__fission_branchind</code>, raw <code>.data.rel.ro</code> arithmetic)</td>
+</tr>
+<tr>
+<td>9</td>
+<td>7</td>
+<td>static</td>
+<td><code>disasm</code> silently stops at 20 instructions; <code>--arch</code> refused on a single-arch ELF</td>
+</tr>
+<tr>
+<td>4</td>
+<td>4</td>
+<td>static</td>
+<td><code>hex</code>: <code>-n</code> vs <code>--count</code>, hex literals refused in <code>--count</code>, PT_LOAD memory without a section refused</td>
+</tr>
+<tr>
+<td>4</td>
+<td>3</td>
+<td>static</td>
+<td><code>script run</code>: fixed 1M-op / 500 ms limit, <code>print()</code> dropped, undocumented <code>emit()</code></td>
+</tr>
+<tr>
+<td>4</td>
+<td>4</td>
+<td>verifier</td>
+<td><code>verify</code> diverges: wrong <code>mulsd</code> operand, wrong <code>puts</code> argument, wrong multiplier</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Against rounds 1 and 2.</strong></p>
+<table>
+<thead>
+<tr>
+<th>Round</th>
+<th>Testers</th>
+<th>Spend</th>
+<th>Solved</th>
+<th>Reports</th>
+<th>Admitted</th>
+<th>Needs after</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1</td>
+<td>4</td>
+<td>USD 0.084</td>
+<td>4</td>
+<td>16</td>
+<td>10</td>
+<td>9</td>
+</tr>
+<tr>
+<td>2</td>
+<td>77</td>
+<td>USD 0.98</td>
+<td>64</td>
+<td>0 (Write bug)</td>
+<td>—</td>
+<td>9</td>
+</tr>
+<tr>
+<td>3</td>
+<td>76</td>
+<td>USD 1.28</td>
+<td>69</td>
+<td>264</td>
+<td>131</td>
+<td>84</td>
+</tr>
+</tbody>
+</table>
+<p>The top three families were round 2's top three ungated themes, and the gate
+now confirms them across both ISAs.</p>
+
+
+
+
+
+
+
+
+
+
+
+
+                
+              </article>
+            </div>
+          
+          
+<script>var target=document.getElementById(location.hash.slice(1));target&&target.name&&(target.checked=target.name.startsWith("__tabbed_"))</script>
+        </div>
+        
+          <button type="button" class="md-top md-icon" data-md-component="top" hidden>
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M13 20h-2V8l-5.5 5.5-1.42-1.42L12 4.16l7.92 7.92-1.42 1.42L13 8z"/></svg>
+  Back to top
+</button>
+        
+      </main>
+      
+        <footer class="md-footer">
+  
+  <div class="md-footer-meta md-typeset">
+    <div class="md-footer-meta__inner md-grid">
+      <div class="md-copyright">
+  
+  
+    Made with
+    <a href="https://squidfunk.github.io/mkdocs-material/" target="_blank" rel="noopener">
+      Material for MkDocs
+    </a>
+  
+</div>
+      
+    </div>
+  </div>
+</footer>
+      
+    </div>
+    <div class="md-dialog" data-md-component="dialog">
+      <div class="md-dialog__inner md-typeset"></div>
+    </div>
+    
+    
+    
+      
+      
+      <script id="__config" type="application/json">{"annotate": null, "base": "..", "features": ["navigation.tabs", "navigation.sections", "navigation.expand", "navigation.top", "search.suggest", "search.highlight", "content.code.copy"], "search": "../assets/javascripts/workers/search.2c215733.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": null}</script>
+    
+    
+      <script src="../assets/javascripts/bundle.d7400e89.min.js"></script>
+      
+    
+  </body>
+</html>

@@ -1,0 +1,2509 @@
+
+<!doctype html>
+<html lang="en" class="no-js">
+  <head>
+    
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width,initial-scale=1">
+      
+        <meta name="description" content="A cross-platform, Rust-powered reverse engineering and decompilation framework.">
+      
+      
+      
+      
+      
+      
+        
+      
+      
+      <link rel="icon" href="../assets/images/favicon.png">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.7.7">
+    
+    
+      
+        <title>Dependency reduction plan - Fission</title>
+      
+    
+    
+      <link rel="stylesheet" href="../assets/stylesheets/main.ec1eaa64.min.css">
+      
+        
+        <link rel="stylesheet" href="../assets/stylesheets/palette.ab4e12ef.min.css">
+      
+      
+
+
+    
+    
+      
+    
+    
+      
+        
+        
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+        <link rel="stylesheet" href="https://fonts.googleapis.com/css?family=Roboto:300,300i,400,400i,700,700i%7CRoboto+Mono:400,400i,700,700i&display=fallback">
+        <style>:root{--md-text-font:"Roboto";--md-code-font:"Roboto Mono"}</style>
+      
+    
+    
+    <script>__md_scope=new URL("..",location),__md_hash=e=>[...e].reduce(((e,_)=>(e<<5)-e+_.charCodeAt(0)),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    
+      
+
+    
+    
+  </head>
+  
+  
+    
+    
+      
+    
+    
+    
+    
+    <body dir="ltr" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo">
+  
+    
+    <input class="md-toggle" data-md-toggle="drawer" type="checkbox" id="__drawer" autocomplete="off">
+    <input class="md-toggle" data-md-toggle="search" type="checkbox" id="__search" autocomplete="off">
+    <label class="md-overlay" for="__drawer"></label>
+    <div data-md-component="skip">
+      
+        
+        <a href="#dependency-reduction-plan" class="md-skip">
+          Skip to content
+        </a>
+      
+    </div>
+    <div data-md-component="announce">
+      
+    </div>
+    
+    
+      
+
+<header class="md-header" data-md-component="header">
+  <nav class="md-header__inner md-grid" aria-label="Header">
+    <a href=".." title="Fission" class="md-header__button md-logo" aria-label="Fission" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54"/></svg>
+
+    </a>
+    <label class="md-header__button md-icon" for="__drawer">
+      
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M3 6h18v2H3zm0 5h18v2H3zm0 5h18v2H3z"/></svg>
+    </label>
+    <div class="md-header__title" data-md-component="header-title">
+      <div class="md-header__ellipsis">
+        <div class="md-header__topic">
+          <span class="md-ellipsis">
+            Fission
+          </span>
+        </div>
+        <div class="md-header__topic" data-md-component="header-topic">
+          <span class="md-ellipsis">
+            
+              Dependency reduction plan
+            
+          </span>
+        </div>
+      </div>
+    </div>
+    
+      
+        <form class="md-header__option" data-md-component="palette">
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme)" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="Switch to light mode"  type="radio" name="__palette" id="__palette_0">
+    
+      <label class="md-header__button md-icon" title="Switch to light mode" for="__palette_1" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="m14.3 16-.7-2h-3.2l-.7 2H7.8L11 7h2l3.2 9zM20 8.69V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12zm-9.15 3.96h2.3L12 9z"/></svg>
+      </label>
+    
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: light)" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="Switch to dark mode"  type="radio" name="__palette" id="__palette_1">
+    
+      <label class="md-header__button md-icon" title="Switch to dark mode" for="__palette_2" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a4 4 0 0 0-4 4 4 4 0 0 0 4 4 4 4 0 0 0 4-4 4 4 0 0 0-4-4m0 10a6 6 0 0 1-6-6 6 6 0 0 1 6-6 6 6 0 0 1 6 6 6 6 0 0 1-6 6m8-9.31V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12z"/></svg>
+      </label>
+    
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: dark)" data-md-color-scheme="slate" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="Switch to system preference"  type="radio" name="__palette" id="__palette_2">
+    
+      <label class="md-header__button md-icon" title="Switch to system preference" for="__palette_0" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 18c-.89 0-1.74-.2-2.5-.55C11.56 16.5 13 14.42 13 12s-1.44-4.5-3.5-5.45C10.26 6.2 11.11 6 12 6a6 6 0 0 1 6 6 6 6 0 0 1-6 6m8-9.31V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12z"/></svg>
+      </label>
+    
+  
+</form>
+      
+    
+    
+      <script>var palette=__md_get("__palette");if(palette&&palette.color){if("(prefers-color-scheme)"===palette.color.media){var media=matchMedia("(prefers-color-scheme: light)"),input=document.querySelector(media.matches?"[data-md-color-media='(prefers-color-scheme: light)']":"[data-md-color-media='(prefers-color-scheme: dark)']");palette.color.media=input.getAttribute("data-md-color-media"),palette.color.scheme=input.getAttribute("data-md-color-scheme"),palette.color.primary=input.getAttribute("data-md-color-primary"),palette.color.accent=input.getAttribute("data-md-color-accent")}for(var[key,value]of Object.entries(palette.color))document.body.setAttribute("data-md-color-"+key,value)}</script>
+    
+    
+    
+      
+      
+        <label class="md-header__button md-icon" for="__search">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        </label>
+        <div class="md-search" data-md-component="search" role="dialog">
+  <label class="md-search__overlay" for="__search"></label>
+  <div class="md-search__inner" role="search">
+    <form class="md-search__form" name="search">
+      <input type="text" class="md-search__input" name="query" aria-label="Search" placeholder="Search" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" data-md-component="search-query" required>
+      <label class="md-search__icon md-icon" for="__search">
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11z"/></svg>
+      </label>
+      <nav class="md-search__options" aria-label="Search">
+        
+        <button type="reset" class="md-search__icon md-icon" title="Clear" aria-label="Clear" tabindex="-1">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
+        </button>
+      </nav>
+      
+        <div class="md-search__suggest" data-md-component="search-suggest"></div>
+      
+    </form>
+    <div class="md-search__output">
+      <div class="md-search__scrollwrap" tabindex="0" data-md-scrollfix>
+        <div class="md-search-result" data-md-component="search-result">
+          <div class="md-search-result__meta">
+            Initializing search
+          </div>
+          <ol class="md-search-result__list" role="presentation"></ol>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+      
+    
+    
+      <div class="md-header__source">
+        <a href="https://github.com/fission-systems/Fission" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    fission-systems/Fission
+  </div>
+</a>
+      </div>
+    
+  </nav>
+  
+</header>
+    
+    <div class="md-container" data-md-component="container">
+      
+      
+        
+          
+            
+<nav class="md-tabs" aria-label="Tabs" data-md-component="tabs">
+  <div class="md-grid">
+    <ul class="md-tabs__list">
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href=".." class="md-tabs__link">
+        
+  
+  
+    
+  
+  Home
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../PROJECT_MAP/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Project Map
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../CLI/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  CLI Guide
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../architecture/ARCHITECTURE/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Architecture
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../BENCHMARK_FRESHBENCH/" class="md-tabs__link">
+          
+  
+  
+  Benchmarks
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../EVALUATION/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Evaluation
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../contributing/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Contributing
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../MALWARE_SAMPLE_POLICY/" class="md-tabs__link">
+          
+  
+  
+  Developer Policies
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../changelog/v0.7.0/" class="md-tabs__link">
+          
+  
+  
+  Release Notes
+
+        </a>
+      </li>
+    
+  
+
+      
+    </ul>
+  </div>
+</nav>
+          
+        
+      
+      <main class="md-main" data-md-component="main">
+        <div class="md-main__inner md-grid">
+          
+            
+              
+              <div class="md-sidebar md-sidebar--primary" data-md-component="sidebar" data-md-type="navigation" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+
+  
+
+
+<nav class="md-nav md-nav--primary md-nav--lifted" aria-label="Navigation" data-md-level="0">
+  <label class="md-nav__title" for="__drawer">
+    <a href=".." title="Fission" class="md-nav__button md-logo" aria-label="Fission" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54"/></svg>
+
+    </a>
+    Fission
+  </label>
+  
+    <div class="md-nav__source">
+      <a href="https://github.com/fission-systems/Fission" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    fission-systems/Fission
+  </div>
+</a>
+    </div>
+  
+  <ul class="md-nav__list" data-md-scrollfix>
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href=".." class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Home
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../PROJECT_MAP/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Project Map
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../CLI/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    CLI Guide
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../architecture/ARCHITECTURE/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Architecture
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+          
+        
+        <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_5" >
+        
+          
+          <label class="md-nav__link" for="__nav_5" id="__nav_5_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Benchmarks
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_5_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_5">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Benchmarks
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../BENCHMARK_FRESHBENCH/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    FreshBench
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../QUALITY_METRICS/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Quality metrics
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../EVALUATION/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Evaluation
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../contributing/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Contributing
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+          
+        
+        <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_8" >
+        
+          
+          <label class="md-nav__link" for="__nav_8" id="__nav_8_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Developer Policies
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_8_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_8">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Developer Policies
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../MALWARE_SAMPLE_POLICY/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Malware Sample Policy
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../VERSIONING/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Versioning
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../CI_RELEASE_GATES/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    CI and release gates
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../RELEASE/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Release
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../DISTRIBUTION/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Distribution channels
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+          
+        
+        <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_9" >
+        
+          
+          <label class="md-nav__link" for="__nav_9" id="__nav_9_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Release Notes
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_9_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_9">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Release Notes
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../changelog/v0.7.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.7.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../changelog/v0.6.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.6.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../changelog/v0.5.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.5.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../changelog/v0.4.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.4.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../changelog/v0.3.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.3.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../changelog/v0.2.3/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.2.3
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../changelog/v0.2.2/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.2.2
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../changelog/v0.2.1/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.2.1
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../changelog/v0.2.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.2.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../changelog/v0.1.9/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.9
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../changelog/v0.1.8/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.8
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../changelog/v0.1.7/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.7
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../changelog/v0.1.6/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.6
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../changelog/v0.1.5/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.5
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../changelog/v0.1.4/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.4
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../changelog/v0.1.3/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.3
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../changelog/v0.1.2/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.2
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+  </ul>
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+            
+              
+              <div class="md-sidebar md-sidebar--secondary" data-md-component="sidebar" data-md-type="toc" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#baseline-measured" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Baseline (measured)
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#combined-effect" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Combined effect
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#rules-every-replacement-follows" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Rules every replacement follows
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#execution-order" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Execution order
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#decisions-for-the-user" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Decisions for the user
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#per-dependency-table" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Per-dependency table
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#progress" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Progress
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+          
+          
+            <div class="md-content" data-md-component="content">
+              
+              <article class="md-content__inner md-typeset">
+                
+                  
+
+
+  
+  
+
+
+<h1 id="dependency-reduction-plan">Dependency reduction plan<a class="headerlink" href="#dependency-reduction-plan" title="Permanent link">&para;</a></h1>
+<p>Status: plan, 2026-12-02. Owner: the dependency-reduction work stream.</p>
+<p>Goal: keep Fission's external Rust dependencies to the minimum by replacing
+them with in-house code, in that order: the cheapest and highest-yield ones
+first. "Yield" here means packages that leave the resolved graph, not only
+manifest lines.</p>
+<h2 id="baseline-measured">Baseline (measured)<a class="headerlink" href="#baseline-measured" title="Permanent link">&para;</a></h2>
+<p>Measured on <code>origin/main</code> at <code>0898fde4f</code> with <code>cargo metadata --locked</code>
+(all targets, default features, dev-dependencies included in the resolve):</p>
+<table>
+<thead>
+<tr>
+<th>Measure</th>
+<th style="text-align: right;">Value</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Workspace crates (incl. <code>xtask</code>)</td>
+<td style="text-align: right;">29</td>
+</tr>
+<tr>
+<td>Resolved external packages</td>
+<td style="text-align: right;">284</td>
+</tr>
+<tr>
+<td>Of those, reachable through normal/build edges only</td>
+<td style="text-align: right;">258</td>
+</tr>
+<tr>
+<td>Direct normal/build dependencies (distinct names)</td>
+<td style="text-align: right;">52</td>
+</tr>
+<tr>
+<td>Direct dev-only dependencies</td>
+<td style="text-align: right;">3 (<code>criterion</code>, <code>insta</code>, <code>tempfile</code>)</td>
+</tr>
+<tr>
+<td>With <code>--all-features</code> (adds <code>sentry</code>, <code>jemallocator</code>)</td>
+<td style="text-align: right;">390 resolved, 54 direct</td>
+</tr>
+<tr>
+<td>Native C code built by default</td>
+<td style="text-align: right;"><code>libmimalloc-sys</code>, <code>zstd-sys</code></td>
+</tr>
+</tbody>
+</table>
+<p><code>byteorder</code> is not a direct dependency at this commit (it only appears
+transitively), and no lazy-init wrapper other than <code>once_cell</code> is declared.</p>
+<p>How the columns below were measured (scripts are throwaway, the method is
+reproducible):</p>
+<ul>
+<li><strong>Used by</strong>: workspace crates whose manifest declares it (normal/build;
+  dev shown separately).</li>
+<li><strong>Refs / files</strong>: occurrences of <code>crate_name::</code> in <code>.rs</code> files under
+  <code>crates/</code> and <code>xtask/</code>, plus derive/attribute uses for <code>serde</code>
+  (<code>Serialize</code>/<code>Deserialize</code>), <code>thiserror</code> (<code>Error</code>), <code>rkyv</code> (<code>Archive</code>) and
+  <code>clap</code> (<code>Parser</code>/<code>Subcommand</code>/<code>Args</code>/<code>ValueEnum</code>, <code>#[arg]</code>/<code>#[command]</code>).
+  Macro-only uses (<code>bail!</code>, <code>.context(</code>, <code>info!</code>) are not in this column:
+  <code>anyhow</code> has another ~890 and <code>tracing</code> ~27 such sites.</li>
+<li><strong>Pkgs in its closure</strong>: packages reachable from it through normal/build
+  edges.</li>
+<li><strong>Pkgs removed if dropped</strong>: how many of the 284 resolved packages
+  disappear when only this dependency is removed from every workspace
+  manifest. A <code>0</code> means something else (often Cranelift, <code>criterion</code>, or
+  <code>miette</code>) still pulls the same packages. The direct count still drops by
+  one.</li>
+</ul>
+<p>Size: <strong>S</strong> under a day with tests, <strong>M</strong> a few days, <strong>L</strong> a week or more,
+<strong>XL</strong> a project of its own. Decisions: <strong>replace</strong> with in-house code,
+<strong>remove</strong> (unused or no-op), <strong>keep</strong> (reason given), <strong>defer</strong> (worth
+doing, low yield now), <strong>decide</strong> (the user's call; mostly XL or a
+user-visible contract).</p>
+<h2 id="combined-effect">Combined effect<a class="headerlink" href="#combined-effect" title="Permanent link">&para;</a></h2>
+<p>Removals overlap, so the waves are counted together:</p>
+<table>
+<thead>
+<tr>
+<th>After</th>
+<th style="text-align: right;">Resolved external packages</th>
+<th style="text-align: right;">Removed</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Baseline</td>
+<td style="text-align: right;">284</td>
+<td style="text-align: right;">-</td>
+</tr>
+<tr>
+<td>Wave A (all S items below)</td>
+<td style="text-align: right;">238</td>
+<td style="text-align: right;">46</td>
+</tr>
+<tr>
+<td>Waves A + B</td>
+<td style="text-align: right;">178</td>
+<td style="text-align: right;">106</td>
+</tr>
+<tr>
+<td>... + <code>clap</code></td>
+<td style="text-align: right;">164</td>
+<td style="text-align: right;">120</td>
+</tr>
+<tr>
+<td>... + <code>rkyv</code>, <code>pdb</code>, <code>zstd</code>, <code>rhai</code></td>
+<td style="text-align: right;">106</td>
+<td style="text-align: right;">178</td>
+</tr>
+</tbody>
+</table>
+<p>Notable couplings:</p>
+<ul>
+<li><code>criterion</code> (dev) also pulls <code>clap</code>: <code>criterion</code> + <code>clap</code> remove 34;
+  adding <code>miette</code> makes it 49.</li>
+<li><code>tracing-subscriber</code> + <code>tracing-appender</code> + <code>tracing-error</code> remove 17
+  together; one at a time they remove fewer.</li>
+<li>Cranelift held <code>gimli</code>, <code>hashbrown</code>, <code>memmap2</code>, <code>smallvec</code>, <code>rustc-hash</code>,
+  <code>log</code> and <code>regalloc2</code> in the graph. It was removed on 2026-12-02 (see
+  "Removed" below); since then <code>rustc-hash</code>, <code>memmap2</code> and <code>gimli</code> are held
+  only by Fission's own crates (plus <code>addr2line</code> for <code>gimli</code>), so replacing
+  them removes the package. <code>smallvec</code> is still pulled by <code>rhai</code> and
+  <code>tracing-subscriber</code>, <code>hashbrown</code> by <code>indexmap</code> and <code>rkyv</code>, <code>log</code> by
+  <code>tracing-log</code>.</li>
+</ul>
+<h2 id="rules-every-replacement-follows">Rules every replacement follows<a class="headerlink" href="#rules-every-replacement-follows" title="Permanent link">&para;</a></h2>
+<ol>
+<li>Behavior and output stay byte-identical: decompiler output, the JSON
+   contract, CLI help and text, cache and file formats. A format change
+   (e.g. a bincode/rkyv cache) gets a version bump and an explicit
+   invalidation, stated in the PR.</li>
+<li>Tests for every replacement. A parser, codec or hash gets a differential
+   test against the crate it replaces: the PR's first commit runs it with the
+   old crate as a dev-dependency; the last commit freezes the old crate's
+   answers as known-answer vectors and drops the dev-dependency, so the
+   resolve really shrinks and the history shows both.</li>
+<li>Written from the spec (FIPS 180-4, the BLAKE3 paper, RFC 1950/1951,
+   XDG Base Directory, Win32 docs, ...). No code copied from <code>vendor/</code> or from
+   the crate being replaced.</li>
+<li>No C/C++ bindings, no new dependencies, not even smaller ones.</li>
+<li>No performance regression: decompile speed and CI base-vs-head Ir (no
+   changed output rows, no Ir change above noise). PRs that do not trigger
+   the decompiler corpus get the <code>type:performance</code> label to run it.</li>
+<li>The optional-feature builds CI checks keep working:
+   <code>fission-dynamic --features interactive_runtime</code>,
+   <code>fission-script --features emulator</code>,
+   <code>fission-emulator --features softfloat</code>,
+   <code>fission-cli --no-default-features</code>.</li>
+<li>One focused PR per dependency or small group, from <code>main</code>.</li>
+</ol>
+<p>In-house code that several crates share (hasher, LRU, SHA-256, BLAKE3,
+platform directories) lives in one new leaf crate with no dependencies,
+<code>crates/fission-util</code>, so that <code>fission-pcode-ir</code> and the midend crates can
+use it without pulling <code>fission-core</code>.</p>
+<h2 id="execution-order">Execution order<a class="headerlink" href="#execution-order" title="Permanent link">&para;</a></h2>
+<p><strong>Wave A, S items, by packages removed per unit of effort:</strong></p>
+<ol>
+<li>A1: <code>criterion</code> (-20), <code>ctrlc</code> (-7), <code>sha2</code> (-6), <code>dirs</code> (-5).</li>
+<li>A2: <code>insta</code> (-4), <code>metrics</code> (-2, no-op removal), <code>lru</code> (-1),
+   <code>libloading</code> (-1).</li>
+<li>A3, direct-edge only (the package stays because others use it):
+   <code>once_cell</code>, <code>log</code>, <code>crc32fast</code>, <code>smallvec</code>, <code>crossbeam-channel</code>,
+   <code>aho-corasick</code>, <code>rustc-hash</code>.</li>
+</ol>
+<p><strong>Wave B, M items:</strong> <code>miette</code> (-15), <code>tracing-appender</code> (-8) with
+<code>tracing-error</code>, <code>toml</code> (-6), <code>blake3</code> (-5), <code>im</code> (-5), <code>windows</code> -&gt;
+<code>windows-sys</code> (-3), <code>nix</code> -&gt; <code>libc</code> (-2), <code>flate2</code>, <code>quick-xml</code>, <code>bincode</code>,
+<code>unicode-width</code> (after <code>miette</code>), <code>tempfile</code> (after <code>criterion</code> and <code>insta</code>).</p>
+<p><strong>Wave C, L/XL or user decision:</strong> <code>clap</code>, <code>rkyv</code>, <code>pdb</code>, <code>zstd</code>, <code>rhai</code>,
+<code>tracing-subscriber</code>/<code>tracing</code>, <code>regex</code>, <code>indexmap</code>, <code>thiserror</code>, <code>anyhow</code>,
+<code>gimli</code>, the demanglers, <code>memmap2</code>.</p>
+<p><strong>Removed (2026-12-02):</strong> Cranelift, with the emulator's JIT: the p-code
+interpreter with a decoded-block cache was 1.08x the JIT's CPU over the verify
+gate (1.5x on emulation-bound fixtures) and faster on short runs
+(<code>docs/validation/2026-12-02-emulator-jit-vs-interpreter.md</code>). That took 29
+packages out of <code>Cargo.lock</code>, <code>gimli</code> 0.33, <code>hashbrown</code> 0.16, <code>memmap2</code> 0.2
+and <code>regalloc2</code> among them, so <code>memmap2</code> and <code>gimli</code> above are now held only
+by Fission's own code.</p>
+<p><strong>Keep:</strong> <code>libc</code> and <code>windows-sys</code> (they are the OS ABI), <code>serde</code> and
+<code>serde_json</code> (the JSON contract), <code>mimalloc</code> (measured 34-40% faster
+decompile), <code>rayon</code> (perf-critical scheduler; revisit only with a measured
+in-house pool).</p>
+<h2 id="decisions-for-the-user">Decisions for the user<a class="headerlink" href="#decisions-for-the-user" title="Permanent link">&para;</a></h2>
+<ul>
+<li><code>rhai</code>: an in-house scripting language breaks existing user scripts.</li>
+<li><code>clap</code>: L; byte-identical help needs a full help snapshot first.</li>
+<li><code>zstd</code> (native C): an in-house RFC 8878 decoder (L), or change the
+  signature-pack format to in-house deflate and regenerate the packs.</li>
+<li><code>tracing</code> / <code>tracing-subscriber</code>: replace the logging stack, or keep the
+  facade.</li>
+<li><code>sentry</code> (optional, off by default): 101 packages under
+  <code>--all-features</code>. Keep as opt-in, or drop.</li>
+<li><code>jemallocator</code> (optional, unused by any build): drop the feature?</li>
+<li><code>mimalloc</code>, <code>rayon</code>, <code>serde</code>/<code>serde_json</code>, <code>cpp_demangle</code>,
+  <code>msvc-demangler</code>: keep (reasons above and in the table).</li>
+</ul>
+<h2 id="per-dependency-table">Per-dependency table<a class="headerlink" href="#per-dependency-table" title="Permanent link">&para;</a></h2>
+<p>Sorted by wave, then by packages removed.</p>
+<table>
+<thead>
+<tr>
+<th>Dependency</th>
+<th>Used by</th>
+<th style="text-align: right;">Refs / files</th>
+<th style="text-align: right;">Pkgs in its closure</th>
+<th style="text-align: right;">Pkgs removed if dropped</th>
+<th>Size</th>
+<th>Decision</th>
+<th>Wave</th>
+<th>Notes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>criterion</code> 0.5.1</td>
+<td>(dev: static)</td>
+<td style="text-align: right;">1 / 1</td>
+<td style="text-align: right;">90</td>
+<td style="text-align: right;">20</td>
+<td>S</td>
+<td>replace</td>
+<td>A1</td>
+<td>One bench file. Small in-house timing harness (Instant + std::hint::black_box). Dev-only, but it is the largest single block in the resolve.</td>
+</tr>
+<tr>
+<td><code>ctrlc</code> 3.5.2</td>
+<td>cli</td>
+<td style="text-align: right;">1 / 1</td>
+<td style="text-align: right;">12</td>
+<td style="text-align: right;">7</td>
+<td>S</td>
+<td>replace</td>
+<td>A1</td>
+<td>One <code>set_handler</code> call. sigaction via libc (already a direct dep) on Unix, SetConsoleCtrlHandler declared directly on Windows.</td>
+</tr>
+<tr>
+<td><code>sha2</code> 0.10.9</td>
+<td>plugin, signatures</td>
+<td style="text-align: right;">2 / 2</td>
+<td style="text-align: right;">10</td>
+<td style="text-align: right;">6</td>
+<td>S</td>
+<td>replace</td>
+<td>A1</td>
+<td>Plugin hash verification and a pack test. SHA-256 from FIPS 180-4 with a differential test.</td>
+</tr>
+<tr>
+<td><code>dirs</code> 6.0.0</td>
+<td>core, plugin, static</td>
+<td style="text-align: right;">9 / 5</td>
+<td style="text-align: right;">17</td>
+<td style="text-align: right;">5</td>
+<td>S</td>
+<td>replace</td>
+<td>A1</td>
+<td>home/cache/config/data dirs. Small per-OS helper in a leaf crate following the XDG / Apple / Known-Folder rules.</td>
+</tr>
+<tr>
+<td><code>insta</code> 1.48.0</td>
+<td>(dev: pcode)</td>
+<td style="text-align: right;">1 / 1</td>
+<td style="text-align: right;">37</td>
+<td style="text-align: right;">4</td>
+<td>S</td>
+<td>replace</td>
+<td>A2</td>
+<td>One snapshot test. In-house <code>assert_snapshot</code> reading/writing a .snap file with an update env var.</td>
+</tr>
+<tr>
+<td><code>metrics</code> 0.24.6</td>
+<td>midend-core, pcode</td>
+<td style="text-align: right;">8 / 3</td>
+<td style="text-align: right;">4</td>
+<td style="text-align: right;">2</td>
+<td>S</td>
+<td>remove</td>
+<td>A2</td>
+<td>No recorder is installed anywhere, so every counter!/histogram! call is a no-op. NirBuildStats is the canonical telemetry contract (AGENTS.md: no parallel counters).</td>
+</tr>
+<tr>
+<td><code>libloading</code> 0.9.0</td>
+<td>plugin</td>
+<td style="text-align: right;">7 / 3</td>
+<td style="text-align: right;">3</td>
+<td style="text-align: right;">1</td>
+<td>S</td>
+<td>replace</td>
+<td>A2</td>
+<td>Plugin dlopen/dlsym. Use libc's dlopen on Unix and LoadLibraryW/GetProcAddress on Windows.</td>
+</tr>
+<tr>
+<td><code>lru</code> 0.18.2</td>
+<td>decompiler, static</td>
+<td style="text-align: right;">9 / 5</td>
+<td style="text-align: right;">5</td>
+<td style="text-align: right;">1</td>
+<td>S</td>
+<td>replace</td>
+<td>A2</td>
+<td>Five caches. Small in-house LRU with the same API subset.</td>
+</tr>
+<tr>
+<td><code>aho-corasick</code> 1.1.4</td>
+<td>static</td>
+<td style="text-align: right;">2 / 1</td>
+<td style="text-align: right;">2</td>
+<td style="text-align: right;">0</td>
+<td>S-M</td>
+<td>replace</td>
+<td>A3</td>
+<td>One builder call over fixed byte patterns; in-house Aho-Corasick automaton with a differential test. Removes no package alone (regex keeps it) until regex goes.</td>
+</tr>
+<tr>
+<td><code>crc32fast</code> 1.5.0</td>
+<td>loader</td>
+<td style="text-align: right;">1 / 1</td>
+<td style="text-align: right;">2</td>
+<td style="text-align: right;">0</td>
+<td>S</td>
+<td>replace</td>
+<td>A3</td>
+<td>One call (GNU debuglink CRC). Table CRC-32/IEEE, differential test. Package stays (flate2) until flate2 goes.</td>
+</tr>
+<tr>
+<td><code>crossbeam-channel</code> 0.5.15</td>
+<td>dynamic</td>
+<td style="text-align: right;">1 / 1</td>
+<td style="text-align: right;">2</td>
+<td style="text-align: right;">0</td>
+<td>S</td>
+<td>replace</td>
+<td>A3</td>
+<td>Windows native debugger only. std::sync::mpsc (same semantics for the one Sender/Receiver pair). Package stays via other users.</td>
+</tr>
+<tr>
+<td><code>log</code> 0.4.33</td>
+<td>signatures</td>
+<td style="text-align: right;">2 / 2</td>
+<td style="text-align: right;">1</td>
+<td style="text-align: right;">0</td>
+<td>S</td>
+<td>replace</td>
+<td>A3</td>
+<td>Two <code>log::warn!</code> calls; switch to <code>tracing::warn!</code> (already in the graph, and tracing-subscriber already bridges log records the same way).</td>
+</tr>
+<tr>
+<td><code>once_cell</code> 1.21.4</td>
+<td>midend-normalize, signatures, static</td>
+<td style="text-align: right;">2 / 2</td>
+<td style="text-align: right;">2</td>
+<td style="text-align: right;">0</td>
+<td>S</td>
+<td>replace</td>
+<td>A3</td>
+<td>Two <code>Lazy</code> statics -&gt; std::sync::LazyLock; one manifest entry is unused. Package stays via others.</td>
+</tr>
+<tr>
+<td><code>rustc-hash</code> 2.1.2</td>
+<td>cspec, dir, midend-core, midend-normalize, midend-prehir, midend-structuring, pcode, pcode-ir, static</td>
+<td style="text-align: right;">30 / 23</td>
+<td style="text-align: right;">1</td>
+<td style="text-align: right;">0</td>
+<td>S</td>
+<td>replace</td>
+<td>A3</td>
+<td>FxHashMap/FxHashSet in 9 crates. In-house Fx-style hasher in a leaf crate. Removes no package (cranelift's regalloc2 keeps it); output identity checked on the base-vs-head corpus diff, speed on Ir.</td>
+</tr>
+<tr>
+<td><code>smallvec</code> 1.15.2</td>
+<td>sleigh</td>
+<td style="text-align: right;">6 / 2</td>
+<td style="text-align: right;">1</td>
+<td style="text-align: right;">0</td>
+<td>S</td>
+<td>replace</td>
+<td>A3</td>
+<td>Decision-probe buffers in the sleigh decoder (hot path). Tiny fixed-capacity inline vector; check Ir.</td>
+</tr>
+<tr>
+<td><code>miette</code> 7.6.0</td>
+<td>cli</td>
+<td style="text-align: right;">1 / 1</td>
+<td style="text-align: right;">51</td>
+<td style="text-align: right;">15</td>
+<td>M</td>
+<td>replace</td>
+<td>B</td>
+<td>A single call: renders the top-level CLI error. Its stderr format (graphical theme, wrapping at 80 columns when not a TTY) must be reproduced byte-for-byte, with a differential test against miette.</td>
+</tr>
+<tr>
+<td><code>tracing-appender</code> 0.2.5</td>
+<td>core</td>
+<td style="text-align: right;">3 / 1</td>
+<td style="text-align: right;">46</td>
+<td style="text-align: right;">8</td>
+<td>M</td>
+<td>replace</td>
+<td>B</td>
+<td>Daily rolling log file plus a background writer. In-house writer; UTC date computed from SystemTime. Removes the <code>time</code> crate family.</td>
+</tr>
+<tr>
+<td><code>toml</code> 1.1.2+spec-1.1.0</td>
+<td>core</td>
+<td style="text-align: right;">7 / 2</td>
+<td style="text-align: right;">17</td>
+<td style="text-align: right;">6</td>
+<td>M</td>
+<td>replace</td>
+<td>B</td>
+<td>Config load and settings save. In-house TOML subset parser and writer for the two config types; <code>to_string_pretty</code> output must be byte-identical.</td>
+</tr>
+<tr>
+<td><code>blake3</code> 1.8.5</td>
+<td>causal, evidence, loader, project</td>
+<td style="text-align: right;">12 / 5</td>
+<td style="text-align: right;">13</td>
+<td style="text-align: right;">5</td>
+<td>M</td>
+<td>replace</td>
+<td>B</td>
+<td>Digests are output-visible (evidence ids, project storage, loader binary hash), so the in-house version must be bit-exact BLAKE3 (written from the BLAKE3 spec, differential-tested). Portable code is slower than the SIMD crate: measure loader hashing Ir before merging.</td>
+</tr>
+<tr>
+<td><code>im</code> 15.1.0</td>
+<td>emulator</td>
+<td style="text-align: right;">4 / 1</td>
+<td style="text-align: right;">14</td>
+<td style="text-align: right;">5</td>
+<td>M</td>
+<td>replace</td>
+<td>B</td>
+<td>Emulator memory/space maps use im::HashMap for O(1) snapshot clones. Replacement (copy-on-write page map) needs a snapshot-cost benchmark first.</td>
+</tr>
+<tr>
+<td><code>windows</code> 0.54.0</td>
+<td>dynamic</td>
+<td style="text-align: right;">57 / 14</td>
+<td style="text-align: right;">12</td>
+<td style="text-align: right;">3</td>
+<td>M</td>
+<td>replace</td>
+<td>B</td>
+<td>Windows native debugger. Move to windows-sys, already in the graph.</td>
+</tr>
+<tr>
+<td><code>nix</code> 0.28.0</td>
+<td>dynamic</td>
+<td style="text-align: right;">49 / 1</td>
+<td style="text-align: right;">5</td>
+<td style="text-align: right;">2</td>
+<td>M</td>
+<td>replace</td>
+<td>B</td>
+<td>ptrace debugger on Unix (49 refs, one file). Rewrite on libc.</td>
+</tr>
+<tr>
+<td><code>bincode</code> 1.3.3</td>
+<td>emulator, sleigh</td>
+<td style="text-align: right;">18 / 6</td>
+<td style="text-align: right;">8</td>
+<td style="text-align: right;">1</td>
+<td>M</td>
+<td>replace</td>
+<td>B</td>
+<td>Sleigh frontend cache and decode seeds. In-house codec for the few cached types; the on-disk cache format changes, so bump the cache version and invalidate.</td>
+</tr>
+<tr>
+<td><code>flate2</code> 1.1.9</td>
+<td>signatures, sleigh</td>
+<td style="text-align: right;">12 / 5</td>
+<td style="text-align: right;">6</td>
+<td style="text-align: right;">1</td>
+<td>M</td>
+<td>replace</td>
+<td>B</td>
+<td>zlib/raw-deflate decoding of .sla, FID and pack data. In-house inflate (RFC 1950/1951); encoders appear only in tests and the pack writer. Load-time Ir must be measured.</td>
+</tr>
+<tr>
+<td><code>quick-xml</code> 0.41.0</td>
+<td>signatures</td>
+<td style="text-align: right;">4 / 1</td>
+<td style="text-align: right;">2</td>
+<td style="text-align: right;">1</td>
+<td>M</td>
+<td>replace</td>
+<td>B</td>
+<td>One parser of Ghidra pattern XML. Minimal in-house pull parser for elements, attributes and entities.</td>
+</tr>
+<tr>
+<td><code>tracing-error</code> 0.2.1</td>
+<td>core</td>
+<td style="text-align: right;">1 / 1</td>
+<td style="text-align: right;">35</td>
+<td style="text-align: right;">1</td>
+<td>S-M</td>
+<td>replace</td>
+<td>B</td>
+<td>SpanTrace capture in one logging layer.</td>
+</tr>
+<tr>
+<td><code>tempfile</code> 3.27.0</td>
+<td>(dev: analysis-kernel, cli, core, loader, plugin, project, sleigh)</td>
+<td style="text-align: right;">81 / 28</td>
+<td style="text-align: right;">24</td>
+<td style="text-align: right;">0</td>
+<td>S-M</td>
+<td>replace</td>
+<td>B</td>
+<td>81 refs in 28 test files. In-house TempDir/NamedTempFile with Drop cleanup. Removes tempfile + fastrand once criterion/insta are gone.</td>
+</tr>
+<tr>
+<td><code>unicode-width</code> 0.2.0</td>
+<td>cli</td>
+<td style="text-align: right;">2 / 1</td>
+<td style="text-align: right;">1</td>
+<td style="text-align: right;">0</td>
+<td>M</td>
+<td>replace</td>
+<td>B</td>
+<td>Column width of the <code>info</code> panel. Needs exact East Asian Width / emoji tables (generated from the Unicode Character Database, differential-tested over every code point). Package stays while miette's textwrap uses it, so do it after miette.</td>
+</tr>
+<tr>
+<td><code>rkyv</code> 0.8.18</td>
+<td>core, dynamic, loader, sleigh</td>
+<td style="text-align: right;">118 / 6</td>
+<td style="text-align: right;">40</td>
+<td style="text-align: right;">15</td>
+<td>L</td>
+<td>replace</td>
+<td>C</td>
+<td>Zero-copy caches in core/dynamic/loader/sleigh (118 refs). In-house versioned binary format; cache version bump and invalidation.</td>
+</tr>
+<tr>
+<td><code>rhai</code> 1.25.1</td>
+<td>script</td>
+<td style="text-align: right;">22 / 5</td>
+<td style="text-align: right;">47</td>
+<td style="text-align: right;">12</td>
+<td>XL</td>
+<td>decide</td>
+<td>C</td>
+<td>Rhai syntax is the user-facing scripting contract. An in-house language breaks existing scripts.</td>
+</tr>
+<tr>
+<td><code>zstd</code> 0.14.3</td>
+<td>signatures</td>
+<td style="text-align: right;">5 / 1</td>
+<td style="text-align: right;">12</td>
+<td style="text-align: right;">4</td>
+<td>L</td>
+<td>decide</td>
+<td>C</td>
+<td>Signature pack (fpk) decompression; brings native C (zstd-sys). Either an in-house RFC 8878 decoder (L) or a pack format change to in-house deflate (format change, packs regenerated).</td>
+</tr>
+<tr>
+<td><code>pdb</code> 0.8.0</td>
+<td>loader</td>
+<td style="text-align: right;">47 / 1</td>
+<td style="text-align: right;">24</td>
+<td style="text-align: right;">3</td>
+<td>L</td>
+<td>replace</td>
+<td>C</td>
+<td>PDB reader (one file, 47 refs). MSF + DBI/TPI streams from Microsoft's published format.</td>
+</tr>
+<tr>
+<td><code>cpp_demangle</code> 0.4.5</td>
+<td>loader</td>
+<td style="text-align: right;">2 / 1</td>
+<td style="text-align: right;">2</td>
+<td style="text-align: right;">1</td>
+<td>XL</td>
+<td>keep</td>
+<td>C</td>
+<td>Itanium C++ demangling; output text is user-visible and the grammar is large. Keep unless the user wants an in-house demangler project.</td>
+</tr>
+<tr>
+<td><code>memmap2</code> 0.9.11</td>
+<td>loader, signatures</td>
+<td style="text-align: right;">3 / 3</td>
+<td style="text-align: right;">2</td>
+<td style="text-align: right;">1</td>
+<td>M</td>
+<td>defer</td>
+<td>C</td>
+<td>With Cranelift gone, replacing it now removes the package. Read-only mmap via libc / MapViewOfFile is easy but gains only one direct edge.</td>
+</tr>
+<tr>
+<td><code>msvc-demangler</code> 0.9.0</td>
+<td>loader</td>
+<td style="text-align: right;">8 / 2</td>
+<td style="text-align: right;">2</td>
+<td style="text-align: right;">1</td>
+<td>L</td>
+<td>keep</td>
+<td>C</td>
+<td>MSVC demangling; user-visible text. Same reasoning as cpp_demangle.</td>
+</tr>
+<tr>
+<td><code>anyhow</code> 1.0.103</td>
+<td>causal, cli, core, cspec, dir, dynamic, emulator, loader, plugin, quotient, sleigh, solver, static</td>
+<td style="text-align: right;">381 / 133</td>
+<td style="text-align: right;">1</td>
+<td style="text-align: right;">0</td>
+<td>L</td>
+<td>defer</td>
+<td>C</td>
+<td>Leaf crate (no transitive packages). ~1,270 uses in 13 crates; an in-house error+context type is mechanical but a very large diff for one package.</td>
+</tr>
+<tr>
+<td><code>clap</code> 4.6.1</td>
+<td>cli</td>
+<td style="text-align: right;">496 / 8</td>
+<td style="text-align: right;">21</td>
+<td style="text-align: right;">0</td>
+<td>L</td>
+<td>decide</td>
+<td>C</td>
+<td>496 derive/attr sites in fission-cli. <code>--help</code> and error text must stay byte-identical: needs a snapshot of every subcommand's help before replacement. Also pulled by criterion (dev), so removing criterion first is what makes clap's removal count.</td>
+</tr>
+<tr>
+<td><code>gimli</code> 0.32.3</td>
+<td>loader</td>
+<td style="text-align: right;">136 / 7</td>
+<td style="text-align: right;">8</td>
+<td style="text-align: right;">0</td>
+<td>L</td>
+<td>defer</td>
+<td>C</td>
+<td>DWARF reader (136 refs). With Cranelift gone, replacing it now removes the package.</td>
+</tr>
+<tr>
+<td><code>indexmap</code> 2.14.0</td>
+<td>midend-core, midend-normalize, midend-prehir, midend-structuring, pcode</td>
+<td style="text-align: right;">36 / 13</td>
+<td style="text-align: right;">5</td>
+<td style="text-align: right;">0</td>
+<td>M</td>
+<td>replace</td>
+<td>C</td>
+<td>Insertion-ordered maps in the midend; iteration order is output-visible. Removes no package (other users).</td>
+</tr>
+<tr>
+<td><code>rayon</code> 1.12.0</td>
+<td>decompiler, loader, static</td>
+<td style="text-align: right;">26 / 13</td>
+<td style="text-align: right;">6</td>
+<td style="text-align: right;">0</td>
+<td>-</td>
+<td>keep</td>
+<td>C</td>
+<td>Work-stealing parallel iterators in decompile/loader/static. An in-house pool is L and perf-critical. Also pulled by criterion.</td>
+</tr>
+<tr>
+<td><code>regex</code> 1.12.4</td>
+<td>decompiler, loader, static</td>
+<td style="text-align: right;">26 / 4</td>
+<td style="text-align: right;">5</td>
+<td style="text-align: right;">0</td>
+<td>M</td>
+<td>replace</td>
+<td>C</td>
+<td>Fixed patterns in four files -&gt; hand-written matchers. Removes no package while tracing-subscriber's EnvFilter keeps regex-automata.</td>
+</tr>
+<tr>
+<td><code>rustc-demangle</code> 0.1.27</td>
+<td>loader</td>
+<td style="text-align: right;">1 / 1</td>
+<td style="text-align: right;">1</td>
+<td style="text-align: right;">0</td>
+<td>M</td>
+<td>defer</td>
+<td>C</td>
+<td>Rust legacy + v0 (RFC 2603) demangling. Removes no package while other users remain.</td>
+</tr>
+<tr>
+<td><code>thiserror</code> 2.0.18</td>
+<td>analysis-kernel, core, dir, dynamic, emulator, evidence, midend-core, project, quotient, script, signatures</td>
+<td style="text-align: right;">41 / 21</td>
+<td style="text-align: right;">6</td>
+<td style="text-align: right;">0</td>
+<td>M</td>
+<td>defer</td>
+<td>C</td>
+<td>41 derives in 11 crates -&gt; hand-written Display/Error impls. Removes no package while other crates use the same proc-macro stack.</td>
+</tr>
+<tr>
+<td><code>tracing</code> 0.1.44</td>
+<td>cli, core, decompiler, dir, emulator, loader, midend-core, midend-normalize, midend-prehir, midend-structuring, pcode, plugin, sleigh, solver, static</td>
+<td style="text-align: right;">341 / 60</td>
+<td style="text-align: right;">11</td>
+<td style="text-align: right;">0</td>
+<td>L</td>
+<td>decide</td>
+<td>C</td>
+<td>341 refs in 15 crates. The facade is small (tracing + tracing-core); keep it unless the subscriber side is replaced too.</td>
+</tr>
+<tr>
+<td><code>tracing-subscriber</code> 0.3.23</td>
+<td>core</td>
+<td style="text-align: right;">7 / 1</td>
+<td style="text-align: right;">34</td>
+<td style="text-align: right;">0</td>
+<td>L</td>
+<td>decide</td>
+<td>C</td>
+<td>fmt + EnvFilter. Log line format must stay identical. 17 packages leave together with appender and error.</td>
+</tr>
+<tr>
+<td><code>sentry</code> 0.49.6</td>
+<td>cli</td>
+<td style="text-align: right;">0 / 0</td>
+<td style="text-align: right;">208</td>
+<td style="text-align: right;">101</td>
+<td>-</td>
+<td>decide</td>
+<td>-</td>
+<td>Optional <code>sentry</code> feature, off by default and at run time (docs/TELEMETRY.md). 105 packages under --all-features. Keep as opt-in or drop: user call.</td>
+</tr>
+<tr>
+<td><code>cranelift-jit</code> 0.133.1</td>
+<td>emulator</td>
+<td style="text-align: right;">1 / 1</td>
+<td style="text-align: right;">60</td>
+<td style="text-align: right;">5</td>
+<td>XL</td>
+<td>removed</td>
+<td>-</td>
+<td>Removed with the JIT (2026-12-02).</td>
+</tr>
+<tr>
+<td><code>jemallocator</code> 0.5.4</td>
+<td>cli</td>
+<td style="text-align: right;">6 / 3</td>
+<td style="text-align: right;">33</td>
+<td style="text-align: right;">2</td>
+<td>S</td>
+<td>decide</td>
+<td>-</td>
+<td>Optional <code>allocator-jemallocator</code> feature that no build enables (mimalloc is the default). Allocator choice belongs to the decompile-speed work.</td>
+</tr>
+<tr>
+<td><code>mimalloc</code> 0.1.52</td>
+<td>cli</td>
+<td style="text-align: right;">6 / 3</td>
+<td style="text-align: right;">10</td>
+<td style="text-align: right;">2</td>
+<td>-</td>
+<td>keep</td>
+<td>-</td>
+<td>Measured 34-40% faster whole-binary decompile (fission-cli Cargo.toml). An in-house allocator is XL. Last native C code besides zstd.</td>
+</tr>
+<tr>
+<td><code>cranelift-frontend</code> 0.133.1</td>
+<td>emulator</td>
+<td style="text-align: right;">2 / 1</td>
+<td style="text-align: right;">38</td>
+<td style="text-align: right;">1</td>
+<td>XL</td>
+<td>removed</td>
+<td>-</td>
+<td>Removed with the JIT (2026-12-02).</td>
+</tr>
+<tr>
+<td><code>cranelift-codegen</code> 0.133.1</td>
+<td>emulator</td>
+<td style="text-align: right;">14 / 2</td>
+<td style="text-align: right;">37</td>
+<td style="text-align: right;">0</td>
+<td>XL</td>
+<td>removed</td>
+<td>-</td>
+<td>Removed with the JIT (2026-12-02).</td>
+</tr>
+<tr>
+<td><code>cranelift-module</code> 0.133.1</td>
+<td>emulator</td>
+<td style="text-align: right;">4 / 2</td>
+<td style="text-align: right;">39</td>
+<td style="text-align: right;">0</td>
+<td>XL</td>
+<td>removed</td>
+<td>-</td>
+<td>Removed with the JIT (2026-12-02).</td>
+</tr>
+<tr>
+<td><code>cranelift-native</code> 0.133.1</td>
+<td>emulator</td>
+<td style="text-align: right;">1 / 1</td>
+<td style="text-align: right;">39</td>
+<td style="text-align: right;">0</td>
+<td>XL</td>
+<td>removed</td>
+<td>-</td>
+<td>Removed with the JIT (2026-12-02).</td>
+</tr>
+<tr>
+<td><code>libc</code> 0.2.186</td>
+<td>cli, decompiler, dynamic, emulator, plugin (dev: causal)</td>
+<td style="text-align: right;">272 / 18</td>
+<td style="text-align: right;">1</td>
+<td style="text-align: right;">0</td>
+<td>-</td>
+<td>keep</td>
+<td>-</td>
+<td>The OS ABI itself. Replacing it means hand-written extern declarations per target; no package or risk reduction.</td>
+</tr>
+<tr>
+<td><code>serde</code> 1.0.228</td>
+<td>analysis-db, analysis-protocol, causal, cli, core, decompiler, dynamic, emulator, evidence, loader, midend-core, pcode, pcode-ir, plugin, project, quotient, script, signatures, sleigh, static</td>
+<td style="text-align: right;">811 / 111</td>
+<td style="text-align: right;">7</td>
+<td style="text-align: right;">0</td>
+<td>XL</td>
+<td>keep</td>
+<td>-</td>
+<td>Derives on 111 files; the JSON contract is built on it. An in-house derive still needs syn/quote.</td>
+</tr>
+<tr>
+<td><code>serde_json</code> 1.0.150</td>
+<td>causal, cli, core, decompiler, dynamic, emulator, evidence, loader, pcode, pcode-ir, plugin, project, quotient, script, signatures, sleigh, static (dev: analysis-db, analysis-protocol, dir, midend-core, midend-normalize)</td>
+<td style="text-align: right;">671 / 150</td>
+<td style="text-align: right;">11</td>
+<td style="text-align: right;">0</td>
+<td>XL</td>
+<td>keep</td>
+<td>-</td>
+<td>Byte-identical JSON (float formatting, escaping) across 150 files is the product contract.</td>
+</tr>
+<tr>
+<td><code>windows-sys</code> 0.61.2</td>
+<td>cli, decompiler</td>
+<td style="text-align: right;">4 / 2</td>
+<td style="text-align: right;">2</td>
+<td style="text-align: right;">0</td>
+<td>-</td>
+<td>keep</td>
+<td>-</td>
+<td>Generated Win32 bindings; the Windows equivalent of libc.</td>
+</tr>
+</tbody>
+</table>
+<h2 id="progress">Progress<a class="headerlink" href="#progress" title="Permanent link">&para;</a></h2>
+<p>Each merged PR adds a line here with its direct and resolved counts before and after.</p>
+<table>
+<thead>
+<tr>
+<th>PR</th>
+<th>Dependencies</th>
+<th>Direct (normal)</th>
+<th>Resolved external</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>(this plan)</td>
+<td>-</td>
+<td>52</td>
+<td>284</td>
+</tr>
+</tbody>
+</table>
+
+
+
+
+
+
+
+
+
+
+
+
+                
+              </article>
+            </div>
+          
+          
+<script>var target=document.getElementById(location.hash.slice(1));target&&target.name&&(target.checked=target.name.startsWith("__tabbed_"))</script>
+        </div>
+        
+          <button type="button" class="md-top md-icon" data-md-component="top" hidden>
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M13 20h-2V8l-5.5 5.5-1.42-1.42L12 4.16l7.92 7.92-1.42 1.42L13 8z"/></svg>
+  Back to top
+</button>
+        
+      </main>
+      
+        <footer class="md-footer">
+  
+  <div class="md-footer-meta md-typeset">
+    <div class="md-footer-meta__inner md-grid">
+      <div class="md-copyright">
+  
+  
+    Made with
+    <a href="https://squidfunk.github.io/mkdocs-material/" target="_blank" rel="noopener">
+      Material for MkDocs
+    </a>
+  
+</div>
+      
+    </div>
+  </div>
+</footer>
+      
+    </div>
+    <div class="md-dialog" data-md-component="dialog">
+      <div class="md-dialog__inner md-typeset"></div>
+    </div>
+    
+    
+    
+      
+      
+      <script id="__config" type="application/json">{"annotate": null, "base": "..", "features": ["navigation.tabs", "navigation.sections", "navigation.expand", "navigation.top", "search.suggest", "search.highlight", "content.code.copy"], "search": "../assets/javascripts/workers/search.2c215733.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": null}</script>
+    
+    
+      <script src="../assets/javascripts/bundle.d7400e89.min.js"></script>
+      
+    
+  </body>
+</html>
