@@ -430,13 +430,13 @@ pub(crate) fn render_one_function_inner(
     // `FunctionInfo::name` may legitimately be empty (stripped binary, no
     // symbol) -- unlike the empty name, an empty rendered signature
     // (`uint (void) { ... }`) isn't valid C and can't be addressed by
-    // identifier downstream. Synthesize the same `sub_{addr:x}` fallback
-    // every other render path already applies, so every render path
-    // agrees on one name for an unnamed function.
+    // identifier downstream. Use the name `list` and `disasm` show for it
+    // (`FunctionInfo::display_name`), so every surface agrees on one name
+    // for an unnamed function.
     let named_func;
     let func: &FunctionInfo = if func.name.trim().is_empty() {
         named_func = FunctionInfo {
-            name: format!("sub_{:x}", func.address),
+            name: func.display_name().into_owned(),
             ..func.clone()
         };
         &named_func
@@ -652,7 +652,7 @@ pub(crate) fn run_decompilation_rust_sleigh(
     if functions.is_empty() && cli.address.is_some() {
         let addr = cli.address.unwrap_or_default();
         let synthetic = vec![FunctionInfo {
-            name: format!("sub_{:x}", addr),
+            name: FunctionInfo::generic_name(addr),
             address: addr,
             size: 0,
             is_export: false,

@@ -76,7 +76,7 @@
       "exit_code": 3,
       "kind": "input",
       "retryable": false,
-      "summary": "No discovered function has the requested name."
+      "summary": "No discovered function has the requested name or covers the requested address."
     },
     {
       "code": "function_ambiguous",

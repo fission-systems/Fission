@@ -1,0 +1,19 @@
+//! `fission-fuzz`: coverage-guided fuzzing inside Fission's emulator.
+//!
+//! Design: `docs/proposals/2026-12-04-fission-fuzz.md`. Every guest
+//! instruction runs in `fission-emulator`'s interpreter; nothing fuzzed is
+//! ever executed on the host. The crate depends on the dynamic side only
+//! (emulator, loader, Sleigh); `tests/dependency_boundary.rs` keeps it that
+//! way.
+
+#![forbid(unsafe_code)]
+
+pub mod coverage;
+pub mod engine;
+pub mod harness;
+pub mod minimize;
+pub mod mutate;
+pub mod rng;
+
+pub use engine::{Feedback, FuzzConfig, FuzzReport, REPORT_SCHEMA, fuzz};
+pub use harness::{ArgSpec, CrashKind, HarnessSpec, ProgramInput, parse_u64};

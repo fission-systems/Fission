@@ -43,7 +43,7 @@ pub(super) fn emit_pcode_topology(
                 .unwrap_or_else(|| "unknown".to_string()),
         },
         "function": {
-            "name": func.name,
+            "name": func.display_name(),
             "requested_address": format!("0x{addr:x}"),
             "resolved_address": format!("0x{decode_addr:x}"),
             "size": func.size,
