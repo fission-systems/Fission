@@ -19,10 +19,24 @@ pub struct CallEdge {
     pub count: usize,
 }
 
+/// One call instruction behind a [`CallEdge`]: where it is and which
+/// function it sits in. Edges aggregate call sites by count; consumers that
+/// need per-instruction evidence (argument provenance, call-site counting)
+/// read these instead of re-deriving them from the xref index.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct CallSiteRef {
+    /// Address of the call instruction.
+    pub site: u64,
+    /// Entry of the function containing `site`.
+    pub caller: u64,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct CallGraph {
     callers: FxHashMap<u64, Vec<CallEdge>>,
     callees: FxHashMap<u64, Vec<CallEdge>>,
+    /// Callee -> its call sites, sorted by `(site, caller)`.
+    call_sites: FxHashMap<u64, Vec<CallSiteRef>>,
     total_call_sites: usize,
 }
 
@@ -181,6 +195,16 @@ impl CallGraph {
         self.total_call_sites
     }
 
+    /// Every indexed call instruction whose target resolves to `callee`,
+    /// sorted by call-site address. Empty means no *indexed* call site, not
+    /// proof that nothing calls `callee`.
+    pub fn call_sites_to(&self, callee: u64) -> &[CallSiteRef] {
+        self.call_sites
+            .get(&callee)
+            .map(|v| v.as_slice())
+            .unwrap_or(&[])
+    }
+
     pub fn build_from_xrefs(
         functions: &[FunctionInfo],
         xref_db: &XrefDatabase,
@@ -192,6 +216,7 @@ impl CallGraph {
         let fallback_range = fallback_range.max(1);
         let mut callers_map: FxHashMap<u64, FxHashMap<u64, usize>> = FxHashMap::default();
         let mut callees_map: FxHashMap<u64, FxHashMap<u64, usize>> = FxHashMap::default();
+        let mut call_sites: FxHashMap<u64, Vec<CallSiteRef>> = FxHashMap::default();
         let mut total_call_sites = 0usize;
 
         for xref in xref_db.iter() {
@@ -206,6 +231,10 @@ impl CallGraph {
 
             let callee = find_function_addr(&functions, xref.to_addr, fallback_range)
                 .unwrap_or(xref.to_addr);
+            call_sites.entry(callee).or_default().push(CallSiteRef {
+                site: xref.from_addr,
+                caller,
+            });
 
             callers_map
                 .entry(callee)
@@ -230,6 +259,7 @@ impl CallGraph {
         Self {
             callers,
             callees,
+            call_sites: finalize_call_sites(call_sites),
             total_call_sites,
         }
     }
@@ -252,6 +282,7 @@ impl CallGraph {
         let mut callers_map: FxHashMap<u64, FxHashMap<u64, usize>> = FxHashMap::default();
         let mut callees_map: FxHashMap<u64, FxHashMap<u64, usize>> = FxHashMap::default();
         let mut seen_call_sites: FxHashSet<(u64, u64)> = FxHashSet::default();
+        let mut call_sites: FxHashMap<u64, Vec<CallSiteRef>> = FxHashMap::default();
         let mut total_call_sites = 0usize;
 
         for record in &index.refs {
@@ -273,6 +304,10 @@ impl CallGraph {
                 };
             let callee =
                 resolve_enclosing_function(&functions, to_addr, fallback_range).unwrap_or(to_addr);
+            call_sites.entry(callee).or_default().push(CallSiteRef {
+                site: record.source.address,
+                caller,
+            });
 
             callers_map
                 .entry(callee)
@@ -297,6 +332,7 @@ impl CallGraph {
         Self {
             callers,
             callees,
+            call_sites: finalize_call_sites(call_sites),
             total_call_sites,
         }
     }
@@ -313,6 +349,16 @@ fn finalize_edges(map: FxHashMap<u64, FxHashMap<u64, usize>>) -> FxHashMap<u64, 
         out.insert(addr, list);
     }
     out
+}
+
+fn finalize_call_sites(
+    mut map: FxHashMap<u64, Vec<CallSiteRef>>,
+) -> FxHashMap<u64, Vec<CallSiteRef>> {
+    for sites in map.values_mut() {
+        sites.sort_unstable();
+        sites.dedup();
+    }
+    map
 }
 
 fn find_function_addr(functions: &[FunctionInfo], addr: u64, fallback_range: u64) -> Option<u64> {
@@ -380,6 +426,38 @@ mod tests {
         let validation = fission_signatures::validate_relation(&signature, 0x1000, &view);
         assert!(validation.passed);
         assert_eq!(validation.matched_callees, vec!["callee"]);
+    }
+
+    #[test]
+    fn call_sites_to_keeps_every_call_instruction() {
+        let mut db = XrefDatabase::new();
+        for from_addr in [0x1010, 0x1004] {
+            db.add_xref(Xref {
+                from_addr,
+                to_addr: 0x2000,
+                xref_type: XrefType::Call,
+                operand_index: OPERAND_INDEX_MNEMONIC,
+                sleigh_kind: None,
+                flow_kind: Some(DecodedFlowKind::Call),
+            });
+        }
+        let g = CallGraph::build_from_xrefs(&sample_functions(), &db, 0x40);
+        // The edge aggregates both calls; the sites stay individually addressable.
+        assert_eq!(g.callees_of(0x1000)[0].count, 2);
+        assert_eq!(
+            g.call_sites_to(0x2000),
+            &[
+                CallSiteRef {
+                    site: 0x1004,
+                    caller: 0x1000
+                },
+                CallSiteRef {
+                    site: 0x1010,
+                    caller: 0x1000
+                },
+            ]
+        );
+        assert!(g.call_sites_to(0x1000).is_empty());
     }
 
     #[test]
