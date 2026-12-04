@@ -471,15 +471,7 @@ impl WindowsDebugger {
                 // Removing the thread and moving the selection off it is the
                 // shared rule, applied below. A step off a breakpoint the
                 // thread never finished must not leave the breakpoint lifted.
-                if let Some(step) = self.step_off.filter(|step| step.thread_id == thread_id) {
-                    self.step_off = None;
-                    let still_set = self.state.breakpoints.get(&step.address).is_some_and(|bp| {
-                        bp.enabled && bp.kind == crate::debug::types::BreakpointKind::Software
-                    });
-                    if still_set {
-                        let _ = self.write_memory(step.address, &[0xCC]);
-                    }
-                }
+                self.end_step_off(thread_id);
                 (
                     Some(crate::debug::types::DebugEvent::ThreadExited { thread_id }),
                     DBG_CONTINUE,
@@ -585,18 +577,7 @@ impl WindowsDebugger {
                     }
                 } else if is_single_step_exception(code_raw) {
                     // The step off a breakpoint ended: the breakpoint goes back.
-                    let stepped_off = self.step_off.filter(|step| step.thread_id == thread_id);
-                    if let Some(step) = stepped_off {
-                        self.step_off = None;
-                        let still_set =
-                            self.state.breakpoints.get(&step.address).is_some_and(|bp| {
-                                bp.enabled
-                                    && bp.kind == crate::debug::types::BreakpointKind::Software
-                            });
-                        if still_set {
-                            let _ = self.write_memory(step.address, &[0xCC]);
-                        }
-                    }
+                    let stepped_off = self.end_step_off(thread_id);
                     // Hardware breakpoints also raise STATUS_SINGLE_STEP; inspect Dr6.
                     if let Some(hw_addr) = self.check_hw_breakpoint_hit(thread_id) {
                         self.state.status = DebugStatus::Suspended;
@@ -624,6 +605,19 @@ impl WindowsDebugger {
                         )
                     }
                 } else {
+                    // The instruction a step off a breakpoint ran raised an
+                    // exception of its own instead of finishing: the step is
+                    // over, and its single-step exception will not come. The
+                    // target's handler may resume anywhere -- an `__except`
+                    // block does, with the trap flag clear -- so put the
+                    // breakpoint back now, or it stays lifted for good and
+                    // the next arrival at it runs straight through. And
+                    // clear the trap flag, so a handler that resumes this
+                    // context does not stop one instruction later for a
+                    // step nobody asked for.
+                    if self.end_step_off(thread_id).is_some() {
+                        let _ = self.clear_trap_flag(thread_id);
+                    }
                     // The target's own exception, reported and then passed on
                     // unhandled whichever chance it is. At first chance the
                     // target's handlers get it. At second chance none did, and
@@ -675,6 +669,22 @@ impl WindowsDebugger {
 
     /// Cache the selected thread's registers in the state, or clear the cache
     /// when they cannot be read, so it never shows another thread's.
+    /// End the step off a breakpoint that `thread_id` was making, if any,
+    /// and put the breakpoint back if it is still set. Every way a step can
+    /// end comes here: its single-step exception, an exception the stepped
+    /// instruction raised instead, or the thread's exit.
+    fn end_step_off(&mut self, thread_id: u32) -> Option<StepOffBreakpoint> {
+        let step = self.step_off.filter(|step| step.thread_id == thread_id)?;
+        self.step_off = None;
+        let still_set = self.state.breakpoints.get(&step.address).is_some_and(|bp| {
+            bp.enabled && bp.kind == crate::debug::types::BreakpointKind::Software
+        });
+        if still_set {
+            let _ = self.write_memory(step.address, &[0xCC]);
+        }
+        Some(step)
+    }
+
     fn refresh_selected_registers(&mut self) {
         self.state.registers = self
             .state
