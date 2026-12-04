@@ -406,6 +406,7 @@ impl<'a> PreviewBuilder<'a> {
             load_address_bindings: HashSet::default(),
             load_value_bindings: HashSet::default(),
             explicit_merge_bindings: HashMap::default(),
+            call_argument_merges: super::state::CallArgumentMergePlan::default(),
             call_result_bindings: HashMap::default(),
             call_result_types: HashMap::default(),
             selector_representatives: BuilderCacheMap::default(),

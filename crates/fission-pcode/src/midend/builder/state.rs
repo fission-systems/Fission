@@ -160,6 +160,10 @@ pub(crate) struct PreviewBuilder<'a> {
     pub(crate) load_address_bindings: HashSet<String>,
     pub(crate) load_value_bindings: HashSet<String>,
     pub(crate) explicit_merge_bindings: HashMap<(usize, VarnodeKey), String>,
+    /// Writes that reach an exact call's argument register together with
+    /// other writes, to be emitted under one variable. See
+    /// [`CallArgumentMergePlan`].
+    pub(crate) call_argument_merges: CallArgumentMergePlan,
     pub(crate) call_result_bindings: HashMap<LoweringSite, String>,
     /// ABI type selected for each output-less call. Raw p-code models calls as
     /// control transfers, so the result type is carried beside the binding
@@ -382,6 +386,43 @@ pub(crate) struct PreviewBuilder<'a> {
     /// definition explicit.
     pub(crate) explicit_def_sites:
         Option<std::collections::HashSet<fission_midend_core::ir::SsaOpSite>>,
+}
+
+/// The writes of an argument register that meet at an exact call, grouped
+/// so that every group is emitted under one variable.
+///
+/// A call whose callee is proven to read a register reads it whatever number
+/// of writes reaches it. With one write the argument is that write's value;
+/// with several it is the register's value at the join, which has no
+/// expression of its own: each write must assign one variable, and the call
+/// reads that. Structuring may lower the call before some of the writes, so
+/// the plan is settled before lowering starts, and a call that reads a
+/// group's variable *promises* that every write of the group is emitted
+/// under it; the promise is checked once the body is lowered (see
+/// `lower_body_keeping_call_argument_promises`). Names are given when first
+/// needed, so a plan that never fires renames nothing.
+#[derive(Debug, Clone)]
+pub(crate) struct CallArgumentMergePlan {
+    /// Definition site `(block, op)` -> group.
+    pub(crate) groups: HashMap<(usize, usize), usize>,
+    /// The variable each group is emitted under, once one is needed.
+    pub(crate) names: HashMap<usize, String>,
+    /// Groups a call read through their variable.
+    pub(crate) promised: std::collections::BTreeSet<usize>,
+    /// Whether a call may read a group's variable before every write of the
+    /// group has been emitted under it.
+    pub(crate) promises_allowed: bool,
+}
+
+impl Default for CallArgumentMergePlan {
+    fn default() -> Self {
+        Self {
+            groups: HashMap::default(),
+            names: HashMap::default(),
+            promised: std::collections::BTreeSet::new(),
+            promises_allowed: true,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
