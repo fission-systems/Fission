@@ -1488,20 +1488,26 @@ mod tests {
                     initializer: None,
                 }],
                 body: vec![
-                    PreHirStmt::Expr(PreHirExpr::Load {
-                        ptr: Box::new(PreHirExpr::PtrOffset {
-                            base: Box::new(PreHirExpr::Var("param_1".to_string())),
-                            offset: 0x58,
-                        }),
-                        ty: u32_ty.clone(),
-                    }),
-                    PreHirStmt::Expr(PreHirExpr::Load {
-                        ptr: Box::new(PreHirExpr::PtrOffset {
-                            base: Box::new(PreHirExpr::Var("param_1".to_string())),
-                            offset: 0x60,
-                        }),
-                        ty: ptr_u8(),
-                    }),
+                    PreHirStmt::Expr(
+                        PreHirExpr::Load {
+                            ptr: Box::new(PreHirExpr::PtrOffset {
+                                base: Box::new(PreHirExpr::Var("param_1".to_string())),
+                                offset: 0x58,
+                            }),
+                            ty: u32_ty.clone(),
+                        },
+                        Default::default(),
+                    ),
+                    PreHirStmt::Expr(
+                        PreHirExpr::Load {
+                            ptr: Box::new(PreHirExpr::PtrOffset {
+                                base: Box::new(PreHirExpr::Var("param_1".to_string())),
+                                offset: 0x60,
+                            }),
+                            ty: ptr_u8(),
+                        },
+                        Default::default(),
+                    ),
                 ],
                 is_64bit,
                 ..Default::default()
@@ -1531,18 +1537,24 @@ mod tests {
             // Once FieldAccess nodes exist, constraint propagation must agree on the exact
             // same aggregate size and must not wrap `param_1` in a second cast.
             func.body = vec![
-                PreHirStmt::Expr(PreHirExpr::FieldAccess {
-                    base: Box::new(PreHirExpr::Var("param_1".to_string())),
-                    offset: 0x58,
-                    field_name: "field_58".to_string(),
-                    ty: u32_ty.clone(),
-                }),
-                PreHirStmt::Expr(PreHirExpr::FieldAccess {
-                    base: Box::new(PreHirExpr::Var("param_1".to_string())),
-                    offset: 0x60,
-                    field_name: "field_60".to_string(),
-                    ty: ptr_u8(),
-                }),
+                PreHirStmt::Expr(
+                    PreHirExpr::FieldAccess {
+                        base: Box::new(PreHirExpr::Var("param_1".to_string())),
+                        offset: 0x58,
+                        field_name: "field_58".to_string(),
+                        ty: u32_ty.clone(),
+                    },
+                    Default::default(),
+                ),
+                PreHirStmt::Expr(
+                    PreHirExpr::FieldAccess {
+                        base: Box::new(PreHirExpr::Var("param_1".to_string())),
+                        offset: 0x60,
+                        field_name: "field_60".to_string(),
+                        ty: ptr_u8(),
+                    },
+                    Default::default(),
+                ),
             ];
 
             crate::types::apply_type_constraint_propagation(&mut func);
@@ -1550,7 +1562,7 @@ mod tests {
             assert!(
                 func.body.iter().all(|stmt| matches!(
                     stmt,
-                    PreHirStmt::Expr(PreHirExpr::FieldAccess { base, .. })
+                    PreHirStmt::Expr(PreHirExpr::FieldAccess { base, .. }, _)
                         if matches!(base.as_ref(), PreHirExpr::Var(name) if name == "param_1")
                 )),
                 "unexpected cast wrapped around base for is_64bit={is_64bit}: {:?}",
@@ -1587,11 +1599,14 @@ mod tests {
                         offset: 16,
                     }),
                 }],
-                body: vec![PreHirStmt::Return(Some(PreHirExpr::Index {
-                    base: Box::new(PreHirExpr::Var("alias".to_string())),
-                    index: Box::new(PreHirExpr::Const(1, u32_ty.clone())),
-                    elem_ty: ptr_u8(),
-                }))],
+                body: vec![PreHirStmt::Return(
+                    Some(PreHirExpr::Index {
+                        base: Box::new(PreHirExpr::Var("alias".to_string())),
+                        index: Box::new(PreHirExpr::Const(1, u32_ty.clone())),
+                        elem_ty: ptr_u8(),
+                    }),
+                    Default::default(),
+                )],
                 is_64bit,
                 ..Default::default()
             };
@@ -1599,13 +1614,16 @@ mod tests {
             assert!(apply_aggregate_alias_access_rewrite_pass(&mut func));
             assert_eq!(
                 func.body,
-                vec![PreHirStmt::Return(Some(PreHirExpr::Load {
-                    ptr: Box::new(PreHirExpr::PtrOffset {
-                        base: Box::new(PreHirExpr::Var("param_1".to_string())),
-                        offset: expected_offset,
+                vec![PreHirStmt::Return(
+                    Some(PreHirExpr::Load {
+                        ptr: Box::new(PreHirExpr::PtrOffset {
+                            base: Box::new(PreHirExpr::Var("param_1".to_string())),
+                            offset: expected_offset,
+                        }),
+                        ty: ptr_u8(),
                     }),
-                    ty: ptr_u8(),
-                }))]
+                    Default::default()
+                )]
             );
         }
     }

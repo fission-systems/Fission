@@ -763,29 +763,38 @@ mod tests {
                     },
                 ],
                 body: vec![
-                    PreHirStmt::Expr(PreHirExpr::Load {
-                        ptr: Box::new(PreHirExpr::PtrOffset {
-                            base: Box::new(PreHirExpr::Var("param_1".to_string())),
-                            offset: 0x58,
-                        }),
-                        ty: u32_ty.clone(),
-                    }),
-                    PreHirStmt::Expr(PreHirExpr::Load {
-                        ptr: Box::new(PreHirExpr::PtrOffset {
-                            base: Box::new(PreHirExpr::Var("param_1".to_string())),
-                            offset: 0x60,
-                        }),
-                        ty: ptr_u8.clone(),
-                    }),
-                    PreHirStmt::Expr(PreHirExpr::Load {
-                        ptr: Box::new(PreHirExpr::Binary {
-                            op: PreHirBinaryOp::Add,
-                            lhs: Box::new(PreHirExpr::Var("pp".to_string())),
-                            rhs: Box::new(PreHirExpr::Const(2, u32_ty.clone())),
-                            ty: ptr_ptr_u8.clone(),
-                        }),
-                        ty: ptr_u8.clone(),
-                    }),
+                    PreHirStmt::Expr(
+                        PreHirExpr::Load {
+                            ptr: Box::new(PreHirExpr::PtrOffset {
+                                base: Box::new(PreHirExpr::Var("param_1".to_string())),
+                                offset: 0x58,
+                            }),
+                            ty: u32_ty.clone(),
+                        },
+                        Default::default(),
+                    ),
+                    PreHirStmt::Expr(
+                        PreHirExpr::Load {
+                            ptr: Box::new(PreHirExpr::PtrOffset {
+                                base: Box::new(PreHirExpr::Var("param_1".to_string())),
+                                offset: 0x60,
+                            }),
+                            ty: ptr_u8.clone(),
+                        },
+                        Default::default(),
+                    ),
+                    PreHirStmt::Expr(
+                        PreHirExpr::Load {
+                            ptr: Box::new(PreHirExpr::Binary {
+                                op: PreHirBinaryOp::Add,
+                                lhs: Box::new(PreHirExpr::Var("pp".to_string())),
+                                rhs: Box::new(PreHirExpr::Const(2, u32_ty.clone())),
+                                ty: ptr_ptr_u8.clone(),
+                            }),
+                            ty: ptr_u8.clone(),
+                        },
+                        Default::default(),
+                    ),
                 ],
                 is_64bit,
                 ..Default::default()

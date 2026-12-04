@@ -2326,20 +2326,26 @@ mod tests {
             let mut func = PreHirFunction {
                 locals: vec![binding("p", NirType::Unknown)],
                 body: vec![
-                    PreHirStmt::Expr(PreHirExpr::Load {
-                        ptr: Box::new(PreHirExpr::PtrOffset {
-                            base: Box::new(PreHirExpr::Var("p".to_owned())),
-                            offset: 0x58,
-                        }),
-                        ty: u32_ty.clone(),
-                    }),
-                    PreHirStmt::Expr(PreHirExpr::Load {
-                        ptr: Box::new(PreHirExpr::PtrOffset {
-                            base: Box::new(PreHirExpr::Var("p".to_owned())),
-                            offset: 0x60,
-                        }),
-                        ty: ptr_u8.clone(),
-                    }),
+                    PreHirStmt::Expr(
+                        PreHirExpr::Load {
+                            ptr: Box::new(PreHirExpr::PtrOffset {
+                                base: Box::new(PreHirExpr::Var("p".to_owned())),
+                                offset: 0x58,
+                            }),
+                            ty: u32_ty.clone(),
+                        },
+                        Default::default(),
+                    ),
+                    PreHirStmt::Expr(
+                        PreHirExpr::Load {
+                            ptr: Box::new(PreHirExpr::PtrOffset {
+                                base: Box::new(PreHirExpr::Var("p".to_owned())),
+                                offset: 0x60,
+                            }),
+                            ty: ptr_u8.clone(),
+                        },
+                        Default::default(),
+                    ),
                 ],
                 is_64bit,
                 ..Default::default()
@@ -2371,25 +2377,31 @@ mod tests {
             let mut func = PreHirFunction {
                 locals: vec![binding("p", NirType::Ptr(Box::new(u32_ty.clone())))],
                 body: vec![
-                    PreHirStmt::Expr(PreHirExpr::FieldAccess {
-                        base: Box::new(PreHirExpr::Var("p".to_owned())),
-                        offset: 0x58,
-                        field_name: "field_58".to_owned(),
-                        ty: u32_ty.clone(),
-                    }),
-                    PreHirStmt::Expr(PreHirExpr::FieldAccess {
-                        base: Box::new(PreHirExpr::Var("p".to_owned())),
-                        offset: 0x60,
-                        field_name: "field_60".to_owned(),
-                        ty: ptr_u8.clone(),
-                    }),
+                    PreHirStmt::Expr(
+                        PreHirExpr::FieldAccess {
+                            base: Box::new(PreHirExpr::Var("p".to_owned())),
+                            offset: 0x58,
+                            field_name: "field_58".to_owned(),
+                            ty: u32_ty.clone(),
+                        },
+                        Default::default(),
+                    ),
+                    PreHirStmt::Expr(
+                        PreHirExpr::FieldAccess {
+                            base: Box::new(PreHirExpr::Var("p".to_owned())),
+                            offset: 0x60,
+                            field_name: "field_60".to_owned(),
+                            ty: ptr_u8.clone(),
+                        },
+                        Default::default(),
+                    ),
                 ],
                 is_64bit,
                 ..Default::default()
             };
 
             apply_type_constraint_propagation(&mut func);
-            let PreHirStmt::Expr(PreHirExpr::FieldAccess { base, .. }) = &func.body[0] else {
+            let PreHirStmt::Expr(PreHirExpr::FieldAccess { base, .. }, _) = &func.body[0] else {
                 panic!("expected FieldAccess stmt");
             };
             let PreHirExpr::Cast { ty, .. } = base.as_ref() else {
