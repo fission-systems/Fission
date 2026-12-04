@@ -71,10 +71,23 @@ fn a_bundle_for_another_version_is_a_mismatch() {
 
 #[test]
 fn a_bundle_without_a_manifest_is_reported_missing() {
+    // A pre-0.8 bundle layout (it ships the SLEIGH specs) with no manifest.
     let root = fission_util::tempdir::tempdir().expect("temp dir");
     std::fs::create_dir(root.path().join("signatures")).expect("signatures");
+    std::fs::create_dir(root.path().join("sleigh-specs")).expect("sleigh-specs");
     let manifest = status(root.path())["resource_manifest"].clone();
     assert_eq!(manifest["state"], "missing", "{manifest}");
+}
+
+#[test]
+fn installed_fid_packs_are_not_a_bundle_missing_its_manifest() {
+    // Where install-resources.sh puts the FID packs: a signatures tree and
+    // nothing a release bundle ships. The binary still reads its own
+    // resources, so the state is `embedded`, as the release smokes require.
+    let root = fission_util::tempdir::tempdir().expect("temp dir");
+    std::fs::create_dir_all(root.path().join("signatures").join("fid")).expect("fid");
+    let manifest = status(root.path())["resource_manifest"].clone();
+    assert_eq!(manifest["state"], "embedded", "{manifest}");
 }
 
 #[test]
