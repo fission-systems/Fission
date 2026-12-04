@@ -62,11 +62,14 @@ impl SweptDataFacts {
 
     /// Record what `instruction` says. A branch names its destination; a
     /// conditional branch to the next instruction (a skip over one
-    /// instruction) is no edge. A PC-relative operand that lands in an
-    /// executable section names a literal slot, whatever the instruction's
-    /// flow: a branch's destination is a `BranchTarget`, never a
-    /// `RipRelativeAddress`, so a jump through a PC-relative word
-    /// (`ldr pc, [pc, #x]`) names its word, not where it lands.
+    /// instruction) is no edge. A `RipRelativeAddress` operand that lands in
+    /// an executable section names a literal slot, whatever the instruction's
+    /// flow. The decoder gives that kind only to instructions with no flow
+    /// target: a jump, conditional branch or call labels a PC-relative
+    /// operand as its `BranchTarget`/`CallTarget`, which cannot be told from
+    /// a destination here. So a pool word loaded only by a predicated load
+    /// that decodes as a conditional branch, or by `ldr pc, [pc, #x]`, is not
+    /// a slot here; predication that is not control flow decodes flow-free.
     pub(super) fn collect(
         &mut self,
         binary: &LoadedBinary,
