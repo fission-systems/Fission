@@ -1,5 +1,6 @@
 site_name: Fission
-site_description: A cross-platform, Rust-powered reverse engineering and decompilation framework.
+site_url: https://docs.fission-systems.dev/
+site_description: A decompiler CLI for agents and scripts. ELF, PE and Mach-O to C, with a JSON contract and emulator-checked output.
 repo_url: https://github.com/fission-systems/Fission
 repo_name: fission-systems/Fission
 
