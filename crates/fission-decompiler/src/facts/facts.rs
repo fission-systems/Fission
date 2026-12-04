@@ -1577,9 +1577,12 @@ fn callother_reads_argument_registers(
 /// turn: by its declaration when it has one (user signature, DWARF, an
 /// import's library prototype), otherwise by the same analysis of its own
 /// body. Ghidra's parameter ID answers the same question in the same
-/// bottom-up order. A receiver nobody can name (an indirect call, an
-/// unresolved indirect jump, a supervisor call, a cycle, the depth limit)
-/// leaves the slot possibly consumed, and the count only a lower bound.
+/// bottom-up order. A receiver that exists but cannot be counted (a
+/// supervisor call, a non-function target, a cycle, the depth limit, a failed
+/// or truncated decode) leaves the slot possibly consumed, and the count only
+/// a lower bound. A call through a pointer is the exception: there is no
+/// receiver to ask, and the body is assumed to stage what it passes (see
+/// [`ArgumentTransfer::Indirect`] in `body_arity`).
 struct ForwardedArityResolver<'a> {
     receivers: &'a dyn ReceiverFacts,
     /// Bodies being resolved, outermost first.
@@ -1634,6 +1637,18 @@ impl ForwardedArityResolver<'_> {
                     path_dependent |= resolution.path_dependent;
                     resolution.arity
                 }
+                // A call through a pointer has no receiver to ask. A register
+                // left untouched there is the caller's own argument passed
+                // through, or a stale value the pointer's target ignores, and
+                // nothing in the binary tells them apart. Like Ghidra's
+                // parameter ID, assume the body staged everything it passes:
+                // counting every live register as a possible argument made
+                // `__fwritex(s, l, f)` -- which calls `f->write(f, s, l)` with
+                // `rcx` untouched -- a lower bound, and every ancestor that
+                // leaves `rcx` alone with it. This is the one place the count
+                // can still be short: `f(a, b) { a->op(a, b); }` reads `b`
+                // only through the pointer.
+                ArgumentTransfer::Indirect => ConsumedArgumentArity::Exact(0),
                 ArgumentTransfer::Opaque => {
                     trace_forwarded_arity(self.stack.last().copied().unwrap_or(0), "opaque");
                     ConsumedArgumentArity::UNKNOWN
@@ -4556,7 +4571,7 @@ mod tests {
         ConsumedArgumentArity, FORWARDED_ARITY_DEPTH_LIMIT, ForwardedArityResolver, ReceiverFacts,
     };
     use crate::{ArgumentTransfer, EntryRegisterParamUse};
-    use ArgumentTransfer::{Direct, Opaque};
+    use ArgumentTransfer::{Direct, Indirect, Opaque};
     use ConsumedArgumentArity::{AtLeast, Exact};
 
     #[test]
@@ -4665,6 +4680,18 @@ mod tests {
     }
 
     #[test]
+    fn a_register_left_untouched_at_a_pointer_call_is_not_counted() {
+        // `__fwritex(s, l, f)` ends in `f->write(f, s, l)` with `rcx`
+        // untouched; it takes three arguments, not "at least three".
+        let graph = receivers(
+            "forwarded-indirect",
+            vec![(0x1000, body(3, &[(Indirect, &[3, 4, 5])]))],
+            vec![],
+        );
+        assert_eq!(resolve(&graph, 0x1000), Exact(3));
+    }
+
+    #[test]
     fn a_declared_receiver_answers_without_its_body() {
         let graph = receivers(
             "forwarded-declared",
@@ -4676,7 +4703,7 @@ mod tests {
 
     #[test]
     fn a_slot_handed_to_an_unknown_receiver_leaves_a_lower_bound() {
-        // An indirect call, a cycle back into the body, a receiver whose
+        // A supervisor call, a cycle back into the body, a receiver whose
         // decode failed, and a variadic receiver past its fixed parameters
         // may each read the slot.
         for (label, graph) in [

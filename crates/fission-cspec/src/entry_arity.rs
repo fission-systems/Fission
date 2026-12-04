@@ -344,9 +344,12 @@ pub enum ArgumentTransfer {
     /// A `CALL`, or a branch out of the decoded body (a tail jump), to this
     /// address.
     Direct(u64),
-    /// A transfer whose consumer the body cannot name: an indirect call, an
-    /// unresolved indirect branch, or a userop the caller says reads the
-    /// argument registers implicitly (a supervisor call).
+    /// An indirect call, or an indirect branch with no resolved jump table:
+    /// the receiver is a pointer the body cannot name.
+    Indirect,
+    /// A userop the caller says reads the argument registers implicitly (a
+    /// supervisor call): the kernel consumes some of them, how many depends
+    /// on the call.
     Opaque,
 }
 
@@ -370,7 +373,8 @@ pub struct ForwardedArgumentSlots {
 pub struct EntryRegisterParamUse {
     pub read_arity: Option<usize>,
     /// One entry per transfer, in transfer order (`Direct` by address, then
-    /// `Opaque`); only transfers that receive at least one slot are listed.
+    /// `Indirect`, then `Opaque`); only transfers that receive at least one
+    /// slot are listed.
     pub forwarded: Vec<ForwardedArgumentSlots>,
     /// The body loads from the caller's outgoing argument area: it takes
     /// arguments on the stack too, which no register count covers.
@@ -672,13 +676,13 @@ pub fn infer_entry_register_param_use(
                 PcodeOpcode::Branch | PcodeOpcode::CBranch => {
                     extent.branch_leaves(op).map(ArgumentTransfer::Direct)
                 }
-                PcodeOpcode::CallInd => Some(ArgumentTransfer::Opaque),
+                PcodeOpcode::CallInd => Some(ArgumentTransfer::Indirect),
                 // A resolved jump table has successors; one without them
                 // goes somewhere the body cannot name.
                 PcodeOpcode::BranchInd => block_successors
                     .get(&block_idx)
                     .is_none_or(Vec::is_empty)
-                    .then_some(ArgumentTransfer::Opaque),
+                    .then_some(ArgumentTransfer::Indirect),
                 PcodeOpcode::CallOther => {
                     reads_argument_registers_implicitly(op).then_some(ArgumentTransfer::Opaque)
                 }
@@ -1018,11 +1022,12 @@ mod tests {
     }
 
     #[test]
-    fn receivers_the_body_cannot_name_are_opaque() {
-        // An indirect call, an indirect jump with no resolved table, and a
-        // userop the caller says reads the registers (a supervisor call) all
-        // receive the live argument registers; a userop it says does not,
-        // and a jump table with successors, receive nothing.
+    fn receivers_the_body_cannot_name_are_reported_by_kind() {
+        // An indirect call and an indirect jump with no resolved table hand
+        // the live argument registers to a pointer; a userop the caller says
+        // reads the registers (a supervisor call) hands them to the kernel.
+        // A userop it says does not, and a jump table with successors,
+        // receive nothing.
         let namer = namer_for(CallingConvention::SystemVAmd64, "ELF64", true);
         let rax = reg(0x00, 8);
         let single = |opcode: PcodeOpcode, inputs: Vec<Varnode>, successors: Vec<u32>| {
@@ -1042,26 +1047,26 @@ mod tests {
             }
             PcodeFunction { blocks }
         };
-        let opaque_slots = |found: EntryRegisterParamUse| {
+        let unnamed = |found: EntryRegisterParamUse| {
             found
                 .forwarded
                 .into_iter()
-                .filter(|site| site.transfer == ArgumentTransfer::Opaque)
-                .map(|site| site.slots)
+                .filter(|site| !matches!(site.transfer, ArgumentTransfer::Direct(_)))
+                .map(|site| (site.transfer, site.slots))
                 .collect::<Vec<_>>()
         };
-        let all = vec![vec![0, 1, 2, 3, 4, 5]];
+        let all = |transfer| vec![(transfer, vec![0, 1, 2, 3, 4, 5])];
         let syscall = |op: &PcodeOp| op.inputs.first().is_some_and(|i| i.constant_val == 5);
         for (label, func, expected) in [
             (
                 "call through a pointer",
                 single(PcodeOpcode::CallInd, vec![rax.clone()], vec![]),
-                all.clone(),
+                all(ArgumentTransfer::Indirect),
             ),
             (
                 "unresolved indirect jump",
                 single(PcodeOpcode::BranchInd, vec![rax.clone()], vec![]),
-                all.clone(),
+                all(ArgumentTransfer::Indirect),
             ),
             (
                 "resolved jump table",
@@ -1071,7 +1076,7 @@ mod tests {
             (
                 "supervisor call",
                 single(PcodeOpcode::CallOther, vec![cst(5, 4)], vec![]),
-                all.clone(),
+                all(ArgumentTransfer::Opaque),
             ),
             (
                 "other userop",
@@ -1080,7 +1085,7 @@ mod tests {
             ),
         ] {
             assert_eq!(
-                opaque_slots(infer_entry_register_param_use(
+                unnamed(infer_entry_register_param_use(
                     &func, &namer, &syscall, None
                 )),
                 expected,
