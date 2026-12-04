@@ -394,6 +394,7 @@ fn render_mlil_preview_with_binary_and_context_output(
             )
             .into_iter()
             .collect(),
+            utf16_literal_spellings: builder.utf16_literal_spellings(),
         },
         builder.lsda_landing_pad_labels(),
     );
@@ -710,9 +711,28 @@ fn render_mlil_preview_with_binary_and_context_output(
         hir_function: Some(hir_function),
         printed_globals: {
             let mut globals = crate::render::printed_globals(&printed_hir, options);
-            globals.extend(crate::render::printed_string_literals(
-                &builder.string_literal_addresses,
-            ));
+            // A literal normalize re-spelled as UTF-16 for its callee names the
+            // bytes its narrow spelling was read from.
+            let mut literals = builder.string_literal_addresses.clone();
+            let mut printed_names = std::collections::HashSet::new();
+            crate::render::for_each_expr_in_function(&printed_hir, &mut |expr| {
+                if let crate::midend::ir::HirExpr::AddressOfGlobal(name) = expr {
+                    printed_names.insert(name.clone());
+                }
+            });
+            for (narrow, wide) in &normalize_context
+                .global_symbols
+                .as_ref()
+                .map(|symbols| symbols.utf16_literal_spellings.clone())
+                .unwrap_or_default()
+            {
+                if printed_names.contains(wide)
+                    && let Some(address) = builder.string_literal_addresses.get(narrow)
+                {
+                    literals.insert(wide.clone(), *address);
+                }
+            }
+            globals.extend(crate::render::printed_string_literals(&literals));
             globals
         },
         stack_slot_cfa_offsets: builder.stack_slot_cfa_offsets(),

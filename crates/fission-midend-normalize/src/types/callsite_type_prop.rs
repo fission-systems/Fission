@@ -125,6 +125,57 @@ pub(super) fn tighten_binding_ty_from_pointer_contract(
     }
 }
 
+/// A one-character literal passed where a known API's prototype reads a
+/// UTF-16 string is that string.
+///
+/// `3b 00 00 00` is `";"` and `L";"` alike, so the builder keeps the narrow
+/// reading and records the UTF-16 one beside it
+/// ([`crate::pipeline::GlobalSymbolContext::utf16_literal_spellings`]) --
+/// only when the bytes at the literal's one address really are a terminated
+/// UTF-16 string. A `LPCWSTR` / `wchar_t *` parameter of the callee says
+/// which one the code passes. A narrow or non-string parameter, an unknown
+/// callee, or a literal with no recorded UTF-16 spelling leaves it as it is.
+fn spell_string_literal_args_as_the_callee_reads_them(func: &mut PreHirFunction) -> bool {
+    use fission_midend_core::ir::StringLiteralWidth;
+    use fission_midend_prehir::action_pipeline::{Rule, apply_rules_to_stmts};
+
+    struct Utf16LiteralArgs(HashMap<String, String>);
+    impl Rule for Utf16LiteralArgs {
+        fn name(&self) -> &'static str {
+            "utf16_literal_args"
+        }
+        fn apply_expr(&self, expr: &mut PreHirExpr) -> bool {
+            let PreHirExpr::Call { target, args, .. } = expr else {
+                return false;
+            };
+            let mut changed = false;
+            for (index, arg) in args.iter_mut().enumerate() {
+                let PreHirExpr::AddressOfGlobal(name) = arg else {
+                    continue;
+                };
+                let Some(wide) = self.0.get(name.as_str()) else {
+                    continue;
+                };
+                if api_param_string_literal_width(target, index) != Some(StringLiteralWidth::Utf16)
+                {
+                    continue;
+                }
+                *name = wide.clone();
+                changed = true;
+            }
+            changed
+        }
+    }
+
+    let spellings: HashMap<String, String> = crate::pipeline::utf16_literal_spellings()
+        .into_iter()
+        .collect();
+    if spellings.is_empty() {
+        return false;
+    }
+    apply_rules_to_stmts(&mut func.body, &[Box::new(Utf16LiteralArgs(spellings))])
+}
+
 /// Apply call-site type propagation to a function.
 ///
 /// Collects all `Call` expressions, looks up each target in the API type provider, and
@@ -133,7 +184,7 @@ pub(super) fn tighten_binding_ty_from_pointer_contract(
 /// Returns `true` if any binding type was updated.
 pub fn apply_callsite_type_prop_pass(func: &mut PreHirFunction) -> bool {
     // Build a lookup map from binding name to index in func.locals / func.params.
-    let mut changed = false;
+    let mut changed = spell_string_literal_args_as_the_callee_reads_them(func);
     let pointer_bits = if func.is_64bit { 64 } else { 32 };
     let void_receivers = drop_void_call_receivers(&mut func.body, &func.callee_summaries);
     let unused_receivers = drop_unused_call_receivers(func);

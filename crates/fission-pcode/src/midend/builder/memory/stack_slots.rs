@@ -1,7 +1,7 @@
 use super::*;
 use fission_midend_core::ir::{
     SelectionAxis, StringLiteralWidth, Utf16LiteralPrefix, narrow_string_literal,
-    sanitize_c_identifier, utf16_string_literal,
+    sanitize_c_identifier, string_literal_width, utf16_string_literal,
 };
 use fission_midend_core::ir::{
     SsaGuardRangePrecision, SsaMemoryRegion, SsaMemoryValueId, SsaOpSite, SsaValueDefinition,
@@ -650,6 +650,25 @@ impl<'a> PreviewBuilder<'a> {
                 .utf16
                 .map(|(text, prefix)| utf16_string_literal(&text, prefix)),
         }
+    }
+
+    /// Every one-character byte-string literal this function read whose bytes
+    /// are also a one-unit UTF-16 string, mapped to that UTF-16 spelling.
+    /// Only literals read from a single address: a text read from two no
+    /// longer names one set of bytes. Normalize widens one where a prototype
+    /// reads the argument as UTF-16.
+    pub(in crate::midend) fn utf16_literal_spellings(
+        &self,
+    ) -> std::collections::HashMap<String, String> {
+        self.string_literal_addresses
+            .iter()
+            .filter(|(name, _)| string_literal_width(name) == Some(StringLiteralWidth::Narrow))
+            .filter_map(|(name, address)| {
+                let wide =
+                    self.read_string_literal_with_width((*address)?, StringLiteralWidth::Utf16)?;
+                Some((name.clone(), wide))
+            })
+            .collect()
     }
 
     /// Both readings of the bytes at `address`: as a byte string and as

@@ -9,6 +9,7 @@ mod stages;
 pub use context::{GLOBAL_SYMBOL_CONTEXT, PROTECTED_LSDA_LABELS};
 pub use context::{
     GlobalSymbolContext, NormalizeContext, NormalizeContextGuard, global_storage_names,
+    utf16_literal_spellings,
 };
 pub use groups::{build_normalize_pipeline, run_normalize_pipeline};
 pub use run::{
