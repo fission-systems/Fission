@@ -110,6 +110,8 @@ pub struct OneShotArgs {
     pub identify_function: Option<u64>,
     /// `types` / `whatis`: a query over the loaded binary's facts.
     pub lookup: Option<crate::cli::oneshot::LookupQuery>,
+    /// Canonical `leads` subcommand.
+    pub leads: Option<crate::cli::oneshot::LeadsOptions>,
     /// Canonical `similar` subcommand (fuzzy function similarity).
     pub similar_cmd: bool,
     /// Optional single function VA to query (`similar --function`); reports
@@ -225,6 +227,7 @@ impl Default for OneShotArgs {
             identify_cmd: false,
             identify_function: None,
             lookup: None,
+            leads: None,
             similar_cmd: false,
             similar_function: None,
             similar_top_k: 5,

@@ -13,7 +13,7 @@ Run `fission_cli --help` for the installed command list and
 |---|---|
 | Inspect binaries | `info`, `list`, `disasm`, `strings`, `hex`, `search` |
 | Decompile and examine IR | `decomp`, `raw-pcode`, `pcode-stages`, `pcode-topology`, `nir-stats` |
-| Follow references and recognize functions | `xrefs`, `callgraph`, `identify`, `similar`, `fid` |
+| Follow references and recognize functions | `xrefs`, `callgraph`, `leads`, `identify`, `similar`, `fid` |
 | Look up types, addresses and APIs | `types`, `whatis`, `api` |
 | Run and verify behavior | `debug`, `sandbox`, `call`, `verify` |
 | Record runtime evidence | `evidence` |
@@ -1368,6 +1368,73 @@ silently returning an empty successful graph. Existing graph fields are retained
 and `total_call_sites` describe the whole indexed graph even when node output is
 filtered. Edges are derived from the same canonical index as `xrefs`; unresolved
 indirect calls and jump-only tail calls are not asserted as complete call edges.
+
+---
+
+## Source-to-Sink Leads (`leads`)
+
+```bash
+fission_cli leads httpd --json
+fission_cli leads httpd --source nvram_get --source websGetVar:ret --json
+fission_cli leads httpd --no-default-sinks --sink doSystemCmd:0 --max-depth 6
+```
+
+`leads` lists every call (or tail jump) to a sink import -- by default
+`system`, `popen`, `exec*`, `strcpy`, `strcat`, `strncpy`, `memcpy`,
+`sprintf`, `vsprintf`, `snprintf` and their `__*_chk` forms -- and says where
+each relevant argument came from. It then follows the argument back:
+parameters to their callers, local buffers to the earlier calls that filled
+them (a `sprintf`/`strcpy`/`memcpy` continues through its data arguments),
+until an input source (by default `recv`, `recvfrom`, `recvmsg`, `read`,
+`fread`, `fgets`, `gets` fill a buffer; `getenv` returns one), a constant, or
+an explicit `unknown`/`truncated` end. **The output is a lead list for manual
+review, never a vulnerability verdict.**
+
+- `--sink NAME[:SLOT,...]` adds a sink (default slot 0); `--source NAME`,
+  `NAME:ret` (tainted return value) or `NAME:outN` (fills the buffer in slot
+  N) adds a source. An added entry replaces a built-in one of the same name;
+  `--no-default-sinks` / `--no-default-sources` drop the built-in tables.
+- `--max-depth` (caller hops, default 4), `--max-flows` (flows per site,
+  default 16) and `--max-callers` (callers per hop, default 16) bound the
+  search. Hitting a bound ends that flow as `truncated` and `flows_truncated`
+  counts flows not printed; nothing is dropped silently.
+- For a `printf`-style sink with a literal format, each conversion's
+  argument slot is reported too, labelled with its conversion (`%s`).
+
+JSON (`schema: "fission.leads.v1"`, addresses as hex strings):
+
+- `abi`: language, compiler spec and the argument registers, stack-argument
+  base and return register taken from the cspec default prototype.
+- `sinks` / `sources`: each catalog entry with the addresses it resolved to
+  (empty: not found in this binary).
+- `sites[]`: `sink`, `sink_address`, `call_site`, `function`, `call_kind`
+  (`call` / `tail_jump`), `arguments[]` (`slot`, `storage`, `origins[]`),
+  `flows[]` (`steps[]` then `end`), `flows_truncated`, `source_reached`, and
+  `unanalyzed` when the containing function could not be lifted.
+- Origins: `string_literal`, `constant`, `data_address`, `code_address`,
+  `frame_address` (a local buffer), `parameter`, `call_return`, `global`,
+  `memory` (loaded through a pointer, with its `base`), `unknown` (with a
+  reason such as `clobbered_by_call`, `entry_live_in`, `loop_carried`,
+  `unsupported_op`). `adjusted: true` marks a value that passed through
+  non-constant arithmetic; `offset` a constant displacement.
+- `call_paths[]`: call-graph-only paths from a function that calls a source
+  to one that calls a sink. They claim no data relation and are weaker
+  evidence than `flows`. `call_paths_complete: false` means the search hit
+  its node budget.
+- `coverage`: functions, lifted, lift failures, sink sites, sites reaching a
+  source, unanalyzed sites, and sink calls outside any discovered function.
+
+The analysis walks raw lifted p-code backwards inside a function (copies,
+extensions, constant arithmetic, loads from read-only memory such as literal
+pools, stack stores) and stitches functions through the call graph. Argument
+slots, the callee-saved set and the stack-pointer adjustment across a call
+come from the cspec, so the same code serves every ISA. Known limits:
+buffer writers are matched by identical frame offset (no points-to
+analysis), heap and global data flow are not followed, an internal callee's
+return value is reported but not descended into, indirect calls only count
+when the xref index resolved them, and coverage is bounded by function
+discovery and import naming for the binary. An empty result is not proof of
+safety.
 
 ---
 
