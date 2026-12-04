@@ -105,6 +105,7 @@ The installer downloads the pinned archive, refuses it unless its SHA-256 matche
 | **`--resource-root <DIR>`** | Global CLI flag (may appear **before** the subcommand). Stored via `fission_core::resource_roots::set_cli_resource_bundle_root` during canonical parsing. Must be applied **before the first read of `PATHS`** in-process (`PATHS` is lazily initialized once). |
 | **`FISSION_RESOURCE_ROOT`** | Environment variable pointing at a bundle root directory (typically containing a `signatures` subdirectory). |
 | **`--signature-path <DIR>`** | Global, repeatable. Adds a directory of FID databases (`<stem>.fn.fpk` packs or bare `.fidbf`) searched **after** the bundle; the language check still decides which apply to the program. |
+| **`--library-path <DIR>`** | Global, repeatable. Directories searched (after the analysed file's own directory) for the DLLs a PE imports from, to name imports by ordinal; see [PE imports by ordinal](#pe-imports-by-ordinal). |
 | **`FISSION_SIGNATURE_PATH`** | The same, as a platform path list (`:` on Unix, `;` on Windows), after any `--signature-path`. |
 
 A directory named through `--signature-path` or `FISSION_SIGNATURE_PATH` must exist and be a directory; otherwise the command fails (`input_not_found`, exit 3 under `--contract v1`) instead of quietly searching less. `fission_cli resources status` lists each one with the number of FID databases found in it. Only FID databases are read from these paths so far; FLIRT `.sig` files are not supported. `fission_cli fid build` makes such a directory from your own libraries (see [FID Build Command](#fid-build-command)).
@@ -457,6 +458,13 @@ fission_cli debug session ./target \
   --command detach \
   --json
 ```
+
+On Linux, a stop for a signal on its way to the target is reported as an
+`exception` event whose code is the signal number, and the next `continue`,
+`step` or `detach` delivers that signal, so the target's handler or default
+action runs as it would without a debugger. The debugger's own breakpoint and
+step traps, its attach stop, `SIGSTOP`, and job-control group stops are not
+passed on.
 
 For observation-driven control, use `--interactive`. The CLI launches or
 attaches first, then reads one command per stdin line. It emits a `session_started`
@@ -906,8 +914,8 @@ fission_cli fuzz app.elf --file input.bin --argv input.bin --dict tokens.txt --j
   `--arg ptr --arg len`.
 - Without them the program runs from its entry point and reads the input from
   stdin (`--stdin`, the default) or from the guest file `--file` names;
-  `--argv` adds arguments after `argv[0]`. ELF only; x86-64 is the only
-  tested target.
+  `--argv` adds arguments after `argv[0]`. ELF only; x86-64 and AArch64
+  are the tested targets.
 - Every execution restores one checkpoint of the loaded state (or of the
   state at `--snapshot-at`), so executions do not see each other.
 - A crash is a guest fault: an access to unmapped or protected memory
@@ -1271,6 +1279,21 @@ fission_cli info app.exe --exports
 
 If none of those flags are provided, `info` falls back to the base metadata view.
 
+### PE imports by ordinal
+
+A PE can import a function by number instead of by name (old Inso/Outside In filters import their whole I/O API from `ISGDI32.DLL` this way). The importer holds only the DLL's file name and the number, so without more evidence `info --imports`, `disasm`, `xrefs` and `decomp` show `ISGDI32.DLL!ISGDI32.DLL:Ordinal_102`. The number means something in the exporting DLL's export directory, so that is where Fission looks:
+
+```bash
+fission_cli --library-path ./libs info app.exe --imports
+fission_cli --library-path ./libs --library-path ./other decomp app.exe --addr 0x401000
+```
+
+- **Where it looks.** The directory of the file being analysed first (the Windows application directory), then each `--library-path DIR` in the order given. `--library-path` is global and repeatable; a directory that does not exist is an error (`input_not_found`), not a silent no-op. It is read by the one-shot analysis commands; the other commands warn that they ignore it.
+- **How a file matches.** By the file name the import carries, ignoring case, so `isgdi32.dll` satisfies `ISGDI32.DLL`; a name with no extension gets `.dll`, as Windows does, and a name containing a path separator matches nothing. If several entries differ only in case, the exact-case one wins, then the least by byte order. A file for another machine or word size, or one that is not a PE, is skipped and the search continues. Files carrying other names (an installer's key names, say) are matched only after you rename or copy them to the imported name.
+- **What counts as evidence.** The name is taken from that DLL's own export directory and nothing else. When the DLL exports an ordinal under several names, the first in the name table is used. A library that is found and does not name the ordinal (exported without a name, or not exported at all) is an answer about that build, so the bundled ordinal corpus (RetDec's tables for system DLLs) is not consulted in its place; the corpus is used only when no library file decided the import.
+- **Provenance.** Each import's `origin` (`info --imports --json`, and `provenance.detail` in the analysis snapshot) says how it was named: `pe-import-table;ordinal=export-table:<file>@blake3:<16 hex>` (the file's name as found, and a digest of its bytes, never a path), `…;ordinal=bundled-corpus`, or an explicit unknown: `…;ordinal=unresolved:library-not-found`, `library-not-a-pe`, `library-architecture-mismatch`, `library-unreadable`, `library-too-large`, `unnamed-in:<file>@blake3:…`, `not-exported-by:<file>@blake3:…`. An unresolved import keeps its `Ordinal_N` name; nothing is guessed. Delay-load imports use the same rules under `pe-delay-import-table`.
+- **Determinism.** The names depend on the files found. Two runs agree when the search directories hold the same files; the digest in `origin` says which bytes decided.
+
 ### Detection (`--detections`)
 
 Add `--detections` on the base metadata path (without `--sections`, `--imports`, or `--exports`) to run integrated binary identification: loader rules plus Detect It Easy-style signatures mirrored under `utils/signatures`. Human output appends a **Detections** block; with `--json`, the payload gains a `detections` array (`detection_type`, `name`, `version`, `details`, `confidence`).
@@ -1339,6 +1362,25 @@ Typical workflow:
 fission_cli disasm app.exe --addr 0x140001000
 fission_cli disasm app.exe --addr 0x140001000 --count 64
 ```
+
+`--count N` (default 20) returns up to `N` instructions. The byte window grows
+with `N` (about `N` x 16 bytes, at least 1 KiB, never past the end of the
+section and capped at 16 MiB), so a large count is not cut short at 1 KiB.
+
+When fewer than `N` instructions come back, stderr says so, in text and JSON
+mode alike, and names where decoding stopped:
+
+```text
+warning: disasm returned 4096 of 10000 instructions; stopped at 0x401000 (end of section)
+```
+
+The reasons are `end of section`, `byte window cap` (16 MiB of code requested in one
+window), and `bytes at this address do not decode`. A short result is never
+silent. The `--json` payload stays a bare array of rows, so it has no
+`truncated` or `stopped_at` key: a top-level field would break every reader
+that indexes the array. An agent reading the JSON can compare the row count
+with `--count`; the warning's address is where the next instruction would
+start.
 
 ### Full-function output
 

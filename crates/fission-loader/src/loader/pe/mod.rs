@@ -8,6 +8,7 @@ use fission_core::architecture::select_pe_load_spec;
 mod coff;
 mod imports;
 mod mingw_pseudo_reloc;
+mod ordinal_exports;
 mod pdata;
 pub mod seh;
 
@@ -171,8 +172,39 @@ fn ready_to_run_native_machine<T>(
         .find_map(|over| accept(pe_file.file_header.machine ^ over))
 }
 
+/// The sections of `pe_file` as mapped at `image_base`.
+fn section_infos(pe_file: &RawPeFile, image_base: u64) -> Vec<SectionInfo> {
+    pe_file
+        .section_headers
+        .iter()
+        .map(|section| {
+            let ch = section.characteristics;
+            SectionInfo {
+                name: section.name.clone(),
+                virtual_address: image_base + section.virtual_address as u64,
+                virtual_size: section.virtual_size as u64,
+                file_offset: section.pointer_to_raw_data as u64,
+                file_size: section.size_of_raw_data as u64,
+                is_executable: (ch & 0x20000000) != 0,
+                is_readable: (ch & 0x40000000) != 0,
+                is_writable: (ch & 0x80000000) != 0,
+            }
+        })
+        .collect()
+}
+
 impl PeLoader {
     pub fn parse(data: DataBuffer, path: String) -> Result<LoadedBinary> {
+        Self::parse_with_library_dirs(data, path, &[])
+    }
+
+    /// Like [`Self::parse`], naming imports by ordinal from the export tables
+    /// of DLLs found in `library_dirs` (after the image's own directory).
+    pub fn parse_with_library_dirs(
+        data: DataBuffer,
+        path: String,
+        library_dirs: &[std::path::PathBuf],
+    ) -> Result<LoadedBinary> {
         let main_started = std::time::Instant::now();
         let bytes = data.as_slice();
 
@@ -214,20 +246,7 @@ impl PeLoader {
         );
 
         // Sections
-        let mut sections_info = Vec::new();
-        for section in &pe_file.section_headers {
-            let ch = section.characteristics;
-            sections_info.push(SectionInfo {
-                name: section.name.clone(),
-                virtual_address: image_base + section.virtual_address as u64,
-                virtual_size: section.virtual_size as u64,
-                file_offset: section.pointer_to_raw_data as u64,
-                file_size: section.size_of_raw_data as u64,
-                is_executable: (ch & 0x20000000) != 0,
-                is_readable: (ch & 0x40000000) != 0,
-                is_writable: (ch & 0x80000000) != 0,
-            });
-        }
+        let sections_info = section_infos(&pe_file, image_base);
 
         // Build the binary
         let loader = PeLoaderImpl {
@@ -279,8 +298,16 @@ impl PeLoader {
                 .unwrap_or(0),
         };
 
+        let mut ordinal_resolver = ordinal_exports::OrdinalResolver::new(
+            &path,
+            library_dirs,
+            is_64bit,
+            pe_file.file_header.machine,
+        );
         if import_dir_rva != 0 {
-            if let Ok((mut imports, symbols)) = loader.parse_imports(import_dir_rva, image_base) {
+            if let Ok((mut imports, symbols)) =
+                loader.parse_imports(import_dir_rva, image_base, &mut ordinal_resolver)
+            {
                 functions_info.append(&mut imports);
                 iat_symbols = symbols;
             }
@@ -303,7 +330,7 @@ impl PeLoader {
 
         if delay_import_dir_rva != 0 {
             if let Ok((mut delay_imports, delay_symbols, mut delay_proxies)) =
-                loader.parse_delay_imports(delay_import_dir_rva, image_base)
+                loader.parse_delay_imports(delay_import_dir_rva, image_base, &mut ordinal_resolver)
             {
                 functions_info.append(&mut delay_imports);
                 functions_info.append(&mut delay_proxies);
@@ -1088,23 +1115,25 @@ impl<'a> PeLoaderImpl<'a> {
         &self,
         dir_rva: u32,
         image_base: u64,
+        resolver: &mut ordinal_exports::OrdinalResolver,
     ) -> Result<(
         Vec<crate::loader::types::FunctionInfo>,
         std::collections::HashMap<u64, String>,
     )> {
-        imports::parse_imports(self, dir_rva, image_base)
+        imports::parse_imports(self, dir_rva, image_base, resolver)
     }
 
     fn parse_delay_imports(
         &self,
         dir_rva: u32,
         image_base: u64,
+        resolver: &mut ordinal_exports::OrdinalResolver,
     ) -> Result<(
         Vec<crate::loader::types::FunctionInfo>,
         std::collections::HashMap<u64, String>,
         Vec<crate::loader::types::FunctionInfo>,
     )> {
-        imports::parse_delay_imports(self, dir_rva, image_base)
+        imports::parse_delay_imports(self, dir_rva, image_base, resolver)
     }
 
     fn parse_pdata(
