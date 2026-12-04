@@ -60,50 +60,54 @@ fn is_simd_register_name(name: &str) -> bool {
 }
 
 pub fn rescue_undeclared_bindings(func: &mut PreHirFunction) -> bool {
-    use fission_midend_prehir::util::expr_type;
-
-    let mut declared: HashSet<String> = func
+    let declared: HashSet<&str> = func
         .params
         .iter()
         .chain(func.locals.iter())
-        .map(|b| b.name.clone())
+        .map(|b| b.name.as_str())
         .collect();
 
-    // Collect every variable name that appears anywhere in the body.
-    let mut body_names: HashSet<String> = HashSet::default();
-    collect_all_body_names_stmts(&func.body, &mut body_names);
+    // Collect every variable name that appears anywhere in the body without cloning.
+    let mut body_names: HashSet<&str> = HashSet::default();
+    collect_all_body_name_refs_stmts(&func.body, &mut body_names);
 
-    // Find undeclared names and try to infer their type from the first
-    // assignment RHS in the body. Sort before appending so rescuing multiple
-    // lane aliases cannot make rendered declaration order depend on HashSet
-    // iteration order.
-    // A file-scope object is declared at file scope, not here. The register
-    // test below admits any name starting with `r` or `e`, so `rl_point`
-    // and `expanding_redir` became uninitialised locals and their reads
-    // and writes stopped reaching the globals.
-    let global_names = crate::pipeline::GLOBAL_SYMBOL_CONTEXT.with(|slot| {
-        slot.borrow()
-            .as_ref()
-            .map(|context| {
-                context
-                    .names
-                    .values()
-                    .chain(context.storage_names.iter())
-                    .cloned()
-                    .collect::<HashSet<_>>()
-            })
-            .unwrap_or_default()
-    });
-    let mut undeclared_candidates = body_names
+    // Filter down to undeclared rescue candidates before touching GLOBAL_SYMBOL_CONTEXT
+    // or cloning any strings.
+    let mut candidates = body_names
         .into_iter()
-        .filter(|name| !declared.contains(name.as_str()))
-        .filter(|name| !global_names.contains(name.as_str()))
-        .filter(|name| is_rescue_candidate_name(name))
+        .filter(|name| !declared.contains(*name) && is_rescue_candidate_name(name))
         .collect::<Vec<_>>();
-    undeclared_candidates.sort_unstable();
+    if candidates.is_empty() {
+        return false;
+    }
 
-    let mut changed = false;
-    for name in undeclared_candidates {
+    // A file-scope object is declared at file scope, not here. The register
+    // test above admits any name starting with `r` or `e`, so `rl_point`
+    // and `expanding_redir` became uninitialised locals and their reads
+    // and writes stopped reaching the globals. Check candidates directly against
+    // the borrowed global context instead of cloning every binary global into a
+    // per-function HashSet.
+    crate::pipeline::GLOBAL_SYMBOL_CONTEXT.with(|slot| {
+        if let Some(context) = slot.borrow().as_ref() {
+            candidates.retain(|name| {
+                !context.storage_names.contains(*name)
+                    && !context
+                        .names
+                        .values()
+                        .any(|global| global.as_str() == *name)
+            });
+        }
+    });
+    if candidates.is_empty() {
+        return false;
+    }
+
+    // Sort before appending so rescuing multiple lane aliases cannot make rendered
+    // declaration order depend on HashSet iteration order.
+    candidates.sort_unstable();
+    let owned_candidates: Vec<String> = candidates.into_iter().map(str::to_owned).collect();
+
+    for name in owned_candidates {
         let inferred_ty = if matches!(
             name.as_str(),
             "cf" | "pf" | "af" | "zf" | "sf" | "of" | "df" | "if_"
@@ -113,35 +117,32 @@ pub fn rescue_undeclared_bindings(func: &mut PreHirFunction) -> bool {
             infer_type_from_first_assign(&func.body, &name)
         };
         func.locals.push(PreHirBinding {
-            name: name.clone(),
+            name,
             ty: inferred_ty,
             surface_type_name: None,
             origin: Some(NirBindingOrigin::Temp),
             initializer: None,
         });
-        declared.insert(name);
-        changed = true;
     }
-    changed
+    true
 }
 
-pub(super) fn collect_all_body_names_expr(expr: &PreHirExpr, out: &mut HashSet<String>) {
+fn collect_all_body_name_refs_expr<'a>(expr: &'a PreHirExpr, out: &mut HashSet<&'a str>) {
     match expr {
         PreHirExpr::Var(name) | PreHirExpr::AddressOfLocal(name) => {
-            out.insert(name.clone());
+            out.insert(name.as_str());
         }
         PreHirExpr::Const(_, _) | PreHirExpr::AddressOfGlobal(_) => {}
         PreHirExpr::Unary { expr, .. } | PreHirExpr::Cast { expr, .. } => {
-            collect_all_body_names_expr(expr, out);
+            collect_all_body_name_refs_expr(expr, out);
         }
         PreHirExpr::Binary { lhs, rhs, .. } => {
-            collect_all_body_names_expr(lhs, out);
-            collect_all_body_names_expr(rhs, out);
+            collect_all_body_name_refs_expr(lhs, out);
+            collect_all_body_name_refs_expr(rhs, out);
         }
-        PreHirExpr::Call { target, args, .. } => {
-            // target is a function name String, not PreHirExpr.
+        PreHirExpr::Call { args, .. } => {
             for arg in args {
-                collect_all_body_names_expr(arg, out);
+                collect_all_body_name_refs_expr(arg, out);
             }
         }
         PreHirExpr::Select {
@@ -150,61 +151,61 @@ pub(super) fn collect_all_body_names_expr(expr: &PreHirExpr, out: &mut HashSet<S
             else_expr,
             ..
         } => {
-            collect_all_body_names_expr(cond, out);
-            collect_all_body_names_expr(then_expr, out);
-            collect_all_body_names_expr(else_expr, out);
+            collect_all_body_name_refs_expr(cond, out);
+            collect_all_body_name_refs_expr(then_expr, out);
+            collect_all_body_name_refs_expr(else_expr, out);
         }
         PreHirExpr::Load { ptr, .. } => {
-            collect_all_body_names_expr(ptr, out);
+            collect_all_body_name_refs_expr(ptr, out);
         }
         PreHirExpr::PtrOffset { base, .. } => {
-            collect_all_body_names_expr(base, out);
+            collect_all_body_name_refs_expr(base, out);
         }
         PreHirExpr::Index { base, index, .. } => {
-            collect_all_body_names_expr(base, out);
-            collect_all_body_names_expr(index, out);
+            collect_all_body_name_refs_expr(base, out);
+            collect_all_body_name_refs_expr(index, out);
         }
         PreHirExpr::FieldAccess { base, .. } => {
-            collect_all_body_names_expr(base, out);
+            collect_all_body_name_refs_expr(base, out);
         }
         PreHirExpr::AggregateCopy { src, .. } => {
-            collect_all_body_names_expr(src, out);
+            collect_all_body_name_refs_expr(src, out);
         }
     }
 }
 
-fn collect_all_body_names_lvalue(lhs: &PreHirLValue, out: &mut HashSet<String>) {
+fn collect_all_body_name_refs_lvalue<'a>(lhs: &'a PreHirLValue, out: &mut HashSet<&'a str>) {
     match lhs {
         PreHirLValue::Var(name) => {
-            out.insert(name.clone());
+            out.insert(name.as_str());
         }
-        PreHirLValue::Deref { ptr, .. } => collect_all_body_names_expr(ptr, out),
+        PreHirLValue::Deref { ptr, .. } => collect_all_body_name_refs_expr(ptr, out),
         PreHirLValue::Index { base, index, .. } => {
-            collect_all_body_names_expr(base, out);
-            collect_all_body_names_expr(index, out);
+            collect_all_body_name_refs_expr(base, out);
+            collect_all_body_name_refs_expr(index, out);
         }
         PreHirLValue::FieldAccess { base, .. } => {
-            collect_all_body_names_expr(base, out);
+            collect_all_body_name_refs_expr(base, out);
         }
     }
 }
 
-fn collect_all_body_names_stmt(stmt: &PreHirStmt, out: &mut HashSet<String>) {
+fn collect_all_body_name_refs_stmt<'a>(stmt: &'a PreHirStmt, out: &mut HashSet<&'a str>) {
     match stmt {
         PreHirStmt::Assign { lhs, rhs, .. } => {
-            collect_all_body_names_lvalue(lhs, out);
-            collect_all_body_names_expr(rhs, out);
+            collect_all_body_name_refs_lvalue(lhs, out);
+            collect_all_body_name_refs_expr(rhs, out);
         }
         PreHirStmt::VaStart { va_list, .. } | PreHirStmt::Expr(va_list, _) => {
-            collect_all_body_names_expr(va_list, out);
+            collect_all_body_name_refs_expr(va_list, out);
         }
-        PreHirStmt::Return(Some(expr), _) => collect_all_body_names_expr(expr, out),
+        PreHirStmt::Return(Some(expr), _) => collect_all_body_name_refs_expr(expr, out),
         PreHirStmt::Block(body) | PreHirStmt::While { body, .. } => {
-            collect_all_body_names_stmts(body, out);
+            collect_all_body_name_refs_stmts(body, out);
         }
         PreHirStmt::DoWhile { body, cond, .. } => {
-            collect_all_body_names_stmts(body, out);
-            collect_all_body_names_expr(cond, out);
+            collect_all_body_name_refs_stmts(body, out);
+            collect_all_body_name_refs_expr(cond, out);
         }
         PreHirStmt::For {
             init,
@@ -214,15 +215,15 @@ fn collect_all_body_names_stmt(stmt: &PreHirStmt, out: &mut HashSet<String>) {
             ..
         } => {
             if let Some(init) = init {
-                collect_all_body_names_stmt(init, out);
+                collect_all_body_name_refs_stmt(init, out);
             }
             if let Some(cond) = cond {
-                collect_all_body_names_expr(cond, out);
+                collect_all_body_name_refs_expr(cond, out);
             }
             if let Some(update) = update {
-                collect_all_body_names_stmt(update, out);
+                collect_all_body_name_refs_stmt(update, out);
             }
-            collect_all_body_names_stmts(body, out);
+            collect_all_body_name_refs_stmts(body, out);
         }
         PreHirStmt::If {
             cond,
@@ -230,9 +231,9 @@ fn collect_all_body_names_stmt(stmt: &PreHirStmt, out: &mut HashSet<String>) {
             else_body,
             ..
         } => {
-            collect_all_body_names_expr(cond, out);
-            collect_all_body_names_stmts(then_body, out);
-            collect_all_body_names_stmts(else_body, out);
+            collect_all_body_name_refs_expr(cond, out);
+            collect_all_body_name_refs_stmts(then_body, out);
+            collect_all_body_name_refs_stmts(else_body, out);
         }
         PreHirStmt::Switch {
             expr,
@@ -240,11 +241,11 @@ fn collect_all_body_names_stmt(stmt: &PreHirStmt, out: &mut HashSet<String>) {
             default,
             ..
         } => {
-            collect_all_body_names_expr(expr, out);
+            collect_all_body_name_refs_expr(expr, out);
             for case in cases {
-                collect_all_body_names_stmts(&case.body, out);
+                collect_all_body_name_refs_stmts(&case.body, out);
             }
-            collect_all_body_names_stmts(default, out);
+            collect_all_body_name_refs_stmts(default, out);
         }
         PreHirStmt::Return(None, _)
         | PreHirStmt::Label(_)
@@ -254,10 +255,16 @@ fn collect_all_body_names_stmt(stmt: &PreHirStmt, out: &mut HashSet<String>) {
     }
 }
 
-fn collect_all_body_names_stmts(stmts: &[PreHirStmt], out: &mut HashSet<String>) {
+fn collect_all_body_name_refs_stmts<'a>(stmts: &'a [PreHirStmt], out: &mut HashSet<&'a str>) {
     for stmt in stmts {
-        collect_all_body_names_stmt(stmt, out);
+        collect_all_body_name_refs_stmt(stmt, out);
     }
+}
+
+pub(super) fn collect_all_body_names_expr(expr: &PreHirExpr, out: &mut HashSet<String>) {
+    let mut borrowed = HashSet::default();
+    collect_all_body_name_refs_expr(expr, &mut borrowed);
+    out.extend(borrowed.into_iter().map(str::to_owned));
 }
 
 /// Try to infer the type of a variable from its first assignment RHS in the body.
@@ -319,4 +326,60 @@ fn infer_type_from_first_assign_stmts(stmts: &[PreHirStmt], name: &str) -> Optio
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::pipeline::{GlobalSymbolContext, NormalizeContext, NormalizeContextGuard};
+    use std::collections::HashMap;
+
+    #[test]
+    fn rescue_excludes_file_scope_globals_without_scanning_when_none_needed() {
+        let mut names = HashMap::new();
+        names.insert(0x4000, "rl_point".to_owned());
+        let mut storage_names = std::collections::HashSet::new();
+        storage_names.insert("expanding_redir".to_owned());
+
+        let ctx = NormalizeContext::new(
+            GlobalSymbolContext {
+                names,
+                sizes: Default::default(),
+                storage_names,
+            },
+            std::iter::empty(),
+        );
+        let _guard = NormalizeContextGuard::install(&ctx);
+
+        let u32_ty = NirType::Int {
+            bits: 32,
+            signed: false,
+        };
+        let mut func = PreHirFunction {
+            name: "rescue_test".to_owned(),
+            body: vec![
+                PreHirStmt::Assign {
+                    origin: Default::default(),
+                    lhs: PreHirLValue::Var("rl_point".to_owned()),
+                    rhs: PreHirExpr::Const(1, u32_ty.clone()),
+                },
+                PreHirStmt::Assign {
+                    origin: Default::default(),
+                    lhs: PreHirLValue::Var("expanding_redir".to_owned()),
+                    rhs: PreHirExpr::Const(2, u32_ty.clone()),
+                },
+                PreHirStmt::Assign {
+                    origin: Default::default(),
+                    lhs: PreHirLValue::Var("tmp_dead".to_owned()),
+                    rhs: PreHirExpr::Const(3, u32_ty.clone()),
+                },
+            ],
+            ..Default::default()
+        };
+
+        assert!(rescue_undeclared_bindings(&mut func));
+        assert_eq!(func.locals.len(), 1);
+        assert_eq!(func.locals[0].name, "tmp_dead");
+        assert!(!rescue_undeclared_bindings(&mut func));
+    }
 }
