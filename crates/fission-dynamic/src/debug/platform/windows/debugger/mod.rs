@@ -152,6 +152,12 @@ pub struct WindowsDebugger {
     pub(crate) hw_breakpoints: std::collections::BTreeMap<u64, u8>,
     /// A step off a breakpoint whose single-step exception has not arrived.
     pub(crate) step_off: Option<StepOffBreakpoint>,
+    /// The other threads suspended while `step_off` runs, resumed when it
+    /// ends; see `step_off_breakpoint`.
+    pub(crate) held_for_step_off: Vec<u32>,
+    /// Threads continued from a breakpoint hit while another thread's step
+    /// off one was running. They are held, and step off in turn.
+    pub(crate) queued_step_offs: std::collections::VecDeque<StepOffBreakpoint>,
     /// Why the target last stopped: the label of the last reported event.
     pub(crate) last_stop: Option<String>,
     #[cfg(test)]
@@ -173,6 +179,8 @@ impl WindowsDebugger {
             pending_continue_status: None,
             hw_breakpoints: std::collections::BTreeMap::new(),
             step_off: None,
+            held_for_step_off: Vec::new(),
+            queued_step_offs: std::collections::VecDeque::new(),
             last_stop: None,
             #[cfg(test)]
             test_memory: None,
@@ -446,6 +454,10 @@ impl WindowsDebugger {
             EXIT_PROCESS_DEBUG_EVENT => {
                 let exit_code = unsafe { debug_event.u.ExitProcess.dwExitCode };
                 self.state.status = DebugStatus::Terminated;
+                // The process's threads are gone; their ids may be reused.
+                self.step_off = None;
+                self.held_for_step_off.clear();
+                self.queued_step_offs.clear();
                 (
                     Some(crate::debug::types::DebugEvent::ProcessExited { exit_code }),
                     DBG_CONTINUE,
@@ -453,6 +465,11 @@ impl WindowsDebugger {
             }
             CREATE_THREAD_DEBUG_EVENT => {
                 let info = unsafe { debug_event.u.CreateThread };
+                // A thread started while a step off a breakpoint runs could
+                // reach the lifted breakpoint as well as any other.
+                if self.step_off.is_some() {
+                    self.hold_thread(thread_id);
+                }
                 self.state.threads.insert(
                     thread_id,
                     crate::debug::types::ThreadInfo {
@@ -472,6 +489,9 @@ impl WindowsDebugger {
                 // shared rule, applied below. A step off a breakpoint the
                 // thread never finished must not leave the breakpoint lifted.
                 self.end_step_off(thread_id);
+                self.held_for_step_off.retain(|&held| held != thread_id);
+                self.queued_step_offs
+                    .retain(|step| step.thread_id != thread_id);
                 (
                     Some(crate::debug::types::DebugEvent::ThreadExited { thread_id }),
                     DBG_CONTINUE,
@@ -673,16 +693,31 @@ impl WindowsDebugger {
     /// and put the breakpoint back if it is still set. Every way a step can
     /// end comes here: its single-step exception, an exception the stepped
     /// instruction raised instead, or the thread's exit.
+    ///
+    /// A thread queued behind this step (see `step_off_breakpoint`) starts
+    /// its own now, and the breakpoint stays lifted if it is the same one;
+    /// otherwise the held threads are let go.
     fn end_step_off(&mut self, thread_id: u32) -> Option<StepOffBreakpoint> {
         let step = self.step_off.filter(|step| step.thread_id == thread_id)?;
         self.step_off = None;
-        let still_set = self.state.breakpoints.get(&step.address).is_some_and(|bp| {
-            bp.enabled && bp.kind == crate::debug::types::BreakpointKind::Software
-        });
-        if still_set {
+        let next = self.queued_step_offs.pop_front();
+        if next.map(|next| next.address) != Some(step.address)
+            && self.software_breakpoint_set_at(step.address)
+        {
             let _ = self.write_memory(step.address, &[0xCC]);
         }
+        match next {
+            Some(next) => self.start_queued_step_off(step.thread_id, next),
+            None => self.release_threads_held_for_step_off(),
+        }
         Some(step)
+    }
+
+    /// Whether one of our enabled software breakpoints is set at `address`.
+    pub(crate) fn software_breakpoint_set_at(&self, address: u64) -> bool {
+        self.state.breakpoints.get(&address).is_some_and(|bp| {
+            bp.enabled && bp.kind == crate::debug::types::BreakpointKind::Software
+        })
     }
 
     fn refresh_selected_registers(&mut self) {
