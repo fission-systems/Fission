@@ -8,7 +8,12 @@ at `0x67f0`. The checked-in C source declares `void dispatch(unsigned op)`.
 Its DWARF subprogram has no `DW_AT_type`, and the unsigned out-of-range
 edge goes straight to `pop rbp; ret` without writing RAX.
 
-Exploratory measurements used CLI SHA-256
+The [hosted semantic gate](https://github.com/fission-systems/Fission/actions/runs/47284490972)
+at `5d0c6e24296454f956f3baf8dea782868704ce02`, using CLI SHA-256
+`69a5ecc5091cdf92d9190f4b21e58f03913947bdbe96a1522e74d195fea301b4`,
+reproduced both divergences and their sample counts in the table below.
+The single-row replay, decompilation and additional emulator controls
+used exploratory CLI SHA-256
 `97f23b034a7d4137e8bcf3c7575d90a588ff7460f5fcb92c9ab97c5b442b26a6`
 (source revision unrecorded) and fixture SHA-256
 `6e1c7a61c62ea62ce03d17d3e04bb93480cbbf6237cb72655f8a51fb3c3da5a8`.
