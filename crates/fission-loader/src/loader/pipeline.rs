@@ -88,6 +88,17 @@ pub struct ExplicitLanguage {
     pub source: String,
 }
 
+/// What a caller can supply to a load beyond the bytes and path.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct LoadOptions<'a> {
+    /// For a format whose bytes name no processor.
+    pub language: Option<&'a ExplicitLanguage>,
+    /// Directories searched, after the image's own directory and in this order,
+    /// for the DLLs a PE imports from, to name its imports by ordinal from their
+    /// export tables.
+    pub library_dirs: &'a [std::path::PathBuf],
+}
+
 /// Ghidra-style loader pipeline entrypoint.
 ///
 /// The pipeline owns detection and routing. Individual format loaders own
@@ -107,6 +118,23 @@ impl LoaderPipeline {
         path: String,
         language: Option<&ExplicitLanguage>,
     ) -> Result<LoadedBinary> {
+        Self::load_with_options(
+            data,
+            path,
+            &LoadOptions {
+                language,
+                ..LoadOptions::default()
+            },
+        )
+    }
+
+    /// Like [`Self::load_with_language`], with every option a caller can give.
+    pub fn load_with_options(
+        data: DataBuffer,
+        path: String,
+        options: &LoadOptions<'_>,
+    ) -> Result<LoadedBinary> {
+        let language = options.language;
         let format = match Self::route(data.as_slice())? {
             LoaderRoute::Executable(format) => format,
             LoaderRoute::Container(container) => {
@@ -123,7 +151,9 @@ impl LoaderPipeline {
             }
         };
         match format {
-            DetectedFormat::Pe => pe::PeLoader::parse(data, path),
+            DetectedFormat::Pe => {
+                pe::PeLoader::parse_with_library_dirs(data, path, options.library_dirs)
+            }
             DetectedFormat::Coff => coff::CoffLoader::parse(data, path),
             DetectedFormat::Elf => elf::ElfLoader::parse(data, path),
             DetectedFormat::MachO => macho::MachoLoader::parse(data, path),

@@ -121,6 +121,49 @@ impl<'a> PreviewBuilder<'a> {
         }
     }
 
+    fn canonical_stack_pointer_name(name: &str) -> Option<&'static str> {
+        match name {
+            "rsp" => Some("rsp"),
+            "esp" => Some("esp"),
+            "sp" => Some("sp"),
+            _ => None,
+        }
+    }
+
+    fn diamond_always_enabled() -> bool {
+        static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *ENABLED.get_or_init(|| std::env::var_os("FISSION_DIAMOND_ALWAYS").is_some())
+    }
+
+    pub(in crate::midend::builder) fn stack_pointer_static_name(
+        &self,
+        vn: &Varnode,
+    ) -> Option<&'static str> {
+        match vn.space_id {
+            UNIQUE_SPACE_ID => crate::arch::x86::unique_x86_register_name(vn.offset, vn.size)
+                .and_then(Self::canonical_stack_pointer_name),
+            space_id if is_register_space_id(space_id) => {
+                if self.options.calling_convention == CallingConvention::X86_32 && vn.size == 4 {
+                    match vn.offset {
+                        0x10 => return Some("esp"),
+                        0x14 => return None,
+                        _ => {}
+                    }
+                }
+                let namer = self.register_namer();
+                if let Some(sp_offset) = namer.stack_pointer_offset
+                    && vn.offset != sp_offset
+                {
+                    return None;
+                }
+                self.stack_pointer_register_name(vn)
+                    .as_deref()
+                    .and_then(Self::canonical_stack_pointer_name)
+            }
+            _ => None,
+        }
+    }
+
     pub(in crate::midend::builder) fn live_call_result_binding_for_return_register(
         &self,
         vn: &Varnode,
@@ -513,7 +556,10 @@ impl<'a> PreviewBuilder<'a> {
     /// The answer depends on the definition table and the register model,
     /// neither of which changes after the builder is created, so it is kept
     /// per key: recomputing it walked every defined key on each lookup.
-    fn lookup_candidate_def_keys(&self, key: &VarnodeKey) -> std::rc::Rc<[VarnodeKey]> {
+    pub(in crate::midend::builder) fn lookup_candidate_def_keys(
+        &self,
+        key: &VarnodeKey,
+    ) -> std::rc::Rc<[VarnodeKey]> {
         if let Some(hit) = self.candidate_def_keys_cache.borrow().get(key) {
             debug_assert_eq!(
                 hit.as_ref(),
@@ -964,16 +1010,14 @@ impl<'a> PreviewBuilder<'a> {
         // on resolves to `Operation(SsaOpSite { .. })` in the same block --
         // SSA has an answer and this rebuilds it anyway, once per use, which
         // is where the ternaries come from.
-        if !(naming_def_site.is_some() && !std::env::var("FISSION_DIAMOND_ALWAYS").is_ok())
+        if !(naming_def_site.is_some() && !Self::diamond_always_enabled())
             && let Some(expr) = self.try_lower_diamond_select_for_varnode(vn, visiting)?
         {
             return Ok(expr);
         }
         if merged_read && let Some((site, op)) = naming_def_site {
-            if let Some(name) = self.stack_pointer_register_name(vn)
-                && matches!(name.as_str(), "rsp" | "esp" | "sp")
-            {
-                return Ok(self.stack_pointer_read(name, vn));
+            if let Some(name) = self.stack_pointer_static_name(vn) {
+                return Ok(self.stack_pointer_read(name.to_string(), vn));
             }
             if let Some(expr) = self.name_emitted_for_definition(vn, site, op) {
                 return Ok(expr);
@@ -1060,11 +1104,8 @@ impl<'a> PreviewBuilder<'a> {
                 return Ok(PreHirExpr::Var(name));
             }
         }
-        let stack_reg_name = self.stack_pointer_register_name(vn);
-        if let Some(name) = stack_reg_name
-            && matches!(name.as_str(), "rsp" | "esp" | "sp")
-        {
-            return Ok(self.stack_pointer_read(name, vn));
+        if let Some(name) = self.stack_pointer_static_name(vn) {
+            return Ok(self.stack_pointer_read(name.to_string(), vn));
         }
         if let Some((site, op)) = def_site
             && let Some(expr) = self.name_emitted_for_definition(vn, site, op)
@@ -1164,13 +1205,9 @@ impl<'a> PreviewBuilder<'a> {
                     }
                     classified
                 }),
-            None if self.options.global_names.contains_key(&vn.offset) => Ok(PreHirExpr::Var(
-                self.options
-                    .global_names
-                    .get(&vn.offset)
-                    .expect("global name exists after contains_key")
-                    .clone(),
-            )),
+            None if let Some(name) = self.options.global_names.get(&vn.offset) => {
+                Ok(PreHirExpr::Var(name.clone()))
+            }
             None if is_unique_space_id(vn.space_id) => {
                 let name = format!("tmp_{:x}", vn.offset);
                 let name = self.ensure_live_register_binding(&name, vn.size);
@@ -1244,3 +1281,41 @@ impl<'a> PreviewBuilder<'a> {
 #[cfg(test)]
 #[path = "lower_expr_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod lower_expr_perf_tests {
+    use super::*;
+    use crate::pcode::Varnode;
+
+    #[test]
+    fn stack_pointer_static_name_matches_owned_lookup_and_global_hit() {
+        let pcode = crate::pcode::PcodeFunction { blocks: Vec::new() };
+        let mut options = MlilPreviewOptions::default();
+        options.calling_convention = CallingConvention::X86_32;
+        options.cspec_stack_pointer_offset = Some(0x10);
+        options.global_names.insert(0x4040, "g_counter".to_string());
+
+        let mut builder = PreviewBuilder::new(&pcode, &options, None);
+        let mk_vn = |space_id, offset, size| Varnode {
+            space_id,
+            offset,
+            size,
+            is_constant: false,
+            constant_val: 0,
+        };
+        let esp = mk_vn(RUST_SLEIGH_REGISTER_SPACE_ID, 0x10, 4);
+        let ebp = mk_vn(RUST_SLEIGH_REGISTER_SPACE_ID, 0x14, 4);
+        let eax = mk_vn(RUST_SLEIGH_REGISTER_SPACE_ID, 0x0, 4);
+        let global = mk_vn(3, 0x4040, 4);
+
+        assert_eq!(builder.stack_pointer_static_name(&esp), Some("esp"));
+        assert_eq!(builder.stack_pointer_static_name(&ebp), None);
+        assert_eq!(builder.stack_pointer_static_name(&eax), None);
+
+        let mut visiting = HashSet::default();
+        let expr = builder
+            .lower_varnode(&global, &mut visiting)
+            .expect("global lookup succeeds");
+        assert_eq!(expr, PreHirExpr::Var("g_counter".to_string()));
+    }
+}

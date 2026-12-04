@@ -837,6 +837,8 @@ mod tests {
         use crate::cli::args::runtime_ignored_flags_for_test;
 
         let globals = [
+            "--library-path",
+            "libs",
             "--language",
             "x86:LE:64:default",
             "--arch",

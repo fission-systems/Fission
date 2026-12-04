@@ -1,6 +1,8 @@
 use fission_loader::LoadedBinary;
+use fission_pcode_ir::PcodeOpcode;
 use fission_sleigh::runtime::{
-    DecodedFlowKind, DecodedInstruction, DecodedReferenceKind, RuntimeSleighFrontend,
+    DecodeContract, DecodeMemoryContext, DecodedFlowKind, DecodedInstruction, DecodedReferenceKind,
+    RuntimeSleighFrontend,
 };
 
 use super::coverage_decode::DecodeCache;
@@ -207,7 +209,7 @@ pub(super) fn terminal_import_thunk_target(
         return None;
     }
 
-    instruction
+    let decoded_target = instruction
         .direct_target
         .into_iter()
         .chain(
@@ -217,7 +219,61 @@ pub(super) fn terminal_import_thunk_target(
                 .map(|reference| reference.target),
         )
         .map(|target| normalize_target(binary, target))
-        .find(|target| binary.iat_symbols.contains_key(target))
+        .find(|target| binary.iat_symbols.contains_key(target));
+    if decoded_target.is_some() {
+        return decoded_target;
+    }
+    // An absolute slot (`jmp dword ptr [0x...]` in a 32-bit image) decodes as
+    // a bare immediate with no reference, because a jump's immediate is not
+    // taken for a branch target. The slot is still exact in the lifted
+    // p-code, where the jump reads a RAM-space varnode.
+    let length = instruction.length;
+    indirect_jump_ram_slot(frontend, address, bytes.get(..length)?, context)
+        .map(|slot| normalize_target(binary, slot))
+        .filter(|slot| binary.iat_symbols.contains_key(slot))
+}
+
+/// The RAM address a lone indirect jump reads its destination from.
+///
+/// Lifts just this one instruction and accepts a `BRANCHIND` whose input is a
+/// fixed RAM-space location. Nothing else is read: a register, a `LOAD`
+/// through a computed pointer or a constant yields `None`.
+fn indirect_jump_ram_slot(
+    frontend: &RuntimeSleighFrontend,
+    address: u64,
+    instruction_bytes: &[u8],
+    context: Option<fission_sleigh::runtime::PackedContextOverride>,
+) -> Option<u64> {
+    let ram = frontend
+        .compiled_frontend()?
+        .sla_spaces
+        .values()
+        .find(|space| space.name.eq_ignore_ascii_case("ram"))?;
+    let unit = u64::from(ram.word_size);
+    if unit == 0 {
+        return None;
+    }
+    let lifted = frontend
+        .lift_raw_pcode_function_with_context_and_memory_context(
+            instruction_bytes,
+            address,
+            DecodeContract::strict_function(1),
+            &DecodeMemoryContext::default(),
+            context,
+        )
+        .ok()?;
+    lifted
+        .function
+        .blocks
+        .iter()
+        .flat_map(|block| &block.ops)
+        .filter(|op| op.opcode == PcodeOpcode::BranchInd && op.address == address)
+        .find_map(|op| {
+            let slot = op.inputs.first()?;
+            (!slot.is_constant && slot.space_id == ram.index)
+                .then(|| slot.offset.checked_mul(unit))
+                .flatten()
+        })
 }
 
 pub(super) fn is_target_no_return(binary: &LoadedBinary, target: u64) -> bool {
