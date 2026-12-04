@@ -17,13 +17,30 @@ Normative architecture remains [`docs/architecture/ARCHITECTURE.md`](docs/archit
 | Item | Location | Upstream | License (summary) | Runtime vs reference |
 |------|-----------|----------|-------------------|----------------------|
 | Ghidra sources / build drops | local `vendor/ghidra/` | [Ghidra releases](https://github.com/NationalSecurityAgency/ghidra/releases) | Apache-2.0 (see vendor `LICENSE` trees) | **Reference** for algorithms, file formats, and Sleigh semantics; not linked as a whole into the Rust workspace. |
-| Bundled Ghidra opinion / specs (checked-in) | [`utils/ghidra-data/`](./utils/ghidra-data/) | Derived from Ghidra releases; see [`utils/ghidra-data/NOTICE`](./utils/ghidra-data/NOTICE) | Apache-2.0 (see NOTICE) | **Runtime data** consumed by loaders / sleigh / tooling as configured in this repo. |
+| Opinion files, no-return tables, DLL hints | [`crates/fission-resources/data/ghidra-data/`](./crates/fission-resources/data/ghidra-data/) (digests in its `MANIFEST.sha256.json`) | `Ghidra/Processors/*/data/languages/*.opinion` and `Ghidra/Features/Base/data/` of Ghidra 12.0.4; see the bundled [`NOTICE`](./crates/fission-resources/data/ghidra-data/NOTICE) | Apache-2.0 | **Runtime data** compiled into `fission_cli` ([ADR 0022](docs/adr/0022-one-binary-embedded-resources.md)). `utils/ghidra-data/` is the checked-in source tree until it is removed. |
+| DLL export tables | [`crates/fission-resources/data/signatures/ordinals/ghidra_exports.fpk`](./crates/fission-resources/data/signatures/ordinals/) | Ghidra's `symbols/{win32,win64}/*.exports`, packed by [`scripts/pack_ghidra_exports.py`](scripts/pack_ghidra_exports.py) | Apache-2.0 | **Runtime data** compiled into `fission_cli`. |
+| Function signatures and struct layouts from Ghidra data type archives | [`crates/fission-resources/data/signatures/typeinfo/`](./crates/fission-resources/data/signatures/typeinfo/): `generic/`, `mac_10.9/`, `win32/win_api_signatures.fpk`, `win32/structures*.fpk` | Ghidra's `generic_clib`, `generic_clib_64`, `windows_vs12_32/64`, `mac_osx` and `rust-common` `.gdt` archives, via [`scripts/gdt_extract_signatures.py`](scripts/gdt_extract_signatures.py), [`gdt_extract_structs.py`](scripts/gdt_extract_structs.py), [`merge_gdt_struct_widths.py`](scripts/merge_gdt_struct_widths.py), [`pack_structures.py`](scripts/pack_structures.py) | Apache-2.0 | **Runtime data** compiled into `fission_cli`. The structures packs also merge phnt layouts (below) and an older `structures.json` base whose origin git does not record. |
+| Go API snapshots | [`crates/fission-resources/data/signatures/typeinfo/golang/`](./crates/fission-resources/data/signatures/typeinfo/golang/) (`go.fn.fpk`, `go.ty.fpk`) | Ghidra's go-api-parser snapshots (`GoApiSnapshot`), merged by `repack_signatures go-merge` | Apache-2.0 | **Runtime data** compiled into `fission_cli`. |
 | Function-start patterns (`*_patterns.xml`, `*_prepatterns.xml`, `*patternconstraints.xml`) | [`crates/fission-resources/data/signatures/patterns/ghidra/`](./crates/fission-resources/data/signatures/patterns/ghidra/) | `Ghidra/Processors/<Arch>/data/patterns/` of a Ghidra release | Apache-2.0 | **Runtime data** compiled into `fission_cli` for function discovery ([ADR 0022](docs/adr/0022-one-binary-embedded-resources.md)). |
 | Per-architecture DWARF register mapping tables (`*.dwarf`) | `utils/sleigh-specs/languages/<Arch>/*.dwarf` | Ghidra processor specifications | Apache-2.0 | Checked-in language assets. See [the resource manifest](./utils/MANIFEST.md) for packaging. |
 
 **Update procedure:** Replace the corresponding subtree with a fresh upstream extract; run the project’s documented validation (`cargo check` / targeted tests / smoke paths in [`docs/RELEASE.md`](docs/RELEASE.md)). Record the source version in this file and [`utils/MANIFEST.md`](./utils/MANIFEST.md).
 
 **Local modifications:** If you must fork a sleigh `.slaspec` or data file, keep the diff minimal and cite the upstream version in the PR.
+
+---
+
+## Other compiled-in type and ordinal data
+
+| Item | Location | Upstream | License (summary) | Runtime vs reference |
+|------|-----------|----------|-------------------|----------------------|
+| DLL ordinal tables | `crates/fission-resources/data/signatures/ordinals/ordinals.fpk` | RetDec's `x86_ordinals.json`, `arm_ordinals.json` (via `scripts/retdec_ordinals_extract.py`, packed by [`scripts/pack_ordinals.py`](scripts/pack_ordinals.py)) | MIT (Avast Software) | **Runtime data** compiled into `fission_cli`. |
+| WDK kernel prototypes | `crates/fission-resources/data/signatures/typeinfo/win32/wdk_signatures.fpk`, part of `ntoskrnl_signatures.fpk` | angr `procedures/definitions/wdk/*.json`, via [`scripts/angr_wdk_extract_signatures.py`](scripts/angr_wdk_extract_signatures.py) | BSD-2-Clause | **Runtime data** compiled into `fission_cli`. The rest of `ntoskrnl_signatures` was hand-curated. |
+| Native API struct layouts | merged into `crates/fission-resources/data/signatures/typeinfo/win32/structures*.fpk` | System Informer `phnt` headers, via [`scripts/phnt_extract_structs.py`](scripts/phnt_extract_structs.py) | MIT | **Runtime data** compiled into `fission_cli`. |
+| Win32 enum groups | `crates/fission-resources/data/signatures/typeinfo/win32/enum_groups.json` | microsoft/win32metadata, via [`scripts/win32_enum_groups.py`](scripts/win32_enum_groups.py) | MIT (Microsoft) | **Runtime data** compiled into `fission_cli`. |
+| `base_types.json`, `call_param_rules.json` | `crates/fission-resources/data/signatures/typeinfo/win32/` | Written for Fission; git does not record an outside source | (Fission) | **Runtime data** compiled into `fission_cli`. |
+
+The full MIT and BSD licence texts of RetDec, angr, phnt and win32metadata are not yet compiled in beside this data; only [`NOTICE`](./NOTICE) names them. Adding the texts under `crates/fission-resources/data/` would let `fission_cli resources notices` print them.
 
 ---
 
