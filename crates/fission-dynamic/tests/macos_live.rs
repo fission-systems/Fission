@@ -789,6 +789,7 @@ fn zz_temporary_repeat_signal_step_off() {
     use fission_dynamic::debug::platform::macos::debugger::STOP_TRACE;
     let iterations = 300;
     let mut failures = 0;
+    let mut absorbed = 0;
     let mut report = String::new();
     for i in 0..iterations {
         STOP_TRACE.lock().unwrap().clear();
@@ -804,9 +805,15 @@ fn zz_temporary_repeat_signal_step_off() {
                 .or_else(|| error.downcast_ref::<&str>().map(|s| s.to_string()))
                 .unwrap_or_default();
             report.push_str(&format!("iteration {i} FAILED: {message}\n  {trace}\n"));
-        } else if i < 2 {
-            report.push_str(&format!("iteration {i} ok:\n  {trace}\n"));
+        } else if trace.contains("absorbed") {
+            absorbed += 1;
+            if absorbed <= 2 {
+                report.push_str(&format!("iteration {i} ok, absorbed:\n  {trace}\n"));
+            }
         }
     }
-    panic!("EXPERIMENT: {failures} of {iterations} iterations failed\n{report}");
+    panic!(
+        "EXPERIMENT: {failures} of {iterations} iterations failed, \
+         {absorbed} passed through an absorbed trap\n{report}"
+    );
 }
