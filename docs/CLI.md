@@ -17,7 +17,7 @@ Run `fission_cli --help` for the installed command list and
 | Look up types, addresses and APIs | `types`, `whatis`, `api` |
 | Run and verify behavior | `debug`, `sandbox`, `call`, `verify` |
 | Record runtime evidence | `evidence` |
-| Experimental | `quotient` |
+| Experimental | `quotient`, `fuzz` |
 | Save decisions and write a patched copy | `db`, `patch` |
 | Automate and inspect the installation | `inventory`, `script`, `resources`, `languages`, `schema`, `skill` |
 
@@ -874,6 +874,52 @@ Arguments go into the calling convention's integer argument slots: decimal,
 its argument registers are recorded in `calls`, VALUE is returned, and every
 byte stored outside the function's frame is listed in `writes`. This executes
 the binary's code in the emulator; use it only on binaries you may run.
+
+## Fuzz Command
+
+`fuzz` is **experimental** and only in builds with the `fuzz` cargo feature
+(`cargo build -p fission-cli --release --features fuzz`); other builds parse
+it and answer that it is not compiled in. It searches for inputs that crash a
+function or a whole program, running every execution in the emulator, guided
+by block-edge coverage. Design: `docs/proposals/2026-12-04-fission-fuzz.md`.
+
+```sh
+fission_cli fuzz app.elf --name parse --execs 50000 --out fuzz-out --json
+fission_cli fuzz app.elf --addr 0x401000 --arg ptr --arg len --seed 7 --stop-on-crash --json
+fission_cli fuzz app.elf --stdin --execs 20000 --json
+fission_cli fuzz app.elf --file input.bin --argv input.bin --dict tokens.txt --json
+```
+
+- With `--addr` or `--name`, one function is called per execution. The input
+  sits in guest memory with an unmapped page right after its last byte, so a
+  read one past the end faults. `--arg` gives the integer arguments in order:
+  `ptr` (the input's address), `len` (its length) or a number. Default:
+  `--arg ptr --arg len`.
+- Without them the program runs from its entry point and reads the input from
+  stdin (`--stdin`, the default) or from the guest file `--file` names;
+  `--argv` adds arguments after `argv[0]`. ELF only; x86-64 is the only
+  tested target.
+- Every execution restores one checkpoint of the loaded state (or of the
+  state at `--snapshot-at`), so executions do not see each other.
+- A crash is a guest fault: an access to unmapped or protected memory
+  (`memory_fault`, with the address and access), `abort`, another fatal
+  signal (`fatal_signal`) or an `undecodable_instruction`. Each is minimized
+  (`--minimize-execs`) and replayed; `reproduced` says whether the minimized
+  input crashes the same way.
+- A timeout is the instruction budget `--max-inst`, never wall-clock time.
+  With one `--seed`, every field but `timing` is the same on every run.
+- `--feedback none` (mutate the seeds only) and `--feedback random` (uniform
+  random inputs) are baselines to compare a guided run against.
+- `--corpus DIR` gives seed inputs, one per file; `--dict FILE` gives tokens,
+  one per line (`hex:` for hex bytes, `#` for comments). `--no-cmplog` turns
+  off trying the operands of the comparisons an input made in its bytes.
+
+The JSON (`schema` `fission.fuzz.v1`) has `execs`, `coverage` (`edges`
+reached), `corpus`, `crashes` (each with `kind`, `pc`, `found_at_exec`,
+`input`, `minimized`, `fault`, `pc_trace`, `registers`, `stack`),
+`timeouts`, `budget` and `timing`. With `--out DIR` the corpus, every crash's
+input and minimized input, and `report.json` are written there. The emulator
+runs the binary's code, so use this only on binaries you may run.
 
 ## Quotient Command
 
