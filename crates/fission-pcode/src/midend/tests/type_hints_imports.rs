@@ -2905,3 +2905,111 @@ fn x86_32_trailing_pad_is_dropped_up_to_an_unread_constant_argument() {
     let call = printed_call(&rendered, "sub_401100");
     assert!(call.contains("sub_401100(eax, 1)"), "{rendered}");
 }
+
+/// `mov [esp + disp], value`, a staged argument store.
+fn x86_32_store_esp(address: u64, disp: i64, value: Varnode) -> Vec<PcodeOp> {
+    x86_32_ops(
+        address,
+        vec![
+            (
+                PcodeOpcode::IntAdd,
+                Some(uniq(0x3400, 4)),
+                vec![reg(0x10, 4), cst(disp, 4)],
+            ),
+            (
+                PcodeOpcode::Store,
+                None,
+                vec![cst(3, 8), uniq(0x3400, 4), value],
+            ),
+        ],
+    )
+}
+
+/// `mov eax, [ebp+8]; push eax; call f; add esp, 4` where `f` is `xor eax,
+/// eax; ret`: a stub that ignores what it is given. Its body reads no
+/// argument, so it says nothing about where its parameter list ends, and the
+/// pushed register stays an argument.
+#[test]
+fn x86_32_argument_of_a_callee_that_reads_no_argument_is_kept() {
+    let func = x86_32_import_caller(vec![
+        x86_32_load_frame(0x401000, reg(0x0, 4), 8),
+        x86_32_push(0x401003, reg(0x0, 4), 0x41600),
+        x86_32_call(0x401004, 5, Some(0x401100), None),
+        x86_32_release_stack(0x401009, 4),
+    ]);
+    let context = with_callee_stack_frame(PreviewTypeContext::default(), 0x401100, 4, 4);
+
+    let rendered = render_x86_32_import_caller(&func, &context);
+    let call = printed_call(&rendered, "sub_401100");
+    assert!(!call.contains("sub_401100()"), "{rendered}");
+}
+
+/// `sub esp, 8; mov eax, [ebp+8]; push eax; push 5; call f; add esp, 0x10`
+/// where `f` reads one slot: the two unwritten slots at the top are the pad,
+/// and `eax` below them is the argument they align -- a pad is one run of
+/// one kind. The call keeps `eax`.
+#[test]
+fn x86_32_register_pushed_below_an_unwritten_pad_is_an_argument() {
+    let func = x86_32_import_caller(vec![
+        x86_32_release_stack(0x401000, -8),
+        x86_32_load_frame(0x401003, reg(0x0, 4), 8),
+        x86_32_push(0x401006, reg(0x0, 4), 0x41600),
+        x86_32_push(0x401007, cst(5, 4), 0x88900),
+        x86_32_call(0x401009, 5, Some(0x401100), None),
+        x86_32_release_stack(0x40100e, 0x10),
+    ]);
+    let context = with_callee_stack_frame(PreviewTypeContext::default(), 0x401100, 4, 4 + 4);
+
+    let rendered = render_x86_32_import_caller(&func, &context);
+    let call = printed_call(&rendered, "sub_401100");
+    assert!(
+        call.contains("sub_401100(5, ") && !call.contains("sub_401100(5)"),
+        "{rendered}"
+    );
+}
+
+/// `mov eax, [ebp+8]; mov [esp+4], eax; mov [esp], 5; call f` where `f`
+/// reads one slot: a staged store fills an area the compiler sized itself,
+/// so a register there is an argument `f` ignores, not a pad.
+#[test]
+fn x86_32_staged_register_argument_the_callee_never_reads_is_kept() {
+    let func = x86_32_import_caller(vec![
+        x86_32_load_frame(0x401000, reg(0x0, 4), 8),
+        x86_32_store_esp(0x401003, 4, reg(0x0, 4)),
+        x86_32_store_esp(0x401007, 0, cst(5, 4)),
+        x86_32_call(0x40100e, 5, Some(0x401100), None),
+    ]);
+    let context = with_callee_stack_frame(PreviewTypeContext::default(), 0x401100, 4, 4 + 4);
+
+    let rendered = render_x86_32_import_caller(&func, &context);
+    let call = printed_call(&rendered, "sub_401100");
+    assert!(
+        call.contains("sub_401100(5, ") && !call.contains("sub_401100(5)"),
+        "{rendered}"
+    );
+}
+
+/// `push esi` four times, then `push 5; call f; add esp, 0x14` where `f`
+/// reads one slot: a pad rounds the area up to the 16-byte boundary, so it
+/// is at most three slots. Four register pushes past what `f` reads are not
+/// all padding; the lowest one stays an argument.
+#[test]
+fn x86_32_alignment_pad_is_shorter_than_the_stack_boundary() {
+    let func = x86_32_import_caller(vec![
+        x86_32_push(0x401000, reg(0x18, 4), 0x41600),
+        x86_32_push(0x401001, reg(0x18, 4), 0x41600),
+        x86_32_push(0x401002, reg(0x18, 4), 0x41600),
+        x86_32_push(0x401003, reg(0x18, 4), 0x41600),
+        x86_32_push(0x401004, cst(5, 4), 0x88900),
+        x86_32_call(0x401006, 5, Some(0x401100), None),
+        x86_32_release_stack(0x40100b, 0x14),
+    ]);
+    let context = with_callee_stack_frame(PreviewTypeContext::default(), 0x401100, 4, 4 + 4);
+
+    let rendered = render_x86_32_import_caller(&func, &context);
+    let call = printed_call(&rendered, "sub_401100");
+    assert!(
+        call.contains("sub_401100(5, ") && !call.contains("sub_401100(5)"),
+        "{rendered}"
+    );
+}

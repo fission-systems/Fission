@@ -1,6 +1,11 @@
 use super::*;
 use fission_midend_core::ir::sanitize_c_identifier;
 
+/// An alignment pad only rounds the outgoing area up to the stack boundary,
+/// so it is shorter than one boundary unit: with the 16-byte boundary the
+/// i386 System V ABI keeps at calls, at most three 4-byte slots.
+const X86_32_MAX_ALIGNMENT_PAD_SLOTS: usize = 3;
+
 fn resolve_add_op_stack_address(
     builder: &PreviewBuilder<'_>,
     add: &PcodeOp,
@@ -832,14 +837,14 @@ impl<'a> PreviewBuilder<'a> {
     }
 
     /// Drop trailing alignment pads: arguments the callee's body proves it
-    /// never reads, pushed from a register.
+    /// never reads, pushed from a register to round the area up.
     ///
     /// The push scans above count every consecutive push, and so take in the
     /// pad a compiler pushes to keep the stack aligned at the call (`push
     /// edx; push edx; push eax; push esi; call f; add esp, 0x10` for a
     /// two-parameter `f`). A declared prototype stays as declared, and an
     /// argument whose expression has an effect of its own (a call) is kept:
-    /// dropping it would drop the effect.
+    /// dropping it would drop the effect. See `x86_32_trailing_pad_slots`.
     fn cap_x86_32_stack_args_at_callee_reach(
         &mut self,
         block: &crate::pcode::PcodeBasicBlock,
@@ -863,42 +868,88 @@ impl<'a> PreviewBuilder<'a> {
         if declared {
             return;
         }
-        let Some(stores) = self.x86_32_argument_slot_stores(block, call_idx, args.len()) else {
+        // The pads sit at the top of the area the caller releases, which may
+        // reach past the printed arguments (`sub esp, 0xc; push eax; call f;
+        // add esp, 0x10`): those unwritten slots are the pad, and `eax` is
+        // below it.
+        let ptr_size = i64::from(self.options.pointer_size);
+        let released_slots = self
+            .x86_32_caller_cleanup_after(block, call_idx)
+            .filter(|released| ptr_size > 0 && released % ptr_size == 0)
+            .and_then(|released| usize::try_from(released / ptr_size).ok())
+            .unwrap_or(0);
+        let area = args
+            .len()
+            .max(released_slots.min(args.len() + X86_32_MAX_ALIGNMENT_PAD_SLOTS));
+        let Some(stores) = self.x86_32_argument_slot_stores(block, call_idx, area) else {
             return;
         };
-        let mut len = args.len();
-        while len > bound
-            && !fission_midend_prehir::util::expr::expr_has_side_effecting_call(&args[len - 1])
-            && self.x86_32_slot_is_alignment_pad(block, &stores, len - 1, false)
-        {
-            len -= 1;
-        }
-        args.truncate(len);
+        let pads = self.x86_32_trailing_pad_slots(block, &stores, area, bound, args.len());
+        let keep_effects = args
+            .iter()
+            .rposition(fission_midend_prehir::util::expr::expr_has_side_effecting_call)
+            .map_or(0, |last| last + 1);
+        args.truncate(args.len().min(area - pads).max(keep_effects));
     }
 
-    /// Whether argument slot `slot` holds an alignment pad rather than a value
-    /// a caller means to pass, given that the callee never reads it.
+    /// How many slots at the top of an outgoing area of `area` slots are an
+    /// alignment pad, given that the callee reads only its first `bound`.
     ///
-    /// A compiler fills a pad with whatever a free register holds (`push
-    /// edx`) or leaves it unwritten (`sub esp, 4`); a constant, an address or
-    /// a value loaded from memory is something somebody chose to pass -- a
-    /// declared flag the callee ignores (`push 1`) -- and stays. An unwritten
-    /// slot counts as a pad only when the caller asks (`unwritten_is_pad`):
-    /// where the arguments came from another scan, a slot this walk did not
-    /// see filled says nothing. A slot an earlier call may have rewritten is
-    /// never one.
-    fn x86_32_slot_is_alignment_pad(
+    /// A compiler rounds the area up to the stack boundary at its top: it
+    /// leaves the pad unwritten (`sub esp, 0xc`) or pushes whatever a free
+    /// register holds (`push esi`). Either way the pad is one run of one
+    /// kind at the top, shorter than the boundary, and the callee never
+    /// reads it. So the count stops at the first slot that is not of the
+    /// top slot's kind: a register pushed below an unwritten pad (`sub esp,
+    /// 0xc; lea eax, [name]; push eax`) is the argument the pad aligns, not
+    /// more padding. A constant, an address or a value loaded from memory
+    /// is something somebody chose to pass -- a declared flag the callee
+    /// ignores (`push 1`) -- and is never a pad; nor is a staged `mov [esp
+    /// + k]` store, which a compiler emits for arguments in an area it sized
+    /// itself.
+    ///
+    /// A callee that reads none of its arguments (`xor eax, eax; ret`, a stub
+    /// that ignores what it is given) says nothing about where its parameter
+    /// list ends, so nothing is a pad there. Below `unwritten_from` an
+    /// unwritten slot is not a pad either: the arguments there came from
+    /// another scan, and a slot this walk did not see filled says nothing. A
+    /// slot an earlier call may have rewritten is never one.
+    fn x86_32_trailing_pad_slots(
         &self,
         block: &crate::pcode::PcodeBasicBlock,
         stores: &std::collections::BTreeMap<usize, Option<(usize, bool)>>,
-        slot: usize,
-        unwritten_is_pad: bool,
-    ) -> bool {
-        match stores.get(&slot) {
-            None => unwritten_is_pad,
-            Some(None) => false,
-            Some(Some((store_idx, _))) => self.x86_32_store_value_is_register(block, *store_idx),
+        area: usize,
+        bound: usize,
+        unwritten_from: usize,
+    ) -> usize {
+        #[derive(PartialEq, Eq)]
+        enum Pad {
+            Unwritten,
+            PushedRegister,
         }
+        if bound == 0 {
+            return 0;
+        }
+        let mut kind = None;
+        let mut pads = 0;
+        while pads < X86_32_MAX_ALIGNMENT_PAD_SLOTS && area - pads > bound {
+            let slot = area - pads - 1;
+            let this = match stores.get(&slot) {
+                None if slot >= unwritten_from => Pad::Unwritten,
+                Some(Some((store_idx, true)))
+                    if self.x86_32_store_value_is_register(block, *store_idx) =>
+                {
+                    Pad::PushedRegister
+                }
+                _ => break,
+            };
+            if kind.as_ref().is_some_and(|kind| *kind != this) {
+                break;
+            }
+            kind = Some(this);
+            pads += 1;
+        }
+        pads
     }
 
     /// The stack arguments of a call whose argument area has a known size,
@@ -933,7 +984,7 @@ impl<'a> PreviewBuilder<'a> {
     /// when pushes in this walk wrote every one of those slots, and it is an
     /// upper bound: the cleanup may include alignment padding, trimmed as far
     /// as the callee's body (the slots it reads, see
-    /// `x86_32_slot_is_alignment_pad`), its summary and a pushed entry value
+    /// `x86_32_trailing_pad_slots`), its summary and a pushed entry value
     /// show it. A frame that stages arguments with `mov [esp + k]` and
     /// releases itself with one `add esp, 0x1c` after its last call also
     /// adds to `esp` there, and its locals are no arguments.
@@ -985,15 +1036,9 @@ impl<'a> PreviewBuilder<'a> {
         if pushes_only && let Some(bound) = self.x86_32_callee_stack_slot_bound(call) {
             // The cleanup also releases what the caller pushed to keep the
             // stack aligned (`push esi; push a; push b; push c; call f; add
-            // esp, 0x10` for a three-parameter `f`). The callee's body proves
-            // it never reads past `bound`; a slot there that no store fills (a
-            // `sub esp` pad) or that holds a register's value is dropped from
-            // the end. See `x86_32_slot_is_alignment_pad`.
-            while arity > bound
-                && self.x86_32_slot_is_alignment_pad(block, &recovered, arity - 1, true)
-            {
-                arity -= 1;
-            }
+            // esp, 0x10` for a three-parameter `f`): see
+            // `x86_32_trailing_pad_slots`.
+            arity -= self.x86_32_trailing_pad_slots(block, &recovered, area_slots, bound, 0);
         }
         if arity == 0 {
             return None;
