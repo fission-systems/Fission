@@ -35,8 +35,8 @@ pub use external_symbol::{
     normalize_library_key, parse_external_identity_from_loader_string,
 };
 pub use function_discovery::{
-    FunctionDiscoveryReport, decode_context_for_address, discover_functions_with_runtime,
-    image_executes_thumb,
+    FunctionDiscoveryReport, decided_low_bit_mode, decode_context_for_address,
+    discover_functions_with_runtime, image_executes_thumb, image_holds_low_bit_mode_code,
 };
 pub use function_provenance::{
     FunctionProvenanceIndex, FunctionProvenanceKind, FunctionProvenanceRecord,
