@@ -47,6 +47,50 @@ pub fn decode_context_for_address(
     frontend.low_bit_code_mode_override()
 }
 
+/// The mode an address *must* decode in, when a fact rather than a guess
+/// decides it: `Some(true)` for the low-bit alternate mode (Thumb),
+/// `Some(false)` for the default one (ARM), `None` when the address is open.
+///
+/// [`decode_context_for_address`] answers `None` both for "the default mode"
+/// and for "nothing is known", and the two must not be confused. In an image
+/// that mixes ARM and Thumb, `None` is open: a decoder may try the other mode
+/// when the default one fails. In an image with no Thumb evidence at all,
+/// `None` is closed. The address is ARM, and every retry in the alternate
+/// mode -- forcing the Thumb context, or a sibling language whose default
+/// mode is Thumb (`ARM:LE:32:v8T`, the Thumb-only `v8-m`) -- can only replace
+/// a failed but real ARM decode with a clean-looking Thumb decode of code
+/// that does not exist. ARM's encoding space is dense, so that Thumb decode
+/// rarely fails; it just prints the wrong program while `disasm` of the same
+/// address shows the right one.
+pub fn decided_low_bit_mode(
+    binary: &LoadedBinary,
+    frontend: &RuntimeSleighFrontend,
+    address: u64,
+    from_address: Option<PackedContextOverride>,
+) -> Option<bool> {
+    // A language without a low-bit mode (x86, AArch64) has nothing to decide.
+    frontend.low_bit_code_mode_override()?;
+    if decode_context_for_address(binary, frontend, address, from_address).is_some() {
+        return Some(true);
+    }
+    // ARM instructions are 4-byte aligned: an address that is not cannot be
+    // default-mode code, whatever the image says.
+    if address & 3 != 0 {
+        return None;
+    }
+    (!image_holds_low_bit_mode_code(binary)).then_some(false)
+}
+
+/// Whether anything says this image holds low-bit-mode (Thumb) code at all:
+/// a Thumb image ([`image_executes_thumb`]), a function the loader or
+/// discovery recorded as Thumb, or an entry point carrying the mode bit (the
+/// architecture-neutral form of the same marker, e.g. microMIPS).
+pub fn image_holds_low_bit_mode_code(binary: &LoadedBinary) -> bool {
+    binary.entry_point & 1 == 1
+        || !binary.low_bit_mode_starts.is_empty()
+        || image_executes_thumb(binary)
+}
+
 /// Number of exception-vector entries examined after the initial stack
 /// pointer. Cortex-M's table is longer, but the first handfulNMI, HardFault
 /// and friends -- are populated by every toolchain's startup file.
@@ -137,7 +181,7 @@ fn vector_table_words(binary: &LoadedBinary) -> Option<Vec<u64>> {
 
 #[cfg(test)]
 mod tests {
-    use super::{decode_context_for_address, image_executes_thumb};
+    use super::{decided_low_bit_mode, decode_context_for_address, image_executes_thumb};
     use fission_core::architecture::ArchitectureDescriptor;
     use fission_loader::loader::{DataBuffer, LoadedBinary, LoadedBinaryBuilder};
     use fission_sleigh::runtime::RuntimeSleighFrontend;
@@ -177,6 +221,37 @@ mod tests {
         let arm = arm32_image(0x4428);
         assert!(!image_executes_thumb(&arm));
         assert!(decode_context_for_address(&arm, &frontend, 0, None).is_none());
+    }
+
+    #[test]
+    fn the_mode_is_decided_only_where_a_fact_decides_it() {
+        let frontend = RuntimeSleighFrontend::new_for_language("ARM8_le").expect("ARM8 runtime");
+
+        // No Thumb evidence: an aligned address is ARM, and nothing may
+        // retry it as Thumb. A 2-mod-4 address cannot be ARM, so it stays open.
+        let arm = arm32_image(0x4428);
+        assert_eq!(
+            decided_low_bit_mode(&arm, &frontend, 0x4800, None),
+            Some(false)
+        );
+        assert_eq!(decided_low_bit_mode(&arm, &frontend, 0x4802, None), None);
+
+        // A Thumb image decides Thumb everywhere.
+        let thumb = arm32_image(0x4429);
+        assert_eq!(
+            decided_low_bit_mode(&thumb, &frontend, 0x4800, None),
+            Some(true)
+        );
+
+        // An image that mixes both: the known Thumb function is Thumb, and
+        // every other address is open -- the image could hold either mode.
+        let mut mixed = arm32_image(0x4428);
+        mixed.mark_low_bit_mode_start(0x4900);
+        assert_eq!(
+            decided_low_bit_mode(&mixed, &frontend, 0x4900, None),
+            Some(true)
+        );
+        assert_eq!(decided_low_bit_mode(&mixed, &frontend, 0x4800, None), None);
     }
 
     #[test]

@@ -67,7 +67,7 @@ pub(super) fn parse_pdata(
         let func_size = (end_rva - begin_rva) as u64;
 
         functions.push(crate::loader::types::FunctionInfo {
-            name: format!("FUN_0x{:x}", func_addr),
+            name: crate::loader::types::FunctionInfo::pdata_name(func_addr),
             address: func_addr,
             size: func_size,
             is_export: false,

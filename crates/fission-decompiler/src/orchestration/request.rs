@@ -21,8 +21,10 @@ impl<'a> DecompileRequest<'a> {
             .unwrap_or_else(|| {
                 self.binary
                     .function_at(self.function_address)
-                    .map(|func| func.name.clone())
-                    .unwrap_or_else(|| format!("sub_{:x}", self.function_address))
+                    .map(|func| func.display_name().into_owned())
+                    .unwrap_or_else(|| {
+                        fission_loader::loader::FunctionInfo::generic_name(self.function_address)
+                    })
             })
     }
 
