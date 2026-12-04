@@ -734,6 +734,36 @@ fn reads_registers(ops: &[fission_pcode_ir::ir::PcodeOp], rs: u64, lo: u64, hi: 
     })
 }
 
+/// Whether every effect of `ops` is a register write above the low 128
+/// bits of XMM0-15 (the bytes [16, 64) of each 64-byte ZMM slot at 0x1200):
+/// no memory store, and at least one such write.
+fn writes_only_upper_lanes(ops: &[fission_pcode_ir::ir::PcodeOp], rs: u64) -> bool {
+    use fission_pcode_ir::ir::PcodeOpcode;
+    let upper = |o: &fission_pcode_ir::ir::Varnode| {
+        o.space_id == rs
+            && (0..16u64).any(|n| {
+                let slot = 0x1200 + 64 * n;
+                o.offset >= slot + 16 && o.offset + u64::from(o.size) <= slot + 64
+            })
+    };
+    let mut any = false;
+    for op in ops {
+        if matches!(op.opcode, PcodeOpcode::Store | PcodeOpcode::CallOther) {
+            return false;
+        }
+        match &op.output {
+            Some(o) if o.space_id == rs => {
+                if !upper(o) {
+                    return false;
+                }
+                any = true;
+            }
+            _ => {}
+        }
+    }
+    any
+}
+
 /// Instructions that cannot be compared, by mnemonic: they read host state
 /// Fission cannot share (time, identity, randomness, TLS bases, descriptor
 /// tables), change process state the harness depends on (FS/GS bases, TF/AC
@@ -885,6 +915,12 @@ fn skip(bytes: &[u8], lifted: &Lifted, fission: &FissionMachine) -> Option<Strin
         || touches_registers(&lifted.ops, rs, 0x100, 0x10C, true)
     {
         return Some("segment".into());
+    }
+    // Writes only to the upper YMM/ZMM halves of XMM0-15 (VZEROUPPER):
+    // nothing the harness carries changes, so comparing the case would count
+    // the constructor as compared with nothing observed.
+    if writes_only_upper_lanes(&lifted.ops, rs) {
+        return Some("upper lanes only".into());
     }
     // Upper YMM/ZMM halves of XMM0-15: a read needs state the harness does
     // not carry; a write is the zeroing VEX.128/EVEX.128 do above the
@@ -1144,4 +1180,33 @@ fn extra() -> Vec<(&'static str, u64)> {
 #[cfg(not(target_arch = "x86_64"))]
 fn extra() -> Vec<(&'static str, u64)> {
     vec![("IF", 1), ("AC", 0)]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn skip_reason(hex: &str) -> Option<String> {
+        let machine = crate::coverage::lift_only_machine(&TARGET);
+        let bytes = crate::parse_hex(hex).expect("hex");
+        let lifted = machine
+            .lift(&bytes, crate::coverage::LIFT_ONLY_PC)
+            .expect("lifts");
+        skip(&bytes, &lifted, &machine)
+    }
+
+    /// VZEROUPPER changes only the upper YMM halves the harness does not
+    /// carry: recorded as skipped, not as a compared constructor.
+    #[test]
+    fn vzeroupper_is_skipped_as_unobservable() {
+        assert_eq!(skip_reason("c5f877").as_deref(), Some("upper lanes only"));
+    }
+
+    /// A VEX.128 op also zeroes the upper half, but its XMM result is
+    /// observed, so it is compared.
+    #[test]
+    fn vex128_with_an_observed_result_is_compared() {
+        // vaddps xmm0, xmm1, xmm2
+        assert_eq!(skip_reason("c5f058c2"), None);
+    }
 }

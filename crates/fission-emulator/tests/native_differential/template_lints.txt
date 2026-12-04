@@ -1,79 +1,154 @@
 # Known violators of the template lints (lints.rs): SLEIGH lifts that break an
 # invariant the architecture manual states for every constructor.
 #
-# One line per instruction: <isa> <lint> <MNEMONIC> #<issue> <reason>
+# One line per root constructor:
+#   <isa> <lint> <MNEMONIC> <file:line> #<issue> <reason>
 #   isa       x86_64 | aarch64
-#   lint      zero-extend | flags | float-to-int
+#   lint      zero-extend | flags | float-to-int | lift (decodes, does not lift)
 #   MNEMONIC  as Fission's disassembler prints it, upper case, without a
 #             LOCK/REP prefix (word or `.LOCK`/`.REP*` suffix); a trailing
 #             `*` covers a family
+#   file:line the root constructor's source line in the .sinc/.slaspec, as
+#             the test prints it: another form of the same instruction is a
+#             different constructor and needs its own line
 #   issue     the GitHub issue tracking the fix
 #
 # The test fails on a violation not listed here and on an entry that no
-# longer occurs.
+# longer occurs. A spec edit that moves a constructor makes its entry stale
+# and the violation new; the failure message pairs them for re-keying.
 
-# ── x86-64 ──────────────────────────────────────────────────────────────────
-x86_64 flags VCOMISS #1804 EVEX form writes the first operand, sets no flags
-x86_64 flags VCOMISD #1804 EVEX form writes the first operand, sets no flags
-x86_64 float-to-int CVTPD2PI #1396 VEX/MMX conversion without the integer indefinite
-x86_64 float-to-int CVTTPD2PI #1396 VEX/MMX conversion without the integer indefinite
-x86_64 float-to-int CVTTPS2PI #1396 VEX/MMX conversion without the integer indefinite
-x86_64 float-to-int VCVTSD2SI #1396 VEX/MMX conversion without the integer indefinite
-x86_64 float-to-int VCVTSS2SI #1396 VEX/MMX conversion without the integer indefinite
-x86_64 float-to-int VCVTTPD2DQ #1396 VEX/MMX conversion without the integer indefinite
-x86_64 float-to-int VCVTTPS2DQ #1396 VEX/MMX conversion without the integer indefinite
-x86_64 float-to-int VCVTTSD2SI #1396 VEX/MMX conversion without the integer indefinite
-x86_64 float-to-int VCVTTSS2SI #1396 VEX/MMX conversion without the integer indefinite
-x86_64 float-to-int FIST #1805 x87 store without the integer indefinite
-x86_64 float-to-int FISTP #1805 x87 store without the integer indefinite
-x86_64 float-to-int FISTTP #1805 x87 store without the integer indefinite
-x86_64 float-to-int FPREM #1805 TRUNC's integer bits multiplied as a float
-x86_64 zero-extend RDRAND #1802 r32 form zero-extends RSI, not its destination
-x86_64 zero-extend RDPID #1802 32-bit result keeps bits 63:32
-x86_64 zero-extend RDFSBASE #1802 32-bit result keeps bits 63:32
-x86_64 zero-extend RDGSBASE #1802 32-bit result keeps bits 63:32
-x86_64 zero-extend RDPKRU #1802 32-bit result keeps bits 63:32
-x86_64 zero-extend SMSW #1802 32-bit result keeps bits 63:32
-x86_64 zero-extend HRESET #1802 32-bit result keeps bits 63:32
-x86_64 zero-extend GETSEC #1802 32-bit result keeps bits 63:32
-x86_64 zero-extend PSMASH #1802 SEV-SNP RAX return code keeps bits 63:32
-x86_64 zero-extend PVALIDATE #1802 SEV-SNP RAX return code keeps bits 63:32
-x86_64 zero-extend RMPADJUST #1802 SEV-SNP RAX return code keeps bits 63:32
-x86_64 zero-extend RMPQUERY #1802 SEV-SNP RAX return code keeps bits 63:32
-x86_64 zero-extend RMPREAD #1802 SEV-SNP RAX return code keeps bits 63:32
-x86_64 zero-extend RMPUPDATE #1802 SEV-SNP RAX return code keeps bits 63:32
-x86_64 zero-extend XSTORE #1802 VIA PadLock 32-bit results keep bits 63:32
-x86_64 zero-extend XSHA1 #1802 VIA PadLock 32-bit results keep bits 63:32
-x86_64 zero-extend XSHA256 #1802 VIA PadLock 32-bit results keep bits 63:32
-x86_64 zero-extend MONTMUL #1802 VIA PadLock 32-bit results keep bits 63:32
-x86_64 zero-extend RETF #1803 stack pointer updated as ESP
-x86_64 zero-extend IRET #1803 stack pointer updated as ESP
-x86_64 zero-extend IRETD #1803 stack pointer updated as ESP
-x86_64 zero-extend POP #1803 stack pointer updated as ESP
-x86_64 zero-extend CMPSB #1803 0x67 form: ESI/EDI/ECX not zero-extended
-x86_64 zero-extend CMPSD #1803 0x67 form: ESI/EDI/ECX not zero-extended
-x86_64 zero-extend MOVSW #1803 0x67 form: ESI/EDI/ECX not zero-extended
-x86_64 zero-extend MOVSD #1803 0x67 form: ESI/EDI/ECX not zero-extended
-x86_64 zero-extend OUTSB #1803 0x67 form: ESI/EDI/ECX not zero-extended
-x86_64 zero-extend OUTSW #1803 0x67 form: ESI/EDI/ECX not zero-extended
-x86_64 zero-extend LOOP #1803 0x67 form: ESI/EDI/ECX not zero-extended
-x86_64 zero-extend LOOPZ #1803 0x67 form: ESI/EDI/ECX not zero-extended
-x86_64 zero-extend LOOPNZ #1803 0x67 form: ESI/EDI/ECX not zero-extended
-x86_64 zero-extend VCVTSS2SI #1396 VEX r32 destination not zero-extended
-x86_64 zero-extend VCVTTSD2SI #1396 VEX r32 destination not zero-extended
-x86_64 zero-extend VCVTTSS2SI #1396 VEX r32 destination not zero-extended
+# ── x86-64 ────────────────────────────────────────────────────────────────────
+x86_64 flags VCOMISD avx512.sinc:304 #1804 EVEX form writes the first operand, sets no flags
+x86_64 flags VCOMISS avx512.sinc:313 #1804 EVEX form writes the first operand, sets no flags
+x86_64 float-to-int CVTPD2PI ia.sinc:7107 #1396 VEX/MMX conversion without the integer indefinite
+x86_64 float-to-int CVTPD2PI ia.sinc:7114 #1396 VEX/MMX conversion without the integer indefinite
+x86_64 float-to-int CVTTPD2PI ia.sinc:7455 #1396 VEX/MMX conversion without the integer indefinite
+x86_64 float-to-int CVTTPD2PI ia.sinc:7463 #1396 VEX/MMX conversion without the integer indefinite
+x86_64 float-to-int CVTTPS2PI ia.sinc:7556 #1396 VEX/MMX conversion without the integer indefinite
+x86_64 float-to-int CVTTPS2PI ia.sinc:7564 #1396 VEX/MMX conversion without the integer indefinite
+x86_64 float-to-int FIST ia.sinc:5843 #1805 x87 store without the integer indefinite
+x86_64 float-to-int FIST ia.sinc:5850 #1805 x87 store without the integer indefinite
+x86_64 float-to-int FISTP ia.sinc:5857 #1805 x87 store without the integer indefinite
+x86_64 float-to-int FISTP ia.sinc:5865 #1805 x87 store without the integer indefinite
+x86_64 float-to-int FISTP ia.sinc:5873 #1805 x87 store without the integer indefinite
+x86_64 float-to-int FISTTP ia.sinc:5881 #1805 x87 store without the integer indefinite
+x86_64 float-to-int FISTTP ia.sinc:5888 #1805 x87 store without the integer indefinite
+x86_64 float-to-int FISTTP ia.sinc:5895 #1805 x87 store without the integer indefinite
+x86_64 float-to-int FPREM ia.sinc:6060 #1805 TRUNC's integer bits multiplied as a float
+x86_64 float-to-int VCVTSD2SI avx.sinc:664 #1396 VEX/MMX conversion without the integer indefinite
+x86_64 float-to-int VCVTSS2SI avx.sinc:737 #1396 VEX/MMX conversion without the integer indefinite
+x86_64 float-to-int VCVTSS2SI avx.sinc:744 #1396 VEX/MMX conversion without the integer indefinite
+x86_64 float-to-int VCVTTPD2DQ avx.sinc:752 #1396 VEX/MMX conversion without the integer indefinite
+x86_64 float-to-int VCVTTPD2DQ avx.sinc:763 #1396 VEX/MMX conversion without the integer indefinite
+x86_64 float-to-int VCVTTPS2DQ avx.sinc:774 #1396 VEX/MMX conversion without the integer indefinite
+x86_64 float-to-int VCVTTPS2DQ avx.sinc:785 #1396 VEX/MMX conversion without the integer indefinite
+x86_64 float-to-int VCVTTSD2SI avx.sinc:800 #1396 VEX/MMX conversion without the integer indefinite
+x86_64 float-to-int VCVTTSD2SI avx.sinc:807 #1396 VEX/MMX conversion without the integer indefinite
+x86_64 float-to-int VCVTTSS2SI avx.sinc:815 #1396 VEX/MMX conversion without the integer indefinite
+x86_64 zero-extend CMPSB ia.sinc:3088 #1803 0x67 form: ESI/EDI/ECX not zero-extended
+x86_64 zero-extend CMPSD ia.sinc:3092 #1803 0x67 form: ESI/EDI/ECX not zero-extended
+x86_64 zero-extend GETSEC smx.sinc:14 #1802 32-bit result keeps bits 63:32
+x86_64 zero-extend HRESET ia.sinc:3622 #1802 32-bit result keeps bits 63:32
+x86_64 zero-extend IRET ia.sinc:3759 #1803 stack pointer updated as ESP
+x86_64 zero-extend IRETD ia.sinc:3764 #1803 stack pointer updated as ESP
+x86_64 zero-extend LOOP ia.sinc:3951 #1803 0x67 form: ESI/EDI/ECX not zero-extended
+x86_64 zero-extend LOOPNZ ia.sinc:3963 #1803 0x67 form: ESI/EDI/ECX not zero-extended
+x86_64 zero-extend LOOPZ ia.sinc:3957 #1803 0x67 form: ESI/EDI/ECX not zero-extended
+x86_64 zero-extend MONTMUL ia.sinc:10501 #1802 VIA PadLock 32-bit results keep bits 63:32
+x86_64 zero-extend MOVSD ia.sinc:4221 #1803 0x67 form: ESI/EDI/ECX not zero-extended
+x86_64 zero-extend MOVSW ia.sinc:4220 #1803 0x67 form: ESI/EDI/ECX not zero-extended
+x86_64 zero-extend OUTSB ia.sinc:4327 #1803 0x67 form: ESI/EDI/ECX not zero-extended
+x86_64 zero-extend OUTSW ia.sinc:4328 #1803 0x67 form: ESI/EDI/ECX not zero-extended
+x86_64 zero-extend POP ia.sinc:4377 #1803 stack pointer updated as ESP
+x86_64 zero-extend PSMASH ia.sinc:5130 #1802 SEV-SNP RAX return code keeps bits 63:32
+x86_64 zero-extend PVALIDATE ia.sinc:5134 #1802 SEV-SNP RAX return code keeps bits 63:32
+x86_64 zero-extend RDFSBASE ia.sinc:4599 #1802 32-bit result keeps bits 63:32
+x86_64 zero-extend RDGSBASE ia.sinc:4603 #1802 32-bit result keeps bits 63:32
+x86_64 zero-extend RDPID ia.sinc:4615 #1802 32-bit result keeps bits 63:32
+x86_64 zero-extend RDPKRU ia.sinc:4621 #1802 32-bit result keeps bits 63:32
+x86_64 zero-extend RDRAND rdrand.sinc:15 #1802 r32 form zero-extends RSI, not its destination
+x86_64 zero-extend RETF ia.sinc:4652 #1803 stack pointer updated as ESP
+x86_64 zero-extend RETF ia.sinc:4654 #1803 stack pointer updated as ESP
+x86_64 zero-extend RETF ia.sinc:4667 #1803 stack pointer updated as ESP
+x86_64 zero-extend RETF ia.sinc:4673 #1803 stack pointer updated as ESP
+x86_64 zero-extend RMPADJUST ia.sinc:5138 #1802 SEV-SNP RAX return code keeps bits 63:32
+x86_64 zero-extend RMPQUERY ia.sinc:5142 #1802 SEV-SNP RAX return code keeps bits 63:32
+x86_64 zero-extend RMPREAD ia.sinc:5146 #1802 SEV-SNP RAX return code keeps bits 63:32
+x86_64 zero-extend RMPUPDATE ia.sinc:5158 #1802 SEV-SNP RAX return code keeps bits 63:32
+x86_64 zero-extend SMSW ia.sinc:4933 #1802 32-bit result keeps bits 63:32
+x86_64 zero-extend VCVTSS2SI avx.sinc:737 #1396 VEX r32 destination not zero-extended
+x86_64 zero-extend VCVTTSD2SI avx.sinc:800 #1396 VEX r32 destination not zero-extended
+x86_64 zero-extend VCVTTSS2SI avx.sinc:815 #1396 VEX r32 destination not zero-extended
+x86_64 zero-extend XSHA1 ia.sinc:10507 #1802 VIA PadLock 32-bit results keep bits 63:32
+x86_64 zero-extend XSHA256 ia.sinc:10512 #1802 VIA PadLock 32-bit results keep bits 63:32
+x86_64 zero-extend XSTORE ia.sinc:10472 #1802 VIA PadLock 32-bit results keep bits 63:32
+x86_64 zero-extend XSTORE ia.sinc:10476 #1802 VIA PadLock 32-bit results keep bits 63:32
 
-# ── AArch64 ─────────────────────────────────────────────────────────────────
-aarch64 float-to-int FJCVTZS #1798 no modulo 2^32 / NaN handling
-aarch64 zero-extend ABS #1801 CSSC W form keeps X[d]<63:32>
-aarch64 zero-extend CNT #1801 CSSC W form keeps X[d]<63:32>
-aarch64 zero-extend SMAX #1801 CSSC W form keeps X[d]<63:32>
-aarch64 zero-extend SMIN #1801 CSSC W form keeps X[d]<63:32>
-aarch64 zero-extend UMAX #1801 CSSC W form keeps X[d]<63:32>
-aarch64 zero-extend UMIN #1801 CSSC W form keeps X[d]<63:32>
-aarch64 zero-extend CLASTA #1801 SVE scalar W form keeps X[d]<63:32>
-aarch64 zero-extend CLASTB #1801 SVE scalar W form keeps X[d]<63:32>
-aarch64 zero-extend LASTA #1801 SVE scalar W form keeps X[d]<63:32>
-aarch64 zero-extend LASTB #1801 SVE scalar W form keeps X[d]<63:32>
-aarch64 zero-extend UQDEC* #1801 SVE scalar W form keeps X[d]<63:32>
-aarch64 zero-extend UQINC* #1801 SVE scalar W form keeps X[d]<63:32>
+# ── AArch64 ───────────────────────────────────────────────────────────────────
+aarch64 flags FJCVTZS AARCH64neon.sinc:10979 #1798 NZCV not written ('0':Z:'00')
+aarch64 float-to-int FJCVTZS AARCH64neon.sinc:10979 #1798 no modulo 2^32 / NaN handling
+aarch64 zero-extend ABS AARCH64base.sinc:8375 #1801 CSSC W form keeps X[d]<63:32>
+aarch64 zero-extend CLASTA AARCH64sve.sinc:374 #1801 SVE scalar W form keeps X[d]<63:32>
+aarch64 zero-extend CLASTB AARCH64sve.sinc:437 #1801 SVE scalar W form keeps X[d]<63:32>
+aarch64 zero-extend CNT AARCH64base.sinc:8391 #1801 CSSC W form keeps X[d]<63:32>
+aarch64 zero-extend LASTA AARCH64sve.sinc:2538 #1801 SVE scalar W form keeps X[d]<63:32>
+aarch64 zero-extend LASTB AARCH64sve.sinc:2592 #1801 SVE scalar W form keeps X[d]<63:32>
+aarch64 zero-extend SMAX AARCH64base.sinc:8439 #1801 CSSC W form keeps X[d]<63:32>
+aarch64 zero-extend SMAX AARCH64base.sinc:8457 #1801 CSSC W form keeps X[d]<63:32>
+aarch64 zero-extend SMIN AARCH64base.sinc:8475 #1801 CSSC W form keeps X[d]<63:32>
+aarch64 zero-extend SMIN AARCH64base.sinc:8493 #1801 CSSC W form keeps X[d]<63:32>
+aarch64 zero-extend UMAX AARCH64base.sinc:8511 #1801 CSSC W form keeps X[d]<63:32>
+aarch64 zero-extend UMAX AARCH64base.sinc:8529 #1801 CSSC W form keeps X[d]<63:32>
+aarch64 zero-extend UMIN AARCH64base.sinc:8547 #1801 CSSC W form keeps X[d]<63:32>
+aarch64 zero-extend UQDECB AARCH64sve.sinc:6954 #1801 SVE scalar W form keeps X[d]<63:32>
+aarch64 zero-extend UQDECD AARCH64sve.sinc:6972 #1801 SVE scalar W form keeps X[d]<63:32>
+aarch64 zero-extend UQDECH AARCH64sve.sinc:6999 #1801 SVE scalar W form keeps X[d]<63:32>
+aarch64 zero-extend UQDECP AARCH64sve.sinc:7026 #1801 SVE scalar W form keeps X[d]<63:32>
+aarch64 zero-extend UQDECW AARCH64sve.sinc:7053 #1801 SVE scalar W form keeps X[d]<63:32>
+aarch64 zero-extend UQINCB AARCH64sve.sinc:7080 #1801 SVE scalar W form keeps X[d]<63:32>
+aarch64 zero-extend UQINCD AARCH64sve.sinc:7098 #1801 SVE scalar W form keeps X[d]<63:32>
+aarch64 zero-extend UQINCH AARCH64sve.sinc:7125 #1801 SVE scalar W form keeps X[d]<63:32>
+aarch64 zero-extend UQINCP AARCH64sve.sinc:7152 #1801 SVE scalar W form keeps X[d]<63:32>
+aarch64 flags ANDS AARCH64sve.sinc:89 #1827 SVE flag-setting predicate op does not write NZCV (PredTest)
+aarch64 flags BICS AARCH64sve.sinc:239 #1827 SVE flag-setting predicate op does not write NZCV (PredTest)
+aarch64 flags BRKAS AARCH64sve.sinc:275 #1827 SVE flag-setting predicate op does not write NZCV (PredTest)
+aarch64 flags BRKBS AARCH64sve.sinc:293 #1827 SVE flag-setting predicate op does not write NZCV (PredTest)
+aarch64 flags BRKNS AARCH64sve.sinc:311 #1827 SVE flag-setting predicate op does not write NZCV (PredTest)
+aarch64 flags BRKPAS AARCH64sve.sinc:329 #1827 SVE flag-setting predicate op does not write NZCV (PredTest)
+aarch64 flags BRKPBS AARCH64sve.sinc:347 #1827 SVE flag-setting predicate op does not write NZCV (PredTest)
+aarch64 flags CMPEQ AARCH64sve.sinc:509 #1827 SVE flag-setting predicate op does not write NZCV (PredTest)
+aarch64 flags CMPEQ AARCH64sve.sinc:599 #1827 SVE flag-setting predicate op does not write NZCV (PredTest)
+aarch64 flags CMPEQ AARCH64sve.sinc:689 #1827 SVE flag-setting predicate op does not write NZCV (PredTest)
+aarch64 flags CMPGE AARCH64sve.sinc:527 #1827 SVE flag-setting predicate op does not write NZCV (PredTest)
+aarch64 flags CMPGE AARCH64sve.sinc:617 #1827 SVE flag-setting predicate op does not write NZCV (PredTest)
+aarch64 flags CMPGE AARCH64sve.sinc:707 #1827 SVE flag-setting predicate op does not write NZCV (PredTest)
+aarch64 flags CMPGT AARCH64sve.sinc:518 #1827 SVE flag-setting predicate op does not write NZCV (PredTest)
+aarch64 flags CMPGT AARCH64sve.sinc:608 #1827 SVE flag-setting predicate op does not write NZCV (PredTest)
+aarch64 flags CMPGT AARCH64sve.sinc:698 #1827 SVE flag-setting predicate op does not write NZCV (PredTest)
+aarch64 flags CMPHI AARCH64sve.sinc:536 #1827 SVE flag-setting predicate op does not write NZCV (PredTest)
+aarch64 flags CMPHI AARCH64sve.sinc:626 #1827 SVE flag-setting predicate op does not write NZCV (PredTest)
+aarch64 flags CMPHI AARCH64sve.sinc:716 #1827 SVE flag-setting predicate op does not write NZCV (PredTest)
+aarch64 flags CMPHS AARCH64sve.sinc:545 #1827 SVE flag-setting predicate op does not write NZCV (PredTest)
+aarch64 flags CMPHS AARCH64sve.sinc:635 #1827 SVE flag-setting predicate op does not write NZCV (PredTest)
+aarch64 flags CMPHS AARCH64sve.sinc:725 #1827 SVE flag-setting predicate op does not write NZCV (PredTest)
+aarch64 flags CMPLE AARCH64sve.sinc:563 #1827 SVE flag-setting predicate op does not write NZCV (PredTest)
+aarch64 flags CMPLE AARCH64sve.sinc:653 #1827 SVE flag-setting predicate op does not write NZCV (PredTest)
+aarch64 flags CMPLO AARCH64sve.sinc:572 #1827 SVE flag-setting predicate op does not write NZCV (PredTest)
+aarch64 flags CMPLO AARCH64sve.sinc:662 #1827 SVE flag-setting predicate op does not write NZCV (PredTest)
+aarch64 flags CMPLS AARCH64sve.sinc:581 #1827 SVE flag-setting predicate op does not write NZCV (PredTest)
+aarch64 flags CMPLS AARCH64sve.sinc:671 #1827 SVE flag-setting predicate op does not write NZCV (PredTest)
+aarch64 flags CMPLT AARCH64sve.sinc:554 #1827 SVE flag-setting predicate op does not write NZCV (PredTest)
+aarch64 flags CMPLT AARCH64sve.sinc:644 #1827 SVE flag-setting predicate op does not write NZCV (PredTest)
+aarch64 flags CMPNE AARCH64sve.sinc:590 #1827 SVE flag-setting predicate op does not write NZCV (PredTest)
+aarch64 flags CMPNE AARCH64sve.sinc:680 #1827 SVE flag-setting predicate op does not write NZCV (PredTest)
+aarch64 flags CMPNE AARCH64sve.sinc:734 #1827 SVE flag-setting predicate op does not write NZCV (PredTest)
+aarch64 flags EORS AARCH64sve.sinc:1082 #1827 SVE flag-setting predicate op does not write NZCV (PredTest)
+aarch64 flags NANDS AARCH64sve.sinc:4796 #1827 SVE flag-setting predicate op does not write NZCV (PredTest)
+aarch64 flags NORS AARCH64sve.sinc:4823 #1827 SVE flag-setting predicate op does not write NZCV (PredTest)
+aarch64 flags ORNS AARCH64sve.sinc:4872 #1827 SVE flag-setting predicate op does not write NZCV (PredTest)
+aarch64 flags ORRS AARCH64sve.sinc:4890 #1827 SVE flag-setting predicate op does not write NZCV (PredTest)
+aarch64 flags PFIRST AARCH64sve.sinc:4976 #1827 SVE flag-setting predicate op does not write NZCV (PredTest)
+aarch64 flags PNEXT AARCH64sve.sinc:4985 #1827 SVE flag-setting predicate op does not write NZCV (PredTest)
+aarch64 flags PTEST AARCH64sve.sinc:5246 #1827 SVE flag-setting predicate op does not write NZCV (PredTest)
+aarch64 flags PTRUES AARCH64sve.sinc:5255 #1827 SVE flag-setting predicate op does not write NZCV (PredTest)
+aarch64 flags RDFFRS AARCH64sve.sinc:5309 #1827 SVE flag-setting predicate op does not write NZCV (PredTest)

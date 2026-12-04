@@ -43,6 +43,10 @@ pub struct Violation {
 
 type RegLoc = (u64, u64, u32);
 
+/// Register lookup by name: the frontend's register map in a run, a small
+/// table in the fixtures below.
+type Regs<'a> = &'a dyn Fn(&str) -> RegLoc;
+
 fn reg(machine: &FissionMachine, name: &str) -> RegLoc {
     *machine
         .emu
@@ -65,22 +69,43 @@ fn writes(op: &PcodeOp, (space, offset, size): RegLoc) -> bool {
         .is_some_and(|o| o.space_id == space && o.offset == offset && o.size == size)
 }
 
+fn loc(v: &Varnode) -> RegLoc {
+    (v.space_id, v.offset, v.size)
+}
+
+/// Whether `op` produces a value whose bits 63:32 are zero: a zero
+/// extension of at most 32 bits, a constant below 2^32, an AND with one, or
+/// a copy of a value already known to be such (`known`).
+fn upper_half_zero(op: &PcodeOp, known: &BTreeSet<RegLoc>) -> bool {
+    let small = |v: &Varnode| v.is_constant && v.offset >> 32 == 0;
+    let known_in = |v: &Varnode| !v.is_constant && known.contains(&loc(v));
+    match op.opcode {
+        PcodeOpcode::IntZExt => op.inputs.first().is_some_and(|v| v.size <= 4),
+        PcodeOpcode::Copy => op.inputs.first().is_some_and(|v| small(v) || known_in(v)),
+        PcodeOpcode::IntAnd => op.inputs.iter().any(|v| small(v) || known_in(v)),
+        _ => false,
+    }
+}
+
 // ── Rule 1: a 32-bit GPR write zero-extends ────────────────────────────────
 //
 // x86-64: "32-bit operands generate a 32-bit result, zero-extended to a
 // 64-bit result in the destination general-purpose register" (SDM Vol. 1,
 // 3.4.1.1). AArch64: the `X[n, 32]` setter stores `ZeroExtend(value, 64)`
-// (Arm ARM, J1 `X[]`). So the last 4-byte write to the low half of a 64-bit
-// GPR must leave the upper half zero: a later write of the whole register,
-// a later zero store to the upper half (how the AArch64 spec does it), or
-// an earlier whole-register write whose upper half is known zero (a
-// zero-extension or a small constant) with nothing writing the upper half
-// in between (how the x86 CMOVcc spec clears it even when the move is not
-// taken).
-fn zero_extend(machine: &FissionMachine, target: &Target, ops: &[PcodeOp]) -> Vec<String> {
+// (Arm ARM, J1 `X[]`). So after the last 4-byte write to the low half of a
+// 64-bit GPR the upper half must end up zero. The last write after it that
+// touches the upper half decides: a zero store to the upper half (how the
+// AArch64 spec does it) clears it; a whole-register write clears it when
+// its value is a zero extension (`upper_half_zero`) or does not come from
+// the new low half at all (the 32-bit write was an intermediate), and does
+// not when it widens the low half any other way (a sign extension). With no
+// such write after it, an earlier whole-register write whose upper half is
+// known zero, with nothing writing the upper half in between, clears it
+// (how the x86 CMOVcc spec clears it even when the move is not taken).
+fn zero_extend(regs: Regs, gprs: &[&str], ops: &[PcodeOp]) -> Vec<String> {
     let mut out = Vec::new();
-    for name in target.isa.gpr {
-        let (space, offset, size) = reg(machine, name);
+    for name in gprs {
+        let (space, offset, size) = regs(name);
         if size != 8 {
             continue;
         }
@@ -98,27 +123,38 @@ fn zero_extend(machine: &FissionMachine, target: &Target, ops: &[PcodeOp]) -> Ve
                     .first()
                     .is_some_and(|v| v.is_constant && v.offset == 0)
         };
-        let cleared_after = ops[last..]
-            .iter()
-            .any(|op| writes(op, whole) || zero_high(op));
-        // The latest earlier write that touches the upper half.
-        let earlier = ops[..last]
-            .iter()
-            .rev()
-            .find(|op| writes(op, whole) || writes(op, high));
-        let cleared_before = earlier.is_some_and(|op| {
-            zero_high(op)
-                || (writes(op, whole)
-                    && match op.opcode {
-                        PcodeOpcode::IntZExt => op.inputs.first().is_some_and(|v| v.size <= 4),
-                        PcodeOpcode::Copy => op
-                            .inputs
-                            .first()
-                            .is_some_and(|v| v.is_constant && v.offset >> 32 == 0),
-                        _ => false,
-                    })
-        });
-        if !cleared_after && !cleared_before {
+        // Values with a zero upper half, and values computed from the low
+        // half written at `last`.
+        let mut known_zero: BTreeSet<RegLoc> = BTreeSet::new();
+        let mut from_low: BTreeSet<RegLoc> = BTreeSet::from([low]);
+        let mut after: Option<bool> = None;
+        let mut before: Option<bool> = None;
+        for (i, op) in ops.iter().enumerate() {
+            let Some(o) = &op.output else { continue };
+            let zero = upper_half_zero(op, &known_zero);
+            let reads_low = op
+                .inputs
+                .iter()
+                .any(|v| !v.is_constant && from_low.contains(&loc(v)));
+            let touches_high = writes(op, whole) || writes(op, high);
+            if i < last && touches_high {
+                before = Some(zero_high(op) || (writes(op, whole) && zero));
+            }
+            if i > last {
+                if touches_high {
+                    after = Some(zero_high(op) || (writes(op, whole) && (zero || !reads_low)));
+                }
+                if reads_low {
+                    from_low.insert(loc(o));
+                }
+            }
+            if zero {
+                known_zero.insert(loc(o));
+            } else {
+                known_zero.remove(&loc(o));
+            }
+        }
+        if !after.or(before).unwrap_or(false) {
             out.push(format!("{name}[31:0] written, {name}[63:32] kept"));
         }
     }
@@ -184,29 +220,45 @@ const AARCH64_SUBSETS: &[(&str, &[&str])] = &[
 ];
 const AARCH64_STATUS: &[&str] = &["NG", "ZR", "CY", "OV"];
 
-fn flags(
-    machine: &FissionMachine,
-    target: &Target,
-    mnemonic: &str,
-    ops: &[PcodeOp],
-) -> Vec<String> {
+// The A64 base and FP instructions (and their aliases) whose pseudocode
+// ends in `PSTATE.<N,Z,C,V> = nzcv` (Arm ARM C6/C7): they must write all
+// four even when the lift writes none, which the any-flag-written rule
+// below cannot see. FJCVTZS sets `'0':Z:'00'` (C7.2 FJCVTZS). The SVE
+// flag-setting predicate instructions end in `PSTATE.<N,Z,C,V> =
+// PredTest(...)` (Arm ARM, SVE chapter; shared/functions/predicate).
+const AARCH64_SETTERS: &[&str] = &[
+    "ADDS", "ADCS", "SUBS", "SBCS", "ANDS", "BICS", "NEGS", "NGCS", "CMP", "CMN", "TST", "CCMP",
+    "CCMN", "FCMP", "FCMPE", "FCCMP", "FCCMPE", "FJCVTZS", // SVE:
+    "EORS", "NANDS", "NORS", "ORNS", "ORRS", "BRKAS", "BRKBS", "BRKNS", "BRKPAS", "BRKPBS",
+    "CMPEQ", "CMPNE", "CMPGT", "CMPGE", "CMPHI", "CMPHS", "CMPLT", "CMPLE", "CMPLO", "CMPLS",
+    "PTEST", "PTRUES", "RDFFRS", "PFIRST", "PNEXT", "MATCH", "NMATCH",
+];
+
+fn flags(regs: Regs, isa: &str, mnemonic: &str, ops: &[PcodeOp]) -> Vec<String> {
     let written = |name: &str| {
-        let loc = reg(machine, name);
+        let loc = regs(name);
         ops.iter().any(|op| {
             op.output
                 .as_ref()
                 .is_some_and(|o| o.space_id == loc.0 && o.offset == loc.1)
         })
     };
-    let required: Vec<&str> = match target.isa.name {
+    let required: Vec<&str> = match isa {
         "x86_64" => match X86_FLAGS.iter().find(|(ms, _)| ms.contains(&mnemonic)) {
             Some((_, fl)) => fl.to_vec(),
             None => return Vec::new(),
         },
         _ => {
-            if let Some((_, subset)) = AARCH64_SUBSETS.iter().find(|(m, _)| *m == mnemonic) {
+            if let Some((_, subset)) = AARCH64_SUBSETS
+                .iter()
+                .find(|(m, _)| m.eq_ignore_ascii_case(mnemonic))
+            {
                 subset.to_vec()
-            } else if AARCH64_STATUS.iter().any(|f| written(f)) {
+            } else if AARCH64_SETTERS
+                .iter()
+                .any(|m| m.eq_ignore_ascii_case(mnemonic))
+                || AARCH64_STATUS.iter().any(|f| written(f))
+            {
                 AARCH64_STATUS.to_vec()
             } else {
                 return Vec::new();
@@ -223,10 +275,10 @@ fn flags(
 
 /// x86 instructions outside `X86_FLAGS` whose lift writes a status flag:
 /// the table's own coverage gap, reported but not gated.
-fn unclassified_flag_writer(machine: &FissionMachine, mnemonic: &str, ops: &[PcodeOp]) -> bool {
+fn unclassified_flag_writer(regs: Regs, mnemonic: &str, ops: &[PcodeOp]) -> bool {
     !X86_FLAGS.iter().any(|(ms, _)| ms.contains(&mnemonic))
         && X86_STATUS.iter().any(|f| {
-            let loc = reg(machine, f);
+            let loc = regs(f);
             ops.iter().any(|op| {
                 op.output
                     .as_ref()
@@ -242,24 +294,27 @@ fn unclassified_flag_writer(machine: &FissionMachine, mnemonic: &str, ops: &[Pco
 // Vol. 2A CVTTSD2SI). AArch64: FPToFixed saturates and returns 0 for a NaN
 // (Arm ARM, shared/functions/float/fptofixed). P-code `TRUNC` is undefined
 // there, so each `TRUNC` operand must also reach an ordered float compare
-// or a NaN test (false for a NaN, so it can select the special result).
+// or a NaN test (false for a NaN, so it can select the special result),
+// and that test must decide something: its result (or a value computed
+// from it) reaches a branch, or meets the `TRUNC` result (or a value
+// computed from it) in one op, which is where the special result is
+// selected. A test whose result nothing uses guards nothing.
 fn float_to_int(ops: &[PcodeOp]) -> Vec<String> {
-    let key = |v: &Varnode| (v.space_id, v.offset, v.size);
     let mut out = Vec::new();
     for (i, op) in ops.iter().enumerate() {
         if op.opcode != PcodeOpcode::FloatTrunc {
             continue;
         }
         // The operand and the float values it was computed from.
-        let mut sources: BTreeSet<(u64, u64, u32)> = op
+        let mut sources: BTreeSet<RegLoc> = op
             .inputs
             .iter()
             .filter(|v| !v.is_constant)
-            .map(key)
+            .map(loc)
             .collect();
         for prev in ops[..i].iter().rev() {
             let Some(o) = &prev.output else { continue };
-            if !sources.contains(&key(o)) {
+            if !sources.contains(&loc(o)) {
                 continue;
             }
             if matches!(
@@ -277,10 +332,10 @@ fn float_to_int(ops: &[PcodeOp]) -> Vec<String> {
                     | PcodeOpcode::FloatAbs
                     | PcodeOpcode::SubPiece
             ) {
-                sources.extend(prev.inputs.iter().filter(|v| !v.is_constant).map(key));
+                sources.extend(prev.inputs.iter().filter(|v| !v.is_constant).map(loc));
             }
         }
-        let guarded = ops.iter().any(|g| {
+        let is_test = |g: &PcodeOp| {
             matches!(
                 g.opcode,
                 PcodeOpcode::FloatLess
@@ -288,11 +343,35 @@ fn float_to_int(ops: &[PcodeOp]) -> Vec<String> {
                     | PcodeOpcode::FloatNan
                     | PcodeOpcode::FloatEqual
                     | PcodeOpcode::FloatNotEqual
-            ) && g.inputs.iter().any(|v| sources.contains(&key(v)))
-        });
+            ) && g.inputs.iter().any(|v| sources.contains(&loc(v)))
+        };
+        // Values computed from a test, and from the TRUNC result.
+        let mut from_test: BTreeSet<RegLoc> = BTreeSet::new();
+        let mut from_trunc: BTreeSet<RegLoc> = BTreeSet::new();
+        let mut guarded = false;
+        for (j, g) in ops.iter().enumerate() {
+            let has = |set: &BTreeSet<RegLoc>| {
+                g.inputs
+                    .iter()
+                    .any(|v| !v.is_constant && set.contains(&loc(v)))
+            };
+            let (t, r) = (has(&from_test), has(&from_trunc));
+            if t && (r || g.opcode == PcodeOpcode::CBranch) {
+                guarded = true;
+                break;
+            }
+            if let Some(o) = &g.output {
+                if is_test(g) || t {
+                    from_test.insert(loc(o));
+                }
+                if j == i || r {
+                    from_trunc.insert(loc(o));
+                }
+            }
+        }
         if !guarded {
             out.push(format!(
-                "TRUNC of {} bytes with no NaN/range test",
+                "TRUNC of {} bytes with no NaN/range test that selects the result",
                 op.inputs.first().map_or(0, |v| v.size)
             ));
         }
@@ -301,31 +380,51 @@ fn float_to_int(ops: &[PcodeOp]) -> Vec<String> {
     out
 }
 
+/// What [`run`] found over one ISA's directed encodings.
+pub struct LintRun {
+    pub violations: Vec<Violation>,
+    /// x86 flag writers outside the flag table (reported, not checked).
+    pub unclassified: BTreeSet<String>,
+    /// Encodings lifted and checked.
+    pub checked: usize,
+    /// Encodings the search decoded but that do not lift: each is also a
+    /// `lift` violation, since no rule can check them.
+    pub lift_failures: usize,
+}
+
 /// Every lint over every directed encoding of `target`, plus the x86 flag
 /// writers outside the flag table.
-pub fn run(target: &Target, machine: &FissionMachine) -> (Vec<Violation>, BTreeSet<String>, usize) {
+pub fn run(target: &Target, machine: &FissionMachine) -> LintRun {
     let d = crate::directed::directed(target, machine);
     let compiled = machine.emu.sleigh.compiled_frontend().expect("compiled");
-    let mut out = Vec::new();
-    let mut unclassified = BTreeSet::new();
+    let regs = |name: &str| reg(machine, name);
+    let mut result = LintRun {
+        violations: Vec::new(),
+        unclassified: BTreeSet::new(),
+        checked: 0,
+        lift_failures: 0,
+    };
     let mut seen = BTreeSet::new();
-    let mut checked = 0usize;
     let tracer = ConstructorTracer::new(&machine.emu.sleigh).expect("tracer");
-    for bytes in d.found.values() {
-        if !seen.insert(bytes.clone()) {
+    for insn in d.found.values() {
+        if !seen.insert(insn.clone()) {
             continue;
         }
-        let Some(lifted) = machine.lift(bytes, crate::coverage::LIFT_ONLY_PC) else {
-            continue;
-        };
-        checked += 1;
+        // The search keeps exactly the instruction's bytes, but a decode can
+        // read past them (x86 `9B` tests the next byte for FSTENV and kin),
+        // so decode with zero padding to the search's length, as the search
+        // did with its own trailing bytes.
+        let mut padded = insn.clone();
+        if padded.len() < target.directed_len {
+            padded.resize(target.directed_len, 0);
+        }
+        let bytes = &padded;
         let root: Option<ConstructorKey> = tracer
             .trace(bytes, crate::coverage::LIFT_ONLY_PC)
             .ok()
             .and_then(|(t, _)| t.into_iter().next().map(|(k, _)| k));
-        let source = root
-            .as_ref()
-            .and_then(|k| k.resolve(compiled))
+        let constructor = root.as_ref().and_then(|k| k.resolve(compiled));
+        let source = constructor
             .and_then(|c| c.sla_identity.as_ref())
             .map(|i| {
                 format!(
@@ -334,31 +433,56 @@ pub fn run(target: &Target, machine: &FissionMachine) -> (Vec<Violation>, BTreeS
                     i.source_line
                 )
             })
-            .unwrap_or_default();
+            .unwrap_or_else(|| "?".into());
+        let lifted = match machine.try_lift(bytes, crate::coverage::LIFT_ONLY_PC) {
+            Ok(lifted) => lifted,
+            Err(why) => {
+                let mn = constructor
+                    .map(|c| c.mnemonic.trim().to_ascii_uppercase())
+                    .filter(|m| !m.is_empty())
+                    .unwrap_or_else(|| "?".into());
+                if !is_invalid_encoding(&mn) {
+                    result.lift_failures += 1;
+                    result.violations.push(Violation {
+                        lint: "lift",
+                        mnemonic: mn,
+                        detail: why,
+                        text: String::new(),
+                        bytes: insn.clone(),
+                        source,
+                    });
+                }
+                continue;
+            }
+        };
         let mn = base_mnemonic(&lifted);
         if is_invalid_encoding(&mn) {
             continue;
         }
+        result.checked += 1;
         let mut add = |lint: &'static str, details: Vec<String>| {
             for detail in details {
-                out.push(Violation {
+                result.violations.push(Violation {
                     lint,
                     mnemonic: mn.clone(),
                     detail,
                     text: lifted.text.clone(),
-                    bytes: bytes.clone(),
+                    bytes: insn[..lifted.len.min(insn.len())].to_vec(),
                     source: source.clone(),
                 });
             }
         };
-        add("zero-extend", zero_extend(machine, target, &lifted.ops));
-        add("flags", flags(machine, target, &mn, &lifted.ops));
+        add(
+            "zero-extend",
+            zero_extend(&regs, target.isa.gpr, &lifted.ops),
+        );
+        add("flags", flags(&regs, target.isa.name, &mn, &lifted.ops));
         add("float-to-int", float_to_int(&lifted.ops));
-        if target.isa.name == "x86_64" && unclassified_flag_writer(machine, &mn, &lifted.ops) {
-            unclassified.insert(mn.clone());
+        if target.isa.name == "x86_64" && unclassified_flag_writer(&regs, &mn, &lifted.ops) {
+            result.unclassified.insert(mn.clone());
         }
     }
-    (out, unclassified, checked)
+    result
 }
 
 /// The mnemonic without a LOCK/REP prefix, whether the spec prints it as a
@@ -446,40 +570,106 @@ fn lint_pcode() {
 }
 
 // ── The allowlist and the gate ─────────────────────────────────────────────
+//
+// An entry names one root constructor by its source line, so a new form of
+// an instruction (another constructor with the same mnemonic) is a new
+// violation, not one hidden under an old entry. A spec edit that moves the
+// constructor's line makes the entry stale and the violation new; the test
+// output then pairs them so the entry can be re-keyed.
 
 struct Allowed {
     isa: String,
     lint: String,
     mnemonic: String,
+    source: String,
     issue: String,
 }
 
-fn load_allowlist() -> Vec<Allowed> {
-    let text = include_str!("template_lints.txt");
+fn parse_allowlist(text: &str) -> Vec<Allowed> {
     text.lines()
         .map(str::trim)
         .filter(|l| !l.is_empty() && !l.starts_with('#'))
         .map(|l| {
-            let mut w = l.split_whitespace();
-            let (isa, lint, mnemonic, issue) = (w.next(), w.next(), w.next(), w.next());
-            match (isa, lint, mnemonic, issue) {
-                (Some(isa), Some(lint), Some(mnemonic), Some(issue)) if issue.starts_with('#') => {
+            let w: Vec<&str> = l.split_whitespace().collect();
+            match w.as_slice() {
+                [isa, lint, mnemonic, source, issue, ..]
+                    if issue.starts_with('#') && source.contains(':') =>
+                {
                     Allowed {
-                        isa: isa.into(),
-                        lint: lint.into(),
-                        mnemonic: mnemonic.into(),
-                        issue: issue.into(),
+                        isa: (*isa).into(),
+                        lint: (*lint).into(),
+                        mnemonic: (*mnemonic).into(),
+                        source: (*source).into(),
+                        issue: (*issue).into(),
                     }
                 }
-                _ => panic!("template_lints.txt: malformed line `{l}` (want: isa lint MNEMONIC #issue reason)"),
+                _ => panic!(
+                    "template_lints.txt: malformed line `{l}` (want: isa lint MNEMONIC file:line #issue reason)"
+                ),
             }
         })
         .collect()
 }
 
+/// The gate over one run's violations: the allowlist entries they used and
+/// the failures (violations no entry covers).
+fn gate(
+    isa: &str,
+    violations: &[Violation],
+    allow: &[Allowed],
+    used: &mut [bool],
+    verbose: bool,
+) -> Vec<String> {
+    let mut failures = Vec::new();
+    let mut by: BTreeMap<(&str, &str, &str), Vec<&Violation>> = BTreeMap::new();
+    for v in violations {
+        by.entry((v.lint, v.mnemonic.as_str(), v.source.as_str()))
+            .or_default()
+            .push(v);
+    }
+    for ((lint, mn, source), vs) in &by {
+        let hit: Vec<usize> = allow
+            .iter()
+            .enumerate()
+            .filter(|(_, a)| {
+                a.isa == isa
+                    && a.lint == *lint
+                    && a.source == *source
+                    && crate::mnemonic_matches(&a.mnemonic, mn)
+            })
+            .map(|(i, _)| i)
+            .collect();
+        for &i in &hit {
+            used[i] = true;
+        }
+        let status = if hit.is_empty() {
+            "NEW".to_string()
+        } else {
+            hit.iter()
+                .map(|&i| allow[i].issue.clone())
+                .collect::<Vec<_>>()
+                .join(",")
+        };
+        let details: BTreeSet<&str> = vs.iter().map(|v| v.detail.as_str()).collect();
+        if verbose {
+            println!(
+                "   [{status}] {lint} {mn} {source}: {} encoding(s), {details:?}",
+                vs.len()
+            );
+            for v in vs.iter().take(2) {
+                println!("      {} | {}", crate::hex(&v.bytes), v.text);
+            }
+        }
+        if hit.is_empty() {
+            failures.push(format!("{isa} {lint} {mn} {source}: {details:?}"));
+        }
+    }
+    failures
+}
+
 #[test]
 fn template_lints() {
-    let allow = load_allowlist();
+    let allow = parse_allowlist(include_str!("template_lints.txt"));
     let mut used = vec![false; allow.len()];
     let mut failures = Vec::new();
     for target in [
@@ -488,62 +678,38 @@ fn template_lints() {
     ] {
         let isa = target.isa.name;
         let machine = crate::coverage::lift_only_machine(target);
-        let (violations, unclassified, checked) = run(target, &machine);
+        let r = run(target, &machine);
         let d = crate::directed::directed(target, &machine);
         println!(
-            "== template lints: {isa}: {checked} encodings checked ({} constructors reached, {:.1}s search, {} decodes)",
+            "== template lints: {isa}: {} encodings checked, {} decode but do not lift ({} constructors reached, {:.1}s search, {} decodes)",
+            r.checked,
+            r.lift_failures,
             d.found.len(),
             d.seconds,
             d.decodes
         );
-        let mut by: BTreeMap<(&str, &str), Vec<&Violation>> = BTreeMap::new();
-        for v in &violations {
-            by.entry((v.lint, v.mnemonic.as_str())).or_default().push(v);
-        }
-        for ((lint, mn), vs) in &by {
-            let hit: Vec<usize> = allow
-                .iter()
-                .enumerate()
-                .filter(|(_, a)| {
-                    a.isa == isa && a.lint == *lint && crate::mnemonic_matches(&a.mnemonic, mn)
-                })
-                .map(|(i, _)| i)
-                .collect();
-            for &i in &hit {
-                used[i] = true;
-            }
-            let status = if hit.is_empty() {
-                "NEW".to_string()
-            } else {
-                hit.iter()
-                    .map(|&i| allow[i].issue.clone())
-                    .collect::<Vec<_>>()
-                    .join(",")
-            };
-            let details: BTreeSet<&str> = vs.iter().map(|v| v.detail.as_str()).collect();
-            println!(
-                "   [{status}] {lint} {mn}: {} encoding(s), {details:?}",
-                vs.len()
-            );
-            for v in vs.iter().take(2) {
-                println!("      {} | {} | {}", crate::hex(&v.bytes), v.text, v.source);
-            }
-            if hit.is_empty() {
-                failures.push(format!("{isa} {lint} {mn}: {details:?}"));
-            }
-        }
-        if !unclassified.is_empty() {
+        failures.extend(gate(isa, &r.violations, &allow, &mut used, true));
+        if !r.unclassified.is_empty() {
             println!(
                 "   x86 flag writers outside the flag table (not checked): {:?}",
-                unclassified
+                r.unclassified
             );
         }
     }
     for (i, a) in allow.iter().enumerate() {
         if !used[i] {
+            let moved: Vec<&String> = failures
+                .iter()
+                .filter(|f| f.starts_with(&format!("{} {} {} ", a.isa, a.lint, a.mnemonic)))
+                .collect();
+            let hint = if moved.is_empty() {
+                String::new()
+            } else {
+                format!(" (constructor moved? same mnemonic now fails at {moved:?})")
+            };
             failures.push(format!(
-                "stale allowlist entry: {} {} {} {}",
-                a.isa, a.lint, a.mnemonic, a.issue
+                "stale allowlist entry: {} {} {} {} {}{hint}",
+                a.isa, a.lint, a.mnemonic, a.source, a.issue
             ));
         }
     }
@@ -553,4 +719,197 @@ fn template_lints() {
         failures.len(),
         failures.join("\n  ")
     );
+}
+
+// ── Fixtures: each rule flags the defect it is for ─────────────────────────
+//
+// Hand-built p-code, so a rule that stops seeing its defect fails here even
+// when no constructor in today's specs has it.
+#[cfg(test)]
+mod fixtures {
+    use super::*;
+
+    const REG: u64 = 4;
+    const UNIQUE: u64 = 2;
+
+    fn regs(name: &str) -> RegLoc {
+        match name {
+            "RAX" => (REG, 0x0, 8),
+            "NG" => (REG, 0x100, 1),
+            "ZR" => (REG, 0x101, 1),
+            "CY" => (REG, 0x102, 1),
+            "OV" => (REG, 0x103, 1),
+            _ => panic!("fixture register {name}"),
+        }
+    }
+
+    fn vn(space: u64, offset: u64, size: u32) -> Varnode {
+        Varnode {
+            space_id: space,
+            offset,
+            size,
+            is_constant: false,
+            constant_val: 0,
+        }
+    }
+
+    fn op(opcode: PcodeOpcode, output: Option<Varnode>, inputs: Vec<Varnode>) -> PcodeOp {
+        PcodeOp {
+            seq_num: 0,
+            opcode,
+            address: 0,
+            output,
+            inputs,
+            asm_mnemonic: None,
+        }
+    }
+
+    const EAX: (u64, u64, u32) = (REG, 0x0, 4);
+    const RAX: (u64, u64, u32) = (REG, 0x0, 8);
+
+    fn r(l: RegLoc) -> Varnode {
+        vn(l.0, l.1, l.2)
+    }
+
+    fn src() -> Varnode {
+        vn(REG, 0x40, 4)
+    }
+
+    fn zx(ops: &[PcodeOp]) -> Vec<String> {
+        zero_extend(&regs, &["RAX"], ops)
+    }
+
+    #[test]
+    fn zero_extend_flags_a_sign_extension_of_the_low_half() {
+        let ops = [
+            op(PcodeOpcode::Copy, Some(r(EAX)), vec![src()]),
+            op(PcodeOpcode::IntSExt, Some(r(RAX)), vec![r(EAX)]),
+        ];
+        assert_eq!(zx(&ops), ["RAX[31:0] written, RAX[63:32] kept"]);
+    }
+
+    #[test]
+    fn zero_extend_flags_a_sign_extension_through_a_temporary() {
+        let t = vn(UNIQUE, 0x80, 8);
+        let ops = [
+            op(PcodeOpcode::Copy, Some(r(EAX)), vec![src()]),
+            op(PcodeOpcode::IntSExt, Some(t.clone()), vec![r(EAX)]),
+            op(PcodeOpcode::Copy, Some(r(RAX)), vec![t]),
+        ];
+        assert_eq!(zx(&ops).len(), 1);
+    }
+
+    #[test]
+    fn zero_extend_accepts_the_zero_extensions_the_specs_use() {
+        let t = vn(UNIQUE, 0x80, 8);
+        let zext = [
+            op(PcodeOpcode::Copy, Some(r(EAX)), vec![src()]),
+            op(PcodeOpcode::IntZExt, Some(r(RAX)), vec![r(EAX)]),
+        ];
+        let via_temp = [
+            op(PcodeOpcode::Copy, Some(r(EAX)), vec![src()]),
+            op(PcodeOpcode::IntZExt, Some(t.clone()), vec![r(EAX)]),
+            op(PcodeOpcode::Copy, Some(r(RAX)), vec![t]),
+        ];
+        let high_zero = [
+            op(PcodeOpcode::Copy, Some(r(EAX)), vec![src()]),
+            op(
+                PcodeOpcode::Copy,
+                Some(vn(REG, 0x4, 4)),
+                vec![Varnode::constant(0, 4)],
+            ),
+        ];
+        let independent = [
+            op(PcodeOpcode::Copy, Some(r(EAX)), vec![src()]),
+            op(PcodeOpcode::Copy, Some(r(RAX)), vec![vn(REG, 0x48, 8)]),
+        ];
+        for ops in [&zext[..], &via_temp, &high_zero, &independent] {
+            assert!(zx(ops).is_empty(), "{ops:?}");
+        }
+    }
+
+    #[test]
+    fn zero_extend_flags_a_low_write_with_nothing_after() {
+        let ops = [op(PcodeOpcode::Copy, Some(r(EAX)), vec![src()])];
+        assert_eq!(zx(&ops).len(), 1);
+    }
+
+    #[test]
+    fn flags_requires_all_four_from_a_setter_that_writes_none() {
+        let ops = [op(
+            PcodeOpcode::IntAnd,
+            Some(vn(REG, 0x0, 8)),
+            vec![vn(REG, 0x8, 8), vn(REG, 0x10, 8)],
+        )];
+        assert_eq!(
+            flags(&regs, "aarch64", "ANDS", &ops),
+            ["does not write NG,ZR,CY,OV"]
+        );
+        assert!(flags(&regs, "aarch64", "AND", &ops).is_empty());
+    }
+
+    fn nan_test_fixture(use_the_test: Option<PcodeOpcode>) -> Vec<PcodeOp> {
+        let x = vn(REG, 0x200, 8);
+        let t = vn(UNIQUE, 0x10, 8);
+        let nan = vn(UNIQUE, 0x20, 1);
+        let mut ops = vec![
+            op(PcodeOpcode::FloatNan, Some(nan.clone()), vec![x.clone()]),
+            op(PcodeOpcode::FloatTrunc, Some(t.clone()), vec![x]),
+        ];
+        match use_the_test {
+            Some(PcodeOpcode::CBranch) => ops.insert(
+                1,
+                op(
+                    PcodeOpcode::CBranch,
+                    None,
+                    vec![Varnode::constant(2, 8), nan],
+                ),
+            ),
+            Some(select) => {
+                let z = vn(UNIQUE, 0x30, 8);
+                ops.push(op(PcodeOpcode::IntZExt, Some(z.clone()), vec![nan]));
+                ops.push(op(select, Some(r(RAX)), vec![t, z]));
+            }
+            None => ops.push(op(PcodeOpcode::Copy, Some(r(RAX)), vec![t])),
+        }
+        ops
+    }
+
+    #[test]
+    fn float_to_int_flags_a_nan_test_nothing_uses() {
+        assert_eq!(float_to_int(&nan_test_fixture(None)).len(), 1);
+    }
+
+    #[test]
+    fn float_to_int_accepts_a_test_that_branches_or_selects() {
+        assert!(float_to_int(&nan_test_fixture(Some(PcodeOpcode::CBranch))).is_empty());
+        assert!(float_to_int(&nan_test_fixture(Some(PcodeOpcode::IntMult))).is_empty());
+    }
+
+    fn violation(lint: &'static str, mnemonic: &str, source: &str) -> Violation {
+        Violation {
+            lint,
+            mnemonic: mnemonic.into(),
+            detail: "d".into(),
+            text: String::new(),
+            bytes: Vec::new(),
+            source: source.into(),
+        }
+    }
+
+    #[test]
+    fn allowlist_entry_covers_one_constructor_not_the_mnemonic() {
+        let allow = parse_allowlist("x86_64 zero-extend POP ia.sinc:100 #1 reason");
+        let mut used = vec![false];
+        let same = [violation("zero-extend", "POP", "ia.sinc:100")];
+        assert!(gate("x86_64", &same, &allow, &mut used, false).is_empty());
+        assert!(used[0]);
+        let other_form = [violation("zero-extend", "POP", "ia.sinc:200")];
+        let mut used = vec![false];
+        assert_eq!(
+            gate("x86_64", &other_form, &allow, &mut used, false).len(),
+            1
+        );
+        assert!(!used[0]);
+    }
 }

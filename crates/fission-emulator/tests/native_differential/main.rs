@@ -142,6 +142,8 @@ struct Stats {
     compared: u64,
     undecodable: u64,
     both_fault: u64,
+    /// Fission faulted outside the shared regions, so the CPU was not run.
+    fission_fault_outside: u64,
     skipped: BTreeMap<String, u64>,
     native_only_fault: BTreeMap<String, (u64, String)>,
     unmodeled: BTreeMap<String, (u64, String)>,
@@ -288,7 +290,7 @@ impl<'a> Harness<'a> {
             };
             if fault_address(msg).is_none_or(|a| !shared(a)) {
                 note(stats, "Fission faulted outside the buffer");
-                stats.both_fault += 1;
+                stats.fission_fault_outside += 1;
                 return;
             }
         }
@@ -587,6 +589,25 @@ struct BaselineEntry {
     /// the hardware itself disagrees, so a run that does not reproduce it is
     /// not evidence it was fixed.
     host_dependent: bool,
+    /// Reproduced by a constructor-directed case (`@directed` in the reason):
+    /// a run without directed cases does not call it stale.
+    directed: bool,
+}
+
+/// Which case sets a run had at their full size.
+#[derive(Clone, Copy)]
+struct RunSize {
+    /// The nightly state and random counts (or more).
+    nightly: bool,
+    /// Every directed case with the default number of states (or more).
+    directed: bool,
+}
+
+/// Whether a baseline row that did not reproduce is stale: only when the
+/// run included the cases that found it. A host-dependent row is never
+/// stale (the hardware disagrees, so not reproducing proves nothing).
+fn staleness_checked(e: &BaselineEntry, run: RunSize) -> bool {
+    !e.host_dependent && (run.nightly || !e.nightly) && (run.directed || !e.directed)
 }
 
 /// The host CPU model, so a host-dependent result can be traced to the
@@ -639,6 +660,7 @@ fn load_baseline() -> Vec<BaselineEntry> {
             issue: parts[3].to_string(),
             nightly: parts[4..].contains(&"@nightly"),
             host_dependent: parts[4..].contains(&"@host"),
+            directed: parts[4..].contains(&"@directed"),
         });
     }
     out
@@ -837,10 +859,11 @@ fn native_differential() {
         elapsed.as_secs_f64()
     );
     println!(
-        "   cases {} | compared {} | both faulted {} | undecodable {} | skipped {}",
+        "   cases {} | compared {} | both faulted {} | Fission faulted outside the buffer (CPU not run) {} | undecodable {} | skipped {}",
         stats.cases,
         stats.compared,
         stats.both_fault,
+        stats.fission_fault_outside,
         stats.undecodable,
         stats.skipped.values().sum::<u64>()
     );
@@ -956,7 +979,10 @@ fn native_differential() {
     }
     // An `@nightly` entry is rare enough that only the nightly case count is
     // sure to hit it; smaller runs do not call it stale.
-    let nightly_size = states >= NIGHTLY_STATES && random >= NIGHTLY_RANDOM;
+    let run_size = RunSize {
+        nightly: states >= NIGHTLY_STATES && random >= NIGHTLY_RANDOM,
+        directed: directed_states >= DEFAULT_DIRECTED_STATES,
+    };
     // A filter that selects nothing would pass while checking nothing (a
     // misspelt id, or a reproducer past the case-count bounds).
     if (only.is_some() || exact.is_some()) && stats.cases == 0 {
@@ -966,7 +992,7 @@ fn native_differential() {
     }
     if only.is_none() && exact.is_none() {
         for (i, e) in baseline.iter().enumerate() {
-            if !used[i] && !e.host_dependent && (nightly_size || !e.nightly) {
+            if !used[i] && staleness_checked(e, run_size) {
                 failures.push(format!(
                     "baseline.txt:{}: {} {} {} no longer reproduces; remove it (and close the issue if fixed)",
                     e.line, e.isa, e.mnemonic, e.issue
@@ -1126,4 +1152,54 @@ fn an_mte_tag_difference_is_only_the_tag_nibble() {
     )));
     // Not a register value (a vector or `mem` difference).
     assert!(!mte_tag_only(&diff("buf+0x0..0x4: 00", "01")));
+}
+
+#[cfg(test)]
+mod baseline_rules {
+    use super::*;
+
+    fn entry(directed: bool, nightly: bool, host_dependent: bool) -> BaselineEntry {
+        BaselineEntry {
+            line: 1,
+            isa: "x86_64".into(),
+            mnemonic: "LEA".into(),
+            fields: vec!["RSI".into()],
+            issue: "#1".into(),
+            nightly,
+            host_dependent,
+            directed,
+        }
+    }
+
+    /// A row a directed case found is not called stale by a run without
+    /// the directed cases (FISSION_NATIVE_DIFF_DIRECTED_STATES=0 or fewer
+    /// states than the default), and is by a run with them.
+    #[test]
+    fn directed_rows_are_stale_only_when_directed_cases_ran() {
+        let full = RunSize {
+            nightly: false,
+            directed: true,
+        };
+        let without = RunSize {
+            nightly: false,
+            directed: false,
+        };
+        assert!(staleness_checked(&entry(true, false, false), full));
+        assert!(!staleness_checked(&entry(true, false, false), without));
+        assert!(staleness_checked(&entry(false, false, false), without));
+        assert!(!staleness_checked(&entry(false, true, false), full));
+        assert!(!staleness_checked(&entry(false, false, true), full));
+    }
+
+    /// A row a directed case found names the fields it differs in: a `*`
+    /// would hide a different defect of the same instruction.
+    #[test]
+    fn directed_rows_name_their_fields() {
+        let wide: Vec<String> = load_baseline()
+            .iter()
+            .filter(|e| e.directed && e.fields.iter().any(|f| f == "*"))
+            .map(|e| format!("baseline.txt:{} {} {}", e.line, e.isa, e.mnemonic))
+            .collect();
+        assert!(wide.is_empty(), "directed rows with `*`: {wide:?}");
+    }
 }
