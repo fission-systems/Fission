@@ -48,6 +48,10 @@ jobs:
         run: cargo nextest run --locked --no-tests=fail -p fission-dynamic --features interactive_runtime --test linux_debug_launch
       - name: Windows live debugger
         if: runner.os == 'Windows'
+        # Not the default PowerShell: it goes on past a failing native
+        # command, and the step took the last command's status, so a failing
+        # fission-dynamic run was hidden by a passing CLI run after it.
+        shell: bash
         run: |
           cargo nextest run --locked --no-tests=fail -p fission-dynamic --features windows_native_debugger -E 'test(windows_native_backend_)'
           cargo nextest run --locked --no-tests=fail -p fission-cli --features windows_native_debugger --test debug_session_cli -E 'test(windows_native_)'

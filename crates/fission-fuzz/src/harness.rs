@@ -207,7 +207,8 @@ impl Default for HarnessOptions {
 }
 
 /// Candidates for the function harness's return address: high, page
-/// aligned, and checked against the page map before use.
+/// aligned, and checked against the guest's pointer width and its page map
+/// before use.
 const SENTINEL_CANDIDATES: [u64; 3] = [0x0000_7FF0_F155_0000, 0x0000_0000_F155_0000, 0x0F15_5000];
 
 impl Harness {
@@ -290,8 +291,10 @@ impl Harness {
             emu.state.page_map.unmap_region(base + capacity, PAGE);
             input_end = base + capacity;
             input_capacity = capacity as usize;
+            let pointer_bits = u32::from(emu.arch.pointer_size).min(8) * 8;
             sentinel = SENTINEL_CANDIDATES
                 .into_iter()
+                .filter(|&a| pointer_bits == 64 || a >> pointer_bits == 0)
                 .find(|&a| !emu.state.page_map.is_mapped(a))
                 .context("no unmapped address left for the return sentinel")?;
         }
