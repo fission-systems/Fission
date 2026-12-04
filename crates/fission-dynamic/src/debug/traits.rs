@@ -90,6 +90,9 @@ pub trait ExecutionBackend: Send {
     /// Only a stop for a signal on its way to the target leaves one pending;
     /// the debugger's own breakpoint and step traps, and stops that are not a
     /// delivery (a job-control group stop), never do.
+    ///
+    /// On Windows the value is the code of the target's own exception, which
+    /// the next resume passes back to it unhandled.
     fn pending_signal(&self) -> Option<u32> {
         None
     }

@@ -148,6 +148,10 @@ pub struct WindowsDebugger {
     /// `poll_event` (notably `DBG_EXCEPTION_NOT_HANDLED` for first-chance
     /// exceptions).
     pub(crate) pending_continue_status: Option<NTSTATUS>,
+    /// The code of the last exception of the target's own that was reported.
+    /// It is still owed to the target while `pending_continue_status` passes
+    /// it back unhandled; see `pending_signal`.
+    pub(crate) last_target_exception: Option<u32>,
     /// Active hardware breakpoints: address → DR slot index (0-3).
     pub(crate) hw_breakpoints: std::collections::BTreeMap<u64, u8>,
     /// A step off a breakpoint whose single-step exception has not arrived.
@@ -171,6 +175,7 @@ impl WindowsDebugger {
             decoder,
             is_wow64: None,
             pending_continue_status: None,
+            last_target_exception: None,
             hw_breakpoints: std::collections::BTreeMap::new(),
             step_off: None,
             last_stop: None,
@@ -634,6 +639,7 @@ impl WindowsDebugger {
                         self.state.status = DebugStatus::Suspended;
                     }
                     let status = DBG_EXCEPTION_NOT_HANDLED;
+                    self.last_target_exception = Some(code_raw);
                     self.state.last_event = Some(format!(
                         "Exception 0x{:08x} at 0x{:016x} ({})",
                         code_raw,
@@ -1314,6 +1320,33 @@ impl ExecutionBackend for WindowsDebugger {
 
     fn get_state(&self) -> crate::debug::types::DebugState {
         self.state.clone()
+    }
+
+    /// The target's own exception the next resume or detach passes back to
+    /// it unhandled, by its code. Breakpoint and single-step traps are the
+    /// debugger's and are never owed (see `process_debug_event`).
+    fn pending_signal(&self) -> Option<u32> {
+        if self.pending_continue_status == Some(DBG_EXCEPTION_NOT_HANDLED) {
+            self.last_target_exception
+        } else {
+            None
+        }
+    }
+
+    /// Resume the pending exception as handled (`DBG_CONTINUE`) instead of
+    /// passing it to the target's handlers. The thread then resumes at its
+    /// context: a fault's instruction runs again unless the caller moved the
+    /// program counter or fixed its cause first, and at second chance the
+    /// process no longer ends with the exception.
+    fn discard_pending_signal(&mut self) -> FissionResult<Option<u32>> {
+        if self.state.attached_pid.is_none() {
+            return Err(FissionError::debug("Not attached"));
+        }
+        let pending = self.pending_signal();
+        if pending.is_some() {
+            self.pending_continue_status = Some(DBG_CONTINUE);
+        }
+        Ok(pending)
     }
 
     /// The last reported event's label while the target is stopped on it.
