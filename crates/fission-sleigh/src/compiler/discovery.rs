@@ -76,6 +76,33 @@ pub fn generated_root_for_arch(arch: &str) -> PathBuf {
 /// ([`compiled_sla_from_source`]). An entry without a digest (Ghidra's `Toy`)
 /// has no compiled form.
 pub fn packaged_sla_for_entry_spec(entry_spec: &Path) -> Result<Option<PathBuf>> {
+    match sla_identity_for_entry_spec(entry_spec)? {
+        None => Ok(None),
+        Some(SlaIdentity::CheckedIn(path)) => Ok(Some(path)),
+        Some(SlaIdentity::Pinned { digest }) => {
+            let stem = entry_id_from_path(entry_spec)?;
+            let arch = infer_arch_from_entry_spec(entry_spec)?;
+            compiled_sla_from_source(&sleigh_specs_root(), entry_spec, &arch, &stem, &digest)
+                .map(Some)
+        }
+    }
+}
+
+/// What determines an entry's `.sla` image, found without compiling or
+/// reading it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SlaIdentity {
+    /// A spec root built before ADR 0022: the image is this file.
+    CheckedIn(PathBuf),
+    /// The image is compiled from source and accepted only if its element
+    /// stream has this SHA-256 (lowercase hex, from `compiled.sha256`), so the
+    /// digest alone fixes what the image decodes to.
+    Pinned { digest: String },
+}
+
+/// The [`SlaIdentity`] of `entry_spec` under the resolved spec root, or `None`
+/// when the entry has no compiled form. Reads no image and compiles nothing.
+pub fn sla_identity_for_entry_spec(entry_spec: &Path) -> Result<Option<SlaIdentity>> {
     let stem = entry_id_from_path(entry_spec)?;
     let arch = infer_arch_from_entry_spec(entry_spec)?;
     let root = sleigh_specs_root();
@@ -84,25 +111,25 @@ pub fn packaged_sla_for_entry_spec(entry_spec: &Path) -> Result<Option<PathBuf>>
         .join(&arch)
         .join(format!("{stem}.sla"));
     if checked_in.is_file() {
-        return Ok(Some(checked_in));
+        return Ok(Some(SlaIdentity::CheckedIn(checked_in)));
     }
-    let Some(digest) = pinned_stream_digest(&root, &arch, &stem)? else {
-        return Ok(None);
-    };
-    compiled_sla_from_source(&root, entry_spec, &arch, &stem, &digest).map(Some)
+    Ok(pinned_stream_digest(&root, &arch, &stem)?.map(|digest| SlaIdentity::Pinned { digest }))
 }
 
 /// Same as [`packaged_sla_for_entry_spec`], but required for production lift frontends.
 pub fn require_packaged_sla_for_entry_spec(entry_spec: &Path) -> Result<PathBuf> {
-    packaged_sla_for_entry_spec(entry_spec)?.ok_or_else(|| {
-        let root = sleigh_specs_root();
-        anyhow!(
-            "missing compiled .sla for {}: no digest for it in {} and no {}",
-            entry_spec.display(),
-            root.join(fission_sleigh_specs::DIGEST_MANIFEST).display(),
-            sleigh_compiled_root().display()
-        )
-    })
+    packaged_sla_for_entry_spec(entry_spec)?.ok_or_else(|| missing_compiled_sla(entry_spec))
+}
+
+/// The error for an entry that has no compiled form.
+pub(crate) fn missing_compiled_sla(entry_spec: &Path) -> anyhow::Error {
+    let root = sleigh_specs_root();
+    anyhow!(
+        "missing compiled .sla for {}: no digest for it in {} and no {}",
+        entry_spec.display(),
+        root.join(fission_sleigh_specs::DIGEST_MANIFEST).display(),
+        sleigh_compiled_root().display()
+    )
 }
 
 /// [`require_packaged_sla_for_entry_spec`] for `languages/<arch>/<entry_id>.slaspec`
@@ -165,15 +192,33 @@ pub fn compiled_language_entries() -> Result<Vec<(String, String)>> {
 /// The digest pinned for `<arch>/<stem>` in `root`'s `compiled.sha256`;
 /// `None` when the root has no manifest or the entry is not in it.
 fn pinned_stream_digest(root: &Path, arch: &str, stem: &str) -> Result<Option<String>> {
+    type Digests = std::sync::Arc<BTreeMap<String, String>>;
+    // Parsed once per root and process: every frontend and register-map lookup
+    // asks, and the file does not change under a running process.
+    static PARSED: std::sync::Mutex<BTreeMap<PathBuf, Option<Digests>>> =
+        std::sync::Mutex::new(BTreeMap::new());
+    if let Some(parsed) = PARSED.lock().unwrap_or_else(|e| e.into_inner()).get(root) {
+        return Ok(parsed
+            .as_ref()
+            .and_then(|digests| digests.get(&format!("{arch}/{stem}")).cloned()));
+    }
     let path = root.join(fission_sleigh_specs::DIGEST_MANIFEST);
-    let text = match fs::read_to_string(&path) {
-        Ok(text) => text,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+    let parsed = match fs::read_to_string(&path) {
+        Ok(text) => Some(std::sync::Arc::new(
+            fission_sleigh_specs::parse_digest_manifest(&text)
+                .map_err(|e| anyhow!("{}: {e}", path.display()))?,
+        )),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
         Err(e) => return Err(e).with_context(|| format!("read {}", path.display())),
     };
-    let mut digests = fission_sleigh_specs::parse_digest_manifest(&text)
-        .map_err(|e| anyhow!("{}: {e}", path.display()))?;
-    Ok(digests.remove(&format!("{arch}/{stem}")))
+    let digest = parsed
+        .as_ref()
+        .and_then(|digests| digests.get(&format!("{arch}/{stem}")).cloned());
+    PARSED
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(root.to_path_buf(), parsed);
+    Ok(digest)
 }
 
 /// Compiled images resolved in this process, by entry spec path.
