@@ -2309,6 +2309,11 @@ impl Emulator {
         had
     }
 
+    /// Whether the run loop stops at `address`.
+    pub fn has_breakpoint(&self, address: u64) -> bool {
+        self.breakpoints.contains(&address)
+    }
+
     pub fn clear_all_breakpoints(&mut self) {
         if !self.breakpoints.is_empty() {
             self.breakpoints.clear();
@@ -2631,13 +2636,28 @@ impl Emulator {
         }
         self.ttd_last_snapshot_inst = self.inst_count;
         let regs = self.register_state();
-        let deltas: Vec<fission_ttd::MemoryDelta> = self
+        let (deltas, shadow_deltas) = self.take_traced_writes();
+        self.ttd
+            .record_step_with_memory(self.inst_count, regs, 0, deltas, shadow_deltas);
+        tracing::trace!(
+            "TTD: recorded step {} at PC=0x{:X}",
+            self.inst_count,
+            self.pc
+        );
+    }
+
+    /// The memory and shadow writes traced since the last snapshot, as the
+    /// deltas a snapshot records; the trace is emptied.
+    fn take_traced_writes(
+        &mut self,
+    ) -> (Vec<fission_ttd::MemoryDelta>, Vec<fission_ttd::ShadowDelta>) {
+        let deltas = self
             .state
             .trace_mem_writes
             .iter()
             .map(|(addr, old, new)| fission_ttd::MemoryDelta::new(*addr, old.clone(), new.clone()))
             .collect();
-        let shadow_deltas: Vec<fission_ttd::ShadowDelta> = self
+        let shadow_deltas = self
             .state
             .trace_shadow_writes
             .iter()
@@ -2650,16 +2670,32 @@ impl Emulator {
                 },
             )
             .collect();
-        self.ttd
-            .record_step_with_memory(self.inst_count, regs, 0, deltas, shadow_deltas);
         self.state.trace_mem_writes.clear();
         self.state.trace_mem_reads.clear();
         self.state.trace_shadow_writes.clear();
-        tracing::trace!(
-            "TTD: recorded step {} at PC=0x{:X}",
-            self.inst_count,
-            self.pc
-        );
+        (deltas, shadow_deltas)
+    }
+
+    /// Commit a change made to the machine by hand -- a debugger writing a
+    /// register or memory -- to the recorded timeline.
+    ///
+    /// [`Self::ttd_discard_future`] alone is not enough: a seek back restores
+    /// the nearest snapshot at or before the target and re-executes from it,
+    /// and that snapshot was taken before the change. A debugger that set
+    /// up a call (arguments, stack, program counter) and stepped once found
+    /// `back-step` replaying from the unchanged launch state -- another
+    /// program counter, another stack. This records the changed machine at
+    /// the current step (see `TTDRecorder::record_change_at`), so the replay
+    /// starts from what actually ran. Does nothing when not recording.
+    pub fn ttd_commit_hand_change(&mut self) {
+        if !self.ttd.is_recording() {
+            return;
+        }
+        let regs = self.register_state();
+        let (deltas, shadow_deltas) = self.take_traced_writes();
+        self.ttd
+            .record_change_at(self.inst_count, regs, 0, deltas, shadow_deltas);
+        self.ttd_last_snapshot_inst = self.inst_count;
     }
 
     /// Seek the TTD timeline to a given instruction step index.
