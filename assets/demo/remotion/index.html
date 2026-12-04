@@ -23,7 +23,7 @@
     
     
       
-        <title>README demo video - Fission</title>
+        <title>README demo videos - Fission</title>
       
     
     
@@ -74,7 +74,7 @@
     <div data-md-component="skip">
       
         
-        <a href="#readme-demo-video" class="md-skip">
+        <a href="#readme-demo-videos" class="md-skip">
           Skip to content
         </a>
       
@@ -108,7 +108,7 @@
         <div class="md-header__topic" data-md-component="header-topic">
           <span class="md-ellipsis">
             
-              README demo video
+              README demo videos
             
           </span>
         </div>
@@ -1488,10 +1488,21 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
-  <a href="#nothing-in-the-video-is-made-up" class="md-nav__link">
+  <a href="#nothing-in-the-videos-is-made-up" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Nothing in the video is made up
+        Nothing in the videos is made up
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#the-agent-demo" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        The agent demo
       
     </span>
   </a>
@@ -1529,18 +1540,26 @@
   
 
 
-<h1 id="readme-demo-video">README demo video<a class="headerlink" href="#readme-demo-video" title="Permanent link">&para;</a></h1>
-<p>Source of <a href="../fission-demo.gif"><code>../fission-demo.gif</code></a> and
-<a href="../fission-demo.mp4"><code>../fission-demo.mp4</code></a>, made with
-<a href="https://www.remotion.dev/">Remotion</a>.</p>
+<h1 id="readme-demo-videos">README demo videos<a class="headerlink" href="#readme-demo-videos" title="Permanent link">&para;</a></h1>
+<p>Source of the two demo videos, made with <a href="https://www.remotion.dev/">Remotion</a>:</p>
+<ul>
+<li><a href="../fission-demo.gif"><code>../fission-demo.gif</code></a> /
+  <a href="../fission-demo.mp4"><code>.mp4</code></a>: the CLI on a small sample (composition
+  <code>FissionDemo</code>, captured by <a href="capture.sh"><code>capture.sh</code></a>).</li>
+<li><a href="../fission-agent-demo.gif"><code>../fission-agent-demo.gif</code></a> /
+  <a href="../fission-agent-demo.mp4"><code>.mp4</code></a>: Claude Code cracking a small crackme
+  through <code>fission_cli mcp</code> (composition <code>AgentDemo</code>, captured by
+  <a href="capture-agent.sh"><code>capture-agent.sh</code></a>); see
+  <a href="#the-agent-demo">the agent demo</a> below.</li>
+</ul>
 <p>This folder is a dev tool only. It is not part of the Cargo workspace, ships in
 no release artifact, and adds no dependency to Fission. Its npm packages are
 pinned to exact versions in <code>package.json</code>; <code>node_modules/</code> and the lockfile
 stay out of git. Remotion is free to use for individuals and small teams;
 see <a href="https://www.remotion.dev/license">its license</a> before using it elsewhere.</p>
-<h2 id="nothing-in-the-video-is-made-up">Nothing in the video is made up<a class="headerlink" href="#nothing-in-the-video-is-made-up" title="Permanent link">&para;</a></h2>
-<p>The video never contains hand-written terminal output.
-<a href="capture.sh"><code>capture.sh</code></a> runs every command the video shows against
+<h2 id="nothing-in-the-videos-is-made-up">Nothing in the videos is made up<a class="headerlink" href="#nothing-in-the-videos-is-made-up" title="Permanent link">&para;</a></h2>
+<p>Neither video contains hand-written terminal output.
+<a href="capture.sh"><code>capture.sh</code></a> runs every command the README demo shows against
 <a href="../inventory.c"><code>../inventory.c</code></a> (built by <a href="../build.sh"><code>../build.sh</code></a>) and
 saves, for each step, the exact command line (<code>&lt;step&gt;.cmd</code>) and everything it
 printed, stdout and stderr (<code>&lt;step&gt;.out</code>), under <code>public/captures/</code>. The
@@ -1549,18 +1568,46 @@ composition types the <code>.cmd</code> and prints the <code>.out</code> verbati
 The verdict badge in the last step is parsed from the captured <code>verify</code> line.
 <code>public/captures/PROVENANCE.txt</code> records the CLI version, the commit and the
 sample's hash.</p>
-<p>The sample is only decompiled and emulated by Fission; it is never executed on
-the host.</p>
+<p>The inventory sample is only decompiled and emulated by Fission; it is never
+executed on the host.</p>
+<h2 id="the-agent-demo">The agent demo<a class="headerlink" href="#the-agent-demo" title="Permanent link">&para;</a></h2>
+<p><a href="capture-agent.sh"><code>capture-agent.sh</code></a> runs one real Claude Code session
+(<code>claude -p</code>) in an empty directory that holds only
+<a href="../crackme"><code>../crackme</code></a>, built from <a href="../crackme.c"><code>../crackme.c</code></a> and
+committed so the addresses in the video reproduce. The agent gets the five
+tools of <code>fission_cli mcp</code>, plus a Bash tool allowed to run only <code>python3</code> and
+<code>run-linux</code>, a wrapper the script writes that runs a Linux x86-64 program in a
+throwaway <code>ubuntu:24.04</code> <code>linux/amd64</code> docker container. It has no file tools,
+no source and none of this machine's settings, plugins or other MCP servers.</p>
+<p>The script saves the prompt (<code>public/agent/prompt.txt</code>) and the conversation
+from the <code>stream-json</code> output (<code>public/agent/session.jsonl</code>): every assistant
+message, tool call and tool result, unchanged, plus the turn count, duration
+and cost. It leaves out the stream's account and machine metadata (rate limits,
+local paths, session ids). The composition (<a href="src/agent.tsx"><code>src/agent.tsx</code></a>,
+<a href="src/session.ts"><code>src/session.ts</code></a>) replays that file: its length follows the
+session, the tool results are shown as returned (a decompile result as its
+<code>data[0].code</code>, a function list as the rows of its <code>data[]</code>), and the footer
+gives the session's real duration and cost, since the replay is slower. The
+badge under the answer restates the last <code>run-linux</code> call and its output. The
+only other things it adds are emphasis: the function the agent decompiled next is
+tinted in the list, and code lines holding a number the agent later passed to
+<code>python3</code> are tinted in the decompiled code.</p>
+<p>A new capture is a new session, so the agent's steps and words can differ from
+the committed ones; commit the new <code>public/agent/</code> with the re-rendered video.</p>
 <h2 id="re-render">Re-render<a class="headerlink" href="#re-render" title="Permanent link">&para;</a></h2>
-<p>From this folder, with node, ffmpeg, zig and jq installed:</p>
+<p>From this folder, with node, ffmpeg, zig and jq installed (and, for the agent
+demo, a signed-in <code>claude</code> and docker):</p>
 <div class="language-bash highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a>cargo<span class="w"> </span>build<span class="w"> </span>--profile<span class="w"> </span>quick-release<span class="w"> </span>-p<span class="w"> </span>fission-cli<span class="w">   </span><span class="c1"># from the repo root</span>
 </span><span id="__span-0-2"><a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a>./capture.sh<span class="w">                                         </span><span class="c1"># or ./capture.sh path/to/fission_cli</span>
-</span><span id="__span-0-3"><a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a>npm<span class="w"> </span>install
-</span><span id="__span-0-4"><a id="__codelineno-0-4" name="__codelineno-0-4" href="#__codelineno-0-4"></a>./render.sh
+</span><span id="__span-0-3"><a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a>./capture-agent.sh<span class="w">                                   </span><span class="c1"># FISSION_DEMO_MODEL picks the model</span>
+</span><span id="__span-0-4"><a id="__codelineno-0-4" name="__codelineno-0-4" href="#__codelineno-0-4"></a>npm<span class="w"> </span>install
+</span><span id="__span-0-5"><a id="__codelineno-0-5" name="__codelineno-0-5" href="#__codelineno-0-5"></a>./render.sh<span class="w">                                          </span><span class="c1"># README demo</span>
+</span><span id="__span-0-6"><a id="__codelineno-0-6" name="__codelineno-0-6" href="#__codelineno-0-6"></a>./render.sh<span class="w"> </span>agent<span class="w">                                    </span><span class="c1"># agent demo</span>
 </span></code></pre></div>
-<p><code>npm run studio</code> opens the composition in Remotion Studio for editing. Scene
-lengths are in <a href="src/Root.tsx"><code>src/Root.tsx</code></a>; the scenes are in
-<a href="src/scenes.tsx"><code>src/scenes.tsx</code></a>. Commit the new captures together with the
+<p><code>npm run studio</code> opens the compositions in Remotion Studio for editing. The
+README demo's scene lengths are in <a href="src/Root.tsx"><code>src/Root.tsx</code></a> and its
+scenes in <a href="src/scenes.tsx"><code>src/scenes.tsx</code></a>; the agent demo's pacing is in
+<a href="src/session.ts"><code>src/session.ts</code></a>. Commit the new captures together with the
 re-rendered GIF and MP4, so the repository always holds the output the video
 shows.</p>
 

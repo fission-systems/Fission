@@ -1944,7 +1944,11 @@ signals:</p>
 <li><code>timeout</code> (instruction budget spent), which is counted;</li>
 <li><code>emulator_stop</code> (an HLE-unsupported syscall or an internal limit), which
   is counted with its reason. It says the emulator could not continue, not
-  that the guest is wrong.</li>
+  that the guest is wrong. A run that called a function the HLE does not
+  model is one too, whatever it did next: the HLE answered the call with a
+  synthetic 0, and a crash or hang after that may be the answer's doing
+  (MEASURED on a fixture: a store through the 0 was a reproduced
+  <code>memory_fault</code> before this rule).</li>
 </ul>
 <p>Crashes are deduplicated by <code>(kind, pc)</code>. For each new one the report
 records:</p>
@@ -2556,9 +2560,19 @@ with and without <code>--features fuzz</code>, same tree):</p>
   branch-target blocks only.</p>
 </li>
 <li><strong>HLE coverage of real programs.</strong> A whole-program harness stops at the
-  first syscall the HLE does not model (<code>emulator_stop</code>, counted and never a
-  finding). The report's stop count, with the first reason, makes that
-  visible.</li>
+  first syscall or call the HLE does not model (<code>emulator_stop</code>, counted and
+  never a finding). The report's stop count, with the reason, makes that
+  visible. MEASURED on 42 programs from a Linux distribution, 2,000 execs
+  each:</li>
+<li>25 busybox applets and a Go program, all static, ran with no stops.</li>
+<li>Every dynamically linked glibc tool (16) stopped at startup, before
+    reading input.<ul>
+<li>15 stopped on a libc data object (<code>program_invocation_name</code>, <code>stderr</code>,
+  <code>stdout</code>, <code>optind</code>). Until the emulator stopped there, these were false
+  <code>memory_fault</code> crashes.</li>
+<li>1 stopped on unmodelled calls; it was a timeout before this rule.</li>
+</ul>
+</li>
 <li><strong>Default feature.</strong> Whether <code>fuzz</code> becomes default is the owner's call,
   once the size numbers are in.</li>
 </ul>

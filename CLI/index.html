@@ -3150,6 +3150,12 @@ by block-edge coverage. Design: <code>docs/proposals/2026-12-04-fission-fuzz.md<
   signal (<code>fatal_signal</code>) or an <code>undecodable_instruction</code>. Each is minimized
   (<code>--minimize-execs</code>) and replayed; <code>reproduced</code> says whether the minimized
   input crashes the same way.</li>
+<li>An emulator stop is a run the emulator could not carry on faithfully: an
+  unimplemented operation or syscall, or a call to a function the HLE does
+  not model. The emulator answers such a call with a synthetic 0, so a run
+  that made one is a stop naming the calls, whatever it did next; a crash
+  or hang after it is never reported as a finding. <code>emulator_stops</code> counts
+  them by reason.</li>
 <li>A timeout is the instruction budget <code>--max-inst</code>, never wall-clock time.
   With one <code>--seed</code>, every field but <code>timing</code> is the same on every run.</li>
 <li><code>--feedback none</code> (mutate the seeds only) and <code>--feedback random</code> (uniform
@@ -3161,7 +3167,7 @@ by block-edge coverage. Design: <code>docs/proposals/2026-12-04-fission-fuzz.md<
 <p>The JSON (<code>schema</code> <code>fission.fuzz.v1</code>) has <code>execs</code>, <code>coverage</code> (<code>edges</code>
 reached), <code>corpus</code>, <code>crashes</code> (each with <code>kind</code>, <code>pc</code>, <code>found_at_exec</code>,
 <code>input</code>, <code>minimized</code>, <code>fault</code>, <code>pc_trace</code>, <code>registers</code>, <code>stack</code>),
-<code>timeouts</code>, <code>budget</code> and <code>timing</code>. With <code>--out DIR</code> the corpus, every crash's
+<code>timeouts</code>, <code>emulator_stops</code>, <code>budget</code> and <code>timing</code>. With <code>--out DIR</code> the corpus, every crash's
 input and minimized input, and <code>report.json</code> are written there. The emulator
 runs the binary's code, so use this only on binaries you may run.</p>
 <h2 id="quotient-command">Quotient Command<a class="headerlink" href="#quotient-command" title="Permanent link">&para;</a></h2>
