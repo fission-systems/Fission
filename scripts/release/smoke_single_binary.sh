@@ -21,13 +21,14 @@ REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 CLI_SRC="$(cd "$(dirname "${CLI_SRC}")" && pwd)/$(basename "${CLI_SRC}")"
 test -x "${CLI_SRC}" || { echo "single-binary: not an executable: ${CLI_SRC}" >&2; exit 2; }
 
-# x86-64 ELF, x86-64 PE, x86 PE, AArch64 ELF (a small one and a static one).
+# x86-64 ELF, x86-64 PE, x86 PE, an AArch64 executable and an AArch64
+# shared object. Small enough that both runs of all five take a few minutes.
 FIXTURES=(
   crates/fission-dir/testdata/metamorphic_x64_o2.elf
   crates/fission-emulator/testdata/x64_mingw_control_flow.exe
   crates/fission-emulator/testdata/x86_mingw_control_flow.exe
   crates/fission-dir/testdata/metamorphic_aarch64_o2.elf
-  crates/fission-emulator/testdata/aarch64_control_flow.elf
+  crates/fission-sleigh/testdata/a64_csel_select.so
 )
 
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/fission-single-binary.XXXXXX")"
