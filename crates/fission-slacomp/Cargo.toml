@@ -1,6 +1,6 @@
 [package]
 name = "fission-slacomp"
-version = "0.6.0"
+version = "0.7.0"
 edition = "2021"
 authors = ["Fission Dev Team"]
 description = "Build-time SLEIGH compiler (.slaspec -> .sla) for Fission's checked-in specs"
