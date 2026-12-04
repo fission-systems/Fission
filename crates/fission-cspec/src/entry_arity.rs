@@ -338,6 +338,8 @@ fn is_dead_epilogue_restore(
     true
 }
 
+/// Infer how many entry integer parameter registers the function uses, or `None` when
+/// none are confirmed or the register model declares no integer parameter registers.
 pub fn infer_entry_register_param_arity(
     pcode: &PcodeFunction,
     namer: &RegisterNamer,

@@ -68,6 +68,7 @@ pub type SlaRegisterMap = HashMap<String, (u64, u32)>;
 pub enum CspecPentry {
     /// `<pentry><register name="RDI"/></pentry>` — a named hardware register.
     Register {
+        /// Register name as written in the `.cspec`, e.g. `"RDI"`.
         name: String,
         /// Optional `metatype` from parent `<pentry>` (e.g. `"float"`). None means any.
         metatype: Option<String>,
@@ -81,6 +82,7 @@ pub enum CspecPentry {
         group: Option<usize>,
     },
     /// `<pentry><addr space="stack" offset="8"/></pentry>` — a stack slot.
+    /// Byte offset of the stack slot.
     Stack { offset: i64 },
     /// Register pieces of an output located in the join space.
     OutputJoin { register_names: Vec<String> },
@@ -160,6 +162,7 @@ impl CspecDocument {
 /// A resolved prototype — register names have been translated to REGISTER-space offsets.
 #[derive(Debug, Clone)]
 pub struct ResolvedPrototype {
+    /// Prototype name, e.g. `"__stdcall"`, `"__cdecl"`, `"MSABI"`.
     pub name: String,
     /// Ordered integer (non-float) parameter register offsets, in REGISTER space.
     pub int_param_offsets: Vec<u64>,
@@ -204,7 +207,9 @@ pub struct ResolvedPrototype {
 /// A fully resolved `.cspec` document: register names → REGISTER-space offsets.
 #[derive(Debug, Clone)]
 pub struct ResolvedCspec {
+    /// Stack pointer offset in REGISTER space, when known.
     pub stack_pointer_offset: Option<u64>,
+    /// The default calling convention prototype, when resolved.
     pub default_proto: Option<ResolvedPrototype>,
     /// Carried through unchanged from the raw `CspecDocument` -- target
     /// symbol names need no register resolution.
