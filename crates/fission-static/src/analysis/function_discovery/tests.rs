@@ -1240,9 +1240,10 @@ fn arm_words(words: &[u32]) -> Vec<u8> {
 const ARM_PLT_STUB: [u32; 3] = [0xe28f_c600, 0xe28c_ca01, 0xe5bc_f004];
 const ARM_MOV_R0_5: u32 = 0xe3a0_0005;
 
-/// A synthetic ARM ELF image with three runs in `.plt` at 0x10000:
+/// A synthetic ARM ELF image with four runs in `.plt` at 0x10000:
 /// a PLT stub for `puts`; a wrapper that sets `r0` and then jumps through
-/// `system`'s slot; and a stub whose slot carries no import relocation.
+/// `system`'s slot; a stub whose slot carries no import relocation; and a
+/// Thumb entry into a stub for `free`.
 fn arm_plt_shell(entry_point: u64) -> fission_loader::LoadedBinary {
     let mut words = Vec::new();
     words.extend(ARM_PLT_STUB); // 0x10000 -> slot 0x1100c
@@ -1251,6 +1252,9 @@ fn arm_plt_shell(entry_point: u64) -> fission_loader::LoadedBinary {
     words.extend(ARM_PLT_STUB); // 0x10014 -> slot 0x11020
     words.extend([0, 0, 0, 0]); // 0x10020..0x10030
     words.extend(ARM_PLT_STUB); // 0x10030 -> slot 0x1103c (no relocation)
+    words.push(0); // 0x1003c
+    words.push(0x46c0_4778); // 0x10040: Thumb `bx pc; nop`, into ARM at 0x10044
+    words.extend(ARM_PLT_STUB); // 0x10044 -> slot 0x11050
     let mut bytes = arm_words(&words);
     bytes.resize(0x100, 0);
     LoadedBinaryBuilder::new("arm-plt.bin".to_string(), DataBuffer::Heap(bytes))
@@ -1279,6 +1283,7 @@ fn arm_plt_shell(entry_point: u64) -> fission_loader::LoadedBinary {
         })
         .add_iat_symbol(0x1100c, "puts".to_string())
         .add_iat_symbol(0x11020, "system".to_string())
+        .add_iat_symbol(0x11050, "free".to_string())
         .build()
         .expect("synthetic ARM binary")
 }
@@ -1334,6 +1339,22 @@ fn an_arm_plt_stub_in_a_thumb_image_is_found_in_arm_mode() {
     assert!(super::thumb::image_executes_thumb(&binary));
     assert_eq!(import_thunk_slot_at(&binary, 0x10000), Some(0x1100c));
     assert_eq!(import_thunk_slot_at(&binary, 0x10010), None);
+}
+
+/// A Thumb tail call cannot change mode, so a Thumb-2 image's PLT puts
+/// `bx pc; nop` before an ARM stub. The constant jump is followed into the
+/// stub, in either image mode.
+#[test]
+fn a_thumb_entry_into_an_arm_plt_stub_is_a_thunk_through_its_slot() {
+    let _guard = sleigh_runtime_discovery_lock();
+    for entry_point in [0x10000, 0x10001] {
+        let binary = arm_plt_shell(entry_point);
+        assert_eq!(
+            import_thunk_slot_at(&binary, 0x10040),
+            Some(0x11050),
+            "entry {entry_point:#x}"
+        );
+    }
 }
 
 /// `-fno-plt` code calls through the GOT directly, so a function can end in

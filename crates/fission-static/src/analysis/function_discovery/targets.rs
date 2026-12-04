@@ -296,17 +296,53 @@ pub(super) fn import_thunk_slot(
     if binary.iat_symbols.is_empty() {
         return None;
     }
-    let mut contexts = vec![decode_context_for_address(binary, frontend, address, None)];
-    for mode in [false, true] {
-        let context = frontend.isa_mode_override(mode);
-        if context.is_some() && !contexts.contains(&context) {
-            contexts.push(context);
+    let contexts = |at: u64| {
+        let mut contexts = vec![decode_context_for_address(binary, frontend, at, None)];
+        for mode in [false, true] {
+            let context = frontend.isa_mode_override(mode);
+            if context.is_some() && !contexts.contains(&context) {
+                contexts.push(context);
+            }
+        }
+        contexts
+    };
+    for context in contexts(address) {
+        let run = import_thunk_slot_in(
+            binary,
+            frontend,
+            abi,
+            address,
+            context,
+            MAX_IMPORT_THUNK_INSTRUCTIONS,
+            decodes,
+        );
+        match run {
+            Some(ThunkRun::Slot(slot)) => return Some((slot, context)),
+            // A Thumb PLT entry is `bx pc; nop` into the ARM stub after it:
+            // the run continues where the constant jump lands, in whichever
+            // mode makes it a thunk, within the same instruction budget.
+            Some(ThunkRun::Jump { target, used }) if target != address => {
+                let budget = MAX_IMPORT_THUNK_INSTRUCTIONS - used;
+                for next in contexts(target) {
+                    if let Some(ThunkRun::Slot(slot)) =
+                        import_thunk_slot_in(binary, frontend, abi, target, next, budget, decodes)
+                    {
+                        return Some((slot, context));
+                    }
+                }
+            }
+            _ => {}
         }
     }
-    contexts.into_iter().find_map(|context| {
-        import_thunk_slot_in(binary, frontend, abi, address, context, decodes)
-            .map(|slot| (slot, context))
-    })
+    None
+}
+
+/// How a run that may be a thunk ends.
+enum ThunkRun {
+    /// An indirect branch through this import slot.
+    Slot(u64),
+    /// An indirect branch to a constant address, after `used` instructions.
+    Jump { target: u64, used: usize },
 }
 
 fn import_thunk_slot_in(
@@ -315,8 +351,9 @@ fn import_thunk_slot_in(
     abi: &ThunkAbi,
     address: u64,
     context: Option<PackedContextOverride>,
+    budget: usize,
     decodes: &DecodeCache,
-) -> Option<u64> {
+) -> Option<ThunkRun> {
     let mut values = ValueState::default();
     let mut vsa = ValueSetAnalyzer::new();
     // Varnodes holding (a constant-masked copy of) an import slot's contents.
@@ -326,7 +363,7 @@ fn import_thunk_slot_in(
     // counter (which the convention lists as preserved) as the jump itself.
     let mut preserved_writes: Vec<VarnodeKey> = Vec::new();
     let mut pc = address;
-    for _ in 0..MAX_IMPORT_THUNK_INSTRUCTIONS {
+    for used in 1..=budget {
         let bytes = binary.view_bytes(pc, 16)?;
         let (ops, length) = decodes.lift_one(frontend, bytes, pc, context)?;
         let mut user_op = false;
@@ -334,17 +371,29 @@ fn import_thunk_slot_in(
             match op.opcode {
                 PcodeOpcode::BranchInd => {
                     let target = op.inputs.first()?;
-                    let slot = if is_memory_varnode(target) {
-                        Some(target.offset)
-                    } else {
-                        slot_contents.get(&VarnodeKey::from(target)).copied()
-                    }?;
                     let target_key = VarnodeKey::from(target);
                     if preserved_writes.iter().any(|key| *key != target_key) {
                         return None;
                     }
-                    let slot = normalize_target(binary, slot);
-                    return binary.iat_symbols.contains_key(&slot).then_some(slot);
+                    let slot = if is_memory_varnode(target) {
+                        Some(target.offset)
+                    } else {
+                        slot_contents.get(&target_key).copied()
+                    };
+                    return match (slot, values.get_value(target)) {
+                        (Some(slot), _) => {
+                            let slot = normalize_target(binary, slot);
+                            binary
+                                .iat_symbols
+                                .contains_key(&slot)
+                                .then_some(ThunkRun::Slot(slot))
+                        }
+                        (None, AbstractValue::Constant(target)) => Some(ThunkRun::Jump {
+                            target: normalize_target(binary, target),
+                            used,
+                        }),
+                        _ => None,
+                    };
                 }
                 // A direct jump to the slot's own address: where a loader
                 // gives an import a synthetic address and patches the jump
@@ -354,7 +403,10 @@ fn import_thunk_slot_in(
                         && op.inputs.first().is_some_and(is_memory_varnode) =>
                 {
                     let target = normalize_target(binary, op.inputs[0].offset);
-                    return binary.iat_symbols.contains_key(&target).then_some(target);
+                    return binary
+                        .iat_symbols
+                        .contains_key(&target)
+                        .then_some(ThunkRun::Slot(target));
                 }
                 PcodeOpcode::Store
                 | PcodeOpcode::Call
