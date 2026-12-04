@@ -50,7 +50,9 @@
 //! (`fission-midend-prehir`, `vsa/value_facts/tests.rs`); this driver is
 //! checked against the concrete interpreter in `ssa_test_support`.
 
-use fission_midend_core::ir::{NirScalarSsa, SsaOpSite, SsaUseSite, SsaValueId};
+use fission_midend_core::ir::{
+    NirScalarSsa, SSA_ENTRY_PREDECESSOR, SsaOpSite, SsaUseSite, SsaValueId,
+};
 use fission_midend_prehir::vsa::value_facts::{Domains, ValueFacts};
 use fission_pcode_ir::{PcodeFunction, PcodeOp, PcodeOpcode, Varnode};
 
@@ -179,21 +181,24 @@ pub(in crate::midend) fn compute_ssa_value_facts(
                     continue;
                 };
                 let bits = old.bits();
-                // The entry block is also entered from outside the function,
-                // with whatever the caller left in the storage. The SSA gives
-                // its phis operands for the CFG predecessors only.
+                // The caller edge into entry block 0 carries whatever the
+                // caller left in the storage (`ValueFacts::top`), whether
+                // represented explicitly as `SSA_ENTRY_PREDECESSOR` or
+                // entered directly into block 0.
                 let mut incoming = if block == 0 {
                     ValueFacts::top(bits)
                 } else {
                     ValueFacts::bottom(bits)
                 };
                 for operand in &phi.operands {
-                    let arriving =
-                        if availability.held_at_exit(operand.predecessor as usize, operand.value) {
-                            facts[operand.value.0 as usize].unwrap_or_else(|| ValueFacts::top(bits))
-                        } else {
-                            ValueFacts::top(bits)
-                        };
+                    let arriving = if operand.predecessor == SSA_ENTRY_PREDECESSOR {
+                        ValueFacts::top(bits)
+                    } else if availability.held_at_exit(operand.predecessor as usize, operand.value)
+                    {
+                        facts[operand.value.0 as usize].unwrap_or_else(|| ValueFacts::top(bits))
+                    } else {
+                        ValueFacts::top(bits)
+                    };
                     incoming = incoming.join(&arriving);
                 }
                 let mut next = old.join(&incoming);

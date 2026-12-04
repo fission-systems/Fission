@@ -96,7 +96,9 @@ pub(crate) fn ignored_flags_for(command: &str) -> &'static [IgnoredFlag] {
     match command {
         "decomp" => DECOMP_LOCAL,
         "inventory" => INVENTORY_LOCAL,
-        "script" | "sandbox" | "verify" | "call" | "quotient" | "evidence" => NON_ONESHOT_WITH_DB,
+        "script" | "sandbox" | "verify" | "call" | "quotient" | "evidence" | "fid" => {
+            NON_ONESHOT_WITH_DB
+        }
         "db" => DB,
         "debug" => DEBUG,
         "debug session" | "resources" | "schema" | "skill" | "languages" | "api" => RAW_LOAD_ONLY,

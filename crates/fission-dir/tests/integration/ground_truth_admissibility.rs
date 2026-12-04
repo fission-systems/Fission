@@ -3,10 +3,10 @@
 
 use fission_dir::report::VerifyOutcome;
 use fission_dir::{
-    AdmissibleCase, ConstraintKind, EmulatorHarness, EscapedFramePointer, FoundationIdentity,
-    FrameExclusionJustification, Grounding, InitialStateDomain, MachineFlow, RunPlan,
-    TerminationKind, WitnessKind, call_sites, check_admissible_case, check_ground_truth_report,
-    decompile_one,
+    AdmissibleCase, BUDGET_STOP_RUNS, ConstraintKind, EmulatorHarness, EscapedFramePointer,
+    FoundationIdentity, FrameExclusionJustification, Grounding, InitialStateDomain, MachineFlow,
+    RunPlan, TerminationKind, WitnessKind, call_sites, check_admissible_case,
+    check_ground_truth_report, decompile_one,
 };
 use fission_loader::loader::{FunctionInfo, LoadedBinary};
 use fission_midend_core::ir::{
@@ -973,6 +973,111 @@ fn modeled_calls_stay_synthetic_and_unmodeled_calls_report_skipped_denominator()
     assert!(!unmodeled.unresolved_effects.is_empty());
 }
 
+/// A suite whose every run exhausts the emulator's step budget stops after
+/// [`BUDGET_STOP_RUNS`] runs and says so; one whose runs finish runs every
+/// planned run.
+#[test]
+fn a_suite_that_only_exhausts_budgets_stops_early_and_reports_it() {
+    let path = fixture();
+    let binary = LoadedBinary::from_file(&path).expect("load fixture");
+    let start_addr = symbol_address(&binary, "_start");
+    let mut harness = EmulatorHarness::build(&path, Some(5_000)).expect("harness");
+    let fake_hir = make_hir(
+        "_start",
+        Vec::new(),
+        Vec::new(),
+        int_ty(32, true),
+        vec![HirStmt::Return(
+            Some(HirExpr::Const(0, int_ty(32, true))),
+            Default::default(),
+        )],
+    );
+    let grounding = leaf_grounding(&path, start_addr, BTreeMap::new());
+    let planned = 4 * BUDGET_STOP_RUNS;
+    let report = check_ground_truth_report(
+        &mut harness,
+        start_addr,
+        &PreHirFunction::default(),
+        &fake_hir,
+        &RunPlan {
+            runs: planned,
+            ..RunPlan::default()
+        },
+        &grounding,
+    );
+    let d = &report.denominators;
+    assert!(
+        matches!(&report.outcome, VerifyOutcome::Inconclusive { reason } if reason.contains("stopped early")),
+        "a suite that never finishes a run is inconclusive and says it stopped: {:?}",
+        report.outcome
+    );
+    assert_eq!(d.attempted_runs, BUDGET_STOP_RUNS, "{d:?}");
+    assert_eq!(d.unknown_runs, BUDGET_STOP_RUNS, "{d:?}");
+    assert_eq!(d.budget_stopped_runs, planned - BUDGET_STOP_RUNS, "{d:?}");
+    assert_eq!(d.consistency_error(), None);
+    assert!(
+        report
+            .unresolved_effects
+            .iter()
+            .any(|e| e.description.contains("not attempted")),
+        "the report must say runs were not attempted: {:?}",
+        report.unresolved_effects
+    );
+    assert_denominators_consistent(&report);
+
+    // Control: a plan no longer than the stop threshold runs every run.
+    let short = check_ground_truth_report(
+        &mut harness,
+        start_addr,
+        &PreHirFunction::default(),
+        &fake_hir,
+        &RunPlan {
+            runs: BUDGET_STOP_RUNS,
+            ..RunPlan::default()
+        },
+        &grounding,
+    );
+    assert_eq!(short.denominators.attempted_runs, BUDGET_STOP_RUNS);
+    assert_eq!(short.denominators.budget_stopped_runs, 0);
+    assert_denominators_consistent(&short);
+
+    // Control: runs that finish are all attempted and checked.
+    // 89 f8    mov eax, edi
+    // c3       ret
+    let id_elf = build_x86_64_elf("budget_stop_identity", &[0x89, 0xf8, 0xc3]);
+    let id_grounding = leaf_grounding(&id_elf.path, TEST_CODE_VADDR, BTreeMap::new());
+    let mut id_harness = EmulatorHarness::build(&id_elf.path, Some(50_000)).expect("harness");
+    let id_hir = make_hir(
+        "identity",
+        vec![binding("param_1", int_ty(32, true))],
+        Vec::new(),
+        int_ty(32, true),
+        vec![HirStmt::Return(
+            Some(HirExpr::Var("param_1".to_string())),
+            Default::default(),
+        )],
+    );
+    let id_report = check_ground_truth_report(
+        &mut id_harness,
+        TEST_CODE_VADDR,
+        &to_prehir(&id_hir),
+        &id_hir,
+        &RunPlan {
+            runs: planned,
+            ..RunPlan::default()
+        },
+        &id_grounding,
+    );
+    assert!(
+        matches!(id_report.outcome, VerifyOutcome::Equivalent { .. }),
+        "{:?}",
+        id_report.outcome
+    );
+    assert_eq!(id_report.denominators.attempted_runs, planned);
+    assert_eq!(id_report.denominators.budget_stopped_runs, 0);
+    assert_denominators_consistent(&id_report);
+}
+
 /// 7. Termination / fault mismatch:
 /// Non-terminating loop (`HitBudget`) and integer divide-by-zero vs. returning HIR.
 /// Neither is agreement; neither is a sound counterexample either.
@@ -1277,6 +1382,13 @@ fn assert_denominators_consistent(report: &fission_dir::GroundTruthReport) {
     );
     assert!(d.unjustified_frame_runs <= d.unknown_runs, "{d:?}");
     assert!(d.attempted_runs <= d.planned_runs, "{d:?}");
+    if d.budget_stopped_runs > 0 {
+        assert_eq!(
+            d.attempted_runs + d.budget_stopped_runs,
+            d.planned_runs,
+            "{d:?}"
+        );
+    }
 }
 
 fn aggregate_ty(size: u32) -> NirType {

@@ -84,6 +84,9 @@ fn merge_resource_usage_stats(target: &mut NirBuildStats, other: &NirBuildStats)
         resource_condition_recovery_subcalls_peak,
         resource_sese_region_proof_calls_peak,
         resource_varnode_lowering_work_peak,
+        resource_nir_build_work_peak,
+        resource_normalize_work_peak,
+        resource_render_work_peak,
     );
     merge_additive_fields!(
         target,

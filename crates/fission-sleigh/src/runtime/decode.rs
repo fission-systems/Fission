@@ -143,6 +143,7 @@ impl RuntimeSleighFrontend {
             }
             RuntimeFrontendStatus::ExecutableCandidate => engine::decode_and_lift_with_details(
                 &self.entry,
+                self.engine,
                 self.compiled.as_ref().ok_or_else(|| {
                     anyhow!("missing compiled frontend for {}", self.entry.entry_id)
                 })?,
@@ -203,6 +204,7 @@ impl RuntimeSleighFrontend {
                 match reads {
                     Some(reads) => engine::decode_instruction_and_lift_tracked(
                         &self.entry,
+                        self.engine,
                         compiled,
                         bytes,
                         address,
@@ -211,6 +213,7 @@ impl RuntimeSleighFrontend {
                     ),
                     None => engine::decode_instruction_and_lift_with_details(
                         &self.entry,
+                        self.engine,
                         compiled,
                         bytes,
                         address,
@@ -853,6 +856,7 @@ impl RuntimeSleighFrontend {
             }
             RuntimeFrontendStatus::ExecutableCandidate => engine::decode_instruction_with_context(
                 &self.entry,
+                self.engine,
                 self.compiled.as_ref().ok_or_else(|| {
                     anyhow!("missing compiled frontend for {}", self.entry.entry_id)
                 })?,
@@ -904,6 +908,7 @@ impl RuntimeSleighFrontend {
             }
             RuntimeFrontendStatus::ExecutableCandidate => engine::decode_instruction_no_pcode(
                 &self.entry,
+                self.engine,
                 self.compiled.as_ref().ok_or_else(|| {
                     anyhow!("missing compiled frontend for {}", self.entry.entry_id)
                 })?,
@@ -1072,6 +1077,7 @@ impl RuntimeSleighFrontend {
             }
             RuntimeFrontendStatus::ExecutableCandidate => engine::decode_instruction(
                 &self.entry,
+                self.engine,
                 self.compiled.as_ref().ok_or_else(|| {
                     anyhow!("missing compiled frontend for {}", self.entry.entry_id)
                 })?,
@@ -1085,6 +1091,31 @@ impl RuntimeSleighFrontend {
 #[cfg(test)]
 mod decode_context_merge_tests {
     use super::*;
+
+    /// The engine is resolved when the frontend is built. Looking it up in
+    /// the registry on every decode walked a string-keyed map and compared
+    /// three strings per instruction, a measurable share of a decode sweep.
+    #[test]
+    fn decoding_does_not_consult_the_registry() {
+        let frontend = RuntimeSleighFrontend::new_for_language("x86-64").unwrap();
+        let lookups = || registry::VARIANT_LOOKUPS.with(std::cell::Cell::get);
+        let before = lookups();
+        // push rbp; mov rbp, rsp; ret
+        let bytes = [0x55, 0x48, 0x89, 0xe5, 0xc3];
+        frontend.decode_and_lift(&bytes, 0x1000).unwrap();
+        frontend
+            .decode_instruction_with_context_override(&bytes, 0x1000, None)
+            .unwrap();
+        frontend
+            .decode_single_no_pcode(&bytes, 0x1000, None)
+            .unwrap();
+        frontend.decode_window(&bytes, 0x1000, 3).unwrap();
+        frontend.decode_window_no_pcode(&bytes, 0x1000, 3).unwrap();
+        frontend
+            .decode_instruction_and_lift_with_context_override(&bytes, 0x1000, None)
+            .unwrap();
+        assert_eq!(lookups(), before);
+    }
 
     #[test]
     fn no_pcode_read_prefix_replays_the_same_instruction_at_the_same_address() {

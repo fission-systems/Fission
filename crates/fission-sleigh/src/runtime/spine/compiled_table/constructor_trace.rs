@@ -35,6 +35,7 @@ impl ConstructorIndex {
         let mut by_pattern = HashMap::new();
         for (name, table) in &compiled.subtables {
             for (index, c) in table.constructors.iter().enumerate() {
+                let Ok(c) = c else { continue };
                 let key = ConstructorKey {
                     table: name.clone(),
                     index,
@@ -131,12 +132,7 @@ fn leaf_constructor_index(
             .constructors_by_sla_id
             .get(&leaf.constructor_id)
             .copied()
-            .or_else(|| {
-                table
-                    .constructors
-                    .iter()
-                    .position(|c| c.constructor_id == leaf.constructor_id)
-            })
+            .or_else(|| table.constructors.position_of_constructor_id(leaf.constructor_id))
     } else {
         Some(leaf.constructor_index)
     }

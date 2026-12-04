@@ -1321,7 +1321,7 @@ mod tests {
             match_trace: spine::RuntimeMatchTrace {
                 root_bucket: "test".into(),
                 probes: spine::RuntimeMatchProbes::default(),
-                leaf_constructor_indexes: Vec::new(),
+                leaf_constructor_indexes: Default::default(),
                 matched_leaf_pattern: None,
             },
             replaced_wrapper_patterns: Vec::new(),

@@ -37,7 +37,7 @@ pub fn discover_functions_with_runtime(binary: &mut LoadedBinary) -> FunctionDis
         call_targets,
         jump_targets,
         jump_edges,
-        coverage_decodes,
+        decodes,
     } = scan_executable_sections(binary, &frontend);
 
     report.decoded_instruction_count = total_decoded;
@@ -91,7 +91,7 @@ pub fn discover_functions_with_runtime(binary: &mut LoadedBinary) -> FunctionDis
                 &empty_known,
                 &mut local_cache,
                 Some(&all_references),
-                Some(&coverage_decodes),
+                &decodes,
             );
             if valid { Some(addr) } else { None }
         })
@@ -128,10 +128,11 @@ pub fn discover_functions_with_runtime(binary: &mut LoadedBinary) -> FunctionDis
                 &known_function_addresses,
                 &mut local_cache,
                 Some(&all_references),
-                Some(&coverage_decodes),
+                &decodes,
             );
             (valid_routine
-                || terminal_import_thunk_target(binary, &frontend, seed.address).is_some())
+                || terminal_import_thunk_target(binary, &frontend, seed.address, &decodes)
+                    .is_some())
             .then(|| seed.clone())
         })
         .collect();
@@ -145,9 +146,8 @@ pub fn discover_functions_with_runtime(binary: &mut LoadedBinary) -> FunctionDis
         &frontend,
         &coverage_seeds,
         &executable_ranges,
-        &coverage_decodes,
+        &decodes,
     );
-    drop(coverage_decodes);
 
     let mut all_known = known_function_addresses;
     all_known.extend(candidates.iter().copied());
@@ -158,6 +158,7 @@ pub fn discover_functions_with_runtime(binary: &mut LoadedBinary) -> FunctionDis
         &executable_ranges,
         &all_known,
         Some(&all_references),
+        &decodes,
     );
     all_references.extend(data_starts.iter().map(|start| start.address));
     let mut data_refs: Vec<u64> = Vec::with_capacity(data_starts.len());
@@ -173,7 +174,7 @@ pub fn discover_functions_with_runtime(binary: &mut LoadedBinary) -> FunctionDis
     if discovery_diag_enabled() {
         eprintln!("SCANNER_STATS: data_refs={}", data_refs.len());
     }
-    coverage.add_function_starts(binary, &frontend, &data_refs, &executable_ranges);
+    coverage.add_function_starts(binary, &frontend, &data_refs, &executable_ranges, &decodes);
     candidates.extend(data_refs.clone());
     scan_inferred.extend(data_refs.iter().copied());
     all_known.extend(data_refs.clone());
@@ -211,7 +212,13 @@ pub fn discover_functions_with_runtime(binary: &mut LoadedBinary) -> FunctionDis
     if discovery_diag_enabled() {
         eprintln!("SCANNER_STATS: msvc_eh_funcinfo={}", eh_funcinfo_hits.len());
     }
-    coverage.add_function_starts(binary, &frontend, &eh_funcinfo_hits, &executable_ranges);
+    coverage.add_function_starts(
+        binary,
+        &frontend,
+        &eh_funcinfo_hits,
+        &executable_ranges,
+        &decodes,
+    );
     candidates.extend(eh_funcinfo_hits.clone());
     all_known.extend(eh_funcinfo_hits);
 
@@ -234,7 +241,13 @@ pub fn discover_functions_with_runtime(binary: &mut LoadedBinary) -> FunctionDis
     if discovery_diag_enabled() {
         eprintln!("SCANNER_STATS: load_config={}", load_config_hits.len());
     }
-    coverage.add_function_starts(binary, &frontend, &load_config_hits, &executable_ranges);
+    coverage.add_function_starts(
+        binary,
+        &frontend,
+        &load_config_hits,
+        &executable_ranges,
+        &decodes,
+    );
     candidates.extend(load_config_hits.clone());
     all_known.extend(load_config_hits);
 
@@ -246,6 +259,7 @@ pub fn discover_functions_with_runtime(binary: &mut LoadedBinary) -> FunctionDis
         &all_known,
         &coverage,
         Some(&all_references),
+        &decodes,
     );
     // The pattern scan has already excluded starts covered by decoded instructions.
     // Record any alternate mode (Thumb) before registering the new starts.
@@ -259,7 +273,7 @@ pub fn discover_functions_with_runtime(binary: &mut LoadedBinary) -> FunctionDis
     if discovery_diag_enabled() {
         eprintln!("SCANNER_STATS: xml_hits={}", xml_hits.len());
     }
-    coverage.add_function_starts(binary, &frontend, &xml_hits, &executable_ranges);
+    coverage.add_function_starts(binary, &frontend, &xml_hits, &executable_ranges, &decodes);
     candidates.extend(xml_hits.clone());
     scan_inferred.extend(xml_hits.iter().copied());
     all_known.extend(xml_hits.clone());
@@ -272,11 +286,18 @@ pub fn discover_functions_with_runtime(binary: &mut LoadedBinary) -> FunctionDis
             &all_known,
             &coverage,
             &all_references,
+            &decodes,
         );
         if discovery_diag_enabled() {
             eprintln!("SCANNER_STATS: tail_calls={}", tail_call_targets.len());
         }
-        coverage.add_function_starts(binary, &frontend, &tail_call_targets, &executable_ranges);
+        coverage.add_function_starts(
+            binary,
+            &frontend,
+            &tail_call_targets,
+            &executable_ranges,
+            &decodes,
+        );
         candidates.extend(tail_call_targets.iter().copied());
         scan_inferred.extend(tail_call_targets.iter().copied());
         all_known.extend(tail_call_targets);
@@ -304,7 +325,7 @@ pub fn discover_functions_with_runtime(binary: &mut LoadedBinary) -> FunctionDis
     if !accepted.is_empty() {
         for address in accepted {
             let seed = valid_symbol_seed_by_address.get(&address);
-            let thunk_target = terminal_import_thunk_target(binary, &frontend, address);
+            let thunk_target = terminal_import_thunk_target(binary, &frontend, address, &decodes);
             let import_identity = thunk_target
                 .and_then(|target| binary.iat_symbols.get(&target))
                 .map(|name| split_import_identity(name));
@@ -344,8 +365,13 @@ pub fn discover_functions_with_runtime(binary: &mut LoadedBinary) -> FunctionDis
         binary.rebuild_function_indices();
     }
 
+    report.decode_count = decodes.decode_count();
     if discovery_diag_enabled() {
         eprintln!("DISCOVERY_DIAG: tail_stage={:?}", tail_start.elapsed());
+        eprintln!(
+            "DISCOVERY_DIAG: decodes={} swept={}",
+            report.decode_count, report.decoded_instruction_count
+        );
     }
     report
 }

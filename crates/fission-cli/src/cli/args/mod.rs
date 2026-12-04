@@ -1,6 +1,7 @@
 //! Common CLI argument parsing utilities
 
 mod decomp;
+mod fuzz;
 pub(crate) mod ignored_flags;
 mod inventory;
 mod legacy;
@@ -8,6 +9,9 @@ mod oneshot;
 mod work_limit;
 
 pub use decomp::DecompArgs;
+pub use fuzz::FuzzArgs;
+#[cfg(feature = "fuzz")]
+pub use fuzz::FuzzFeedbackArg;
 pub use inventory::{InventoryArgs, InventoryCommand};
 pub use legacy::{LegacyCliArgs, LegacyInvocationKind, ParsedOneShotArgs, normalize_legacy};
 pub use oneshot::OneShotArgs;
@@ -77,6 +81,10 @@ pub enum ParsedInvocation {
     Quotient(QuotientArgs),
     /// Import runtime traces and explain what they say about a function
     Evidence(EvidenceArgs),
+    /// Build FID databases from the user's own libraries
+    Fid(FidArgs),
+    /// Coverage-guided fuzzing in the emulator
+    Fuzz(FuzzArgs),
 }
 
 /// `fission_cli call`: run one function of the binary in the emulator, from
@@ -155,6 +163,46 @@ pub enum EvidenceCommand {
         /// Evidence file to read
         #[arg(long, value_name = "FILE")]
         store: PathBuf,
+    },
+}
+
+/// `fission_cli fid`: FID (Function ID) databases of the user's own.
+#[derive(Args, Debug, Clone, PartialEq, Eq)]
+pub struct FidArgs {
+    #[command(subcommand)]
+    pub command: FidCommand,
+
+    /// Output in JSON format
+    #[arg(short, long, global = true)]
+    pub json: bool,
+}
+
+#[derive(Subcommand, Debug, Clone, PartialEq, Eq)]
+pub enum FidCommand {
+    /// Build a FID database from static libraries, objects or unstripped binaries
+    #[command(
+        long_about = "Build a FID database from static libraries, relocatable objects or unstripped executables and shared objects.\n\nEvery function a symbol table names is hashed the way `identify` hashes a function, and written as `<stem>.fn.fpk`, `.lib.fpk`, `.rel.fpk` and `.dom.fpk` in the output directory. `--signature-path <DIR>` then makes `identify` and `decomp` use it. An `ar` archive (`.a`, `.lib`) contributes each object member. A call between two recorded functions becomes a relation, resolved by symbol name across all inputs as a linker would.\n\nFID matches the code a binary contains, so it names functions of a library that was statically linked into it; a dynamically linked program calls its libraries instead and holds nothing of theirs to match. Build from the same library build the program was linked with: a different compiler, version or optimisation level changes the hashes. Nothing is executed.",
+        after_help = "Examples:\n  fission_cli fid build /usr/lib/x86_64-linux-gnu/libc.a -o sigs --name glibc-2.41 --library glibc --version 2.41\n  fission_cli --signature-path sigs identify ./static_app --json"
+    )]
+    Build {
+        /// Static libraries (`.a`), objects (`.o`) or unstripped binaries
+        #[arg(required = true)]
+        inputs: Vec<PathBuf>,
+        /// Directory to write the database into (created if missing)
+        #[arg(short = 'o', long = "output", value_name = "DIR")]
+        output: PathBuf,
+        /// File stem of the database files; defaults to the first input's
+        #[arg(long, value_name = "STEM")]
+        name: Option<String>,
+        /// Library name a match reports (`library_family`); defaults to the stem
+        #[arg(long, value_name = "NAME")]
+        library: Option<String>,
+        /// Library version recorded in the database
+        #[arg(long, value_name = "VERSION", default_value = "")]
+        version: String,
+        /// Replace database files that already exist under this stem
+        #[arg(long)]
+        force: bool,
     },
 }
 
@@ -537,6 +585,8 @@ enum CliCommand {
     Xrefs(XrefsArgs),
     /// Call graph (caller/callee relationships from xref analysis)
     Callgraph(CallgraphArgs),
+    /// Source-to-sink call leads with per-call-site argument provenance
+    Leads(LeadsArgs),
     /// Identify functions against bundled Ghidra FID (Function ID) signature databases
     Identify(IdentifyArgs),
     /// List the types (classes, structs, enums) the loader recovered from metadata
@@ -595,6 +645,10 @@ Exit codes under `--contract v1`: 0 ok, 1 failed, 2 usage, 3 input, 4 partial (o
     Quotient(QuotientArgs),
     /// Import runtime traces and explain indirect targets with their provenance
     Evidence(EvidenceArgs),
+    /// Build FID (Function ID) databases from your own libraries
+    Fid(FidArgs),
+    /// Fuzz a function or program in the emulator, guided by edge coverage
+    Fuzz(FuzzArgs),
     /// Print the agent usage guide (SKILL.md) built into this binary
     #[command(
         long_about = "Print the usage guide an AI agent should read before driving this CLI: the --contract v1 envelope, exit codes, the command sequence, and the traps measured on this build.\n\nThe text is compiled into the binary, so it always matches the version you are running."
@@ -802,6 +856,27 @@ pub struct VerifyArgs {
     /// Symbolic tier: ask the solver whether each return path is reachable
     #[arg(long)]
     pub check_reachability: bool,
+
+    /// Measure the verifier instead of the decompiler: for every tier that
+    /// calls a function equivalent, re-run it on deliberately broken copies
+    /// of the printed tree and report how many it catches (`mutation` in the
+    /// JSON; a kill table on stderr for a batch). Costs one tier run per
+    /// mutant.
+    #[arg(long)]
+    pub mutate: bool,
+
+    /// With `--mutate`: mutants per operator per function, spread evenly
+    /// over the body
+    #[arg(long, default_value_t = 2, requires = "mutate")]
+    pub mutate_sites: usize,
+
+    /// Check the oracle, not the decompiler: run each function's lifted
+    /// p-code on the emulator and on an independent small interpreter from
+    /// the same state, and compare the registers and memory each leaves
+    /// (`oracle_cross` in the JSON; a summary on stderr for a batch). Uses
+    /// `--runs` and `--seed`.
+    #[arg(long)]
+    pub cross_check_oracle: bool,
 
     /// Emit the result as JSON instead of human-readable text
     #[arg(long)]
@@ -1384,6 +1459,47 @@ struct CallgraphArgs {
 
 #[derive(Args, Debug)]
 #[command(
+    long_about = "List calls to dangerous sink imports (system, popen, exec*, strcpy, sprintf, memcpy, ...) with where each relevant argument came from -- a string literal, a constant, the caller's parameter N, a call's return value, a local buffer and the calls that filled it, or an explicit unknown -- and follow parameters to their callers, up to input-source imports (recv, read, fgets, getenv, ...).\n\nThe output is a lead list for manual review, never a vulnerability verdict. Argument slots come from the language's calling convention (cspec); budgets end a flow as `truncated`, never silently.",
+    after_help = "Examples:\n  fission_cli leads httpd --json\n  fission_cli leads httpd --source nvram_get --source websGetVar:ret --json\n  fission_cli leads httpd --no-default-sinks --sink doSystemCmd:0 --max-depth 6"
+)]
+struct LeadsArgs {
+    /// Path to the binary file to analyze
+    binary: PathBuf,
+
+    /// Add a sink: `NAME` (argument slot 0) or `NAME:SLOT[,SLOT...]`
+    #[arg(long = "sink", value_name = "NAME[:SLOTS]")]
+    sinks: Vec<String>,
+
+    /// Add a source: `NAME` / `NAME:ret` (taints the return value) or `NAME:outN` (fills the buffer in slot N)
+    #[arg(long = "source", value_name = "NAME[:ret|:outN]")]
+    sources: Vec<String>,
+
+    /// Do not include the built-in sink table
+    #[arg(long)]
+    no_default_sinks: bool,
+
+    /// Do not include the built-in source table
+    #[arg(long)]
+    no_default_sources: bool,
+
+    /// Caller hops followed from a parameter (and call-graph path length)
+    #[arg(long, default_value_t = 4)]
+    max_depth: usize,
+
+    /// Flows reported per sink call site
+    #[arg(long, default_value_t = 16)]
+    max_flows: usize,
+
+    /// Callers followed per hop
+    #[arg(long, default_value_t = 16)]
+    max_callers: usize,
+
+    #[command(flatten)]
+    common: CommonBinaryOutputArgs,
+}
+
+#[derive(Args, Debug)]
+#[command(
     long_about = "Identify functions against bundled Ghidra FID (Function ID) signature databases (`utils/signatures/fid/*.fidbf`).\n\nHashes each function's decoded instructions the same way Ghidra's FID service does (see MessageDigestFidHasher) and looks the hash up. x86-64 only; the specific-hash bonus isn't supported yet, so short functions rarely clear the acceptance threshold on full hash alone -- that's a missed identification, not a wrong one.",
     after_help = "Examples:\n  fission_cli identify app.exe\n  fission_cli identify app.exe --json\n  fission_cli identify app.exe --function 0x140001000"
 )]
@@ -1588,6 +1704,7 @@ pub(crate) const CANONICAL_SUBCOMMANDS: &[&str] = &[
     "patch",
     "xrefs",
     "callgraph",
+    "leads",
     "identify",
     "similar",
     "inventory",
@@ -1603,6 +1720,8 @@ pub(crate) const CANONICAL_SUBCOMMANDS: &[&str] = &[
     "call",
     "quotient",
     "evidence",
+    "fid",
+    "fuzz",
     "types",
     "whatis",
     "api",
@@ -1771,6 +1890,8 @@ fn ignored_flag_warnings(invocation: &ParsedInvocation, used: &GlobalFlagUse) ->
         ParsedInvocation::Call(_) => ("call", "call"),
         ParsedInvocation::Quotient(_) => ("quotient", "quotient"),
         ParsedInvocation::Evidence(_) => ("evidence", "evidence"),
+        ParsedInvocation::Fid(_) => ("fid", "fid build"),
+        ParsedInvocation::Fuzz(_) => ("fuzz", "fuzz"),
         ParsedInvocation::Api(_) => ("api", "api"),
     };
     let local = match invocation {
@@ -1827,6 +1948,7 @@ pub(crate) fn runtime_ignored_flags_for_test(
             "/dev/null",
         ],
         &["explain", "bin", "--addr", "0x1000", "--store", "s.json"],
+        &["build", "lib.a", "-o", "out"],
         &["strlen"],
         &["capabilities"],
     ];
@@ -2050,6 +2172,21 @@ fn normalize_canonical(cli: CliArgs) -> ParsedInvocation {
                     args.verbose = callgraph.common.verbose;
                     args
                 }
+                CliCommand::Leads(leads) => {
+                    let mut args = OneShotArgs::with_binary(leads.binary);
+                    args.leads = Some(crate::cli::oneshot::LeadsOptions {
+                        sinks: leads.sinks,
+                        sources: leads.sources,
+                        no_default_sinks: leads.no_default_sinks,
+                        no_default_sources: leads.no_default_sources,
+                        max_depth: leads.max_depth,
+                        max_flows: leads.max_flows,
+                        max_callers: leads.max_callers,
+                    });
+                    args.json = leads.common.json;
+                    args.verbose = leads.common.verbose;
+                    args
+                }
                 CliCommand::Types(types) => {
                     let mut args = OneShotArgs::with_binary(types.binary);
                     args.lookup = Some(crate::cli::oneshot::LookupQuery::Types {
@@ -2149,6 +2286,8 @@ fn normalize_canonical(cli: CliArgs) -> ParsedInvocation {
                 CliCommand::Call(call) => return ParsedInvocation::Call(call),
                 CliCommand::Quotient(quotient) => return ParsedInvocation::Quotient(quotient),
                 CliCommand::Evidence(evidence) => return ParsedInvocation::Evidence(evidence),
+                CliCommand::Fid(fid) => return ParsedInvocation::Fid(fid),
+                CliCommand::Fuzz(fuzz) => return ParsedInvocation::Fuzz(fuzz),
                 CliCommand::Script(_) => unreachable!("script branch handled above"),
                 CliCommand::Resources(_) => unreachable!("resources branch handled above"),
                 CliCommand::Db(_) => unreachable!("db branch handled above"),
@@ -2213,6 +2352,8 @@ mod tests {
             ParsedInvocation::Api(_) => panic!("expected one-shot canonical parse"),
             ParsedInvocation::Quotient(_) => panic!("expected one-shot canonical parse"),
             ParsedInvocation::Evidence(_) => panic!("expected one-shot canonical parse"),
+            ParsedInvocation::Fid(_) => panic!("expected one-shot canonical parse"),
+            ParsedInvocation::Fuzz(_) => panic!("expected one-shot canonical parse"),
         }
     }
 
@@ -2234,6 +2375,8 @@ mod tests {
             ParsedInvocation::Api(_) => panic!("legacy parser cannot emit api"),
             ParsedInvocation::Quotient(_) => panic!("legacy parser cannot emit quotient"),
             ParsedInvocation::Evidence(_) => panic!("legacy parser cannot emit evidence"),
+            ParsedInvocation::Fid(_) => panic!("legacy parser cannot emit fid"),
+            ParsedInvocation::Fuzz(_) => panic!("legacy parser cannot emit fuzz"),
         }
     }
 

@@ -222,3 +222,84 @@ fn path_sat_eq_var_two_consts_contradiction() {
     let c2 = SymExpr::new_eq(x, SymExpr::new_const(6, 8));
     assert!(!aig_and_sat(&[c1, c2]), "Eq(x,5) ∧ Eq(x,6) must be UNSAT");
 }
+
+/// A path the solver cannot decide is `Undecided`, not `Infeasible`.
+///
+/// `w == 5` over a 128-bit value is satisfiable, but the solver has no
+/// circuit past 64 bits and answers `Unknown`. The manager used to read the
+/// boolean `satisfiable_with_oracle`, which is `false` for `Unknown`, and
+/// filed this reachable path under `unsat`.
+#[test]
+fn path_feasibility_keeps_an_undecided_path_out_of_unsat() {
+    use fission_emulator::sym::PathFeasibility;
+
+    let emu = mini_emu();
+    let ms = emu.state.clone();
+    let mut mgr = SimulationManager::new(emu);
+    let base = SimState::new(0, 0x400000, ms.clone());
+
+    let wide = SymExpr::new_eq(SymExpr::new_var("w", 128), SymExpr::new_const(5, 64));
+    let undecided = base.with_constraint(wide, 1, 0x400010, ms.clone());
+    // The boolean convenience cannot tell this apart from a proof.
+    assert!(!mgr.emu.solver.satisfiable_with_oracle(
+        &undecided.history.constraints,
+        Some(&undecided.machine_state)
+    ));
+    match mgr.path_feasibility(&undecided) {
+        PathFeasibility::Undecided(reason) => {
+            assert!(reason.contains("128"), "reason names the width: {reason}")
+        }
+        other => panic!("a 128-bit constraint must be undecided, got {other:?}"),
+    }
+
+    // Controls: the same entry point still proves and refutes.
+    let feasible =
+        base.with_constraint(SymExpr::Const { val: 1, size: 1 }, 1, 0x400020, ms.clone());
+    assert_eq!(mgr.path_feasibility(&feasible), PathFeasibility::Feasible);
+    let infeasible = base.with_constraint(SymExpr::Const { val: 0, size: 1 }, 1, 0x400030, ms);
+    assert_eq!(
+        mgr.path_feasibility(&infeasible),
+        PathFeasibility::Infeasible
+    );
+}
+
+/// A spent conflict budget is `Undecided`, and the same query without a
+/// budget is proved infeasible -- so the budget, not the formula, made it
+/// undecided.
+#[test]
+fn path_feasibility_reports_a_spent_conflict_budget_as_undecided() {
+    use fission_emulator::sym::PathFeasibility;
+
+    let emu = mini_emu();
+    let ms = emu.state.clone();
+    let mut mgr = SimulationManager::new(emu);
+
+    // 65521 is prime, so no x, y > 1 multiply to it in 16 bits... unless the
+    // product wraps; bound both factors below 256 so it cannot.
+    let x = SymExpr::new_var("x", 16);
+    let y = SymExpr::new_var("y", 16);
+    let constraints = [
+        SymExpr::new_eq(
+            SymExpr::Mul(Box::new(x.clone()), Box::new(y.clone())),
+            SymExpr::new_const(65521, 16),
+        ),
+        SymExpr::new_ult(SymExpr::new_const(1, 16), x.clone()),
+        SymExpr::new_ult(SymExpr::new_const(1, 16), y.clone()),
+        SymExpr::new_ult(x, SymExpr::new_const(256, 16)),
+        SymExpr::new_ult(y, SymExpr::new_const(256, 16)),
+    ];
+    let mut state = SimState::new(0, 0x400000, ms.clone());
+    for constraint in constraints {
+        state = state.with_constraint(constraint, 1, 0x400000, ms.clone());
+    }
+
+    mgr.emu.solver.set_conflict_budget(Some(1));
+    match mgr.path_feasibility(&state) {
+        PathFeasibility::Undecided(reason) => {
+            assert!(reason.contains("ConflictBudget"), "reason: {reason}")
+        }
+        other => panic!("a spent budget must be undecided, got {other:?}"),
+    }
+    mgr.emu.solver.set_conflict_budget(None);
+    assert_eq!(mgr.path_feasibility(&state), PathFeasibility::Infeasible);
+}

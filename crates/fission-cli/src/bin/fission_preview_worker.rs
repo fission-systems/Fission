@@ -35,6 +35,7 @@ fn main() -> io::Result<()> {
             error: Some(format!(
                 "preview worker request exceeded {MAX_WORKER_REQUEST_BYTES} byte limit"
             )),
+            runtime_artifact_failure: None,
         }
     } else {
         match serde_json::from_slice::<PreviewWorkerRequest>(&input) {
@@ -47,6 +48,7 @@ fn main() -> io::Result<()> {
                 build_stats: None,
                 hint_stats: None,
                 error: Some(format!("preview worker request parse failed: {err}")),
+                runtime_artifact_failure: None,
             },
         }
     };

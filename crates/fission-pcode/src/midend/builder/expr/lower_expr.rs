@@ -657,7 +657,9 @@ impl<'a> PreviewBuilder<'a> {
             return PreHirExpr::Var(name.clone());
         }
         let name = format!("tmp_{:x}", vn.offset);
-        PreHirExpr::Var(self.ensure_live_register_binding(&name, vn.size))
+        let name = self.ensure_live_register_binding(&name, vn.size);
+        self.global_entry_read_names.insert(name.clone());
+        PreHirExpr::Var(name)
     }
 
     /// Remember that the printed string literal `literal` stands for the
@@ -1032,6 +1034,7 @@ impl<'a> PreviewBuilder<'a> {
         }
         const VARNODE_REDIRECT_DEPTH_CAP: u32 = 64;
         self.varnode_lowering_work += 1;
+        fission_core::work_budget::charge(fission_core::work_budget::WorkStage::NirBuild, 1);
         let work_limit = self.options.resource_limits.varnode_lowering_work;
         self.resource_usage
             .varnode_lowering_work
@@ -1132,6 +1135,9 @@ impl<'a> PreviewBuilder<'a> {
             None if is_unique_space_id(vn.space_id) => {
                 let name = format!("tmp_{:x}", vn.offset);
                 let name = self.ensure_live_register_binding(&name, vn.size);
+                if self.output_is_mapped_global_memory(vn) {
+                    self.global_entry_read_names.insert(name.clone());
+                }
                 Ok(PreHirExpr::Var(name))
             }
             None if self.options.is_mapped_global(vn.offset) => {

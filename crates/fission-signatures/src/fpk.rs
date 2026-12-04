@@ -47,6 +47,8 @@ const LAYOUT_COLUMNAR: u16 = 1 << 8;
 pub const CODEC_ZLIB: u16 = COMPRESS_ZLIB | LAYOUT_ROW;
 /// What the FID tables use: see [`pack_with`] for why.
 pub const CODEC_ZSTD_COLUMNAR: u16 = COMPRESS_ZSTD | LAYOUT_COLUMNAR;
+/// zstd over row blocks: the text tables queried by name.
+pub const CODEC_ZSTD_ROW: u16 = COMPRESS_ZSTD | LAYOUT_ROW;
 
 /// Separates one column from the next inside a columnar block.
 const COLUMN_SEPARATOR: u8 = 0x1e;
@@ -124,8 +126,31 @@ impl CachedPayloadBlock {
     }
 }
 
+/// Where a reader's bytes live. Every check and every lookup sees the same
+/// `&[u8]`; only the owner differs.
+enum Backing {
+    /// A file on disk: the bundle, an installed pack or a user's database.
+    Mapped(Mmap),
+    /// A pack compiled into the binary.
+    Static(&'static [u8]),
+    /// Bytes handed over by a caller, such as a fuzzer or a test.
+    Owned(Box<[u8]>),
+}
+
+impl std::ops::Deref for Backing {
+    type Target = [u8];
+
+    fn deref(&self) -> &[u8] {
+        match self {
+            Self::Mapped(map) => map,
+            Self::Static(bytes) => bytes,
+            Self::Owned(bytes) => bytes,
+        }
+    }
+}
+
 pub struct FpkReader {
-    map: Mmap,
+    map: Backing,
     blocks: Vec<BlockRef>,
     record_count: u64,
     codec: u16,
@@ -159,6 +184,33 @@ impl FpkReader {
         // SAFETY: the bundle is read-only data shipped alongside the binary.
         // A concurrent writer would be a packaging bug, not a runtime state.
         let map = unsafe { Mmap::map(&file) }.map_err(FpkError::Io)?;
+        Self::from_backing(Backing::Mapped(map))
+    }
+
+    /// A resource that is either a file in a bundle or embedded in the binary.
+    pub fn open_resource(file: &fission_core::resources::ResourceFile) -> Result<Self, FpkError> {
+        match file {
+            fission_core::resources::ResourceFile::File(path) => Self::open(path),
+            fission_core::resources::ResourceFile::Embedded { bytes, .. } => {
+                Self::from_static(bytes)
+            }
+        }
+    }
+
+    /// A pack compiled into the binary, read where it lies.
+    ///
+    /// Held to the same checks as [`FpkReader::open`]: being embedded says
+    /// where the bytes came from, not that they are well formed.
+    pub fn from_static(bytes: &'static [u8]) -> Result<Self, FpkError> {
+        Self::from_backing(Backing::Static(bytes))
+    }
+
+    /// A pack already in memory, owned by the reader.
+    pub fn from_bytes(bytes: impl Into<Box<[u8]>>) -> Result<Self, FpkError> {
+        Self::from_backing(Backing::Owned(bytes.into()))
+    }
+
+    fn from_backing(map: Backing) -> Result<Self, FpkError> {
         if map.len() < HEADER_LEN || &map[0..4] != MAGIC {
             return Err(FpkError::Malformed("bad magic"));
         }
@@ -270,6 +322,11 @@ impl FpkReader {
         Ok(())
     }
 
+    /// The header's `kind` field: what the records are (`1` pipe text).
+    pub fn kind(&self) -> u16 {
+        u16_at(&self.map, 4)
+    }
+
     pub fn record_count(&self) -> u64 {
         self.record_count
     }
@@ -379,6 +436,31 @@ impl FpkReader {
             .map(|row| &block.text[row.clone()])
             .find(|line| line.len() > key.len())
             .map(str::to_owned))
+    }
+
+    /// Every `key|...` record in the block that could hold `key`, in order.
+    ///
+    /// Complete only for a table packed with [`pack_keeping_key_runs`], whose
+    /// runs never cross a block boundary; same search as
+    /// [`FpkReader::first_record_for`].
+    pub fn records_for(&self, key: &str) -> Result<Vec<String>, FpkError> {
+        let Some(index) = self.block_index_for(key) else {
+            return Ok(Vec::new());
+        };
+        let block = self.cached_block_at(index)?;
+        let rows = block.rows();
+        let key_of = |row: &std::ops::Range<usize>| {
+            let line = &block.text[row.clone()];
+            line.split('|').next().unwrap_or(line)
+        };
+        let first = rows.partition_point(|row| key_of(row) < key);
+        Ok(rows[first..]
+            .iter()
+            .take_while(|row| key_of(row) == key)
+            .map(|row| &block.text[row.clone()])
+            .filter(|line| line.len() > key.len())
+            .map(str::to_owned)
+            .collect())
     }
 
     /// Decompressed block `index`, from the cache when it is already there.
@@ -842,6 +924,33 @@ pub fn pack_with_locators(
     sort_field: usize,
     block_target: usize,
 ) -> (Vec<u8>, Vec<Locator>) {
+    pack_grouped(records, kind, codec, sort_field, block_target, false)
+}
+
+/// [`pack_with`] sorted by the first field, never splitting a run of records
+/// that share a key across two blocks.
+///
+/// For tables that hold several records per key -- one per version range, say
+/// -- and are read with [`FpkReader::records_for`], which looks in the one
+/// block that could hold the key. A run longer than `block_target` makes its
+/// block longer instead of spilling into the next.
+pub fn pack_keeping_key_runs(
+    records: &[String],
+    kind: u16,
+    codec: u16,
+    block_target: usize,
+) -> Vec<u8> {
+    pack_grouped(records, kind, codec, 0, block_target, true).0
+}
+
+fn pack_grouped(
+    records: &[String],
+    kind: u16,
+    codec: u16,
+    sort_field: usize,
+    block_target: usize,
+    keep_key_runs: bool,
+) -> (Vec<u8>, Vec<Locator>) {
     use std::io::Write;
 
     let key_of = |line: &str| line.split('|').nth(sort_field).unwrap_or("").to_owned();
@@ -855,7 +964,11 @@ pub fn pack_with_locators(
     let mut current: Vec<&String> = Vec::new();
     let mut size = 0usize;
     for (position, record) in sorted.iter().enumerate() {
-        if size + record.len() + 1 > block_target && !current.is_empty() {
+        let continues_run = keep_key_runs
+            && current
+                .last()
+                .is_some_and(|last| key_of(last) == key_of(record));
+        if size + record.len() + 1 > block_target && !current.is_empty() && !continues_run {
             groups.push(std::mem::take(&mut current));
             size = 0;
         }
@@ -1241,12 +1354,20 @@ mod tests {
     /// written, so every shipped pack must still open.
     #[test]
     fn every_shipped_pack_satisfies_the_layout_checks() {
-        let root = fission_core::PATHS
-            .signatures_base
-            .clone()
-            .expect("the bundled signatures directory is present");
-        let mut stack = vec![root];
+        // A signatures tree on disk (a bundle, or the installed per-user one)
+        // when there is one; the packs compiled in are walked below.
+        let root = fission_core::PATHS.signatures_base.clone();
+        // FID is installed rather than checked in (ADR 0022); walk it too.
+        let fid = fission_core::test_inputs::installed_fid_dir();
+        let mut stack: Vec<_> = root.iter().cloned().collect();
+        if let Some(fid) = fid
+            .as_ref()
+            .filter(|fid| root.as_ref().is_none_or(|root| !fid.starts_with(root)))
+        {
+            stack.push(fid.clone());
+        }
         let mut opened = 0usize;
+        let mut fid_packs = 0usize;
         while let Some(dir) = stack.pop() {
             for entry in std::fs::read_dir(&dir).unwrap().flatten() {
                 let path = entry.path();
@@ -1257,10 +1378,26 @@ mod tests {
                         panic!("{}: {e}", path.display());
                     }
                     opened += 1;
+                    fid_packs += usize::from(fid.as_ref().is_some_and(|f| path.starts_with(f)));
                 }
             }
         }
-        assert!(opened > 200, "only {opened} packs found");
+        if fid.is_some() {
+            assert!(
+                fid_packs > 200,
+                "only {fid_packs} installed FID packs ({opened} on disk)"
+            );
+        }
+        let mut embedded = 0usize;
+        for file in fission_core::resources::embedded_files() {
+            if file.file_name().ends_with(".fpk") {
+                if let Err(e) = FpkReader::open_resource(&file) {
+                    panic!("{}: {e}", file.describe());
+                }
+                embedded += 1;
+            }
+        }
+        assert!(embedded > 10, "only {embedded} embedded packs");
     }
 
     #[test]
@@ -1738,12 +1875,20 @@ mod tests {
     /// would load, or quietly answer fewer lookups, until this fails.
     #[test]
     fn every_shipped_pack_matches_its_digests_and_decodes() {
-        let root = fission_core::PATHS
-            .signatures_base
-            .clone()
-            .expect("the bundled signatures directory is present");
-        let mut stack = vec![root];
+        // A signatures tree on disk (a bundle, or the installed per-user one)
+        // when there is one; the packs compiled in are walked below.
+        let root = fission_core::PATHS.signatures_base.clone();
+        // FID is installed rather than checked in (ADR 0022); walk it too.
+        let fid = fission_core::test_inputs::installed_fid_dir();
+        let mut stack: Vec<_> = root.iter().cloned().collect();
+        if let Some(fid) = fid
+            .as_ref()
+            .filter(|fid| root.as_ref().is_none_or(|root| !fid.starts_with(root)))
+        {
+            stack.push(fid.clone());
+        }
         let mut checked = 0usize;
+        let mut fid_packs = 0usize;
         while let Some(dir) = stack.pop() {
             for entry in std::fs::read_dir(&dir).unwrap().flatten() {
                 let path = entry.path();
@@ -1763,9 +1908,95 @@ mod tests {
                     .read_all()
                     .unwrap_or_else(|e| panic!("{}: {e}", path.display()));
                 checked += 1;
+                fid_packs += usize::from(fid.as_ref().is_some_and(|f| path.starts_with(f)));
             }
         }
-        assert!(checked > 200, "only {checked} packs found");
+        if fid.is_some() {
+            assert!(
+                fid_packs > 200,
+                "only {fid_packs} installed FID packs ({checked} on disk)"
+            );
+        }
+        let mut embedded = 0usize;
+        for file in fission_core::resources::embedded_files() {
+            if !file.file_name().ends_with(".fpk") {
+                continue;
+            }
+            let reader = FpkReader::open_resource(&file)
+                .unwrap_or_else(|e| panic!("{}: {e}", file.describe()));
+            reader
+                .verify_digests()
+                .unwrap_or_else(|e| panic!("{}: {e}", file.describe()));
+            reader
+                .read_all()
+                .unwrap_or_else(|e| panic!("{}: {e}", file.describe()));
+            embedded += 1;
+        }
+        assert!(embedded > 10, "only {embedded} embedded packs");
+    }
+
+    #[test]
+    fn in_memory_readers_answer_like_a_mapped_one_and_are_checked_alike() {
+        let records: Vec<String> = (0..300).map(|i| format!("k{i:03}|v{i}")).collect();
+        let image = super::pack_with(&records, 1, CODEC_ZLIB, 0, 512);
+        let path = write_temp(&image);
+        let mapped = FpkReader::open(&path).unwrap();
+        let leaked: &'static [u8] = Box::leak(image.clone().into_boxed_slice());
+        let embedded = FpkReader::from_static(leaked).unwrap();
+        let owned = FpkReader::from_bytes(image.clone()).unwrap();
+        let all = mapped.read_all().unwrap();
+        assert_eq!(embedded.read_all().unwrap(), all);
+        assert_eq!(owned.read_all().unwrap(), all);
+        for key in ["k000", "k150", "k299", "k300", "a"] {
+            assert_eq!(
+                embedded.block_for(key).unwrap(),
+                mapped.block_for(key).unwrap()
+            );
+        }
+        embedded.verify_digests().unwrap();
+        std::fs::remove_file(&path).ok();
+
+        let mut truncated = image.clone();
+        truncated.truncate(image.len() - 3);
+        assert!(FpkReader::from_bytes(truncated).is_err());
+        assert!(matches!(
+            FpkReader::from_bytes(b"FPK0 not a pack at all".to_vec()),
+            Err(FpkError::Malformed("bad magic"))
+        ));
+    }
+
+    #[test]
+    fn key_runs_stay_in_one_block_and_records_for_returns_them_all() {
+        let mut records: Vec<String> = Vec::new();
+        for key in 0..40 {
+            for version in 0..7 {
+                records.push(format!("k{key:02}|{version}|{}", "x".repeat(20)));
+            }
+        }
+        // A block target far below one run: without run-keeping every run
+        // would straddle blocks.
+        let image = super::pack_keeping_key_runs(&records, 1, CODEC_ZSTD_ROW, 64);
+        let reader = FpkReader::from_bytes(image).unwrap();
+        assert_eq!(reader.block_count(), 40, "one block per run");
+        for key in 0..40 {
+            let found = reader.records_for(&format!("k{key:02}")).unwrap();
+            assert_eq!(found.len(), 7, "k{key:02}");
+            assert!(
+                found
+                    .iter()
+                    .enumerate()
+                    .all(|(v, r)| r.starts_with(&format!("k{key:02}|{v}|")))
+            );
+        }
+        assert!(reader.records_for("k99").unwrap().is_empty());
+        assert!(reader.records_for("a").unwrap().is_empty());
+
+        let split = super::pack_with(&records, 1, CODEC_ZSTD_ROW, 0, 64);
+        let reader = FpkReader::from_bytes(split).unwrap();
+        assert!(
+            (0..40).any(|k| reader.records_for(&format!("k{k:02}")).unwrap().len() != 7),
+            "the plain packer splits runs, which is why the run-keeping one exists"
+        );
     }
 
     #[test]

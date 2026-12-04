@@ -33,7 +33,7 @@ impl ConstructorKey {
         compiled
             .subtables
             .get(&self.table)
-            .and_then(|t| t.constructors.get(self.index))
+            .and_then(|t| t.constructors.get(self.index).ok().flatten())
             .map(|c| c.as_ref())
     }
 }
@@ -43,15 +43,17 @@ pub fn all_constructors(
     compiled: &CompiledFrontend,
 ) -> impl Iterator<Item = (ConstructorKey, &CompiledExecutableConstructor)> {
     compiled.subtables.iter().flat_map(|(name, table)| {
-        table.constructors.iter().enumerate().map(move |(index, c)| {
-            (
-                ConstructorKey {
+        table
+            .constructors
+            .iter()
+            .enumerate()
+            .filter_map(move |(index, c)| {
+                let key = ConstructorKey {
                     table: name.clone(),
                     index,
-                },
-                c.as_ref(),
-            )
-        })
+                };
+                c.ok().map(|c| (key, c.as_ref()))
+            })
     })
 }
 
