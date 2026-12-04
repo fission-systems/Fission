@@ -67,7 +67,7 @@ pub(crate) fn debug_decomp_bundle_json(
     let function_json = serde_json::json!({
         "requested_address": format!("0x{:x}", requested),
         "resolved_address": format!("0x{:x}", resolved),
-        "name": func.name,
+        "name": func.display_name(),
         "size": func.size,
         "function_origin": func.origin,
         "is_import": func.is_import,

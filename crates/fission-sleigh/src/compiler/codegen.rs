@@ -98,7 +98,7 @@ fn render_inventory(compiled: &CompiledFrontend) -> String {
     let all_executables = compiled
         .subtables
         .values()
-        .flat_map(|s| &s.constructors)
+        .flat_map(|s| s.constructors.expect_built())
         .collect::<Vec<_>>();
     let executable_lines = all_executables
         .iter()

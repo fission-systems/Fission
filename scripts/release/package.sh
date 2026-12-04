@@ -11,7 +11,7 @@
 #
 #   fission-<target>/
 #     bin/fission_cli[.exe]
-#     share/fission/{sleigh-specs,signatures,ghidra-data,fission-resources.json}
+#     share/fission/{sleigh-specs,ghidra-data,fission-resources.json}
 #     LICENSE NOTICE README.md
 #
 # `fission-resources.json` names the release the resources were cut from (the
@@ -35,7 +35,9 @@ set -euo pipefail
 # macOS tar would otherwise add AppleDouble `._*` entries for extended attributes.
 export COPYFILE_DISABLE=1
 
-RESOURCE_DIRS=(sleigh-specs signatures ghidra-data)
+# Signatures (patterns, DIE, typeinfo, ordinals) are compiled into the binary
+# and FID is installed per user (ADR 0022), so no `signatures/` ships here.
+RESOURCE_DIRS=(sleigh-specs ghidra-data)
 
 die() {
   echo "package.sh: $*" >&2

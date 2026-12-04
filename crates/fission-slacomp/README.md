@@ -2,8 +2,11 @@
 
 Fission's SLEIGH compiler: a `.slaspec` and its includes to a `.sla` image.
 It is a build-time tool for #1199. The runtime still lifts from the checked-in
-`utils/sleigh-specs/compiled/**/*.sla`, and no runtime crate depends on this
-one. What it gives Fission is a way to recompile a patched spec without
+`utils/sleigh-specs/compiled/**/*.sla`. `fission-sleigh` depends on it only for
+`compile_frontend_for_entry_spec_from_source`, which builds a frontend from
+this compiler's in-memory element stream and is not on the production lift
+path yet; a `fission-sleigh` test requires that frontend to equal the
+checked-in `.sla` one for every entry. What it gives Fission is a way to recompile a patched spec without
 Ghidra's Java `support/sleigh`, and a test that every checked-in `.sla` is
 what its source compiles to.
 
@@ -15,7 +18,9 @@ cargo nextest run -p fission-slacomp
 ```
 
 `fission_slacomp` takes `sleigh`'s flags (`-a`, `-y`, `-D`, and so on). The library
-entry point is `compile_slaspec(path)`. It opens files relative to the spec's
+entry points are `compile_slaspec(path)`, which returns the `.sla` image, and
+`compile_slaspec_stream(path)`, which returns the uncompressed packed element
+stream whose SHA-256 `utils/sleigh-specs/compiled.sha256` pins. They open files relative to the spec's
 directory and never reads or changes the process's working directory, so
 the source names recorded in the image match a `sleigh x.slaspec` run from there.
 
@@ -91,8 +96,8 @@ The first line of every ported file names its kuna source. The full mapping:
 Files new in Fission: `lib.rs`, the `mod.rs` files, `src/sleigh/fdlibm_log.rs`,
 `src/base/deflate.rs` (it replaces kuna-base's `compression.rs`, which
 compressed through `flate2`) and `tests/compiled_parity.rs`.
-`SleighCompile::compile_to_bytes` and `set_base_dir` were added to the ported
-`slgh_compile.rs`.
+`SleighCompile::compile_to_bytes`, `compile_to_stream` and `set_base_dir` were
+added to the ported `slgh_compile.rs`, and `encode_to_stream_bytes` to `encode.rs`.
 
 ## Where it deliberately differs from the C++ compiler
 
