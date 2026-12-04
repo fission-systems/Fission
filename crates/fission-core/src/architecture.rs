@@ -1316,8 +1316,15 @@ mod tests {
             path: "ghidra-data/x.opinion",
             bytes: b"<opinionz/>",
         };
-        assert_ne!(OpinionSources::of(&[a.clone()]), OpinionSources::of(&[b]));
-        assert_eq!(OpinionSources::of(&[a.clone()]), OpinionSources::of(&[a]));
+        let same = ResourceFile::Embedded {
+            path: "ghidra-data/x.opinion",
+            bytes: b"<opinions/>",
+        };
+        assert_ne!(
+            OpinionSources::of(std::slice::from_ref(&a)),
+            OpinionSources::of(&[b])
+        );
+        assert_eq!(OpinionSources::of(&[a]), OpinionSources::of(&[same]));
     }
 
     #[test]
