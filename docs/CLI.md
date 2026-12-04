@@ -19,7 +19,7 @@ Run `fission_cli --help` for the installed command list and
 | Record runtime evidence | `evidence` |
 | Experimental | `quotient`, `fuzz` |
 | Save decisions and write a patched copy | `db`, `patch` |
-| Automate and inspect the installation | `inventory`, `script`, `resources`, `languages`, `schema`, `skill` |
+| Automate and inspect the installation | `inventory`, `script`, `resources`, `languages`, `schema`, `skill`, `mcp` |
 
 Legacy flat invocations remain available as deprecated compatibility shims. Use subcommands for new integrations.
 
@@ -523,6 +523,16 @@ lowest live thread. On Windows, `step` with a thread selected other than the
 event thread is refused while the event thread stands on one of the session's
 breakpoints; `continue` or step that thread first.
 
+With `--emulator`, `stop` is one of `stepped`, `breakpoint:0x<addr>`,
+`watchpoint:0x<addr>`, `returned` (the function under `run-until`/`step-out`
+returned), `exited`, `signal:<signo>`, `halted`, `instruction-budget`,
+`symbolic-gate`, `no-more-code` and `interrupted`. `signal:<signo>` means a
+fault the guest did not handle killed it, as the kernel would (`signal:11` for
+an unmapped access): it did not exit and has no exit code, even where the
+process-exit event carries `exit_code` 0. `instruction-budget` is the
+emulator's own instruction limit (`--max-inst`), not something the guest did.
+Neither is a crash of Fission.
+
 The module report keeps runtime mapping ranges and file offsets separate from
 ELF analysis VAs. A resolved ELF transform includes `load_bias` and the formula
 `runtime_va = analysis_va + load_bias`; the bias is derived by matching actual
@@ -951,6 +961,12 @@ fission_cli fuzz app.elf --file input.bin --argv input.bin --dict tokens.txt --j
   signal (`fatal_signal`) or an `undecodable_instruction`. Each is minimized
   (`--minimize-execs`) and replayed; `reproduced` says whether the minimized
   input crashes the same way.
+- An emulator stop is a run the emulator could not carry on faithfully: an
+  unimplemented operation or syscall, or a call to a function the HLE does
+  not model. The emulator answers such a call with a synthetic 0, so a run
+  that made one is a stop naming the calls, whatever it did next; a crash
+  or hang after it is never reported as a finding. `emulator_stops` counts
+  them by reason.
 - A timeout is the instruction budget `--max-inst`, never wall-clock time.
   With one `--seed`, every field but `timing` is the same on every run.
 - `--feedback none` (mutate the seeds only) and `--feedback random` (uniform
@@ -962,7 +978,7 @@ fission_cli fuzz app.elf --file input.bin --argv input.bin --dict tokens.txt --j
 The JSON (`schema` `fission.fuzz.v1`) has `execs`, `coverage` (`edges`
 reached), `corpus`, `crashes` (each with `kind`, `pc`, `found_at_exec`,
 `input`, `minimized`, `fault`, `pc_trace`, `registers`, `stack`),
-`timeouts`, `budget` and `timing`. With `--out DIR` the corpus, every crash's
+`timeouts`, `emulator_stops`, `budget` and `timing`. With `--out DIR` the corpus, every crash's
 input and minimized input, and `report.json` are written there. The emulator
 runs the binary's code, so use this only on binaries you may run.
 
@@ -1985,12 +2001,48 @@ guide that matches the version it is about to drive. A unit test checks every
 nested subcommands, flags) and every error code it names against the registry,
 so a renamed flag fails CI instead of an agent's session.
 
+## MCP server (`mcp`)
+
+```bash
+fission_cli mcp
+fission_cli --resource-root /opt/fission/share/fission --no-db mcp
+```
+
+Serves five commands to AI agents as a Model Context Protocol server: one
+JSON-RPC 2.0 message per line on stdin and stdout, protocol revisions
+2024-11-05 to 2025-11-25. It exits when stdin closes.
+
+| Tool | Arguments | Runs |
+|---|---|---|
+| `info` | `binary` | `info <binary> --json` |
+| `list_functions` | `binary` | `list <binary> --json` |
+| `decompile` | `binary`, one of `address` / `name`, optional `timeout_ms` | `decomp <binary> --addr/--name ... --json` |
+| `xrefs` | `binary`, `to` and/or `function` | `xrefs <binary> --to/--function ... --json` |
+| `verify` | `binary`, `address`, optional `tier`, `runs`, `seed` | `verify <binary> --addr ... --json` |
+
+Each call runs `fission_cli --contract v1 <command> ... --json` as a child
+process and returns its envelope as the tool's text result, with `isError` set
+when `ok` is not `true`. `decompile` drops each item's `preview_build_stats` and
+`preview_hint_stats`, which are optional untyped telemetry; nothing else is
+changed. Global flags given to `mcp` are passed to every call, except
+`--contract` and `--fail-on-partial`. Unknown or missing arguments come back as a
+tool error the agent can correct. Calls run in parallel, one thread each. The
+`initialize` reply's `instructions` point the agent at `fission_cli skill`.
+
+The Claude Code plugin in `packaging/claude-plugin/` (listed by
+`.claude-plugin/marketplace.json`) starts this server and ships the `skill`
+guide as its `fission-cli` skill; after editing `skills/fission/SKILL.md`, run
+`scripts/release/sync_claude_plugin_skill.sh <fission_cli>` (a test fails until
+the copy matches). Design:
+[`proposals/2026-12-04-agent-plugin-and-mcp.md`](proposals/2026-12-04-agent-plugin-and-mcp.md).
+
 ## Machine contract (`--contract v1`)
 
 For AI agents and scripts that must branch on the result without parsing human
 text. Combine `--contract v1` (or `FISSION_CONTRACT=v1`) with the
 command's `--json` flag. `debug session --interactive` has a separate JSON
-Lines protocol, and `schema` and `skill` return their own documents. Design: [`proposals/2026-10-26-agent-first-cli-contract.md`](proposals/2026-10-26-agent-first-cli-contract.md).
+Lines protocol, `schema` and `skill` return their own documents, and `mcp`
+is a JSON-RPC server that sets the contract on each call it makes. Design: [`proposals/2026-10-26-agent-first-cli-contract.md`](proposals/2026-10-26-agent-first-cli-contract.md).
 
 ```bash
 fission_cli --contract v1 list app.exe --json

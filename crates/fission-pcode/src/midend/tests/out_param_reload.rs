@@ -250,6 +250,8 @@ fn loop_head_comparison_reads_the_reloaded_out_parameter() {
     // `if (eax == 32767)`.
     assert!(!rendered.contains("eax == 32767"), "{rendered}");
     assert!(rendered.contains("(short)local_4 == 32767"), "{rendered}");
-    // The same walk named the `lea` the call is passed `eax` as well.
-    assert!(rendered.contains("sub_401100(&local_4)"), "{rendered}");
+    // The same walk named the `lea` the call is passed `eax` as well. Both
+    // pushes reach the call (`add esp, 8` releases two slots), so it reads
+    // `f(&local_4, 1)` as the listing above writes it.
+    assert!(rendered.contains("sub_401100(&local_4, 1)"), "{rendered}");
 }

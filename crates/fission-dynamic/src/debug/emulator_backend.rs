@@ -443,7 +443,13 @@ impl ExecutionBackend for EmulatorBackend {
     }
 
     fn stop_reason(&self) -> Option<String> {
+        // A guest a signal killed (SIGSEGV for an unhandled fault) did not
+        // exit: it has no exit code, and "exited" would read as a normal end.
+        let killed_by = self.emulator.as_ref().and_then(|emu| emu.exit_signal);
         let reason = match self.last_outcome? {
+            RunOutcome::ProcessExited | RunOutcome::Halted if let Some(signo) = killed_by => {
+                format!("signal:{signo}")
+            }
             RunOutcome::HitBreakpoint(address) => format!("breakpoint:0x{address:x}"),
             RunOutcome::HitWatchpoint(hit) => format!("watchpoint:0x{:x}", hit.address),
             RunOutcome::Stepped => "stepped".into(),

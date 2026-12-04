@@ -1,4 +1,5 @@
 mod address_state;
+mod constructor_coverage;
 mod decode;
 #[cfg(test)]
 mod decode_depth_tests;
@@ -14,6 +15,7 @@ mod intrinsics;
 mod lift;
 mod packed_decode;
 mod raw_decode_seed;
+pub use decode::{Resync, ResyncSweep, UndecodedRange};
 pub use instruction_reuse::{InstructionRecords, InstructionReuse};
 pub use lift::{attach_inferred_indirect_edges, resolve_indirect_branch_targets};
 pub use packed_decode::PackedDecodedPcodeFunction;
@@ -37,6 +39,9 @@ use crate::compiler::{
     compile_frontend_for_entry_spec, discover_all_entry_specs, CompiledFrontend, EntrySpec,
 };
 pub use crate::packed_context::PackedContextOverride;
+pub use constructor_coverage::{
+    all_constructors, ConstructorKey, ConstructorTracer, DirectedSearch, ROOT_TABLE,
+};
 
 static RUNTIME_ARTIFACT_FAILURE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 
@@ -64,7 +69,8 @@ pub use function::{
     build_instruction_cfg_snapshot,
 };
 pub use intrinsics::{
-    build_default_intrinsic_registry, AARCH64_CRC32C_POLY, AARCH64_CRC32_POLY, X86_CRC32_POLY,
+    build_default_intrinsic_registry, is_supervisor_call_userop, AARCH64_CRC32C_POLY,
+    AARCH64_CRC32_POLY, X86_CRC32_POLY,
 };
 pub use registry::{
     CompiledRuntimeRegistry, ExecutionEngineKey, ProcessorDescriptor, RuntimeEntrySelection,

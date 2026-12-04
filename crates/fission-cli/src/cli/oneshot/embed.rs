@@ -20,26 +20,50 @@ use serde_json::Value;
 pub struct Program {
     binary: LoadedBinary,
     data: Vec<u8>,
+    /// The bytes as given and their name, for `verify`, which loads the
+    /// binary again without function discovery, as the CLI's `verify` does.
+    original: Vec<u8>,
+    name: String,
+}
+
+/// `verify`'s arguments, parsed by the CLI's own parser so every default is
+/// the command line's.
+#[derive(clap::Parser)]
+struct VerifyCommand {
+    #[command(flatten)]
+    args: crate::cli::args::VerifyArgs,
+}
+
+/// Unpack and parse `bytes` as `load_analysed` does a file, without
+/// discovering functions. Also returns the unpacked bytes.
+fn parse(bytes: Vec<u8>, name: &str) -> Result<(LoadedBinary, Vec<u8>)> {
+    let (bytes, unpacked_from) = crate::cli::unpack::unpack_for_analysis(bytes, Path::new(name));
+    let mut binary = LoadedBinary::from_bytes(bytes.clone(), name.to_string())
+        .map_err(anyhow::Error::from)
+        .with_context(|| format!("failed to parse binary `{name}`"))?;
+    binary.unpacked_from = unpacked_from;
+    Ok((binary, bytes))
 }
 
 impl Program {
     /// Load `bytes`, named `name` in every payload that reports a path.
     pub fn load(bytes: Vec<u8>, name: &str) -> Result<Self> {
-        let (bytes, unpacked_from) =
-            crate::cli::unpack::unpack_for_analysis(bytes, Path::new(name));
-        let mut binary = LoadedBinary::from_bytes(bytes.clone(), name.to_string())
-            .map_err(anyhow::Error::from)
-            .with_context(|| format!("failed to parse binary `{name}`"))?;
-        binary.unpacked_from = unpacked_from;
+        let original = bytes.clone();
+        let (mut binary, unpacked) = parse(bytes, name)?;
         // As in `execute_command`: commands that read file offsets read the
         // decoded image when the format decodes into one (Intel HEX, S-record).
-        let data = if binary.data.as_slice() == bytes.as_slice() {
-            bytes
+        let data = if binary.data.as_slice() == unpacked.as_slice() {
+            unpacked
         } else {
             binary.data.as_slice().to_vec()
         };
         fission_static::analysis::discover_functions_with_runtime(&mut binary);
-        Ok(Self { binary, data })
+        Ok(Self {
+            binary,
+            data,
+            original,
+            name: name.to_string(),
+        })
     }
 
     /// The loaded binary every payload below is read from.
@@ -65,6 +89,49 @@ impl Program {
     /// `decomp --addr <address> --json`, rendered on the calling thread.
     pub fn decomp(&self, address: u64) -> io::Result<Value> {
         super::rust_decomp::decomp_address_value(&self.binary, address)
+    }
+
+    /// `verify <binary> --addr <address> --json <flags>`: the same object,
+    /// from the same function (`verify_function_value`). `flags` are the
+    /// command's own (`--tier ground-truth`, `--runs 64`, `--seed 7`, ...);
+    /// the batch forms (`--all`, `--addresses-file`) conflict with `--addr`
+    /// and are refused by the parser.
+    pub fn verify(&self, address: u64, flags: &[String]) -> Result<Value> {
+        use clap::Parser;
+        let address_arg = format!("0x{address:x}");
+        let argv = ["verify", "input", "--addr", address_arg.as_str(), "--json"]
+            .into_iter()
+            .map(str::to_string)
+            .chain(flags.iter().cloned());
+        let mut args = VerifyCommand::try_parse_from(argv)
+            .map_err(|e| anyhow::anyhow!("{}", e.render().to_string().trim_end()))?
+            .args;
+        args.binary = self.name.clone().into();
+
+        let (binary, _) = parse(self.original.clone(), &self.name)?;
+        let facts = fission_static::analysis::decomp::facts::FactStore::from_binary_without_signature_matches(
+            &binary,
+        );
+        let function = fission_loader::loader::FunctionInfo {
+            name: args.name.clone(),
+            address,
+            ..Default::default()
+        };
+        let mut harness = super::verify_harness(&args, || {
+            LoadedBinary::from_bytes(self.original.clone(), self.name.clone())
+                .map_err(anyhow::Error::from)
+                .with_context(|| format!("failed to read binary at {}", self.name))
+        });
+        let out = super::verify_function_value(
+            &args,
+            &binary,
+            &facts,
+            &function,
+            false,
+            &mut harness,
+            &mut super::VerifyTotals::default(),
+        )?;
+        Ok(Value::Object(out))
     }
 }
 

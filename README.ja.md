@@ -172,6 +172,51 @@ fission_cli --contract v1 decomp hello --name sum_to --json
 [`docs/CLI.md`](docs/CLI.md#machine-contract---contract-v1)、スキーマは
 [`docs/schemas/`](docs/schemas/) にあります。
 
+### Claude Code、Codex などの MCP クライアント
+
+<p align="center">
+  <img src="docs/assets/demo/fission-agent-demo.gif" alt="Claude Code が fission_cli mcp で小さな x86-64 Linux の crackme を解く様子: 関数一覧、check_key の逆コンパイル、python3 でチェックを逆算してキーを求め、バイナリを実行して Access granted を表示" width="900" />
+</p>
+
+上の動画では、実際の Claude Code セッションがバイナリとこの MCP サーバーだけを
+受け取ります。キーのチェックを逆コンパイルし、それを逆算して、見つけたキーで
+プログラムを実行します。再生されるプロンプト、ツール呼び出し、結果はすべて
+キャプチャしたテキストのままです。crackme のソース、セッション、キャプチャ
+スクリプトは [`docs/assets/demo/`](docs/assets/demo/) にあります
+([MP4](docs/assets/demo/fission-agent-demo.mp4) 版もあります)。
+
+`fission_cli` が PATH にあれば、このリポジトリの Claude Code プラグインが
+`fission-cli` スキルと MCP サーバーを追加します:
+
+```text
+/plugin marketplace add fission-systems/Fission
+/plugin install fission@fission
+```
+
+MCP サーバーは `fission_cli mcp` です。ツールは `info`、`list_functions`、
+`decompile`、`xrefs`、`verify` の 5 つで、それぞれ同名のコマンドを
+`--contract v1` で実行してその envelope を返すため、エージェントはコマンドラインと
+同じ答えを受け取ります。サーバーだけを追加するには:
+
+```bash
+claude mcp add fission -- fission_cli mcp
+```
+
+```bash
+codex mcp add fission -- fission_cli mcp
+```
+
+ほかのクライアントには `{"mcpServers": {"fission": {"command": "fission_cli",
+"args": ["mcp"]}}}` を設定します。`SKILL.md` を読むエージェントには、
+バイナリからガイドを入れるとインストール済みのバージョンと一致します:
+
+```bash
+mkdir -p ~/.codex/skills/fission-cli && fission_cli skill > ~/.codex/skills/fission-cli/SKILL.md
+```
+
+それ以外のエージェントには、`AGENTS.md` に「fission_cli を使う前に
+`fission_cli skill` を実行する」と書いてください。
+
 ## 対応フォーマット
 
 ELF、PE、Mach-O、および `--language` と `--base` で読む raw イメージ

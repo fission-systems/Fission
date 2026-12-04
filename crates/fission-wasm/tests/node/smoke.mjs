@@ -4,7 +4,7 @@
 //   node crates/fission-wasm/tests/node/smoke.mjs <fission_wasm.wasm> <fixture.elf>
 //
 // Runs the sequence `tests/contract.rs` runs natively: load, info, list,
-// disasm, decomp, then an emulator session that calls sum_bytes(buf, 5)
+// disasm, decomp, verify, then an emulator session that calls sum_bytes(buf, 5)
 // with a breakpoint, a single step, a reverse step and register/memory
 // reads. Also logs every filesystem call the module makes: none may reach
 // for a resource or a cache (those are compiled in or kept in memory), and
@@ -103,6 +103,17 @@ const decomp = call({ op: "decomp", address: SUM_BYTES });
 assert.equal(decomp.result[0].name, "sum_bytes");
 assert.ok(decomp.result[0].code.includes("sum_bytes"));
 
+// `verify --addr --json` with the command's defaults (every tier, 256
+// ground-truth runs), as the try page asks for it. The numbers are what the
+// native `fission_cli verify` prints for this function: a 32-bit module that
+// counted differently would show here.
+const verified = call({ op: "verify", address: SUM_BYTES });
+const groundTruth = verified.result.tiers.ground_truth;
+assert.equal(groundTruth.denominators.planned_runs, 256);
+assert.equal(groundTruth.category, "equivalent");
+assert.equal(groundTruth.checked, 253);
+console.log(`verify ground_truth: ${groundTruth.detail}; symbolic: ${verified.result.symbolic}`);
+
 const created = call({ op: "emu.create" });
 assert.equal(created.events[0].event, "process_created");
 
@@ -125,6 +136,9 @@ assert.equal(back.result.step, hit.result.step);
 assert.equal(call({ op: "emu.read_mem", address: BUFFER, size: 5 }).result.bytes, "0102030405");
 assert.equal(call({ op: "emu.run_until", address: START }).result.pc, START);
 assert.equal(call({ op: "emu.read_regs" }).result.registers.rax, "0xf");
+// `_start` never exits: a bounded continue stops on its budget, as the try page's does.
+const bounded = call({ op: "emu.continue", budget: 1000 });
+assert.equal(bounded.result.stop, "instruction-budget");
 
 if (process.env.FISSION_WASM_LOG_FS) {
   for (const line of fsCalls) console.log(`fs: ${line}`);

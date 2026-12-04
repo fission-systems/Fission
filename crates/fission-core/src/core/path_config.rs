@@ -201,13 +201,17 @@ impl Default for PathConfig {
     }
 }
 
+pub(super) fn legacy_workspace_signatures_dir(workspace_root: &Path) -> PathBuf {
+    workspace_root.join("utils").join("signatures")
+}
+
 fn workspace_signatures_base(workspace_root: &PathBuf) -> Option<PathBuf> {
     let direct = workspace_root.join("signatures");
     if direct.exists() {
         return Some(direct);
     }
 
-    let legacy = workspace_root.join("utils").join("signatures");
+    let legacy = legacy_workspace_signatures_dir(workspace_root);
     if legacy.exists() {
         return Some(legacy);
     }

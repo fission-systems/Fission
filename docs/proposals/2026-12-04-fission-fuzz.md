@@ -238,7 +238,11 @@ Not findings:
 - `timeout` (instruction budget spent), which is counted;
 - `emulator_stop` (an HLE-unsupported syscall or an internal limit), which
   is counted with its reason. It says the emulator could not continue, not
-  that the guest is wrong.
+  that the guest is wrong. A run that called a function the HLE does not
+  model is one too, whatever it did next: the HLE answered the call with a
+  synthetic 0, and a crash or hang after that may be the answer's doing
+  (MEASURED on a fixture: a store through the 0 was a reproduced
+  `memory_fault` before this rule).
 
 Crashes are deduplicated by `(kind, pc)`. For each new one the report
 records:
@@ -524,6 +528,54 @@ The whole-program runs retire 155 (x64) and 176 (x86-32) instructions per
 execution with `--feedback none --no-cmplog`. Like the AArch64 build, clang
 keeps the `checksum` call.
 
+**Word compares and a checksum, MEASURED.** `planted.c` checks its magic
+one byte at a time, so coverage alone can climb it by havoc (the
+`--no-cmplog` rows above). `gated.c` removes that ladder. It builds into
+`gated_x64.elf` (gcc) and `gated_aarch64.elf` (clang), and `parse` has three
+gates:
+
+1. a 32-bit magic at bytes 0..4, one compare;
+2. a second 32-bit magic at bytes 8..12, one compare;
+3. at bytes 4..8, a checksum of bytes 8 to the end of the input (`sum * 31 +
+   byte`), also one compare.
+
+The disassembly shows each gate as a single word compare: `cmpl $imm,(%rdi)`,
+`cmpl $imm,8(%rdi)` and `cmp 4(%rdi),%eax` on x86-64; `ldr w8` then `cmp` on
+AArch64. No partial match opens an edge. The checksum's expected value is
+computed, not a constant, and any change to the body breaks it again.
+
+Same command as the tables above (`--execs N --max-inst 10000 --max-len 64
+--stop-on-crash --json`, seeds 0–19), on the function harness (`--name
+parse`) and the whole program (`--stdin`):
+
+| Fixture | Mode | Budget | Function harness | Whole program |
+|---|---|---|---|---|
+| `gated_x64.elf` | coverage + cmp-log | 20,000 | 20/20, 243 every seed | 20/20, 277 every seed |
+| `gated_aarch64.elf` | coverage + cmp-log | 20,000 | 20/20, 94 every seed | 20/20, 120 every seed |
+| both | coverage, `--no-cmplog` | 20,000 | 0/20 (4 edges) | 0/20 (8 edges) |
+| both | coverage, `--no-cmplog` | 200,000 | 0/20 (4 edges) | not run |
+| both | seeds only (`--feedback none`), cmp-log on | 200,000 | 0/20 (6 edges) | not run |
+| both | uniform random | 200,000 | 0/20 (4 edges) | not run |
+
+So:
+
+- On word-wide compares, havoc with coverage feedback made no progress at
+  all: 200,000 executions never got past the first gate.
+- The input-to-state stage reads all three values off the recorded
+  comparisons, the computed checksum included.
+- The stage needs coverage feedback to chain: with feedback off, it runs on
+  the seeds only, and the input that passes the first word is never admitted
+  for it to read the second off.
+- With the stage limited to one-byte operands, the fuzzer no longer gets
+  through; this was the acceptance test's negative control.
+
+Minimization does not reach the 12-byte minimum here. The checksum ties
+bytes 4..8 to the body's length, so no single deletion keeps the input
+crashing. Minimization stopped at 16 bytes: `BUG!` followed by four zero
+bytes, with the checksum of that body. The acceptance tests
+(`tests/gated.rs`) therefore check the minimized input against all three
+gates rather than against one byte string.
+
 **MEASURED binary size** (`cargo build -p fission-cli --release --locked`,
 with and without `--features fuzz`, same tree):
 
@@ -549,7 +601,9 @@ with and without `--features fuzz`, same tree):
   (`--resource-root`). It adds no resource paths. Its test fixtures
   `planted_x64.elf` (9 KiB), `planted_x86_32.elf` (8.6 KiB),
   `planted_aarch64.elf` (1.4 KiB), `planted_x64.exe` (2.5 KiB) and
-  `planted_x86_32.exe` (3 KiB) are checked-in binaries, rebuilt from `testdata/src/planted.c` by `build.sh`.
+  `planted_x86_32.exe` (3 KiB), `gated_x64.elf` (9 KiB) and
+  `gated_aarch64.elf` (1.4 KiB) are checked-in binaries, rebuilt from
+  `testdata/src/planted.c` and `gated.c` (with `sys.h`) by `build.sh`.
 
 - **Translation blocks vs CFG edges.** Block boundaries split basic blocks
   every 8 instructions. That adds edges; that it never loses path
@@ -557,8 +611,16 @@ with and without `--features fuzz`, same tree):
   block, so it should add no distinguishing power, but this is untested). If map pressure shows up on large targets, key edges on
   branch-target blocks only.
 - **HLE coverage of real programs.** A whole-program harness stops at the
-  first syscall the HLE does not model (`emulator_stop`, counted and never a
-  finding). The report's stop count, with the first reason, makes that
-  visible.
+  first syscall or call the HLE does not model (`emulator_stop`, counted and
+  never a finding). The report's stop count, with the reason, makes that
+  visible. MEASURED on 42 programs from a Linux distribution, 2,000 execs
+  each:
+  - 25 busybox applets and a Go program, all static, ran with no stops.
+  - Every dynamically linked glibc tool (16) stopped at startup, before
+    reading input.
+    - 15 stopped on a libc data object (`program_invocation_name`, `stderr`,
+      `stdout`, `optind`). Until the emulator stopped there, these were false
+      `memory_fault` crashes.
+    - 1 stopped on unmodelled calls; it was a timeout before this rule.
 - **Default feature.** Whether `fuzz` becomes default is the owner's call,
   once the size numbers are in.
