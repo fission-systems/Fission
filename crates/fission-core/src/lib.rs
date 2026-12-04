@@ -38,6 +38,11 @@ pub mod resource_manifest {
     pub use crate::core::resource_manifest::*;
 }
 
+/// Resource files read from disk or from memory ([`crate::core::resource_fs`]).
+pub mod resource_fs {
+    pub use crate::core::resource_fs::*;
+}
+
 /// Runtime resource bundle roots (`--resource-root`, `FISSION_RESOURCE_ROOT`, install layouts).
 pub mod resource_roots {
     pub use crate::core::resource_roots::*;

@@ -10,10 +10,10 @@ use crate::constants::binary_format::{
     MACHO_CPU_TYPE_MC88000, MACHO_CPU_TYPE_POWERPC, MACHO_CPU_TYPE_POWERPC64, MACHO_CPU_TYPE_SPARC,
     MACHO_CPU_TYPE_X86, MACHO_CPU_TYPE_X86_64,
 };
+use crate::core::resource_fs as fs;
 use crate::core_constants::{ELFCLASS32, ELFCLASS64, ELFDATA2LSB, ELFDATA2MSB};
 use rkyv::{Archive, Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
-use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use thiserror::Error;
@@ -250,15 +250,15 @@ impl OpinionDatabase {
             collect_files_with_extension(&sleigh_specs_root().join("languages"), "ldefs");
 
         if let Some(ref cache_p) = cache_path {
-            if cache_p.exists() {
-                if let Ok(cache_metadata) = fs::metadata(cache_p) {
-                    if let Ok(cache_time) = cache_metadata.modified() {
+            if fs::exists(cache_p) {
+                {
+                    if let Ok(cache_time) = fs::modified(cache_p) {
                         let mut cache_valid = true;
 
                         // Check if any opinion file is newer than cache
                         for p in &opinion_paths {
-                            if let Ok(m) = fs::metadata(p) {
-                                if let Ok(t) = m.modified() {
+                            {
+                                if let Ok(t) = fs::modified(p) {
                                     if t > cache_time {
                                         cache_valid = false;
                                         break;
@@ -270,8 +270,8 @@ impl OpinionDatabase {
                         // Check if any ldefs file is newer than cache
                         if cache_valid {
                             for p in &ldefs_paths {
-                                if let Ok(m) = fs::metadata(p) {
-                                    if let Ok(t) = m.modified() {
+                                {
+                                    if let Ok(t) = fs::modified(p) {
                                         if t > cache_time {
                                             cache_valid = false;
                                             break;
@@ -1087,10 +1087,11 @@ pub fn known_language_ids() -> Result<HashSet<String>, String> {
         .into_iter()
         .filter(|e| e.runtime_status == "executable_candidate")
         .filter(|e| {
-            compiled_root
-                .join(&e.processor)
-                .join(format!("{}.sla", e.entry_id))
-                .is_file()
+            fs::is_file(
+                compiled_root
+                    .join(&e.processor)
+                    .join(format!("{}.sla", e.entry_id)),
+            )
         })
         .flat_map(|e| e.language_ids)
         .collect())
@@ -1103,12 +1104,11 @@ fn collect_files_with_extension(root: &Path, extension: &str) -> Vec<PathBuf> {
         let Ok(entries) = fs::read_dir(&path) else {
             continue;
         };
-        for entry in entries.flatten() {
-            let path = entry.path();
+        for path in entries {
             if is_hidden_or_appledouble_file(&path) {
                 continue;
             }
-            if path.is_dir() {
+            if fs::is_dir(&path) {
                 stack.push(path);
             } else if path
                 .extension()

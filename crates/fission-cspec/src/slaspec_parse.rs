@@ -3,8 +3,8 @@
 //! Used to build [`RegisterModel`](super::register_model::RegisterModel) from checked-in
 //! `utils/sleigh-specs` without a Ghidra install or compiled `.sla` artifacts.
 
+use fission_core::resource_fs as fs;
 use std::collections::{BTreeMap, HashSet};
-use std::fs;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, anyhow, bail};
