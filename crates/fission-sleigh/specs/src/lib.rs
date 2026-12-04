@@ -92,23 +92,7 @@ pub fn materialize(cache_base: &Path) -> io::Result<PathBuf> {
         |name| name.starts_with(fission_util::tempdir::TEMPDIR_PREFIX),
         STALE_STAGING,
     );
-    let staging = fission_util::tempdir::tempdir_in(cache_base)?;
-    #[cfg(test)]
-    UNPACKS.with(|n| n.set(n.get() + 1));
-    for (path, contents) in files()? {
-        let dest = staging.path().join(&path);
-        if let Some(parent) = dest.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        std::fs::write(&dest, contents)?;
-    }
-    std::fs::write(staging.path().join(COMPLETE_MARKER), ID)?;
-    // These files were just written from the archive: stamp them so the
-    // next process need not hash them (renaming the directory keeps each
-    // file's change time and inode).
-    if let Some(files) = walk_tree(staging.path())? {
-        let _ = write_stamp(staging.path(), &tree_stamp(&files));
-    }
+    let staging = unpack_staging(cache_base)?;
 
     for _ in 0..8 {
         // Another process may have installed a good tree meanwhile.
@@ -133,6 +117,57 @@ pub fn materialize(cache_base: &Path) -> io::Result<PathBuf> {
         "could not install the embedded SLEIGH specs at {}",
         target.display()
     )))
+}
+
+/// Unpack the archive into a fresh staging directory under `cache_base` and
+/// check what landed there against the archive before it is stamped or
+/// installed. A staging tree can lose files while it is written: one that
+/// stalls past [`STALE_STAGING`] (a suspended laptop, a stopped process) is
+/// swept by another writer, and the files written after that land in a
+/// directory recreated without the earlier ones. Such a tree fails the hash,
+/// and the unpack is done again.
+fn unpack_staging(cache_base: &Path) -> io::Result<fission_util::tempdir::TempDir> {
+    let files = files()?;
+    for _ in 0..3 {
+        let staging = fission_util::tempdir::tempdir_in(cache_base)?;
+        #[cfg(test)]
+        UNPACKS.with(|n| n.set(n.get() + 1));
+        for (path, contents) in &files {
+            let dest = staging.path().join(path);
+            if let Some(parent) = dest.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            std::fs::write(&dest, contents)?;
+        }
+        std::fs::write(staging.path().join(COMPLETE_MARKER), ID)?;
+        #[cfg(test)]
+        BEFORE_CHECK.with(|hook| {
+            if let Some(hook) = hook.take() {
+                hook(staging.path());
+            }
+        });
+        // Hashes the staged files and, when they are the archive, stamps
+        // them so the next process need not hash them (renaming the
+        // directory keeps each file's change time and inode).
+        if tree_matches_archive(staging.path())? {
+            return Ok(staging);
+        }
+        tracing::warn!(
+            "unpacked SLEIGH specs at {} do not match the archive; unpacking again",
+            staging.path().display()
+        );
+    }
+    Err(io::Error::other(format!(
+        "unpacked SLEIGH specs under {} never matched the archive",
+        cache_base.display()
+    )))
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Runs once on a staged tree before it is checked, for tests that
+    /// damage it there.
+    static BEFORE_CHECK: std::cell::Cell<Option<fn(&Path)>> = const { std::cell::Cell::new(None) };
 }
 
 #[cfg(test)]
@@ -556,6 +591,28 @@ mod tests {
             std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join(DIGEST_MANIFEST))
                 .unwrap();
         assert_eq!(*pinned_digests(), parse_digest_manifest(&text).unwrap());
+    }
+
+    /// A staged tree that lost a file before it was stamped (another writer
+    /// swept it while this one was suspended) is not installed: it fails the
+    /// hash, and the unpack is done again.
+    #[test]
+    fn a_staged_tree_missing_a_file_is_unpacked_again_not_installed() {
+        let base = fission_util::tempdir::tempdir().unwrap();
+        BEFORE_CHECK.with(|hook| {
+            hook.set(Some(|staging: &Path| {
+                std::fs::remove_file(staging.join("languages/x86/x86-64.pspec")).unwrap();
+            }))
+        });
+        let unpacks = UNPACKS.with(std::cell::Cell::get);
+        let tree = materialize(base.path()).expect("unpack");
+        assert!(
+            tree.join("languages/x86/x86-64.pspec").is_file(),
+            "a staged tree missing a file was installed"
+        );
+        assert_eq!(UNPACKS.with(std::cell::Cell::get), unpacks + 2);
+        std::fs::remove_file(tree.join(STAT_STAMP)).unwrap();
+        assert!(tree_matches_archive(&tree).unwrap());
     }
 
     #[test]

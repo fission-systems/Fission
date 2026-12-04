@@ -5,7 +5,7 @@ Since ADR 0022 it is on the runtime path: the repository has no compiled
 `.sla` files, and `fission-sleigh` compiles each language from the spec source
 (`crates/fission-sleigh/specs`) the first time it is needed, checks the
 element stream against `crates/fission-sleigh/specs/compiled.sha256`, and
-caches the image. It also builds a frontend directly from the in-memory
+caches the image. Its tests also build a frontend directly from the in-memory
 stream (`compile_frontend_for_entry_spec_from_source`). It reproduced every
 `.sla` that Ghidra's Java `support/sleigh` had built for Fission byte for
 byte before those were removed (#1199), so a patched spec needs no Ghidra

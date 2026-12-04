@@ -856,15 +856,19 @@ pub fn processor_spec_for_entry_spec(entry_spec: &Path) -> Result<Option<PathBuf
     }))
 }
 
-/// Build `entry_spec`'s frontend from its `.slaspec` alone: Fission's SLEIGH
-/// compiler (`fission-slacomp`) compiles the spec to its packed element stream
-/// in memory, and that stream is lowered as a checked-in `.sla` would be. No
-/// `.sla` file is read and the per-user cache is neither read nor written.
+/// Build `entry_spec`'s frontend from its `.slaspec` alone, for tests: Fission's
+/// SLEIGH compiler (`fission-slacomp`) compiles the spec to its packed element
+/// stream in memory, and that stream is lowered as a `.sla` image would be. No
+/// `.sla` is read or checked against `compiled.sha256`, and the per-user cache
+/// is neither read nor written.
 ///
-/// The checked-in `.sla` stays authoritative for
-/// [`compile_frontend_for_entry_spec`]; this path is what replaces it once the
-/// compiler is shown to produce the same frontend for every entry (#1199).
-pub fn compile_frontend_for_entry_spec_from_source(entry_spec: &Path) -> Result<CompiledFrontend> {
+/// The independent side of the frontend-equality tests: production goes
+/// through [`compile_frontend_for_entry_spec`], whose image is compiled from
+/// the same source and checked against the pinned digest (ADR 0022).
+#[cfg(test)]
+pub(crate) fn compile_frontend_for_entry_spec_from_source(
+    entry_spec: &Path,
+) -> Result<CompiledFrontend> {
     compile_frontend_uncached(entry_spec, |compiled| {
         let stream = fission_slacomp::compile_slaspec_stream_with_reader(
             entry_spec,
