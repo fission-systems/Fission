@@ -14,6 +14,10 @@
 // also loads that Go binary: the try page must offer its functions, which
 // carry no `kind`, and a second `verify` of one function must reuse what the
 // first built and answer the same.
+//
+// Prints a sha256 of every list, decomp and verify response, timing fields
+// left out, so two builds can be compared for identical output from their logs.
+import { createHash } from "node:crypto";
 import { mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -73,6 +77,7 @@ function put(bytes) {
 }
 
 let lastMs = 0;
+const digests = [];
 function call(request, data = new Uint8Array()) {
   const req = encoder.encode(JSON.stringify(request));
   const reqPtr = put(req);
@@ -88,6 +93,13 @@ function call(request, data = new Uint8Array()) {
   console.log(`${request.op.padEnd(18)} ${String(Math.round(ms)).padStart(6)} ms  ${response.status}`);
   assert.equal(status, response.status === "ok" ? 0 : 1);
   assert.equal(response.status, "ok", `${JSON.stringify(request)} -> ${JSON.stringify(response)}`);
+  if (["list", "decomp", "verify"].includes(request.op)) {
+    // Timings (`decomp_sec`, ...) differ from run to run; the rest may not.
+    const timing = /_(sec|secs|ms)$/;
+    const text = JSON.stringify(response, (key, value) => (timing.test(key) ? undefined : value));
+    const sha = createHash("sha256").update(text).digest("hex");
+    digests.push(`${JSON.stringify(request)} ${sha}`);
+  }
   return response;
 }
 
@@ -185,5 +197,6 @@ assert.deepEqual(resourceCalls, [], `resources read from the host:\n${resourceCa
 const writes = fsCalls.filter((line) => /^path_(create_directory|rename|unlink_file|remove_directory|symlink|link)/.test(line));
 assert.deepEqual(writes, [], `the module wrote to the host:\n${writes.join("\n")}`);
 console.log(`optional-file probes that missed: ${fsCalls.length} (FISSION_WASM_LOG_FS=1 lists them)`);
+for (const line of digests) console.log(`digest: ${line}`);
 const memory = x.memory.buffer.byteLength;
 console.log(`ok: all ops answered, rax=0xf, no resource or cache read from the host, linear memory ${memory} bytes`);
