@@ -48,6 +48,8 @@ pub(super) struct SweptDataFacts {
     pub(super) literal_slots: Vec<u64>,
     /// Conditional branches as `(destination, branch address)`.
     pub(super) conditional_branches: Vec<(u64, u64)>,
+    /// Direct unconditional jumps as `(end of the jump, destination)`.
+    pub(super) jumps: Vec<(u64, u64)>,
 }
 
 impl SweptDataFacts {
@@ -55,11 +57,12 @@ impl SweptDataFacts {
         self.literal_slots.append(&mut other.literal_slots);
         self.conditional_branches
             .append(&mut other.conditional_branches);
+        self.jumps.append(&mut other.jumps);
     }
 
-    /// Record what `instruction` says. A conditional branch names its
-    /// destination, unless that is the next instruction (a skip over one
-    /// instruction is no edge). A PC-relative operand that lands in an
+    /// Record what `instruction` says. A branch names its destination; a
+    /// conditional branch to the next instruction (a skip over one
+    /// instruction) is no edge. A PC-relative operand that lands in an
     /// executable section names a literal slot, whatever the instruction's
     /// flow: a branch's destination is a `BranchTarget`, never a
     /// `RipRelativeAddress`, so a jump through a PC-relative word
@@ -70,14 +73,17 @@ impl SweptDataFacts {
         instruction: &DecodedInstruction,
         executable_ranges: &[(u64, u64)],
     ) {
-        if instruction.flow_kind == DecodedFlowKind::ConditionalJump {
-            let fall_through = instruction.address.wrapping_add(instruction.length as u64);
-            if let Some(target) = instruction.direct_target
-                && target != fall_through
-            {
+        let fall_through = instruction.address.wrapping_add(instruction.length as u64);
+        match (instruction.flow_kind, instruction.direct_target) {
+            (DecodedFlowKind::ConditionalJump, Some(target)) if target != fall_through => {
                 self.conditional_branches
                     .push((normalize_target(binary, target), instruction.address));
             }
+            (DecodedFlowKind::Jump, Some(target)) => {
+                self.jumps
+                    .push((fall_through, normalize_target(binary, target)));
+            }
+            _ => {}
         }
         for reference in &instruction.references {
             // `MemoryAddress` is also a base-plus-displacement operand
@@ -266,7 +272,7 @@ pub(super) fn scan_executable_sections(
 
     let decodes = DecodeCache::new(sweep_context, runs, issued)
         .with_literal_slots(facts.literal_slots)
-        .with_conditional_branches(facts.conditional_branches);
+        .with_branches(facts.conditional_branches, facts.jumps);
     if discovery_diag_enabled() {
         eprintln!(
             "DISCOVERY_DIAG: scan_stage={:?} decoded={} calls={} jumps={}",

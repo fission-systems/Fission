@@ -77,7 +77,7 @@ pub(super) fn scan_data_code_pointers(
     let mut refs: Vec<FunctionStartCandidate> = candidates
         .into_par_iter()
         .filter_map(|(val, low_bit)| {
-            if is_forward_branch_block(decodes, &known_starts, val) {
+            if is_branch_block(decodes, &known_starts, val) {
                 return None;
             }
             let decode_context = if low_bit {
@@ -117,23 +117,35 @@ pub(super) fn scan_data_code_pointers(
     refs
 }
 
-/// Whether `target` is a block of the code that branches to it: a swept
-/// conditional branch below it goes forward to it without crossing a known
-/// function start. Code runs forward from its entry, so such a branch and its
-/// destination belong to the function the branch is in, and a data word
-/// holding the destination's address (a small integer, a jump-table entry) is
-/// no evidence of a function there. A backward branch is not counted: a loop
-/// back to its own entry, or a tail call to itself, branches to a real start.
-/// A forward branch over a known start is a branch between functions (a
-/// conditional tail call), and says nothing either.
+/// Whether `target` is a block inside the code that branches to it, so a data
+/// word holding its address (a small integer, a jump-table entry) is no
+/// evidence of a function there. A swept conditional branch to `target` whose
+/// span crosses no known function start makes it one when either
+///
+/// - the branch is below `target`: code runs forward from its entry, so the
+///   destination belongs to the function the branch is in; or
+/// - the branch is above `target` and the code before `target` ends in a jump
+///   into the span: a rotated loop, whose head the code before it enters at
+///   the condition (`b cond; head: ...; cond: ...; bne head`).
+///
+/// Any other backward branch may be a loop back to a function's own entry
+/// (or a tail call to itself), which is a real start. A branch over a known
+/// start goes between functions (a conditional tail call) and says nothing.
 ///
 /// Limit: a conditional tail call to a following function that nothing else
 /// names yet looks the same as a forward branch inside one function, and such
 /// a function is not found from a data pointer alone.
-fn is_forward_branch_block(decodes: &DecodeCache, known_starts: &[u64], target: u64) -> bool {
-    decodes.forward_branches_to(target).any(|source| {
-        // The first known start after the branch.
-        let next = known_starts.partition_point(|&start| start <= source);
-        known_starts.get(next).is_none_or(|&start| start >= target)
+fn is_branch_block(decodes: &DecodeCache, known_starts: &[u64], target: u64) -> bool {
+    decodes.conditional_branches_to(target).any(|source| {
+        let (low, high) = (source.min(target), source.max(target));
+        // The first known start after `low`.
+        let next = known_starts.partition_point(|&start| start <= low);
+        if known_starts.get(next).is_some_and(|&start| start < high) {
+            return false;
+        }
+        source < target
+            || decodes
+                .jumps_ending_at(target)
+                .any(|destination| target < destination && destination <= source)
     })
 }

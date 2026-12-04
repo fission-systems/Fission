@@ -332,6 +332,9 @@ pub(super) struct DecodeCache {
     /// The conditional branches the sweep decoded, as
     /// `(destination, branch address)`, sorted.
     conditional_branches: Vec<(u64, u64)>,
+    /// The direct unconditional jumps the sweep decoded, as
+    /// `(end of the jump, destination)`, sorted.
+    jumps: Vec<(u64, u64)>,
     decodes: AtomicUsize,
 }
 
@@ -351,6 +354,7 @@ impl DecodeCache {
             literal_slots: Vec::new(),
             no_return_thunks: Vec::new(),
             conditional_branches: Vec::new(),
+            jumps: Vec::new(),
             decodes: AtomicUsize::new(sweep_decodes),
         }
     }
@@ -393,25 +397,30 @@ impl DecodeCache {
     }
 
     /// This cache, knowing the sweep's conditional branches as
-    /// `(destination, branch address)` (any order, duplicates allowed).
-    pub(super) fn with_conditional_branches(mut self, mut branches: Vec<(u64, u64)>) -> Self {
-        branches.sort_unstable();
-        branches.dedup();
-        self.conditional_branches = branches;
+    /// `(destination, branch address)` and its direct unconditional jumps as
+    /// `(end of the jump, destination)` (any order, duplicates allowed).
+    pub(super) fn with_branches(
+        mut self,
+        mut conditional: Vec<(u64, u64)>,
+        mut jumps: Vec<(u64, u64)>,
+    ) -> Self {
+        conditional.sort_unstable();
+        conditional.dedup();
+        jumps.sort_unstable();
+        jumps.dedup();
+        self.conditional_branches = conditional;
+        self.jumps = jumps;
         self
     }
 
-    /// The addresses of the swept conditional branches below `target` that
-    /// go forward to it.
-    pub(super) fn forward_branches_to(&self, target: u64) -> impl Iterator<Item = u64> + '_ {
-        let first = self
-            .conditional_branches
-            .partition_point(|&(destination, _)| destination < target);
-        self.conditional_branches[first..]
-            .iter()
-            .take_while(move |&&(destination, _)| destination == target)
-            .map(|&(_, source)| source)
-            .filter(move |&source| source < target)
+    /// The addresses of the swept conditional branches to `target`.
+    pub(super) fn conditional_branches_to(&self, target: u64) -> impl Iterator<Item = u64> + '_ {
+        pairs_keyed(&self.conditional_branches, target)
+    }
+
+    /// The destinations of the swept unconditional jumps that end at `end`.
+    pub(super) fn jumps_ending_at(&self, end: u64) -> impl Iterator<Item = u64> + '_ {
+        pairs_keyed(&self.jumps, end)
     }
 
     pub(super) fn literal_slot_count(&self) -> usize {
@@ -531,4 +540,13 @@ impl DecodeCache {
             .ok()?;
         Some((ops, length))
     }
+}
+
+/// The second elements of the pairs in sorted `pairs` whose first is `key`.
+fn pairs_keyed(pairs: &[(u64, u64)], key: u64) -> impl Iterator<Item = u64> + '_ {
+    let first = pairs.partition_point(|&(k, _)| k < key);
+    pairs[first..]
+        .iter()
+        .take_while(move |&&(k, _)| k == key)
+        .map(|&(_, value)| value)
 }

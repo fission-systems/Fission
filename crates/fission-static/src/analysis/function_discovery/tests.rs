@@ -1450,13 +1450,26 @@ struct PoolImage {
     fail_import: &'static str,
     /// The address the `.data` word holds.
     pointer: u64,
-    /// `h` loops back to its own entry with a conditional branch.
-    h_loops_to_entry: bool,
+    /// The loop in `h`'s body, if any.
+    h_loop: HLoop,
+}
+
+/// The loop [`a32_pool_image`] puts in `h`.
+#[derive(Clone, Copy)]
+enum HLoop {
+    None,
+    /// A conditional branch back to `h`'s own entry.
+    ToEntry,
+    /// A rotated loop: `h` jumps to the condition, which branches back to the
+    /// loop head at [`POOL_IMAGE_H_LOOP_HEAD`].
+    Rotated,
 }
 
 const POOL_IMAGE_H: u64 = 0x1_002c;
 const POOL_IMAGE_SLOT_WORD: u64 = 0x1_0028;
 const POOL_IMAGE_FAIL_BLOCK: u64 = 0x1_0024;
+const POOL_IMAGE_H_LOOP_HEAD: u64 = 0x1_0034;
+const POOL_IMAGE_G: u64 = 0x1_0040;
 
 /// An A32 image laid out the way GCC lays out stack-protected functions:
 ///
@@ -1471,14 +1484,16 @@ const POOL_IMAGE_FAIL_BLOCK: u64 = 0x1_0024;
 /// 0x10024 fail: bl stub               ; f's stack-check failure block
 /// 0x10028       .word 0x440           ; f's literal pool: decodes as `andeq`
 /// 0x1002c h:    push {r4, lr}         ; named only by the .data word
-/// 0x10030       bl g
-/// 0x10034       bne h                 ; (or nop) a loop back to h's entry
-/// 0x10038       pop {r4, pc}
-/// 0x1003c g:    mov r0, #0; mov r1, r0; bx lr
+/// 0x10030       nop                   ; Rotated: b 0x10038
+/// 0x10034       bl g                  ; Rotated: the loop head
+/// 0x10038       nop                   ; ToEntry: bne h; Rotated: bne 0x10034
+/// 0x1003c       pop {r4, pc}
+/// 0x10040 g:    mov r0, #0; mov r1, r0; bx lr
 /// ```
 fn a32_pool_image(image: PoolImage) -> fission_loader::LoadedBinary {
     use fission_loader::loader::types::ArchitectureDescriptor;
 
+    const NOP: u32 = 0xe1a0_0000; // mov r0, r0
     const TEXT: u64 = 0x1_0000;
     const DATA: u64 = 0x2_0000;
     let mut words: Vec<u32> = ARM_PLT_STUB.to_vec(); // 0x10000 -> slot 0x1100c
@@ -1491,21 +1506,25 @@ fn a32_pool_image(image: PoolImage) -> fission_loader::LoadedBinary {
         },
         0xe350_0000, // 0x10014 cmp r0, #0
         0x1a00_0001, // 0x10018 bne 0x10024
-        0xeb00_0006, // 0x1001c bl g
+        0xeb00_0007, // 0x1001c bl g
         0xe8bd_8010, // 0x10020 pop {r4, pc}
         0xebff_fff5, // 0x10024 bl stub
         0x0000_0440, // 0x10028 pool word
         0xe92d_4010, // 0x1002c h: push {r4, lr}
-        0xeb00_0001, // 0x10030 bl g
-        if image.h_loops_to_entry {
-            0x1aff_fffc // 0x10034 bne h
-        } else {
-            0xe1a0_0000 // 0x10034 nop (mov r0, r0)
+        match image.h_loop {
+            HLoop::Rotated => 0xea00_0000, // 0x10030 b 0x10038
+            _ => NOP,                      // 0x10030
         },
-        0xe8bd_8010, // 0x10038 pop {r4, pc}
-        0xe3a0_0000, // 0x1003c g: mov r0, #0
-        0xe1a0_1000, // 0x10040 mov r1, r0
-        0xe12f_ff1e, // 0x10044 bx lr
+        0xeb00_0001, // 0x10034 bl g
+        match image.h_loop {
+            HLoop::None => NOP,            // 0x10038
+            HLoop::ToEntry => 0x1aff_fffb, // 0x10038 bne h
+            HLoop::Rotated => 0x1aff_fffd, // 0x10038 bne 0x10034
+        },
+        0xe8bd_8010, // 0x1003c pop {r4, pc}
+        0xe3a0_0000, // 0x10040 g: mov r0, #0
+        0xe1a0_1000, // 0x10044 mov r1, r0
+        0xe12f_ff1e, // 0x10048 bx lr
     ]);
     let text = arm_words(&words);
     let text_size = text.len() as u64;
@@ -1565,7 +1584,7 @@ const POOL_IMAGE: PoolImage = PoolImage {
     load_literal: true,
     fail_import: "__stack_chk_fail",
     pointer: POOL_IMAGE_H,
-    h_loops_to_entry: false,
+    h_loop: HLoop::None,
 };
 
 /// A function placed after another's literal pool starts after data, not
@@ -1592,7 +1611,7 @@ fn a_word_no_instruction_loads_is_not_taken_for_a_literal_pool() {
     });
     assert!(!starts.contains(&POOL_IMAGE_H), "{starts:x?}");
     // The image itself decodes: g is still found from its calls.
-    assert!(starts.contains(&0x1_003c), "{starts:x?}");
+    assert!(starts.contains(&POOL_IMAGE_G), "{starts:x?}");
 }
 
 /// A call to an import that returns falls through, so the pool after it does
@@ -1635,8 +1654,24 @@ fn a_code_pointer_to_a_conditional_branch_target_is_not_a_function_start() {
 #[test]
 fn a_code_pointer_to_an_entry_a_loop_branches_back_to_is_a_function_start() {
     let starts = discovered_starts(PoolImage {
-        h_loops_to_entry: true,
+        h_loop: HLoop::ToEntry,
         ..POOL_IMAGE
     });
     assert!(starts.contains(&POOL_IMAGE_H), "h not among {starts:x?}");
+}
+
+/// A rotated loop's head follows a jump, so it sits where a function could
+/// start, and a branch comes back to it from below. But the jump before it
+/// goes to that branch's condition: the code before the head enters the loop,
+/// so the head is a block of that code, not a start a data word can name.
+#[test]
+fn a_code_pointer_to_a_rotated_loop_head_is_not_a_function_start() {
+    let starts = discovered_starts(PoolImage {
+        h_loop: HLoop::Rotated,
+        pointer: POOL_IMAGE_H_LOOP_HEAD,
+        ..POOL_IMAGE
+    });
+    assert!(!starts.contains(&POOL_IMAGE_H_LOOP_HEAD), "{starts:x?}");
+    // The loop calls g; the image decodes.
+    assert!(starts.contains(&POOL_IMAGE_G), "{starts:x?}");
 }
