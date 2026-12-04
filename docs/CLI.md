@@ -2035,7 +2035,14 @@ when `ok` is not `true`. `decompile` drops each item's `preview_build_stats` and
 `preview_hint_stats`, which are optional untyped telemetry; nothing else is
 changed. Global flags given to `mcp` are passed to every call, except
 `--contract` and `--fail-on-partial`. Unknown or missing arguments come back as a
-tool error the agent can correct. Calls run in parallel, one thread each. The
+tool error the agent can correct. The server runs up to four calls in parallel,
+limited by available CPU parallelism, and queues additional calls while
+continuing to answer messages such as `ping`.
+
+Each child has a 120-second wall-clock timeout. Set
+`FISSION_MCP_CALL_TIMEOUT_SECS` in the server environment to a positive whole
+number of seconds to override it. The timeout starts when the child is launched.
+On timeout the server kills the child and, on Unix, every process in its process group, and returns a tool error. The
 `initialize` reply's `instructions` point the agent at `fission_cli skill`.
 
 The Claude Code plugin in `packaging/claude-plugin/` (listed by
