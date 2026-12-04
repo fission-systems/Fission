@@ -47,21 +47,23 @@ pub fn type_name_is_informative(type_name: &str) -> bool {
     !matches!(type_name.trim(), "" | "int" | "long" | "void")
 }
 
-/// Whether a parameter declared with `type_name` and passed by value takes
-/// more than one `slot_size`-byte stack slot: a 64-bit integer or a `double`
-/// on a 32-bit target, a `long double`, or a by-value aggregate (`RECT`,
-/// `GUID`, `struct foo`) whose size the name does not give.
+/// Whether a parameter declared with `type_name` and passed by value fits
+/// one `slot_size`-byte stack slot, judged by the name alone.
 ///
-/// A caller that reads argument `i` from stack slot `i` is wrong past such a
-/// parameter, so this answers "may be wider" for an aggregate of unknown
-/// size. Pointers, arrays (which decay) and functions are one slot. An
-/// unrecognised typedef answers `false`: a name alone does not prove it is
-/// wide, and the extractor writes an unresolved type as `int` anyway (see
-/// [`type_name_is_informative`]).
-pub fn by_value_type_exceeds_stack_slot(type_name: &str, slot_size: u32) -> bool {
+/// `Some(false)` for a name known to be wider: a 64-bit integer or `double`
+/// on a 32-bit target, `long double`, a Windows by-value aggregate (`RECT`,
+/// `GUID`, `LARGE_INTEGER`), or anything spelled `struct`/`union`/`class`.
+/// `Some(true)` for pointers, arrays (which decay), functions and the C
+/// scalar types that fit. `None` for any other name -- a typedef, or a
+/// debug-info aggregate named by its bare tag -- whose size the name does not
+/// give. A caller with a typed size should use that instead.
+pub fn by_value_type_stack_fit(type_name: &str, slot_size: u32) -> Option<bool> {
     let name = type_name.trim();
-    if name.is_empty() || name.contains(['*', '&', '[', '(']) {
-        return false;
+    if name.is_empty() {
+        return None;
+    }
+    if name.contains(['*', '&', '[', '(']) {
+        return Some(true);
     }
     let words = name
         .split_whitespace()
@@ -72,13 +74,21 @@ pub fn by_value_type_exceeds_stack_slot(type_name: &str, slot_size: u32) -> bool
         words.first().map(String::as_str),
         Some("struct" | "union" | "class")
     ) {
-        return true;
+        return Some(false);
     }
     let size: u32 = match words.join(" ").as_str() {
+        "char" | "signed char" | "unsigned char" | "_bool" | "bool" | "int8_t" | "uint8_t" => 1,
+        "short" | "short int" | "signed short" | "unsigned short" | "short unsigned int"
+        | "short signed int" | "unsigned short int" | "wchar_t" | "char16_t" | "int16_t"
+        | "uint16_t" => 2,
+        "int" | "signed int" | "signed" | "unsigned" | "unsigned int" | "float" | "char32_t"
+        | "int32_t" | "uint32_t" => 4,
         "long double" => 12,
         "double"
         | "long long"
         | "long long int"
+        | "long long unsigned int"
+        | "long long signed int"
         | "unsigned long long"
         | "unsigned long long int"
         | "signed long long"
@@ -88,6 +98,12 @@ pub fn by_value_type_exceeds_stack_slot(type_name: &str, slot_size: u32) -> bool
         | "uint64"
         | "int64_t"
         | "uint64_t"
+        | "__u64"
+        | "__s64"
+        | "u64"
+        | "s64"
+        | "intmax_t"
+        | "uintmax_t"
         | "longlong"
         | "ulonglong"
         | "dword64"
@@ -110,9 +126,18 @@ pub fn by_value_type_exceeds_stack_slot(type_name: &str, slot_size: u32) -> bool
         | "off64_t"
         | "loff_t" => 8,
         "rect" | "rectl" | "guid" | "iid" | "clsid" | "variant" | "decimal" | "__m128" => 16,
-        _ => return false,
+        _ => return None,
     };
-    size > slot_size
+    Some(size <= slot_size)
+}
+
+/// Whether a by-value parameter of `type_name` is known, by its name, to take
+/// more than one `slot_size`-byte stack slot ([`by_value_type_stack_fit`] says
+/// `Some(false)`). An unrecognised name is not counted: in the bundled
+/// signature data a name alone does not prove width, and the extractor
+/// writes an unresolved type as `int` anyway (see [`type_name_is_informative`]).
+pub fn by_value_type_exceeds_stack_slot(type_name: &str, slot_size: u32) -> bool {
+    by_value_type_stack_fit(type_name, slot_size) == Some(false)
 }
 
 /// Whether a rendered pointer surface carries declaration information beyond
@@ -681,6 +706,13 @@ mod tests {
         ] {
             assert!(!by_value_type_exceeds_stack_slot(narrow, 4), "{narrow}");
         }
+        assert!(by_value_type_exceeds_stack_slot(
+            "long long unsigned int",
+            4
+        ));
+        assert!(by_value_type_exceeds_stack_slot("u64", 4));
+        assert_eq!(by_value_type_stack_fit("node", 4), None, "bare tag");
+        assert_eq!(by_value_type_stack_fit("unsigned int", 4), Some(true));
         // Eight bytes fit a 64-bit slot; an aggregate still may not.
         assert!(!by_value_type_exceeds_stack_slot("double", 8));
         assert!(by_value_type_exceeds_stack_slot("GUID", 8));

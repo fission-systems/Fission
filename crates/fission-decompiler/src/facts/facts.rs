@@ -474,14 +474,20 @@ fn build_nir_call_prototype_summaries(
                     })
                     .collect(),
                 returns_void,
+                // The type's own size where debug info gives one. Without it
+                // the name must prove the parameter fits: an aggregate is
+                // named by its bare tag here, so an unknown name may be one.
                 param_exceeds_stack_slot: debug
                     .params
                     .iter()
-                    .map(|param| {
-                        fission_signatures::api_types::by_value_type_exceeds_stack_slot(
-                            &param.type_name,
-                            stack_slot_size,
-                        )
+                    .map(|param| match param.byte_size {
+                        Some(size) => size > u64::from(stack_slot_size),
+                        None => {
+                            fission_signatures::api_types::by_value_type_stack_fit(
+                                &param.type_name,
+                                stack_slot_size,
+                            ) != Some(true)
+                        }
                     })
                     .collect(),
             });
@@ -2822,6 +2828,7 @@ mod tests {
             name: "defined_helper".to_string(),
             return_type: Some("void".to_string()),
             params: vec![DwarfParamInfo {
+                byte_size: None,
                 name: "format".to_string(),
                 type_name: "const char *".to_string(),
                 location: DwarfLocation::Unknown,
@@ -2871,6 +2878,7 @@ mod tests {
             return_type: Some("int".to_string()),
             params: (0..arity)
                 .map(|index| DwarfParamInfo {
+                    byte_size: None,
                     name: format!("p{index}"),
                     type_name: "int".to_string(),
                     location: DwarfLocation::Unknown,
@@ -2919,6 +2927,7 @@ mod tests {
             return_type: Some("int".to_string()),
             params: (0..arity)
                 .map(|index| DwarfParamInfo {
+                    byte_size: None,
                     name: format!("p{index}"),
                     type_name: "int".to_string(),
                     location: DwarfLocation::Unknown,
@@ -4044,6 +4053,7 @@ mod tests {
             name: "__imp_dwarf_helper".to_string(),
             return_type: Some("void".to_string()),
             params: vec![DwarfParamInfo {
+                byte_size: None,
                 name: "x".to_string(),
                 type_name: "int".to_string(),
                 location: DwarfLocation::Unknown,
@@ -4058,6 +4068,51 @@ mod tests {
         let summaries = super::build_nir_call_prototype_summaries(&HashMap::new(), &binary);
         assert_eq!(summaries.get("user_sig_fn").map(|s| s.min_arity), Some(2));
         assert_eq!(summaries.get("dwarf_helper").map(|s| s.min_arity), Some(1));
+    }
+
+    /// On a 32-bit target a debug-info parameter is wider than a stack slot by
+    /// its type's size; without a size, only a name known to fit counts as
+    /// one slot. Debug info names a struct by its bare tag (`rec`), so a
+    /// by-value struct with no size must not read as narrow.
+    #[test]
+    fn dwarf_parameter_width_uses_the_type_size_and_fails_closed_without_one() {
+        let mut binary = LoadedBinaryBuilder::new(
+            "proto32.elf".to_string(),
+            DataBuffer::Heap(vec![0u8; 0x3000]),
+        )
+        .format("ELF")
+        .is_64bit(false)
+        .build()
+        .expect("build proto fixture");
+        let param = |name: &str, type_name: &str, byte_size| DwarfParamInfo {
+            byte_size,
+            name: name.to_string(),
+            type_name: type_name.to_string(),
+            location: DwarfLocation::Unknown,
+        };
+        let debug = DwarfFunctionInfo {
+            address: 0x2000,
+            name: "widths".to_string(),
+            return_type: Some("void".to_string()),
+            params: vec![
+                param("a", "u64", Some(8)),
+                param("b", "uint32_t", Some(4)),
+                param("c", "rec", None),
+                param("d", "unsigned int", None),
+                param("e", "rec *", None),
+            ],
+            variadic: false,
+            local_vars: Vec::new(),
+            frame_base: DwarfFrameBase::Unknown,
+            size: 0,
+        };
+        binary.dwarf_functions = std::sync::Arc::new(HashMap::from([(0x2000, debug)]));
+
+        let summaries = super::build_nir_call_prototype_summaries(&HashMap::new(), &binary);
+        assert_eq!(
+            summaries["widths"].param_exceeds_stack_slot,
+            [true, false, true, false, false]
+        );
     }
 
     #[test]

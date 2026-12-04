@@ -127,6 +127,12 @@ const COMMAND_SEMANTICS: &[CommandSemantics] = &[
         feature_gate: None,
     },
     CommandSemantics {
+        name: "leads",
+        category: "analysis",
+        effects: &["read"],
+        feature_gate: None,
+    },
+    CommandSemantics {
         name: "identify",
         category: "analysis",
         effects: &["read"],
@@ -384,6 +390,7 @@ fn resource_status_json() -> Value {
         },
         "workspace_root": res.workspace_root,
         "signatures_base": res.signatures_base,
+        "required_resources": snap.required_resources,
         "availability": {
             "fid": res.fid_present,
             "fidb_java": res.fidb_java_present,

@@ -401,6 +401,7 @@ impl PendingFunction {
         let params = param_type_names
             .into_iter()
             .map(|type_name| DwarfParamInfo {
+                byte_size: None,
                 name: String::new(),
                 type_name,
                 location: DwarfLocation::Unknown,

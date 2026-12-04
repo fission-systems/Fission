@@ -23,6 +23,7 @@ mod hex;
 mod identify;
 mod inventory;
 mod languages;
+mod leads;
 mod lookup;
 mod nir_stats;
 mod patch;
@@ -51,6 +52,7 @@ pub use functions::{build_functions_response, function_info_to_fn_entry};
 use hex::print_hex;
 use identify::run_identify;
 use inventory::{emit_function_facts_inventory, emit_program_metadata};
+pub use leads::LeadsOptions;
 pub use lookup::LookupQuery;
 use nir_stats::emit_nir_stats;
 pub use patch::PatchRequest;
@@ -1321,6 +1323,7 @@ fn run_sandbox(args: crate::cli::args::SandboxArgs) -> Result<()> {
     tracing::info!("Starting sandbox for {}", binary_path.display());
 
     // Parse binary using fission-loader
+    crate::cli::unpack::require_runtime_resources()?;
     let binary = fission_loader::loader::LoadedBinary::from_file(binary_path)
         .with_context(|| format!("failed to read binary at {}", binary_path.display()))?;
 
@@ -1750,6 +1753,7 @@ fn execute_command(cli: &OneShotArgs) -> Result<()> {
         } else {
             (binary_data, None)
         };
+    crate::cli::unpack::require_runtime_resources()?;
     let mut binary = match cli.raw_base {
         Some(base) => load_raw_image(
             binary_data.clone(),
@@ -1896,6 +1900,10 @@ fn execute_command(cli: &OneShotArgs) -> Result<()> {
 
     if cli.callgraph_cmd {
         return Ok(run_callgraph(cli, &binary)?);
+    }
+
+    if let Some(options) = &cli.leads {
+        return Ok(leads::run_leads(cli, options, &binary)?);
     }
 
     if let Some(query) = &cli.lookup {
@@ -2165,6 +2173,9 @@ fn print_help() {
         "  fission_cli xrefs <binary> [--json] [--no-disassembly] [--pcode] [--function ADDR]"
     );
     println!("  fission_cli callgraph <binary> [--json]");
+    println!(
+        "  fission_cli leads <binary> [--sink NAME[:SLOTS]] [--source NAME[:ret|:outN]] [--json]"
+    );
     println!("  fission_cli inventory <SUBCOMMAND> <binary> [OPTIONS]");
     println!("  fission_cli script check --script <FILE>");
     println!("  fission_cli script run <binary> --script <FILE> [--json]");
@@ -2213,6 +2224,7 @@ fn print_help() {
     println!("  strings    Extract strings");
     println!("  xrefs      Canonical xref index (loader + optional disassembly/p-code)");
     println!("  callgraph  Call graph from xref analysis");
+    println!("  leads      Source-to-sink call leads with argument provenance");
     println!("  inventory  Operator-oriented inventory and batch emitters");
     println!("  script     Rhai automation against read-only binary inventory");
     println!(
