@@ -9,7 +9,8 @@
 #
 # --negative-control removes one embedded resource from the copy (the x86
 # opinion file: its table key is renamed, so every lookup misses it) and
-# requires this gate to FAIL on it. It exits 0 only when the damaged binary is
+# requires this gate to FAIL on it. Only the Ghidra data has a negative
+# control here; nothing in this script damages the embedded SLEIGH specs. It exits 0 only when the damaged binary is
 # caught, so CI runs both halves and requires both to pass.
 #
 # Run from anywhere; fixtures are read from the checkout this script is in.
@@ -89,15 +90,27 @@ note() { echo "single-binary: $*" >&2; }
 fail=0
 
 if lone resources status --json >"${WORK}/out/status.json" 2>"${WORK}/out/status.err"; then
-  python3 - "${WORK}/out/status.json" <<'PY' || fail=1
-import json, sys
+  python3 - "${WORK}/out/status.json" "${WORK}" <<'PY' || fail=1
+import json, os, sys
 snap = json.load(open(sys.argv[1]))
-required = snap["required_resources"]
-missing = [r for r in required if not r["present"]]
-for r in required:
+work = sys.argv[2]
+required = {r["name"]: r for r in snap["required_resources"]}
+for r in required.values():
     print(f"single-binary: {r['name']} -> {r['path']} (present={r['present']})", file=sys.stderr)
-if missing or not required:
-    sys.exit("single-binary: required resources missing")
+errors = [f"{name} missing" for name, r in required.items() if not r["present"]]
+# Present is not enough: each must come from the binary itself, not from a
+# bundle the binary still probes (/usr/share/fission, /usr/local/share/fission).
+# The Ghidra data is read in place; the spec source is unpacked into the cache
+# under this run's fresh HOME.
+ghidra = required.get("ghidra_data", {}).get("path")
+if ghidra != "embedded:ghidra-data":
+    errors.append(f"ghidra_data resolved to {ghidra!r}, not embedded:ghidra-data")
+specs = required.get("sleigh_specs", {}).get("path") or ""
+roots = {os.path.realpath(work), os.path.abspath(work)}
+if not any(os.path.realpath(specs).startswith(root + os.sep) for root in roots):
+    errors.append(f"sleigh_specs resolved to {specs!r}, outside this run's {work}")
+if errors:
+    sys.exit("single-binary: " + "; ".join(errors))
 PY
 else
   note "resources status failed in an empty directory:"

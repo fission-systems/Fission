@@ -31,10 +31,11 @@ RELEASE = (
 # What decides whether fission_cli runs alone (ADR 0022): the compiled-in
 # resources, how they resolve, and the gate itself.
 SINGLE_BINARY = (
-    "crates/fission-resources/", "crates/fission-sleigh-specs/", "crates/fission-sleigh/",
+    # fission-sleigh/ covers the embedded spec source, crates/fission-sleigh/specs.
+    "crates/fission-resources/", "crates/fission-sleigh/", "crates/fission-loader/",
     "crates/fission-core/src/core/resource", "crates/fission-core/src/core/path_config",
-    "crates/fission-core/src/core/architecture", "crates/fission-cli/", "utils/",
-    "scripts/release/smoke_single_binary.sh",
+    "crates/fission-core/src/core/ghidra_no_return.rs", "crates/fission-core/src/architecture.rs",
+    "crates/fission-cli/", "utils/", "scripts/release/smoke_single_binary.sh",
 )
 METADATA = {"deny.toml", "licenserc.yaml", ".github/dependabot.yml", ".github/licenserc.yaml"}
 # Files that change which advisories apply. Anything else leaves the advisory
