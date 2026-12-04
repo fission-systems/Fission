@@ -307,6 +307,9 @@ pub struct SleighCompile {
     /// Where diagnostics go: `None` prints them to stderr, as `sleigh` does;
     /// `Some` collects them for a library caller ([`Self::collect_diagnostics`]).
     diagnostics: Option<Vec<String>>,
+    /// How spec and `@include` files are read: `None` reads the host file
+    /// system; `Some` is a library caller's reader ([`Self::set_source_reader`]).
+    reader: Option<crate::SourceReader>,
 }
 
 impl SleighCompile {
@@ -363,10 +366,21 @@ impl SleighCompile {
         self.base_dir = Some(dir.into());
     }
 
+    /// Read spec and `@include` files through `reader` instead of the host
+    /// file system, for a caller whose sources are not files (a WebAssembly
+    /// host serving them from memory).
+    pub fn set_source_reader(&mut self, reader: crate::SourceReader) {
+        self.reader = Some(reader);
+    }
+
     fn read_source(&self, path: &str) -> Option<Vec<u8>> {
-        match &self.base_dir {
-            Some(dir) => std::fs::read(dir.join(path)).ok(),
-            None => std::fs::read(path).ok(),
+        let path = match &self.base_dir {
+            Some(dir) => dir.join(path),
+            None => std::path::PathBuf::from(path),
+        };
+        match self.reader {
+            Some(read) => read(&path).ok(),
+            None => std::fs::read(&path).ok(),
         }
     }
 

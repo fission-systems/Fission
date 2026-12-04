@@ -10,10 +10,10 @@ use crate::constants::binary_format::{
     MACHO_CPU_TYPE_MC88000, MACHO_CPU_TYPE_POWERPC, MACHO_CPU_TYPE_POWERPC64, MACHO_CPU_TYPE_SPARC,
     MACHO_CPU_TYPE_X86, MACHO_CPU_TYPE_X86_64,
 };
+use crate::core::resource_fs as fs;
 use crate::core_constants::{ELFCLASS32, ELFCLASS64, ELFDATA2LSB, ELFDATA2MSB};
 use rkyv::{Archive, Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
-use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use thiserror::Error;
@@ -254,10 +254,9 @@ impl OpinionSources {
         let mut entries: Vec<(String, u64, u128)> = paths
             .iter()
             .map(|path| {
-                let meta = fs::metadata(path).ok();
-                let len = meta.as_ref().map_or(0, fs::Metadata::len);
-                let modified = meta
-                    .and_then(|m| m.modified().ok())
+                let len = fs::file_len(path).unwrap_or(0);
+                let modified = fs::modified(path)
+                    .ok()
                     .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
                     .map_or(0, |d| d.as_nanos());
                 (path.display().to_string(), len, modified)
@@ -1124,12 +1123,11 @@ fn collect_files_with_extension(root: &Path, extension: &str) -> Vec<PathBuf> {
         let Ok(entries) = fs::read_dir(&path) else {
             continue;
         };
-        for entry in entries.flatten() {
-            let path = entry.path();
+        for path in entries {
             if is_hidden_or_appledouble_file(&path) {
                 continue;
             }
-            if path.is_dir() {
+            if fs::is_dir(&path) {
                 stack.push(path);
             } else if path
                 .extension()

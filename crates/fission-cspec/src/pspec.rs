@@ -92,7 +92,7 @@ impl PspecDocument {
     /// Returns `None` if the file cannot be read.  Parse errors on individual
     /// elements are silently skipped — partial data is better than no data.
     pub fn parse_file(path: &Path) -> Option<Self> {
-        let content = std::fs::read_to_string(path).ok()?;
+        let content = fission_core::resource_fs::read_to_string(path).ok()?;
         Some(Self::parse_str(&content))
     }
 

@@ -1,0 +1,8 @@
+{
+  "ok": true,
+  "contract": "fission-cli/1",
+  "name": "shipping_cost",
+  "address": "0x1001540",
+  "engine_used": "rust_sleigh",
+  "mapped_lines": 7
+}

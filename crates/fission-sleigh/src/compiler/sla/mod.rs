@@ -1,4 +1,3 @@
-use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
@@ -24,7 +23,7 @@ pub use templates::*;
 mod tests;
 pub fn load_compiled_sla(path: impl AsRef<Path>) -> Result<CompiledSlaArtifact> {
     let path = path.as_ref();
-    let bytes = fs::read(path)
+    let bytes = fission_core::resource_fs::read(path)
         .with_context(|| format!("failed to read compiled SLEIGH artifact {path:?}"))?;
     decode_compiled_sla(path.to_path_buf(), &bytes)
 }

@@ -233,7 +233,7 @@ impl ResolvedCspec {
 impl CspecDocument {
     /// Parse a `.cspec` file from disk.
     pub fn parse_file(path: &Path) -> Option<Self> {
-        let contents = std::fs::read_to_string(path).ok()?;
+        let contents = fission_core::resource_fs::read_to_string(path).ok()?;
         Self::parse_str(&contents)
     }
 

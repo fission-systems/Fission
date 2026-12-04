@@ -10,6 +10,7 @@ mod preprocessor;
 pub mod sla;
 mod token;
 
+use fission_core::resource_fs as rfs;
 use std::collections::{BTreeMap, BTreeSet};
 use std::env;
 use std::fs;
@@ -226,16 +227,9 @@ fn ldefs_metadata_for_processor(
     processor_root: &Path,
 ) -> Result<BTreeMap<String, LdefsLanguageMetadata>> {
     let mut metadata: BTreeMap<String, LdefsLanguageMetadata> = BTreeMap::new();
-    for entry in fs::read_dir(processor_root)
+    for path in rfs::read_dir(processor_root)
         .with_context(|| format!("read processor root {}", processor_root.display()))?
     {
-        let entry = entry.with_context(|| {
-            format!(
-                "read processor file entry under {}",
-                processor_root.display()
-            )
-        })?;
-        let path = entry.path();
         if is_hidden_or_appledouble_path(&path) {
             continue;
         }
@@ -246,7 +240,7 @@ fn ldefs_metadata_for_processor(
         if !is_ldefs {
             continue;
         }
-        let contents = fs::read_to_string(&path)
+        let contents = rfs::read_to_string(&path)
             .with_context(|| format!("read ldefs file {}", path.display()))?;
         for attrs in parse_ldefs_language_attrs(&contents, "language") {
             let Some(slafile) = attrs.get("slafile") else {
@@ -438,11 +432,11 @@ pub fn write_ghidra_language_manifest() -> Result<GhidraLanguageManifest> {
 
 fn discover_all_entry_specs_from_manifest() -> Result<Option<Vec<EntrySpec>>> {
     let manifest_path = ghidra_language_manifest_path();
-    if !manifest_path.exists() {
+    if !rfs::exists(&manifest_path) {
         return Ok(None);
     }
     let manifest: GhidraLanguageManifest = serde_json::from_str(
-        &fs::read_to_string(&manifest_path)
+        &rfs::read_to_string(&manifest_path)
             .with_context(|| format!("read manifest {}", manifest_path.display()))?,
     )
     .with_context(|| format!("parse manifest {}", manifest_path.display()))?;
@@ -485,12 +479,9 @@ pub fn discover_entry_specs_for_arch(arch: &str) -> Result<Vec<EntrySpec>> {
     let arch_root = spec_root_for_arch(arch);
     let metadata = ldefs_metadata_for_processor(&arch_root).unwrap_or_default();
     let mut entries = Vec::new();
-    for entry in fs::read_dir(&arch_root)
+    for path in rfs::read_dir(&arch_root)
         .with_context(|| format!("read spec arch root {}", arch_root.display()))?
     {
-        let entry =
-            entry.with_context(|| format!("read spec dir entry under {}", arch_root.display()))?;
-        let path = entry.path();
         let is_slaspec = path
             .extension()
             .and_then(|extension| extension.to_str())
@@ -584,7 +575,7 @@ fn compile_frontend_for_entry_spec_in(
     sla_path: &Path,
     cache_dir: &Path,
 ) -> Result<CompiledFrontend> {
-    let sla_bytes = fs::read(sla_path)
+    let sla_bytes = rfs::read(sla_path)
         .with_context(|| format!("read compiled SLEIGH artifact {}", sla_path.display()))?;
     compile_frontend_with_image(entry_spec, sla_path, &sla_bytes, cache_dir)
 }
@@ -638,7 +629,7 @@ fn compile_frontend_with_image(
         );
         return Ok(compiled);
     };
-    if let Err(e) = fs::create_dir_all(cache_dir) {
+    if let Err(e) = rfs::create_dir_all(cache_dir) {
         tracing::warn!("Failed to create Sleigh cache directory: {}", e);
     } else {
         match frontend_cache::write(&cache_path, source_key, &mut compiled) {
@@ -780,14 +771,14 @@ fn frontend_source_key_with(
     let spec_dir = entry_spec.parent()?;
     let mut parts: Vec<Vec<u8>> = Vec::with_capacity(include_manifest.len() + 4);
     parts.push(sla_key.to_le_bytes().to_vec());
-    parts.push(fs::read(entry_spec).ok()?);
+    parts.push(rfs::read(entry_spec).ok()?);
     for include_file in include_manifest {
         let path_part = match include_file.rsplit_once('@') {
             Some((path, _depth)) => path,
             None => include_file.as_str(),
         };
         parts.push(include_file.as_bytes().to_vec());
-        parts.push(fs::read(spec_dir.join(path_part)).ok()?);
+        parts.push(rfs::read(spec_dir.join(path_part)).ok()?);
     }
     match processor_spec {
         Some(pspec) => {
@@ -796,7 +787,7 @@ fn frontend_source_key_with(
             let path = pspec.strip_prefix(spec_dir).unwrap_or(pspec);
             parts.push(b"pspec".to_vec());
             parts.push(path.as_os_str().as_encoded_bytes().to_vec());
-            parts.push(fs::read(pspec).ok()?);
+            parts.push(rfs::read(pspec).ok()?);
         }
         None => parts.push(b"no pspec".to_vec()),
     }
@@ -861,7 +852,7 @@ pub fn processor_spec_for_entry_spec(entry_spec: &Path) -> Result<Option<PathBuf
         .map(|name| arch_root.join(name));
     Ok(processor_spec.or_else(|| {
         let sibling = entry_spec.with_extension("pspec");
-        sibling.exists().then_some(sibling)
+        rfs::exists(&sibling).then_some(sibling)
     }))
 }
 
@@ -875,8 +866,11 @@ pub fn processor_spec_for_entry_spec(entry_spec: &Path) -> Result<Option<PathBuf
 /// compiler is shown to produce the same frontend for every entry (#1199).
 pub fn compile_frontend_for_entry_spec_from_source(entry_spec: &Path) -> Result<CompiledFrontend> {
     compile_frontend_uncached(entry_spec, |compiled| {
-        let stream = fission_slacomp::compile_slaspec_stream(entry_spec)
-            .map_err(|e| anyhow::anyhow!("compile SLEIGH spec: {e}"))?;
+        let stream = fission_slacomp::compile_slaspec_stream_with_reader(
+            entry_spec,
+            Some(|path| rfs::read(path)),
+        )
+        .map_err(|e| anyhow::anyhow!("compile SLEIGH spec: {e}"))?;
         let library = sla::load_construct_templates_from_sla_stream(entry_spec, stream)
             .with_context(|| {
                 format!("decode compiled SLEIGH stream of {}", entry_spec.display())

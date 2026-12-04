@@ -1,4 +1,5 @@
 use super::*;
+use fission_core::resource_fs as rfs;
 
 pub fn spec_root_for_arch(arch: &str) -> PathBuf {
     let arch = canonical_processor_name(arch).unwrap_or_else(|| arch.to_string());
@@ -270,7 +271,7 @@ fn resolve_source_sla(
         .join(arch)
         .join(format!("{stem}.sla"));
     let path = cache_root.join(&relative);
-    match fs::read(&path) {
+    match rfs::read(&path) {
         Ok(image) => match check_sla_stream(&image, digest) {
             Ok(()) => {
                 return Ok(VerifiedSla {
@@ -293,8 +294,11 @@ fn resolve_source_sla(
     let start = std::time::Instant::now();
     #[cfg(test)]
     SOURCE_COMPILES.with(|n| n.set(n.get() + 1));
-    let (image, diagnostics) = fission_slacomp::compile_slaspec_with_diagnostics(entry_spec)
-        .map_err(|e| anyhow!("compile SLEIGH spec {}: {e}", entry_spec.display()))?;
+    // Through the resource reader: a WebAssembly build serves the spec tree
+    // from memory.
+    let (image, diagnostics) =
+        fission_slacomp::compile_slaspec_with_reader(entry_spec, |path| rfs::read(path))
+            .map_err(|e| anyhow!("compile SLEIGH spec {}: {e}", entry_spec.display()))?;
     // The compiler's own notes on a spec that compiled (NOP constructors,
     // unreferenced tables, ...) are for spec authors, not for every user's
     // first run: debug level only.
@@ -360,7 +364,7 @@ fn unwritable_cache_fallback_root() -> PathBuf {
     static ROOT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
     ROOT.get_or_init(|| {
         fission_util::tempdir::private_temp_dir("fission-sleigh")
-            .map(|dir| dir.join(std::process::id().to_string()))
+            .map(|dir| dir.join(rfs::process_tag().to_string()))
             .or_else(|_| {
                 fission_util::tempdir::tempdir().map(|dir| {
                     let path = dir.path().to_path_buf();
@@ -394,26 +398,29 @@ fn install_sla(path: &Path, image: &[u8], digest: &str) -> Result<()> {
     let dir = path
         .parent()
         .ok_or_else(|| anyhow!("{} has no parent", path.display()))?;
-    fs::create_dir_all(dir).with_context(|| format!("create {}", dir.display()))?;
+    rfs::create_dir_all(dir).with_context(|| format!("create {}", dir.display()))?;
     // Staging files a crashed writer left behind (an hour is far longer than
-    // any live write).
-    fission_util::tempdir::sweep_stale(
-        dir,
-        |name| name.starts_with('.') && name.ends_with(".tmp"),
-        std::time::Duration::from_secs(3600),
-    );
+    // any live write). An in-memory cache has no crashed writers, and its
+    // paths are not the host's to list.
+    if !rfs::is_in_memory(dir) {
+        fission_util::tempdir::sweep_stale(
+            dir,
+            |name| name.starts_with('.') && name.ends_with(".tmp"),
+            std::time::Duration::from_secs(3600),
+        );
+    }
     let staging = dir.join(format!(
         ".{}.{}.{}.tmp",
         path.file_name().unwrap_or_default().to_string_lossy(),
-        std::process::id(),
+        rfs::process_tag(),
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.subsec_nanos())
     ));
-    fs::write(&staging, image).with_context(|| format!("write {}", staging.display()))?;
-    if let Err(e) = fs::rename(&staging, path) {
-        let _ = fs::remove_file(&staging);
-        let installed = fs::read(path).is_ok_and(|other| check_sla_stream(&other, digest).is_ok());
+    rfs::write(&staging, image).with_context(|| format!("write {}", staging.display()))?;
+    if let Err(e) = rfs::rename(&staging, path) {
+        let _ = rfs::remove_file(&staging);
+        let installed = rfs::read(path).is_ok_and(|other| check_sla_stream(&other, digest).is_ok());
         if !installed {
             return Err(e).with_context(|| format!("install {}", path.display()));
         }
@@ -431,9 +438,8 @@ fn sla_source_key(root: &Path, arch: &str, digest: &str) -> Result<String> {
         return Ok(format!("embedded-{}", fission_sleigh_specs::ID));
     }
     fn walk(dir: &Path, base: &Path, out: &mut Vec<(String, PathBuf)>) -> Result<()> {
-        for entry in fs::read_dir(dir).with_context(|| format!("read {}", dir.display()))? {
-            let path = entry?.path();
-            if path.is_dir() {
+        for path in rfs::read_dir(dir).with_context(|| format!("read {}", dir.display()))? {
+            if rfs::is_dir(&path) {
                 walk(&path, base, out)?;
             } else {
                 let rel = path.strip_prefix(base).unwrap_or(&path);
@@ -450,7 +456,7 @@ fn sla_source_key(root: &Path, arch: &str, digest: &str) -> Result<String> {
     hasher.update(b"fission-sla-source-v1\0");
     hasher.update(digest.as_bytes());
     for (rel, path) in &files {
-        let contents = fs::read(path).with_context(|| format!("read {}", path.display()))?;
+        let contents = rfs::read(path).with_context(|| format!("read {}", path.display()))?;
         hasher.update(&(rel.len() as u64).to_le_bytes());
         hasher.update(rel.as_bytes());
         hasher.update(&(contents.len() as u64).to_le_bytes());

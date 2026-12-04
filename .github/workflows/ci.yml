@@ -46,6 +46,7 @@ jobs:
       run_tests: ${{ steps.filter.outputs.run_tests }}
       run_debugger_tests: ${{ steps.filter.outputs.run_debugger_tests }}
       run_cli_smoke: ${{ steps.impact.outputs.run_cli_smoke == 'true' || steps.filter.outputs.run_cli_smoke == 'true' }}
+      run_wasm: ${{ steps.filter.outputs.run_wasm }}
       run_macos_test: ${{ steps.filter.outputs.run_macos_test }}
       run_actionlint: ${{ steps.filter.outputs.run_actionlint }}
       run_platform_debugger: ${{ steps.filter.outputs.run_platform_debugger }}
@@ -328,6 +329,61 @@ jobs:
     uses: ./.github/workflows/reusable-cli-smoke.yml
     with:
       profile: debug
+
+  # The fission-wasm module: build it for wasm32-wasip1 and drive it under
+  # node's WASI with no files to read (crates/fission-wasm/README.md). Fails
+  # when a crate in its graph stops building for the target, or when a run
+  # reads a resource from disk instead of from the embedded copy.
+  wasm:
+    name: WebAssembly module (wasm32-wasip1)
+    needs: [changes]
+    if: needs.changes.outputs.run_wasm == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      CARGO_INCREMENTAL: "0"
+      WASI_SYSROOT_VERSION: "25.0"
+      WASI_SYSROOT_SHA256: d09c62c18efcddffe4b2fdd8c5830109cc8e36130cdbc9acdc0bd1b204c942bb
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+          targets: wasm32-wasip1
+      - name: Setup sccache
+        id: sccache
+        uses: ./.github/actions/setup-sccache
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          shared-key: wasm-${{ runner.os }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      # zstd-sys compiles C for the target; the runner's clang has the wasm
+      # backend but no libc for it.
+      - name: Install the WASI sysroot
+        shell: bash
+        run: |
+          set -euo pipefail
+          major="${WASI_SYSROOT_VERSION%%.*}"
+          archive="$RUNNER_TEMP/wasi-sysroot.tar.gz"
+          curl -sSfL -o "$archive" \
+            "https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-${major}/wasi-sysroot-${WASI_SYSROOT_VERSION}.tar.gz"
+          echo "${WASI_SYSROOT_SHA256}  ${archive}" | sha256sum -c -
+          tar -xzf "$archive" -C "$RUNNER_TEMP"
+          echo "CFLAGS_wasm32_wasip1=--sysroot=$RUNNER_TEMP/wasi-sysroot-${WASI_SYSROOT_VERSION}" >> "$GITHUB_ENV"
+      - name: Build fission-wasm (quick-release)
+        run: cargo build --locked --profile quick-release -p fission-wasm --target wasm32-wasip1
+      - name: Node smoke (no filesystem)
+        run: |
+          set -euo pipefail
+          node --version
+          node crates/fission-wasm/tests/node/smoke.mjs \
+            target/wasm32-wasip1/quick-release/fission_wasm.wasm \
+            crates/fission-dir/testdata/ground_truth_fixture.elf
+      - name: sccache stats
+        if: always() && steps.sccache.outputs.enabled == 'true'
+        run: sccache --show-stats || true
 
   # macOS test smoke: main push + dispatch, rust/utils lane only.
   # Release CLI builds are owned by CI Heavy; these jobs keep platform test
@@ -614,6 +670,7 @@ jobs:
         test-linux,
         test-linux-debugger,
         cli-smoke-linux,
+        wasm,
         test-macos,
         platform-debugger,
         solver-diff,
@@ -678,6 +735,7 @@ jobs:
           require_if "${{ needs.changes.outputs.run_tests }}" "Linux tests" "${{ needs.test-linux.result }}" || FAILED=1
           require_if "${{ needs.changes.outputs.run_debugger_tests }}" "Linux debugger tests" "${{ needs.test-linux-debugger.result }}" || FAILED=1
           require_if "${{ needs.changes.outputs.run_cli_smoke }}" "CLI smoke" "${{ needs.cli-smoke-linux.result }}" || FAILED=1
+          require_if "${{ needs.changes.outputs.run_wasm }}" "WebAssembly module" "${{ needs.wasm.result }}" || FAILED=1
           require_if "${{ needs.changes.outputs.run_macos_test }}" "macOS tests" "${{ needs.test-macos.result }}" || FAILED=1
 
           require_if "${{ needs.changes.outputs.run_platform_debugger }}" "platform-debugger" "${{ needs.platform-debugger.result }}" || FAILED=1

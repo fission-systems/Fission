@@ -44,6 +44,10 @@ impl fmt::Display for CompileError {
 
 impl std::error::Error for CompileError {}
 
+/// Reads one spec or `@include` file by path (see
+/// [`compile_slaspec_with_reader`]).
+pub type SourceReader = fn(&Path) -> std::io::Result<Vec<u8>>;
+
 /// Compile `slaspec` with default options and return the `.sla` image.
 ///
 /// The spec is compiled as `sleigh <name>.slaspec` run from its own directory
@@ -60,7 +64,23 @@ pub fn compile_slaspec(slaspec: &Path) -> Result<Vec<u8>, CompileError> {
 pub fn compile_slaspec_with_diagnostics(
     slaspec: &Path,
 ) -> Result<(Vec<u8>, Vec<String>), CompileError> {
-    compile_with(slaspec, |compiler, name| compiler.compile_to_bytes(name))
+    compile_with(slaspec, None, |compiler, name| {
+        compiler.compile_to_bytes(name)
+    })
+}
+
+/// [`compile_slaspec_with_diagnostics`], reading the spec and its includes
+/// through `read` instead of the host file system: for a host whose spec
+/// tree is served from memory (`fission-sleigh` passes its resource reader,
+/// which a WebAssembly build mounts the embedded specs into). The image does
+/// not depend on how the files were read.
+pub fn compile_slaspec_with_reader(
+    slaspec: &Path,
+    read: SourceReader,
+) -> Result<(Vec<u8>, Vec<String>), CompileError> {
+    compile_with(slaspec, Some(read), |compiler, name| {
+        compiler.compile_to_bytes(name)
+    })
 }
 
 /// Compile `slaspec` as [`compile_slaspec`] does and return the packed element
@@ -68,11 +88,24 @@ pub fn compile_slaspec_with_diagnostics(
 /// header once inflated. This is what the digest manifest
 /// (`crates/fission-sleigh/specs/compiled.sha256`) pins, independent of compression.
 pub fn compile_slaspec_stream(slaspec: &Path) -> Result<Vec<u8>, CompileError> {
-    compile_with(slaspec, |compiler, name| compiler.compile_to_stream(name)).map(|(s, _)| s)
+    compile_slaspec_stream_with_reader(slaspec, None)
+}
+
+/// [`compile_slaspec_stream`], reading through `read` when given (see
+/// [`compile_slaspec_with_reader`]).
+pub fn compile_slaspec_stream_with_reader(
+    slaspec: &Path,
+    read: Option<SourceReader>,
+) -> Result<Vec<u8>, CompileError> {
+    compile_with(slaspec, read, |compiler, name| {
+        compiler.compile_to_stream(name)
+    })
+    .map(|(s, _)| s)
 }
 
 fn compile_with(
     slaspec: &Path,
+    read: Option<SourceReader>,
     compile: impl FnOnce(&mut SleighCompile, &str) -> base::error::SlaResult<Option<Vec<u8>>>,
 ) -> Result<(Vec<u8>, Vec<String>), CompileError> {
     let name = slaspec
@@ -82,6 +115,9 @@ fn compile_with(
     let dir = slaspec.parent().unwrap_or_else(|| Path::new("."));
     let mut compiler = SleighCompile::new();
     compiler.set_base_dir(dir);
+    if let Some(read) = read {
+        compiler.set_source_reader(read);
+    }
     compiler.collect_diagnostics();
     let result = compile(&mut compiler, name);
     let diagnostics = compiler.take_diagnostics();
