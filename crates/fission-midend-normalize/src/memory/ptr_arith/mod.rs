@@ -96,8 +96,13 @@ pub fn apply_ptr_arith_recovery_pass(func: &mut PreHirFunction) -> bool {
     let inventory = typed_facts::collect_typed_fact_inventory(func, false);
     for binding in func.locals.iter_mut().chain(func.params.iter_mut()) {
         if matches!(binding.ty, NirType::Ptr(_)) {
-            let refined =
-                infer_pointee_type_from_patterns(&binding.name, &binding.ty, &inventory, None);
+            let refined = infer_pointee_type_from_patterns(
+                &binding.name,
+                &binding.ty,
+                &inventory,
+                None,
+                pointer_layout,
+            );
             if refined != NirType::Unknown {
                 let new_ptr_ty = NirType::Ptr(Box::new(refined));
                 if binding.ty != new_ptr_ty {

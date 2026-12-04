@@ -1,0 +1,23 @@
+{
+  "cmd": [
+    "decomp",
+    "{{BIN}}",
+    "--addr",
+    "0x1001a10",
+    "--json"
+  ],
+  "contract": false,
+  "expect": [
+    {
+      "exit": 0
+    },
+    {
+      "stdout": "contains",
+      "value": "param_2_sub32 + 2"
+    }
+  ],
+  "repeat": 2,
+  "schema": "fission-repipe/probe/v1",
+  "target": "multi_fn.O0.x86_64",
+  "timeout_s": 120
+}

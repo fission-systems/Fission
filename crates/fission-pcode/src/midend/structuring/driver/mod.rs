@@ -101,7 +101,9 @@ impl<'a> PreviewBuilder<'a> {
     }
 
     pub(crate) fn sese_region_proof_budget_exceeded(&self) -> bool {
-        if fission_core::cancellation::is_current_cancelled_hot() {
+        if fission_core::cancellation::is_current_cancelled_hot()
+            || fission_core::work_budget::is_exhausted()
+        {
             return true;
         }
         let calls = self.sese_region_proof_calls.get() + 1;

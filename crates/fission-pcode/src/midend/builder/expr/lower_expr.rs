@@ -76,6 +76,17 @@ enum DefinitionRole {
     Name,
 }
 
+/// The return register at a point in one block, seen from that block alone.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ReturnRegisterInBlock {
+    /// A call earlier in the block left its result there.
+    CallResult(LoweringSite, String),
+    /// An operation earlier in the block wrote it.
+    Redefined,
+    /// Nothing in the block before the point touches it.
+    Transparent,
+}
+
 impl<'a> PreviewBuilder<'a> {
     pub(in crate::midend::builder) fn stack_pointer_register_name(
         &self,
@@ -118,12 +129,12 @@ impl<'a> PreviewBuilder<'a> {
             return None;
         }
         let site = self.current_lowering_site?;
-        if let Some(name) = self.live_call_result_binding_in_block_for_return_register(
-            vn,
-            site.block_idx,
-            site.op_idx,
-        ) {
-            return Some(name);
+        match self.return_register_in_block(vn, site.block_idx, site.op_idx) {
+            ReturnRegisterInBlock::CallResult(_, name) => return Some(name),
+            // A write between the block start and this read is the value the
+            // read sees; no call result from a predecessor reaches past it.
+            ReturnRegisterInBlock::Redefined => return None,
+            ReturnRegisterInBlock::Transparent => {}
         }
         let mut memo = HashMap::default();
         let (call_site, name) = self
@@ -146,28 +157,10 @@ impl<'a> PreviewBuilder<'a> {
         block_idx: usize,
         before_op_idx: usize,
     ) -> Option<String> {
-        let block = self.pcode.blocks.get(block_idx)?;
-        for (prior_idx, op) in block.ops.iter().enumerate().take(before_op_idx).rev() {
-            let prior_site = LoweringSite {
-                block_idx,
-                op_idx: prior_idx,
-            };
-            if op.output.is_none()
-                && matches!(
-                    op.opcode,
-                    PcodeOpcode::Call | PcodeOpcode::CallInd | PcodeOpcode::CallOther
-                )
-                && let Some(name) = self.call_result_bindings.get(&prior_site)
-            {
-                return Some(name.clone());
-            }
-            if let Some(output) = op.output.as_ref()
-                && self.varnode_aliases_value(output, vn)
-            {
-                return None;
-            }
+        match self.return_register_in_block(vn, block_idx, before_op_idx) {
+            ReturnRegisterInBlock::CallResult(_, name) => Some(name),
+            ReturnRegisterInBlock::Redefined | ReturnRegisterInBlock::Transparent => None,
         }
-        None
     }
 
     /// Recursive predecessor-graph walk for the "is the return register still
@@ -188,6 +181,10 @@ impl<'a> PreviewBuilder<'a> {
     /// scratch -- worst-case exponential in CFGs with repeated diamonds
     /// (e.g. `_nl_load_domain`, ~40% of this function's own decompile time
     /// before this fix).
+    ///
+    /// Only a block that leaves the register untouched passes the question
+    /// on to its own predecessors: one that writes it delivers that write,
+    /// not an older call's result, on every path through it.
     fn live_call_result_binding_from_predecessors_for_return_register(
         &self,
         vn: &Varnode,
@@ -208,17 +205,15 @@ impl<'a> PreviewBuilder<'a> {
             let mut shared_binding: Option<(LoweringSite, String)> = None;
             for pred_idx in predecessors {
                 let pred_block = self.pcode.blocks.get(*pred_idx)?;
-                let candidate = self
-                    .live_call_result_site_in_block_for_return_register(
-                        vn,
-                        *pred_idx,
-                        pred_block.ops.len(),
-                    )
-                    .or_else(|| {
-                        self.live_call_result_binding_from_predecessors_for_return_register(
-                            vn, *pred_idx, memo,
-                        )
-                    })?;
+                let candidate =
+                    match self.return_register_in_block(vn, *pred_idx, pred_block.ops.len()) {
+                        ReturnRegisterInBlock::CallResult(site, name) => (site, name),
+                        ReturnRegisterInBlock::Redefined => return None,
+                        ReturnRegisterInBlock::Transparent => self
+                            .live_call_result_binding_from_predecessors_for_return_register(
+                                vn, *pred_idx, memo,
+                            )?,
+                    };
                 if shared_binding
                     .as_ref()
                     .is_some_and(|(_, name)| name != &candidate.1)
@@ -234,13 +229,18 @@ impl<'a> PreviewBuilder<'a> {
         result
     }
 
-    fn live_call_result_site_in_block_for_return_register(
+    /// What the return register holds just before `before_op_idx` of
+    /// `block_idx`, as far as this block alone can tell: a call's result, a
+    /// write of the block's own, or whatever it held on entry.
+    fn return_register_in_block(
         &self,
         vn: &Varnode,
         block_idx: usize,
         before_op_idx: usize,
-    ) -> Option<(LoweringSite, String)> {
-        let block = self.pcode.blocks.get(block_idx)?;
+    ) -> ReturnRegisterInBlock {
+        let Some(block) = self.pcode.blocks.get(block_idx) else {
+            return ReturnRegisterInBlock::Transparent;
+        };
         for (prior_idx, op) in block.ops.iter().enumerate().take(before_op_idx).rev() {
             let prior_site = LoweringSite {
                 block_idx,
@@ -253,15 +253,15 @@ impl<'a> PreviewBuilder<'a> {
                 )
                 && let Some(name) = self.call_result_bindings.get(&prior_site)
             {
-                return Some((prior_site, name.clone()));
+                return ReturnRegisterInBlock::CallResult(prior_site, name.clone());
             }
             if let Some(output) = op.output.as_ref()
                 && self.varnode_aliases_value(output, vn)
             {
-                return None;
+                return ReturnRegisterInBlock::Redefined;
             }
         }
-        None
+        ReturnRegisterInBlock::Transparent
     }
 
     fn call_result_site_outranks_def_site(
@@ -657,7 +657,9 @@ impl<'a> PreviewBuilder<'a> {
             return PreHirExpr::Var(name.clone());
         }
         let name = format!("tmp_{:x}", vn.offset);
-        PreHirExpr::Var(self.ensure_live_register_binding(&name, vn.size))
+        let name = self.ensure_live_register_binding(&name, vn.size);
+        self.global_entry_read_names.insert(name.clone());
+        PreHirExpr::Var(name)
     }
 
     /// Remember that the printed string literal `literal` stands for the
@@ -1032,6 +1034,7 @@ impl<'a> PreviewBuilder<'a> {
         }
         const VARNODE_REDIRECT_DEPTH_CAP: u32 = 64;
         self.varnode_lowering_work += 1;
+        fission_core::work_budget::charge(fission_core::work_budget::WorkStage::NirBuild, 1);
         let work_limit = self.options.resource_limits.varnode_lowering_work;
         self.resource_usage
             .varnode_lowering_work
@@ -1132,6 +1135,9 @@ impl<'a> PreviewBuilder<'a> {
             None if is_unique_space_id(vn.space_id) => {
                 let name = format!("tmp_{:x}", vn.offset);
                 let name = self.ensure_live_register_binding(&name, vn.size);
+                if self.output_is_mapped_global_memory(vn) {
+                    self.global_entry_read_names.insert(name.clone());
+                }
                 Ok(PreHirExpr::Var(name))
             }
             None if self.options.is_mapped_global(vn.offset) => {

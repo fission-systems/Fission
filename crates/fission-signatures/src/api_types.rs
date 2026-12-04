@@ -414,32 +414,41 @@ impl ApiTypeDatabase {
     }
 
     pub fn from_utils_signatures_for_bitness(is_64bit: bool) -> Result<Self, ApiTypeError> {
-        let mut db = Self::default();
-        if let Some(path) = ResourceProvider::global().win_api_signatures_txt() {
-            db.merge_path(&path)?;
-        }
-        if let Some(path) = ResourceProvider::global().ntoskrnl_signatures_txt() {
-            db.merge_path(&path)?;
-        }
-        if let Some(path) = ResourceProvider::global().wdk_signatures_txt() {
-            db.merge_path(&path)?;
-        }
+        // Merge order matters: a later table wins a tie (see `merge_candidates`).
+        let mut tables = vec![
+            "typeinfo/win32/win_api_signatures.fpk",
+            "typeinfo/win32/ntoskrnl_signatures.fpk",
+            "typeinfo/win32/wdk_signatures.fpk",
+            "typeinfo/generic/generic_clib_signatures.fpk",
+        ];
         if is_64bit {
-            if let Some(path) = ResourceProvider::global().generic_clib_signatures_txt() {
-                db.merge_path(&path)?;
-            }
-            if let Some(path) = ResourceProvider::global().generic_clib_64_signatures_txt() {
-                db.merge_path(&path)?;
-            }
-        } else {
-            if let Some(path) = ResourceProvider::global().generic_clib_signatures_txt() {
-                db.merge_path(&path)?;
-            }
+            tables.push("typeinfo/generic/generic_clib_64_signatures.fpk");
         }
-        if let Some(path) = ResourceProvider::global().mac_osx_signatures_txt() {
-            db.merge_path(&path)?;
+        tables.push("typeinfo/mac_10.9/mac_osx_signatures.fpk");
+
+        let resources = ResourceProvider::global();
+        let mut db = Self::default();
+        for table in tables {
+            if let Some(file) = resources.signature_file(table) {
+                db.merge_resource(&file)?;
+            }
         }
         Ok(db)
+    }
+
+    /// Merge a packed table from a bundle or from the binary.
+    pub fn merge_resource(
+        &mut self,
+        file: &fission_core::resources::ResourceFile,
+    ) -> Result<(), ApiTypeError> {
+        let reader =
+            crate::fpk::FpkReader::open_resource(file).map_err(|e| ApiTypeError::Read {
+                path: PathBuf::from(file.describe()),
+                source: std::io::Error::other(e.to_string()),
+            })?;
+        // Kept unread, as in `merge_path`: a lookup decodes one block.
+        self.packed.push(reader);
+        Ok(())
     }
 
     pub fn from_path(path: &Path) -> Result<Self, ApiTypeError> {
@@ -508,20 +517,11 @@ impl ApiTypeDatabase {
             candidates.push(eager.clone());
         }
         for reader in &self.packed {
-            let Ok(Some(block)) = reader.block_for(name) else {
+            let Ok(Some(line)) = reader.first_record_for(name) else {
                 continue;
             };
-            for line in block.lines() {
-                let Some(rest) = line.strip_prefix(name) else {
-                    continue;
-                };
-                if !rest.starts_with('|') {
-                    continue;
-                }
-                if let Ok(record) = parse_record(line) {
-                    candidates.push(record);
-                }
-                break;
+            if let Ok(record) = parse_record(&line) {
+                candidates.push(record);
             }
         }
 
@@ -885,5 +885,74 @@ mod tests {
         assert!(db.get("foo_poison").is_none());
         assert!(!db.resolved.lock().unwrap().contains_key("foo_poison"));
         let _ = std::fs::remove_file(path);
+    }
+
+    /// `get` searches each packed block instead of scanning it, which is only
+    /// right while every shipped table is sorted by name inside its blocks.
+    /// Checks that order, and the search against a scan, on the real packs.
+    #[test]
+    fn shipped_packs_answer_lookups_like_a_block_scan() {
+        let db = ApiTypeDatabase::from_utils_signatures().expect("bundled signatures load");
+        assert!(
+            db.packed.len() >= 5,
+            "expected the bundled packed tables, found {}",
+            db.packed.len()
+        );
+        let mut probed = 0usize;
+        for reader in &db.packed {
+            for index in 0..reader.block_count() {
+                let block = reader.block_at(index).unwrap();
+                let lines: Vec<&str> = block.lines().collect();
+                let key_of = |line: &str| line.split('|').next().unwrap_or(line).to_owned();
+                for pair in lines.windows(2) {
+                    assert!(
+                        key_of(pair[0]) <= key_of(pair[1]),
+                        "block {index} is out of order: {:?} then {:?}",
+                        pair[0],
+                        pair[1]
+                    );
+                }
+                // A sorted block lets one pass give every present key's answer.
+                let mut first_by_key: HashMap<String, &str> = HashMap::new();
+                for line in &lines {
+                    if line.contains('|') {
+                        first_by_key.entry(key_of(line)).or_insert(line);
+                    }
+                }
+                for (row, line) in lines.iter().enumerate() {
+                    let key = key_of(line);
+                    assert_eq!(
+                        reader.first_record_for(&key).unwrap().as_deref(),
+                        first_by_key.get(&key).copied(),
+                        "key {key:?}"
+                    );
+                    probed += 1;
+                    if row % 16 != 0 {
+                        continue;
+                    }
+                    let mut absent = vec![format!("{key}_"), format!("{key}~")];
+                    if key.len() > 1 && key.is_char_boundary(key.len() - 1) {
+                        absent.push(key[..key.len() - 1].to_owned());
+                    }
+                    for probe in absent {
+                        let scanned = reader.block_for(&probe).unwrap().and_then(|b| {
+                            b.lines()
+                                .find(|l| {
+                                    l.strip_prefix(probe.as_str())
+                                        .is_some_and(|rest| rest.starts_with('|'))
+                                })
+                                .map(str::to_owned)
+                        });
+                        assert_eq!(
+                            reader.first_record_for(&probe).unwrap(),
+                            scanned,
+                            "probe {probe:?}"
+                        );
+                        probed += 1;
+                    }
+                }
+            }
+        }
+        assert!(probed > 10_000, "only {probed} probes ran");
     }
 }

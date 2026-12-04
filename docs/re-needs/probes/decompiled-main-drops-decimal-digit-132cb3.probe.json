@@ -1,0 +1,26 @@
+{
+  "cmd": [
+    "decomp",
+    "{{BIN}}",
+    "--addr",
+    "0x10104dc",
+    "--json"
+  ],
+  "contract": false,
+  "expect": [
+    {
+      "exit_in": [
+        0,
+        1
+      ]
+    },
+    {
+      "stdout": "not_matches",
+      "value": "\\* 10\\b"
+    }
+  ],
+  "repeat": 2,
+  "schema": "fission-repipe/probe/v1",
+  "target": "float_gate.O2.aarch64",
+  "timeout_s": 120
+}

@@ -58,6 +58,9 @@ mod tests {
 
     #[test]
     fn discovers_fidbf_paths_for_arch() {
+        if fission_core::test_inputs::installed_fid_dir().is_none() {
+            return;
+        }
         let x64 = discover_fidbf_paths(true);
         let x86 = discover_fidbf_paths(false);
 
@@ -73,6 +76,9 @@ mod tests {
     /// every binary and no test noticed. Loading has to actually succeed.
     #[test]
     fn parses_all_fidbf_for_arch_without_hard_failure() {
+        if fission_core::test_inputs::installed_fid_dir().is_none() {
+            return;
+        }
         let (databases, errors) = parse_all_fidbf_for_arch(true);
 
         assert!(

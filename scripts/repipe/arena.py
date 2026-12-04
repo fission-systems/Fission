@@ -29,7 +29,9 @@ import json
 import os
 import shutil
 import stat
+import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 import probe as probe_mod
@@ -134,7 +136,33 @@ def preflight(cli: Path) -> list:
         problems.append("/usr/bin/sandbox-exec is missing")
     if not cli.is_file() or not os.access(cli, os.X_OK):
         problems.append(f"fission_cli not found or not executable at {cli}")
+    else:
+        problems += cli_resolves_resources(cli)
     return problems
+
+
+def cli_resolves_resources(cli: Path) -> list:
+    """``fission_cli languages`` run the way the shim runs every tester command:
+    from a directory with no ``utils/`` and the shim's environment
+    (``FISSION_RESOURCE_ROOT`` passed through, nothing else of the caller's).
+    A binary that cannot find its SLEIGH specifications there fails every
+    command a tester tries, and a round on it pays every tester to give up."""
+    with tempfile.TemporaryDirectory() as d:
+        env = {"PATH": "/usr/bin:/bin", "HOME": d, "TMPDIR": d, "FISSION_TELEMETRY": "0",
+               "LANG": "C.UTF-8"}
+        if "FISSION_RESOURCE_ROOT" in os.environ:
+            env["FISSION_RESOURCE_ROOT"] = os.environ["FISSION_RESOURCE_ROOT"]
+        try:
+            p = subprocess.run([str(cli), "languages"], cwd=d, env=env, capture_output=True,
+                               text=True, timeout=120)
+        except subprocess.TimeoutExpired:
+            return [f"fission_cli languages timed out from an empty directory ({cli})"]
+    if p.returncode != 0:
+        tail = " ".join((p.stderr or p.stdout).split())[-300:]
+        return [f"fission_cli cannot load its SLEIGH languages from an empty directory, which is "
+                f"how every tester runs it: {tail}. Use a binary inside a checkout or set "
+                f"FISSION_RESOURCE_ROOT to the checkout's utils/"]
+    return []
 
 
 def build(arena: Path, target_elf: Path, task_md: str, cli: Path, repo: Path,

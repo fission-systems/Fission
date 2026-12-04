@@ -47,6 +47,8 @@ const LAYOUT_COLUMNAR: u16 = 1 << 8;
 pub const CODEC_ZLIB: u16 = COMPRESS_ZLIB | LAYOUT_ROW;
 /// What the FID tables use: see [`pack_with`] for why.
 pub const CODEC_ZSTD_COLUMNAR: u16 = COMPRESS_ZSTD | LAYOUT_COLUMNAR;
+/// zstd over row blocks: the text tables queried by name.
+pub const CODEC_ZSTD_ROW: u16 = COMPRESS_ZSTD | LAYOUT_ROW;
 
 /// Separates one column from the next inside a columnar block.
 const COLUMN_SEPARATOR: u8 = 0x1e;
@@ -101,8 +103,8 @@ impl CachedPayloadBlock {
         }
     }
 
-    fn line_at(&self, row: usize) -> Option<&str> {
-        let rows = self.rows.get_or_init(|| {
+    fn rows(&self) -> &[std::ops::Range<usize>] {
+        self.rows.get_or_init(|| {
             let mut offset = 0usize;
             self.text
                 .split_inclusive('\n')
@@ -116,13 +118,39 @@ impl CachedPayloadBlock {
                     range
                 })
                 .collect()
-        });
-        self.text.get(rows.get(row)?.clone())
+        })
+    }
+
+    fn line_at(&self, row: usize) -> Option<&str> {
+        self.text.get(self.rows().get(row)?.clone())
+    }
+}
+
+/// Where a reader's bytes live. Every check and every lookup sees the same
+/// `&[u8]`; only the owner differs.
+enum Backing {
+    /// A file on disk: the bundle, an installed pack or a user's database.
+    Mapped(Mmap),
+    /// A pack compiled into the binary.
+    Static(&'static [u8]),
+    /// Bytes handed over by a caller, such as a fuzzer or a test.
+    Owned(Box<[u8]>),
+}
+
+impl std::ops::Deref for Backing {
+    type Target = [u8];
+
+    fn deref(&self) -> &[u8] {
+        match self {
+            Self::Mapped(map) => map,
+            Self::Static(bytes) => bytes,
+            Self::Owned(bytes) => bytes,
+        }
     }
 }
 
 pub struct FpkReader {
-    map: Mmap,
+    map: Backing,
     blocks: Vec<BlockRef>,
     record_count: u64,
     codec: u16,
@@ -156,6 +184,33 @@ impl FpkReader {
         // SAFETY: the bundle is read-only data shipped alongside the binary.
         // A concurrent writer would be a packaging bug, not a runtime state.
         let map = unsafe { Mmap::map(&file) }.map_err(FpkError::Io)?;
+        Self::from_backing(Backing::Mapped(map))
+    }
+
+    /// A resource that is either a file in a bundle or embedded in the binary.
+    pub fn open_resource(file: &fission_core::resources::ResourceFile) -> Result<Self, FpkError> {
+        match file {
+            fission_core::resources::ResourceFile::File(path) => Self::open(path),
+            fission_core::resources::ResourceFile::Embedded { bytes, .. } => {
+                Self::from_static(bytes)
+            }
+        }
+    }
+
+    /// A pack compiled into the binary, read where it lies.
+    ///
+    /// Held to the same checks as [`FpkReader::open`]: being embedded says
+    /// where the bytes came from, not that they are well formed.
+    pub fn from_static(bytes: &'static [u8]) -> Result<Self, FpkError> {
+        Self::from_backing(Backing::Static(bytes))
+    }
+
+    /// A pack already in memory, owned by the reader.
+    pub fn from_bytes(bytes: impl Into<Box<[u8]>>) -> Result<Self, FpkError> {
+        Self::from_backing(Backing::Owned(bytes.into()))
+    }
+
+    fn from_backing(map: Backing) -> Result<Self, FpkError> {
         if map.len() < HEADER_LEN || &map[0..4] != MAGIC {
             return Err(FpkError::Malformed("bad magic"));
         }
@@ -178,6 +233,13 @@ impl FpkReader {
         let mut blocks = Vec::new();
         let mut pos = index_offset;
         let end = index_offset + index_len;
+        // Where the next block must start. Both packers write blocks back to
+        // back from the header to the index, so every compressed byte belongs
+        // to exactly one block. Requiring that here is what keeps a small file
+        // from decoding to a large one: entries that share a block, or a block
+        // that claims far more than its bytes can hold, would otherwise let a
+        // few KB of index name gigabytes of decoded text, all of it cached.
+        let mut next_block = HEADER_LEN;
         while pos < end {
             if pos + 4 > end {
                 return Err(FpkError::Malformed("truncated index entry"));
@@ -199,6 +261,15 @@ impl FpkReader {
             {
                 return Err(FpkError::Malformed("block outside payload"));
             }
+            if offset != next_block {
+                return Err(FpkError::Malformed("blocks are not contiguous"));
+            }
+            if !within_expansion(comp_len, raw_len) {
+                return Err(FpkError::Malformed(
+                    "block expands beyond the format's ratio",
+                ));
+            }
+            next_block = offset + comp_len;
             blocks.push(BlockRef {
                 first_key,
                 offset,
@@ -206,14 +277,54 @@ impl FpkReader {
                 raw_len,
             });
         }
-        Ok(Self {
+        if next_block != index_offset {
+            return Err(FpkError::Malformed("blocks do not fill the payload"));
+        }
+        let reader = Self {
             map,
             blocks,
             record_count,
             codec,
             cache: Mutex::new(HashMap::new()),
             hash_index_cache: OnceLock::new(),
-        })
+        };
+        reader.check_hash_directory(index_offset + index_len)?;
+        Ok(reader)
+    }
+
+    /// The hash index's chunks must tile the space between the block index
+    /// and the directory, each within the expansion bound, for the same
+    /// reason the blocks must: a directory whose entries share one chunk
+    /// would decode it once per entry and keep every copy.
+    fn check_hash_directory(&self, chunks_start: usize) -> Result<(), FpkError> {
+        let Some(directory) = self.hash_directory() else {
+            return Ok(());
+        };
+        let mut next_chunk = chunks_start;
+        for entry in directory.chunks_exact(HASH_DIR_LEN) {
+            let offset = u64_at(entry, 8) as usize;
+            let comp_len = u32_at(entry, 16) as usize;
+            let count = u32_at(entry, 20) as usize;
+            if offset != next_chunk {
+                return Err(FpkError::Malformed("index chunks are not contiguous"));
+            }
+            if !within_expansion(comp_len, count.saturating_mul(HASH_ENTRY_LEN)) {
+                return Err(FpkError::Malformed(
+                    "index chunk expands beyond the format's ratio",
+                ));
+            }
+            next_chunk = offset.saturating_add(comp_len);
+        }
+        let directory_offset = self.map.len() - HASH_TRAILER_LEN - directory.len();
+        if next_chunk != directory_offset {
+            return Err(FpkError::Malformed("index chunks do not fill their region"));
+        }
+        Ok(())
+    }
+
+    /// The header's `kind` field: what the records are (`1` pipe text).
+    pub fn kind(&self) -> u16 {
+        u16_at(&self.map, 4)
     }
 
     pub fn record_count(&self) -> u64 {
@@ -277,18 +388,79 @@ impl FpkReader {
     /// before `key` is the only candidate; a key absent from that block is
     /// absent from the file.
     pub fn block_for(&self, key: &str) -> Result<Option<Arc<String>>, FpkError> {
-        if self.blocks.is_empty() || key < self.blocks[0].first_key.as_str() {
-            return Ok(None);
+        match self.block_index_for(key) {
+            Some(index) => self.block_at(index).map(Some),
+            None => Ok(None),
         }
-        let index = match self
+    }
+
+    fn block_index_for(&self, key: &str) -> Option<usize> {
+        if self.blocks.is_empty() || key < self.blocks[0].first_key.as_str() {
+            return None;
+        }
+        match self
             .blocks
             .binary_search_by(|block| block.first_key.as_str().cmp(key))
         {
-            Ok(hit) => hit,
-            Err(0) => return Ok(None),
-            Err(after) => after - 1,
+            Ok(hit) => Some(hit),
+            Err(0) => None,
+            Err(after) => Some(after - 1),
+        }
+    }
+
+    /// The first `key|...` record in the block that could hold `key`.
+    ///
+    /// The same answer as scanning [`FpkReader::block_for`]'s lines for the
+    /// first one that starts with `key|`, found by binary search instead. A
+    /// table queried by name answers mostly misses -- a caller probing every
+    /// token of a demangled import asks for names no table holds -- and a
+    /// scan pays for every line of a ~64KB block on each of them.
+    ///
+    /// Only for row-layout tables sorted by their first `|` field, which is
+    /// what [`pack`] and `scripts/fpk_pack.py --kind pipe-text` write: the
+    /// search relies on that order inside the block.
+    pub fn first_record_for(&self, key: &str) -> Result<Option<String>, FpkError> {
+        let Some(index) = self.block_index_for(key) else {
+            return Ok(None);
         };
-        self.block_at(index).map(Some)
+        let block = self.cached_block_at(index)?;
+        let rows = block.rows();
+        let key_of = |row: &std::ops::Range<usize>| {
+            let line = &block.text[row.clone()];
+            line.split('|').next().unwrap_or(line)
+        };
+        let first = rows.partition_point(|row| key_of(row) < key);
+        Ok(rows[first..]
+            .iter()
+            .take_while(|row| key_of(row) == key)
+            .map(|row| &block.text[row.clone()])
+            .find(|line| line.len() > key.len())
+            .map(str::to_owned))
+    }
+
+    /// Every `key|...` record in the block that could hold `key`, in order.
+    ///
+    /// Complete only for a table packed with [`pack_keeping_key_runs`], whose
+    /// runs never cross a block boundary; same search as
+    /// [`FpkReader::first_record_for`].
+    pub fn records_for(&self, key: &str) -> Result<Vec<String>, FpkError> {
+        let Some(index) = self.block_index_for(key) else {
+            return Ok(Vec::new());
+        };
+        let block = self.cached_block_at(index)?;
+        let rows = block.rows();
+        let key_of = |row: &std::ops::Range<usize>| {
+            let line = &block.text[row.clone()];
+            line.split('|').next().unwrap_or(line)
+        };
+        let first = rows.partition_point(|row| key_of(row) < key);
+        Ok(rows[first..]
+            .iter()
+            .take_while(|row| key_of(row) == key)
+            .map(|row| &block.text[row.clone()])
+            .filter(|line| line.len() > key.len())
+            .map(str::to_owned)
+            .collect())
     }
 
     /// Decompressed block `index`, from the cache when it is already there.
@@ -334,6 +506,37 @@ impl FpkReader {
 
     pub fn has_hash_index(&self) -> bool {
         self.hash_directory().is_some()
+    }
+
+    /// Check the payload against the SHA-256 in the header, and the hash
+    /// index's chunks against the one in its trailer.
+    ///
+    /// Not done by [`FpkReader::open`]: it reads the whole file, and opening is
+    /// meant to touch only the index. A zlib block carries its own checksum,
+    /// but a zstd frame written by [`pack_with`] does not, so a flipped bit in
+    /// a FID table can decode to the right length with a wrong hash or name.
+    /// The digests are what catch that, and only if something compares them.
+    pub fn verify_digests(&self) -> Result<(), FpkError> {
+        let index_offset = u64_at(&self.map, 24) as usize;
+        if sha256(&self.map[HEADER_LEN..index_offset]) != self.map[40..HEADER_LEN] {
+            return Err(FpkError::Corrupt(
+                "payload does not match its sha256".into(),
+            ));
+        }
+        if let Some(directory) = self.hash_directory() {
+            let chunks_start = index_offset + u64_at(&self.map, 32) as usize;
+            let directory_offset = self.map.len() - HASH_TRAILER_LEN - directory.len();
+            let trailer = self.map.len() - HASH_TRAILER_LEN;
+            if chunks_start > directory_offset
+                || sha256(&self.map[chunks_start..directory_offset])
+                    != self.map[trailer + 24..trailer + HASH_TRAILER_LEN]
+            {
+                return Err(FpkError::Corrupt(
+                    "hash index does not match its sha256".into(),
+                ));
+            }
+        }
+        Ok(())
     }
 
     /// Records whose index key is `key`, decoding only what it takes to find
@@ -639,6 +842,21 @@ pub fn append_hash_index(image: &mut Vec<u8>, mut entries: Vec<HashEntry>) {
     image.extend_from_slice(&digest);
 }
 
+/// How many decoded bytes one compressed byte may claim.
+///
+/// zlib cannot exceed about 1032:1, and the shipped tables peak at 56.5:1 (a
+/// Go typeinfo table); the FID hash-index chunks sit near 3:1. zstd has no
+/// such ceiling -- a megabyte of one repeated byte compresses to a few dozen
+/// bytes -- so the bound is stated here. With blocks required to tile the
+/// payload it caps what a file can decode at this multiple of its own size.
+const MAX_EXPANSION: usize = 1024;
+
+/// A block of `comp_len` compressed bytes may decode to `raw_len` bytes. A
+/// frame header alone is a few bytes, so tiny blocks get a small allowance.
+fn within_expansion(comp_len: usize, raw_len: usize) -> bool {
+    raw_len <= comp_len.saturating_add(64).saturating_mul(MAX_EXPANSION)
+}
+
 /// Largest up-front reservations made from counts stored in the file itself.
 const MAX_RESERVED_RECORDS: usize = 1 << 20;
 const MAX_RESERVED_BLOCK_BYTES: usize = 64 << 20;
@@ -706,6 +924,33 @@ pub fn pack_with_locators(
     sort_field: usize,
     block_target: usize,
 ) -> (Vec<u8>, Vec<Locator>) {
+    pack_grouped(records, kind, codec, sort_field, block_target, false)
+}
+
+/// [`pack_with`] sorted by the first field, never splitting a run of records
+/// that share a key across two blocks.
+///
+/// For tables that hold several records per key -- one per version range, say
+/// -- and are read with [`FpkReader::records_for`], which looks in the one
+/// block that could hold the key. A run longer than `block_target` makes its
+/// block longer instead of spilling into the next.
+pub fn pack_keeping_key_runs(
+    records: &[String],
+    kind: u16,
+    codec: u16,
+    block_target: usize,
+) -> Vec<u8> {
+    pack_grouped(records, kind, codec, 0, block_target, true).0
+}
+
+fn pack_grouped(
+    records: &[String],
+    kind: u16,
+    codec: u16,
+    sort_field: usize,
+    block_target: usize,
+    keep_key_runs: bool,
+) -> (Vec<u8>, Vec<Locator>) {
     use std::io::Write;
 
     let key_of = |line: &str| line.split('|').nth(sort_field).unwrap_or("").to_owned();
@@ -719,7 +964,11 @@ pub fn pack_with_locators(
     let mut current: Vec<&String> = Vec::new();
     let mut size = 0usize;
     for (position, record) in sorted.iter().enumerate() {
-        if size + record.len() + 1 > block_target && !current.is_empty() {
+        let continues_run = keep_key_runs
+            && current
+                .last()
+                .is_some_and(|last| key_of(last) == key_of(record));
+        if size + record.len() + 1 > block_target && !current.is_empty() && !continues_run {
             groups.push(std::mem::take(&mut current));
             size = 0;
         }
@@ -979,9 +1228,176 @@ mod tests {
         bytes[at..at + 8].copy_from_slice(&shifted);
         assert!(index_len > 0);
         let path = write_temp(&bytes);
-        let reader = FpkReader::open(&path).unwrap();
-        assert!(matches!(reader.read_all(), Err(FpkError::Corrupt(_))));
+        // Caught at open now: the shifted block no longer starts where the
+        // header ends, which the layout check requires. It used to surface
+        // only when the block was decoded.
+        assert!(matches!(
+            FpkReader::open(&path),
+            Err(FpkError::Malformed("blocks are not contiguous"))
+        ));
         std::fs::remove_file(&path).ok();
+    }
+
+    /// Byte position of each index entry's `offset` field, which is followed
+    /// by `comp_len` (u32) and `raw_len` (u32).
+    fn index_entry_fields(image: &[u8]) -> Vec<usize> {
+        let index_offset = u64_at(image, 24) as usize;
+        let end = index_offset + u64_at(image, 32) as usize;
+        let mut pos = index_offset;
+        let mut fields = Vec::new();
+        while pos < end {
+            let key_len = u32_at(image, pos) as usize;
+            pos += 4 + key_len;
+            fields.push(pos);
+            pos += 16;
+        }
+        fields
+    }
+
+    #[test]
+    fn index_entries_that_share_a_block_are_rejected() {
+        let records: Vec<String> = (0..8).map(|i| format!("k{i}|v{i}")).collect();
+        let mut image = super::pack_with(&records, 1, CODEC_ZLIB, 0, 8);
+        let fields = index_entry_fields(&image);
+        assert!(fields.len() >= 4);
+        // Point every entry at the first block, as a crafted file would to
+        // decode one block many times over.
+        let (first_offset, first_lens) = (
+            image[fields[0]..fields[0] + 8].to_vec(),
+            image[fields[0] + 8..fields[0] + 16].to_vec(),
+        );
+        for &field in &fields[1..] {
+            image[field..field + 8].copy_from_slice(&first_offset);
+            image[field + 8..field + 16].copy_from_slice(&first_lens);
+        }
+        let path = write_temp(&image);
+        assert!(matches!(
+            FpkReader::open(&path),
+            Err(FpkError::Malformed("blocks are not contiguous"))
+        ));
+        std::fs::remove_file(&path).ok();
+    }
+
+    /// The shape that turned a 64 KB `.lib.fpk` in a `--signature-path`
+    /// directory into 1.9 GB of RSS: one tiny zstd block of a repeated byte,
+    /// declared at its true decoded size. Each entry is honest about its own
+    /// bytes; the ratio is what gives it away.
+    #[test]
+    fn a_block_that_expands_beyond_the_format_ratio_is_rejected() {
+        let raw = vec![b'a'; 8 << 20];
+        let compressed = zstd::encode_all(&raw[..], 19).unwrap();
+        assert!(compressed.len() * MAX_EXPANSION < raw.len());
+        let mut index = Vec::new();
+        index.extend_from_slice(&1u32.to_le_bytes());
+        index.push(b'a');
+        index.extend_from_slice(&(HEADER_LEN as u64).to_le_bytes());
+        index.extend_from_slice(&(compressed.len() as u32).to_le_bytes());
+        index.extend_from_slice(&(raw.len() as u32).to_le_bytes());
+        let mut image = Vec::new();
+        image.extend_from_slice(MAGIC);
+        image.extend_from_slice(&1u16.to_le_bytes());
+        image.extend_from_slice(&(COMPRESS_ZSTD | LAYOUT_ROW).to_le_bytes());
+        image.extend_from_slice(&1u64.to_le_bytes());
+        image.extend_from_slice(&1u64.to_le_bytes());
+        image.extend_from_slice(&((HEADER_LEN + compressed.len()) as u64).to_le_bytes());
+        image.extend_from_slice(&(index.len() as u64).to_le_bytes());
+        image.extend_from_slice(&sha256(&compressed));
+        image.extend_from_slice(&compressed);
+        image.extend_from_slice(&index);
+        let path = write_temp(&image);
+        assert!(matches!(
+            FpkReader::open(&path),
+            Err(FpkError::Malformed(
+                "block expands beyond the format's ratio"
+            ))
+        ));
+        std::fs::remove_file(&path).ok();
+    }
+
+    #[test]
+    fn hash_index_chunks_that_share_bytes_are_rejected() {
+        let records: Vec<String> = (0..1500).map(|i| format!("f{i:05}|{i}")).collect();
+        let (mut image, locators) =
+            super::pack_with_locators(&records, 1, CODEC_ZSTD_COLUMNAR, 0, BLOCK_TARGET_DEFAULT);
+        let entries = locators
+            .iter()
+            .enumerate()
+            .map(|(i, l)| HashEntry {
+                key: i as u64 * 7919,
+                block: l.block,
+                row: l.row,
+            })
+            .collect();
+        append_hash_index(&mut image, entries);
+        let path = write_temp(&image);
+        assert!(FpkReader::open(&path).unwrap().has_hash_index());
+        std::fs::remove_file(&path).ok();
+
+        let trailer = image.len() - HASH_TRAILER_LEN;
+        let directory_offset = u64_at(&image, trailer + 16) as usize;
+        let chunks = (trailer - directory_offset) / HASH_DIR_LEN;
+        assert!(chunks >= 3, "need several chunks, have {chunks}");
+        let first = image[directory_offset + 8..directory_offset + 20].to_vec();
+        for chunk in 1..chunks {
+            let at = directory_offset + chunk * HASH_DIR_LEN + 8;
+            image[at..at + 12].copy_from_slice(&first);
+        }
+        let path = write_temp(&image);
+        assert!(matches!(
+            FpkReader::open(&path),
+            Err(FpkError::Malformed("index chunks are not contiguous"))
+        ));
+        std::fs::remove_file(&path).ok();
+    }
+
+    /// The layout `open` now insists on is the one both packers have always
+    /// written, so every shipped pack must still open.
+    #[test]
+    fn every_shipped_pack_satisfies_the_layout_checks() {
+        // A signatures tree on disk (a bundle, or the installed per-user one)
+        // when there is one; the packs compiled in are walked below.
+        let root = fission_core::PATHS.signatures_base.clone();
+        // FID is installed rather than checked in (ADR 0022); walk it too.
+        let fid = fission_core::test_inputs::installed_fid_dir();
+        let mut stack: Vec<_> = root.iter().cloned().collect();
+        if let Some(fid) = fid
+            .as_ref()
+            .filter(|fid| root.as_ref().is_none_or(|root| !fid.starts_with(root)))
+        {
+            stack.push(fid.clone());
+        }
+        let mut opened = 0usize;
+        let mut fid_packs = 0usize;
+        while let Some(dir) = stack.pop() {
+            for entry in std::fs::read_dir(&dir).unwrap().flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    stack.push(path);
+                } else if path.extension().is_some_and(|e| e == "fpk") {
+                    if let Err(e) = FpkReader::open(&path) {
+                        panic!("{}: {e}", path.display());
+                    }
+                    opened += 1;
+                    fid_packs += usize::from(fid.as_ref().is_some_and(|f| path.starts_with(f)));
+                }
+            }
+        }
+        if fid.is_some() {
+            assert!(
+                fid_packs > 200,
+                "only {fid_packs} installed FID packs ({opened} on disk)"
+            );
+        }
+        let mut embedded = 0usize;
+        for file in fission_core::resources::embedded_files() {
+            if file.file_name().ends_with(".fpk") {
+                if let Err(e) = FpkReader::open_resource(&file) {
+                    panic!("{}: {e}", file.describe());
+                }
+                embedded += 1;
+            }
+        }
+        assert!(embedded > 10, "only {embedded} embedded packs");
     }
 
     #[test]
@@ -1400,6 +1816,190 @@ mod tests {
     }
 
     #[test]
+    fn verify_digests_catches_a_payload_flip_that_still_decodes() {
+        // zstd frames are written without a checksum. Some single-bit flips in
+        // a FID-shaped table decode cleanly to different records -- 437 of
+        // 1,496 when this was written -- and only the digest notices.
+        let records: Vec<String> = (0..64).map(|i| format!("name{i:03}|lib|{i}")).collect();
+        let (mut image, locators) =
+            super::pack_with_locators(&records, 1, CODEC_ZSTD_COLUMNAR, 0, BLOCK_TARGET_DEFAULT);
+        let entries = locators
+            .iter()
+            .enumerate()
+            .map(|(i, l)| HashEntry {
+                key: i as u64,
+                block: l.block,
+                row: l.row,
+            })
+            .collect();
+        append_hash_index(&mut image, entries);
+        let path = write_temp(&image);
+        let intact = FpkReader::open(&path).unwrap();
+        intact.verify_digests().unwrap();
+        let good = intact.read_all().unwrap();
+        drop(intact);
+        std::fs::remove_file(&path).ok();
+
+        let index_offset = u64_at(&image, 24) as usize;
+        let silent = (HEADER_LEN..index_offset)
+            .flat_map(|at| (0..8).map(move |bit| (at, bit)))
+            .find_map(|(at, bit)| {
+                let mut flipped = image.clone();
+                flipped[at] ^= 1 << bit;
+                let path = write_temp(&flipped);
+                let reader = FpkReader::open(&path).ok();
+                let decoded_wrong = reader
+                    .as_ref()
+                    .and_then(|r| r.read_all().ok())
+                    .is_some_and(|all| all != good);
+                let verdict = decoded_wrong.then(|| reader.unwrap().verify_digests());
+                std::fs::remove_file(&path).ok();
+                verdict
+            })
+            .expect("some flip decodes to different records without an error");
+        assert!(matches!(silent, Err(FpkError::Corrupt(_))));
+
+        let chunks_start = index_offset + u64_at(&image, 32) as usize;
+        let mut chunk_flipped = image.clone();
+        chunk_flipped[chunks_start + 8] ^= 0x01;
+        let path = write_temp(&chunk_flipped);
+        assert!(matches!(
+            FpkReader::open(&path).unwrap().verify_digests(),
+            Err(FpkError::Corrupt(_))
+        ));
+        std::fs::remove_file(&path).ok();
+    }
+
+    /// The `.fpk` packs are committed binaries that nothing else checks: CI's
+    /// setup step only counts them. A truncated, swapped or bit-flipped pack
+    /// would load, or quietly answer fewer lookups, until this fails.
+    #[test]
+    fn every_shipped_pack_matches_its_digests_and_decodes() {
+        // A signatures tree on disk (a bundle, or the installed per-user one)
+        // when there is one; the packs compiled in are walked below.
+        let root = fission_core::PATHS.signatures_base.clone();
+        // FID is installed rather than checked in (ADR 0022); walk it too.
+        let fid = fission_core::test_inputs::installed_fid_dir();
+        let mut stack: Vec<_> = root.iter().cloned().collect();
+        if let Some(fid) = fid
+            .as_ref()
+            .filter(|fid| root.as_ref().is_none_or(|root| !fid.starts_with(root)))
+        {
+            stack.push(fid.clone());
+        }
+        let mut checked = 0usize;
+        let mut fid_packs = 0usize;
+        while let Some(dir) = stack.pop() {
+            for entry in std::fs::read_dir(&dir).unwrap().flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    stack.push(path);
+                    continue;
+                }
+                if path.extension().is_none_or(|e| e != "fpk") {
+                    continue;
+                }
+                let reader =
+                    FpkReader::open(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+                reader
+                    .verify_digests()
+                    .unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+                reader
+                    .read_all()
+                    .unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+                checked += 1;
+                fid_packs += usize::from(fid.as_ref().is_some_and(|f| path.starts_with(f)));
+            }
+        }
+        if fid.is_some() {
+            assert!(
+                fid_packs > 200,
+                "only {fid_packs} installed FID packs ({checked} on disk)"
+            );
+        }
+        let mut embedded = 0usize;
+        for file in fission_core::resources::embedded_files() {
+            if !file.file_name().ends_with(".fpk") {
+                continue;
+            }
+            let reader = FpkReader::open_resource(&file)
+                .unwrap_or_else(|e| panic!("{}: {e}", file.describe()));
+            reader
+                .verify_digests()
+                .unwrap_or_else(|e| panic!("{}: {e}", file.describe()));
+            reader
+                .read_all()
+                .unwrap_or_else(|e| panic!("{}: {e}", file.describe()));
+            embedded += 1;
+        }
+        assert!(embedded > 10, "only {embedded} embedded packs");
+    }
+
+    #[test]
+    fn in_memory_readers_answer_like_a_mapped_one_and_are_checked_alike() {
+        let records: Vec<String> = (0..300).map(|i| format!("k{i:03}|v{i}")).collect();
+        let image = super::pack_with(&records, 1, CODEC_ZLIB, 0, 512);
+        let path = write_temp(&image);
+        let mapped = FpkReader::open(&path).unwrap();
+        let leaked: &'static [u8] = Box::leak(image.clone().into_boxed_slice());
+        let embedded = FpkReader::from_static(leaked).unwrap();
+        let owned = FpkReader::from_bytes(image.clone()).unwrap();
+        let all = mapped.read_all().unwrap();
+        assert_eq!(embedded.read_all().unwrap(), all);
+        assert_eq!(owned.read_all().unwrap(), all);
+        for key in ["k000", "k150", "k299", "k300", "a"] {
+            assert_eq!(
+                embedded.block_for(key).unwrap(),
+                mapped.block_for(key).unwrap()
+            );
+        }
+        embedded.verify_digests().unwrap();
+        std::fs::remove_file(&path).ok();
+
+        let mut truncated = image.clone();
+        truncated.truncate(image.len() - 3);
+        assert!(FpkReader::from_bytes(truncated).is_err());
+        assert!(matches!(
+            FpkReader::from_bytes(b"FPK0 not a pack at all".to_vec()),
+            Err(FpkError::Malformed("bad magic"))
+        ));
+    }
+
+    #[test]
+    fn key_runs_stay_in_one_block_and_records_for_returns_them_all() {
+        let mut records: Vec<String> = Vec::new();
+        for key in 0..40 {
+            for version in 0..7 {
+                records.push(format!("k{key:02}|{version}|{}", "x".repeat(20)));
+            }
+        }
+        // A block target far below one run: without run-keeping every run
+        // would straddle blocks.
+        let image = super::pack_keeping_key_runs(&records, 1, CODEC_ZSTD_ROW, 64);
+        let reader = FpkReader::from_bytes(image).unwrap();
+        assert_eq!(reader.block_count(), 40, "one block per run");
+        for key in 0..40 {
+            let found = reader.records_for(&format!("k{key:02}")).unwrap();
+            assert_eq!(found.len(), 7, "k{key:02}");
+            assert!(
+                found
+                    .iter()
+                    .enumerate()
+                    .all(|(v, r)| r.starts_with(&format!("k{key:02}|{v}|")))
+            );
+        }
+        assert!(reader.records_for("k99").unwrap().is_empty());
+        assert!(reader.records_for("a").unwrap().is_empty());
+
+        let split = super::pack_with(&records, 1, CODEC_ZSTD_ROW, 0, 64);
+        let reader = FpkReader::from_bytes(split).unwrap();
+        assert!(
+            (0..40).any(|k| reader.records_for(&format!("k{k:02}")).unwrap().len() != 7),
+            "the plain packer splits runs, which is why the run-keeping one exists"
+        );
+    }
+
+    #[test]
     fn a_non_fpk_file_is_rejected() {
         let path = write_temp(b"not an fpk at all, just some bytes here to fill it out ok?...");
         assert!(matches!(
@@ -1424,6 +2024,81 @@ mod tests {
         let reader = FpkReader::open(&path).unwrap();
         let err = reader.read_all().unwrap_err();
         assert!(matches!(err, FpkError::Corrupt(_)));
+        std::fs::remove_file(&path).ok();
+    }
+
+    /// What `ApiTypeDatabase::get` did before `first_record_for`: walk the
+    /// candidate block and take the first line that starts with `key|`.
+    fn first_record_by_scan(reader: &FpkReader, key: &str) -> Option<String> {
+        let block = reader.block_for(key).unwrap()?;
+        block
+            .lines()
+            .find(|line| {
+                line.strip_prefix(key)
+                    .is_some_and(|rest| rest.starts_with('|'))
+            })
+            .map(str::to_owned)
+    }
+
+    #[test]
+    fn first_record_for_answers_what_a_block_scan_answers() {
+        // Keys that share prefixes, a key repeated with different payloads, a
+        // bare key with no `|`, and a block target small enough that runs of
+        // one key and of one prefix straddle block boundaries.
+        let mut records: Vec<String> = Vec::new();
+        for stem in [
+            "Create",
+            "CreateFile",
+            "CreateFileA",
+            "CreateFileW",
+            "Create_",
+            "Z",
+        ] {
+            records.push(format!("{stem}|int|a:int"));
+            records.push(format!("{stem}|long|b:char*"));
+        }
+        records.push("Bare".to_owned());
+        records.push("Bare|void|".to_owned());
+        records.push("Bare|int|x:int".to_owned());
+        for i in 0..200 {
+            records.push(format!("k{i:03}|int|p{i}:int"));
+        }
+        let image = super::pack_with(&records, 1, CODEC_ZLIB, 0, 96);
+        let path = write_temp(&image);
+        let reader = FpkReader::open(&path).unwrap();
+        assert!(reader.block_count() > 20, "blocks must split the runs");
+
+        let mut probes: Vec<String> = records
+            .iter()
+            .map(|r| r.split('|').next().unwrap().to_owned())
+            .collect();
+        for absent in [
+            "",
+            "A",
+            "Bar",
+            "Bare_",
+            "CreateFil",
+            "CreateFileX",
+            "k",
+            "k0",
+            "k999",
+            "zz",
+            "~",
+        ] {
+            probes.push(absent.to_owned());
+        }
+        for probe in &probes {
+            assert_eq!(
+                reader.first_record_for(probe).unwrap(),
+                first_record_by_scan(&reader, probe),
+                "probe {probe:?}"
+            );
+        }
+        // The bare line is skipped, not returned, and the first `Bare|` wins.
+        assert_eq!(
+            reader.first_record_for("Bare").unwrap().as_deref(),
+            Some("Bare|void|")
+        );
         std::fs::remove_file(&path).ok();
     }
 }

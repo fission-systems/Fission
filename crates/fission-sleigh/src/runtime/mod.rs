@@ -7,6 +7,7 @@ mod decode_parallel_tests;
 mod diagnostics;
 mod engine;
 mod frontend;
+mod frontend_artifact;
 mod function;
 mod instruction_reuse;
 mod intrinsics;
@@ -17,6 +18,8 @@ pub use instruction_reuse::{InstructionRecords, InstructionReuse};
 pub use lift::{attach_inferred_indirect_edges, resolve_indirect_branch_targets};
 pub use packed_decode::PackedDecodedPcodeFunction;
 pub use raw_decode_seed::RawDecodeSeed;
+#[cfg(test)]
+mod arm_state_semantics_tests;
 mod registry;
 mod spine;
 #[cfg(test)]
@@ -34,6 +37,27 @@ use crate::compiler::{
     compile_frontend_for_entry_spec, discover_all_entry_specs, CompiledFrontend, EntrySpec,
 };
 pub use crate::packed_context::PackedContextOverride;
+
+static RUNTIME_ARTIFACT_FAILURE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+/// Record that a lazily held constructor of a validated runtime artifact did
+/// not decode. Callers that treat any decode error as "not code" (function
+/// discovery's sweeps do) would otherwise turn it into silently missing code;
+/// [`runtime_artifact_failure`] lets a command fail on it instead. A
+/// supervisor also records the failure a worker process reports, so it is not
+/// lost with the worker.
+pub fn record_runtime_artifact_failure(reason: String) {
+    if RUNTIME_ARTIFACT_FAILURE.set(reason.clone()).is_ok() {
+        tracing::error!("SLEIGH runtime artifact constructor did not decode: {reason}");
+    }
+}
+
+/// The first runtime artifact decode failure of this process, if any. A
+/// command whose results came through such a frontend may be missing code
+/// and should fail rather than report them.
+pub fn runtime_artifact_failure() -> Option<&'static str> {
+    RUNTIME_ARTIFACT_FAILURE.get().map(String::as_str)
+}
 pub use address_state::{is_low_bit_code_context_field, RuntimeAddressState};
 pub use function::{
     build_cfg_blocks, build_cfg_blocks_from_ops, build_cfg_blocks_with_hints,
@@ -257,6 +281,12 @@ pub enum RuntimeSleighError {
         language: String,
         reason: String,
     },
+    /// A constructor of a validated runtime artifact did not decode at first
+    /// use: an internal error, never a constructor silently left out.
+    CorruptRuntimeArtifact {
+        table: String,
+        reason: String,
+    },
 }
 
 impl fmt::Display for RuntimeSleighError {
@@ -275,6 +305,9 @@ impl fmt::Display for RuntimeSleighError {
             }
             Self::InvalidPcodeShape { language, reason } => {
                 write!(f, "InvalidPcodeShape: {language}: {reason}")
+            }
+            Self::CorruptRuntimeArtifact { table, reason } => {
+                write!(f, "CorruptRuntimeArtifact: table {table}: {reason}")
             }
         }
     }
@@ -301,6 +334,10 @@ pub struct RuntimeSleighFrontend {
     language: String,
     entry: EntrySpec,
     status: RuntimeFrontendStatus,
+    /// The registry's execution engine for `entry`, resolved once here: the
+    /// registry is immutable, and looking it up by entry id on every decode
+    /// cost a string-keyed map walk per instruction.
+    engine: Option<ExecutionEngineKey>,
     compiled: Option<std::sync::Arc<CompiledFrontend>>,
 }
 

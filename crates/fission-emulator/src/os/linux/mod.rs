@@ -56,6 +56,11 @@ impl LinuxEnv {
         simos.register_procedure("strlen", Box::new(libc::Strlen));
         simos.register_procedure("strcmp", Box::new(libc::Strcmp));
         simos.register_procedure("strncmp", Box::new(libc::Strncmp));
+        simos.register_procedure("strchr", Box::new(libc::Strchr));
+        simos.register_procedure("memcmp", Box::new(libc::Memcmp));
+        // Clang lowers `memcmp(...) == 0` to `bcmp`, whose contract is only
+        // zero vs non-zero; memcmp's answer satisfies it.
+        simos.register_procedure("bcmp", Box::new(libc::Memcmp));
         simos.register_procedure("memcpy", Box::new(libc::Memcpy));
         simos.register_procedure("memmove", Box::new(libc::Memmove));
         simos.register_procedure("memset", Box::new(libc::Memset));

@@ -1,0 +1,24 @@
+{
+  "cmd": [
+    "script",
+    "run",
+    "--script",
+    "notes/crc.rhai",
+    "{{BIN}}",
+    "--json"
+  ],
+  "contract": false,
+  "expect": [
+    {
+      "exit": 0
+    },
+    {
+      "stdout": "contains",
+      "value": "abcd-98"
+    }
+  ],
+  "repeat": 2,
+  "schema": "fission-repipe/probe/v1",
+  "target": "crc_gate.O0.x86_64",
+  "timeout_s": 120
+}

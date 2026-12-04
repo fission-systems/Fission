@@ -1,0 +1,20 @@
+{
+  "cmd": [
+    "hex",
+    "{{BIN}}",
+    "--addr",
+    "0x1000450",
+    "-n",
+    "16"
+  ],
+  "contract": false,
+  "expect": [
+    {
+      "exit": 0
+    }
+  ],
+  "repeat": 2,
+  "schema": "fission-repipe/probe/v1",
+  "target": "strobf.O2.aarch64",
+  "timeout_s": 120
+}

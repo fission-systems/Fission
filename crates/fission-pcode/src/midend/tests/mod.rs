@@ -30,6 +30,7 @@ mod normalize_arith;
 mod normalize_defuse;
 mod normalize_flag_recovery;
 mod normalize_slots;
+mod out_param_reload;
 mod relative_branch_targets;
 mod signum_struct;
 mod snapshot_printer;
@@ -46,6 +47,7 @@ mod type_hints_imports;
 mod type_hints_stack_slots;
 mod typed_output;
 mod unique_x86_regs;
+mod work_budget;
 
 fn reg(offset: u64, size: u32) -> Varnode {
     Varnode {

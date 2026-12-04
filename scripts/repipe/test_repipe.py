@@ -241,6 +241,190 @@ class ArenaTests(unittest.TestCase):
             self.assertIn(rule, prof)
 
 
+class PreflightResourceTests(unittest.TestCase):
+    """preflight runs ``fission_cli languages`` the way the shim does."""
+
+    def fake_cli(self, body):
+        d = Path(tempfile.mkdtemp())
+        f = d / "fission_cli"
+        f.write_text("#!/bin/sh\n" + body)
+        f.chmod(0o755)
+        return f
+
+    def resource_problems(self, cli):
+        return [p for p in arena_mod.preflight(cli) if "SLEIGH languages" in p]
+
+    def test_a_cli_that_cannot_load_languages_is_refused(self):
+        cli = self.fake_cli('echo "failed to read language manifest at ./utils/x.json" >&2; exit 1\n')
+        with unittest.mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("FISSION_RESOURCE_ROOT", None)
+            probs = self.resource_problems(cli)
+        self.assertEqual(len(probs), 1)
+        self.assertIn("failed to read language manifest", probs[0])
+
+    def test_a_cli_that_loads_languages_passes(self):
+        cli = self.fake_cli('[ "$1" = languages ] && echo "Languages (181):" && exit 0\nexit 2\n')
+        self.assertEqual(self.resource_problems(cli), [])
+
+    def test_runs_from_an_empty_directory_with_the_resource_root_passed_through(self):
+        # succeeds only from a cwd without utils/ and with FISSION_RESOURCE_ROOT set,
+        # so it fails if preflight runs in the caller's cwd or drops the variable
+        cli = self.fake_cli('[ -e utils ] && exit 3\n[ -n "$FISSION_RESOURCE_ROOT" ] || exit 4\n'
+                            '[ -z "$SECRET_FROM_CALLER" ] || exit 5\nexit 0\n')
+        caller = Path(tempfile.mkdtemp())
+        (caller / "utils").mkdir()  # a checkout-like cwd the check must not run in
+        here = os.getcwd()
+        os.chdir(caller)
+        try:
+            with unittest.mock.patch.dict(os.environ, {"FISSION_RESOURCE_ROOT": "/somewhere/utils",
+                                                       "SECRET_FROM_CALLER": "x"}):
+                self.assertEqual(self.resource_problems(cli), [])
+        finally:
+            os.chdir(here)
+        with unittest.mock.patch.dict(os.environ, {"SECRET_FROM_CALLER": "x"}):
+            os.environ.pop("FISSION_RESOURCE_ROOT", None)
+            self.assertEqual(len(self.resource_problems(cli)), 1)
+
+
+class OfferedToolsTests(unittest.TestCase):
+    """Round 2 ran 77 keychain testers under `claude --bare`, which dropped Write
+    from `--tools Bash,Read,Write`; none could file a report."""
+
+    def fake_claude(self, init_tools, cost=0):
+        d = Path(tempfile.mkdtemp())
+        self.addCleanup(lambda: __import__("shutil").rmtree(d, ignore_errors=True))
+        init = json.dumps({"type": "system", "subtype": "init", "tools": init_tools})
+        result = json.dumps({"type": "result", "subtype": "success", "total_cost_usd": cost})
+        f = d / "claude"
+        f.write_text(f"#!/bin/sh\necho '{init}'\necho '{result}'\n")
+        f.chmod(0o755)
+        p = unittest.mock.patch.dict(os.environ, {"PATH": f"{d}:{os.environ.get('PATH', '')}"})
+        p.start()
+        self.addCleanup(p.stop)
+
+    def test_argv_asks_for_the_notes_tool_and_allows_it_only_under_notes(self):
+        argv = tester_mod.claude_argv("haiku", 0.05, "p", "keychain")
+        self.assertEqual(argv[argv.index("--tools") + 1], "Bash,Read,Edit")
+        self.assertIn("Edit(./notes/**)", argv)
+        self.assertNotIn("Write", argv[argv.index("--tools") + 1])
+
+    def test_bare_tool_list_without_edit_is_refused(self):
+        # what claude 2.1.334 --bare actually printed for --tools Bash,Read,Write
+        self.fake_claude(["Bash", "Read"])
+        problems = tester_mod.offered_tool_problems("haiku", "keychain")
+        self.assertEqual(len(problems), 1)
+        self.assertIn("Edit", problems[0])
+
+    def test_full_tool_list_passes(self):
+        self.fake_claude(["Bash", "Edit", "Read"])
+        self.assertEqual(tester_mod.offered_tool_problems("haiku", "keychain"), [])
+
+    def test_a_billed_check_is_refused(self):
+        self.fake_claude(["Bash", "Edit", "Read"], cost=0.01)
+        problems = tester_mod.offered_tool_problems("haiku", "keychain")
+        self.assertEqual(len(problems), 1)
+
+    def test_login_mode_is_not_checked_because_it_would_be_billed(self):
+        self.fake_claude(["Bash"])
+        self.assertEqual(tester_mod.offered_tool_problems("haiku", "login"), [])
+
+    def test_the_check_carries_no_key(self):
+        d = Path(tempfile.mkdtemp())
+        self.addCleanup(lambda: __import__("shutil").rmtree(d, ignore_errors=True))
+        rec = d / "env"
+        f = d / "claude"
+        f.write_text(f'#!/bin/sh\necho "${{ANTHROPIC_API_KEY-unset}}" > {rec}\n')
+        f.chmod(0o755)
+        with unittest.mock.patch.dict(os.environ, {"PATH": f"{d}:{os.environ.get('PATH', '')}",
+                                                    "ANTHROPIC_API_KEY": "sk-ant-should-not-pass"}):
+            tester_mod.offered_tool_problems("haiku", "keychain")
+        self.assertEqual(rec.read_text().strip(), "unset")
+
+
+class GradeHleMissTests(unittest.TestCase):
+    """An unmodelled libc call returns a fallback, so the guest's verdict is not
+    the program's (serial_check -O0 AArch64 accepted a wrong prefix)."""
+
+    def runner(self, misses):
+        def run(argv, timeout, cwd):
+            accepted = argv[-1].startswith("FSN")
+            report = {"exit_code": 0 if accepted or misses else 1,
+                      "guest_output": {"stdout": list(b"license accepted" if accepted or misses else b"no")},
+                      "metrics": {"hle_misses": misses}}
+            return probe_mod.Run(0, False, 1, json.dumps(report).encode(), b"")
+        return run
+
+    def setUp(self):
+        self.elf = Path(tempfile.mkdtemp()) / "t.elf"
+        self.elf.write_bytes(b"\x7fELF fake")
+        self.sha = probe_mod.sha256_file(str(self.elf))
+        self.key = {"rejects": ["XYZ-1"], "success_text": "license accepted"}
+
+    def test_a_run_with_hle_misses_is_not_evidence(self):
+        r = grade_mod.emulate("cli", str(self.elf), "FSN-1", self.runner({"memcmp": 1}))
+        self.assertFalse(r["ran"])
+        self.assertIn("memcmp", r["why"])
+        g = grade_mod.grade("cli", str(self.elf), self.sha, self.key, "FSN-1", self.runner({"memcmp": 1}))
+        self.assertEqual(g["verdict"], "ungradeable")
+
+    def test_a_clean_run_still_grades(self):
+        g = grade_mod.grade("cli", str(self.elf), self.sha, self.key, "FSN-1", self.runner({}))
+        self.assertEqual(g["verdict"], "emulator-accepts")
+
+
+class TripwireTests(unittest.TestCase):
+    def summarize(self, tool, text):
+        d = Path(tempfile.mkdtemp())
+        self.addCleanup(lambda: __import__("shutil").rmtree(d, ignore_errors=True))
+        (d / "arena").mkdir()
+        t = d / "transcript.jsonl"
+        t.write_text(json.dumps({"type": "assistant", "message": {"content": [
+            {"type": "tool_use", "name": tool, "input": {"x": text}}]}}) + "\n")
+        with unittest.mock.patch.object(tester_mod.arena_mod, "toolcall_summary", return_value={}):
+            return tester_mod.summarize("t", d / "arena", t, 0, "", 1.0, "haiku", 0.05, "cli", {})
+
+    def test_prose_in_the_final_report_does_not_trip(self):
+        self.assertFalse(self.summarize("StructuredOutput", "tables not resolved to targets/constants")["contaminated"])
+
+    def test_a_tool_reaching_for_the_sources_trips(self):
+        self.assertTrue(self.summarize("Read", "../../scripts/repipe/targets/x.c")["contaminated"])
+
+
+class TesterModelTests(unittest.TestCase):
+    """Testers are pinned to one Haiku id so rounds stay comparable."""
+
+    def test_the_alias_resolves_to_the_pinned_id(self):
+        self.assertEqual(tester_mod.resolve_model("haiku"), "claude-haiku-5-5")
+        self.assertEqual(tester_mod.resolve_model("claude-haiku-5-5"), "claude-haiku-5-5")
+
+    def test_any_other_model_is_refused(self):
+        for m in ("sonnet", "opus", "claude-sonnet-5-5", "claude-haiku-4-5-20251001"):
+            with self.assertRaises(SystemExit):
+                tester_mod.resolve_model(m)
+
+    def test_the_cli_refuses_another_model_before_planning(self):
+        with self.assertRaises(SystemExit):
+            repipe_mod.main(["round", "--round", "9", "--usd-per-tester", "0.05", "--model", "sonnet"])
+
+    def test_a_dry_run_names_the_pinned_id(self):
+        p = tester_mod.run_round(9, ["serial_check"], "haiku", 0.05, 60, Path("/bin/echo"),
+                                 tester_mod.HERE.parent.parent, Path(tempfile.mkdtemp()), None,
+                                 1, False, [])
+        self.assertEqual(p["model"], "claude-haiku-5-5")
+        self.assertIn("--model claude-haiku-5-5", p["command_template"])
+
+
+class TesterEnvTests(unittest.TestCase):
+    def test_resource_root_reaches_the_tester_and_host_session_state_does_not(self):
+        host = {"FISSION_RESOURCE_ROOT": "/ck/utils", "ANTHROPIC_BASE_URL": "http://host",
+                "CLAUDE_CODE_SIMPLE": "1", "HOME": "/h"}
+        with unittest.mock.patch.dict(os.environ, host):
+            env = tester_mod.tester_env("login")
+        self.assertEqual(env.get("FISSION_RESOURCE_ROOT"), "/ck/utils")
+        self.assertNotIn("ANTHROPIC_BASE_URL", env)
+        self.assertNotIn("CLAUDE_CODE_SIMPLE", env)
+
+
 class ClusterTests(unittest.TestCase):
     def setUp(self):
         self.dir = Path(tempfile.mkdtemp())
@@ -473,7 +657,7 @@ class PlanLimitTests(unittest.TestCase):
         p = tester_mod.plan(2, ["a", "b", "c", "d"], "haiku", 0.1, Path("/s"), "login", {}, 1.0)
         self.assertEqual(p["estimate_usd"], 0.08)
         self.assertEqual(p["usd_round_cap"], 0.4)
-        self.assertIn("round 1 measured", p["estimate_basis"])
+        self.assertIn("rounds 1-2 measured", p["estimate_basis"])
         self.assertIsNone(tester_mod.plan(2, ["a"], "sonnet", 0.1, Path("/s"))["estimate_usd"])
 
 

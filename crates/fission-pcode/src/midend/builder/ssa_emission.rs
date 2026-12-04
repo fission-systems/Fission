@@ -1,6 +1,7 @@
 //! Emitted identities for complete scalar phi storage. Heritage owns the
 //! values; this plan owns only their names and placement of edge copies.
 use super::*;
+use fission_midend_core::ir::SSA_ENTRY_PREDECESSOR;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 /// Values reaching an operation input through the existing phi-copy graph.
@@ -268,7 +269,8 @@ impl<'a> PreviewBuilder<'a> {
                 break;
             }
         }
-        candidates.retain(|storage| self.ssa_storage_can_be_emitted(*storage));
+        let live_across_calls = self.ssa_storages_live_across_calls(&candidates, &operand_live);
+        candidates.retain(|storage| self.ssa_storage_can_be_emitted(*storage, &live_across_calls));
         loop {
             let old = candidates.len();
             for pieces in self
@@ -446,13 +448,20 @@ impl<'a> PreviewBuilder<'a> {
         terminators: &[LoweredTerminator],
     ) -> bool {
         let tracked = SsaTrackedNames::new(&self.ssa_initialization_tracked_names());
+        // Defined on entry: the parameters, temps with an initializer, and
+        // global memory read before any write reaches it (memory holds a
+        // value on entry).
         let seed = tracked.state_of(
-            self.params.values().map(|binding| &binding.name).chain(
-                self.temps
-                    .values()
-                    .filter(|binding| binding.initializer.is_some())
-                    .map(|binding| &binding.name),
-            ),
+            self.params
+                .values()
+                .map(|binding| &binding.name)
+                .chain(
+                    self.temps
+                        .values()
+                        .filter(|binding| binding.initializer.is_some())
+                        .map(|binding| &binding.name),
+                )
+                .chain(&self.global_entry_read_names),
         );
         let full = tracked.full();
         let mut reachable = BTreeSet::new();
@@ -574,7 +583,39 @@ impl<'a> PreviewBuilder<'a> {
             })
     }
 
-    fn ssa_storage_can_be_emitted(&self, storage: SsaStorageKey) -> bool {
+    /// Storages among `candidates` with a value live across a call or user
+    /// op: defined before it and still read after it. A phi counts as read
+    /// when its value reaches an operation input (`operand_live`).
+    fn ssa_storages_live_across_calls(
+        &self,
+        candidates: &BTreeSet<SsaStorageKey>,
+        operand_live: &BTreeSet<SsaValueId>,
+    ) -> BTreeSet<SsaStorageKey> {
+        let values = self
+            .scalar_ssa
+            .values
+            .iter()
+            .filter(|value| candidates.contains(&value.storage))
+            .map(|value| value.id)
+            .collect();
+        super::ssa_live_ranges::values_crossing_barriers(
+            self.pcode,
+            &self.scalar_ssa,
+            &self.heritage_successors,
+            &self.heritage_predecessors,
+            &values,
+            &|phi| operand_live.contains(&phi),
+        )
+        .into_iter()
+        .map(|value| self.scalar_ssa.values[value.0 as usize].storage)
+        .collect()
+    }
+
+    fn ssa_storage_can_be_emitted(
+        &self,
+        storage: SsaStorageKey,
+        live_across_calls: &BTreeSet<SsaStorageKey>,
+    ) -> bool {
         macro_rules! reject {
             () => {{
                 if super::debug::preview_builder_diag_enabled() {
@@ -631,7 +672,16 @@ impl<'a> PreviewBuilder<'a> {
                             .cspec_unaffected_offsets
                             .contains(&access.offset)
                 });
-            if !preserved || self.register_namer().is_primary_return_register(&vn) {
+            // The scalar SSA does not model what a call clobbers: after a
+            // call it still holds the value a clobbered register had before
+            // it. That answer is wrong only for a value read after the call.
+            // When no value of this storage is live across a call, the SSA is
+            // exact for it and its merges can be emitted; refusing them sent
+            // a join of loop-exit values to the legacy lookup, which named it
+            // after a dominating write that does not reach it.
+            if (!preserved && live_across_calls.contains(&storage))
+                || self.register_namer().is_primary_return_register(&vn)
+            {
                 reject!();
             }
         }
@@ -708,6 +758,11 @@ impl<'a> PreviewBuilder<'a> {
                     .transported_phis
                     .contains(&copy.destination)
         }) {
+            // Virtual caller-edge initialization copies on block 0 have no
+            // CFG predecessor block on which edge copies can be emitted yet.
+            if copy.predecessor == SSA_ENTRY_PREDECESSOR {
+                reject!();
+            }
             let pred = copy.predecessor as usize;
             let Some(successors) = self.heritage_successors.get(pred) else {
                 reject!();
@@ -835,6 +890,16 @@ impl<'a> PreviewBuilder<'a> {
         true
     }
 
+    /// Whether `value` reaches an observable use: a use other than a
+    /// copy or cast, or a copy into a transported phi, following copies and
+    /// casts forward.
+    ///
+    /// This is reachability over the copy graph, so every value is explored
+    /// at most once per query. `seen` is never unwound: a value already seen
+    /// has been (or is being) explored in full, and if it led anywhere
+    /// observable the query has already answered `true`. Unwinding it on the
+    /// way out made the walk enumerate every path instead of every value,
+    /// which is exponential in the length of a chain of register swaps.
     fn ssa_value_has_observable_use(&self, value: SsaValueId) -> bool {
         self.ssa_value_has_observable_use_inner(value, &mut BTreeSet::new())
     }
@@ -842,9 +907,9 @@ impl<'a> PreviewBuilder<'a> {
     fn ssa_value_has_observable_use_inner(
         &self,
         value: SsaValueId,
-        visiting: &mut BTreeSet<SsaValueId>,
+        seen: &mut BTreeSet<SsaValueId>,
     ) -> bool {
-        if !visiting.insert(value) {
+        if !seen.insert(value) {
             return false;
         }
         if self.scalar_ssa.out_of_ssa_copies.iter().any(|copy| {
@@ -854,7 +919,6 @@ impl<'a> PreviewBuilder<'a> {
                     .transported_phis
                     .contains(&copy.destination)
         }) {
-            visiting.remove(&value);
             return true;
         }
         let observable = self
@@ -875,13 +939,12 @@ impl<'a> PreviewBuilder<'a> {
                         op: site.op,
                     }) {
                         return outputs.iter().any(|piece| {
-                            self.ssa_value_has_observable_use_inner(piece.value, visiting)
+                            self.ssa_value_has_observable_use_inner(piece.value, seen)
                         });
                     }
                 }
                 true
             });
-        visiting.remove(&value);
         observable
     }
 
@@ -1581,6 +1644,68 @@ fn ssa_transfer_definitions(
 
 fn ssa_piece_type(size: u32) -> NirType {
     type_from_size(size.next_power_of_two(), false)
+}
+
+#[cfg(test)]
+mod observable_use_reachability_tests {
+    use crate::midend::orchestrate::render_mlil_preview;
+    use fission_midend_core::ir::MlilPreviewOptions;
+    use fission_pcode_ir::PcodeFunction;
+    use fission_sleigh::runtime::{RuntimeSleighFrontend, build_cfg_blocks};
+    use std::collections::{BTreeMap, BTreeSet};
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    const BASE: u64 = 0x1000;
+
+    pub(super) fn lift_x86_32(code: &[u8]) -> PcodeFunction {
+        let frontend =
+            RuntimeSleighFrontend::new_for_language("x86:LE:32:default").expect("x86-32 runtime");
+        let (mut ops, mut lengths, mut addresses) = (Vec::new(), BTreeMap::new(), Vec::new());
+        let mut at = 0usize;
+        while at < code.len() {
+            let address = BASE + at as u64;
+            let (lifted, length) = frontend
+                .decode_and_lift_with_len(&code[at..], address)
+                .unwrap_or_else(|e| panic!("lift at {at:#x}: {e}"));
+            addresses.push(address);
+            lengths.insert(address, length as u64);
+            ops.extend(lifted);
+            at += length as usize;
+        }
+        let blocks = build_cfg_blocks(
+            BASE,
+            &addresses,
+            &lengths,
+            ops,
+            &BTreeSet::new(),
+            &BTreeMap::new(),
+            &BTreeSet::new(),
+        );
+        PcodeFunction { blocks }
+    }
+
+    /// Found by the decompile-pipeline fuzz target: 43 `xchg eax, esi`
+    /// followed by `das`. Each swap's values reach the next swap through
+    /// several copies, so walking every path through the copy graph doubled
+    /// per instruction and the render never finished. Walking every value
+    /// once renders it in well under a second; the bound only separates
+    /// "finishes" from "exponential".
+    #[test]
+    fn a_long_chain_of_register_swaps_renders_in_bounded_time() {
+        let mut code = vec![0x96u8; 43]; // xchg eax, esi
+        code.push(0x2f); // das
+        let pcode = lift_x86_32(&code);
+        let (done, finished) = mpsc::channel();
+        std::thread::spawn(move || {
+            let result = render_mlil_preview(&pcode, "swaps", BASE, &MlilPreviewOptions::default());
+            let _ = done.send(result.is_ok());
+        });
+        let rendered = finished
+            .recv_timeout(Duration::from_secs(60))
+            .expect("rendering 43 register swaps must not take exponential time");
+        assert!(rendered, "the swap chain renders");
+    }
 }
 
 #[cfg(test)]
@@ -2663,5 +2788,261 @@ mod parallel_copy_property_tests {
                 schedule_parallel_copies(copies, |_| "unrelated_0".to_string())
             };
         assert!(verify_parallel_copy_schedule_with(&swap_case, &mut clobbering_temp).is_err());
+    }
+
+    #[test]
+    fn entry_loop_carried_storage_declines_ssa_emission_rather_than_dropping_caller_edge() {
+        let reg = |offset: u64, size: u32| Varnode {
+            space_id: REGISTER_SPACE_ID,
+            offset,
+            size,
+            is_constant: false,
+            constant_val: 0,
+        };
+        let uni = |offset: u64, size: u32| Varnode {
+            space_id: UNIQUE_SPACE_ID,
+            offset,
+            size,
+            is_constant: false,
+            constant_val: 0,
+        };
+        let pcode = PcodeFunction {
+            blocks: vec![
+                crate::pcode::PcodeBasicBlock {
+                    index: 0,
+                    start_address: 0x1000,
+                    successors: vec![0, 1],
+                    ops: vec![
+                        PcodeOp {
+                            seq_num: 0,
+                            opcode: PcodeOpcode::Copy,
+                            address: 0x1000,
+                            output: Some(uni(0x100, 4)),
+                            inputs: vec![reg(0x38, 4)], // EDI (SystemV param 0)
+                            asm_mnemonic: None,
+                        },
+                        PcodeOp {
+                            seq_num: 1,
+                            opcode: PcodeOpcode::IntAdd,
+                            address: 0x1004,
+                            output: Some(reg(0x38, 4)),
+                            inputs: vec![reg(0x38, 4), Varnode::constant(1, 4)],
+                            asm_mnemonic: None,
+                        },
+                        PcodeOp {
+                            seq_num: 2,
+                            opcode: PcodeOpcode::CBranch,
+                            address: 0x1008,
+                            output: None,
+                            inputs: vec![Varnode::constant(0x1000, 8), reg(0x30, 1)],
+                            asm_mnemonic: None,
+                        },
+                    ],
+                },
+                crate::pcode::PcodeBasicBlock {
+                    index: 1,
+                    start_address: 0x1010,
+                    successors: vec![],
+                    ops: vec![PcodeOp {
+                        seq_num: 0,
+                        opcode: PcodeOpcode::Return,
+                        address: 0x1010,
+                        output: None,
+                        inputs: vec![],
+                        asm_mnemonic: None,
+                    }],
+                },
+            ],
+        };
+        let options = MlilPreviewOptions {
+            is_64bit: true,
+            pointer_size: 8,
+            calling_convention: CallingConvention::SystemVAmd64,
+            ..MlilPreviewOptions::default()
+        };
+        let mut builder = PreviewBuilder::new(&pcode, &options, None);
+        builder.prepare_ssa_emission();
+        assert!(
+            !builder.ssa_emission.storages.contains(&SsaStorageKey {
+                space_id: REGISTER_SPACE_ID,
+                offset: 0x38,
+                size: 4,
+            }),
+            "entry-loop carried storage with SSA_ENTRY_PREDECESSOR copy must not be admitted to SSA emission"
+        );
+    }
+}
+
+/// A call-clobbered register whose values never live across a call is as
+/// exact in the call-blind scalar SSA as in a function without calls, so the
+/// emission plan must keep its merges. Found as an inlined two-characters-per
+/// iteration wide-string compare: the equal exit writes `ecx = 0`, the
+/// mismatch exit writes `ecx = sbb(ecx, ecx) | 1`, both join at one
+/// `test ecx, ecx`, and `ecx` is also the loop cursor. With any call in the
+/// function the plan refused `ecx`, and the join was printed as a test of
+/// the loop cursor, which is never null there, with both exit writes deleted
+/// as dead: the output described a comparison result the code does not have.
+#[cfg(test)]
+mod call_clobbered_admission_tests {
+    use super::observable_use_reachability_tests::lift_x86_32;
+    use super::*;
+    use crate::midend::cspec::test_maps::apply_preview_cspec;
+    use crate::midend::orchestrate::render_mlil_preview;
+    use crate::midend::support::CallingConvention;
+    use fission_pcode_ir::space::RUST_SLEIGH_REGISTER_SPACE_ID;
+
+    const CALL: [u8; 5] = [0xe8, 0xf3, 0x0f, 0x00, 0x00]; // call far outside
+    const NOPS: [u8; 5] = [0x90; 5];
+
+    /// `int f(const u16 *a, const u16 *b)`: `a == b` as an inlined compare
+    /// loop. `before` sits after the frame setup, `at_join` at the join of
+    /// the two loop exits, before the `test ecx, ecx` that reads it.
+    fn compare_loop(before: &[u8], at_join: &[u8]) -> Vec<u8> {
+        let mut code = vec![0x55, 0x89, 0xe5]; // push ebp; mov ebp, esp
+        code.extend_from_slice(before);
+        code.extend_from_slice(&[
+            0x8b, 0x4d, 0x08, // mov ecx, [ebp+8]
+            0x8b, 0x55, 0x0c, // mov edx, [ebp+0xc]
+            0x66, 0x8b, 0x31, // loop: mov si, [ecx]
+            0x66, 0x3b, 0x32, // cmp si, [edx]
+            0x75, 0x1e, // jne ne
+            0x66, 0x85, 0xf6, // test si, si
+            0x74, 0x15, // je eq
+            0x66, 0x8b, 0x71, 0x02, // mov si, [ecx+2]
+            0x66, 0x3b, 0x72, 0x02, // cmp si, [edx+2]
+            0x75, 0x0f, // jne ne
+            0x83, 0xc1, 0x04, // add ecx, 4
+            0x83, 0xc2, 0x04, // add edx, 4
+            0x66, 0x85, 0xf6, // test si, si
+            0x75, 0xde, // jne loop
+            0x31, 0xc9, // eq: xor ecx, ecx
+            0xeb, 0x05, // jmp join
+            0x19, 0xc9, // ne: sbb ecx, ecx
+            0x83, 0xc9, 0x01, // or ecx, 1
+        ]);
+        code.extend_from_slice(at_join);
+        code.extend_from_slice(&[
+            0x85, 0xc9, // join: test ecx, ecx
+            0x75, 0x07, // jne differ
+            0xb8, 0x01, 0x00, 0x00, 0x00, // mov eax, 1
+            0x5d, 0xc3, // pop ebp; ret
+            0x31, 0xc0, // differ: xor eax, eax
+            0x5d, 0xc3, // pop ebp; ret
+        ]);
+        code
+    }
+
+    /// The compare loop inside an MSVC-style frame: a security cookie read
+    /// from global memory before any call, a call before the loop, and a
+    /// `this`-call on one arm after the join whose `ecx` nothing reads again.
+    /// Both arms meet at the epilogue, where heritage places an `ecx` phi
+    /// that no operation reads.
+    fn compare_loop_in_msvc_frame() -> Vec<u8> {
+        let mut code = vec![
+            0x55, // push ebp
+            0x89, 0xe5, // mov ebp, esp
+            0x83, 0xec, 0x04, // sub esp, 4
+            0xa1, 0x00, 0x20, 0x00, 0x00, // mov eax, [0x2000]
+            0x31, 0xe8, // xor eax, ebp
+            0x89, 0x45, 0xfc, // mov [ebp-4], eax
+        ];
+        code.extend_from_slice(&CALL);
+        let body = compare_loop(&[], &[]);
+        // The loop and its exits, without the frame and the tail.
+        code.extend_from_slice(&body[3..body.len() - 15]);
+        code.extend_from_slice(&[
+            0x85, 0xc9, // join: test ecx, ecx
+            0x75, 0x07, // jne differ
+            0xb8, 0x01, 0x00, 0x00, 0x00, // mov eax, 1
+            0xeb, 0x0a, // jmp out
+            0x8d, 0x4d, 0xfc, // differ: lea ecx, [ebp-4]
+        ]);
+        code.extend_from_slice(&CALL);
+        code.extend_from_slice(&[
+            0x31, 0xc0, // xor eax, eax
+            0x89, 0xec, // out: mov esp, ebp
+            0x5d, 0xc3, // pop ebp; ret
+        ]);
+        code
+    }
+
+    fn x86_32_options() -> MlilPreviewOptions {
+        let mut options = MlilPreviewOptions {
+            is_64bit: false,
+            pointer_size: 4,
+            format: "PE32".to_string(),
+            calling_convention: CallingConvention::X86_32,
+            // The cookie at 0x2000 is mapped global memory.
+            sections: vec![(0x1000, 0x3000)],
+            ..Default::default()
+        };
+        apply_preview_cspec(&mut options);
+        options
+    }
+
+    fn ecx_is_emitted(code: &[u8]) -> bool {
+        let pcode = lift_x86_32(code);
+        let options = x86_32_options();
+        let mut builder = PreviewBuilder::new(&pcode, &options, None);
+        builder.prepare_ssa_emission();
+        builder.ssa_emission.storages.contains(&SsaStorageKey {
+            space_id: RUST_SLEIGH_REGISTER_SPACE_ID,
+            offset: 4,
+            size: 4,
+        })
+    }
+
+    #[test]
+    fn a_clobbered_register_no_value_of_which_crosses_a_call_is_emitted() {
+        // Control: without any call the plan already owns `ecx`.
+        assert!(ecx_is_emitted(&compare_loop(&NOPS, &[])));
+        // The call runs before `ecx` is first written; nothing read after it
+        // was defined before it.
+        assert!(ecx_is_emitted(&compare_loop(&CALL, &[])));
+    }
+
+    #[test]
+    fn a_clobbered_register_whose_join_is_read_after_a_call_stays_off_the_plan() {
+        // The join value is read after the call clobbered it; the call-blind
+        // SSA would still name the join, which is not what the code reads.
+        assert!(!ecx_is_emitted(&compare_loop(&[], &CALL)));
+    }
+
+    /// The `ecx` that the `this`-call takes is live only until that call;
+    /// reaching an epilogue phi nobody reads does not make it live across
+    /// the call. And the cookie, read from memory before anything writes it,
+    /// is defined on entry: memory holds a value. Either mistake refused the
+    /// whole emission plan for every function with this frame.
+    #[test]
+    fn an_unread_phi_and_a_global_read_do_not_refuse_the_plan() {
+        let code = compare_loop_in_msvc_frame();
+        assert!(ecx_is_emitted(&code));
+        let pcode = lift_x86_32(&code);
+        let text =
+            render_mlil_preview(&pcode, "compare", 0x1000, &x86_32_options()).expect("renders");
+        assert!(
+            text.contains("| 1"),
+            "the mismatch exit's `sbb | 1` must reach the join:\n{text}"
+        );
+    }
+
+    /// The join must keep both exit values. Render with and without the
+    /// call: the call touches nothing `ecx` carries, so the comparison
+    /// result must be printed in both, and the `| 1` of the mismatch exit is
+    /// the write that went missing.
+    #[test]
+    fn an_unrelated_call_does_not_lose_the_loop_exit_values_of_a_join() {
+        let render = |code: &[u8]| {
+            let pcode = lift_x86_32(code);
+            render_mlil_preview(&pcode, "compare", 0x1000, &x86_32_options()).expect("renders")
+        };
+        let without_call = render(&compare_loop(&NOPS, &[]));
+        let with_call = render(&compare_loop(&CALL, &[]));
+        for (label, text) in [("without call", &without_call), ("with call", &with_call)] {
+            assert!(
+                text.contains("| 1"),
+                "{label}: the mismatch exit's `sbb | 1` must reach the join:\n{text}"
+            );
+        }
     }
 }

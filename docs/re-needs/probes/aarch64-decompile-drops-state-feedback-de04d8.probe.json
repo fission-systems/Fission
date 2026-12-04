@@ -1,0 +1,26 @@
+{
+  "cmd": [
+    "decomp",
+    "{{BIN}}",
+    "--addr",
+    "0x101052c"
+  ],
+  "contract": false,
+  "expect": [
+    {
+      "exit": 0
+    },
+    {
+      "stdout": "contains",
+      "value": "x9 = 0"
+    },
+    {
+      "stdout": "not_matches",
+      "value": "x9 = [^;]*w9"
+    }
+  ],
+  "repeat": 2,
+  "schema": "fission-repipe/probe/v1",
+  "target": "state_machine.O2.aarch64",
+  "timeout_s": 120
+}

@@ -17,9 +17,9 @@ secur32, vhfum, api-ms-win-dx-d3dkmt).
 Usage:
     python3 scripts/angr_wdk_extract_signatures.py \
         vendor/angr-master/angr/procedures/definitions/wdk \
-        --skip-names utils/signatures/typeinfo/win32/ntoskrnl_signatures.txt \
-                     utils/signatures/typeinfo/win32/win_api_signatures.txt \
-        --output utils/signatures/typeinfo/win32/wdk_signatures.txt
+        --skip-names crates/fission-resources/data/signatures/typeinfo/win32/ntoskrnl_signatures.txt \
+                     crates/fission-resources/data/signatures/typeinfo/win32/win_api_signatures.txt \
+        --output crates/fission-resources/data/signatures/typeinfo/win32/wdk_signatures.txt
 
 Type format note: each JSON file's "proto" field is a Python repr() string
 (single-quoted dict literal) that mixes in raw JSON booleans/null (`false`/
