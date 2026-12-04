@@ -1,5 +1,5 @@
 use fission_loader::loader::{DataBuffer, FunctionCandidateInfo, LoadedBinaryBuilder, SectionInfo};
-use fission_sleigh::runtime::{DecodedInstruction, DecodedReference};
+use fission_sleigh::runtime::{DecodedInstruction, DecodedReference, RuntimeSleighFrontend};
 use std::sync::{Mutex, OnceLock};
 
 use super::discover_functions_with_runtime;
@@ -1228,4 +1228,193 @@ fn every_discovery_decode_after_the_sweep_goes_through_the_decode_cache() {
         }
     }
     assert!(offenders.is_empty(), "{offenders:#?}");
+}
+
+/// ARM words, little-endian, for the synthetic PLT below.
+fn arm_words(words: &[u32]) -> Vec<u8> {
+    words.iter().flat_map(|word| word.to_le_bytes()).collect()
+}
+
+/// `add ip, pc, #0; add ip, ip, #0x1000; ldr pc, [ip, #4]!` -- GNU ld's ARM
+/// PLT entry. At `stub` it jumps through the slot `stub + 8 + 0x1004`.
+const ARM_PLT_STUB: [u32; 3] = [0xe28f_c600, 0xe28c_ca01, 0xe5bc_f004];
+const ARM_MOV_R0_5: u32 = 0xe3a0_0005;
+
+/// A synthetic ARM ELF image with three runs in `.plt` at 0x10000:
+/// a PLT stub for `puts`; a wrapper that sets `r0` and then jumps through
+/// `system`'s slot; and a stub whose slot carries no import relocation.
+fn arm_plt_shell(entry_point: u64) -> fission_loader::LoadedBinary {
+    let mut words = Vec::new();
+    words.extend(ARM_PLT_STUB); // 0x10000 -> slot 0x1100c
+    words.push(0); // 0x1000c
+    words.push(ARM_MOV_R0_5); // 0x10010
+    words.extend(ARM_PLT_STUB); // 0x10014 -> slot 0x11020
+    words.extend([0, 0, 0, 0]); // 0x10020..0x10030
+    words.extend(ARM_PLT_STUB); // 0x10030 -> slot 0x1103c (no relocation)
+    let mut bytes = arm_words(&words);
+    bytes.resize(0x100, 0);
+    LoadedBinaryBuilder::new("arm-plt.bin".to_string(), DataBuffer::Heap(bytes))
+        .format("ELF")
+        .image_base(0x10000)
+        .entry_point(entry_point)
+        .arch_spec("ARM:LE:32:v8")
+        .architecture(fission_core::architecture::ArchitectureDescriptor {
+            processor: "ARM".into(),
+            endian: "little".into(),
+            bitness: 32,
+            variant: "v8".into(),
+            abi: None,
+            raw_machine: "ARM".into(),
+        })
+        .is_64bit(false)
+        .add_section(SectionInfo {
+            name: ".plt".to_string(),
+            virtual_address: 0x10000,
+            virtual_size: 0x100,
+            file_offset: 0,
+            file_size: 0x100,
+            is_executable: true,
+            is_readable: true,
+            is_writable: false,
+        })
+        .add_iat_symbol(0x1100c, "puts".to_string())
+        .add_iat_symbol(0x11020, "system".to_string())
+        .build()
+        .expect("synthetic ARM binary")
+}
+
+fn import_thunk_slot_at(binary: &fission_loader::LoadedBinary, address: u64) -> Option<u64> {
+    use super::targets::{ThunkAbi, import_thunk_slot};
+    let frontend = RuntimeSleighFrontend::new_for_load_spec(binary.load_spec().expect("load spec"))
+        .expect("frontend");
+    let abi = ThunkAbi::for_binary(binary);
+    import_thunk_slot(
+        binary,
+        &frontend,
+        &abi,
+        address,
+        &super::coverage_decode::DecodeCache::empty(),
+    )
+    .map(|(slot, _)| slot)
+}
+
+/// The slot comes out of the lifted p-code of all three instructions: the
+/// first reads the program counter, the last loads through the sum.
+#[test]
+fn an_arm_plt_stub_is_a_thunk_through_its_jump_slot() {
+    let _guard = sleigh_runtime_discovery_lock();
+    let binary = arm_plt_shell(0x10000);
+    assert_eq!(import_thunk_slot_at(&binary, 0x10000), Some(0x1100c));
+}
+
+/// Setting `r0` passes an argument: the run is `system(5)`, not `system`.
+/// The same three stub instructions without it are a thunk.
+#[test]
+fn a_run_that_sets_an_argument_register_before_the_jump_is_not_a_thunk() {
+    let _guard = sleigh_runtime_discovery_lock();
+    let binary = arm_plt_shell(0x10000);
+    assert!(super::targets::ThunkAbi::for_binary(&binary).knows_convention());
+    assert_eq!(import_thunk_slot_at(&binary, 0x10010), None);
+    assert_eq!(import_thunk_slot_at(&binary, 0x10014), Some(0x11020));
+}
+
+#[test]
+fn a_jump_through_a_slot_without_an_import_relocation_is_not_an_import_thunk() {
+    let _guard = sleigh_runtime_discovery_lock();
+    let binary = arm_plt_shell(0x10000);
+    assert_eq!(import_thunk_slot_at(&binary, 0x10030), None);
+}
+
+/// An odd entry point makes the whole image decode as Thumb, but the PLT is
+/// ARM code that a Thumb `blx` enters. The stub is still found, in ARM mode.
+#[test]
+fn an_arm_plt_stub_in_a_thumb_image_is_found_in_arm_mode() {
+    let _guard = sleigh_runtime_discovery_lock();
+    let binary = arm_plt_shell(0x10001);
+    assert!(super::thumb::image_executes_thumb(&binary));
+    assert_eq!(import_thunk_slot_at(&binary, 0x10000), Some(0x1100c));
+    assert_eq!(import_thunk_slot_at(&binary, 0x10010), None);
+}
+
+/// `-fno-plt` code calls through the GOT directly, so a function can end in
+/// the same `jmp [rip+slot]` a thunk is: with `mov edi, 5` before it, it is
+/// a wrapper that passes its own argument.
+#[test]
+fn an_x86_64_jump_through_a_slot_after_setting_an_argument_is_not_a_thunk() {
+    let _guard = sleigh_runtime_discovery_lock();
+    let mut bytes = vec![0xcc; 0x1000];
+    // 0x401140: jmp [rip+0x1ba] -> slot 0x401300
+    bytes[0x140..0x146].copy_from_slice(&[0xff, 0x25, 0xba, 0x01, 0x00, 0x00]);
+    // 0x401150: mov edi, 5; jmp [rip+0x1a5] -> slot 0x401300
+    bytes[0x150..0x155].copy_from_slice(&[0xbf, 0x05, 0x00, 0x00, 0x00]);
+    bytes[0x155..0x15b].copy_from_slice(&[0xff, 0x25, 0xa5, 0x01, 0x00, 0x00]);
+    let binary = LoadedBinaryBuilder::new("x64-thunk.bin".to_string(), DataBuffer::Heap(bytes))
+        .format("ELF")
+        .load_spec(fission_core::architecture::BinaryLoadSpec::new(
+            "ELF",
+            0x400000,
+            "x86:LE:64:default",
+            "gcc",
+            "unit-test",
+        ))
+        .image_base(0x400000)
+        .entry_point(0x401000)
+        .is_64bit(true)
+        .add_section(SectionInfo {
+            name: ".text".to_string(),
+            virtual_address: 0x401000,
+            virtual_size: 0x1000,
+            file_offset: 0,
+            file_size: 0x1000,
+            is_executable: true,
+            is_readable: true,
+            is_writable: false,
+        })
+        .add_iat_symbol(0x401300, "target".to_string())
+        .build()
+        .expect("synthetic binary");
+    // The System V convention is what rejects the wrapper, not a missing one.
+    assert!(super::targets::ThunkAbi::for_binary(&binary).knows_convention());
+    assert_eq!(import_thunk_slot_at(&binary, 0x401140), Some(0x401300));
+    assert_eq!(import_thunk_slot_at(&binary, 0x401150), None);
+}
+
+/// `fission-loader/testdata/arm_dyn_plt.c`, built ARM and Thumb. Every stub a
+/// call or tail call enters is named after the import its slot's
+/// `R_ARM_JUMP_SLOT` binds, at the stub's own address. Addresses and names
+/// are `llvm-objdump -d`'s `<name@plt>` labels on the call instructions.
+/// The Thumb build's calls are `blx` from Thumb functions the ARM-mode sweep
+/// cannot read; the coverage walk that decodes them in Thumb sees the calls.
+#[test]
+fn every_called_arm_plt_stub_is_named_after_its_import() {
+    let _guard = sleigh_runtime_discovery_lock();
+    let called = [
+        (0x458, "strcpy"),
+        (0x464, "puts"),
+        (0x470, "__cxa_finalize"),
+        (0x47c, "system"),
+        (0x488, "__stack_chk_fail"),
+        (0x494, "__deregister_frame_info"),
+        (0x4a0, "__libc_start_main"),
+        (0x4ac, "strlen"),
+    ];
+    for fixture in ["arm_dyn_plt_arm.elf", "arm_dyn_plt_thumb.elf"] {
+        let mut binary = arm_mixed_mode_fixture(fixture);
+        discover_functions_with_runtime(&mut binary);
+        for (address, name) in called {
+            let function = binary.function_at(address);
+            assert_eq!(
+                function.map(|function| function.name.as_str()),
+                Some(name),
+                "{fixture} {address:#x}"
+            );
+            let function = function.expect("named above");
+            assert!(function.is_thunk_like, "{fixture} {address:#x}");
+            assert_eq!(function.kind.as_deref(), Some("import_thunk"));
+        }
+        // Named, the stub is the no-return import, so a call to it ends its
+        // block instead of falling into the literal pool after it.
+        let no_return = crate::analysis::noreturn::no_return_functions_for(&binary);
+        assert!(no_return.contains(&0x488), "{fixture}: {no_return:?}");
+    }
 }

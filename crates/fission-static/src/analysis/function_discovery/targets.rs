@@ -1,7 +1,13 @@
 use fission_loader::LoadedBinary;
+use fission_pcode_ir::space::{RUST_SLEIGH_UNIQUE_SPACE_ID, is_register_space_id};
+use fission_pcode_ir::{PcodeOp, PcodeOpcode, Varnode};
 use fission_sleigh::runtime::{
-    DecodedFlowKind, DecodedInstruction, DecodedReferenceKind, RuntimeSleighFrontend,
+    DecodedFlowKind, DecodedInstruction, DecodedReferenceKind, PackedContextOverride,
+    RuntimeSleighFrontend,
 };
+use rustc_hash::FxHashMap;
+
+use crate::analysis::value_set::{AbstractValue, ValueSetAnalyzer, ValueState, VarnodeKey};
 
 use super::coverage_decode::DecodeCache;
 use super::thumb::decode_context_for_address;
@@ -188,36 +194,255 @@ pub(crate) fn discovery_candidate_targets(
     call_targets
 }
 
-pub(super) fn terminal_import_thunk_target(
-    binary: &LoadedBinary,
-    frontend: &RuntimeSleighFrontend,
-    address: u64,
-    decodes: &DecodeCache,
-) -> Option<u64> {
-    let Some(bytes) = binary.view_bytes(address, 15) else {
-        return None;
-    };
-    let context = decode_context_for_address(binary, frontend, address, None);
-    // Every reference is read here, so the swept row (which keeps one) does
-    // not serve; a few decodes per function, once each.
-    let instruction = decodes.decode_one_checked(frontend, bytes, address, context)?;
-    if instruction.flow_kind != DecodedFlowKind::Jump
-        && !instruction.mnemonic.eq_ignore_ascii_case("jmp")
-    {
-        return None;
+/// Most instructions an import thunk takes: x86's `endbr64; bnd jmp` is two,
+/// ARM's PLT entry three (four for the long form), AArch64's and Thumb-2's
+/// four. Past this a run is a function, not a thunk.
+const MAX_IMPORT_THUNK_INSTRUCTIONS: usize = 4;
+
+/// The registers a thunk must leave as it found them, from the calling
+/// convention: every parameter register (a thunk that sets one passes its
+/// own argument and is a wrapper, not the import), every callee-saved
+/// register, and the stack pointer.
+///
+/// `None` when the convention is unknown: every register is then treated as
+/// preserved, so only a thunk that writes nothing but its own jump target
+/// (`jmp [slot]`) is recognized.
+pub(super) struct ThunkAbi {
+    preserved: Option<Vec<(u64, u64)>>,
+}
+
+impl ThunkAbi {
+    pub(super) fn for_binary(binary: &LoadedBinary) -> Self {
+        let preserved = (|| {
+            let spec = binary.load_spec()?;
+            let language = spec.pair.language_id.as_str();
+            let model = fission_cspec::register_model_for_language(language)?;
+            let cspec = fission_cspec::loader::load_cspec_for_pair(
+                &fission_cspec::apply::sleigh_languages_root(),
+                language,
+                spec.pair.compiler_spec_id.as_str(),
+                &model.to_sla_register_map(),
+            )?;
+            let proto = cspec.default_proto.as_ref()?;
+            // The prototype names offsets only; a register is taken to be one
+            // pointer wide, which covers every partial write of it.
+            let width = if binary.is_64bit { 8 } else { 4 };
+            let mut preserved: Vec<(u64, u64)> = proto
+                .int_param_offsets
+                .iter()
+                .chain(&proto.float_param_offsets)
+                .chain(&proto.unaffected_offsets)
+                .chain(proto.stack_pointer_offset.iter())
+                .chain(cspec.stack_pointer_offset.iter())
+                .map(|&offset| (offset, offset.saturating_add(width)))
+                .collect();
+            preserved.sort_unstable();
+            preserved.dedup();
+            Some(preserved)
+        })();
+        Self { preserved }
     }
 
-    instruction
-        .direct_target
-        .into_iter()
-        .chain(
-            instruction
-                .references
-                .iter()
-                .map(|reference| reference.target),
-        )
-        .map(|target| normalize_target(binary, target))
-        .find(|target| binary.iat_symbols.contains_key(target))
+    #[cfg(test)]
+    pub(super) fn knows_convention(&self) -> bool {
+        self.preserved.is_some()
+    }
+
+    /// Whether writing `output` may still leave the thunk equivalent to the
+    /// import it jumps to.
+    fn allows_register_write(&self, output: &Varnode) -> bool {
+        let Some(preserved) = &self.preserved else {
+            return false;
+        };
+        let start = output.offset;
+        let end = start.saturating_add(u64::from(output.size));
+        !preserved
+            .iter()
+            .any(|&(low, high)| start < high && low < end)
+    }
+}
+
+/// The import slot the thunk at `address` jumps through, and the decode
+/// context it is a thunk in.
+///
+/// A thunk here is a straight run of at most [`MAX_IMPORT_THUNK_INSTRUCTIONS`]
+/// whose only effect is an indirect branch to the value loaded from a slot
+/// the loader knows as an import slot (a `JUMP_SLOT`/`GLOB_DAT` GOT entry, a
+/// PE IAT entry). The run is lifted and its values propagated as constants,
+/// so the slot address comes out of the p-code the same way whether the
+/// instruction set encodes it as one `jmp [rip+disp]` or builds it from the
+/// program counter over several instructions (ARM's `add ip, pc; add ip, ip;
+/// ldr pc, [ip]!`, AArch64's `adrp; ldr; add; br`).
+///
+/// Anything else in the run makes it not a thunk: a store, a call, another
+/// branch, a write to a register the calling convention says a call
+/// preserves or passes an argument in ([`ThunkAbi`]), or a user-defined op
+/// outside the jumping instruction itself (ARM's `ldr pc` carries one that
+/// records the target's ISA mode).
+///
+/// Each of the language's code modes is tried, the address's own first. The
+/// mode a thunk runs in is set by the call that enters it -- a Thumb `blx`
+/// enters ARM code -- which this address-only question cannot see, and an
+/// image that is Thumb throughout says nothing about its ARM-mode PLT. The
+/// shape above is what decides: bytes decoded in the wrong mode do not load
+/// an import slot and jump through it.
+pub(super) fn import_thunk_slot(
+    binary: &LoadedBinary,
+    frontend: &RuntimeSleighFrontend,
+    abi: &ThunkAbi,
+    address: u64,
+    decodes: &DecodeCache,
+) -> Option<(u64, Option<PackedContextOverride>)> {
+    if binary.iat_symbols.is_empty() {
+        return None;
+    }
+    let mut contexts = vec![decode_context_for_address(binary, frontend, address, None)];
+    for mode in [false, true] {
+        let context = frontend.isa_mode_override(mode);
+        if context.is_some() && !contexts.contains(&context) {
+            contexts.push(context);
+        }
+    }
+    contexts.into_iter().find_map(|context| {
+        import_thunk_slot_in(binary, frontend, abi, address, context, decodes)
+            .map(|slot| (slot, context))
+    })
+}
+
+fn import_thunk_slot_in(
+    binary: &LoadedBinary,
+    frontend: &RuntimeSleighFrontend,
+    abi: &ThunkAbi,
+    address: u64,
+    context: Option<PackedContextOverride>,
+    decodes: &DecodeCache,
+) -> Option<u64> {
+    let mut values = ValueState::default();
+    let mut vsa = ValueSetAnalyzer::new();
+    // Varnodes holding (a constant-masked copy of) an import slot's contents.
+    let mut slot_contents: FxHashMap<VarnodeKey, u64> = FxHashMap::default();
+    // Preserved registers the run wrote. The one allowed is the register the
+    // branch reads its target from: ARM's `ldr pc, [ip]` writes the program
+    // counter (which the convention lists as preserved) as the jump itself.
+    let mut preserved_writes: Vec<VarnodeKey> = Vec::new();
+    let mut pc = address;
+    for _ in 0..MAX_IMPORT_THUNK_INSTRUCTIONS {
+        let bytes = binary.view_bytes(pc, 16)?;
+        let (ops, length) = decodes.lift_one(frontend, bytes, pc, context)?;
+        let mut user_op = false;
+        for op in &ops {
+            match op.opcode {
+                PcodeOpcode::BranchInd => {
+                    let target = op.inputs.first()?;
+                    let slot = if is_memory_varnode(target) {
+                        Some(target.offset)
+                    } else {
+                        slot_contents.get(&VarnodeKey::from(target)).copied()
+                    }?;
+                    let target_key = VarnodeKey::from(target);
+                    if preserved_writes.iter().any(|key| *key != target_key) {
+                        return None;
+                    }
+                    let slot = normalize_target(binary, slot);
+                    return binary.iat_symbols.contains_key(&slot).then_some(slot);
+                }
+                // A direct jump to the slot's own address: where a loader
+                // gives an import a synthetic address and patches the jump
+                // to it (a relocatable object's external symbols).
+                PcodeOpcode::Branch
+                    if preserved_writes.is_empty()
+                        && op.inputs.first().is_some_and(is_memory_varnode) =>
+                {
+                    let target = normalize_target(binary, op.inputs[0].offset);
+                    return binary.iat_symbols.contains_key(&target).then_some(target);
+                }
+                PcodeOpcode::Store
+                | PcodeOpcode::Call
+                | PcodeOpcode::CallInd
+                | PcodeOpcode::Branch
+                | PcodeOpcode::CBranch
+                | PcodeOpcode::Return => return None,
+                PcodeOpcode::CallOther => user_op = true,
+                _ => {}
+            }
+            if let Some(output) = &op.output {
+                if is_memory_varnode(output) {
+                    return None;
+                }
+                if is_register_space_id(output.space_id) && !abi.allows_register_write(output) {
+                    preserved_writes.push(VarnodeKey::from(output));
+                }
+            }
+            let carried = carried_slot(op, &values, &slot_contents);
+            vsa.evaluate_op(&mut values, op);
+            if let Some(output) = &op.output {
+                let key = VarnodeKey::from(output);
+                match carried {
+                    Some(slot) => {
+                        slot_contents.insert(key, slot);
+                    }
+                    None => {
+                        slot_contents.remove(&key);
+                    }
+                }
+            }
+        }
+        if user_op || length == 0 {
+            return None;
+        }
+        pc = pc.checked_add(length)?;
+    }
+    None
+}
+
+/// The import slot whose contents `op`'s output holds: a load from a
+/// constant address, or a copy, extension, truncation or constant mask of a
+/// value that already holds one (ARM clears the Thumb bit of the loaded
+/// target before it jumps).
+fn carried_slot(
+    op: &PcodeOp,
+    values: &ValueState,
+    slot_contents: &FxHashMap<VarnodeKey, u64>,
+) -> Option<u64> {
+    op.output.as_ref()?;
+    if op.opcode == PcodeOpcode::Load {
+        return match values.get_value(op.inputs.get(1)?) {
+            AbstractValue::Constant(pointer) => Some(pointer),
+            _ => None,
+        };
+    }
+    if !matches!(
+        op.opcode,
+        PcodeOpcode::Copy
+            | PcodeOpcode::IntZExt
+            | PcodeOpcode::IntSExt
+            | PcodeOpcode::SubPiece
+            | PcodeOpcode::IntAnd
+    ) {
+        return None;
+    }
+    let mut slot = None;
+    for input in &op.inputs {
+        if let Some(&carried) = slot_contents.get(&VarnodeKey::from(input))
+            && !input.is_constant
+        {
+            if slot.replace(carried).is_some() {
+                return None;
+            }
+        } else if !matches!(values.get_value(input), AbstractValue::Constant(_)) {
+            return None;
+        }
+    }
+    slot
+}
+
+/// A varnode naming a location in memory rather than a register, a
+/// temporary or a constant: how `jmp [disp32]` names its slot.
+fn is_memory_varnode(varnode: &Varnode) -> bool {
+    !varnode.is_constant
+        && varnode.space_id != 0
+        && varnode.space_id != RUST_SLEIGH_UNIQUE_SPACE_ID
+        && !is_register_space_id(varnode.space_id)
 }
 
 pub(super) fn is_target_no_return(binary: &LoadedBinary, target: u64) -> bool {
