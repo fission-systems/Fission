@@ -196,6 +196,7 @@ pub(super) fn resolve_return_ty(ret_type_str: &str) -> Option<NirType> {
 #[cfg(test)]
 mod tests {
     use super::{StringLiteralWidth, string_pointer_width, win_type_name_to_nir};
+    use crate::prelude::NirType;
 
     #[test]
     fn only_character_pointers_name_a_string_width() {
@@ -213,7 +214,6 @@ mod tests {
             assert_eq!(string_pointer_width(name), width, "{name}");
         }
     }
-    use crate::prelude::NirType;
 
     #[test]
     fn unsigned_char_pointer_type_is_an_unsigned_byte_pointer() {

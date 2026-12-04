@@ -1936,3 +1936,17 @@ fn a_prototype_does_not_widen_a_literal_its_bytes_or_its_type_rule_out() {
     assert!(code.contains("GetEnvironmentVariableW(\"p\""), "{code}");
     assert!(!code.contains("L\""), "{code}");
 }
+
+/// `41 00 42 00 00 00` at an even address is `L"AB"` and also the byte
+/// strings `"A"` then `"B"`; the bytes cannot choose, and on Windows the
+/// UTF-16 reading is taken. The callee can choose: `GetEnvironmentVariableA`
+/// reads a `LPCSTR`, so what it receives is `"A"`.
+#[test]
+fn a_prototype_that_reads_bytes_gets_the_byte_string() {
+    let packed = b"\0\0A\0B\0\0\0";
+    let code = render_import_call_with_rdata_pointer("GetEnvironmentVariableA", packed, 2);
+    assert!(code.contains("GetEnvironmentVariableA(\"A\""), "{code}");
+    assert!(!code.contains("L\""), "{code}");
+    let code = render_import_call_with_rdata_pointer("GetEnvironmentVariableW", packed, 2);
+    assert!(code.contains("GetEnvironmentVariableW(L\"AB\""), "{code}");
+}

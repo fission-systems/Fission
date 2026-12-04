@@ -626,7 +626,13 @@ impl<'a> PreviewBuilder<'a> {
         if narrow.is_some_and(|text| text.len() >= 2) {
             return narrow.map(|text| narrow_string_literal(text));
         }
+        // From the bytes alone, only where `wchar_t` is 16 bits (the Windows
+        // ABI), which is where UTF-16 strings are everyday data. Elsewhere a
+        // run of one-character byte strings (`"A" "B"` is `41 00 42 00 00`)
+        // is the likelier reading of the same bytes, and only a prototype is
+        // evidence for UTF-16.
         if let Some((text, prefix)) = &readings.utf16
+            && *prefix == Utf16LiteralPrefix::WideChar
             && text.chars().count() >= MIN_UTF16_UNITS_FROM_BYTES
         {
             return Some(utf16_string_literal(text, *prefix));
@@ -653,21 +659,24 @@ impl<'a> PreviewBuilder<'a> {
         }
     }
 
-    /// Every one-character byte-string literal this function read whose bytes
-    /// are also a one-unit UTF-16 string, mapped to that UTF-16 spelling.
-    /// Only literals read from a single address: a text read from two no
-    /// longer names one set of bytes. Normalize widens one where a prototype
-    /// reads the argument as UTF-16.
-    pub(in crate::midend) fn utf16_literal_spellings(
+    /// Every literal this function read whose bytes are also a string of the
+    /// other width, mapped to that other spelling: `";"` -> `L";"` for
+    /// `3b 00 00 00`, and `L"AB"` -> `"A"` for `41 00 42 00 00 00`. Only
+    /// literals read from a single address: a text read from two no longer
+    /// names one set of bytes. Normalize re-spells one where a prototype
+    /// reads the argument with the other width.
+    pub(in crate::midend) fn string_literal_alternates(
         &self,
     ) -> std::collections::HashMap<String, String> {
         self.string_literal_addresses
             .iter()
-            .filter(|(name, _)| string_literal_width(name) == Some(StringLiteralWidth::Narrow))
             .filter_map(|(name, address)| {
-                let wide =
-                    self.read_string_literal_with_width((*address)?, StringLiteralWidth::Utf16)?;
-                Some((name.clone(), wide))
+                let other = match string_literal_width(name)? {
+                    StringLiteralWidth::Narrow => StringLiteralWidth::Utf16,
+                    StringLiteralWidth::Utf16 => StringLiteralWidth::Narrow,
+                };
+                let alternate = self.read_string_literal_with_width((*address)?, other)?;
+                Some((name.clone(), alternate))
             })
             .collect()
     }
@@ -700,8 +709,9 @@ impl<'a> PreviewBuilder<'a> {
         let data = inner.data.as_slice();
         let bytes = data.get(..section_end.min(data.len()))?;
         let narrow = read_narrow_string(bytes, file_offset, MAX_INLINE_STRING_LEN);
-        let utf16 = binary
-            .is_little_endian()
+        // A UTF-16 string is an array of 16-bit units, aligned to 2 like any
+        // `wchar_t` / `char16_t` array; an odd address is a byte string's.
+        let utf16 = (binary.is_little_endian() && address % 2 == 0)
             .then(|| read_utf16le_string(bytes, file_offset, MAX_INLINE_STRING_LEN))
             .flatten()
             .map(|text| {

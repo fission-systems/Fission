@@ -125,24 +125,26 @@ pub(super) fn tighten_binding_ty_from_pointer_contract(
     }
 }
 
-/// A one-character literal passed where a known API's prototype reads a
-/// UTF-16 string is that string.
+/// A string literal passed where a known API's prototype reads characters of
+/// the other width is spelled the way that callee reads it.
 ///
-/// `3b 00 00 00` is `";"` and `L";"` alike, so the builder keeps the narrow
-/// reading and records the UTF-16 one beside it
-/// ([`crate::pipeline::GlobalSymbolContext::utf16_literal_spellings`]) --
-/// only when the bytes at the literal's one address really are a terminated
-/// UTF-16 string. A `LPCWSTR` / `wchar_t *` parameter of the callee says
-/// which one the code passes. A narrow or non-string parameter, an unknown
-/// callee, or a literal with no recorded UTF-16 spelling leaves it as it is.
+/// The same bytes can be two strings. `3b 00 00 00` is `";"` and `L";"`, and
+/// `41 00 42 00 00 00` is `L"AB"` and the byte string `"A"` followed by
+/// `"B"`. The builder spells one from the bytes and records the other beside
+/// it ([`crate::pipeline::GlobalSymbolContext::string_literal_alternates`]),
+/// only when the bytes at the literal's one address really are a string of
+/// that width. A `LPCWSTR` / `wchar_t *` parameter says the callee reads
+/// UTF-16, a `LPCSTR` / `char *` one that it reads bytes. Any other
+/// parameter, an unknown callee, or a literal with no alternate leaves it as
+/// it is.
 fn spell_string_literal_args_as_the_callee_reads_them(func: &mut PreHirFunction) -> bool {
-    use fission_midend_core::ir::StringLiteralWidth;
+    use fission_midend_core::ir::string_literal_width;
     use fission_midend_prehir::action_pipeline::{Rule, apply_rules_to_stmts};
 
-    struct Utf16LiteralArgs(HashMap<String, String>);
-    impl Rule for Utf16LiteralArgs {
+    struct StringLiteralArgs(HashMap<String, String>);
+    impl Rule for StringLiteralArgs {
         fn name(&self) -> &'static str {
-            "utf16_literal_args"
+            "string_literal_args"
         }
         fn apply_expr(&self, expr: &mut PreHirExpr) -> bool {
             let PreHirExpr::Call { target, args, .. } = expr else {
@@ -153,27 +155,31 @@ fn spell_string_literal_args_as_the_callee_reads_them(func: &mut PreHirFunction)
                 let PreHirExpr::AddressOfGlobal(name) = arg else {
                     continue;
                 };
-                let Some(wide) = self.0.get(name.as_str()) else {
+                let Some(alternate) = self.0.get(name.as_str()) else {
                     continue;
                 };
-                if api_param_string_literal_width(target, index) != Some(StringLiteralWidth::Utf16)
+                let Some(read) = api_param_string_literal_width(target, index) else {
+                    continue;
+                };
+                if string_literal_width(name) == Some(read)
+                    || string_literal_width(alternate) != Some(read)
                 {
                     continue;
                 }
-                *name = wide.clone();
+                *name = alternate.clone();
                 changed = true;
             }
             changed
         }
     }
 
-    let spellings: HashMap<String, String> = crate::pipeline::utf16_literal_spellings()
+    let alternates: HashMap<String, String> = crate::pipeline::string_literal_alternates()
         .into_iter()
         .collect();
-    if spellings.is_empty() {
+    if alternates.is_empty() {
         return false;
     }
-    apply_rules_to_stmts(&mut func.body, &[Box::new(Utf16LiteralArgs(spellings))])
+    apply_rules_to_stmts(&mut func.body, &[Box::new(StringLiteralArgs(alternates))])
 }
 
 /// Apply call-site type propagation to a function.

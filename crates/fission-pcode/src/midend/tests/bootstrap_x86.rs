@@ -3839,10 +3839,12 @@ fn a_pointer_to_utf16_text_is_a_wide_literal_not_its_first_character() {
     let code = render_pointer_into_rdata(&utf16le_cell("=\t "), 2, "PE64");
     assert!(code.contains("L\"=\\t \""), "{code}");
 
-    // `L` means 16-bit characters only where `wchar_t` is 16 bits.
+    // Where `wchar_t` is not 16 bits the bytes alone are not evidence for
+    // UTF-16: a run of one-character byte strings is the likelier reading.
     let code = render_pointer_into_rdata(&utf16le_cell("path"), 2, "ELF64");
-    assert!(code.contains("u\"path\""), "{code}");
-    assert!(!code.contains("L\"path\""), "{code}");
+    assert!(code.contains("\"p\""), "{code}");
+    assert!(!code.contains("u\""), "{code}");
+    assert!(!code.contains("L\""), "{code}");
 }
 
 /// A UTF-16 string laid right after a byte string, with no padding, follows
@@ -3878,6 +3880,12 @@ fn a_one_character_byte_string_is_not_read_as_utf16() {
 
     let code = render_pointer_into_rdata(b"\0\0p\0\0\0", 2, "PE64");
     assert!(code.contains("\"p\""), "{code}");
+    assert!(!code.contains("L\""), "{code}");
+
+    // Two adjacent one-character byte strings, `"A"` then `"B"`, at an odd
+    // address: a UTF-16 array is 2-aligned, so this cannot be `L"AB"`.
+    let code = render_pointer_into_rdata(b"\0A\0B\0\0\0", 1, "PE64");
+    assert!(code.contains("\"A\""), "{code}");
     assert!(!code.contains("L\""), "{code}");
 
     // Byte data reads as Latin Extended-A: `01 01` is `U+0101`. With no ASCII
