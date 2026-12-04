@@ -781,39 +781,22 @@ fn a_step_that_lands_on_a_breakpoint_is_a_step() {
     }
 }
 
-/// TEMPORARY (experiment, removed before merge): repeat the signal/step-off
-/// scenario and print the stop trace of each failing iteration.
+/// The late step traps behind the test above arrive in about one run in
+/// twenty on Apple silicon, so one run rarely shows them: repeat it. Without
+/// the exception-state check, 15 of 300 runs failed on CI's macOS runner.
 #[test]
 #[ignore = "needs a signed test binary and Developer Tools access; run scripts/macos/run-live-debugger-tests.sh"]
-fn zz_temporary_repeat_signal_step_off() {
-    use fission_dynamic::debug::platform::macos::debugger::STOP_TRACE;
-    let iterations = 300;
-    let mut failures = 0;
-    let mut absorbed = 0;
-    let mut report = String::new();
-    for i in 0..iterations {
-        STOP_TRACE.lock().unwrap().clear();
-        let result = std::panic::catch_unwind(|| {
-            a_breakpoint_is_put_back_when_a_signal_ends_the_step_off_it()
-        });
-        let trace = STOP_TRACE.lock().unwrap().join("\n  ");
+fn a_breakpoint_is_put_back_when_a_signal_ends_the_step_off_it_every_time() {
+    for run in 0..100 {
+        let result =
+            std::panic::catch_unwind(a_breakpoint_is_put_back_when_a_signal_ends_the_step_off_it);
         if let Err(error) = result {
-            failures += 1;
             let message = error
                 .downcast_ref::<String>()
                 .cloned()
                 .or_else(|| error.downcast_ref::<&str>().map(|s| s.to_string()))
                 .unwrap_or_default();
-            report.push_str(&format!("iteration {i} FAILED: {message}\n  {trace}\n"));
-        } else if trace.contains("absorbed") {
-            absorbed += 1;
-            if absorbed <= 2 {
-                report.push_str(&format!("iteration {i} ok, absorbed:\n  {trace}\n"));
-            }
+            panic!("run {run} of 100 failed: {message}");
         }
     }
-    panic!(
-        "EXPERIMENT: {failures} of {iterations} iterations failed, \
-         {absorbed} passed through an absorbed trap\n{report}"
-    );
 }
