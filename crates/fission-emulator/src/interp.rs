@@ -464,6 +464,36 @@ impl Emulator {
                 );
             }
 
+            if self.observe.cmp
+                && let op = &flat[idx]
+                && matches!(
+                    op.opcode,
+                    PcodeOpcode::IntEqual
+                        | PcodeOpcode::IntNotEqual
+                        | PcodeOpcode::IntLess
+                        | PcodeOpcode::IntSLess
+                        | PcodeOpcode::IntLessEqual
+                        | PcodeOpcode::IntSLessEqual
+                        | PcodeOpcode::IntSBorrow
+                )
+                && op.inputs.len() == 2
+                && op.inputs[0].size <= 8
+            {
+                // Before the dead-op and compact-op shortcuts below: on x86
+                // the `INT_LESS` that carries a `CMP`'s own operands (it sets
+                // `CF`) is dead whenever only `ZF` is branched on, and it is
+                // exactly the comparison a fuzzer wants. Its inputs are
+                // computed by live ops (they also feed the subtraction); an
+                // input only dead ops computed would read stale, which costs
+                // the observer a useless operand, never the guest anything.
+                let a = self.varnode_value(&op.inputs[0]);
+                let b = self.varnode_value(&op.inputs[1]);
+                let (pc, size) = (self.current_instruction_pc(), op.inputs[0].size);
+                for o in &mut self.observers {
+                    o.on_cmp(pc, size, a, b);
+                }
+            }
+
             if block.dead[idx] {
                 idx += 1;
                 continue;
@@ -592,9 +622,7 @@ impl Emulator {
             if let Some((addr, size)) = smc_write {
                 for page in self.state.page_map.exec_pages_in_range(addr, size as usize) {
                     let page = page & !0xFFF;
-                    if self.block_cache.has_page(page) {
-                        self.block_cache.invalidate_page(page);
-                    }
+                    self.block_cache.note_exec_write(page);
                 }
             }
 
