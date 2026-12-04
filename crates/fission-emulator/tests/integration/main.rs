@@ -45,6 +45,7 @@ mod observe_indirect;
 mod path_sat_prune;
 mod rdtsc_userop;
 mod reference_conformance;
+mod self_loop_fast_path;
 mod shadow_prop_unit;
 mod simd_register_contract;
 mod smoke_concolic_branch;
