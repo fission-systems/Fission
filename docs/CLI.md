@@ -13,11 +13,11 @@ Run `fission_cli --help` for the installed command list and
 |---|---|
 | Inspect binaries | `info`, `list`, `disasm`, `strings`, `hex`, `search` |
 | Decompile and examine IR | `decomp`, `raw-pcode`, `pcode-stages`, `pcode-topology`, `nir-stats` |
-| Follow references and recognize functions | `xrefs`, `callgraph`, `identify`, `similar`, `fid` |
+| Follow references and recognize functions | `xrefs`, `callgraph`, `leads`, `identify`, `similar`, `fid` |
 | Look up types, addresses and APIs | `types`, `whatis`, `api` |
 | Run and verify behavior | `debug`, `sandbox`, `call`, `verify` |
 | Record runtime evidence | `evidence` |
-| Experimental | `quotient` |
+| Experimental | `quotient`, `fuzz` |
 | Save decisions and write a patched copy | `db`, `patch` |
 | Automate and inspect the installation | `inventory`, `script`, `resources`, `languages`, `schema`, `skill` |
 
@@ -111,6 +111,8 @@ A directory named through `--signature-path` or `FISSION_SIGNATURE_PATH` must ex
 
 After those, detection considers executable-adjacent paths (`fission-data`, `share/fission`, common Unix prefixes), user data directories (`XDG_DATA_HOME`, platform data dirs), then existing workspace discovery (`FISSION_ROOT`, or a checkout found upward from the working directory), then legacy CWD-relative search paths. Missing optional corpora keep prior **degraded** behavior (optional `None` paths); pipelines must not fail closed solely because DiE or type corpora are absent.
 
+Two resources are **required**: the SLEIGH specs (`sleigh-specs/`, with `languages/` and `compiled/`) and the Ghidra data (`ghidra-data/`, with `Ghidra/`). They are not compiled in yet ([ADR 0022](adr/0022-one-binary-embedded-resources.md) step 2). Without them the loader cannot pick a language and no function can be lifted, so discovery would keep only entry points and exports. Every command that loads a binary therefore checks for both first and fails with `resource_root_missing` (exit 6 under `--contract v1`, 1 otherwise), naming each missing resource and every bundle root it searched. A `fission_cli` copied out of its archive, or the standalone `fission_cli-x86_64-unknown-linux-gnu` asset, needs `fission-resources.tar.gz` unpacked into `<directory of fission_cli>/../share/fission`, or `--resource-root`.
+
 ### Inspect resolution
 
 ```bash
@@ -119,7 +121,9 @@ fission_cli resources status --json
 fission_cli --resource-root /path/to/fission-data resources status --json
 ```
 
-Use **`--json`** when automation needs stable fields (`resource_roots`, `resources`).
+Use **`--json`** when automation needs stable fields (`required_resources`, `resource_roots`, `resources`).
+
+`required_resources` lists `sleigh_specs` and `ghidra_data` with the directory each resolved to and whether it is `present`. When one is not, `resources status` still prints the full report and then exits non-zero, so an install or health check that runs it fails.
 
 `build` is the release this binary was built from: `version`, and `tag` and
 `sha` for a release build (`null` otherwise; `fission_cli --version` prints
@@ -222,6 +226,11 @@ fission_cli disasm app.exe --addr 0x140001000 --function --json
 ```
 
 Use `--function` when you want function boundaries instead of a fixed number of instructions.
+With `--json`, `function.size_bytes` is the recorded extent as an integer, or
+`null` with `function.size_unknown_reason: "not_recorded"` when no extent was
+recorded and the listing runs to the first return; `function.size` is the older
+string form of the same value. An address no discovered function covers fails
+with `function_not_found` under `--contract v1`.
 
 ### Decompile one function
 
@@ -875,6 +884,52 @@ its argument registers are recorded in `calls`, VALUE is returned, and every
 byte stored outside the function's frame is listed in `writes`. This executes
 the binary's code in the emulator; use it only on binaries you may run.
 
+## Fuzz Command
+
+`fuzz` is **experimental** and only in builds with the `fuzz` cargo feature
+(`cargo build -p fission-cli --release --features fuzz`); other builds parse
+it and answer that it is not compiled in. It searches for inputs that crash a
+function or a whole program, running every execution in the emulator, guided
+by block-edge coverage. Design: `docs/proposals/2026-12-04-fission-fuzz.md`.
+
+```sh
+fission_cli fuzz app.elf --name parse --execs 50000 --out fuzz-out --json
+fission_cli fuzz app.elf --addr 0x401000 --arg ptr --arg len --seed 7 --stop-on-crash --json
+fission_cli fuzz app.elf --stdin --execs 20000 --json
+fission_cli fuzz app.elf --file input.bin --argv input.bin --dict tokens.txt --json
+```
+
+- With `--addr` or `--name`, one function is called per execution. The input
+  sits in guest memory with an unmapped page right after its last byte, so a
+  read one past the end faults. `--arg` gives the integer arguments in order:
+  `ptr` (the input's address), `len` (its length) or a number. Default:
+  `--arg ptr --arg len`.
+- Without them the program runs from its entry point and reads the input from
+  stdin (`--stdin`, the default) or from the guest file `--file` names;
+  `--argv` adds arguments after `argv[0]`. ELF only; x86-64 is the only
+  tested target.
+- Every execution restores one checkpoint of the loaded state (or of the
+  state at `--snapshot-at`), so executions do not see each other.
+- A crash is a guest fault: an access to unmapped or protected memory
+  (`memory_fault`, with the address and access), `abort`, another fatal
+  signal (`fatal_signal`) or an `undecodable_instruction`. Each is minimized
+  (`--minimize-execs`) and replayed; `reproduced` says whether the minimized
+  input crashes the same way.
+- A timeout is the instruction budget `--max-inst`, never wall-clock time.
+  With one `--seed`, every field but `timing` is the same on every run.
+- `--feedback none` (mutate the seeds only) and `--feedback random` (uniform
+  random inputs) are baselines to compare a guided run against.
+- `--corpus DIR` gives seed inputs, one per file; `--dict FILE` gives tokens,
+  one per line (`hex:` for hex bytes, `#` for comments). `--no-cmplog` turns
+  off trying the operands of the comparisons an input made in its bytes.
+
+The JSON (`schema` `fission.fuzz.v1`) has `execs`, `coverage` (`edges`
+reached), `corpus`, `crashes` (each with `kind`, `pc`, `found_at_exec`,
+`input`, `minimized`, `fault`, `pc_trace`, `registers`, `stack`),
+`timeouts`, `budget` and `timing`. With `--out DIR` the corpus, every crash's
+input and minimized input, and `report.json` are written there. The emulator
+runs the binary's code, so use this only on binaries you may run.
+
 ## Quotient Command
 
 `quotient` is **experimental** (RFC #1093). It treats one function as a
@@ -1368,6 +1423,78 @@ silently returning an empty successful graph. Existing graph fields are retained
 and `total_call_sites` describe the whole indexed graph even when node output is
 filtered. Edges are derived from the same canonical index as `xrefs`; unresolved
 indirect calls and jump-only tail calls are not asserted as complete call edges.
+
+---
+
+## Source-to-Sink Leads (`leads`)
+
+```bash
+fission_cli leads httpd --json
+fission_cli leads httpd --source nvram_get --source websGetVar:ret --json
+fission_cli leads httpd --no-default-sinks --sink doSystemCmd:0 --max-depth 6
+```
+
+`leads` lists every call (or tail jump) to a sink import -- by default
+`system`, `popen`, `exec*`, `strcpy`, `strcat`, `strncpy`, `memcpy`,
+`sprintf`, `vsprintf`, `snprintf` and their `__*_chk` forms -- and says where
+each relevant argument came from. It then follows the argument back:
+parameters to their callers, local buffers to the earlier calls that filled
+them (a `sprintf`/`strcpy`/`memcpy` continues through its data arguments),
+until an input source (by default `recv`, `recvfrom`, `recvmsg`, `read`,
+`fread`, `fgets`, `gets` fill a buffer; `getenv` returns one), a constant, or
+an explicit `unknown`/`truncated` end. **The output is a lead list for manual
+review, never a vulnerability verdict.**
+
+- `--sink NAME[:SLOT,...]` adds a sink (default slot 0); `--source NAME`,
+  `NAME:ret` (tainted return value) or `NAME:outN` (fills the buffer in slot
+  N) adds a source. An added entry replaces a built-in one of the same name;
+  `--no-default-sinks` / `--no-default-sources` drop the built-in tables.
+- `--max-depth` (caller hops, default 4), `--max-flows` (flows per site,
+  default 16) and `--max-callers` (callers per hop, default 16) bound the
+  search. Hitting a bound ends that flow as `truncated` and `flows_truncated`
+  counts flows not printed; nothing is dropped silently.
+- For a `printf`-style sink with a literal format, each conversion's
+  argument slot is reported too, labelled with its conversion (`%s`).
+
+JSON (`schema: "fission.leads.v1"`, addresses as hex strings):
+
+- `abi`: language, compiler spec and the argument registers, stack-argument
+  base and return register taken from the cspec default prototype.
+- `sinks` / `sources`: each catalog entry with the addresses it resolved to
+  (empty: not found in this binary).
+- `sites[]`: `sink`, `sink_address`, `call_site`, `function`, `call_kind`
+  (`call` / `tail_jump`), `arguments[]` (`slot`, `storage`, `origins[]`),
+  `flows[]` (`steps[]` then `end`), `flows_truncated`, `source_reached`, and
+  `unanalyzed` with a reason when the site could not be analyzed:
+  `lift_incomplete`, `call_not_lifted` (inside a known function extent, but
+  the lift from its entry does not reach it, e.g. behind an unresolved jump
+  table) or `outside_discovered_function` (past the nearest preceding entry
+  and not reached by its lift; `function` is then `null`, because the code
+  belongs to a function discovery did not find).
+- Origins: `string_literal`, `constant`, `data_address`, `code_address`,
+  `frame_address` (a local buffer), `parameter`, `call_return`, `global`,
+  `memory` (loaded through a pointer, with its `base`), `unknown` (with a
+  reason such as `clobbered_by_call`, `entry_live_in`, `loop_carried`,
+  `unsupported_op`). `adjusted: true` marks a value that passed through
+  non-constant arithmetic; `offset` a constant displacement.
+- `call_paths[]`: call-graph-only paths from a function that calls a source
+  to one that calls a sink. They claim no data relation and are weaker
+  evidence than `flows`. `call_paths_complete: false` means the search hit
+  its node budget.
+- `coverage`: functions, lifted, lift failures, sink sites, sites reaching a
+  source, unanalyzed sites, and sink calls outside any discovered function.
+
+The analysis walks raw lifted p-code backwards inside a function (copies,
+extensions, constant arithmetic, loads from read-only memory such as literal
+pools, stack stores) and stitches functions through the call graph. Argument
+slots, the callee-saved set and the stack-pointer adjustment across a call
+come from the cspec, so the same code serves every ISA. Known limits:
+buffer writers are matched by identical frame offset (no points-to
+analysis), heap and global data flow are not followed, an internal callee's
+return value is reported but not descended into, indirect calls only count
+when the xref index resolved them, and coverage is bounded by function
+discovery and import naming for the binary. An empty result is not proof of
+safety.
 
 ---
 

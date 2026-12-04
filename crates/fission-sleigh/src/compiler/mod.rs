@@ -684,14 +684,36 @@ pub fn frontend_source_fingerprint(
 
 /// A fingerprint of everything a cached frontend was compiled from: the
 /// `.sla` (by its content key), the entry spec and each file it includes,
-/// in the order the compile recorded them. `None` if one cannot be read.
+/// in the order the compile recorded them, and the processor spec (`.pspec`)
+/// the compile reads its default context from, chosen through the processor's
+/// `.ldefs`. Those are all the files lowering reads (`.cspec` is not one); the
+/// `.ldefs` contributes only that choice, which the `.pspec`'s path records.
+/// `None` if one cannot be read.
 fn frontend_source_key(
     entry_spec: &Path,
     include_manifest: &[String],
     sla_key: u64,
 ) -> Option<u64> {
+    // The same lookup the compile uses (`processor_spec_for_entry_spec`, by
+    // way of the processor's `.ldefs`), so the key covers the file it read.
+    let processor_spec = processor_spec_for_entry_spec(entry_spec).ok()?;
+    frontend_source_key_with(
+        entry_spec,
+        include_manifest,
+        sla_key,
+        processor_spec.as_deref(),
+    )
+}
+
+/// [`frontend_source_key`] with the processor spec given.
+fn frontend_source_key_with(
+    entry_spec: &Path,
+    include_manifest: &[String],
+    sla_key: u64,
+    processor_spec: Option<&Path>,
+) -> Option<u64> {
     let spec_dir = entry_spec.parent()?;
-    let mut parts: Vec<Vec<u8>> = Vec::with_capacity(include_manifest.len() + 2);
+    let mut parts: Vec<Vec<u8>> = Vec::with_capacity(include_manifest.len() + 4);
     parts.push(sla_key.to_le_bytes().to_vec());
     parts.push(fs::read(entry_spec).ok()?);
     for include_file in include_manifest {
@@ -701,6 +723,17 @@ fn frontend_source_key(
         };
         parts.push(include_file.as_bytes().to_vec());
         parts.push(fs::read(spec_dir.join(path_part)).ok()?);
+    }
+    match processor_spec {
+        Some(pspec) => {
+            // Relative to the entry's directory, as the includes are, so the
+            // same sources in another checkout share the key.
+            let path = pspec.strip_prefix(spec_dir).unwrap_or(pspec);
+            parts.push(b"pspec".to_vec());
+            parts.push(path.as_os_str().as_encoded_bytes().to_vec());
+            parts.push(fs::read(pspec).ok()?);
+        }
+        None => parts.push(b"no pspec".to_vec()),
     }
     let parts: Vec<&[u8]> = parts.iter().map(Vec::as_slice).collect();
     Some(content_fingerprint(&parts))
@@ -1010,6 +1043,106 @@ pub fn write_x86_64_generated_artifacts(output_root: &Path) -> Result<GeneratedA
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Editing only an entry's `.pspec` in a copied spec tree invalidates
+    /// its cached frontend: the next compile from the warm cache has the new
+    /// default context, the same one an empty cache gives. Without the
+    /// `.pspec` in the key the warm cache returned the old one.
+    ///
+    /// Points the process's spec root at the copy (`FISSION_SLEIGH_SPEC_DIR`):
+    /// nextest runs each test in its own process.
+    #[test]
+    fn editing_only_the_pspec_invalidates_a_cached_frontend() {
+        fn copy_tree(from: &Path, to: &Path) {
+            fs::create_dir_all(to).unwrap();
+            for entry in fs::read_dir(from).unwrap() {
+                let entry = entry.unwrap();
+                let target = to.join(entry.file_name());
+                if entry.file_type().unwrap().is_dir() {
+                    copy_tree(&entry.path(), &target);
+                } else {
+                    fs::copy(entry.path(), &target).unwrap();
+                }
+            }
+        }
+        let scratch =
+            std::env::temp_dir().join(format!("fission-pspec-edit-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&scratch);
+        let original = sleigh_specs_root();
+        let copy = scratch.join("specs");
+        for dir in ["languages/AARCH64", "compiled/AARCH64"] {
+            copy_tree(&original.join(dir), &copy.join(dir));
+        }
+        for file in fs::read_dir(&original).unwrap() {
+            let file = file.unwrap();
+            if file.file_type().unwrap().is_file() {
+                fs::copy(file.path(), copy.join(file.file_name())).unwrap();
+            }
+        }
+        std::env::set_var("FISSION_SLEIGH_SPEC_DIR", &copy);
+
+        let spec = spec_root_for_arch("AARCH64").join("AARCH64.slaspec");
+        assert!(spec.starts_with(&copy), "{}", spec.display());
+        let sla = discovery::require_packaged_sla_for_entry_spec(&spec).unwrap();
+        let cache = scratch.join("cache");
+        let compile = |cache: &Path| {
+            compile_frontend_for_entry_spec_in(&spec, &sla, cache)
+                .unwrap()
+                .default_context
+        };
+        let before = compile(&cache);
+
+        let pspec = processor_spec_for_entry_spec(&spec).unwrap().unwrap();
+        assert!(pspec.starts_with(&copy), "{}", pspec.display());
+        let text = fs::read_to_string(&pspec).unwrap();
+        let edited = text.replacen(
+            r#"<set name="ShowPAC" val="0""#,
+            r#"<set name="ShowPAC" val="1""#,
+            1,
+        );
+        assert_ne!(edited, text, "the fixture still sets ShowPAC to 0");
+        fs::write(&pspec, edited).unwrap();
+
+        let warm = compile(&cache);
+        let fresh = compile(&scratch.join("empty-cache"));
+        std::env::remove_var("FISSION_SLEIGH_SPEC_DIR");
+        let _ = fs::remove_dir_all(&scratch);
+        assert_ne!(fresh, before, "the edit changes the default context");
+        assert_eq!(
+            warm, fresh,
+            "a warm cache must not keep the old default context"
+        );
+    }
+
+    /// The processor spec is part of a cached frontend's source key: the
+    /// compile reads its default context from it, so an edit to it alone
+    /// must not leave a cache valid.
+    #[test]
+    fn the_frontend_source_key_covers_the_processor_spec() {
+        let dir = std::env::temp_dir().join(format!("fission-pspec-key-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let entry = dir.join("toy.slaspec");
+        let include = dir.join("toy.sinc");
+        let pspec = dir.join("toy.pspec");
+        fs::write(&entry, "@include \"toy.sinc\"\n").unwrap();
+        fs::write(&include, "define endian=little;\n").unwrap();
+        fs::write(&pspec, r#"<set name="ShowPAC" val="0"/>"#).unwrap();
+        let includes = vec!["toy.sinc".to_string()];
+
+        let key = |pspec: Option<&Path>| frontend_source_key_with(&entry, &includes, 7, pspec);
+        let before = key(Some(&pspec)).unwrap();
+        assert_eq!(key(Some(&pspec)), Some(before), "the key is deterministic");
+        assert_ne!(key(None), Some(before), "with and without a pspec differ");
+
+        fs::write(&pspec, r#"<set name="ShowPAC" val="1"/>"#).unwrap();
+        assert_ne!(
+            key(Some(&pspec)),
+            Some(before),
+            "a pspec edit changes the key"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
 
     /// Every checked-in `.sla` entry: the frontend built from Fission's own
     /// compile of the `.slaspec` equals the one built from the checked-in
