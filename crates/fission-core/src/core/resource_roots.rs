@@ -280,7 +280,15 @@ pub fn required_resource_statuses() -> Vec<RequiredResourceStatus> {
         RequiredResourceStatus {
             name: "ghidra_data",
             present: ghidra.is_complete(),
-            path: ghidra.describe(),
+            path: match (
+                &ghidra,
+                crate::core::resources::embedded_ghidra_data_verified(),
+            ) {
+                (crate::core::resources::GhidraData::Embedded, Err(e)) => {
+                    format!("{} (digest check failed: {e})", ghidra.describe())
+                }
+                _ => ghidra.describe(),
+            },
         },
     ]
 }

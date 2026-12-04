@@ -106,14 +106,15 @@ impl GhidraData {
         }
     }
 
-    /// Whether the data is usable: the embedded tree always is, a directory
-    /// when it has the `Ghidra/` tree the readers walk.
+    /// Whether the data is usable: a directory when it has the `Ghidra/`
+    /// tree the readers walk; the embedded copy when every file matches its
+    /// digest manifest ([`verify_embedded_ghidra_data`], checked once per
+    /// process).
     #[must_use]
     pub fn is_complete(&self) -> bool {
         match self {
             Self::Dir(dir) => dir.join("Ghidra").is_dir(),
-            Self::Embedded => fission_resources::files_under(EMBEDDED_GHIDRA_DATA_DIR)
-                .any(|(path, _)| path.ends_with(".opinion")),
+            Self::Embedded => embedded_ghidra_data_verified().is_ok(),
         }
     }
 
@@ -197,6 +198,19 @@ impl GhidraData {
             }
         }
     }
+}
+
+/// [`verify_embedded_ghidra_data`], run once per process. A failure is
+/// logged once and makes the embedded copy count as missing.
+pub fn embedded_ghidra_data_verified() -> Result<usize, String> {
+    static VERIFIED: std::sync::OnceLock<Result<usize, String>> = std::sync::OnceLock::new();
+    VERIFIED
+        .get_or_init(|| {
+            verify_embedded_ghidra_data().inspect_err(|e| {
+                tracing::error!("the embedded Ghidra data failed its digest check: {e}");
+            })
+        })
+        .clone()
 }
 
 /// The embedded Ghidra data's digest manifest, relative to the bundle root.
