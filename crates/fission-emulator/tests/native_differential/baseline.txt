@@ -32,6 +32,18 @@ x86_64 * ~nan #1055 NaN payload / operand order @host
 # Host: f3 41 90 is xchg r8d, eax (90+rd with REX.B, SDM) and Fission decodes it so;
 # a host CPU that runs it as PAUSE leaves RAX and R8 alone.
 x86_64 XCHG RAX,R8 #1059 f3 41 90 executed as PAUSE on some hosts @host
+# Found by the constructor-directed cases (directed.rs); every run has them.
+# VEX was skipped wholesale before them, so the VEX rows below are first
+# comparisons, not regressions.
+x86_64 LEA * #1806 0x67 RIP-relative operand taken as absolute disp32
+x86_64 PSRAD * #1808 count truncated to bits 31:0
+x86_64 VADDSD * #1807 VEX scalar result drops SRC1[127:64]
+x86_64 VSUBSD * #1807 VEX scalar result drops SRC1[127:64]
+x86_64 VMULSS * #1807 VEX scalar result drops SRC1[127:32]
+x86_64 VSQRTSS * #1807 root of SRC1 instead of SRC2
+x86_64 VSQRTSD * #1807 root of SRC1 instead of SRC2
+x86_64 VCVTTPD2DQ * #1396 no integer indefinite
+x86_64 VFNMSUB* * #1809 not fused
 
 # ── AArch64 ─────────────────────────────────────────────────────────────────
 # Spec: fused multiply-adds round twice (p-code has no fused operation, so the
@@ -48,3 +60,19 @@ aarch64 FMLS * #1072 not fused @nightly
 aarch64 ADDG ~mtetag #1474 allocation tag not modelled @host
 aarch64 SUBG ~mtetag #1474 allocation tag not modelled @host
 aarch64 LDG ~mtetag #1474 allocation tag not modelled @host
+# Found by the constructor-directed cases (directed.rs); every run has them.
+# 64-bit (8B) vector forms: MOVI writes one byte instead of the replicated
+# immediate; BIF/BIT/BSL leave bits 127:64 instead of clearing them.
+aarch64 MOVI * #1793 8B immediate not replicated
+aarch64 BIF * #1793 8B form keeps bits 127:64
+aarch64 BIT * #1793 8B form keeps bits 127:64
+aarch64 BSL * #1793 8B form keeps bits 127:64
+aarch64 MSR CY,NG,OV,ZR #1794 MSR NZCV writes a pseudo register, not the flags
+aarch64 XPACI * #1795 PAC field not stripped
+aarch64 XPACLRI * #1795 PAC field not stripped
+aarch64 BFCVT* * #1796 IEEE half instead of BFloat16
+aarch64 FCVTXN* * #1797 round to nearest instead of to odd
+aarch64 FJCVTZS * #1798 NZCV not written, no modulo/NaN handling
+aarch64 FMOV ~fp16 #1799 half-precision immediate and GPR<->Hn moves convert
+aarch64 SABD * #1800 .4S lane 2 computed from the wrong bits
+aarch64 UCVTF * #1800 64-bit unsigned source converted as signed

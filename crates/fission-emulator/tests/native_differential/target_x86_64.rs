@@ -45,12 +45,13 @@ pub static TARGET: Target = Target {
 /// Bytes before a root-table pattern for the constructor-directed search:
 /// SLEIGH reads operand size, REX and VEX/EVEX fields into context through
 /// prefix constructors, so a constructor that needs one is reached through
-/// its prefix (SDM Vol. 2A, 2.1-2.3 and 2.7).
+/// its prefix (SDM Vol. 2A, 2.1-2.3 and 2.7). No FS/GS override: the
+/// harness skips those (`skip`), and the first encoding found is the one kept.
 fn directed_prefix(next: &mut dyn FnMut() -> u64) -> Vec<u8> {
-    const LEGACY: [u8; 8] = [0x66, 0xF2, 0xF3, 0xF0, 0x67, 0x2E, 0x64, 0x65];
+    const LEGACY: [u8; 6] = [0x66, 0xF2, 0xF3, 0xF0, 0x67, 0x2E];
     let mut b = Vec::new();
     for _ in 0..next() % 3 {
-        b.push(LEGACY[(next() % 8) as usize]);
+        b.push(LEGACY[(next() % 6) as usize]);
     }
     match next() % 8 {
         0..=2 => {}
@@ -61,7 +62,6 @@ fn directed_prefix(next: &mut dyn FnMut() -> u64) -> Vec<u8> {
     }
     b
 }
-
 
 const CF: u8 = 1 << 0;
 const PF: u8 = 1 << 1;
@@ -995,12 +995,10 @@ fn operand_value(op: &str, input: &CpuState) -> Option<u64> {
 }
 
 fn mask(bytes: &[u8], lifted: &Lifted, input: &CpuState) -> Mask {
-    let mn = lifted
-        .mnemonic
-        .split_whitespace()
-        .last()
-        .unwrap_or("")
-        .to_string();
+    // The spec prints a LOCK/REP prefix as a suffix (`OR.LOCK`, `CMPSB.REPE`);
+    // the undefined-flag rules are the base instruction's.
+    let last = lifted.mnemonic.split_whitespace().last().unwrap_or("");
+    let mn = last.split('.').next().unwrap_or(last).to_string();
     let ops = operands(lifted);
     let width = dest_width(&ops);
     let count = || -> Option<u64> {
@@ -1132,6 +1130,10 @@ fn extra() -> Vec<(&'static str, u64)> {
     vec![
         // IF is always set in user mode; PUSHF stores it.
         ("IF", 1),
+        // AC is clear in a user process (Linux starts it so, and the harness
+        // denies POPF). Reset it per case: STAC sets it in Fission while the
+        // CPU faults, and PUSHF would store the stale bit in a later case.
+        ("AC", 0),
         ("CS", u64::from(cs)),
         ("SS", u64::from(ss)),
         ("DS", u64::from(ds)),
@@ -1141,5 +1143,5 @@ fn extra() -> Vec<(&'static str, u64)> {
 
 #[cfg(not(target_arch = "x86_64"))]
 fn extra() -> Vec<(&'static str, u64)> {
-    vec![("IF", 1)]
+    vec![("IF", 1), ("AC", 0)]
 }

@@ -54,7 +54,6 @@ fn directed_prefix(_next: &mut dyn FnMut() -> u64) -> Vec<u8> {
     Vec::new()
 }
 
-
 const SP: usize = 31;
 const X1: usize = 1;
 

@@ -27,8 +27,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use fission_pcode_ir::ir::{PcodeOp, PcodeOpcode, Varnode};
 use fission_sleigh::runtime::{ConstructorKey, ConstructorTracer};
 
-use crate::fission::{FissionMachine, Lifted};
 use crate::Target;
+use crate::fission::{FissionMachine, Lifted};
 
 /// One violation: which rule, which instruction, and what is wrong.
 #[derive(Clone, Debug)]
@@ -70,8 +70,13 @@ fn writes(op: &PcodeOp, (space, offset, size): RegLoc) -> bool {
 // x86-64: "32-bit operands generate a 32-bit result, zero-extended to a
 // 64-bit result in the destination general-purpose register" (SDM Vol. 1,
 // 3.4.1.1). AArch64: the `X[n, 32]` setter stores `ZeroExtend(value, 64)`
-// (Arm ARM, J1 `X[]`). So after the last 4-byte write to the low half of a
-// 64-bit GPR, the lift must also write the whole 8-byte register.
+// (Arm ARM, J1 `X[]`). So the last 4-byte write to the low half of a 64-bit
+// GPR must leave the upper half zero: a later write of the whole register,
+// a later zero store to the upper half (how the AArch64 spec does it), or
+// an earlier whole-register write whose upper half is known zero (a
+// zero-extension or a small constant) with nothing writing the upper half
+// in between (how the x86 CMOVcc spec clears it even when the move is not
+// taken).
 fn zero_extend(machine: &FissionMachine, target: &Target, ops: &[PcodeOp]) -> Vec<String> {
     let mut out = Vec::new();
     for name in target.isa.gpr {
@@ -80,10 +85,40 @@ fn zero_extend(machine: &FissionMachine, target: &Target, ops: &[PcodeOp]) -> Ve
             continue;
         }
         let low = (space, offset, 4);
+        let whole = (space, offset, 8);
+        let high = (space, offset + 4, 4);
         let Some(last) = ops.iter().rposition(|op| writes(op, low)) else {
             continue;
         };
-        if !ops[last..].iter().any(|op| writes(op, (space, offset, 8))) {
+        let zero_high = |op: &PcodeOp| {
+            writes(op, high)
+                && op.opcode == PcodeOpcode::Copy
+                && op
+                    .inputs
+                    .first()
+                    .is_some_and(|v| v.is_constant && v.offset == 0)
+        };
+        let cleared_after = ops[last..]
+            .iter()
+            .any(|op| writes(op, whole) || zero_high(op));
+        // The latest earlier write that touches the upper half.
+        let earlier = ops[..last]
+            .iter()
+            .rev()
+            .find(|op| writes(op, whole) || writes(op, high));
+        let cleared_before = earlier.is_some_and(|op| {
+            zero_high(op)
+                || (writes(op, whole)
+                    && match op.opcode {
+                        PcodeOpcode::IntZExt => op.inputs.first().is_some_and(|v| v.size <= 4),
+                        PcodeOpcode::Copy => op
+                            .inputs
+                            .first()
+                            .is_some_and(|v| v.is_constant && v.offset >> 32 == 0),
+                        _ => false,
+                    })
+        });
+        if !cleared_after && !cleared_before {
             out.push(format!("{name}[31:0] written, {name}[63:32] kept"));
         }
     }
@@ -99,19 +134,25 @@ fn zero_extend(machine: &FissionMachine, target: &Target, ops: &[PcodeOp]) -> Ve
 const X86_FLAGS: &[(&[&str], &[&str])] = &[
     (
         &[
-            "ADD", "ADC", "SUB", "SBB", "CMP", "NEG", "XADD", "CMPXCHG", "CMPSB", "CMPSW",
-            "CMPSQ", "SCASB", "SCASW", "SCASD", "SCASQ", "POPCNT",
+            "ADD", "ADC", "SUB", "SBB", "CMP", "NEG", "XADD", "CMPXCHG", "CMPSB", "CMPSW", "CMPSQ",
+            "SCASB", "SCASW", "SCASD", "SCASQ", "POPCNT",
         ],
         &["CF", "PF", "AF", "ZF", "SF", "OF"],
     ),
     (&["INC", "DEC"], &["PF", "AF", "ZF", "SF", "OF"]),
-    (&["AND", "OR", "XOR", "TEST"], &["CF", "PF", "ZF", "SF", "OF"]),
+    (
+        &["AND", "OR", "XOR", "TEST"],
+        &["CF", "PF", "ZF", "SF", "OF"],
+    ),
     (
         &["SHL", "SAL", "SHR", "SAR", "SHLD", "SHRD"],
         &["CF", "PF", "ZF", "SF", "OF"],
     ),
     (&["ROL", "ROR", "RCL", "RCR", "MUL", "IMUL"], &["CF", "OF"]),
-    (&["BT", "BTS", "BTR", "BTC", "CLC", "STC", "CMC", "ADCX"], &["CF"]),
+    (
+        &["BT", "BTS", "BTR", "BTC", "CLC", "STC", "CMC", "ADCX"],
+        &["CF"],
+    ),
     (&["ADOX"], &["OF"]),
     (&["BSF", "BSR", "CMPXCHG8B", "CMPXCHG16B"], &["ZF"]),
     (&["LZCNT", "TZCNT"], &["CF", "ZF"]),
@@ -122,8 +163,8 @@ const X86_FLAGS: &[(&[&str], &[&str])] = &[
     ),
     (
         &[
-            "COMISS", "COMISD", "UCOMISS", "UCOMISD", "VCOMISS", "VCOMISD", "VUCOMISS",
-            "VUCOMISD", "PTEST", "VPTEST", "VTESTPS", "VTESTPD",
+            "COMISS", "COMISD", "UCOMISS", "UCOMISD", "VCOMISS", "VCOMISD", "VUCOMISS", "VUCOMISD",
+            "PTEST", "VPTEST", "VTESTPS", "VTESTPD",
         ],
         &["CF", "PF", "AF", "ZF", "SF", "OF"],
     ),
@@ -143,7 +184,12 @@ const AARCH64_SUBSETS: &[(&str, &[&str])] = &[
 ];
 const AARCH64_STATUS: &[&str] = &["NG", "ZR", "CY", "OV"];
 
-fn flags(machine: &FissionMachine, target: &Target, mnemonic: &str, ops: &[PcodeOp]) -> Vec<String> {
+fn flags(
+    machine: &FissionMachine,
+    target: &Target,
+    mnemonic: &str,
+    ops: &[PcodeOp],
+) -> Vec<String> {
     let written = |name: &str| {
         let loc = reg(machine, name);
         ops.iter().any(|op| {
@@ -205,8 +251,12 @@ fn float_to_int(ops: &[PcodeOp]) -> Vec<String> {
             continue;
         }
         // The operand and the float values it was computed from.
-        let mut sources: BTreeSet<(u64, u64, u32)> =
-            op.inputs.iter().filter(|v| !v.is_constant).map(key).collect();
+        let mut sources: BTreeSet<(u64, u64, u32)> = op
+            .inputs
+            .iter()
+            .filter(|v| !v.is_constant)
+            .map(key)
+            .collect();
         for prev in ops[..i].iter().rev() {
             let Some(o) = &prev.output else { continue };
             if !sources.contains(&key(o)) {
@@ -286,6 +336,9 @@ pub fn run(target: &Target, machine: &FissionMachine) -> (Vec<Violation>, BTreeS
             })
             .unwrap_or_default();
         let mn = base_mnemonic(&lifted);
+        if is_invalid_encoding(&mn) {
+            continue;
+        }
         let mut add = |lint: &'static str, details: Vec<String>| {
             for detail in details {
                 out.push(Violation {
@@ -308,15 +361,88 @@ pub fn run(target: &Target, machine: &FissionMachine) -> (Vec<Violation>, BTreeS
     (out, unclassified, checked)
 }
 
-/// The mnemonic without a LOCK/REP prefix word.
+/// The mnemonic without a LOCK/REP prefix, whether the spec prints it as a
+/// leading word or as a `.LOCK` / `.REP*` suffix.
 fn base_mnemonic(lifted: &Lifted) -> String {
-    let m = lifted.mnemonic.trim();
+    let mut m = lifted.mnemonic.trim();
     for p in ["LOCK ", "REP ", "REPE ", "REPNE ", "REPZ ", "REPNZ "] {
         if let Some(rest) = m.strip_prefix(p) {
-            return rest.trim().to_string();
+            m = rest.trim();
+        }
+    }
+    for s in [".LOCK", ".REPNE", ".REPNZ", ".REPE", ".REPZ", ".REP"] {
+        if let Some(rest) = m.strip_suffix(s) {
+            m = rest;
         }
     }
     m.to_string()
+}
+
+/// The spec's marker for an encoding the CPU rejects (#UD): its lift is a
+/// placeholder, so no rule about results applies.
+fn is_invalid_encoding(mnemonic: &str) -> bool {
+    mnemonic.starts_with("BAD_")
+}
+
+/// A varnode with register names, for triage output.
+fn show_varnode(machine: &FissionMachine, v: &Varnode) -> String {
+    if v.is_constant {
+        return format!("{:#x}:{}", v.offset, v.size);
+    }
+    let name = machine
+        .emu
+        .register_map
+        .iter()
+        .filter(|(_, r)| **r == (v.space_id, v.offset, v.size))
+        .map(|(k, _)| k.as_str())
+        .min();
+    match name {
+        Some(n) => n.to_string(),
+        None => format!("s{}[{:#x}]:{}", v.space_id, v.offset, v.size),
+    }
+}
+
+/// The lifted p-code of one encoding, one op per line with register names.
+pub fn pcode_listing(machine: &FissionMachine, bytes: &[u8]) -> String {
+    let Some(lifted) = machine.lift(bytes, crate::coverage::LIFT_ONLY_PC) else {
+        return "does not lift".into();
+    };
+    let mut out = format!("{} ({})\n", lifted.text, lifted.mnemonic);
+    for (i, op) in lifted.ops.iter().enumerate() {
+        let ins: Vec<String> = op.inputs.iter().map(|v| show_varnode(machine, v)).collect();
+        let lhs = op
+            .output
+            .as_ref()
+            .map(|o| format!("{} = ", show_varnode(machine, o)))
+            .unwrap_or_default();
+        out.push_str(&format!(
+            "  {i:>3}: {lhs}{:?} {}\n",
+            op.opcode,
+            ins.join(", ")
+        ));
+    }
+    out
+}
+
+/// Triage aid: `FISSION_LINT_PCODE=<isa>:<hex>[,<hex>...]` prints the
+/// lifted p-code of each encoding, register names resolved.
+#[test]
+#[ignore = "triage: FISSION_LINT_PCODE=x86_64:0f44c1 cargo nextest run -p fission-emulator --test native_differential --run-ignored only lint_pcode --no-capture"]
+fn lint_pcode() {
+    let spec = std::env::var("FISSION_LINT_PCODE").expect("set FISSION_LINT_PCODE=<isa>:<hex>,...");
+    let (isa, list) = spec.split_once(':').expect("<isa>:<hex>,...");
+    let target = [
+        &crate::target_x86_64::TARGET,
+        &crate::target_aarch64::TARGET,
+    ]
+    .into_iter()
+    .find(|t| t.isa.name == isa)
+    .expect("isa is x86_64 or aarch64");
+    let machine = crate::coverage::lift_only_machine(target);
+    for hex in list.split(',') {
+        let bytes = crate::parse_hex(hex.trim()).expect("hex bytes");
+        println!("{}", pcode_listing(&machine, &bytes));
+    }
 }
 
 // ── The allowlist and the gate ─────────────────────────────────────────────
@@ -356,7 +482,10 @@ fn template_lints() {
     let allow = load_allowlist();
     let mut used = vec![false; allow.len()];
     let mut failures = Vec::new();
-    for target in [&crate::target_x86_64::TARGET, &crate::target_aarch64::TARGET] {
+    for target in [
+        &crate::target_x86_64::TARGET,
+        &crate::target_aarch64::TARGET,
+    ] {
         let isa = target.isa.name;
         let machine = crate::coverage::lift_only_machine(target);
         let (violations, unclassified, checked) = run(target, &machine);
@@ -392,14 +521,12 @@ fn template_lints() {
                     .join(",")
             };
             let details: BTreeSet<&str> = vs.iter().map(|v| v.detail.as_str()).collect();
-            println!("   [{status}] {lint} {mn}: {} encoding(s), {details:?}", vs.len());
+            println!(
+                "   [{status}] {lint} {mn}: {} encoding(s), {details:?}",
+                vs.len()
+            );
             for v in vs.iter().take(2) {
-                println!(
-                    "      {} | {} | {}",
-                    crate::hex(&v.bytes),
-                    v.text,
-                    v.source
-                );
+                println!("      {} | {} | {}", crate::hex(&v.bytes), v.text, v.source);
             }
             if hit.is_empty() {
                 failures.push(format!("{isa} {lint} {mn}: {details:?}"));

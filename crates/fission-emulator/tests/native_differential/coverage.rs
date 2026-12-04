@@ -8,7 +8,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use fission_sleigh::runtime::{
-    all_constructors, ConstructorKey, ConstructorTracer, RuntimeSleighFrontend,
+    ConstructorKey, ConstructorTracer, RuntimeSleighFrontend, all_constructors,
 };
 
 /// The constructors cases reached, split by what became of the case.
@@ -114,7 +114,10 @@ pub fn source_file(c: &fission_sleigh::compiler::CompiledExecutableConstructor) 
 
 /// A constructor's family: the mnemonic and source file for the root table,
 /// the table name for a subtable.
-pub fn family(key: &ConstructorKey, c: &fission_sleigh::compiler::CompiledExecutableConstructor) -> String {
+pub fn family(
+    key: &ConstructorKey,
+    c: &fission_sleigh::compiler::CompiledExecutableConstructor,
+) -> String {
     if key.table == "instruction" {
         let m = c.mnemonic.trim();
         let m = if m.is_empty() { "<prefix/wrapper>" } else { m };
@@ -136,7 +139,10 @@ fn constructor_coverage() {
     let seed = crate::env_u64("FISSION_NATIVE_DIFF_SEED", crate::DEFAULT_SEED);
     let random = crate::env_u64("FISSION_NATIVE_DIFF_RANDOM", crate::DEFAULT_RANDOM);
     let isa_filter = std::env::var("FISSION_NATIVE_DIFF_ISA").ok();
-    for target in [&crate::target_x86_64::TARGET, &crate::target_aarch64::TARGET] {
+    for target in [
+        &crate::target_x86_64::TARGET,
+        &crate::target_aarch64::TARGET,
+    ] {
         if isa_filter.as_deref().is_some_and(|i| i != target.isa.name) {
             continue;
         }

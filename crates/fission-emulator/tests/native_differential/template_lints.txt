@@ -5,8 +5,75 @@
 #   isa       x86_64 | aarch64
 #   lint      zero-extend | flags | float-to-int
 #   MNEMONIC  as Fission's disassembler prints it, upper case, without a
-#             LOCK/REP prefix word; a trailing `*` covers a family
+#             LOCK/REP prefix (word or `.LOCK`/`.REP*` suffix); a trailing
+#             `*` covers a family
 #   issue     the GitHub issue tracking the fix
 #
 # The test fails on a violation not listed here and on an entry that no
 # longer occurs.
+
+# ── x86-64 ──────────────────────────────────────────────────────────────────
+x86_64 flags VCOMISS #1804 EVEX form writes the first operand, sets no flags
+x86_64 flags VCOMISD #1804 EVEX form writes the first operand, sets no flags
+x86_64 float-to-int CVTPD2PI #1396 VEX/MMX conversion without the integer indefinite
+x86_64 float-to-int CVTTPD2PI #1396 VEX/MMX conversion without the integer indefinite
+x86_64 float-to-int CVTTPS2PI #1396 VEX/MMX conversion without the integer indefinite
+x86_64 float-to-int VCVTSD2SI #1396 VEX/MMX conversion without the integer indefinite
+x86_64 float-to-int VCVTSS2SI #1396 VEX/MMX conversion without the integer indefinite
+x86_64 float-to-int VCVTTPD2DQ #1396 VEX/MMX conversion without the integer indefinite
+x86_64 float-to-int VCVTTPS2DQ #1396 VEX/MMX conversion without the integer indefinite
+x86_64 float-to-int VCVTTSD2SI #1396 VEX/MMX conversion without the integer indefinite
+x86_64 float-to-int VCVTTSS2SI #1396 VEX/MMX conversion without the integer indefinite
+x86_64 float-to-int FIST #1805 x87 store without the integer indefinite
+x86_64 float-to-int FISTP #1805 x87 store without the integer indefinite
+x86_64 float-to-int FISTTP #1805 x87 store without the integer indefinite
+x86_64 float-to-int FPREM #1805 TRUNC's integer bits multiplied as a float
+x86_64 zero-extend RDRAND #1802 r32 form zero-extends RSI, not its destination
+x86_64 zero-extend RDPID #1802 32-bit result keeps bits 63:32
+x86_64 zero-extend RDFSBASE #1802 32-bit result keeps bits 63:32
+x86_64 zero-extend RDGSBASE #1802 32-bit result keeps bits 63:32
+x86_64 zero-extend RDPKRU #1802 32-bit result keeps bits 63:32
+x86_64 zero-extend SMSW #1802 32-bit result keeps bits 63:32
+x86_64 zero-extend HRESET #1802 32-bit result keeps bits 63:32
+x86_64 zero-extend GETSEC #1802 32-bit result keeps bits 63:32
+x86_64 zero-extend PSMASH #1802 SEV-SNP RAX return code keeps bits 63:32
+x86_64 zero-extend PVALIDATE #1802 SEV-SNP RAX return code keeps bits 63:32
+x86_64 zero-extend RMPADJUST #1802 SEV-SNP RAX return code keeps bits 63:32
+x86_64 zero-extend RMPQUERY #1802 SEV-SNP RAX return code keeps bits 63:32
+x86_64 zero-extend RMPREAD #1802 SEV-SNP RAX return code keeps bits 63:32
+x86_64 zero-extend RMPUPDATE #1802 SEV-SNP RAX return code keeps bits 63:32
+x86_64 zero-extend XSTORE #1802 VIA PadLock 32-bit results keep bits 63:32
+x86_64 zero-extend XSHA1 #1802 VIA PadLock 32-bit results keep bits 63:32
+x86_64 zero-extend XSHA256 #1802 VIA PadLock 32-bit results keep bits 63:32
+x86_64 zero-extend MONTMUL #1802 VIA PadLock 32-bit results keep bits 63:32
+x86_64 zero-extend RETF #1803 stack pointer updated as ESP
+x86_64 zero-extend IRET #1803 stack pointer updated as ESP
+x86_64 zero-extend IRETD #1803 stack pointer updated as ESP
+x86_64 zero-extend POP #1803 stack pointer updated as ESP
+x86_64 zero-extend CMPSB #1803 0x67 form: ESI/EDI/ECX not zero-extended
+x86_64 zero-extend CMPSD #1803 0x67 form: ESI/EDI/ECX not zero-extended
+x86_64 zero-extend MOVSW #1803 0x67 form: ESI/EDI/ECX not zero-extended
+x86_64 zero-extend MOVSD #1803 0x67 form: ESI/EDI/ECX not zero-extended
+x86_64 zero-extend OUTSB #1803 0x67 form: ESI/EDI/ECX not zero-extended
+x86_64 zero-extend OUTSW #1803 0x67 form: ESI/EDI/ECX not zero-extended
+x86_64 zero-extend LOOP #1803 0x67 form: ESI/EDI/ECX not zero-extended
+x86_64 zero-extend LOOPZ #1803 0x67 form: ESI/EDI/ECX not zero-extended
+x86_64 zero-extend LOOPNZ #1803 0x67 form: ESI/EDI/ECX not zero-extended
+x86_64 zero-extend VCVTSS2SI #1396 VEX r32 destination not zero-extended
+x86_64 zero-extend VCVTTSD2SI #1396 VEX r32 destination not zero-extended
+x86_64 zero-extend VCVTTSS2SI #1396 VEX r32 destination not zero-extended
+
+# ── AArch64 ─────────────────────────────────────────────────────────────────
+aarch64 float-to-int FJCVTZS #1798 no modulo 2^32 / NaN handling
+aarch64 zero-extend ABS #1801 CSSC W form keeps X[d]<63:32>
+aarch64 zero-extend CNT #1801 CSSC W form keeps X[d]<63:32>
+aarch64 zero-extend SMAX #1801 CSSC W form keeps X[d]<63:32>
+aarch64 zero-extend SMIN #1801 CSSC W form keeps X[d]<63:32>
+aarch64 zero-extend UMAX #1801 CSSC W form keeps X[d]<63:32>
+aarch64 zero-extend UMIN #1801 CSSC W form keeps X[d]<63:32>
+aarch64 zero-extend CLASTA #1801 SVE scalar W form keeps X[d]<63:32>
+aarch64 zero-extend CLASTB #1801 SVE scalar W form keeps X[d]<63:32>
+aarch64 zero-extend LASTA #1801 SVE scalar W form keeps X[d]<63:32>
+aarch64 zero-extend LASTB #1801 SVE scalar W form keeps X[d]<63:32>
+aarch64 zero-extend UQDEC* #1801 SVE scalar W form keeps X[d]<63:32>
+aarch64 zero-extend UQINC* #1801 SVE scalar W form keeps X[d]<63:32>

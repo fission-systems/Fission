@@ -42,7 +42,12 @@ impl ConstructorIndex {
                 };
                 by_constructor.insert(Arc::as_ptr(c) as usize, key);
             }
-            for leaf in table.decision_tree.nodes.iter().flat_map(|n| &n.leaf_entries) {
+            for leaf in table
+                .decision_tree
+                .nodes
+                .iter()
+                .flat_map(|n| &n.leaf_entries)
+            {
                 if let Some(index) = leaf_constructor_index(table, leaf) {
                     let key = ConstructorKey {
                         table: name.clone(),
@@ -112,10 +117,18 @@ pub(crate) fn leaf_patterns(
     table: &CompiledSubtableDefinition,
 ) -> BTreeMap<usize, Vec<Arc<CompiledDisjointPattern>>> {
     let mut out: BTreeMap<usize, Vec<Arc<CompiledDisjointPattern>>> = BTreeMap::new();
-    for leaf in table.decision_tree.nodes.iter().flat_map(|n| &n.leaf_entries) {
+    for leaf in table
+        .decision_tree
+        .nodes
+        .iter()
+        .flat_map(|n| &n.leaf_entries)
+    {
         if let Some(index) = leaf_constructor_index(table, leaf) {
             let v = out.entry(index).or_default();
-            if !v.iter().any(|p| Arc::ptr_eq(p, &leaf.pattern) || **p == *leaf.pattern) {
+            if !v
+                .iter()
+                .any(|p| Arc::ptr_eq(p, &leaf.pattern) || **p == *leaf.pattern)
+            {
                 v.push(leaf.pattern.clone());
             }
         }
@@ -132,7 +145,11 @@ fn leaf_constructor_index(
             .constructors_by_sla_id
             .get(&leaf.constructor_id)
             .copied()
-            .or_else(|| table.constructors.position_of_constructor_id(leaf.constructor_id))
+            .or_else(|| {
+                table
+                    .constructors
+                    .position_of_constructor_id(leaf.constructor_id)
+            })
     } else {
         Some(leaf.constructor_index)
     }

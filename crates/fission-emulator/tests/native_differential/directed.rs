@@ -16,7 +16,7 @@ use fission_sleigh::runtime::{ConstructorKey, ConstructorTracer, DirectedSearch}
 
 use crate::fission::FissionMachine;
 use crate::rng::Rng;
-use crate::{Target, DEFAULT_RANDOM, DEFAULT_SEED};
+use crate::{DEFAULT_RANDOM, DEFAULT_SEED, Target};
 
 const SEARCH_SEED: u64 = 0xD1EC_7ED0_5EED_0001;
 /// Candidates per constructor and pass.
@@ -46,8 +46,13 @@ pub fn directed(target: &Target, machine: &FissionMachine) -> &'static Directed 
 fn search(target: &Target, machine: &FissionMachine) -> Directed {
     let start = std::time::Instant::now();
     let sleigh = &machine.emu.sleigh;
-    let mut s = DirectedSearch::new(sleigh, crate::coverage::LIFT_ONLY_PC, target.directed_len, SEARCH_SEED)
-        .expect("compiled frontend");
+    let mut s = DirectedSearch::new(
+        sleigh,
+        crate::coverage::LIFT_ONLY_PC,
+        target.directed_len,
+        SEARCH_SEED,
+    )
+    .expect("compiled frontend");
     // Seeds: what the curated and the pull-request random cases reach.
     for c in (target.curated)() {
         s.add(&c.bytes);

@@ -66,9 +66,10 @@ pub struct ConstructorTracer {
 
 impl ConstructorTracer {
     pub fn new(frontend: &RuntimeSleighFrontend) -> Result<Self> {
-        let compiled = frontend.compiled.clone().ok_or_else(|| {
-            anyhow!("missing compiled frontend for {}", frontend.entry.entry_id)
-        })?;
+        let compiled = frontend
+            .compiled
+            .clone()
+            .ok_or_else(|| anyhow!("missing compiled frontend for {}", frontend.entry.entry_id))?;
         let index = compiled_table::ConstructorIndex::new(&compiled);
         Ok(Self { compiled, index })
     }
@@ -83,7 +84,11 @@ impl ConstructorTracer {
     /// any prefix wrapper it replaced, then each operand's subtable
     /// constructor, depth first. Also the instruction's length. Decode
     /// only: no p-code is emitted.
-    pub fn trace(&self, bytes: &[u8], address: u64) -> Result<(Vec<(ConstructorKey, usize)>, usize)> {
+    pub fn trace(
+        &self,
+        bytes: &[u8],
+        address: u64,
+    ) -> Result<(Vec<(ConstructorKey, usize)>, usize)> {
         compiled_table::constructor_trace(&self.compiled, &self.index, bytes, address)
     }
 }
@@ -332,7 +337,8 @@ impl DirectedSearch {
 /// The context half of a (non-`Or`) pattern, as a memo key.
 fn context_key(pattern: &CompiledDisjointPattern) -> String {
     match pattern {
-        CompiledDisjointPattern::Context(c) | CompiledDisjointPattern::Combine { context: c, .. } => {
+        CompiledDisjointPattern::Context(c)
+        | CompiledDisjointPattern::Combine { context: c, .. } => {
             format!("{:?}{:?}", c.mask_words, c.value_words)
         }
         _ => String::new(),
@@ -362,12 +368,82 @@ fn overlay_block(bytes: &mut [u8], block: &CompiledPatternBlock, at: usize) -> b
     let start = at + block.offset as usize;
     for k in 0..block.nonzero_size as usize {
         let shift = 24 - 8 * (k % 4) as u32;
-        let mask = block.mask_words.get(k / 4).map_or(0, |w| (w >> shift) as u8);
-        let value = block.value_words.get(k / 4).map_or(0, |w| (w >> shift) as u8);
+        let mask = block
+            .mask_words
+            .get(k / 4)
+            .map_or(0, |w| (w >> shift) as u8);
+        let value = block
+            .value_words
+            .get(k / 4)
+            .map_or(0, |w| (w >> shift) as u8);
         let Some(b) = bytes.get_mut(start + k) else {
             return false;
         };
         *b = (*b & !mask) | (value & mask);
     }
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const PC: u64 = 0x1000;
+    /// `add x0, x1, x2`
+    const ADD: [u8; 4] = [0x20, 0x00, 0x02, 0x8b];
+
+    fn aarch64() -> RuntimeSleighFrontend {
+        RuntimeSleighFrontend::new_for_language("AARCH64").expect("AARCH64 frontend")
+    }
+
+    #[test]
+    fn trace_names_the_root_constructor_first() {
+        let frontend = aarch64();
+        let tracer = ConstructorTracer::new(&frontend).unwrap();
+        let (keys, len) = tracer.trace(&ADD, PC).unwrap();
+        assert_eq!(len, 4);
+        let (root, offset) = &keys[0];
+        assert_eq!((root.table.as_str(), *offset), (ROOT_TABLE, 0));
+        let c = root.resolve(tracer.compiled()).expect("root key resolves");
+        assert_eq!(c.mnemonic.trim().to_ascii_uppercase(), "ADD");
+        // The operands are subtable constructors.
+        assert!(keys[1..].iter().any(|(k, _)| k.table != ROOT_TABLE));
+    }
+
+    /// Every encoding the search keeps selects the constructor it is kept
+    /// for, and the search reaches far more of the frontend than its seed.
+    #[test]
+    fn directed_search_keeps_encodings_that_select_their_constructor() {
+        let frontend = aarch64();
+        let mut search = DirectedSearch::new(&frontend, PC, 4, 1).unwrap();
+        search.add(&ADD);
+        let seeded = search.found().len();
+        search.search(&mut |_next: &mut dyn FnMut() -> u64| Vec::new(), 16, 2);
+        let found = search.found().clone();
+        let tracer = ConstructorTracer::new(&frontend).unwrap();
+        for (key, bytes) in &found {
+            let (keys, len) = tracer.trace(bytes, PC).unwrap();
+            assert_eq!(
+                len,
+                bytes.len(),
+                "{key:?}: {bytes:02x?} is not one instruction"
+            );
+            assert!(
+                keys.iter().any(|(k, _)| k == key),
+                "{key:?} is not selected by its encoding {bytes:02x?}"
+            );
+        }
+        let roots = |it: &mut dyn Iterator<Item = &ConstructorKey>| {
+            it.filter(|k| k.table == ROOT_TABLE).count()
+        };
+        let all: Vec<ConstructorKey> = all_constructors(tracer.compiled())
+            .map(|(k, _)| k)
+            .collect();
+        let (found_roots, all_roots) = (roots(&mut found.keys()), roots(&mut all.iter()));
+        assert!(
+            found_roots * 2 > all_roots && found.len() > 10 * seeded,
+            "search reached {found_roots} of {all_roots} root constructors ({} in all from {seeded} seeded)",
+            found.len()
+        );
+    }
 }

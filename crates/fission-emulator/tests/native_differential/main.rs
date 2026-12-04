@@ -20,12 +20,22 @@
 //! leaves undefined are masked per instruction, with the manual section
 //! cited at the mask.
 //!
-//! Two sources of cases:
+//! Three sources of cases:
 //! - **curated**: hand-picked instructions (integer ALU and flags, shifts,
 //!   multiply/divide, bit scans, conditional moves, SSE/NEON conversions,
 //!   rounding, min/max, shuffles) each run from `STATES` random states;
+//! - **directed** (`directed.rs`): one encoding per SLEIGH constructor, found
+//!   by writing each constructor's own decode pattern over bytes that reach
+//!   its table, each run from `DIRECTED_STATES` states. Random bytes reach a
+//!   constructor with probability 2^-(its constrained bits), so most of a
+//!   frontend is reached only this way; the search depends on the frontend
+//!   alone, so every run has the same directed cases (`k:<hex>#<state>`);
 //! - **random**: random byte strings the SLEIGH decoder accepts, minus those
 //!   that branch, call into the host, or touch state the harness cannot share.
+//!
+//! Every run prints how many of the frontend's constructors a compared case
+//! selected (`coverage.rs`); `lints.rs` checks invariants over the lifted
+//! p-code of every directed encoding without running it.
 //!
 //! # The gate
 //!
@@ -40,7 +50,10 @@
 //! `FISSION_NATIVE_DIFF_CASE` (run exactly one case id, e.g. `r:52993` or
 //! `c:add eax, ecx#100`, whatever the bounds; a reproducer prints it),
 //! `FISSION_NATIVE_DIFF_SHOW` (reproducers printed per new divergence),
-//! `FISSION_NATIVE_DIFF_PCODE` (print each reproducer's lifted p-code).
+//! `FISSION_NATIVE_DIFF_PCODE` (print each reproducer's lifted p-code),
+//! `FISSION_NATIVE_DIFF_DIRECTED_STATES` (states per directed case, 0 turns
+//! them off), `FISSION_NATIVE_DIFF_COVERAGE` (print the full per-family
+//! constructor coverage report).
 
 #![cfg(any(
     all(target_os = "linux", target_arch = "x86_64"),
@@ -793,7 +806,10 @@ fn native_differential() {
     };
     let seed = env_u64("FISSION_NATIVE_DIFF_SEED", DEFAULT_SEED);
     let states = env_u64("FISSION_NATIVE_DIFF_STATES", DEFAULT_STATES);
-    let directed_states = env_u64("FISSION_NATIVE_DIFF_DIRECTED_STATES", DEFAULT_DIRECTED_STATES);
+    let directed_states = env_u64(
+        "FISSION_NATIVE_DIFF_DIRECTED_STATES",
+        DEFAULT_DIRECTED_STATES,
+    );
     let random = env_u64("FISSION_NATIVE_DIFF_RANDOM", DEFAULT_RANDOM);
     let only = std::env::var("FISSION_NATIVE_DIFF_ONLY").ok();
     let exact = std::env::var("FISSION_NATIVE_DIFF_CASE").ok();
