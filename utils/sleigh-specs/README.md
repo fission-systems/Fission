@@ -6,6 +6,7 @@ This directory is the canonical checked-in SLEIGH spec data root for Fission.
 - Compiled lift artifacts: `utils/sleigh-specs/compiled/` (Ghidra 12.2 `.sla` snapshots, taken from the `ghidra_12.2_PUBLIC_20261016` release)
 - Manifest: `utils/sleigh-specs/ghidra_language_manifest.json`
 - Integrity manifest: `utils/sleigh-specs/MANIFEST.sha256.json`
+- Element-stream digests: `utils/sleigh-specs/compiled.sha256` (see *Changing a spec*)
 
 The `fission-sleigh` crate resolves specs in this order:
 
@@ -21,6 +22,35 @@ Ghidra installs are not required at runtime.
 The legacy crate-local path remains a temporary fallback during migration. New
 tooling should use this directory.
 
+## Changing a spec: the digest manifest
+
+`compiled.sha256` pins the SHA-256 of each entry's packed element stream: the bytes of
+`compiled/<arch>/<entry>.sla` after its `sla\x04` header, inflated. Compression is not
+covered. The digests were recorded from the checked-in `.sla` files, which Ghidra's Java
+compiler built, not from Fission's compiler. `cargo nextest run -p fission-slacomp` compiles
+every `languages/<entry>.slaspec` with `fission_slacomp::compile_slaspec_stream` and fails on
+any entry whose stream digest differs, printing the produced digest next to the pinned one.
+The manifest lists exactly the non-`Toy/` sources. When the `.sla` files leave the repository
+(#1199, ADR 0022) this file remains the oracle.
+
+A line changes only with the source edit that causes it, in the same commit, and only this way:
+
+1. The parent commit passes the test: on the unchanged source the compiler reproduces the
+   current digest. This shows the compiler, not the edit, did not move.
+2. Edit the source, recompile the affected `.sla` (command above), and run the test. It fails
+   on exactly the entries the edit should change; copy each produced digest from the failure
+   into `compiled.sha256`. An entry failing that the edit should not touch is a finding, not
+   a digest to copy.
+3. Add a row to the log below: date, entries, reason, PR.
+
+A change to the compiler itself leaves every digest as it is. One that moves a digest is a
+compiler bug unless it fixes a disagreement with the reference compiler, shown with evidence
+and logged here.
+
+| Date | Entries | Reason | PR |
+|---|---|---|---|
+| 2026-12-04 | all 137 | First recorded, from the checked-in `.sla` | #1715 |
+
 ## Local deviations from upstream Ghidra 12.2
 
 Upstream specs are not ground truth ([ADR 0017](../../docs/adr/0017-ghidra-is-not-an-oracle.md)).
@@ -29,6 +59,20 @@ a byte-for-byte recompile control, and a test that fails with the upstream `.sla
 Recompile with the release's Java compiler, `support/sleigh` (run from the `.slaspec`'s
 directory): it reproduces the checked-in AArch64 `.sla` byte for byte, while the native
 `Ghidra/Features/Decompiler/os/*/sleigh` builds a different `AARCH64_AppleSilicon.sla`.
+Fission's own compiler (`crates/fission-slacomp`, #1199) reproduces every checked-in `.sla`
+byte for byte as well, and needs no Ghidra install. From the `.slaspec`'s directory:
+
+```bash
+cargo run --release -p fission-slacomp -- <entry>.slaspec ../../compiled/<arch>/<entry>.sla
+```
+
+(`fission_slacomp` takes `sleigh`'s flags.) `cargo nextest run -p fission-slacomp`
+recompiles every file under `compiled/` from `languages/` and fails, naming the first
+differing byte of each entry, unless all are identical, so a source edit without its
+`.sla` refresh, or the reverse, fails there. It ranks decision-tree fields with fdlibm's
+`log`, which is what Java's `Math.log` returns: with the host `log` of macOS, which rounds
+`ln(5/13)` one ulp differently, an exact entropy tie in `ARM8_le`/`ARM8m_le` resolves to
+another field.
 
 `languages/` is upstream `Ghidra/Processors/<P>/data/languages/` verbatim (the `.sla`
 files go to `compiled/`), except for the following. Re-apply them when upgrading;

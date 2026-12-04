@@ -1,11 +1,17 @@
 {
-  "file_count": 850,
+  "file_count": 851,
   "files": [
     {
       "path": "utils/sleigh-specs/README.md",
-      "sha256": "f1f80c8e59dde611a35dddc0c27cdd1793a8e6dbd1c4f83c0131ea1edd5d0431",
-      "size": 23776,
+      "sha256": "b522e35d52c15e9b18cc20e7686811cb2bc383621912dec47a4361aa24f42976",
+      "size": 26361,
       "source_path": "local migration note"
+    },
+    {
+      "path": "utils/sleigh-specs/compiled.sha256",
+      "sha256": "d730afbbe204d3914f768317b4ed4b7ec17743f55ee1144591d342fb69d8b551",
+      "size": 11626,
+      "source_path": "local: element-stream digests recorded from compiled/*.sla (#1199)"
     },
     {
       "path": "utils/sleigh-specs/compiled/6502/6502.sla",

@@ -846,6 +846,63 @@ macro_rules! define_lower_sym {
                 convert_bits(out, out_bits, false, ty, env)
             }
 
+            /// Whether `p + 1` with this operand as `p` moves more than one
+            /// byte in the printed C: whether the C print reads `expr` as a
+            /// pointer whose element is not exactly one byte (or of unknown
+            /// size). The printed C is the meaning of the tree, and it
+            /// scales `p + n` by the element size; this tier adds bytes, so
+            /// such an addition is refused instead of read as a byte step.
+            ///
+            /// The operand typing is the printer's (`render/lang/types.rs`),
+            /// not this module's `infer_ty`: there a `+`/`-` with a pointer
+            /// operand is a pointer whatever its annotation, and a select is
+            /// a pointer when either arm is. Every other operator turns a
+            /// pointer into an integer.
+            fn steps_by_more_than_a_byte(expr: &$Expr, env: &SymEnv) -> bool {
+                fn element_is_not_a_byte(ty: &NirType) -> Option<bool> {
+                    match ty {
+                        NirType::Ptr(element) => Some(!matches!(
+                            element.as_ref(),
+                            NirType::Unknown | NirType::Int { bits: 8, .. }
+                        )),
+                        _ => None,
+                    }
+                }
+                fn pointer(expr: &$Expr, env: &SymEnv, depth: usize) -> Option<bool> {
+                    // Too deep to type is treated as a wide pointer: refused.
+                    if depth > 256 {
+                        return Some(true);
+                    }
+                    let inner = |e: &$Expr| pointer(e, env, depth + 1);
+                    match expr {
+                        // A string literal the global recovery spelled as a name.
+                        $Expr::Var(name) if name.starts_with('"') => Some(false),
+                        $Expr::Var(name) => env.types.get(name).and_then(element_is_not_a_byte),
+                        $Expr::Const(_, ty)
+                        | $Expr::Cast { ty, .. }
+                        | $Expr::Load { ty, .. }
+                        | $Expr::FieldAccess { ty, .. } => element_is_not_a_byte(ty),
+                        $Expr::Index { elem_ty, .. } => element_is_not_a_byte(elem_ty),
+                        // A call is its return type, as the printer reads it.
+                        $Expr::Call { ty, .. } => element_is_not_a_byte(ty),
+                        $Expr::PtrOffset { .. } => Some(false),
+                        $Expr::Binary { op: $BinaryOp::Add, lhs, rhs, .. } => {
+                            inner(lhs).or_else(|| inner(rhs))
+                        }
+                        $Expr::Binary { op: $BinaryOp::Sub, lhs, .. } => inner(lhs),
+                        $Expr::Binary { .. } | $Expr::Unary { .. } => None,
+                        $Expr::Select { then_expr, else_expr, .. } => {
+                            inner(then_expr).or_else(|| inner(else_expr))
+                        }
+                        // Anything else (an address of a local or global, a
+                        // call, an aggregate) is not modelled here; take it
+                        // as a wide pointer so an addition to it is refused.
+                        _ => Some(true),
+                    }
+                }
+                pointer(expr, env, 0).unwrap_or(false)
+            }
+
             fn eval_binary(
                 op: &$BinaryOp,
                 lhs: &$Expr,
@@ -854,6 +911,17 @@ macro_rules! define_lower_sym {
                 env: &SymEnv,
                 guard: &SymExpr,
             ) -> LowerResult<SymExpr> {
+                if matches!(op, $BinaryOp::Add | $BinaryOp::Sub)
+                    && (steps_by_more_than_a_byte(lhs, env)
+                        || steps_by_more_than_a_byte(rhs, env))
+                {
+                    return Err(LowerSymError::UnsupportedConstruct(
+                        "lower_sym: pointer arithmetic on a pointer whose element is not one \
+                         byte -- the printed C scales the offset by the element size, and this \
+                         tier adds bytes"
+                            .to_string(),
+                    ));
+                }
                 let result_bits = checked_width(ty, env)?;
                 let (l, l_ty) = eval_typed(lhs, env, guard)?;
                 // `&&`/`||` evaluate their right operand only when the left

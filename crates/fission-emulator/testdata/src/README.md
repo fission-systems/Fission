@@ -126,3 +126,17 @@ for target in x86_64:x64 aarch64:aarch64; do
     -o ../indirect_dispatch_${target##*:}.elf indirect_dispatch.c
 done
 ```
+
+## Self-loop fixtures
+
+`self_loop_hlt.S` (`hlt`, lifted as a branch to itself) and `self_loop_jmp.S`
+(`jmp .`) end in an instruction that only branches to itself. The run-loop
+test compares the self-loop fast path with spinning one instruction at a
+time. Build from this directory with:
+
+```sh
+for f in self_loop_hlt self_loop_jmp; do
+  zig cc -target x86_64-linux-musl -static -nostdlib -fno-pie -no-pie \
+    -Wl,-e,_start -Wl,--build-id=none -o ../$f.elf $f.S
+done
+```

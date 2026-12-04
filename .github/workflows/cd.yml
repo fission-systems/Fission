@@ -180,7 +180,8 @@ jobs:
           import json, sys
           data = json.load(sys.stdin)
           assert data["resource_manifest"]["state"] == "match", data
-          assert data["resources"]["signatures_base"], data
+          assert data["resource_manifest"]["path"], data
+          assert data["resources"]["patterns_dir"] == "embedded:signatures/patterns", data
           ')
           (cd "$(mktemp -d)" && env -u FISSION_ROOT "${prefix}/bin/fission_cli" \
             decomp "${GITHUB_WORKSPACE}/crates/fission-sleigh/testdata/a64_csel_select.so" --all \

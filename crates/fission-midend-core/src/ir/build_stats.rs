@@ -483,6 +483,15 @@ pub struct NirBuildStats {
     pub resource_varnode_lowering_work_peak: u64,
     #[serde(default)]
     pub resource_varnode_lowering_work_trip_count: usize,
+    /// Stage work charged to the function's work meter (see
+    /// `fission_core::work_budget`): totals over every attempt, not peaks of
+    /// a resettable counter. Read at the end of the render.
+    #[serde(default)]
+    pub resource_nir_build_work_peak: u64,
+    #[serde(default)]
+    pub resource_normalize_work_peak: u64,
+    #[serde(default)]
+    pub resource_render_work_peak: u64,
     /// Binding-initializer cleanup family invocations.
     #[serde(default)]
     pub cleanup_family_binding_init_count: usize,

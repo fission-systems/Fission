@@ -79,14 +79,18 @@ pub struct DecompArgs {
     #[arg(long, value_name = "ID")]
     pub compiler_id: Option<String>,
 
-    /// Decompilation timeout per function in milliseconds (0 = no timeout)
+    /// Per-function watchdog in milliseconds (0 = none). It only stops a
+    /// stuck render, reported as an infrastructure timeout (`timed_out: true`,
+    /// `job_status: timed_out`); work limits decide what is printed.
     #[arg(long, value_name = "MS")]
     pub timeout_ms: Option<u64>,
 
     /// Override a deterministic work limit (repeatable). Limits count units of
     /// work, not time, so a value trips at the same point on any machine.
     /// Names: structuring_total_work, condition_recovery_subcalls,
-    /// sese_region_proof_calls, varnode_lowering_work. Overrides the
+    /// sese_region_proof_calls, varnode_lowering_work, nir_build_work,
+    /// normalize_work, render_work. The last three fail the function closed
+    /// (`analysis_status: budget_exhausted`). Overrides the
     /// `[decompiler.work_limits]` table of fission.toml.
     #[arg(long = "work-limit", value_name = "NAME=VALUE")]
     pub work_limit: Vec<super::WorkLimitFlag>,

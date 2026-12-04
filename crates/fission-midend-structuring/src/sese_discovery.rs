@@ -301,14 +301,20 @@ pub fn sese_structure_region(
 fn prune_children_overlapping_non_contiguous_owner(
     child_map: &mut HashMap<usize, (Vec<PreHirStmt>, usize, RegionProof)>,
 ) {
-    let mut starts: Vec<_> = child_map.keys().copied().collect();
-    starts.sort_unstable();
     let is_non_contiguous = |start: usize, child_exit: usize, proof: &RegionProof| {
         proof
             .members
             .iter()
             .any(|member| *member < start || *member >= child_exit)
     };
+    if !child_map
+        .iter()
+        .any(|(&start, (_, child_exit, proof))| is_non_contiguous(start, *child_exit, proof))
+    {
+        return;
+    }
+    let mut starts: Vec<_> = child_map.keys().copied().collect();
+    starts.sort_unstable();
     let mut non_contiguous_owners: Vec<HashSet<usize>> = Vec::new();
     let mut remove: HashSet<usize> = HashSet::default();
 
