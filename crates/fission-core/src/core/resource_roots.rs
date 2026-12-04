@@ -343,10 +343,13 @@ impl std::fmt::Display for RequiredResourcesMissing {
         write!(
             f,
             "required resources are missing: {}. Without them functions cannot be lifted, \
-             so the results would be incomplete. Keep bin/fission_cli beside share/fission/ \
-             as the release archive lays them out, unpack fission-resources.tar.gz into \
-             <directory of fission_cli>/../share/fission, or name a bundle with \
-             --resource-root <dir> or FISSION_RESOURCE_ROOT. Bundle roots searched:",
+             so the results would be incomplete. fission_cli carries these resources \
+             itself (ADR 0022): what is missing was named by an override or by a bundle \
+             found beside the binary or in the user data directory (--resource-root, \
+             FISSION_RESOURCE_ROOT, FISSION_SLEIGH_SPEC_DIR, FISSION_GHIDRA_DATA_DIR) and \
+             is incomplete, or the binary's own copy failed its digest check. Remove the \
+             override or bundle, or point it at a complete tree; reinstall a binary whose \
+             copy is damaged. Bundle roots searched:",
             names.join(", ")
         )?;
         for probe in &self.searched {
@@ -924,7 +927,7 @@ mod resource_bundle_tests {
             "ghidra_data",
             &path_display(&specs),
             "--resource-root",
-            "share/fission",
+            "FISSION_GHIDRA_DATA_DIR",
         ] {
             assert!(message.contains(needle), "{needle:?} not in {message}");
         }

@@ -36,9 +36,20 @@ class ChangePlanTests(unittest.TestCase):
         _, jobs = plan(["docs/DISTRIBUTION.md"], "pull_request")
         self.assertFalse(jobs["run_package_check"])
 
+    def test_resource_changes_run_the_single_binary_gate(self):
+        for path in ("crates/fission-resources/data/ghidra-data/MANIFEST.sha256.json",
+                     "crates/fission-core/src/core/resource_roots.rs",
+                     "crates/fission-core/src/core/resources/mod.rs",
+                     "scripts/release/smoke_single_binary.sh"):
+            _, jobs = plan([path], "pull_request")
+            self.assertTrue(jobs["run_single_binary"], path)
+            self.assertTrue(jobs["run_release_cli"], path)
+        self.assertFalse(plan(["crates/fission-dynamic/src/lib.rs"], "pull_request")[1]["run_single_binary"])
+        self.assertFalse(plan(["crates/fission-resources/build.rs"], "push")[1]["run_single_binary"])
+
     def test_premerge_definition_changes_run_every_premerge_lane(self):
         lanes = ("run_platform_debugger", "run_solver_diff", "run_loader_fixtures", "run_decomp_corpus",
-                 "run_verify_gate", "run_release_cli")
+                 "run_verify_gate", "run_single_binary", "run_release_cli")
         for path in (".github/workflows/reusable-premerge.yml", "scripts/ci/decompiler_smoke.py",
                      "scripts/macos/sign-debugger.sh"):
             _, jobs = plan([path], "pull_request")

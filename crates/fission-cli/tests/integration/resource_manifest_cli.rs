@@ -1,6 +1,7 @@
 //! `resources status` names the release the binary and its resource bundle
-//! come from, and says when they disagree (#1208). release-tag.yml refuses a
-//! release unless this reports `match` for the packaged binary.
+//! come from, and says when they disagree (#1208). Since ADR 0022 a release
+//! ships no bundle: with none resolved the state is `embedded`, which
+//! release-tag.yml requires of the packaged binary.
 
 use serde_json::Value;
 use std::path::Path;
@@ -74,4 +75,35 @@ fn a_bundle_without_a_manifest_is_reported_missing() {
     std::fs::create_dir(root.path().join("signatures")).expect("signatures");
     let manifest = status(root.path())["resource_manifest"].clone();
     assert_eq!(manifest["state"], "missing", "{manifest}");
+}
+
+#[test]
+fn with_no_bundle_the_binary_reports_its_embedded_resources() {
+    // No override, a fresh HOME and an empty working directory: nothing but
+    // what is compiled in can resolve (target/ has no share/fission).
+    let home = fission_util::tempdir::tempdir().expect("temp home");
+    let output = Command::new(env!("CARGO_BIN_EXE_fission_cli"))
+        .args(["resources", "status", "--json"])
+        .current_dir(home.path())
+        .env("HOME", home.path())
+        .env("XDG_DATA_HOME", home.path().join("data"))
+        .env("XDG_CACHE_HOME", home.path().join("cache"))
+        .env_remove("FISSION_CONTRACT")
+        .env_remove("FISSION_RESOURCE_ROOT")
+        .env_remove("FISSION_ROOT")
+        .env_remove("FISSION_GHIDRA_DATA_DIR")
+        .env_remove("FISSION_SIGNATURE_PATH")
+        .output()
+        .expect("run fission_cli");
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    let snap: Value = serde_json::from_slice(&output.stdout).expect("json");
+    let manifest = &snap["resource_manifest"];
+    assert_eq!(manifest["state"], "embedded", "{manifest}");
+    assert!(manifest["path"].is_null(), "{manifest}");
+    let ghidra = snap["required_resources"]
+        .as_array()
+        .and_then(|r| r.iter().find(|r| r["name"] == "ghidra_data"))
+        .unwrap_or_else(|| panic!("no ghidra_data in {snap}"));
+    assert_eq!(ghidra["path"], "embedded:ghidra-data", "{ghidra}");
+    assert_eq!(ghidra["present"], true, "{ghidra}");
 }

@@ -21,18 +21,19 @@ REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 CLI_SRC="$(cd "$(dirname "${CLI_SRC}")" && pwd)/$(basename "${CLI_SRC}")"
 test -x "${CLI_SRC}" || { echo "single-binary: not an executable: ${CLI_SRC}" >&2; exit 2; }
 
-# x86-64 ELF, x86-64 PE, x86 PE, AArch64 ELF (a small one and a static one).
+# x86-64 ELF, x86-64 PE, x86 PE, an AArch64 executable and an AArch64
+# shared object. Small enough that both runs of all five take a few minutes.
 FIXTURES=(
   crates/fission-dir/testdata/metamorphic_x64_o2.elf
   crates/fission-emulator/testdata/x64_mingw_control_flow.exe
   crates/fission-emulator/testdata/x86_mingw_control_flow.exe
   crates/fission-dir/testdata/metamorphic_aarch64_o2.elf
-  crates/fission-emulator/testdata/aarch64_control_flow.elf
+  crates/fission-sleigh/testdata/a64_csel_select.so
 )
 
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/fission-single-binary.XXXXXX")"
 trap 'rm -rf "${WORK}"' EXIT
-mkdir -p "${WORK}/bin" "${WORK}/home" "${WORK}/run" "${WORK}/tmp" "${WORK}/out"
+mkdir -p "${WORK}/bin" "${WORK}/home" "${WORK}/repo-home" "${WORK}/run" "${WORK}/tmp" "${WORK}/out"
 LONE="${WORK}/bin/fission_cli"
 cp "${CLI_SRC}" "${LONE}"
 chmod +x "${LONE}"
@@ -71,9 +72,17 @@ lone() {
     "${LONE}" "$@")
 }
 
-# The reference: the unmodified binary, run from the checkout.
+# The reference: the unmodified binary, run from the checkout with the
+# caller's environment, but its own fresh HOME so that optional per-user
+# resources (an installed FID bundle, as CI's setup step installs) and caches
+# apply to neither run.
 in_repo() {
-  (cd "${REPO}" && "${CLI_SRC}" "$@")
+  (cd "${REPO}" && env \
+    HOME="${WORK}/repo-home" \
+    XDG_CACHE_HOME="${WORK}/repo-home/.cache" \
+    XDG_DATA_HOME="${WORK}/repo-home/.local/share" \
+    XDG_CONFIG_HOME="${WORK}/repo-home/.config" \
+    "${CLI_SRC}" "$@")
 }
 
 note() { echo "single-binary: $*" >&2; }

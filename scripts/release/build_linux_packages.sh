@@ -3,14 +3,15 @@
 #
 #   build_linux_packages.sh <tag> <dist/fission-<target>.tar.gz> <out_dir> [deb|rpm ...]
 #
-# Both packages install the archive's prefix layout under /usr, which the
-# binary resolves with no configuration (`exe_parent/../share/fission`, see
-# crates/fission-core/src/core/resource_roots.rs):
+# fission_cli carries its resources (ADR 0022), so both packages install the
+# binary and its paperwork, nothing else:
 #
 #   /usr/bin/fission_cli
-#   /usr/share/fission/{ghidra-data,fission-resources.json}
-#   /usr/share/doc/fission-cli/{README.md,NOTICE,copyright}   (.deb)
-#   /usr/share/licenses/fission-cli/LICENSE, %doc README NOTICE  (.rpm)
+#   /usr/share/doc/fission-cli/{README.md,NOTICE,THIRD_PARTY.md,copyright}   (.deb)
+#   /usr/share/licenses/fission-cli/LICENSE, %doc README NOTICE THIRD_PARTY  (.rpm)
+#
+# Upgrading from a package that installed /usr/share/fission removes it: the
+# files belonged to the old package and the new one does not list them.
 #
 # Nothing is rebuilt: the bytes are the archive's, so the packages carry the
 # same binary the archive smoke and the release identity checks verified.
@@ -70,9 +71,6 @@ trap 'rm -rf "$work"' EXIT
 tar -C "$work" -xzf "$archive"
 src="$work/$name"
 [ -x "$src/bin/fission_cli" ] || die "$archive has no bin/fission_cli"
-for d in ghidra-data; do
-  [ -d "$src/share/fission/$d" ] || die "$archive has no share/fission/$d"
-done
 
 sha256_line() {
   (cd "$1" && sha256sum "$2" > "$2.sha256")
@@ -97,10 +95,9 @@ deb_depends() {
 build_deb() {
   local root="$work/deb"
   rm -rf "$root"
-  install -d "$root/DEBIAN" "$root/usr/bin" "$root/usr/share/fission" "$root/usr/share/doc/fission-cli"
+  install -d "$root/DEBIAN" "$root/usr/bin" "$root/usr/share/doc/fission-cli"
   install -m 0755 "$src/bin/fission_cli" "$root/usr/bin/fission_cli"
-  cp -R "$src/share/fission/." "$root/usr/share/fission/"
-  install -m 0644 "$src/README.md" "$src/NOTICE" "$root/usr/share/doc/fission-cli/"
+  install -m 0644 "$src/README.md" "$src/NOTICE" "$src/THIRD_PARTY.md" "$root/usr/share/doc/fission-cli/"
   {
     echo "Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/"
     echo "Upstream-Name: Fission"
@@ -130,8 +127,8 @@ Homepage: $homepage
 Description: $summary
  Fission lifts machine code with Ghidra's SLEIGH specifications and
  decompiles it to C-like pseudocode from the command line, with a JSON
- contract for agents. Installs fission_cli and its processor
- specifications and signatures under /usr/share/fission.
+ contract for agents. The processor specifications and signatures it
+ needs are compiled into the one binary.
 EOF
   local file="fission-cli_${deb_arch}.deb"
   # xz, not the zstd Ubuntu's dpkg-deb defaults to: Debian's dpkg read zstd
@@ -167,20 +164,18 @@ ExclusiveArch:  $rpm_arch
 %description
 Fission lifts machine code with Ghidra's SLEIGH specifications and
 decompiles it to C-like pseudocode from the command line, with a JSON
-contract for agents. Installs fission_cli and its processor
-specifications and signatures under /usr/share/fission.
+contract for agents. The processor specifications and signatures it
+needs are compiled into the one binary.
 
 %install
-install -d %{buildroot}%{_bindir} %{buildroot}%{_datadir}/fission
+install -d %{buildroot}%{_bindir}
 install -m 0755 $src/bin/fission_cli %{buildroot}%{_bindir}/fission_cli
-cp -R $src/share/fission/. %{buildroot}%{_datadir}/fission/
-cp $src/LICENSE $src/README.md $src/NOTICE .
+cp $src/LICENSE $src/README.md $src/NOTICE $src/THIRD_PARTY.md .
 
 %files
 %license LICENSE
-%doc README.md NOTICE
+%doc README.md NOTICE THIRD_PARTY.md
 %{_bindir}/fission_cli
-%{_datadir}/fission
 EOF
   rpmbuild --quiet -bb --target "$rpm_arch" \
     --define "_topdir $top" \
