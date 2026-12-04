@@ -1846,6 +1846,7 @@ mod tests {
                 name: "main".into(),
                 return_type: Some("int".into()),
                 params: vec![DwarfParamInfo {
+                    byte_size: None,
                     name: "argc".into(),
                     type_name: "int".into(),
                     location: DwarfLocation::Unknown,
@@ -1953,6 +1954,7 @@ mod tests {
                 name: "debug_name".into(),
                 return_type: Some("int".into()),
                 params: vec![DwarfParamInfo {
+                    byte_size: None,
                     name: "debug_param".into(),
                     type_name: "int".into(),
                     location: DwarfLocation::Unknown,
