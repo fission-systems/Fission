@@ -64,7 +64,7 @@ pub(super) fn run_callgraph(cli: &OneShotArgs, binary: &LoadedBinary) -> Result<
                 .collect();
             nodes.push(json!({
                 "address": format!("0x{:x}", func.address),
-                "name": func.name,
+                "name": func.display_name(),
                 "callers": callers,
                 "callees": callees,
             }));
@@ -107,7 +107,7 @@ pub(super) fn run_callgraph(cli: &OneShotArgs, binary: &LoadedBinary) -> Result<
             stdout,
             "  0x{:012x}  {}  callers={}  callees={}",
             func.address,
-            func.name,
+            func.display_name(),
             callers.len(),
             callees.len()
         )
@@ -154,7 +154,7 @@ pub fn build_protocol_callgraph(
         let callees = graph.callees_of(func.address);
         nodes.push(fission_analysis_protocol::CallGraphNode {
             address: func.address,
-            name: func.name.clone(),
+            name: func.display_name().into_owned(),
             caller_count: callers.len(),
             callee_count: callees.len(),
         });

@@ -1952,6 +1952,39 @@ pub(super) fn scalar_ssa_value_covers(
         .collect()
 }
 
+/// [`scalar_ssa_value_covers`] for `values` only, keyed by value, counting
+/// an operand of a phi as a use only when `phi_is_read(phi output)`: a phi
+/// whose value no operation reads extends nothing.
+pub(super) fn scalar_ssa_value_covers_of(
+    pcode: &PcodeFunction,
+    ssa: &NirScalarSsa,
+    successors: &[Vec<usize>],
+    predecessors: &[Vec<usize>],
+    values: &BTreeSet<SsaValueId>,
+    phi_is_read: &dyn Fn(SsaValueId) -> bool,
+) -> BTreeMap<SsaValueId, Vec<SsaCoverBlock>> {
+    if values.is_empty() {
+        return BTreeMap::new();
+    }
+    let dominance = Dominance::analyze(successors, predecessors);
+    let uses = collect_value_uses_where(ssa, phi_is_read);
+    values
+        .iter()
+        .filter(|value| (value.0 as usize) < ssa.values.len())
+        .map(|&value| {
+            let cover = build_value_cover(
+                pcode,
+                ssa,
+                value,
+                uses.get(&value).map_or(&[], Vec::as_slice),
+                predecessors,
+                &dominance,
+            );
+            (value, cover)
+        })
+        .collect()
+}
+
 fn find_root(parents: &mut [usize], value: usize) -> usize {
     if parents[value] != value {
         parents[value] = find_root(parents, parents[value]);
@@ -2005,6 +2038,13 @@ struct ValueUsePoint {
 }
 
 fn collect_value_uses(ssa: &NirScalarSsa) -> BTreeMap<SsaValueId, Vec<ValueUsePoint>> {
+    collect_value_uses_where(ssa, &|_| true)
+}
+
+fn collect_value_uses_where(
+    ssa: &NirScalarSsa,
+    phi_is_read: &dyn Fn(SsaValueId) -> bool,
+) -> BTreeMap<SsaValueId, Vec<ValueUsePoint>> {
     let mut uses = BTreeMap::<SsaValueId, Vec<ValueUsePoint>>::new();
     for (site, pieces) in &ssa.operation_inputs {
         for piece in pieces {
@@ -2015,7 +2055,7 @@ fn collect_value_uses(ssa: &NirScalarSsa) -> BTreeMap<SsaValueId, Vec<ValueUsePo
         }
     }
     for phis in ssa.phis.values() {
-        for phi in phis {
+        for phi in phis.iter().filter(|phi| phi_is_read(phi.output)) {
             for operand in &phi.operands {
                 uses.entry(operand.value).or_default().push(ValueUsePoint {
                     block: operand.predecessor,

@@ -110,6 +110,8 @@ pub struct OneShotArgs {
     pub identify_function: Option<u64>,
     /// `types` / `whatis`: a query over the loaded binary's facts.
     pub lookup: Option<crate::cli::oneshot::LookupQuery>,
+    /// Canonical `leads` subcommand.
+    pub leads: Option<crate::cli::oneshot::LeadsOptions>,
     /// Canonical `similar` subcommand (fuzzy function similarity).
     pub similar_cmd: bool,
     /// Optional single function VA to query (`similar --function`); reports
@@ -124,6 +126,9 @@ pub struct OneShotArgs {
     /// Force a specific SLEIGH language ID instead of auto-detecting one
     /// (global `--language` flag, canonical parser only).
     pub language_override: Option<String>,
+    /// Global `--library-path` directories, searched for the DLLs a PE imports
+    /// from (canonical parser only).
+    pub library_paths: Vec<PathBuf>,
     /// `--base`: load the file as a raw image mapped here.
     pub raw_base: Option<u64>,
     /// `--entry`: the raw image's entry point (defaults to `raw_base`).
@@ -225,12 +230,14 @@ impl Default for OneShotArgs {
             identify_cmd: false,
             identify_function: None,
             lookup: None,
+            leads: None,
             similar_cmd: false,
             similar_function: None,
             similar_top_k: 5,
             similar_index: None,
             similar_update_index: None,
             language_override: None,
+            library_paths: Vec::new(),
             raw_base: None,
             raw_entry: None,
             analysis_db: None,
