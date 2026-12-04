@@ -21,7 +21,18 @@
 use super::context::packed_context_bytes;
 use super::selection::select_constructor;
 use super::*;
-use crate::compiler::{compile_frontend_for_entry_spec, spec_root_for_arch};
+use crate::compiler::spec_root_for_arch;
+
+/// The frontend the runtime decodes with: its artifact, with lazily decoded
+/// constructors (#1199 b2), written to and read back from a scratch cache.
+fn runtime_frontend(spec: &std::path::Path) -> CompiledFrontend {
+    let dir = std::env::temp_dir().join(format!("fission-refsel-{}", std::process::id()));
+    crate::runtime::frontend_artifact::load_or_build_in(spec, &dir).expect("build artifact");
+    let frontend =
+        crate::runtime::frontend_artifact::load_or_build_in(spec, &dir).expect("read artifact");
+    let _ = std::fs::remove_dir_all(&dir);
+    frontend
+}
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -118,8 +129,7 @@ fn leaf_constructor_index(
             .or_else(|| {
                 subtable
                     .constructors
-                    .iter()
-                    .position(|c| c.constructor_id == entry.constructor_id)
+                    .position_of_constructor_id(entry.constructor_id)
             })?
     } else {
         entry.constructor_index
@@ -443,7 +453,11 @@ fn env_u64(name: &str, default: u64) -> u64 {
 }
 
 fn describe(compiled: &CompiledFrontend, table: &str, index: usize) -> String {
-    let c = &compiled.subtables[table].constructors[index];
+    let c = compiled.subtables[table]
+        .constructors
+        .get(index)
+        .expect("constructor decodes")
+        .expect("index in range");
     format!("#{index} {} [{}]", c.mnemonic, c.source)
 }
 
@@ -464,7 +478,7 @@ fn reference_selection_differential() {
 
     let spec = spec_root_for_arch(&arch).join(&spec_name);
     let t0 = std::time::Instant::now();
-    let mut compiled = compile_frontend_for_entry_spec(&spec).expect("compile frontend");
+    let mut compiled = runtime_frontend(&spec);
     // Negative control: reverse every leaf's order in the runtime's copy, so a
     // general pattern is tried before the one that specializes it. The
     // reference is built from the same pairs and must now disagree.
@@ -623,40 +637,43 @@ fn run_table(compiled: &CompiledFrontend, table: &String, params: &RunParams) ->
                         ctx.context_register = *context;
                         ctx.context_known_mask = known_mask;
                         let runtime = select_constructor(compiled, table, &ctx);
-                        let category = match (runtime, ref_outcome) {
-                            (Err(_), _) => Category::RuntimeError,
-                            (Ok(rt), RefOutcome::Unresolved(candidates)) => {
-                                Category::ReferenceUnresolved {
-                                    candidates,
-                                    runtime: rt.map(|s| s.constructor_index),
-                                }
-                            }
-                            (Ok(None), RefOutcome::NoMatch) => Category::BothNone,
-                            (Ok(None), RefOutcome::Selected(r)) => {
-                                Category::RuntimeNoneReferenceSome { reference: r }
-                            }
-                            (Ok(Some(s)), RefOutcome::NoMatch) => {
-                                Category::RuntimeSomeReferenceNone {
-                                    runtime: s.constructor_index,
-                                }
-                            }
-                            (Ok(Some(s)), RefOutcome::Selected(r)) => {
-                                if s.constructor_index == r {
-                                    Category::Agree
-                                } else {
-                                    let rc = &compiled.subtables[table.as_str()].constructors[r];
-                                    Category::Differ {
-                                        reference: r,
-                                        runtime: s.constructor_index,
-                                        reference_runtime_ready: rc.runtime_ready,
-                                        reference_passes_constructor_matches: constructor_matches(
-                                            &ctx, rc,
-                                        )
-                                        .is_ok(),
+                        let category =
+                            match (runtime, ref_outcome) {
+                                (Err(_), _) => Category::RuntimeError,
+                                (Ok(rt), RefOutcome::Unresolved(candidates)) => {
+                                    Category::ReferenceUnresolved {
+                                        candidates,
+                                        runtime: rt.map(|s| s.constructor_index),
                                     }
                                 }
-                            }
-                        };
+                                (Ok(None), RefOutcome::NoMatch) => Category::BothNone,
+                                (Ok(None), RefOutcome::Selected(r)) => {
+                                    Category::RuntimeNoneReferenceSome { reference: r }
+                                }
+                                (Ok(Some(s)), RefOutcome::NoMatch) => {
+                                    Category::RuntimeSomeReferenceNone {
+                                        runtime: s.constructor_index,
+                                    }
+                                }
+                                (Ok(Some(s)), RefOutcome::Selected(r)) => {
+                                    if s.constructor_index == r {
+                                        Category::Agree
+                                    } else {
+                                        let rc = compiled.subtables[table.as_str()]
+                                            .constructors
+                                            .get(r)
+                                            .expect("constructor decodes")
+                                            .expect("index in range");
+                                        Category::Differ {
+                                            reference: r,
+                                            runtime: s.constructor_index,
+                                            reference_runtime_ready: rc.runtime_ready,
+                                            reference_passes_constructor_matches:
+                                                constructor_matches(&ctx, rc).is_ok(),
+                                        }
+                                    }
+                                }
+                            };
                         tally.add(category, word);
                         if i & 0xff_ffff == 0xff_ffff {
                             let n = done.fetch_add(1 << 24, Ordering::Relaxed) + (1 << 24);
@@ -732,7 +749,7 @@ fn run_table(compiled: &CompiledFrontend, table: &String, params: &RunParams) ->
 #[ignore = "timing; run explicitly in release"]
 fn reference_selection_timing() {
     let spec = spec_root_for_arch("AARCH64").join("AARCH64.slaspec");
-    let compiled = compile_frontend_for_entry_spec(&spec).expect("compile frontend");
+    let compiled = runtime_frontend(&spec);
     let count = env_u64("FISSION_REFSEL_COUNT", 1 << 24);
     let bucket_bit_count = env_u64("FISSION_REFSEL_BUCKET_BITS", 12) as usize;
     let subtable = &compiled.subtables["instruction"];
