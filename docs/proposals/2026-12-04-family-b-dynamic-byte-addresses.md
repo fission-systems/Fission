@@ -29,10 +29,8 @@ executed only through Fission's emulator.
 
 The machine operand is `[RCX + RDX*8]` at `0x1393`, with a 4-byte
 read. The decoded p-code emits `IntMult(RDX, 8)`, adds RCX, and loads
-four bytes from the sum. A separate exploratory run, using CLI SHA-256
-`97f23b034a7d4137e8bcf3c7575d90a588ff7460f5fcb92c9ab97c5b442b26a6`
-with unrecorded source revision, reproduced all three witnesses.
-The diagnostic `FISSION_PREVIEW_DIAG=1 FISSION_PREVIEW_DIAG_ADDR=0x1370
+four bytes from the sum. A focused replay with the exact hosted CLI
+in an x86-64 Ubuntu container reproduced all three witnesses. The diagnostic `FISSION_PREVIEW_DIAG=1 FISSION_PREVIEW_DIAG_ADDR=0x1370
 fission_cli decomp <fixture> --addr 0x1370 --prehir --json` reports
 the builder materializing both operations:
 
