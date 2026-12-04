@@ -1012,16 +1012,11 @@ impl<'a> PreviewBuilder<'a> {
             .collect::<Vec<_>>();
         if pushes_only {
             // The cleanup also releases alignment padding, which a compiler may
-            // write with a push (`push esi` in place of `sub esp, 4`). Two
-            // facts bound the count: a non-variadic callee summary's largest
-            // arity, and a trailing push of a callee-saved register's entry
-            // value -- the caller's own register, which no C argument can
-            // name.
-            if let Some(summary) = summary
-                .filter(|summary| summary.variadic_fixed_arity.is_none() && summary.max_arity > 0)
-            {
-                stores.truncate(summary.max_arity);
-            }
+            // write with a push (`push esi` in place of `sub esp, 4`). A
+            // trailing push of a callee-saved register the function never
+            // writes stores the caller's own value, which no C argument can
+            // name. (A summary's `max_arity` is no ceiling here: a summary
+            // that is not locked is a lower bound or a hint.)
             while let Some(&last) = stores.last() {
                 let store = &block.ops[last];
                 let site = LoweringSite {
@@ -1036,7 +1031,10 @@ impl<'a> PreviewBuilder<'a> {
                         .inputs
                         .last()
                         .and_then(|saved| this.entry_register_origin(saved))
-                        .is_some_and(|origin| this.is_callee_saved_register_varnode(&origin))
+                        .is_some_and(|origin| {
+                            this.is_callee_saved_register_varnode(&origin)
+                                && !this.register_written_in_function(&origin)
+                        })
                 });
                 if !padding {
                     break;
@@ -1996,8 +1994,28 @@ impl<'a> PreviewBuilder<'a> {
         self.entry_register_origin(value).is_some()
     }
 
+    /// Whether any op of this function writes a byte of `register` (`esi`,
+    /// `si` and `sil` alias one another). A use with no single reaching
+    /// definition is not an entry value when definitions exist: an `if/else`
+    /// or a loop can write it on every path.
+    fn register_written_in_function(&self, register: &Varnode) -> bool {
+        let end = register.offset.saturating_add(u64::from(register.size));
+        self.pcode
+            .blocks
+            .iter()
+            .flat_map(|block| &block.ops)
+            .any(|op| {
+                op.output.as_ref().is_some_and(|output| {
+                    output.space_id == register.space_id
+                        && output.offset < end
+                        && register.offset < output.offset.saturating_add(u64::from(output.size))
+                })
+            })
+    }
+
     /// The register whose entry value `value` is, through copies: a register
-    /// nothing in this function has written yet.
+    /// with no definition reaching this use alone. Callers that need a proven
+    /// entry value also check [`Self::register_written_in_function`].
     fn entry_register_origin(&self, value: &Varnode) -> Option<Varnode> {
         let mut cursor = value.clone();
         for _ in 0..6 {

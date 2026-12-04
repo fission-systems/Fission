@@ -2230,10 +2230,11 @@ fn x86_32_caller_cleanup_sizes_an_undeclared_call_with_interleaved_pushes() {
 }
 
 /// `push 2; mov eax, [ebp-4]; push eax; call f; add esp, 8` where `f`'s
-/// summary says it takes at most one argument: the cleanup also released a
-/// slot of alignment padding, so the call reads one, not `f(local_4, 2)`.
+/// summary is not locked and says one argument. An unlocked summary is a
+/// lower bound (a truncated callee decode) or a hint, never a ceiling: both
+/// pushed values reach the call.
 #[test]
-fn x86_32_cleanup_sized_arity_is_capped_by_the_callee_summary() {
+fn x86_32_unlocked_callee_summary_does_not_trim_cleanup_sized_arguments() {
     let func = x86_32_import_caller(vec![
         x86_32_push(0x401000, cst(2, 4), 0x88900),
         x86_32_load_frame(0x401002, reg(0x0, 4), -4),
@@ -2256,7 +2257,7 @@ fn x86_32_cleanup_sized_arity_is_capped_by_the_callee_summary() {
         .lines()
         .find(|line| line.contains("sub_401100(") && !line.contains("extern"))
         .unwrap_or_else(|| panic!("no call in:\n{rendered}"));
-    assert!(call.contains("sub_401100(local_4);"), "{rendered}");
+    assert!(call.contains("sub_401100(local_4, 2);"), "{rendered}");
 }
 
 /// `push esi; mov eax, [ebp-4]; push eax; call f; add esp, 8` with `esi`
@@ -2498,6 +2499,154 @@ fn x86_32_esp_relative_load_pushed_before_esp_moves_is_not_an_argument() {
         .trim_end_matches(';')
         .trim_end_matches(')');
     assert!(!args.contains(','), "{rendered}");
+}
+
+/// Blocks `(start, ops, successors)` with the usual `push ebp; mov ebp, esp`
+/// prologue ops supplied by the caller; numbers every op in order.
+fn x86_32_blocks(blocks: Vec<(u64, Vec<PcodeOp>, Vec<u32>)>) -> PcodeFunction {
+    let mut seq = 0;
+    PcodeFunction {
+        blocks: blocks
+            .into_iter()
+            .enumerate()
+            .map(|(index, (start_address, mut ops, successors))| {
+                for op in ops.iter_mut() {
+                    op.seq_num = seq;
+                    seq += 1;
+                }
+                PcodeBasicBlock {
+                    index: index as u32,
+                    start_address,
+                    successors,
+                    ops,
+                }
+            })
+            .collect(),
+    }
+}
+
+fn x86_32_frame_prologue() -> Vec<PcodeOp> {
+    let esp = reg(0x10, 4);
+    let ebp = reg(0x14, 4);
+    let mut prologue = x86_32_push(0x400ff7, ebp.clone(), 0x41600);
+    prologue.extend(x86_32_ops(
+        0x400ff8,
+        vec![(PcodeOpcode::Copy, Some(ebp), vec![esp])],
+    ));
+    prologue
+}
+
+/// `push esi; push local_4; call f; add esp, 8` with `esi` written on both
+/// arms of an `if/else` before it. No single definition reaches the push,
+/// but `esi` is not the caller's value: the push is an argument, not
+/// padding, and the call keeps it.
+#[test]
+fn x86_32_push_of_a_register_written_on_both_arms_is_an_argument() {
+    let esi = reg(0x18, 4);
+    let eax = reg(0x0, 4);
+    let flag = reg(0x206, 1);
+    let mut entry = x86_32_frame_prologue();
+    entry.extend(x86_32_load_frame(0x400ffa, eax.clone(), 8));
+    entry.extend(x86_32_ops(
+        0x400ffd,
+        vec![
+            (
+                PcodeOpcode::IntEqual,
+                Some(flag.clone()),
+                vec![eax.clone(), cst(0, 4)],
+            ),
+            (PcodeOpcode::CBranch, None, vec![cst(0x401010, 4), flag]),
+        ],
+    ));
+    let mut then_arm = x86_32_ops(
+        0x401000,
+        vec![(PcodeOpcode::Copy, Some(esi.clone()), vec![cst(1, 4)])],
+    );
+    then_arm.extend(x86_32_ops(
+        0x401005,
+        vec![(PcodeOpcode::Branch, None, vec![cst(0x401020, 4)])],
+    ));
+    let else_arm = x86_32_ops(
+        0x401010,
+        vec![(PcodeOpcode::Copy, Some(esi.clone()), vec![cst(2, 4)])],
+    );
+    let mut join = x86_32_push(0x401020, esi, 0x88900);
+    join.extend(x86_32_load_frame(0x401021, eax.clone(), -4));
+    join.extend(x86_32_push(0x401024, eax, 0x41600));
+    join.extend(x86_32_call(0x401025, 5, Some(0x401100), None));
+    join.extend(x86_32_release_stack(0x40102a, 8));
+    join.extend(x86_32_ops(
+        0x40102d,
+        vec![(PcodeOpcode::Return, None, vec![cst(0, 4)])],
+    ));
+    let func = x86_32_blocks(vec![
+        (0x400ff7, entry, vec![2, 1]),
+        (0x401000, then_arm, vec![3]),
+        (0x401010, else_arm, vec![3]),
+        (0x401020, join, vec![]),
+    ]);
+
+    let rendered = render_x86_32_import_caller(&func, &PreviewTypeContext::default());
+    let call = rendered
+        .lines()
+        .find(|line| line.contains("sub_401100(") && !line.contains("extern"))
+        .unwrap_or_else(|| panic!("no call in:\n{rendered}"));
+    assert!(
+        call.contains("sub_401100(local_4, param_1 ? 1 : 2);"),
+        "{rendered}"
+    );
+}
+
+/// A loop counter in `esi` pushed as an argument: `esi = 0; loop: push esi;
+/// push local_4; call f; add esp, 8; esi += 1`. The push reads the counter,
+/// which the loop defines, so the call keeps it.
+#[test]
+fn x86_32_push_of_a_loop_carried_register_is_an_argument() {
+    let esi = reg(0x18, 4);
+    let eax = reg(0x0, 4);
+    let flag = reg(0x206, 1);
+    let mut entry = x86_32_frame_prologue();
+    entry.extend(x86_32_ops(
+        0x400ffa,
+        vec![(PcodeOpcode::Copy, Some(esi.clone()), vec![cst(0, 4)])],
+    ));
+    let head = x86_32_ops(
+        0x401000,
+        vec![
+            (
+                PcodeOpcode::IntEqual,
+                Some(flag.clone()),
+                vec![esi.clone(), cst(10, 4)],
+            ),
+            (PcodeOpcode::CBranch, None, vec![cst(0x401100, 4), flag]),
+        ],
+    );
+    let mut body = x86_32_push(0x401010, esi.clone(), 0x88900);
+    body.extend(x86_32_load_frame(0x401011, eax.clone(), -4));
+    body.extend(x86_32_push(0x401014, eax, 0x41600));
+    body.extend(x86_32_call(0x401015, 5, Some(0x401200), None));
+    body.extend(x86_32_release_stack(0x40101a, 8));
+    body.extend(x86_32_ops(
+        0x40101d,
+        vec![
+            (PcodeOpcode::IntAdd, Some(esi.clone()), vec![esi, cst(1, 4)]),
+            (PcodeOpcode::Branch, None, vec![cst(0x401000, 4)]),
+        ],
+    ));
+    let exit = x86_32_ops(0x401100, vec![(PcodeOpcode::Return, None, vec![cst(0, 4)])]);
+    let func = x86_32_blocks(vec![
+        (0x400ff7, entry, vec![1]),
+        (0x401000, head, vec![3, 2]),
+        (0x401010, body, vec![1]),
+        (0x401100, exit, vec![]),
+    ]);
+
+    let rendered = render_x86_32_import_caller(&func, &PreviewTypeContext::default());
+    let call = rendered
+        .lines()
+        .find(|line| line.contains("sub_401200(") && !line.contains("extern"))
+        .unwrap_or_else(|| panic!("no call in:\n{rendered}"));
+    assert!(call.contains("sub_401200(local_4, esi);"), "{rendered}");
 }
 
 /// What the body of the direct callee at `target` proves: it returns with the
