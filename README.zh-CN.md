@@ -47,9 +47,9 @@ curl -fsSL https://raw.githubusercontent.com/fission-systems/Fission/main/instal
 **发布归档** 提供 6 个目标平台,位于
 [发布页面](https://github.com/fission-systems/Fission/releases/latest):
 Linux x86-64 与 arm64、Android arm64(Termux)、macOS Apple silicon 与 Intel、
-Windows x64。解压到任意位置后运行 `bin/fission_cli`,它会自动找到同级的
-`share/fission/`。在 Android 上无法自动找到,请传入
-`--resource-root <prefix>/share/fission`。
+Windows x64。解压到任意位置后运行 `bin/fission_cli` 即可。从 v0.8.0 起,
+二进制文件自带所需资源。更早的发布会自动找到同级的 `share/fission/`;在 Android
+上无法自动找到,请传入 `--resource-root <prefix>/share/fission`。
 
 **Linux 软件包**:v0.5.0 之后的发布会附带 x86-64 与 arm64 的 `.deb` 和 `.rpm`,
 安装到 `/usr` 下(需要 glibc 2.35 或更新:Debian 12、Ubuntu 22.04、Fedora 36、
@@ -65,26 +65,30 @@ sudo dnf install https://github.com/fission-systems/Fission/releases/latest/down
 
 其他分发渠道及其状态:[docs/DISTRIBUTION.md](docs/DISTRIBUTION.md)。
 
-**Cargo** 从源码构建。处理器规范和签名(约 100 MB)对 crates.io 来说太大,
-需要从对应版本的发布中下载:
+**Cargo** 从源码构建。从 v0.8.0 起资源已编译进二进制文件,标签用于选择发布版本:
 
 ```bash
 TAG=$(curl -fsSL https://api.github.com/repos/fission-systems/Fission/releases/latest \
   | sed -n 's/.*"tag_name": *"\([^"]*\)".*/\1/p')
 cargo install --locked --git https://github.com/fission-systems/Fission --tag "$TAG" fission-cli
+```
+
+v0.8.0 之前的标签还需要该发布的资源:
+
+```bash
 mkdir -p ~/.cargo/share/fission
 curl -fsSL "https://github.com/fission-systems/Fission/releases/download/$TAG/fission-resources.tar.gz" \
   | tar -xz -C ~/.cargo/share/fission
 ```
 
-**cargo binstall** 直接下载发布归档而不编译;资源仍按上面的
+**cargo binstall** 直接下载发布归档而不编译。v0.8.0 之前,资源仍按上面的
 `fission-resources.tar.gz` 步骤获取:
 
 ```bash
 cargo binstall fission-cli --git https://github.com/fission-systems/Fission --bin fission_cli
 ```
 
-**Nix**(flakes)从源码构建,并一同安装资源:
+**Nix**(flakes)从源码构建:
 
 ```bash
 nix run github:fission-systems/Fission -- --version
