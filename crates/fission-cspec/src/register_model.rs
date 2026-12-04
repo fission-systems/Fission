@@ -78,6 +78,7 @@ pub struct RegisterModel {
 }
 
 impl RegisterModel {
+    /// Return the register name for `(offset, size)`, falling back to a wider register at the same offset.
     pub fn name_for(&self, offset: u64, size: u32) -> Option<&str> {
         self.exact_name_for(offset, size).or_else(|| {
             // Wider covering register (e.g. RAX covers EAX at same offset).
@@ -93,26 +94,32 @@ impl RegisterModel {
         })
     }
 
+    /// Return the register name stored for exactly `(offset, size)`, if any.
     pub fn exact_name_for(&self, offset: u64, size: u32) -> Option<&str> {
         self.by_offset.get(&(offset, size)).map(String::as_str)
     }
 
+    /// Return the register family index for `name`, if the name is known.
     pub fn family_index(&self, name: &str) -> Option<usize> {
         self.family_by_name.get(&name.to_ascii_lowercase()).copied()
     }
 
+    /// Return the representative `(offset, size)` for a register family index, if any.
     pub fn family_repr(&self, family: usize) -> Option<(u64, u32)> {
         self.family_repr.get(&family).copied()
     }
 
+    /// Return the primary return register offset, when known.
     pub fn return_offset(&self) -> Option<u64> {
         self.return_offset
     }
 
+    /// Return the return target (link register) `(offset, size)`, when known.
     pub fn return_target_offset(&self) -> Option<(u64, u32)> {
         self.return_target_offset
     }
 
+    /// Return a copy of the uppercase-name to `(offset, size)` register map.
     pub fn to_sla_register_map(&self) -> SlaRegisterMap {
         self.name_index.clone()
     }
