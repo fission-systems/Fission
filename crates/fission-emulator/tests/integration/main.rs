@@ -14,6 +14,7 @@
 //! when one is not, so a test cannot be silently left out.
 
 mod behavior_observation_fidelity;
+mod block_chaining;
 mod breakpoints;
 mod cortex_m_system_registers;
 mod coverage_fidelity;
