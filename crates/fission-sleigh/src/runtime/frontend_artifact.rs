@@ -16,7 +16,9 @@
 //!   `pattern_nodes` and `macros` are compiler-side data and are left empty.
 //!
 //! Identity and integrity. The file name carries the artifact format, the
-//! crate version and the `.sla` content key; the header carries the
+//! compiler's bincode layout (`FRONTEND_CACHE_LAYOUT`, since the head and every
+//! constructor are bincode `CompiledFrontend` data), the crate version and the
+//! `.sla` content key; the header repeats the format and layout and carries the
 //! fingerprint of every spec source, checked against the sources on disk
 //! before use, as the compiler's cache does. A reader checks the magic and
 //! format first, so a file of any other layout (the compiler's `FSC4` cache
@@ -39,9 +41,11 @@ use crate::compiler::{
 
 const MAGIC: &[u8; 4] = b"FRTA";
 /// Bump on any change to the layout below or to what the artifact holds.
-pub(crate) const RUNTIME_ARTIFACT_FORMAT: u32 = 1;
-/// magic, format, source key, body length, body digest.
-const HEADER_LEN: usize = 4 + 4 + 8 + 8 + 8;
+/// Changes to `CompiledFrontend`'s own bincode layout bump
+/// `compiler::FRONTEND_CACHE_LAYOUT` instead, which keys the artifact too.
+pub(crate) const RUNTIME_ARTIFACT_FORMAT: u32 = 2;
+/// magic, format, compiler layout, source key, body length, body digest.
+const HEADER_LEN: usize = 4 + 4 + 4 + 8 + 8 + 8;
 
 #[derive(Serialize, Deserialize)]
 struct Head {
@@ -70,8 +74,9 @@ struct ConstructorIndex {
 /// Where `sources`' artifact lives under `cache_root`.
 pub(crate) fn artifact_path(cache_root: &Path, sources: &FrontendSources) -> PathBuf {
     cache_root.join("runtime").join(format!(
-        "{}.rt{RUNTIME_ARTIFACT_FORMAT}.{}.{:016x}.bin",
+        "{}.rt{RUNTIME_ARTIFACT_FORMAT}.l{}.{}.{:016x}.bin",
         sources.entry_id,
+        compiler::FRONTEND_CACHE_LAYOUT,
         env!("CARGO_PKG_VERSION"),
         sources.sla_key
     ))
@@ -186,6 +191,7 @@ fn write(path: &Path, key: u64, compiled: &CompiledFrontend) -> Result<()> {
     let mut out = Vec::with_capacity(HEADER_LEN + body.len());
     out.extend_from_slice(MAGIC);
     out.extend_from_slice(&RUNTIME_ARTIFACT_FORMAT.to_le_bytes());
+    out.extend_from_slice(&compiler::FRONTEND_CACHE_LAYOUT.to_le_bytes());
     out.extend_from_slice(&key.to_le_bytes());
     out.extend_from_slice(&(body.len() as u64).to_le_bytes());
     out.extend_from_slice(&compiler::content_fingerprint(&[&body]).to_le_bytes());
@@ -225,9 +231,15 @@ fn read(path: &Path) -> Result<(u64, CompiledFrontend)> {
         format == RUNTIME_ARTIFACT_FORMAT,
         "artifact format {format}, expected {RUNTIME_ARTIFACT_FORMAT}"
     );
-    let key = u64::from_le_bytes(bytes[8..16].try_into().expect("8 bytes"));
-    let body_len = u64::from_le_bytes(bytes[16..24].try_into().expect("8 bytes"));
-    let digest = u64::from_le_bytes(bytes[24..32].try_into().expect("8 bytes"));
+    let layout = u32::from_le_bytes(bytes[8..12].try_into().expect("4 bytes"));
+    ensure!(
+        layout == compiler::FRONTEND_CACHE_LAYOUT,
+        "compiler layout {layout}, expected {}",
+        compiler::FRONTEND_CACHE_LAYOUT
+    );
+    let key = u64::from_le_bytes(bytes[12..20].try_into().expect("8 bytes"));
+    let body_len = u64::from_le_bytes(bytes[20..28].try_into().expect("8 bytes"));
+    let digest = u64::from_le_bytes(bytes[28..36].try_into().expect("8 bytes"));
     let body = &bytes[HEADER_LEN..];
     ensure!(
         body.len() as u64 == body_len,
@@ -422,9 +434,9 @@ mod tests {
         // the range check can catch it.
         let mut cut = bytes[..bytes.len() - 1].to_vec();
         let body_len = (cut.len() - HEADER_LEN) as u64;
-        cut[16..24].copy_from_slice(&body_len.to_le_bytes());
+        cut[20..28].copy_from_slice(&body_len.to_le_bytes());
         let digest = compiler::content_fingerprint(&[&cut[HEADER_LEN..]]);
-        cut[24..32].copy_from_slice(&digest.to_le_bytes());
+        cut[28..36].copy_from_slice(&digest.to_le_bytes());
         fs::write(&path, &cut).unwrap();
         let error = format!("{:#}", read(&path).unwrap_err());
         assert!(error.contains("outside"), "{error}");
@@ -486,5 +498,100 @@ mod tests {
             );
             let _ = fs::remove_dir_all(&dir);
         }
+    }
+
+    /// An artifact written under another compiler bincode layout is never
+    /// decoded: the layout is part of the file name, so another layout's file
+    /// is not opened, and a file under this name whose header records another
+    /// layout is refused and rebuilt.
+    #[test]
+    fn an_artifact_of_another_compiler_layout_is_refused_and_rebuilt() {
+        let dir = scratch_dir("layout");
+        let spec = x86_64_spec();
+        let built = load_or_build_in(&spec, &dir).unwrap();
+        let sources = compiler::frontend_sources(&spec).unwrap();
+        let path = artifact_path(&dir, &sources);
+        let name = path.file_name().unwrap().to_string_lossy().into_owned();
+        assert!(
+            name.contains(&format!(".l{}.", compiler::FRONTEND_CACHE_LAYOUT)),
+            "{name}"
+        );
+
+        // Same body and digest, another layout in the header.
+        let mut bytes = fs::read(&path).unwrap();
+        bytes[8..12].copy_from_slice(&(compiler::FRONTEND_CACHE_LAYOUT + 1).to_le_bytes());
+        fs::write(&path, &bytes).unwrap();
+        let error = format!("{:#}", read(&path).unwrap_err());
+        assert!(error.contains("compiler layout"), "{error}");
+
+        assert_eq!(load_or_build_in(&spec, &dir).unwrap(), built);
+        assert!(read(&path).is_ok(), "the rebuilt artifact is valid again");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Every executable constructor of every checked-in entry reads back from
+    /// its artifact equal to the one it was written from, so a lazy decode
+    /// cannot fail on an artifact this build wrote.
+    #[test]
+    fn every_entry_reads_back_from_its_artifact_constructor_for_constructor() {
+        let compiled_root = compiler::sleigh_compiled_root();
+        let mut slas = Vec::new();
+        let mut stack = vec![compiled_root.clone()];
+        while let Some(dir) = stack.pop() {
+            for entry in fs::read_dir(&dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    stack.push(path);
+                } else if path.extension().is_some_and(|e| e == "sla") {
+                    slas.push(path);
+                }
+            }
+        }
+        slas.sort();
+        assert!(slas.len() > 100, "{} entries", slas.len());
+        let dir = scratch_dir("every-entry");
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        let failures = std::sync::Mutex::new(Vec::new());
+        // Capped: nextest already runs tests in parallel on a shared machine.
+        let threads = std::thread::available_parallelism().map_or(4, |n| n.get().min(4));
+        std::thread::scope(|scope| {
+            for _ in 0..threads {
+                scope.spawn(|| loop {
+                    let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    let Some(sla) = slas.get(i) else { break };
+                    let relative = sla.strip_prefix(&compiled_root).unwrap();
+                    let spec = compiler::sleigh_languages_root()
+                        .join(relative)
+                        .with_extension("slaspec");
+                    let outcome = (|| -> Result<()> {
+                        let built = load_or_build_in(&spec, &dir)?;
+                        let sources = compiler::frontend_sources(&spec)?;
+                        let (_, lazy) = read(&artifact_path(&dir, &sources))?;
+                        for (name, table) in &lazy.subtables {
+                            ensure!(table.constructors.is_lazy() || table.constructors.is_empty());
+                            let expected = &built.subtables[name].constructors;
+                            for index in 0..table.constructors.len() {
+                                let read_back = table.constructors.get(index)?.unwrap();
+                                ensure!(
+                                    Some(read_back) == expected.get(index)?,
+                                    "{name} constructor {index} differs"
+                                );
+                            }
+                        }
+                        ensure!(lazy == built, "frontends differ");
+                        Ok(())
+                    })();
+                    if let Err(error) = outcome {
+                        failures
+                            .lock()
+                            .unwrap()
+                            .push(format!("{}: {error:#}", relative.display()));
+                    }
+                });
+            }
+        });
+        let _ = fs::remove_dir_all(&dir);
+        let failures = failures.into_inner().unwrap();
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
     }
 }

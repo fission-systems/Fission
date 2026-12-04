@@ -743,6 +743,7 @@ pub(crate) fn constructor_decode_error(
     table_name: &str,
     error: crate::compiler::ConstructorDecodeError,
 ) -> anyhow::Error {
+    crate::runtime::record_runtime_artifact_failure(format!("table {table_name}: {error}"));
     anyhow::Error::new(crate::runtime::RuntimeSleighError::CorruptRuntimeArtifact {
         table: table_name.to_string(),
         reason: error.to_string(),

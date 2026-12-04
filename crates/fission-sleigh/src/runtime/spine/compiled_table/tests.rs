@@ -2310,4 +2310,8 @@ fn an_undecodable_lazy_constructor_is_a_typed_error_not_a_missing_constructor() 
         ),
         "{typed}"
     );
+    // Recorded process-wide, so a caller that treats decode errors as "not
+    // code" cannot make the command succeed with code missing.
+    let recorded = crate::runtime::runtime_artifact_failure().expect("failure recorded");
+    assert!(recorded.contains("instruction"), "{recorded}");
 }
