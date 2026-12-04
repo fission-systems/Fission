@@ -1,0 +1,9 @@
+# Resources that are not compiled into fission_cli (ADR 0022), installed by
+# scripts/install-resources.sh / scripts/install-resources.ps1 into the
+# per-user bundle. One line per resource:
+#
+#   name  version  sha256-of-archive  url
+#
+# The archive is built by fission-systems/fission-data's release workflow; bump
+# this line (and nothing else) to move to a new release.
+fid  fid-1  84bd02745125fdceaae446249fc6d2cd719f82a1ce4443f52ea5a91538cf48a2  https://github.com/fission-systems/fission-data/releases/download/fid-1/fission-fid-1.tar.gz

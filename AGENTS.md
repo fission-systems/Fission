@@ -1,456 +1,109 @@
 # Fission Agent Guide
 
-Generated: 2026-04-21
-Scope: repository root
+Rust-first reverse-engineering/decompilation workspace. Ghidra-native SLEIGH lifting feeds Rust-owned NIR/HIR normalization, structuring and rendering. The product surface is the CLI (`fission_cli`) and its JSON contract; there is no GUI/TUI, by design.
 
-## Overview
+Crate list and directory roles: [`docs/PROJECT_MAP.md`](docs/PROJECT_MAP.md). System design: `docs/architecture/ARCHITECTURE.md`. ADRs: `docs/adr/`. Repeatable agent workflows live in `.claude/skills/` (`land-prs`, `measure-honestly`, `shared-machine`) and `.claude/agents/`.
 
-Fission is a Rust-first reverse-engineering/decompilation workspace. Ghidra-native lifting feeds Rust-owned NIR/HIR normalization, structuring and rendering. The product surface is the CLI and its JSON contract; there is no GUI or TUI, by design.
+## Layout gotchas
 
-**Repository layout (directories + workspace crates):** see [`docs/PROJECT_MAP.md`](docs/PROJECT_MAP.md). Use this file plus the tree below when navigating; avoid duplicating full crate lists in multiple docs.
+- Decompiler semantics are split across `fission-pcode` (`src/midend/`, `src/render/`) **and** the extracted crates `fission-midend-{core,prehir,normalize,structuring}` (ADR 0012). Normalize and structuring sources live in the extracted crates; `fission-pcode/src/midend/structuring/` and `.../builder/` hold only the host (`PreviewBuilder`) residual. Check which crate owns a pass before editing.
+- `fission-pcode-ir` is a leaf (no workspace deps); `fission-pcode` re-exports it. `fission-dir` is the internal verification tool (`verify`, `call`; ADR 0021), not an output surface.
+- Resources (ADR 0022): function-start patterns, typeinfo, ordinals and DIE are compiled into `fission_cli` from `crates/fission-resources/data/`; the FID packs are installed from `fission-systems/fission-data` by `scripts/install-resources.sh` (pinned in `resources.lock`); `utils/` holds `sleigh-specs/` and `ghidra-data/`, and the gitignored `utils/source/` (inputs for regenerating packed data). Resolve everything through `PathConfig` / `PATHS` / `resource_roots` in `fission-core` (override: `--resource-root`, `FISSION_RESOURCE_ROOT`). Never embed repo paths in code (CI: `scripts/test/check_resource_path_literals.sh`).
+- `fission-sleigh` lifts from the checked-in compiled `.sla` under `utils/sleigh-specs/compiled/`; execution is `.sla` ConstructTpl only. No manual per-instruction mappings, no legacy fallbacks. `fission-slacomp` (the in-house SLEIGH compiler) reproduces every checked-in `.sla` and `compiled.sha256` pins each element stream; it is not yet on the production lift path (#1199).
+- `vendor/` (Ghidra, RetDec, QEMU...) is a read-only reference corpus. Consult it for invariants; never link, bind, shell out to, or copy from it.
+- Ignore as noise: `target-*/` dirs (untracked scratch builds), `workspace/` and `.claude/worktrees/` (gitignored; worktrees hold stale copies of every AGENTS.md).
 
-## Structure
+## Child AGENTS (read the nearest before editing there)
 
-```text
-Fission/
-├── benchmark/
-│   ├── config/              # Gate policy
-│   ├── artifacts/           # Local measurement outputs
-│   └── patch_validation_pool/ # Held-out regression pool (go/stop evidence only)
-├── crates/
-│   ├── fission-pcode-ir/     # p-code IR, optimizer, block-level CFG facts (leaf crate)
-│   ├── fission-cspec/        # cspec/ldefs/pspec parsing, register model, seed_nir_render_options
-│   ├── fission-pcode/        # NIR/HIR, structuring, CFG, printer; re-exports fission-pcode-ir
-│   ├── fission-decompiler/   # Orchestration + Rust-Sleigh bridge (re-exports IR crate)
-│   ├── fission-sleigh/       # Sleigh decode/lift runtime
-│   ├── fission-static/       # Static facts, native preparation, analysis services
-│   ├── fission-loader/       # Binary parsing, symbols, sections, strings
-│   ├── fission-analysis-db/  # Typed immutable program metadata snapshots
-│   ├── fission-signatures/   # FID/signature data and lookup
-│   ├── fission-cli/          # CLI surface
-├── utils/                    # Checked-in signatures, type info, benchmark support data
-├── vendor/                   # Ghidra, RetDec, other reference code
-├── scripts/benchmark/        # Benchmark setup / history helpers
-├── scripts/test/             # Fuzz, path-literal and fixture checks, crackme workflow
-└── .github/workflows/        # CI/CD source of truth
-```
+`crates/fission-cli/`, `crates/fission-loader/`, `crates/fission-sleigh/`, `crates/fission-analysis-db/`, `crates/fission-solver/` (pure Rust, no SMT bindings), `crates/fission-emulator/` (p-code interpreter only; the Cranelift JIT was removed in #1607), `crates/fission-midend-normalize/src/`, `crates/fission-pcode/src/midend/` (+ `builder/`, `structuring/`), `crates/fission-pcode/src/render/`, `crates/fission-causal/` (experimental CSIC; no production dependents), `crates/fission-quotient/`.
 
-## Child AGENTS
+## Where to look
 
-- `crates/fission-pcode/src/midend/AGENTS.md`
-- `crates/fission-pcode/src/midend/structuring/AGENTS.md`
-- `crates/fission-cli/AGENTS.md`
-- `crates/fission-loader/AGENTS.md`
-- `crates/fission-causal/AGENTS.md` (experimental CSIC; no production dependents)
-- `crates/fission-quotient/AGENTS.md`
-
-Read the nearest child file before editing those areas.
-
-## Where To Look
-
-| Task | Location | Notes |
-|---|---|---|
-| NIR structuring / canonicalization | `crates/fission-pcode/src/midend/structuring/` | Core algorithmic decompiler work lives here |
-| NIR telemetry contract | `crates/fission-midend-core/src/ir/build_stats.rs` | `NirBuildStats` is canonical |
-| Decompilation orchestration / Rust-Sleigh | `crates/fission-decompiler/` | Routing, workers, type-context assembly; consumes `fission-pcode` + `fission-static` facts |
-| FreshBench (the benchmark) | `docs/BENCHMARK_FRESHBENCH.md`; `freshbench sweep run / diff / report` on the M1 corpus ([fission-systems/freshbench](https://github.com/fission-systems/freshbench)) | The comparative and regression measurement for output-changing work, on the **whole** M1 corpus (285,875 rows); a `--builds`/`--only` slice is the quick pre-check. Neither a benchmark nor Ghidra is a correctness oracle ([ADR 0019](docs/adr/0019-freshbench-is-the-benchmark.md), [ADR 0017](docs/adr/0017-ghidra-is-not-an-oracle.md)) |
-| Benchmark policy / held-out pool | `benchmark/config/`, `benchmark/patch_validation_pool/` | Gate policy and the patch-validation pool |
-| CLI one-shot parsing / command ownership | `crates/fission-cli/src/cli/` | Keep subcommand UX and legacy shims separate from semantics |
-| Runtime resource paths (signatures, DiE, FID, patterns, typeinfo) | `crates/fission-core/src/core/path_config.rs`, `resource_roots.rs` | `PATHS` / `PathConfig::detect`; overrides: CLI `--resource-root`, `FISSION_RESOURCE_ROOT`; operator docs: `docs/CLI.md` § *Runtime resource bundle* |
-| Checked-in utility resources | `utils` | Prefer existing resource/path config and utility loaders over hardcoded paths; use this tree when reusable signatures, type info, benchmark support data, or other checked-in resources already cover the need |
-| Loader identity / binary provenance hints | `crates/fission-loader/src/loader/identity/` | Evidence-backed `BinaryIdentityReport` on `LoadedBinary`; not an IR/decompiler repair layer |
-| Canonical program metadata view | `crates/fission-analysis-db/` | Deterministic IDs and provenance for memory blocks, functions, symbols, and relocations; read-only downstream contract |
-| Binary loaders (PE, ELF, Mach-O, TE, COFF, etc.) | `crates/fission-loader/src/loader/` | Format-specific byte parsing, section mapping, relocation, and symbol resolution |
-| Static facts and binary-derived analysis services | `crates/fission-static/src/analysis/` | Xrefs, discovery, patches, strings; fact extraction — not decompiler orchestration |
-| Decomp-facing facts / native prep surface | `crates/fission-static/src/analysis/decomp/` | `FactStore` and related helpers consumed by `fission-decompiler` |
-| Reference algorithms | `vendor`, especially `vendor/ghidra/` and `vendor/retdec-5.0/` | Reference these often for invariants and behavior, but do not add runtime/build dependencies, bindings, or copied implementation shortcuts |
-
-## Core Rules
-
-1. Fix behavior at the canonical owner, not downstream UI/surface layers.
-2. Prefer algorithmic CFG / dom / postdom / SCC facts over lexical or binary-specific shortcuts.
-3. Use typed contracts; do not invent parallel telemetry payloads outside `NirBuildStats`.
-4. Keep behavior deterministic when outputs feed snapshots, metrics, or benchmark comparisons.
-5. Large refactors are acceptable when they reduce long-term complexity and tighten ownership.
-6. Do not hardcode repository-local resource paths in code; when `utils` has reusable signatures, type info, benchmark support data, or other checked-in resources, route access through existing `PathConfig`, `PATHS`, `resource_roots`, or utility loaders instead of embedding absolute paths.
-7. Treat `vendor` as a reference corpus only: consult it often for algorithms, invariants, and expected behavior, but keep Fission-owned Rust implementations dependency-free from that tree.
-8. **ISA-agnostic semantic rules** ([`docs/adr/0009-isa-agnostic-semantic-rules.md`](docs/adr/0009-isa-agnostic-semantic-rules.md)): optimize measurement on x86/x86-64, but implement register/loop/join/return/cmov-class logic as shared CFG and ABI-*slot* invariants. Put ISA differences in cspec, register namer, calling-convention tables, and SLEIGH — not as copy-pasted control-structure cores gated on `X86_32` / mnemonic / EBP offset alone.
-9. **Program metadata ownership** ([`docs/adr/0010-typed-program-metadata-substrate.md`](docs/adr/0010-typed-program-metadata-substrate.md)): loader facts flow into the immutable `fission-analysis-db` snapshot. Do not add new parallel program-fact maps to `fission-pcode`, CLI, or UI layers.
-10. **Measurement-only quality claims (hard rule):** Decompiler quality claims — semantic **or** readability/pseudocode — are valid **only** when backed by **measured** benchmark/decompilation evidence on real corpus binaries (or an explicit focused row from that corpus). Synthetic unit tests, hand-written IR fixtures, and “common O0 shape” intuition may land as **mechanical** code + regression tests, but **must not** be described as quality improvement, readability wins, or release-note quality gains without a before/after measurement. The benchmark is FreshBench ([`docs/BENCHMARK_FRESHBENCH.md`](docs/BENCHMARK_FRESHBENCH.md), [ADR 0019](docs/adr/0019-freshbench-is-the-benchmark.md)), measured on the **whole M1 corpus** (`freshbench sweep run`); a `--builds`/`--only` slice is only the quick pre-check. Estimates, assumed patterns, and nextest-only green are not quality evidence. **A benchmark measures similarity to the source, not correctness** (ADR 0019, carrying over ADR 0018). It is reported for every output-changing PR, but a claim that output became *correct* needs correctness evidence: native replay, `fission_cli verify --tier ground-truth`, manuals, DWARF/PDB, call sites counted by instruction address, or the raw diff. A fix that makes wrong output right may land with a worse score when the PR shows that evidence and explains the regression.
-
-## Post-Audit Stabilization Workflow (Fission 1.0)
-
-The eleven-perspective audit is complete; its findings are not automatically
-reproduced or fixed. The development priority is now implementation,
-verification, and stabilization, coordinated by
-[#1293](https://github.com/fission-systems/Fission/issues/1293). Keep the
-architecture/ADR ownership in #1168 and the release go/no-go criteria in
-#1121. Do not treat this workflow as a new release gate replacing either one.
-
-### Priorities and scope
-
-- Correctness before Performance.
-- Evidence before Assumption.
-- Measurement before Optimization.
-- Isolation before Parallelization.
-- Validation before Publication.
-- Explicit Unknown before False Certainty.
-
-Prioritize reproduced false proofs, semantic corruption, evidence fabrication,
-data loss, hangs, and unbounded resource retention within supported workflows.
-Select work by risk and dependency, not issue number or closure count. Resolve
-soundness and essential reliability prerequisites before promoting dependent
-optimizations, experiments, or platform capabilities. Independent fixes can
-proceed in parallel. Defer unrelated feature expansion; keep explicitly approved
-research experiments isolated from the default production pipeline. Preserve
-the CLI-only, Rust-native, agent-first ownership boundaries.
-
-### Implementation and validation loop
-
-For each implementation task:
-
-1. **Inspect and scope.** Read the linked issue, current code, nearest child
-   AGENTS, and related ADRs. Check whether the finding still applies and whether
-   another change already addresses it. Record the base revision, canonical
-   owner, affected contracts, and relevant prerequisite issues.
-2. **Reproduce.** Capture the failing behavior with a minimal, deterministic
-   reproducer or failing regression test where feasible. For preventive work
-   or non-reproducible findings, state the evidence and limitation explicitly.
-   Do not invent a failure or mark an unconfirmed finding as reproduced.
-3. **Explain.** State the root cause, violated invariant, supported scope,
-   and expected failure behavior before editing production code.
-4. **Implement.** Fix at the canonical owner with the smallest coherent change.
-   Avoid unrelated refactors and duplicate state, preserve compatibility and
-   existing safeguards, and make partial/unsupported/cancelled outcomes explicit.
-5. **Verify independently.** Choose an oracle appropriate to the changed
-   contract (specification, native execution, independent reference model,
-   property/metamorphic test, or checked witness). Where applicable include
-   negative controls and ensure shared lifter/solver assumptions do not create
-   circular proof. A timeout, unsupported operation, or incomplete exploration
-   is not proof of equivalence.
-6. **Regress and measure.** Run the relevant crate and integration checks,
-   fault-injection tests for lifecycle changes, and the existing benchmark
-   gates when required. Performance changes require reproducible before/after
-   measurements on comparable configurations. The Decompiler Quality Loop,
-   full-corpus FreshBench requirement, AI Overfit Firewall and CI/release gates
-   below remain in force.
-7. **Submit for review.** Link the issue and report the invariant, reproducer,
-   implementation scope, commands and actual results, remaining limitations,
-   and any observed regressions. Identify checks not run and why; do not
-   represent pending CI or unmeasured results as passed. Do not merge solely
-   because an AI-generated patch compiles.
-8. **Close only with evidence.** After the fix is merged and the applicable
-   acceptance criteria are verified, record the commit and validation evidence
-   on the issue. If a blocker remains, retain explicit partial status; do not
-   close the umbrella roadmap merely because this workflow has been adopted.
-
-The success criterion is a trustworthy, reproducible, bounded analysis core,
-not LOC, commit count, feature count, issue count, or benchmark rank alone.
-
-## Anti-Patterns
-
-- Do not patch semantic gaps only in printer/UI output.
-- Do not add one-off binary-specific shortcuts without invariant-based guards.
-- Do not duplicate the same metric definition across pcode and benchmark scripts.
-- Do not treat `fission-cli` as a semantic repair layer.
-- Do not treat benchmark/reporting scripts as semantic repair layers.
-- Do not bypass `PathConfig`, `PATHS`, `resource_roots`, or related helpers by embedding `utils` directly in implementation logic.
-- Do not link against, shell out to, bind to, or otherwise depend on `vendor` code in production paths.
-- Do not claim success from one targeted test if crate-level regression remains.
-- Do not grow parallel x86-32 / x64 / ARM copies of the same materialize, loop-carried, join, or short-circuit rule; restate once as a common invariant and supply ISA data only through models (cspec/CC/SLEIGH).
-- **Do not invent presentation/structuring “quality” passes from synthetic shapes alone** (e.g. hand-built `while`→`for` IR) and call the work a decompiler improvement. Without a measured motivating row (or multi-row sample) and a remeasured after, report only “mechanical change / test coverage.”
-- **Do not use unit-test green as a substitute for benchmark measurement** when stating that pseudocode became more readable or more correct.
-
-## Build / Test Commands
-
-```bash
-# CLI
-cargo build -p fission-cli --release
-
-# Common decompiler validation
-cargo nextest run -p fission-pcode
-cargo check -p fission-pcode
-cargo check -p fission-decompiler
-
-# FreshBench (see docs/BENCHMARK_FRESHBENCH.md): a slice is the quick pre-check,
-# the full M1 run is what quality claims cite
-freshbench sweep run <m1> --cli target/release/fission_cli --repo "$PWD" --label <name> --builds gcc-O2
-freshbench sweep run <m1> --cli target/release/fission_cli --repo "$PWD" --label <name>
-
-# Formatting -- CI runs exactly this
-cargo fmt --all --check
-
-# Before pushing: CI Fast Gate checks for your commits, via CI's own scripts (--fast, --full, --release)
-cargo xtask preflight
-
-# Disk nearly full: list stale target*/ dirs and merged/closed worktrees (read-only; --apply removes)
-cargo xtask cleanup
-
-# A heavy cargo command on a GitHub-hosted runner instead of this machine
-# (working tree pushed as a temporary remote/<sha> branch; output and exit status come back)
-cargo xtask remote nextest run -p fission-pcode
-cargo xtask remote --os windows -- check -p fission-cli
-```
-
-The workspace is fully rustfmt-clean and CI enforces it across every file, so
-run `cargo fmt --all` and commit the result with your change. Two things to
-avoid: do not run `cargo fmt --all` as a separate sweep on top of unrelated
-work (it used to surface three hundred files at once, which is why the debt
-was paid off in one commit -- see `.git-blame-ignore-revs`), and do not format
-by invoking `rustfmt` on a single file, which follows `mod` declarations into
-submodules and rewrites files you never touched.
-
-## Workflow Bias
-
-- Use `cargo nextest run` as the default local Rust test runner. Use `cargo test` only when checking doctests, harness-specific behavior, or when nextest is unavailable.
-- For NIR/structuring changes: targeted nextest filter → `cargo nextest run -p fission-pcode` → `cargo check -p fission-pcode`.
-- For orchestration / Rust-Sleigh glue: also `cargo check -p fission-decompiler` (and the CLI as needed).
-- For resource path / bundle resolution changes: `cargo nextest run -p fission-core` and smoke `fission_cli resources status`.
-- If benchmark/reporting changes: validate with a FreshBench run (a slice, then the full M1 corpus); runs live under `runs/<label>/` where `freshbench sweep run` was started, not in the repository.
-- Use `.github/workflows/ci.yml` and `ci-heavy.yml` as CI source of truth.
-- Release gate policy: [`docs/CI_RELEASE_GATES.md`](docs/CI_RELEASE_GATES.md) (L0 Fast / L1 Heavy / L2 Release E2E / L3 CD).
-- Ship Git **release tags** via `.github/workflows/release-tag.yml` (`Release Tag (CI green)`). It requires successful **ci.yml main push** and **ci-heavy scheduled or dispatched** runs on the exact candidate SHA, then runs **release-e2e** and builds and smoke-tests the archives through **cd.yml**. It publishes those verified artifacts after creating the tag. Do not auto-tag every `main` push.
-
-## Decompiler Quality Loop
-
-Use this loop for source-semantic or pseudocode-quality work, especially when a concrete row/function motivated the change.
-
-### Measurement-only gate (non-negotiable)
-
-**Quality claims require measurement. Unit tests alone never prove quality.**
-
-| Allowed as | Requires |
+| Task | Location |
 |---|---|
-| Mechanical change (code + synthetic invariant tests) | nextest / crate checks; **no** “quality improved” language |
-| Correctness claim (output was wrong, now right) | Correctness evidence ([ADR 0019](docs/adr/0019-freshbench-is-the-benchmark.md)): native replay, `verify --tier ground-truth`, manual, DWARF/PDB, call-site counts by instruction address, raw before/after hunks; **plus** the full M1 run reported as-is. A score regression is explained, not a veto |
-| Semantic quality claim | Anchored row(s) for the motivation (a FreshBench row `<build>/<project>/<binary>` at an address, a `verify` divergence, or a native replay mismatch), then a **full M1 run** before/after: output-hash `sweep diff` first, GED / type deltas on the rows whose output changed, total or mean distance next to the perfect count |
-| Readability / HIR presentation quality claim | Anchored real-binary decomp (or FreshBench row) before/after; not fixture-only |
-| Official ranking / release claim | FreshBench's published results for a tagged build (never a local run as an official ranking) |
+| NIR structuring / canonicalization | `crates/fission-midend-structuring/`, `crates/fission-pcode/src/midend/structuring/` |
+| NIR telemetry contract | `NirBuildStats` in `crates/fission-midend-core/src/ir/build_stats.rs` (canonical; no parallel counters) |
+| HIR presentation / printer | `crates/fission-pcode/src/render/` (ADR 0011) |
+| Orchestration / Rust-Sleigh bridge | `crates/fission-decompiler/` |
+| CLI parsing/dispatch | `crates/fission-cli/src/cli/` (no semantic repair here) |
+| Loader facts / identity | `crates/fission-loader/src/loader/`, `.../identity/` |
+| Canonical program metadata | `crates/fission-analysis-db/` (ADR 0010; read-only downstream; no new parallel fact maps elsewhere) |
+| Static facts | `crates/fission-static/src/analysis/` (`decomp/` has `FactStore`) |
+| ABI / register model | `crates/fission-cspec/` |
+| Semantic verification | `fission_cli verify` (`crates/fission-dir/`); CI gate `scripts/ci/verify_gate.py` with `.github/verify-gate/{manifest,baseline}.txt` |
+| Benchmark | FreshBench ([fission-systems/freshbench](https://github.com/fission-systems/freshbench), `docs/BENCHMARK_FRESHBENCH.md`); `benchmark/patch_validation_pool/` is go/stop evidence only |
 
-**Order of work (always):**
-
-1. **Observe** on a real binary/row (a FreshBench row, or `fission_cli decomp` on a real binary).
-2. **Record baseline** (scores, gotos, line size, fail category, snippet).
-3. **Generalize** to an invariant (no function/address special cases).
-4. **Implement** at the canonical owner.
-5. **Remeasure** the same path with caches disabled.
-6. **Report** “quality improved” only with evidence: correctness evidence for a correctness fix, a measured move for a similarity claim; otherwise “landed mechanical / tests only.” Benchmark numbers are reported either way, never as the proof of correctness.
-
-If there is no measured baseline, **do not start a “quality” implementation**. Optionally land a pure refactor or test harness, but label it non-quality.
-
-Applies to **NIR, HIR presentation, structuring, normalize, materialize, SLEIGH, and printer** surfaces. Printer/UI still must not be the semantic owner; measurement still applies if readability is claimed.
-
-### Mandatory FreshBench measurement
-
-Quality claims are measured on the **whole** FreshBench M1 corpus (285,875
-rows: x86-64, i686, AArch64 and ARMv7, GCC and Clang, six optimization levels)
-against a **local** Fission build, not on a slice and not with `fission_cli`
-one-shots or unit tests. Full procedure:
-[`docs/BENCHMARK_FRESHBENCH.md`](docs/BENCHMARK_FRESHBENCH.md).
+## Commands
 
 ```bash
-cargo build -p fission-cli --release
-# quick pre-check (minutes): one or two builds
-freshbench sweep run <m1> --cli target/release/fission_cli --repo "$PWD" --label after-slice --builds gcc-O2
-# the measurement a claim cites: every row of M1
-freshbench sweep run <m1> --cli target/release/fission_cli --repo "$PWD" --label after
+cargo build -p fission-cli --release            # CI/release profile: fat LTO, slow
+cargo build --profile quick-release -p fission-cli   # fast dev loop, still -O3 runtime
+cargo nextest run -p fission-pcode <filter>     # default runner; nextest has fail-fast=true
+cargo test --doc -p <crate>                     # doctests are NOT run by nextest
+cargo check -p fission-pcode && cargo check -p fission-decompiler
+cargo fmt --all --check                         # CI-enforced; run `cargo fmt --all` with your change
+cargo clippy -p <crate> --locked -- -D warnings -A clippy::style -A clippy::complexity
+cargo xtask preflight                           # CI Fast Gate checks for your commits (--fast/--full/--release)
+cargo xtask cleanup                             # list stale target*/ dirs and merged worktrees (--apply removes)
+cargo xtask remote nextest run -p fission-pcode # run a heavy cargo command on a GitHub runner
+```
+
+- Never run `cargo fmt --all` as a separate sweep on unrelated work, and never `rustfmt` a single file (it follows `mod` into submodules).
+- Binaries are `fission_cli`, `fission_preview_worker`, `fission_nir_worker`. Build once, then measure; do not rebuild a binary while a run uses it.
+- Optional-feature suites CI runs: `fission-dynamic --features interactive_runtime`, `fission-script --features emulator`, `fission-emulator --features softfloat` (check), `fission-cli --no-default-features` (check).
+- For resource-path changes: `cargo nextest run -p fission-core` and smoke `fission_cli resources status`. For CLI: `cargo test -p fission-cli` plus manual `info`/`list`/`disasm`/`decomp --addr`/`inventory`/`resources status`.
+- Typical order for NIR/structuring work: targeted nextest filter -> `cargo nextest run -p fission-pcode` (plus the touched `fission-midend-*` crate) -> `cargo check`.
+- The dev Mac is shared (14 cores / 24 GB; `jobs = 4` and `NEXTEST_TEST_THREADS=4` are set machine-wide). Long runs (mutants, sweeps, exhaustive checks) go to the Azure VM or `cargo xtask remote`; see the `shared-machine` skill.
+
+## CI gates that bite (`.github/workflows/ci.yml`; policy in `docs/CI_RELEASE_GATES.md`)
+
+- **Pass-Gate Lint** (`scripts/check/pass_gate_patterns.sh`) greps the NIR pipeline for `func_name ==`, `func_name.contains`, `addr == 0x..`; any hit fails. `MAX_STRUCTURING_PASSES` must stay declared in `crates/fission-pcode/src/midend/pass/manager.rs`.
+- **Owner boundaries** (`scripts/check/owner_boundaries.sh`): render must not import midend normalize/structuring; builder/normalize/structuring must not call `apply_hir_presentation`.
+- **Targeted tests** (`scripts/ci/targeted_test_gate.sh`): a PR touching `.rs` under `fission-pcode/src/{midend,render}` or `fission-midend-{core,normalize,structuring}` must add a test (a `#[test]` hunk or a tests-path file).
+- **Verify gate**: a new `diverged` result not in `.github/verify-gate/baseline.txt` fails, and so does a baseline line that no longer reproduces; a fix removes its line in the same PR.
+- Local audits: `python3 scripts/test/no_benchmark_fixture_refs_in_crates.py`, `scripts/audit/{benchmark_smell_scan,ai_prompt_leak_scan,nir_boundary_scan,metric_gaming_scan}.py`.
+- Release tags only via `release-tag.yml` (needs ci.yml main push + ci-heavy green on the exact SHA, then release-e2e and cd.yml smoke); never auto-tag `main`.
+- Branch from `main`, update a branch by merging `origin/main` (never rebase or force-push), and stage only intended hunks (the worktree is usually dirty).
+
+## Core rules
+
+1. Fix behavior at the canonical owner, never in printer/CLI/benchmark scripts.
+2. Prefer CFG / dominance / postdominance / SCC / def-use / ABI-slot facts over lexical or binary-specific shortcuts. No function-name, address, binary-path, corpus-row, or compiler-tuple branches.
+3. ISA-agnostic (ADR 0009): optimize measurement on x86/x86-64 but implement register/loop/join/return/cmov logic once as shared invariants; ISA differences go in cspec / register namer / CC tables / SLEIGH. Do not copy x86-32/x64/ARM variants of one rule.
+4. Typed contracts only; deterministic output wherever it feeds snapshots, metrics or benchmarks.
+5. Default to extending an existing owner/pass and shared helpers (loop-carried update, same-block forward branch, return-join live-in, unconditional-copy merge) over new end-of-pipeline passes. Zero new production dependencies (replace existing ones where practical); no C++ bindings.
+6. Large refactors are fine if they tighten ownership.
+
+## NIR vs HIR (ADR 0015: one output surface)
+
+NIR is internal, must be semantically identical to source, owns the structuring choice. HIR (post-presentation) is the only output (`code`); it may favor readability only under ADR 0011 (same effect count/order, clone-only polish, structural firewall).
+
+## Correctness first, then measurement (hard rule)
+
+- **Semantic equivalence is the primary target** (ADR 0018, ADR 0021): `fission_cli verify` Equivalent/Diverged decides. A goto is not a failure; do not call a goto increase a regression unless `verify` moves. Report checked runs next to every verdict (an "equivalent" on 2 of 64 runs is thin).
+- **Neither a benchmark nor Ghidra is a correctness oracle** (ADR 0019, ADR 0017). Correctness evidence is native execution (Fission's emulator, never the host), `verify --tier ground-truth`, architecture manuals, DWARF/PDB, call sites counted by instruction address, or the raw before/after hunks. Upstream SLEIGH specs can be wrong; fix them as `utils/sleigh-specs/README.md` records.
+- Unit tests, hand-built IR fixtures and "common O0 shape" intuition are **mechanical** evidence only. Do not say "quality/readability improved" without a before/after measurement; no measured baseline -> no quality implementation; ship as labeled mechanical/test-only work.
+- A test must fail without its fix: break the fix, watch the test fail for the stated reason, restore.
+
+### Decompiler Quality Loop
+
+Order: observe on a real row (a FreshBench row `<build>/<project>/<binary>` at an address, a `verify` divergence, or a real-binary `decomp`) -> record baseline -> generalize to an invariant -> implement at the owner -> remeasure the same path -> report.
+
+```bash
+freshbench sweep run <m1> --cli target/release/fission_cli --repo "$PWD" --label after --builds gcc-O2  # quick pre-check
+freshbench sweep run <m1> --cli target/release/fission_cli --repo "$PWD" --label after                 # what a claim cites
 freshbench sweep diff runs/before runs/after
-freshbench sweep report runs/after
 ```
 
-- A slice is the quick pre-check, not evidence: a claim cites the full M1 run.
-- Compare **output hashes before scores** (`sweep diff`); a score delta on a
-  row whose text did not change is scorer noise.
-- Report **total or mean distance next to the perfect count**; the count alone
-  has ranked a regression as a win. Report failures, and CPU time next to wall
-  time.
-- Build once, then measure; do not rebuild `fission_cli` while a run is in flight.
+- A similarity claim cites the **whole M1 corpus** (285,875 rows), not a slice. Compare output hashes (`sweep diff`) before scores; report total or mean distance next to the perfect count, failures, and CPU next to wall time. A correctness fix may land with a worse score when the PR shows the correctness evidence and explains the drop.
+- Local runs are never official rankings; FreshBench publishes them.
+- Before production code for builder/materialize/normalize/structuring/type/HIR-readability quality work, fill `docs/templates/DECOMPILER_CHANGE_PROPOSAL.md` (ADR 0006): measured row anchor, owner proof, invariant proof, validation matrix.
+- **Fitting the metric**: GED prices node count/degree only, so merging blocks, ternary-izing `if/else`, or duplicating code to avoid joins scores well and can read worse. Test: state why the output is better without mentioning the metric; if you cannot, it is metric-fitting.
+- Act only on shapes repeating in >=3 functions across 2 programs and mixed opt levels. The patch-validation pool is go/stop only, never a tuning target.
+- **AI overfit firewall** (ADR 0007): when asking another model for help, send only the structural failure pattern, owner evidence, invariant candidates, forbidden shortcuts and validation matrix. Redact function names, addresses, binary paths, row ids, compiler tuples; use `docs/templates/AI_DECOMPILER_REVIEW_PROMPT.md`.
 
-Never promote local runs to an official ranking; FreshBench publishes the
-rankings. The docker multi-decompiler loop
-([`docs/BENCHMARK_DOCKER.md`](docs/BENCHMARK_DOCKER.md)) is retired.
+## Stabilization workflow (#1293)
 
-## AI Overfit Firewall
+Correctness before performance, evidence before assumption, measurement before optimization, explicit unknown before false certainty. Prioritize reproduced false proofs, semantic corruption, evidence fabrication, data loss, hangs and unbounded resource use. Per task: inspect and scope (is the finding still real?) -> reproduce deterministically (or say it could not be) -> state the root cause and violated invariant -> fix at the owner -> verify with an independent oracle and a negative control (a timeout or unsupported op is not proof) -> regress and measure -> submit with commands, actual results, and checks not run -> close the issue only with merged evidence. Architecture/ADR ownership stays in #1168 and release go/no-go in #1121.
 
-AI-assisted decompiler quality work must not leak benchmark identity into the
-proposal prompt. When asking another model for review or implementation ideas,
-describe only the structural failure pattern, owner evidence, invariant
-candidates, forbidden shortcuts, and validation matrix. Redact function names,
-addresses, binary paths, corpus row ids, and compiler tuples unless the prompt is
-strictly local and will not be used for implementation advice.
-
-Use [`docs/templates/AI_DECOMPILER_REVIEW_PROMPT.md`](docs/templates/AI_DECOMPILER_REVIEW_PROMPT.md)
-for external or cross-model review prompts. The template exists to keep prompts
-about invariants, not benchmark rows. Ghidra may be cited as a cleanroom
-reference for algorithms and edge cases, never as proof of correctness
-([ADR 0017](docs/adr/0017-ghidra-is-not-an-oracle.md)), and do not ask models to reproduce Ghidra-specific
-output style or known readability artifacts such as side effects hidden inside
-conditions.
-
-Do not repeatedly tune against dev/holdout corpus results. A semantic quality
-claim needs either an unseen patch-validation-pool signal or a synthetic
-invariant test in addition to the focused motivating row. Patch validation pool
-results are go/stop regression evidence only; they must not be promoted into
-dashboard rankings or used as a new tuning target.
-
-This firewall is an architecture contract before it is a CI rule. Static scans
-can audit for leaks, but the required gate is that any AI suggestion or benchmark
-observation must be restated as an owner-native invariant in the canonical
-semantic layer before production code changes.
-
-### Fitting the metric instead of the row
-
-The Pass-Gate Lint catches the crude form -- a `func_name ==` or an
-`addr == 0x...` in the pipeline -- and that is the only form it can catch. The
-form that has actually cost this project is different and passes every static
-scan, because it contains no benchmark identity at all: **optimising a metric
-along an axis the metric cannot see.**
-
-It has happened once already. Goto density scored a structuring that replaced
-38 transfers with 2,743 short-circuit operators as a clean win, because the
-counter could not see that `&&` is a branch. Nothing about that change named a
-row. See `structuring_quality`'s module docs, where every axis is there because
-some driver scored an improvement while emitting something worse.
-
-The same shape is available on structure distance. Graph edit
-distance prices node count and degree and *nothing else* -- statement content
-costs zero -- so merging basic blocks, replacing every `if`/`else` with a
-ternary, or duplicating code to avoid a join all improve the score and can
-make the output worse.
-
-**The test, applied to every quality change:**
-
-> State why the new output is better without mentioning the metric. If the
-> sentence cannot be written, the change is fitting the metric, not fixing a
-> defect.
-
-Two worked examples. *"The old output returned an indeterminate value on a
-path that does not exist"* passes and needs no benchmark to be true.
-*"This emits fewer basic blocks"* fails -- fewer than what, and better for
-whom?
-
-### Row-driven investigation without row fitting
-
-Reading individual benchmark rows to find defects is correct and encouraged;
-the risk is stopping at the row. When investigating a bucket of near-miss
-functions:
-
-1. **Act only on a shape that repeats** -- at minimum three functions across
-   two different programs, and not all at the same optimisation level. One
-   function exhibiting something is a note in the proposal, not a change.
-2. **Justify without the metric**, per the test above.
-3. **Measure on a split the benchmark does not score.**
-   `~/fission-benchmark/corpus/scale` carries published source CFGs for 64,231
-   functions that are not the scored sample-set, which makes fitting the
-   scored rows structurally impossible rather than merely discouraged. Note
-   its own bias, though: it is `-O0` with symbols, so a shape visible only
-   there is a different overfit -- hence the mixed-optimisation requirement in
-   rule 1.
-
-### Pre-implementation gate
-
-Before adding production code for builder, materialize, normalize, structuring, type/data recovery, **or HIR presentation readability** fixes intended as quality work, fill out [`docs/templates/DECOMPILER_CHANGE_PROPOSAL.md`](docs/templates/DECOMPILER_CHANGE_PROPOSAL.md) as required by [`docs/adr/0006-decompiler-quality-change-gate.md`](docs/adr/0006-decompiler-quality-change-gate.md). The proposal must show **measured** row anchor, owner proof, invariant proof, and validation matrix before implementation starts. **No row measurement → no quality implementation.**
-
-Default to extending the existing owner/pass. Add a new pass, helper, or metric only when the proposal shows that no existing owner covers the invariant. Do not claim success from a targeted test alone; crate-level tests, focused row rerun, and FreshBench regression checks are part of the quality claim.
-
-1. **Anchor the row (measured):** record the source file, binary, address, function name, current behavior status, case pass count, semantic/static scores, top missing/extra features, and a short pseudocode/goto baseline. Synthetic IR alone is not an anchor.
-2. **Find the owner:** prove whether the bug belongs to SLEIGH/raw p-code, NIR materialization, type recovery, structuring, cleanup, HIR presentation, printer, or benchmark scripts. Fix behavior at that owner (not printer-only semantic patches).
-3. **Add focused coverage:** add or update the smallest targeted Rust/Python test that captures the invariant. Synthetic tests are necessary but not sufficient for decompiler-quality claims.
-4. **Make the scoped change:** keep production changes invariant-based, not function/address/sample-specific. Do not add runtime/build dependencies on `vendor/` reference tools.
-5. **Run local checks:** run the targeted test first, then the relevant crate checks/builds from the Build/Test section. If a known unrelated test is already failing, call it out explicitly.
-6. **Run the focused benchmark / real decomp:** rerun the exact FreshBench row (`fission_cli decomp` on its stripped binary at the address, or a `sweep run --only` slice) or the same PE/function decomp with no stale decompilation or behavior cache. Compare behavior status, case progress, stdout/stderr, line/byte size, static feature gaps, and readability proxies (e.g. goto count) as applicable.
-7. **Check regressions:** after a focused improvement, run the broader FreshBench measurement (the full M1 run, `sweep diff` against the baseline). Existing perfect rows must not regress, and total distance and type scores should not get worse without an explicit tradeoff. A correctness fix is such a tradeoff: when making the output right costs score, say what the output now prints and why the source-shaped score dropped ([ADR 0019](docs/adr/0019-freshbench-is-the-benchmark.md)).
-8. **Report both bars:** distinguish “mechanically changed” from “quality improved.” A merged test-only, telemetry-only, or fixture-only presentation change is **not** a quality fix unless the measured row (or agreed multi-row sample) moves.
-
-## Regression-Prevention Workflow Prompt
-
-Use this prompt as the standing operating model for decompiler-quality cycles:
-
-```text
-Current priority order:
-
-1. x86 / x86-64 decompilation correctness and readable pseudocode quality.
-   SLEIGH lift coverage is now good enough that day-to-day quality work should focus on source-semantic correctness and human-readable pseudocode for x86/x86-64 sample binaries.
-   The goal is not only mechanically correct p-code/NIR, but final output that reads like useful C pseudocode.
-
-   Focus areas:
-   - control-flow recovery
-   - if / else / switch / loop / break / continue structuring
-   - pointer, array, struct, and field-access expressions
-   - calling convention, parameter, and local-variable recovery
-   - removal of unnecessary temporaries
-   - C-friendly recovery of pointer arithmetic into array/index/field forms
-   - return-value, accumulator, and loop-induction-variable cleanup
-   - function-level pseudocode readability compared with Ghidra
-
-2. Type and data abstraction.
-   Improve struct, pointer, array, field access, calling convention, parameter, and local recovery at the NIR/HIR semantic layer, not by output-only substitution.
-
-3. Large and hard function structuring.
-   Improve small sample functions first, then extend to complex x86/x86-64 functions using CFG, dominance, post-dominance, SCC, dataflow, and fixed-point analysis.
-
-4. Maintain SLEIGH lift correctness and prevent regressions.
-   Do not add manual mappings in the SLEIGH engine. Keep `.sla` ConstructTpl execution as the success source, and do not grow legacy token cursor, BoundOperand fallback, or compatibility-classifier debt.
-   When SLEIGH changes are necessary, validate row-level raw p-code parity first, then the canonical gate, then benchmarks.
-   Parity means against Fission's previous output; each intended difference needs native-execution or architecture-manual evidence.
-   Upstream Ghidra specs can be wrong (AArch64 FCVT/FRINT, #834/#838); fix them as `utils/sleigh-specs/README.md` records ([ADR 0017](docs/adr/0017-ghidra-is-not-an-oracle.md)).
-
-5. FID/name recovery.
-   Gradually improve packed `.fidb`, exact hash inputs, and program seeker coverage relative to Ghidra Function ID / signature / symbol ecosystems.
-
-6. Architecture and file-format breadth.
-   Expand to ARM, MIPS, PPC, ELF, and Mach-O advanced cases only after x86/x86-64 quality is strong enough.
-
-Required principles:
-
-1. Improve sample binary quality before real-world binary breadth.
-2. Treat Ghidra as a cleanroom reference for algorithms, invariants, and edge cases, not as a correctness oracle: Fission lifts from Ghidra's SLEIGH specs, so their errors make both tools agree on the wrong answer. Correctness comes from native execution, architecture manuals, and source-level ground truth ([ADR 0017](docs/adr/0017-ghidra-is-not-an-oracle.md)).
-3. Default to zero new production dependencies.
-4. Prefer CFG, dominance, dataflow, fixed-point, and constraint-based reasoning over brittle pattern matching or temporary heuristics.
-5. Avoid overfitting to one ISA/compiler, while keeping x86/x86-64 as the current optimization target.
-   **Optimization target is not rule language:** motivate on m32/x64 rows, implement CFG/register/ABI-slot invariants that another ISA can reuse (ADR 0009).
-6. Consider Rust libraries only when a confirmed long-term bottleneck cannot be solved internally. Do not add C++ bindings.
-7. Prefer long-term maintainability and generalizable architecture over short-term output patches.
-8. Make proposals and implementations valid across multiple future quality cycles, with explicit observability and verification.
-9. Do not use estimates as evidence. Base claims on measured, reproducible data only (Core Rule 10).
-10. The final success criterion is actual improvement in FreshBench measurements — never synthetic fixtures alone.
-11. If a change was not motivated by a measured row, do not implement it as a “quality” pass; either measure first or ship it as non-quality mechanical work without quality claims.
-11. Prefer extending shared helpers (loop-carried update, same-block forward branch, return-join live-in, unconditional-copy merge) over new end-of-pipeline passes or ISA-local cleanups.
-
-Resource rules:
-
-- `utils` contains reusable Fission resources, type information, signatures, and benchmark support data.
-- Prefer existing resource loaders, `PathConfig`, `PATHS`, and resource-root mechanisms over hardcoded paths or duplicate implementations.
-- Use `utils` only when it supports a maintainable semantic-layer design, not as a workaround.
-- `vendor` and especially `vendor/ghidra/ghidra-Ghidra_12.0.4_build` are reference-only sources.
-- Do not add runtime/build dependencies on vendor code, do not copy implementations, and do not add C++ bindings.
-
-Regression-prevention workflow:
-
-1. Start from a concrete FreshBench row or small sample function.
-2. Record baseline behavior, case pass count, semantic/static score, stdout/stderr, line/byte size, and top feature gaps.
-3. Diagnose the canonical owner before editing: SLEIGH/raw p-code, NIR materialization, type/data recovery, structuring, cleanup, printer, or benchmark scripts.
-4. Make the smallest invariant-based production change at that owner.
-5. Add targeted coverage for the invariant before or with the fix.
-6. Run the targeted test, relevant crate checks/tests, and release CLI build when benchmark validation needs it.
-7. Run the focused FreshBench measurement (a slice containing the row) for semantic changes.
-8. Compare against the baseline and inspect candidate artifacts, not just aggregate scores.
-9. Run the broader FreshBench regression check (the full M1 run) after focused improvement.
-10. Report whether quality improved, stayed unchanged, or regressed. Separate test/telemetry changes from semantic fixes.
-11. Commit and push intermittently only from `main`, and stage only intended hunks in a dirty worktree.
-```
-
-## References
-
-- `docs/architecture/ARCHITECTURE.md`
-- `docs/adr/` — architectural decisions (ADR index lives alongside numbered entries)
-- [Build and locate the CLI](docs/CLI.md#build-and-locate)
-- `README.md`
-- `.github/workflows/ci.yml`
-- `.github/workflows/ci-heavy.yml`
-- `.github/workflows/release-tag.yml`
-
-## NIR vs HIR Policy
-There is one output surface ([`docs/adr/0015-single-output-surface.md`](docs/adr/0015-single-output-surface.md)).
-1. **NIR (Normalized Intermediate Representation)**: the internal representation. Must be 100% semantically identical to the source; owns semantics and the structuring choice (selected on `SelectionAxis::NodeEstimate`). It is no longer a printed surface.
-2. **HIR (High-level Intermediate Representation)**: the tree after presentation, and the only output (`code`). It may prioritize readability and C-friendly structure, but only under the presentation contract: same evaluation count/order for effects, clone-only polish, structural firewall. See [`docs/adr/0011-hir-presentation-contract.md`](docs/adr/0011-hir-presentation-contract.md) and `crates/fission-pcode/src/render/AGENTS.md`. Because this text is what gets scored, report total distance next to the perfect count when making quality claims.
+Priority: x86/x86-64 source-semantic correctness and readable pseudocode > type/data recovery > hard-function structuring > SLEIGH lift regressions (raw p-code parity against Fission's previous output first, each intended difference backed by native execution or a manual, then the canonical gate, then benchmarks) > FID/name recovery > other ISAs/formats.

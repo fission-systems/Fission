@@ -98,3 +98,20 @@ fn ground_truth_reports_its_run_accounting() {
     assert!(gt["native_admissible_divergences"].is_u64(), "{gt}");
     assert_eq!(body["seed"], 11);
 }
+
+/// `--cross-check-oracle` runs the lifted `pick` on the emulator and on the
+/// independent tiny p-code interpreter and reports that they agreed, on
+/// runs it counts, comparing more than the return register.
+#[test]
+fn cross_check_oracle_reports_agreement_with_its_runs() {
+    let body = verify(&["--tier", "concrete", "--cross-check-oracle", "--runs", "8"]);
+    let oracle = &body["oracle_cross"];
+    assert_eq!(oracle["category"], "agreed", "{oracle}");
+    assert_eq!(oracle["planned_runs"], 8, "{oracle}");
+    assert!(oracle["agreed_runs"].as_u64().unwrap() > 0, "{oracle}");
+    assert_eq!(oracle["disagreed_runs"], 0, "{oracle}");
+    assert!(
+        oracle["compared_registers"].as_array().unwrap().len() > 8,
+        "{oracle}"
+    );
+}

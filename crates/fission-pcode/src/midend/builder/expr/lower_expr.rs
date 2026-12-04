@@ -1032,6 +1032,7 @@ impl<'a> PreviewBuilder<'a> {
         }
         const VARNODE_REDIRECT_DEPTH_CAP: u32 = 64;
         self.varnode_lowering_work += 1;
+        fission_core::work_budget::charge(fission_core::work_budget::WorkStage::NirBuild, 1);
         let work_limit = self.options.resource_limits.varnode_lowering_work;
         self.resource_usage
             .varnode_lowering_work

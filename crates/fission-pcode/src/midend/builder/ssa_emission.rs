@@ -1,6 +1,7 @@
 //! Emitted identities for complete scalar phi storage. Heritage owns the
 //! values; this plan owns only their names and placement of edge copies.
 use super::*;
+use fission_midend_core::ir::SSA_ENTRY_PREDECESSOR;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 /// Values reaching an operation input through the existing phi-copy graph.
@@ -708,6 +709,11 @@ impl<'a> PreviewBuilder<'a> {
                     .transported_phis
                     .contains(&copy.destination)
         }) {
+            // Virtual caller-edge initialization copies on block 0 have no
+            // CFG predecessor block on which edge copies can be emitted yet.
+            if copy.predecessor == SSA_ENTRY_PREDECESSOR {
+                reject!();
+            }
             let pred = copy.predecessor as usize;
             let Some(successors) = self.heritage_successors.get(pred) else {
                 reject!();
@@ -2733,5 +2739,87 @@ mod parallel_copy_property_tests {
                 schedule_parallel_copies(copies, |_| "unrelated_0".to_string())
             };
         assert!(verify_parallel_copy_schedule_with(&swap_case, &mut clobbering_temp).is_err());
+    }
+
+    #[test]
+    fn entry_loop_carried_storage_declines_ssa_emission_rather_than_dropping_caller_edge() {
+        let reg = |offset: u64, size: u32| Varnode {
+            space_id: REGISTER_SPACE_ID,
+            offset,
+            size,
+            is_constant: false,
+            constant_val: 0,
+        };
+        let uni = |offset: u64, size: u32| Varnode {
+            space_id: UNIQUE_SPACE_ID,
+            offset,
+            size,
+            is_constant: false,
+            constant_val: 0,
+        };
+        let pcode = PcodeFunction {
+            blocks: vec![
+                crate::pcode::PcodeBasicBlock {
+                    index: 0,
+                    start_address: 0x1000,
+                    successors: vec![0, 1],
+                    ops: vec![
+                        PcodeOp {
+                            seq_num: 0,
+                            opcode: PcodeOpcode::Copy,
+                            address: 0x1000,
+                            output: Some(uni(0x100, 4)),
+                            inputs: vec![reg(0x38, 4)], // EDI (SystemV param 0)
+                            asm_mnemonic: None,
+                        },
+                        PcodeOp {
+                            seq_num: 1,
+                            opcode: PcodeOpcode::IntAdd,
+                            address: 0x1004,
+                            output: Some(reg(0x38, 4)),
+                            inputs: vec![reg(0x38, 4), Varnode::constant(1, 4)],
+                            asm_mnemonic: None,
+                        },
+                        PcodeOp {
+                            seq_num: 2,
+                            opcode: PcodeOpcode::CBranch,
+                            address: 0x1008,
+                            output: None,
+                            inputs: vec![Varnode::constant(0x1000, 8), reg(0x30, 1)],
+                            asm_mnemonic: None,
+                        },
+                    ],
+                },
+                crate::pcode::PcodeBasicBlock {
+                    index: 1,
+                    start_address: 0x1010,
+                    successors: vec![],
+                    ops: vec![PcodeOp {
+                        seq_num: 0,
+                        opcode: PcodeOpcode::Return,
+                        address: 0x1010,
+                        output: None,
+                        inputs: vec![],
+                        asm_mnemonic: None,
+                    }],
+                },
+            ],
+        };
+        let options = MlilPreviewOptions {
+            is_64bit: true,
+            pointer_size: 8,
+            calling_convention: CallingConvention::SystemVAmd64,
+            ..MlilPreviewOptions::default()
+        };
+        let mut builder = PreviewBuilder::new(&pcode, &options, None);
+        builder.prepare_ssa_emission();
+        assert!(
+            !builder.ssa_emission.storages.contains(&SsaStorageKey {
+                space_id: REGISTER_SPACE_ID,
+                offset: 0x38,
+                size: 4,
+            }),
+            "entry-loop carried storage with SSA_ENTRY_PREDECESSOR copy must not be admitted to SSA emission"
+        );
     }
 }

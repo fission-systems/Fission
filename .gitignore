@@ -84,7 +84,11 @@ benchmark_results/
 # Local agent/tooling and benchmark workspace state
 /workspace/
 /.cursor/
-/.claude/
+/.claude/*
+# Project agents and skills for internal development are tracked; the rest
+# of .claude/ (worktrees, local settings) stays local.
+!/.claude/agents/
+!/.claude/skills/
 /.agent/
 /.sisyphus/
 /.venv-bench/

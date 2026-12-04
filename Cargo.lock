@@ -588,6 +588,7 @@ name = "fission-core"
 version = "0.6.0"
 dependencies = [
  "anyhow",
+ "fission-resources",
  "fission-util",
  "rkyv",
  "serde",
@@ -850,6 +851,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "fission-resources"
+version = "0.6.0"
+
+[[package]]
 name = "fission-script"
 version = "0.6.0"
 dependencies = [
@@ -879,6 +884,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "fission-slacomp"
+version = "0.6.0"
+dependencies = [
+ "fission-util",
+ "flate2",
+]
+
+[[package]]
 name = "fission-sleigh"
 version = "0.6.0"
 dependencies = [
@@ -887,6 +900,7 @@ dependencies = [
  "fission-core",
  "fission-loader",
  "fission-pcode-ir",
+ "fission-slacomp",
  "fission-static",
  "fission-util",
  "flate2",

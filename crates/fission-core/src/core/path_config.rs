@@ -52,16 +52,6 @@ const GDT_SEARCH_PREFIXES: &[&str] = &[
     "utils/signatures/typeinfo/win32/",
 ];
 
-/// Search directories for pattern signatures
-const PATTERN_SEARCH_DIRS: &[&str] = &[
-    "./signatures/patterns/",
-    "../signatures/patterns/",
-    "../../signatures/patterns/",
-    "./utils/signatures/patterns/",
-    "../utils/signatures/patterns/",
-    "../../utils/signatures/patterns/",
-];
-
 /// MSVC FID database filenames by version (x64)
 const MSVC_FID_FILES_X64: &[&str] = &[
     "vs2019_x64.fidbf",
@@ -262,6 +252,14 @@ fn workspace_die_mirror(workspace_root: &PathBuf) -> Option<PathBuf> {
     legacy.is_dir().then_some(legacy)
 }
 
+/// `signatures/<kind>` from the first installed bundle root that has it.
+fn installed_kind_dir(roots: &[PathBuf], kind: &str) -> Option<PathBuf> {
+    roots.iter().find_map(|root| {
+        let dir = crate::core::resource_roots::signatures_base_from_bundle_root(root)?.join(kind);
+        dir.is_dir().then_some(dir)
+    })
+}
+
 /// A relative search directory, only when no bundle resolved.
 fn legacy_dir(legacy: bool, candidates: &[&str]) -> Option<PathBuf> {
     legacy
@@ -302,10 +300,16 @@ impl PathConfig {
         // working directory, mixed two bundles under one `--resource-root`, and
         // let files beside an analysed sample stand in for the bundle's.
         let legacy = signatures_base.is_none();
+        // FID is not part of every bundle (ADR 0022): it is installed into a
+        // per-user bundle by scripts/install-resources.*. A resolved bundle
+        // without it falls back to an installed one, never to the cwd.
         let fid_dir = signatures_base
             .as_ref()
             .map(|base| base.join("fid"))
             .filter(|p| p.exists())
+            .or_else(|| {
+                installed_kind_dir(&crate::core::resource_roots::ambient_bundle_roots(), "fid")
+            })
             .or_else(|| legacy_dir(legacy, FID_SEARCH_DIRS));
 
         // Ghidra's Java-packed FID databases now live under `source/`, unshipped:
@@ -334,11 +338,13 @@ impl PathConfig {
             .filter(|p| p.exists())
             .or_else(|| legacy_dir(legacy, DIE_SEARCH_DIRS));
 
+        // Patterns are compiled into the binary (ADR 0022): a bundle's copy
+        // overrides them, and there is no working-directory search to fall
+        // back to (`ResourceProvider::pattern_file`).
         let patterns_dir = signatures_base
             .as_ref()
             .map(|base| base.join("patterns"))
-            .filter(|p| p.exists())
-            .or_else(|| legacy_dir(legacy, PATTERN_SEARCH_DIRS));
+            .filter(|p| p.exists());
 
         Self {
             utils_root,
@@ -1182,34 +1188,12 @@ impl PathConfig {
     // Pattern Signatures Resolution
     // ========================================================================
 
-    /// Get pattern signature file path
+    /// `filename` in the resolved bundle's `patterns/` directory, if the
+    /// bundle has one and it holds the file. The copy compiled into the
+    /// binary is the fallback, through `ResourceProvider::pattern_file`.
     pub fn get_pattern_file(&self, filename: &str) -> Option<PathBuf> {
-        if let Some(ref patterns_dir) = self.patterns_dir {
-            let path = patterns_dir.join(filename);
-            if path.exists() {
-                return Some(path);
-            }
-        }
-        Self::find_file_in_dirs(PATTERN_SEARCH_DIRS, filename)
-    }
-
-    /// Get all available pattern signature files
-    pub fn get_all_pattern_files(&self) -> Vec<PathBuf> {
-        let patterns_dir = match &self.patterns_dir {
-            Some(dir) => dir,
-            None => return Vec::new(),
-        };
-
-        std::fs::read_dir(patterns_dir)
-            .ok()
-            .map(|entries| {
-                entries
-                    .filter_map(|e| e.ok())
-                    .map(|e| e.path())
-                    .filter(|p| p.extension().is_some_and(|ext| ext == "json"))
-                    .collect()
-            })
-            .unwrap_or_default()
+        let path = self.patterns_dir.as_ref()?.join(filename);
+        path.is_file().then_some(path)
     }
 
     // ========================================================================
@@ -1307,6 +1291,31 @@ pub fn find_sla_dir() -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn an_installed_bundle_supplies_a_kind_in_root_order() {
+        let first = fission_util::tempdir::tempdir().unwrap();
+        let second = fission_util::tempdir::tempdir().unwrap();
+        std::fs::create_dir_all(first.path().join("signatures/typeinfo")).unwrap();
+        std::fs::create_dir_all(second.path().join("signatures/fid")).unwrap();
+        let roots = vec![
+            first.path().to_path_buf(),
+            PathBuf::from("/nonexistent/fission"),
+            second.path().to_path_buf(),
+        ];
+        assert_eq!(
+            installed_kind_dir(&roots, "fid"),
+            Some(second.path().join("signatures/fid")),
+            "the first root lacks fid, so the second one's is used"
+        );
+        assert_eq!(installed_kind_dir(&roots, "patterns"), None);
+        std::fs::create_dir_all(first.path().join("signatures/fid")).unwrap();
+        assert_eq!(
+            installed_kind_dir(&roots, "fid"),
+            Some(first.path().join("signatures/fid")),
+            "earlier roots win"
+        );
+    }
+
     use super::*;
 
     #[test]
@@ -1318,6 +1327,9 @@ mod tests {
 
     #[test]
     fn library_fid_paths_resolve_for_known_libraries() {
+        if crate::test_inputs::installed_fid_dir().is_none() {
+            return;
+        }
         let config = PathConfig::detect();
         for (name, expect_hit) in [
             ("OpenSSL", true),
@@ -1346,6 +1358,9 @@ mod tests {
     /// since it links a different C runtime (msvcrt/ucrt), not glibc.
     #[test]
     fn preferred_fid_paths_include_libc_for_gcc_but_not_mingw() {
+        if crate::test_inputs::installed_fid_dir().is_none() {
+            return;
+        }
         let config = PathConfig::detect();
 
         let gcc_paths = config.get_preferred_fid_paths(true, Some("ELF"), Some("gcc"), None);
@@ -1377,6 +1392,9 @@ mod tests {
     /// matching for them entirely before this fix).
     #[test]
     fn preferred_fid_paths_select_arm_databases_for_arm_processor() {
+        if crate::test_inputs::installed_fid_dir().is_none() {
+            return;
+        }
         let config = PathConfig::detect();
 
         let arm32_paths =

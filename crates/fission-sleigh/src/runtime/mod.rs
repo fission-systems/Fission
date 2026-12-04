@@ -303,6 +303,10 @@ pub struct RuntimeSleighFrontend {
     language: String,
     entry: EntrySpec,
     status: RuntimeFrontendStatus,
+    /// The registry's execution engine for `entry`, resolved once here: the
+    /// registry is immutable, and looking it up by entry id on every decode
+    /// cost a string-keyed map walk per instruction.
+    engine: Option<ExecutionEngineKey>,
     compiled: Option<std::sync::Arc<CompiledFrontend>>,
 }
 

@@ -1366,12 +1366,19 @@ impl Solver {
     // is a constant, return the concrete value immediately without invoking the
     // SAT backend (reference: angr solver.py `@concrete_path_*` decorators).
 
-    /// Check if the current path constraints + optional extra constraints are
-    /// satisfiable. On SAT, the model is populated.
+    /// Whether the current assertions plus `extra` were shown satisfiable. On
+    /// SAT, the model is populated.
+    ///
+    /// `false` covers both `Unsat` and `Unknown`, so it is not a proof that
+    /// the constraints are impossible: a caller that prunes, rejects or
+    /// concludes on `false` must call [`Self::check_sat_with_oracle`] and act
+    /// only on [`SatResult::Unsat`].
     pub fn satisfiable(&mut self, extra: &[SymExpr]) -> bool {
         self.satisfiable_with_oracle(extra, None)
     }
 
+    /// [`Self::satisfiable`] with a memory oracle; `false` is likewise not a
+    /// proof of unsatisfiability.
     pub fn satisfiable_with_oracle(
         &mut self,
         extra: &[SymExpr],

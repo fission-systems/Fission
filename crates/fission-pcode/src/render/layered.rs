@@ -25,6 +25,7 @@ use fission_signatures::{
     ApiSignature, SIGNATURE_RESOURCES, canonical_variadic_runtime_symbol,
     is_known_variadic_runtime_symbol, runtime_api_parameter_surface_type,
 };
+use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 pub(crate) fn render_hir_function_with_global_decls(
@@ -59,18 +60,20 @@ pub(crate) fn printed_hir_tree(hir: &HirFunction, options: &MlilPreviewOptions) 
     // Presentation must know which names are file-scope, or its
     // dead-assignment pass deletes stores to globals -- the write is the
     // observable effect even when this function never reads it back.
-    let mut global_names = options
-        .global_names
-        .values()
-        .filter(|name| is_c_identifier(name))
-        .cloned()
-        .collect::<HashSet<_>>();
-    // A symbol name this function also declares as a param or local is that
-    // binding, not the global it shadows.
-    global_names.retain(|name| {
-        !hir.params.iter().any(|binding| binding.name == *name)
-            && !hir.locals.iter().any(|binding| binding.name == *name)
-    });
+    // Scan the function AST first so we touch `options.global_names` in at
+    // most a single filtered pass instead of cloning every symbol in the binary.
+    let candidates = collect_candidate_global_var_names(hir, false);
+    let mut global_names = HashSet::new();
+    if !candidates.is_empty() && !options.global_names.is_empty() {
+        for name in options.global_names.values() {
+            if candidates.contains(name.as_str()) {
+                global_names.insert(name.clone());
+                if global_names.len() == candidates.len() {
+                    break;
+                }
+            }
+        }
+    }
     // A global the binary carries no symbol for still prints under its address
     // (`tmp_1a004`, `DAT_1a004`), and it is no less a global for being
     // unnamed. Added after the shadowing filter, not before: the builder
@@ -2893,21 +2896,201 @@ pub(super) fn referenced_global_decls(
     collect_referenced_global_decls(hir, options)
 }
 
+fn collect_candidate_global_var_names<'a>(
+    hir: &'a HirFunction,
+    exclude_fn_name: bool,
+) -> FxHashSet<&'a str> {
+    let mut shadowed = FxHashSet::with_capacity_and_hasher(
+        usize::from(exclude_fn_name) + hir.params.len() + hir.locals.len(),
+        Default::default(),
+    );
+    if exclude_fn_name {
+        shadowed.insert(hir.name.as_str());
+    }
+    for binding in &hir.params {
+        shadowed.insert(binding.name.as_str());
+    }
+    for binding in &hir.locals {
+        shadowed.insert(binding.name.as_str());
+    }
+
+    let mut out = FxHashSet::default();
+    fn visit_expr<'a>(
+        expr: &'a HirExpr,
+        shadowed: &FxHashSet<&'a str>,
+        out: &mut FxHashSet<&'a str>,
+    ) {
+        match expr {
+            HirExpr::Var(name) | HirExpr::AddressOfGlobal(name) | HirExpr::AddressOfLocal(name) => {
+                if is_c_identifier(name) && !shadowed.contains(name.as_str()) {
+                    out.insert(name.as_str());
+                }
+            }
+            HirExpr::Const(_, _) => {}
+            HirExpr::Cast { expr, .. }
+            | HirExpr::Unary { expr, .. }
+            | HirExpr::Load { ptr: expr, .. }
+            | HirExpr::PtrOffset { base: expr, .. }
+            | HirExpr::AggregateCopy { src: expr, .. }
+            | HirExpr::FieldAccess { base: expr, .. } => visit_expr(expr, shadowed, out),
+            HirExpr::Binary { lhs, rhs, .. }
+            | HirExpr::Index {
+                base: lhs,
+                index: rhs,
+                ..
+            } => {
+                visit_expr(lhs, shadowed, out);
+                visit_expr(rhs, shadowed, out);
+            }
+            HirExpr::Select {
+                cond,
+                then_expr,
+                else_expr,
+                ..
+            } => {
+                visit_expr(cond, shadowed, out);
+                visit_expr(then_expr, shadowed, out);
+                visit_expr(else_expr, shadowed, out);
+            }
+            HirExpr::Call { args, .. } => {
+                for arg in args {
+                    visit_expr(arg, shadowed, out);
+                }
+            }
+        }
+    }
+    fn visit_lvalue<'a>(
+        lvalue: &'a HirLValue,
+        shadowed: &FxHashSet<&'a str>,
+        out: &mut FxHashSet<&'a str>,
+    ) {
+        match lvalue {
+            HirLValue::Var(name) => {
+                if is_c_identifier(name) && !shadowed.contains(name.as_str()) {
+                    out.insert(name.as_str());
+                }
+            }
+            HirLValue::Deref { ptr, .. } | HirLValue::FieldAccess { base: ptr, .. } => {
+                visit_expr(ptr, shadowed, out);
+            }
+            HirLValue::Index { base, index, .. } => {
+                visit_expr(base, shadowed, out);
+                visit_expr(index, shadowed, out);
+            }
+        }
+    }
+    fn visit_stmts<'a>(
+        stmts: &'a [HirStmt],
+        shadowed: &FxHashSet<&'a str>,
+        out: &mut FxHashSet<&'a str>,
+    ) {
+        for stmt in stmts {
+            match stmt {
+                HirStmt::Assign { lhs, rhs, .. } => {
+                    visit_lvalue(lhs, shadowed, out);
+                    visit_expr(rhs, shadowed, out);
+                }
+                HirStmt::Expr(expr, _) | HirStmt::Return(Some(expr), _) => {
+                    visit_expr(expr, shadowed, out);
+                }
+                HirStmt::VaStart { va_list, .. } => visit_expr(va_list, shadowed, out),
+                HirStmt::Block(body) => visit_stmts(body, shadowed, out),
+                HirStmt::While { cond, body, .. } | HirStmt::DoWhile { body, cond, .. } => {
+                    visit_expr(cond, shadowed, out);
+                    visit_stmts(body, shadowed, out);
+                }
+                HirStmt::Switch {
+                    expr,
+                    cases,
+                    default,
+                    ..
+                } => {
+                    visit_expr(expr, shadowed, out);
+                    for case in cases {
+                        visit_stmts(&case.body, shadowed, out);
+                    }
+                    visit_stmts(default, shadowed, out);
+                }
+                HirStmt::If {
+                    cond,
+                    then_body,
+                    else_body,
+                    ..
+                } => {
+                    visit_expr(cond, shadowed, out);
+                    visit_stmts(then_body, shadowed, out);
+                    visit_stmts(else_body, shadowed, out);
+                }
+                HirStmt::For {
+                    init,
+                    cond,
+                    update,
+                    body,
+                    ..
+                } => {
+                    if let Some(init) = init.as_deref() {
+                        visit_stmts(std::slice::from_ref(init), shadowed, out);
+                    }
+                    if let Some(cond) = cond.as_ref() {
+                        visit_expr(cond, shadowed, out);
+                    }
+                    if let Some(update) = update.as_deref() {
+                        visit_stmts(std::slice::from_ref(update), shadowed, out);
+                    }
+                    visit_stmts(body, shadowed, out);
+                }
+                HirStmt::Return(None, _)
+                | HirStmt::Label(_)
+                | HirStmt::Goto(_)
+                | HirStmt::Break
+                | HirStmt::Continue => {}
+            }
+        }
+    }
+
+    visit_stmts(&hir.body, &shadowed, &mut out);
+    for initializer in hir
+        .locals
+        .iter()
+        .filter_map(|binding| binding.initializer.as_ref())
+    {
+        visit_expr(initializer, &shadowed, &mut out);
+    }
+    out
+}
+
 fn collect_referenced_global_decls(
     hir: &HirFunction,
     options: &MlilPreviewOptions,
 ) -> BTreeMap<String, NirType> {
-    let mut global_names = options
-        .global_names
-        .values()
-        .filter(|name| is_c_identifier(name))
-        .filter(|name| {
-            name.as_str() != hir.name
-                && !hir.params.iter().any(|binding| binding.name == **name)
-                && !hir.locals.iter().any(|binding| binding.name == **name)
-        })
-        .cloned()
-        .collect::<HashSet<_>>();
+    let candidates = collect_candidate_global_var_names(hir, true);
+    let mut global_names = HashSet::new();
+    let mut global_decl_types = HashMap::new();
+    if !candidates.is_empty() && !options.global_names.is_empty() {
+        // Two file-scope statics in different translation units may share a
+        // name, and the emitted C has one declaration for the name -- so the
+        // highest-addressed entry with a valid type wins deterministically,
+        // matching ascending address-order insertion without sorting every
+        // global in the binary.
+        let mut best_type_addr: FxHashMap<&str, u64> = FxHashMap::default();
+        for (&addr, name) in &options.global_names {
+            if !candidates.contains(name.as_str()) {
+                continue;
+            }
+            if !global_names.contains(name.as_str()) {
+                global_names.insert(name.clone());
+            }
+            if let Some(size) = options.global_sizes.get(&addr)
+                && let Some(ty) = global_decl_type_from_size(*size)
+                && best_type_addr
+                    .get(name.as_str())
+                    .is_none_or(|&prev| addr > prev)
+            {
+                best_type_addr.insert(name.as_str(), addr);
+                global_decl_types.insert(name.clone(), ty);
+            }
+        }
+    }
     // Direct rust-sleigh RAM outputs in stripped binaries have no symbol and
     // therefore use their mapped address as the stable name. They are still
     // file-scope objects and need the same declaration treatment as named
@@ -2917,26 +3100,6 @@ fn collect_referenced_global_decls(
         return BTreeMap::new();
     }
 
-    // Two file-scope statics in different translation units may share a
-    // name, and the emitted C has one declaration for the name -- so one
-    // entry wins. `options.global_names` is a `HashMap<u64, _>`, whose
-    // iteration order changes from process to process, so collecting
-    // straight into a name-keyed map let the winner change run to run:
-    // `gzip` has `bitbuf` at 0xe13c0 sized 2 and at 0xe1670 sized 8, and six
-    // of its functions alternated between `ushort bitbuf` and
-    // `ulonglong bitbuf` across runs of one unchanged binary.
-    //
-    // Visiting in address order makes the choice stable. It is still a
-    // choice between two real globals, but it is the same one every time.
-    let global_decl_types = super::globals::globals_in_address_order(&options.global_names)
-        .filter_map(|(addr, name)| {
-            options
-                .global_sizes
-                .get(&addr)
-                .and_then(|size| global_decl_type_from_size(*size))
-                .map(|ty| (name.clone(), ty))
-        })
-        .collect::<HashMap<_, _>>();
     let binding_types = hir
         .params
         .iter()
@@ -5141,6 +5304,46 @@ int main(void) {{
             "C11 oracle exited with {:?}: {}",
             run.status.code(),
             String::from_utf8_lossy(&run.stderr)
+        );
+    }
+
+    #[test]
+    fn on_demand_global_decls_selects_highest_addressed_type_and_ignores_shadowed() {
+        let mut options = MlilPreviewOptions::default();
+        options.global_names.insert(0x1000, "bitbuf".into());
+        options.global_names.insert(0x2000, "bitbuf".into());
+        options.global_names.insert(0x3000, "caller".into());
+        options.global_names.insert(0x4000, "unused_global".into());
+        options.global_sizes.insert(0x1000, 2);
+        options.global_sizes.insert(0x2000, 8);
+        options.global_sizes.insert(0x3000, 4);
+        options.global_sizes.insert(0x4000, 4);
+
+        let hir = HirFunction {
+            name: "caller".into(),
+            locals: vec![NirBinding {
+                name: "slot".into(),
+                ty: NirType::Unknown,
+                surface_type_name: None,
+                origin: Some(NirBindingOrigin::Temp),
+                initializer: Some(HirExpr::AddressOfGlobal("bitbuf".into())),
+            }],
+            body: vec![HirStmt::Assign {
+                origin: Default::default(),
+                lhs: HirLValue::Var("out".into()),
+                rhs: HirExpr::Var("caller".into()),
+            }],
+            ..HirFunction::default()
+        };
+
+        let decls = collect_referenced_global_decls(&hir, &options);
+        assert_eq!(decls.len(), 1);
+        assert_eq!(
+            decls.get("bitbuf"),
+            Some(&NirType::Int {
+                bits: 64,
+                signed: false
+            })
         );
     }
 }

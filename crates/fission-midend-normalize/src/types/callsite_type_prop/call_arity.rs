@@ -36,7 +36,7 @@ pub(super) fn drop_unused_call_receivers(func: &mut PreHirFunction) -> usize {
     if !has_droppable_receiver_candidate(&func.body, &protected) {
         return 0;
     }
-    drop_unused_call_receivers_in_stmts(&mut func.body, &HashSet::default(), &protected)
+    drop_unused_call_receivers_in_stmts(&mut func.body, &HashSet::default(), &protected).0
 }
 
 /// Whether any statement `drop_unused_call_receivers_in_stmts` visits is a
@@ -72,52 +72,72 @@ fn drop_unused_call_receivers_in_stmts(
     stmts: &mut Vec<PreHirStmt>,
     live_after: &HashSet<String>,
     protected: &HashSet<String>,
-) -> usize {
+) -> (usize, crate::analysis::liveness::LivenessTransfer) {
+    use crate::analysis::liveness::{LivenessTransfer, stmts_may_fall_through};
+
     let mut live = live_after.clone();
     let mut dropped = 0;
+    let mut reverse_transfers = Vec::with_capacity(stmts.len());
     for index in (0..stmts.len()).rev() {
+        let mut precomputed_transfer: Option<LivenessTransfer> = None;
         match &mut stmts[index] {
             PreHirStmt::Block(body) => {
                 let body_live_after = live_out_for_stmt_list(body, &live);
-                dropped += drop_unused_call_receivers_in_stmts(
+                let (d, t) = drop_unused_call_receivers_in_stmts(
                     std::rc::Rc::<Vec<PreHirStmt>>::make_mut(body),
                     &body_live_after,
                     protected,
                 );
+                dropped += d;
+                precomputed_transfer = Some(t);
             }
             PreHirStmt::If {
+                cond,
                 then_body,
                 else_body,
                 ..
             } => {
                 let then_live_after = live_out_for_stmt_list(then_body, &live);
                 let else_live_after = live_out_for_stmt_list(else_body, &live);
-                dropped += drop_unused_call_receivers_in_stmts(
+                let (d_then, then_t) = drop_unused_call_receivers_in_stmts(
                     std::rc::Rc::<Vec<PreHirStmt>>::make_mut(then_body),
                     &then_live_after,
                     protected,
                 );
-                dropped += drop_unused_call_receivers_in_stmts(
+                let (d_else, else_t) = drop_unused_call_receivers_in_stmts(
                     std::rc::Rc::<Vec<PreHirStmt>>::make_mut(else_body),
                     &else_live_after,
                     protected,
                 );
+                dropped += d_then + d_else;
+                precomputed_transfer = Some(LivenessTransfer::for_if_parts(cond, then_t, else_t));
             }
-            PreHirStmt::Switch { cases, default, .. } => {
+            PreHirStmt::Switch {
+                expr,
+                cases,
+                default,
+                ..
+            } => {
+                let mut arms = Vec::with_capacity(cases.len() + 1);
                 for case in cases {
                     let case_live_after = live_out_for_stmt_list(&case.body, &live);
-                    dropped += drop_unused_call_receivers_in_stmts(
+                    let (d_case, t_case) = drop_unused_call_receivers_in_stmts(
                         std::rc::Rc::<Vec<PreHirStmt>>::make_mut(&mut case.body),
                         &case_live_after,
                         protected,
                     );
+                    dropped += d_case;
+                    arms.push(t_case);
                 }
                 let default_live_after = live_out_for_stmt_list(default, &live);
-                dropped += drop_unused_call_receivers_in_stmts(
+                let (d_def, t_def) = drop_unused_call_receivers_in_stmts(
                     std::rc::Rc::<Vec<PreHirStmt>>::make_mut(default),
                     &default_live_after,
                     protected,
                 );
+                dropped += d_def;
+                arms.push(t_def);
+                precomputed_transfer = Some(LivenessTransfer::for_switch_parts(expr, arms));
             }
             // A loop body can feed a later iteration. Its local live-out needs
             // a loop fixed point, so this deliberately leaves loop receivers
@@ -143,14 +163,17 @@ fn drop_unused_call_receivers_in_stmts(
             stmts[index] = PreHirStmt::Expr(call, stmts[index].origin());
             dropped += 1;
         }
-        live = crate::analysis::liveness::LivenessTransfer::for_stmt(&stmts[index])
-            .live_in_from(&live);
+        let transfer =
+            precomputed_transfer.unwrap_or_else(|| LivenessTransfer::for_stmt(&stmts[index]));
+        transfer.apply_live_in(&mut live);
+        reverse_transfers.push(transfer);
     }
-    dropped
+    let summary = LivenessTransfer::compose_all(reverse_transfers.into_iter().rev());
+    (dropped, summary)
 }
 
 fn live_out_for_stmt_list(stmts: &[PreHirStmt], live_after: &HashSet<String>) -> HashSet<String> {
-    if crate::analysis::liveness::LivenessTransfer::for_stmts(stmts).may_fall_through() {
+    if !live_after.is_empty() && crate::analysis::liveness::stmts_may_fall_through(stmts) {
         live_after.clone()
     } else {
         HashSet::default()

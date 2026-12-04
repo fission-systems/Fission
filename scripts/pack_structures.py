@@ -22,7 +22,7 @@ Two tables, because there are two access patterns:
                                an exact size match.
 
 Usage:
-  scripts/pack_structures.py utils/source/typeinfo utils/signatures/typeinfo/win32
+  scripts/pack_structures.py utils/source/typeinfo crates/fission-resources/data/signatures/typeinfo/win32
 """
 from __future__ import annotations
 

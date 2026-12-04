@@ -22,6 +22,8 @@ METADATA = {
         package("top", "crates/top", ["mid"]),
         package("alone", "crates/alone"),
         package("xtask", "xtask"),
+        package("fission-sleigh", "crates/fission-sleigh"),
+        package("fission-slacomp", "crates/fission-slacomp"),
         *(package(name, f"crates/{name}") for name in sorted(CORE_FALLBACK)),
     ]
 }
@@ -52,6 +54,11 @@ class AffectedPackagesTests(unittest.TestCase):
             self.assertEqual(select(path), CORE_FALLBACK | {"xtask"}, path)
         self.assertEqual(select("crates/leaf/src/lib.rs", "scripts/ci/x.py"), {"leaf", "mid", "top", "xtask"})
         self.assertEqual(select(".github/workflows/fuzz.yml"), CORE_FALLBACK)
+
+    def test_a_spec_change_selects_the_lifter_and_the_compiler_parity_test(self):
+        self.assertEqual(
+            select("utils/sleigh-specs/languages/x86/ia.sinc"), {"fission-sleigh", "fission-slacomp"}
+        )
 
     def test_non_rust_paths_fall_back_to_the_core_floor(self):
         self.assertEqual(select("docs/x.md", "wiki/y.md"), CORE_FALLBACK)
