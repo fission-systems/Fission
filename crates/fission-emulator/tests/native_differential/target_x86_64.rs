@@ -45,12 +45,13 @@ pub static TARGET: Target = Target {
 /// Bytes before a root-table pattern for the constructor-directed search:
 /// SLEIGH reads operand size, REX and VEX/EVEX fields into context through
 /// prefix constructors, so a constructor that needs one is reached through
-/// its prefix (SDM Vol. 2A, 2.1-2.3 and 2.7).
+/// its prefix (SDM Vol. 2A, 2.1-2.3 and 2.7). No FS/GS override: the
+/// harness skips those (`skip`), and the first encoding found is the one kept.
 fn directed_prefix(next: &mut dyn FnMut() -> u64) -> Vec<u8> {
-    const LEGACY: [u8; 8] = [0x66, 0xF2, 0xF3, 0xF0, 0x67, 0x2E, 0x64, 0x65];
+    const LEGACY: [u8; 6] = [0x66, 0xF2, 0xF3, 0xF0, 0x67, 0x2E];
     let mut b = Vec::new();
     for _ in 0..next() % 3 {
-        b.push(LEGACY[(next() % 8) as usize]);
+        b.push(LEGACY[(next() % 6) as usize]);
     }
     match next() % 8 {
         0..=2 => {}
