@@ -87,6 +87,9 @@ Licensed under the MIT License.
   crates/fission-resources/data/signatures/ordinals/ordinals.fpk (compiled
   into fission_cli) are packed from RetDec's x86 and ARM ordinal tables.
 
+  The licence text is compiled in as licenses/retdec/LICENSE, which
+  `fission_cli resources notices` prints.
+
 ------------------------------------------------------------------------------
 angr
 Copyright (c) 2015, The Regents of the University of California
@@ -100,6 +103,9 @@ Licensed under the BSD 2-Clause License.
   and part of ntoskrnl_signatures.fpk (compiled into fission_cli) are
   extracted from angr's procedures/definitions/wdk prototype database.
 
+  The licence text is compiled in as licenses/angr/LICENSE, which
+  `fission_cli resources notices` prints.
+
 ------------------------------------------------------------------------------
 phnt (System Informer)
 Copyright (c) 2022 Winsider Seminars & Solutions, Inc.
@@ -109,6 +115,9 @@ Licensed under the MIT License.
   crates/fission-resources/data/signatures/typeinfo/win32/ (compiled into
   fission_cli) are computed from phnt's Native API headers.
 
+  The licence text is compiled in as licenses/phnt/LICENSE, which
+  `fission_cli resources notices` prints.
+
 ------------------------------------------------------------------------------
 Windows metadata (win32metadata)
 Copyright (c) Microsoft Corporation
@@ -117,6 +126,9 @@ Licensed under the MIT License.
   The Win32 enum groups in
   crates/fission-resources/data/signatures/typeinfo/win32/enum_groups.json
   (compiled into fission_cli) are built from microsoft/win32metadata.
+
+  The licence text is compiled in as licenses/win32metadata/LICENSE, which
+  `fission_cli resources notices` prints.
 
 ------------------------------------------------------------------------------
 Reference-only trees

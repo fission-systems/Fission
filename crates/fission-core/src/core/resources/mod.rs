@@ -677,6 +677,10 @@ mod tests {
                 "embedded:ghidra-data/DISCLAIMER.md",
                 "embedded:ghidra-data/LICENSE",
                 "embedded:ghidra-data/NOTICE",
+                "embedded:licenses/angr/LICENSE",
+                "embedded:licenses/phnt/LICENSE",
+                "embedded:licenses/retdec/LICENSE",
+                "embedded:licenses/win32metadata/LICENSE",
                 "embedded:signatures/die/detect-it-easy/LICENSE",
             ]
         );
@@ -685,6 +689,39 @@ mod tests {
                 !file.read_to_string().unwrap().trim().is_empty(),
                 "{file:?}"
             );
+        }
+    }
+
+    /// Each upstream licence text compiled in under `licenses/` is the one
+    /// for the holder `NOTICE` credits: a text swapped between directories,
+    /// or a refresh that changed the holder, fails here.
+    #[test]
+    fn each_compiled_in_licence_names_the_holder_notice_credits() {
+        for (dir, holder, licence) in [
+            ("retdec", "Copyright (c) 2017 Avast Software", "MIT License"),
+            (
+                "angr",
+                "Copyright (c) 2015, The Regents of the University of California",
+                "Redistributions in binary form must reproduce",
+            ),
+            (
+                "phnt",
+                "Copyright (c) 2022 Winsider Seminars & Solutions, Inc.",
+                "MIT License",
+            ),
+            (
+                "win32metadata",
+                "Copyright (c) Microsoft Corporation",
+                "MIT License",
+            ),
+        ] {
+            let path = format!("licenses/{dir}/LICENSE");
+            let text = std::str::from_utf8(
+                fission_resources::get(&path).unwrap_or_else(|| panic!("{path} is not embedded")),
+            )
+            .unwrap();
+            assert!(text.contains(holder), "{path} does not name {holder:?}");
+            assert!(text.contains(licence), "{path} is not the {licence:?} text");
         }
     }
 
