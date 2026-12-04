@@ -408,6 +408,7 @@ impl<'a> PreviewBuilder<'a> {
             explicit_merge_bindings: HashMap::default(),
             call_result_bindings: HashMap::default(),
             call_result_types: HashMap::default(),
+            call_result_carriers: HashMap::default(),
             selector_representatives: BuilderCacheMap::default(),
             current_lowering_site: None,
             instruction_loops: HashMap::default(),
