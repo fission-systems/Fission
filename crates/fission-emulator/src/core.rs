@@ -395,13 +395,14 @@ impl Emulator {
 
         // Before the frontend is shared: the mode is a fact about this image
         // and this language, and it does not change during a run.
-        let decode_context =
-            fission_static::analysis::function_discovery::decode_context_for_address(
-                &binary,
-                &sleigh,
-                binary.entry_point,
-                None,
-            );
+        // The loader's rule, as static analysis applies it
+        // (`decode_context_for_address`): a stripped Cortex-M image is all
+        // Thumb and all even-addressed.
+        let decode_context = if binary.decodes_in_low_bit_mode(binary.entry_point) {
+            sleigh.low_bit_code_mode_override()
+        } else {
+            None
+        };
 
         let sleigh_arc = Arc::new(sleigh);
 
@@ -2868,8 +2869,16 @@ impl Emulator {
     /// stack-return architecture the stack pointer is at the return-address
     /// slot, with stack arguments above it, and on a link-register one the
     /// address goes in that register.
+    ///
+    /// `return_to` must fit this guest's pointer: written truncated, the
+    /// callee would return somewhere else than the caller is waiting at.
     pub fn set_call_frame(&mut self, args: &[u64], return_to: u64) -> Result<()> {
         let width = usize::from(self.arch.pointer_size).min(8);
+        if width < 8 && return_to >> (width * 8) != 0 {
+            anyhow::bail!(
+                "return address 0x{return_to:x} does not fit this guest's {width}-byte pointer"
+            );
+        }
         // Register names are `'static`, so they outlive this borrow of `arch`.
         let regs: Vec<&'static str> = self.arch.cc.arg_regs().to_vec();
         let sp = self.read_register_u64(self.arch.sp_reg)?;

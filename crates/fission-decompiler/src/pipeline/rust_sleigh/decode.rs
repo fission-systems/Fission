@@ -1039,7 +1039,7 @@ mod thumb_only_image_tests {
     #[test]
     fn an_arm_only_image_never_falls_back_to_thumb() {
         let binary = arm_only_image();
-        assert!(!fission_static::analysis::image_executes_thumb(&binary));
+        assert!(!binary.executes_thumb());
         assert!(binary.low_bit_mode_starts.is_empty());
 
         // Preconditions, so the test cannot pass without reaching the path:
