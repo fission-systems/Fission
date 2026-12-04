@@ -235,12 +235,16 @@ impl<'a> PreviewBuilder<'a> {
         true
     }
 
-    fn collect_unclobbered_reaching_defs(
+    /// The writes of `vn` that reach the call with no call clobbering it on
+    /// the way, and whether some path reaches the function's entry with no
+    /// write at all (the register's entry value reaches the call too). None
+    /// when a call clobbers it on some path, or the search gives up.
+    fn collect_reaching_writes(
         &self,
         vn: &Varnode,
         call_block_idx: usize,
         call_idx: usize,
-    ) -> Option<Vec<LoweringSite>> {
+    ) -> Option<(Vec<LoweringSite>, bool)> {
         const MAX_PREDECESSOR_BLOCKS: usize = 64;
         let call_block = self.pcode.blocks.get(call_block_idx)?;
         for (op_idx, op) in call_block
@@ -258,10 +262,13 @@ impl<'a> PreviewBuilder<'a> {
                 .as_ref()
                 .is_some_and(|out| Self::varnode_covers_or_aliases_register(out, vn))
             {
-                return Some(vec![LoweringSite {
-                    block_idx: call_block_idx,
-                    op_idx,
-                }]);
+                return Some((
+                    vec![LoweringSite {
+                        block_idx: call_block_idx,
+                        op_idx,
+                    }],
+                    false,
+                ));
             }
             if self.call_clobbers_register_varnode(vn, op) {
                 return None;
@@ -270,8 +277,9 @@ impl<'a> PreviewBuilder<'a> {
 
         let initial_preds = self.predecessors.get(call_block_idx)?;
         if initial_preds.is_empty() {
-            return None;
+            return Some((Vec::new(), true));
         }
+        let mut reaches_entry = false;
         let mut queue: std::collections::VecDeque<usize> = initial_preds.iter().copied().collect();
         let mut visited = HashSet::default();
         let mut reached_defs: Vec<LoweringSite> = Vec::new();
@@ -319,18 +327,62 @@ impl<'a> PreviewBuilder<'a> {
             if !defined {
                 let preds = self.predecessors.get(pred_idx)?;
                 if preds.is_empty() {
-                    return None;
+                    reaches_entry = true;
                 }
                 queue.extend(preds.iter().copied());
             }
         }
 
-        if reached_defs.is_empty() {
-            return None;
-        }
         reached_defs.sort_by_key(|site| (site.block_idx, site.op_idx));
         reached_defs.dedup_by_key(|site| (site.block_idx, site.op_idx));
-        Some(reached_defs)
+        Some((reached_defs, reaches_entry))
+    }
+
+    /// The writes of `vn` that reach the call, when every path to it ends at
+    /// one with no call clobbering the register on the way.
+    fn collect_unclobbered_reaching_defs(
+        &self,
+        vn: &Varnode,
+        call_block_idx: usize,
+        call_idx: usize,
+    ) -> Option<Vec<LoweringSite>> {
+        let (writes, reaches_entry) = self.collect_reaching_writes(vn, call_block_idx, call_idx)?;
+        (!reaches_entry && !writes.is_empty()).then_some(writes)
+    }
+
+    /// The parameter variable that holds `vn` at the call when its entry
+    /// value merges there with writes, every one of which was emitted under
+    /// that variable: `if (c) param_1 = 0;` ahead of `f(param_1)` (Thumb
+    /// `ittt lt; mov.lt r0, #0` before a tail call). The variable holds the
+    /// entry value until one of those writes, so it is the merge.
+    fn entry_merge_parameter_arg(
+        &self,
+        vn: &Varnode,
+        call_block_idx: usize,
+        call_idx: usize,
+    ) -> Option<PreHirExpr> {
+        let (writes, true) = self.collect_reaching_writes(vn, call_block_idx, call_idx)? else {
+            return None;
+        };
+        if writes.is_empty() {
+            return None;
+        }
+        let slot = self.abi_state().param_slot_for_varnode(vn)?;
+        let name = self.params.get(&slot)?.name.clone();
+        writes
+            .iter()
+            .all(|site| {
+                self.pcode
+                    .blocks
+                    .get(site.block_idx)
+                    .and_then(|block| block.ops.get(site.op_idx))
+                    .and_then(|op| {
+                        self.materialized_vns
+                            .get(&MaterializedVarnodeKey::new(op.output.as_ref()?, op))
+                    })
+                    == Some(&name)
+            })
+            .then_some(PreHirExpr::Var(name))
     }
 
     pub(in crate::midend::builder) fn recover_unclobbered_predecessor_arg(
@@ -339,6 +391,9 @@ impl<'a> PreviewBuilder<'a> {
         call_block_idx: usize,
         call_idx: usize,
     ) -> Option<PreHirExpr> {
+        if let Some(expr) = self.entry_merge_parameter_arg(vn, call_block_idx, call_idx) {
+            return Some(expr);
+        }
         let reached_defs = self.collect_unclobbered_reaching_defs(vn, call_block_idx, call_idx)?;
         if let Some(expr) = self.ssa_emitted_read(vn) {
             return Some(self.normalize_recovered_call_arg(expr));
@@ -2240,11 +2295,13 @@ impl<'a> PreviewBuilder<'a> {
         // last recovered slot the declaration is the only evidence, and a
         // body-derived arity counts every argument register the callee reads
         // -- a variadic callee's prologue saves them all -- so a trailing
-        // slot is marked only when writes of this function reach the call
-        // in it (a merge the recovery could not name; `__gconv_release_shlib`
-        // with rdi loaded on two paths printed `()`). With none reaching, it
-        // stays out: what the register holds there is no value of this
-        // function, and `printf(fmt, x)` is not `printf(fmt, x, ?, ?, ?, ?)`.
+        // slot is marked only when the register carries this function's own
+        // value to the call on every path, written on at least one (a merge
+        // the recovery could not name: `__gconv_release_shlib` with rdi
+        // loaded on two paths printed `()`, and a Thumb tail call after
+        // `ittt lt; mov.lt r0, #0` its entry values). Otherwise it stays out:
+        // a register a call clobbered holds no value of this function, and
+        // `printf(fmt, x)` is not `printf(fmt, x, ?, ?, ?, ?)`.
         if let Some(exact) = exact_slots.as_ref() {
             let unnamed_merges: Vec<usize> = exact
                 .slots
@@ -2260,8 +2317,13 @@ impl<'a> PreviewBuilder<'a> {
                         is_constant: false,
                         constant_val: 0,
                     };
-                    self.collect_unclobbered_reaching_defs(&vn, block.index as usize, call_idx)
-                        .is_some()
+                    // The register carries this function's own value to the
+                    // call on every path -- a write, or the value it entered
+                    // with -- and a write on at least one. A register some
+                    // call clobbered on the way holds a leftover, what a
+                    // variadic callee's prologue saves without reading.
+                    self.collect_reaching_writes(&vn, block.index as usize, call_idx)
+                        .is_some_and(|(writes, _)| !writes.is_empty())
                 })
                 .collect();
             let last = exact
