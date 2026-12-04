@@ -7177,3 +7177,108 @@ fn signedness_view_wraps_signed_computed_operand() {
         unsigned_sum
     );
 }
+
+/// `push rbp; mov rbp, rsp; sub rsp, 0x90; lea rsi, [rbp-0x90]`: a free `rsp`
+/// in the output is the stack pointer on entry -- the value a reader, and the
+/// verifier, bind it to -- so a stack-pointer read past the push is that
+/// value minus 8, not a second, unmarked meaning of the same name. Without
+/// the offset, `rbp - 0x90` lowers to `rsp - 0x90`, eight bytes above the
+/// buffer the machine passes.
+#[test]
+fn a_stack_pointer_read_is_offset_from_its_entry_value() {
+    let rsp = register(0x20, 8);
+    let rbp = register(0x28, 8);
+    let rsi = register(0x30, 8);
+    let rax = register(0x00, 8);
+    let lea = varnode(0x100);
+    let lower_rsi = |adjust: Vec<PcodeOp>| {
+        let mut ops = vec![
+            op(
+                0,
+                PcodeOpcode::IntSub,
+                Some(rsp.clone()),
+                vec![rsp.clone(), constant(8)],
+            ),
+            op(
+                1,
+                PcodeOpcode::Store,
+                None,
+                vec![constant(3), rsp.clone(), rbp.clone()],
+            ),
+            op(2, PcodeOpcode::Copy, Some(rbp.clone()), vec![rsp.clone()]),
+        ];
+        ops.extend(adjust);
+        let at = ops.len() as u32;
+        ops.push(op(
+            at,
+            PcodeOpcode::IntAdd,
+            Some(lea.clone()),
+            vec![rbp.clone(), constant(-0x90)],
+        ));
+        ops.push(op(
+            at + 1,
+            PcodeOpcode::Copy,
+            Some(rsi.clone()),
+            vec![lea.clone()],
+        ));
+        let use_site = ops.len();
+        ops.push(op(
+            use_site as u32,
+            PcodeOpcode::Copy,
+            Some(rax.clone()),
+            vec![rsi.clone()],
+        ));
+        let pcode = pcode_function(vec![block_at(0x1000, 0, ops)]);
+        let options = test_options();
+        let mut builder = PreviewBuilder::new(&pcode, &options, None);
+        builder.current_lowering_site = Some(LoweringSite {
+            block_idx: 0,
+            op_idx: use_site,
+        });
+        builder
+            .lower_varnode(&rsi, &mut HashSet::default())
+            .expect("lowers")
+    };
+    let u64_ty = NirType::Int {
+        bits: 64,
+        signed: false,
+    };
+    let rbp_at = |entry_depth: Option<i64>| match entry_depth {
+        Some(depth) => PreHirExpr::Binary {
+            op: PreHirBinaryOp::Sub,
+            lhs: Box::new(PreHirExpr::Var("rsp".to_string())),
+            rhs: Box::new(PreHirExpr::Const(depth, u64_ty.clone())),
+            ty: u64_ty.clone(),
+        },
+        None => PreHirExpr::Var("rsp".to_string()),
+    };
+    let lea_of = |base: PreHirExpr| PreHirExpr::Binary {
+        op: PreHirBinaryOp::Add,
+        lhs: Box::new(base),
+        rhs: Box::new(PreHirExpr::Const(-0x90, u64_ty.clone())),
+        ty: NirType::Int {
+            bits: 64,
+            signed: true,
+        },
+    };
+
+    // A fixed frame: the read sits 8 + 0x90 bytes below entry.
+    let fixed = lower_rsi(vec![op(
+        3,
+        PcodeOpcode::IntSub,
+        Some(rsp.clone()),
+        vec![rsp.clone(), constant(0x90)],
+    )]);
+    // `rbp` took `rsp` after the push: entry minus 8.
+    assert_eq!(fixed, lea_of(rbp_at(Some(8))));
+
+    // A dynamic adjustment proves no depth: the read keeps the bare name,
+    // exactly as before.
+    let dynamic = lower_rsi(vec![op(
+        3,
+        PcodeOpcode::IntSub,
+        Some(rsp.clone()),
+        vec![rsp.clone(), register(0x10, 8)],
+    )]);
+    assert_eq!(dynamic, lea_of(rbp_at(None)));
+}
