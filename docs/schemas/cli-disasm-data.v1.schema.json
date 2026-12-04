@@ -11,12 +11,16 @@
       "properties": {
         "function": {
           "type": "object",
-          "required": ["address", "name", "size", "size_bytes", "size_unknown_reason"],
+          "required": ["address", "name", "name_is_generic", "size", "size_bytes", "size_unknown_reason"],
           "properties": {
             "address": { "type": "string" },
             "name": {
               "type": "string",
               "description": "The function's symbol, or `sub_<hex address>` when it has none; the same name `list` and `decomp` give it."
+            },
+            "name_is_generic": {
+              "type": "boolean",
+              "description": "True when `name` was made from the address alone rather than read from a symbol; the same value as the `list` row."
             },
             "size": {
               "type": "string",

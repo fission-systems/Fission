@@ -47,6 +47,29 @@ impl FunctionInfo {
         format!("sub_{address:x}")
     }
 
+    /// The name PE `.pdata` gives an unwind-table entry with no symbol.
+    ///
+    /// Kept as the loader has always spelled it, so decompiled output does not
+    /// move; [`Self::name_is_generic`] recognises it.
+    #[must_use]
+    pub fn pdata_name(address: u64) -> String {
+        format!("FUN_0x{address:x}")
+    }
+
+    /// Whether the shown name was made from the address alone rather than
+    /// read from a symbol: no name, [`Self::generic_name`] or
+    /// [`Self::pdata_name`] of this function's own address.
+    ///
+    /// A symbol that merely starts with `sub_` or `FUN_` is a real name, so
+    /// only the exact spelling for this address counts.
+    #[must_use]
+    pub fn name_is_generic(&self) -> bool {
+        let name = self.name.trim();
+        name.is_empty()
+            || name == Self::generic_name(self.address)
+            || name == Self::pdata_name(self.address)
+    }
+
     /// The name every output surface gives this function: its symbol, or
     /// [`Self::generic_name`] when none was recorded (an `.eh_frame` FDE or a
     /// Mach-O function start carries an address and no name).
@@ -87,6 +110,25 @@ mod function_info_tests {
             ..FunctionInfo::default()
         };
         assert_eq!(named.display_name(), "main");
+    }
+
+    #[test]
+    fn only_a_name_made_from_the_own_address_is_generic() {
+        let at = |name: &str, address: u64| FunctionInfo {
+            name: name.into(),
+            address,
+            ..FunctionInfo::default()
+        };
+        assert!(at("", 0x401000).name_is_generic());
+        assert!(at("  ", 0x401000).name_is_generic());
+        assert!(at("sub_401000", 0x401000).name_is_generic());
+        assert!(at("FUN_0x401000", 0x401000).name_is_generic());
+        assert_eq!(FunctionInfo::pdata_name(0x401000), "FUN_0x401000");
+        assert!(!at("main", 0x401000).name_is_generic());
+        // A symbol whose text only looks generated is a symbol.
+        assert!(!at("sub_401000", 0x402000).name_is_generic());
+        assert!(!at("FUN_0x401000", 0x402000).name_is_generic());
+        assert!(!at("sub_init", 0x401000).name_is_generic());
     }
 }
 

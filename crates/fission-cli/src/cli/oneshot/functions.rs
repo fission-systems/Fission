@@ -66,6 +66,7 @@ pub(super) fn print_function_list(
                 let mut entry = serde_json::json!({
                     "address": format!("0x{:x}", f.address),
                     "name": f.display_name(),
+                    "name_is_generic": f.name_is_generic(),
                     "size": f.size,
                     "is_import": f.is_import,
                     "is_export": f.is_export,

@@ -65,6 +65,7 @@ fn functions_list_reads_address_name_and_size_from_a_row_array() {
     for row in rows {
         assert_canonical_address(&row["address"]);
         assert!(row["name"].is_string(), "{row}");
+        assert!(row["name_is_generic"].is_boolean(), "{row}");
         assert!(row["size"].is_u64(), "{row}");
     }
 }
@@ -207,6 +208,7 @@ fn function_disassembly_names_its_function_and_spaced_byte_pairs() {
     let data = ok_data(&["disasm", A64, "--function", "--addr", "0x103e0"]);
     assert_eq!(data["function"]["address"], "0x103dc", "{data}");
     assert!(data["function"]["name"].is_string(), "{data}");
+    assert_eq!(data["function"]["name_is_generic"], false, "{data}");
     // `size_bytes` is the typed extent; `size` stays the v1 decimal string.
     assert_eq!(data["function"]["size_bytes"], 12, "{data}");
     assert!(data["function"]["size_unknown_reason"].is_null(), "{data}");
@@ -301,9 +303,19 @@ fn an_unnamed_function_has_one_name_on_every_surface() {
         .unwrap_or_else(|| panic!("{EH_FRAME_ONLY} is listed: {listed}"));
     assert_eq!(row["kind"], "eh_frame", "{row}");
     assert_eq!(row["name"], "sub_1001550", "{row}");
+    // The host gives a generated name its own tool's placeholder
+    // (`FUN_...`, `fcn....`) and keeps a symbol as it is, so it must be told
+    // which one this is.
+    assert_eq!(row["name_is_generic"], true, "{row}");
+    let start = rows(&listed)
+        .iter()
+        .find(|row| row["name"] == "_start")
+        .unwrap_or_else(|| panic!("_start is listed: {listed}"));
+    assert_eq!(start["name_is_generic"], false, "{start}");
 
     let disasm = ok_data(&["disasm", X64, "--function", "--addr", EH_FRAME_ONLY]);
     assert_eq!(disasm["function"]["name"], "sub_1001550", "{disasm}");
+    assert_eq!(disasm["function"]["name_is_generic"], true, "{disasm}");
 
     let decomp = ok_data(&["decomp", X64, "--addr", EH_FRAME_ONLY]);
     assert_eq!(rows(&decomp)[0]["name"], "sub_1001550", "{decomp}");

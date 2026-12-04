@@ -236,8 +236,11 @@ pub(super) fn disassemble_function(
         } else {
             binary.function_at(addr).map(|f| f.size)
         };
+        let name_is_generic = binary
+            .function_at(addr)
+            .is_some_and(|f| f.name_is_generic());
         let result = serde_json::json!({
-            "function": function_json(&name, func_start, size_bytes),
+            "function": function_json(&name, name_is_generic, func_start, size_bytes),
             "instructions": instructions
                 .iter()
                 .map(|(ip, bytes, mnemonic, note)| {
@@ -275,13 +278,22 @@ pub(super) fn disassemble_function(
 
 /// The `function` object of `disasm --function --json`.
 ///
+/// `name_is_generic` says the name was made from the address
+/// (`FunctionInfo::name_is_generic`), not read from a symbol.
+///
 /// `size_bytes` is the recorded extent, or `null` when the loader recorded
 /// none; `size_unknown_reason` says why it is `null` and is `null` itself
 /// otherwise. `size` is the v1 field, kept as it was for existing readers: the
 /// same number as a decimal string, or prose when there is no number.
-fn function_json(name: &str, address: u64, size_bytes: Option<u64>) -> serde_json::Value {
+fn function_json(
+    name: &str,
+    name_is_generic: bool,
+    address: u64,
+    size_bytes: Option<u64>,
+) -> serde_json::Value {
     serde_json::json!({
         "name": name,
+        "name_is_generic": name_is_generic,
         "address": format!("0x{address:x}"),
         "size": match size_bytes {
             Some(size) => size.to_string(),
@@ -326,12 +338,12 @@ mod tests {
 
     #[test]
     fn function_size_is_a_number_or_null_with_a_reason() {
-        let known = function_json("sel_zero", 0x103dc, Some(12));
+        let known = function_json("sel_zero", false, 0x103dc, Some(12));
         assert_eq!(known["size_bytes"], 12);
         assert!(known["size_unknown_reason"].is_null());
         assert_eq!(known["size"], "12");
 
-        let unknown = function_json("_start", 0x1001514, None);
+        let unknown = function_json("_start", false, 0x1001514, None);
         assert!(unknown["size_bytes"].is_null());
         assert_eq!(unknown["size_unknown_reason"], SIZE_NOT_RECORDED);
         assert_eq!(unknown["size"], "unknown (stopped at RET)");
