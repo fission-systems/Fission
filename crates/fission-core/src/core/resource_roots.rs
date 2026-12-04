@@ -424,11 +424,35 @@ impl std::error::Error for RequiredResourcesMissing {}
 
 /// Fail before analysis when a required resource is missing, naming it and
 /// every place that was searched, instead of returning partial results.
+///
+/// When both are present it also loads the Ghidra no-return index
+/// ([`crate::core::ghidra_no_return::ghidra_no_return_index_checked`]) the
+/// analysis passes read, so a list that cannot be loaded stops the command
+/// here rather than leaving those functions unmarked.
 pub fn require_runtime_resources() -> Result<(), RequiredResourcesMissing> {
-    let missing: Vec<_> = required_resource_statuses()
-        .into_iter()
-        .filter(|r| !r.present)
-        .collect();
+    require_resources_and_no_return_index(required_resource_statuses(), || {
+        crate::core::ghidra_no_return::ghidra_no_return_index_checked().map(|_| ())
+    })
+}
+
+/// [`require_runtime_resources`] over given statuses and no-return loader.
+fn require_resources_and_no_return_index(
+    statuses: Vec<RequiredResourceStatus>,
+    load_no_return_index: impl FnOnce() -> Result<(), String>,
+) -> Result<(), RequiredResourcesMissing> {
+    let mut missing: Vec<_> = statuses.into_iter().filter(|r| !r.present).collect();
+    if missing.is_empty() {
+        if let Err(e) = load_no_return_index() {
+            missing.push(RequiredResourceStatus {
+                name: "ghidra_data",
+                path: format!(
+                    "{} (no-return data failed to load: {e})",
+                    crate::core::resources::GhidraData::resolve().describe()
+                ),
+                present: false,
+            });
+        }
+    }
     if missing.is_empty() {
         return Ok(());
     }
@@ -988,6 +1012,48 @@ mod resource_bundle_tests {
         );
         // Negative control: the same directories, completed, pass.
         assert!(complete.is_ok(), "{complete:?}");
+    }
+
+    /// The no-return index is loaded at the resource check: when it fails,
+    /// the check refuses with the reason; when a resource is already missing
+    /// it is not attempted; when it loads, the check passes.
+    #[test]
+    fn a_no_return_index_that_fails_to_load_stops_the_resource_check() {
+        let present = || {
+            vec![
+                RequiredResourceStatus {
+                    name: "sleigh_specs",
+                    path: "specs".into(),
+                    present: true,
+                },
+                RequiredResourceStatus {
+                    name: "ghidra_data",
+                    path: "data".into(),
+                    present: true,
+                },
+            ]
+        };
+        let err = require_resources_and_no_return_index(present(), || {
+            Err("Ghidra/Features/Base/data/ElfFunctionsThatDoNotReturn is missing".into())
+        })
+        .expect_err("a failed no-return load refuses");
+        assert_eq!(err.missing.len(), 1);
+        assert_eq!(err.missing[0].name, "ghidra_data");
+        assert!(
+            err.to_string()
+                .contains("no-return data failed to load: Ghidra/Features/Base/data/ElfFunctionsThatDoNotReturn is missing"),
+            "{err}"
+        );
+
+        let mut statuses = present();
+        statuses[0].present = false;
+        let err = require_resources_and_no_return_index(statuses, || {
+            panic!("not attempted while a resource is missing")
+        })
+        .expect_err("specs missing");
+        assert_eq!(err.missing[0].name, "sleigh_specs");
+
+        assert!(require_resources_and_no_return_index(present(), || Ok(())).is_ok());
     }
 
     /// A copy that fails its digest check is reported missing, with the
