@@ -222,6 +222,11 @@ fission_cli disasm app.exe --addr 0x140001000 --function --json
 ```
 
 Use `--function` when you want function boundaries instead of a fixed number of instructions.
+With `--json`, `function.size_bytes` is the recorded extent as an integer, or
+`null` with `function.size_unknown_reason: "not_recorded"` when no extent was
+recorded and the listing runs to the first return; `function.size` is the older
+string form of the same value. An address no discovered function covers fails
+with `function_not_found` under `--contract v1`.
 
 ### Decompile one function
 

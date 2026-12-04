@@ -65,6 +65,7 @@ fn functions_list_reads_address_name_and_size_from_a_row_array() {
     for row in rows {
         assert_canonical_address(&row["address"]);
         assert!(row["name"].is_string(), "{row}");
+        assert!(row["name_is_generic"].is_boolean(), "{row}");
         assert!(row["size"].is_u64(), "{row}");
     }
 }
@@ -207,7 +208,10 @@ fn function_disassembly_names_its_function_and_spaced_byte_pairs() {
     let data = ok_data(&["disasm", A64, "--function", "--addr", "0x103e0"]);
     assert_eq!(data["function"]["address"], "0x103dc", "{data}");
     assert!(data["function"]["name"].is_string(), "{data}");
-    // A decimal string, not a number.
+    assert_eq!(data["function"]["name_is_generic"], false, "{data}");
+    // `size_bytes` is the typed extent; `size` stays the v1 decimal string.
+    assert_eq!(data["function"]["size_bytes"], 12, "{data}");
+    assert!(data["function"]["size_unknown_reason"].is_null(), "{data}");
     assert_eq!(data["function"]["size"], "12", "{data}");
     let instructions = rows(&data["instructions"]);
     assert_eq!(instructions.len(), 3, "{data}");
@@ -277,4 +281,72 @@ fn every_xref_target_has_an_address_key() {
         symbol_only > 0,
         "the fixture has symbol-only relocations: {data}"
     );
+}
+
+/// A function known only from `.eh_frame` has no symbol. `list` printed its
+/// name as `""` while `decomp` named it `sub_<addr>`, so the host could not
+/// match the two; every surface now gives it the same name, and `--name`
+/// takes that name back.
+#[test]
+fn an_unnamed_function_has_one_name_on_every_surface() {
+    const EH_FRAME_ONLY: &str = "0x1001550";
+    let listed = ok_data(&["list", X64]);
+    for row in rows(&listed) {
+        assert!(
+            row["name"].as_str().is_some_and(|name| !name.is_empty()),
+            "every listed function has a name: {row}"
+        );
+    }
+    let row = rows(&listed)
+        .iter()
+        .find(|row| row["address"] == EH_FRAME_ONLY)
+        .unwrap_or_else(|| panic!("{EH_FRAME_ONLY} is listed: {listed}"));
+    assert_eq!(row["kind"], "eh_frame", "{row}");
+    assert_eq!(row["name"], "sub_1001550", "{row}");
+    // The host gives a generated name its own tool's placeholder
+    // (`FUN_...`, `fcn....`) and keeps a symbol as it is, so it must be told
+    // which one this is.
+    assert_eq!(row["name_is_generic"], true, "{row}");
+    let start = rows(&listed)
+        .iter()
+        .find(|row| row["name"] == "_start")
+        .unwrap_or_else(|| panic!("_start is listed: {listed}"));
+    assert_eq!(start["name_is_generic"], false, "{start}");
+
+    let disasm = ok_data(&["disasm", X64, "--function", "--addr", EH_FRAME_ONLY]);
+    assert_eq!(disasm["function"]["name"], "sub_1001550", "{disasm}");
+    assert_eq!(disasm["function"]["name_is_generic"], true, "{disasm}");
+
+    let decomp = ok_data(&["decomp", X64, "--addr", EH_FRAME_ONLY]);
+    assert_eq!(rows(&decomp)[0]["name"], "sub_1001550", "{decomp}");
+
+    let by_name = ok_data(&["decomp", X64, "--name", "sub_1001550"]);
+    assert_eq!(rows(&by_name)[0]["address"], EH_FRAME_ONLY, "{by_name}");
+}
+
+/// An address no function covers is a missing function, not a missing input
+/// path: `disasm --function` reported `input_not_found` here, whose documented
+/// meaning is "the input path does not exist".
+#[test]
+fn disassembling_a_function_where_there_is_none_is_function_not_found() {
+    let (status, body) = contract(&["disasm", A64, "--function", "--addr", "0x500000"]);
+    assert_eq!(status, Some(3), "{body}");
+    assert_envelope(&body, false);
+    assert_eq!(body["error"]["code"], "function_not_found", "{body}");
+    assert_eq!(
+        body["error"]["message"], "No function found at address 0x500000",
+        "{body}"
+    );
+}
+
+/// With no recorded extent, the size is `null` with a reason code, not prose
+/// in a field a reader parses as a number.
+#[test]
+fn a_function_without_a_recorded_size_has_a_null_size_and_a_reason() {
+    let data = ok_data(&["disasm", X64, "--function", "--addr", "0x1001514"]);
+    let function = &data["function"];
+    assert_eq!(function["name"], "_start", "{data}");
+    assert!(function["size_bytes"].is_null(), "{data}");
+    assert_eq!(function["size_unknown_reason"], "not_recorded", "{data}");
+    assert!(!rows(&data["instructions"]).is_empty(), "{data}");
 }

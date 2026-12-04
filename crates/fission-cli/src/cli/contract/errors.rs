@@ -114,7 +114,7 @@ pub const ERROR_CODES: &[CodeInfo] = &[
         code: "function_not_found",
         kind: ErrorKind::Input,
         retryable: false,
-        summary: "No discovered function has the requested name.",
+        summary: "No discovered function has the requested name or covers the requested address.",
     },
     CodeInfo {
         code: "function_ambiguous",
@@ -192,6 +192,21 @@ impl std::fmt::Display for AddressUnmapped {
 
 impl std::error::Error for AddressUnmapped {}
 
+/// No discovered function covers an address a function-scoped command was
+/// given (`disasm --function --addr`). Carried inside the `io::Error` the
+/// command returns, so it classifies as `function_not_found`: before it was an
+/// `io::ErrorKind::NotFound`, which reads as a missing input path.
+#[derive(Debug)]
+pub(crate) struct FunctionNotFoundAt(pub u64);
+
+impl std::fmt::Display for FunctionNotFoundAt {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "No function found at address 0x{:x}", self.0)
+    }
+}
+
+impl std::error::Error for FunctionNotFoundAt {}
+
 #[derive(Debug)]
 pub(crate) struct FunctionSelectorError(pub crate::cli::oneshot::NameLookupError);
 
@@ -211,20 +226,26 @@ impl std::error::Error for FunctionSelectorError {}
 pub fn classify_error(error: &anyhow::Error) -> &'static str {
     for cause in error.chain() {
         if let Some(io) = cause.downcast_ref::<std::io::Error>() {
+            // `io::Error::source` skips the wrapped error itself, so the
+            // chain never yields it; look inside explicitly, and before the
+            // error kind, which says nothing about what was not found.
+            if let Some(inner) = io.get_ref() {
+                if inner.downcast_ref::<AddressUnmapped>().is_some() {
+                    return "address_unmapped";
+                }
+                if inner.downcast_ref::<FunctionNotFoundAt>().is_some() {
+                    return "function_not_found";
+                }
+            }
             if io.kind() == std::io::ErrorKind::NotFound {
                 return "input_not_found";
-            }
-            // `io::Error::source` skips the wrapped error itself, so the
-            // chain never yields it; look inside explicitly.
-            if io
-                .get_ref()
-                .is_some_and(|inner| inner.downcast_ref::<AddressUnmapped>().is_some())
-            {
-                return "address_unmapped";
             }
         }
         if cause.downcast_ref::<AddressUnmapped>().is_some() {
             return "address_unmapped";
+        }
+        if cause.downcast_ref::<FunctionNotFoundAt>().is_some() {
+            return "function_not_found";
         }
     }
     if let Some(selector) = error
@@ -391,6 +412,27 @@ mod tests {
             anyhow::Error::new(QualityBudgetExceeded("HLE quality budget exceeded".into()))
                 .context("span trace:\n  0: run");
         assert_eq!(classify_error(&budget), "quality_budget_exceeded");
+    }
+
+    /// `disasm --function` reports an address no function covers as an
+    /// `io::Error`; the code is the function's absence, not a missing path,
+    /// even when the error kind is `NotFound`.
+    #[test]
+    fn a_function_missing_at_an_address_is_not_a_missing_input() {
+        for kind in [
+            std::io::ErrorKind::NotFound,
+            std::io::ErrorKind::InvalidInput,
+        ] {
+            let io = std::io::Error::new(kind, FunctionNotFoundAt(0x500000));
+            let error = anyhow::Error::new(io).context("span trace:\n  0: run");
+            assert_eq!(classify_error(&error), "function_not_found", "{kind:?}");
+        }
+        let bare = anyhow::Error::new(FunctionNotFoundAt(0x500000));
+        assert_eq!(classify_error(&bare), "function_not_found");
+        assert_eq!(
+            FunctionNotFoundAt(0x500000).to_string(),
+            "No function found at address 0x500000"
+        );
     }
 
     /// `hex` returns the unmapped address as an `io::Error` carrying
