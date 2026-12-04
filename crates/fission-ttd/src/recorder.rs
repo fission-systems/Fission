@@ -297,6 +297,48 @@ impl TTDRecorder {
         dropped
     }
 
+    /// Record a change made to the machine by hand at `step` -- a debugger
+    /// writing a register or memory -- so the timeline replays the changed
+    /// machine and not the one before the change.
+    ///
+    /// The future past `step` is dropped (it is the unchanged machine's).
+    /// A snapshot already at `step` takes the new registers and gains the
+    /// change's memory deltas after its own: they are the writes between the
+    /// previous snapshot and `step`, which a seek still needs, so replacing
+    /// the snapshot would lose them. Without a snapshot at `step`, one is
+    /// recorded. Either way a seek that restores this step restores the
+    /// changed machine, and one that goes back past it undoes the change.
+    pub fn record_change_at(
+        &mut self,
+        step: u64,
+        registers: RegisterState,
+        thread_id: u32,
+        memory_deltas: Vec<MemoryDelta>,
+        shadow_deltas: Vec<crate::ShadowDelta>,
+    ) -> Option<u64> {
+        if self.status != RecordingStatus::Recording {
+            return None;
+        }
+        self.truncate_after(step);
+        if let Some(snapshot) = self
+            .snapshots
+            .back_mut()
+            .filter(|snapshot| snapshot.step_index == step)
+        {
+            snapshot.registers = registers.clone();
+            snapshot.thread_id = thread_id;
+            for delta in memory_deltas {
+                snapshot.add_memory_delta(delta);
+            }
+            for delta in shadow_deltas {
+                snapshot.add_shadow_delta(delta);
+            }
+            self.prev_registers = Some(registers);
+            return Some(step);
+        }
+        self.record_step_with_memory(step, registers, thread_id, memory_deltas, shadow_deltas)
+    }
+
     /// Clear all recorded snapshots and reset the recorder to its idle state.
     pub fn clear(&mut self) {
         self.snapshots.clear();
@@ -326,6 +368,53 @@ mod tests {
 
     fn record(rec: &mut TTDRecorder, step: u64) {
         rec.record_step(step, RegisterState::at(0x1000 + step), 0);
+    }
+
+    #[test]
+    fn a_change_at_a_recorded_step_amends_it_and_keeps_its_earlier_writes() {
+        // Step 10 recorded with one write since step 0; then a debugger
+        // changes the machine at step 10 and writes again.
+        let mut rec = recording();
+        record(&mut rec, 0);
+        rec.record_step_with_memory(
+            10,
+            RegisterState::at(0x1010),
+            0,
+            vec![MemoryDelta::new(0x2000, vec![0], vec![1])],
+            Vec::new(),
+        );
+        record(&mut rec, 20);
+
+        rec.record_change_at(
+            10,
+            RegisterState::at(0x4444),
+            0,
+            vec![MemoryDelta::new(0x3000, vec![0], vec![9])],
+            Vec::new(),
+        );
+
+        // The future past the change is gone; step 10 is the changed machine
+        // and still carries the write made before the change, then the change.
+        assert!(
+            rec.get_snapshot(20).is_none(),
+            "the unchanged future stayed"
+        );
+        let at_ten = rec.get_snapshot(10).expect("step 10");
+        assert_eq!(at_ten.pc(), 0x4444);
+        let written: Vec<u64> = at_ten.memory_deltas.iter().map(|d| d.address).collect();
+        assert_eq!(written, vec![0x2000, 0x3000]);
+        assert_eq!(rec.snapshot_count(), 2);
+    }
+
+    #[test]
+    fn a_change_between_snapshots_records_one_at_its_step() {
+        let mut rec = recording();
+        record(&mut rec, 0);
+        record(&mut rec, 20);
+        rec.record_change_at(5, RegisterState::at(0x5555), 0, Vec::new(), Vec::new());
+        assert!(rec.get_snapshot(20).is_none());
+        assert_eq!(rec.get_snapshot(5).map(|s| s.pc()), Some(0x5555));
+        assert_eq!(rec.get_snapshot(0).map(|s| s.pc()), Some(0x1000));
     }
 
     #[test]

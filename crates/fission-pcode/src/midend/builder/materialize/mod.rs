@@ -206,6 +206,7 @@ impl<'a> PreviewBuilder<'a> {
         // statements came from that op's instruction.
         let mut stamped = 0;
         let mut stamp = StmtOrigin::NONE;
+        let mut visiting = HashSet::default();
         while op_idx < end_idx {
             let op = &block.ops[op_idx];
             fill_stmt_origins(&mut body[stamped..], stamp);
@@ -243,7 +244,8 @@ impl<'a> PreviewBuilder<'a> {
                     })
             {
                 let cond = self.with_lowering_site(site, |this| {
-                    this.lower_varnode(&op.inputs[1], &mut HashSet::default())
+                    visiting.clear();
+                    this.lower_varnode(&op.inputs[1], &mut visiting)
                 })?;
                 body.push(PreHirStmt::If {
                     origin: Default::default(),
@@ -259,7 +261,8 @@ impl<'a> PreviewBuilder<'a> {
                 && let Some(name) = self.instruction_loop_var(block_idx, op.address, output)
             {
                 let rhs = self.with_lowering_site(site, |this| {
-                    this.lower_def_op(op, &mut HashSet::default())
+                    visiting.clear();
+                    this.lower_def_op(op, &mut visiting)
                 })?;
                 body.push(PreHirStmt::Assign {
                     origin: Default::default(),
@@ -309,7 +312,8 @@ impl<'a> PreviewBuilder<'a> {
                     // later cmov in the same block.
                     let site = LoweringSite { block_idx, op_idx };
                     let cond = self.with_lowering_site(site, |this| {
-                        this.lower_varnode(&op.inputs[1], &mut HashSet::default())
+                        visiting.clear();
+                        this.lower_varnode(&op.inputs[1], &mut visiting)
                     })?;
                     let inverted_cond = PreHirExpr::Unary {
                         op: PreHirUnaryOp::Not,
@@ -362,7 +366,7 @@ impl<'a> PreviewBuilder<'a> {
             let maybe_stmt = self.with_lowering_site(
                 site,
                 |this| -> Result<Option<PreHirStmt>, MlilPreviewError> {
-                    let mut visiting = HashSet::default();
+                    visiting.clear();
                     match op.opcode {
                         PcodeOpcode::Store => {
                             if op.inputs.len() < 3 {
@@ -399,12 +403,8 @@ impl<'a> PreviewBuilder<'a> {
                             } else {
                                 PreHirLValue::Deref {
                                     ptr: Box::new(
-                                        this.lower_memory_pointer(
-                                            &op.inputs[1],
-                                            &mut HashSet::default(),
-                                        )
-                                        .map_err(
-                                            |err| {
+                                        this.lower_memory_pointer(&op.inputs[1], &mut visiting)
+                                            .map_err(|err| {
                                                 this.debug_lowering_error(
                                                     "store_ptr",
                                                     block.start_address,
@@ -413,8 +413,7 @@ impl<'a> PreviewBuilder<'a> {
                                                     &err,
                                                 );
                                                 err
-                                            },
-                                        )?,
+                                            })?,
                                     ),
                                     ty: store_ty.clone(),
                                 }
@@ -437,7 +436,8 @@ impl<'a> PreviewBuilder<'a> {
                             {
                                 expr
                             } else {
-                                this.lower_varnode(&op.inputs[2], &mut HashSet::default())
+                                visiting.clear();
+                                this.lower_varnode(&op.inputs[2], &mut visiting)
                                     .map_err(|err| {
                                         this.debug_lowering_error(
                                             "store_rhs",
@@ -1242,6 +1242,9 @@ impl<'a> PreviewBuilder<'a> {
         } else {
             None
         };
+        let call_result_merge_lhs_name = block_idx_for_rhs.and_then(|block_idx| {
+            self.call_result_name_merging_with_definition(block_idx, op_idx, output)
+        });
         let primary_return_live_out_name = self
             .register_namer()
             .is_primary_return_register(output)
@@ -1261,6 +1264,7 @@ impl<'a> PreviewBuilder<'a> {
                 .is_some_and(|block_idx| self.output_exceeds_implied_ref_limit(block_idx, op_idx))
             && loop_carried_lhs_name.is_none()
             && merge_lhs_name.is_none()
+            && call_result_merge_lhs_name.is_none()
             && !self.output_is_read_by_phi(block_idx_for_rhs, op_idx)
             // SLEIGH Return inputs are control/stack targets, so same-block
             // consumer analysis under-counts ABI live-out. Preserve the
@@ -1441,6 +1445,16 @@ impl<'a> PreviewBuilder<'a> {
                 preserve_materialization,
             );
             name
+        } else if let Some(name) =
+            call_result_merge_lhs_name.filter(|n| name_claim_is_safe(self, n))
+        {
+            self.bind_materialized_output_to_existing_name(
+                op,
+                output,
+                &name,
+                preserve_materialization,
+            );
+            name
         } else if let Some(name) = self
             .full_width_primary_return_surface_name(block, op_idx, op, output)
             .filter(|n| name_claim_is_safe(self, n))
@@ -1603,11 +1617,20 @@ impl<'a> PreviewBuilder<'a> {
                 }
             }
         }
-        let lhs = PreHirLValue::Var(lhs_name);
-        Ok(Some(PreHirStmt::Assign {
+        let merge_copy = self.call_argument_merge_copy(
+            self.lowering_block_index(block),
+            op_idx,
+            output,
+            &lhs_name,
+        );
+        let assign = PreHirStmt::Assign {
             origin: Default::default(),
-            lhs,
+            lhs: PreHirLValue::Var(lhs_name),
             rhs,
+        };
+        Ok(Some(match merge_copy {
+            Some(copy) => PreHirStmt::Block(vec![assign, copy].into()),
+            None => assign,
         }))
     }
 }

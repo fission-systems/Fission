@@ -439,4 +439,20 @@ impl DecodeCache {
             .into_iter()
             .next()
     }
+
+    /// One instruction's p-code and length, for a caller that must see what
+    /// the instruction does rather than where it points; counted.
+    pub(super) fn lift_one(
+        &self,
+        frontend: &RuntimeSleighFrontend,
+        bytes: &[u8],
+        address: u64,
+        context: Option<PackedContextOverride>,
+    ) -> Option<(Vec<fission_pcode_ir::PcodeOp>, u64)> {
+        self.decodes.fetch_add(1, Ordering::Relaxed);
+        let (_, ops, length, _) = frontend
+            .decode_instruction_and_lift_with_context_override(bytes, address, context)
+            .ok()?;
+        Some((ops, length))
+    }
 }

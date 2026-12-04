@@ -21,11 +21,13 @@ code. Its only interface is the `fission_cli` command line, with a versioned
 JSON contract for agents and scripts; there is no GUI, by design.
 
 <p align="center">
-  <img src="docs/assets/demo/fission-demo.gif" alt="fission_cli on a small x86-64 Linux sample: info, list, decompiling a switch, a struct access and a loop, then the same call as JSON" width="900" />
+  <img src="docs/assets/demo/fission-demo.gif" alt="fission_cli on a small x86-64 Linux sample: listing its functions, decompiling a switch next to its source, the same call through the JSON contract, and verify checking the result in the emulator" width="900" />
 </p>
 
-A real, unedited run of the current CLI. The sample's source, build script and
-recording script are in [`docs/assets/demo/`](docs/assets/demo/).
+Every command and every line of output in it comes from a real run of the
+current CLI, captured by a script and animated with Remotion; nothing is
+retyped or edited. The sample, the capture script and the video source are in
+[`docs/assets/demo/`](docs/assets/demo/) (also as [MP4](docs/assets/demo/fission-demo.mp4)).
 
 ## Install
 
@@ -178,6 +180,40 @@ fission_cli --contract v1 decomp hello --name sum_to --json
 compiled into the binary. The contract is documented in
 [`docs/CLI.md`](docs/CLI.md#machine-contract---contract-v1); the schemas are
 in [`docs/schemas/`](docs/schemas/).
+
+### Claude Code, Codex and other MCP clients
+
+With `fission_cli` on PATH, the Claude Code plugin in this repository adds the
+`fission-cli` skill and an MCP server:
+
+```text
+/plugin marketplace add fission-systems/Fission
+/plugin install fission@fission
+```
+
+The MCP server is `fission_cli mcp`. It has five tools: `info`,
+`list_functions`, `decompile`, `xrefs` and `verify`. Each one runs the command
+it is named for under `--contract v1` and returns that envelope, so an agent
+gets the same answer the command line gives. To add only the server:
+
+```bash
+claude mcp add fission -- fission_cli mcp
+```
+
+```bash
+codex mcp add fission -- fission_cli mcp
+```
+
+Other clients take `{"mcpServers": {"fission": {"command": "fission_cli",
+"args": ["mcp"]}}}`. Agents that read `SKILL.md` files can install the guide
+from the binary, so it matches the installed version:
+
+```bash
+mkdir -p ~/.codex/skills/fission-cli && fission_cli skill > ~/.codex/skills/fission-cli/SKILL.md
+```
+
+For any other agent, add "Run `fission_cli skill` before using fission_cli" to
+its `AGENTS.md`.
 
 ## Supported formats
 
