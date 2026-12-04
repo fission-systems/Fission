@@ -648,6 +648,42 @@ pub(super) fn sign_extend_bits(value: u64, bit: u32) -> u64 {
 mod derived_sequential_bytes_tests {
     use super::*;
 
+    /// A runtime artifact records every table's sequential-byte answer, so
+    /// asking it of a lazily held table decodes nothing. Without the
+    /// recorded answers a table whose constructors do not consume bytes is
+    /// scanned to its end, decoding every constructor in it.
+    #[test]
+    fn recorded_table_answers_decode_no_constructor_of_a_lazy_table() {
+        for (arch, entry) in [("x86", "x86-64"), ("AARCH64", "AARCH64")] {
+            let dir = std::env::temp_dir()
+                .join(format!("fission-walk-facts-{entry}-{}", std::process::id()));
+            let spec = crate::compiler::spec_root_for_arch(arch).join(format!("{entry}.slaspec"));
+            crate::runtime::frontend_artifact::load_or_build_in(&spec, &dir).unwrap();
+            let compiled =
+                crate::runtime::frontend_artifact::load_or_build_in(&spec, &dir).unwrap();
+            let _ = std::fs::remove_dir_all(&dir);
+            assert!(compiled.subtables["instruction"].constructors.is_lazy());
+
+            let mut answered_false = 0;
+            for name in compiled.subtables.keys() {
+                if !subtable_consumes_sequential_bytes(&compiled, name, 0).unwrap() {
+                    answered_false += 1;
+                }
+            }
+            let decoded: usize = compiled
+                .subtables
+                .values()
+                .map(|table| table.constructors.materialized_count())
+                .sum();
+            assert!(answered_false > 0, "{entry}: no table answers false");
+            assert_eq!(
+                decoded, 0,
+                "{entry}: answering {} tables ({answered_false} false) decoded {decoded} constructors",
+                compiled.subtables.len()
+            );
+        }
+    }
+
     /// Every kept answer equals a fresh computation, for every constructor and
     /// subtable of real frontends, and asking again returns the kept one.
     #[test]
