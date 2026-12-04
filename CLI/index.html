@@ -2721,6 +2721,20 @@ the process is stopped:</p>
 action runs as it would without a debugger. The debugger's own breakpoint and
 step traps, its attach stop, <code>SIGSTOP</code>, and job-control group stops are not
 passed on.</p>
+<p>On Windows, an exception the target raises is reported as an <code>exception</code> event
+with its <code>code</code>, <code>address</code> and <code>first_chance</code>. The next <code>continue</code>, <code>step</code> or
+<code>detach</code> passes it back unhandled, so the target's handlers get it. At second
+chance none handled it, and the process ends with the exception's code, as it
+would without a debugger. Breakpoint and single-step traps are the debugger's to
+handle, whoever raised them. This includes an <code>INT3</code> or trap-flag trap in the
+target's own code (<code>DebugBreak</code>, <code>__debugbreak</code>) and the WOW64 forms of both. Such
+a trap is reported as a <code>breakpoint_hit</code> or <code>single_step</code> event and resumed as
+handled (<code>DBG_CONTINUE</code>): the target runs on past it, and its own handler for
+the trap does not run. This matches WinDbg's default (<code>sx</code>: break, handled). A
+program that looks for a debugger by catching its own <code>INT3</code> therefore finds
+one. There is no option to pass such a trap on to the target. The first
+breakpoint of a session, the system's breakpoint at launch or attach, is reported
+and resumed the same way.</p>
 <p>For observation-driven control, use <code>--interactive</code>. The CLI launches or
 attaches first, then reads one command per stdin line. It emits a <code>session_started</code>
 JSON line, flushes one <code>command_result</code> line for each command, and ends with a
