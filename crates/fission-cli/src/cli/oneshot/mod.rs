@@ -305,7 +305,21 @@ fn warn_if_packed_or_protected(binary: &LoadedBinary) {
 
 /// Entry point for one-shot CLI mode
 pub fn run_oneshot() -> Result<()> {
-    run()
+    let result = run();
+    fail_on_runtime_artifact_failure(result)
+}
+
+/// A command that decoded through a SLEIGH runtime artifact whose constructor
+/// did not decode may have treated real code as undecodable, so it fails,
+/// whatever it returned (#1199). The artifact is checked by digest when it is
+/// read, so this signals a writer/reader mismatch, not ordinary bad input.
+fn fail_on_runtime_artifact_failure(result: Result<()>) -> Result<()> {
+    match fission_sleigh::runtime::runtime_artifact_failure() {
+        None => result,
+        Some(reason) => Err(anyhow::anyhow!(
+            "the SLEIGH runtime artifact did not decode ({reason}); results may be missing code. Delete the `runtime` directory of the SLEIGH cache (FISSION_SLEIGH_CACHE_DIR) and rerun"
+        )),
+    }
 }
 
 /// Main entry point (for bin/fission_cli.rs binary)
