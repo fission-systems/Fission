@@ -2506,7 +2506,7 @@ environment approval policy in GitHub. Enable immutable releases when the
 draft-to-publish flow has been tested. A workflow change does not modify these
 repository settings.</p>
 <h2 id="resource-bundle-utils-assets">Resource bundle (<code>utils/</code>) assets<a class="headerlink" href="#resource-bundle-utils-assets" title="Permanent link">&para;</a></h2>
-<p>Runtime data lives under <a href="https://github.com/fission-systems/Fission/tree/main/utils"><code>utils/</code></a> (ghidra-data); the SLEIGH spec source and the signature packs are compiled into the binary (ADR 0022).
+<p>Runtime data is compiled into the binary (ADR 0022): the Ghidra data and the signature packs from <code>crates/fission-resources/data/</code>, the SLEIGH spec source from <code>crates/fission-sleigh/specs/</code>. <a href="https://github.com/fission-systems/Fission/tree/main/utils"><code>utils/</code></a> keeps only its manifest and the gitignored packer inputs (<code>utils/source/</code>).
 It <strong>is</strong> checked into git as of 2026-08-19. Only <code>utils/source/</code> (the inputs the
 packed artifacts are built from) stays ignored. Packing the databases into <code>.fpk</code>
 brought the tree down to a size git can carry, which removed the <code>assets-v*</code> bundle
