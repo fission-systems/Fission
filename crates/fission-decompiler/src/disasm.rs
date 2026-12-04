@@ -314,6 +314,15 @@ fn describe_address(binary: &LoadedBinary, address: u64) -> Option<String> {
     if let Some(function) = binary.function_at_exact(address)
         && !function.name.is_empty()
     {
+        // A call through an import thunk reads like a call through the slot
+        // itself: the same `DLL!name` the `iat_symbols` branch above prints.
+        if function.is_thunk_like
+            && let Some(symbol) = function
+                .thunk_target
+                .and_then(|slot| binary.iat_symbols.get(&slot))
+        {
+            return Some(symbol.clone());
+        }
         return Some(function.name.clone());
     }
     if let Some(text) = binary.string_map.get(&address) {

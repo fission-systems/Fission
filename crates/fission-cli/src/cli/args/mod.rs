@@ -471,6 +471,15 @@ struct CliArgs {
     #[arg(long = "signature-path", global = true, value_name = "DIR")]
     signature_path: Vec<PathBuf>,
 
+    /// Directory searched for the DLLs a PE imports from, after the image's own
+    /// directory and in the order given. A PE that imports by ordinal
+    /// (`ISGDI32.DLL!ISGDI32.DLL:Ordinal_102`) carries no name for the import;
+    /// the DLL's export table does, and a name found there is recorded with the
+    /// file it came from. File names match case-insensitively. Repeatable. A
+    /// directory that does not exist is an error, not a silent no-op.
+    #[arg(long = "library-path", global = true, value_name = "DIR")]
+    library_path: Vec<PathBuf>,
+
     /// Force a specific SLEIGH language ID (`processor:endian:size:variant`,
     /// e.g. `PIC:LE:16:default`) instead of auto-detecting one from the
     /// binary's container format. Every language Fission's own lifter can
@@ -1790,6 +1799,7 @@ where
 /// Which global flags the command line carried.
 #[derive(Default)]
 struct GlobalFlagUse {
+    library_path: bool,
     language: bool,
     arch: bool,
     member: bool,
@@ -1815,7 +1825,9 @@ fn finish_canonical(cli: CliArgs) -> (ParsedInvocation, Vec<String>) {
     // just the one-shot ones, so it is set process-wide here.
     let no_unpack = cli.no_unpack;
     crate::cli::unpack::set_no_unpack(no_unpack);
+    let library_paths = cli.library_path.clone();
     let used = GlobalFlagUse {
+        library_path: !library_paths.is_empty(),
         language: language_override.is_some(),
         arch: arch.is_some(),
         member: member.is_some(),
@@ -1828,6 +1840,7 @@ fn finish_canonical(cli: CliArgs) -> (ParsedInvocation, Vec<String>) {
     let invocation = match invocation {
         ParsedInvocation::OneShot(mut parsed) => {
             parsed.args.language_override = language_override;
+            parsed.args.library_paths = library_paths;
             parsed.args.arch = arch;
             parsed.args.member = member;
             parsed.args.raw_base = raw_base;
@@ -1915,6 +1928,7 @@ fn ignored_flag_warnings(invocation: &ParsedInvocation, used: &GlobalFlagUse) ->
     };
     let given = |flag: &str| match flag {
         "--language" => used.language,
+        "--library-path" => used.library_path,
         "--arch" => used.arch,
         "--member" => used.member,
         "--db" => used.db,
