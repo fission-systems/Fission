@@ -1,5 +1,8 @@
 use super::*;
-use fission_midend_core::ir::{SelectionAxis, sanitize_c_identifier};
+use fission_midend_core::ir::{
+    SelectionAxis, Utf16LiteralPrefix, narrow_string_literal, sanitize_c_identifier,
+    utf16_string_literal,
+};
 use fission_midend_core::ir::{
     SsaGuardRangePrecision, SsaMemoryRegion, SsaMemoryValueId, SsaOpSite, SsaValueDefinition,
 };
@@ -582,7 +585,8 @@ impl<'a> PreviewBuilder<'a> {
         self.read_scalar_from_binary(address, size, true)
     }
 
-    /// The C string literal at `address`, when the bytes there are one.
+    /// The string literal at `address`, spelled as the name it prints as,
+    /// when the bytes there are one.
     ///
     /// Strings are scanned blindly at load time, and that scan has to keep a
     /// minimum length: across twenty test binaries a data section holds 9,120
@@ -597,10 +601,21 @@ impl<'a> PreviewBuilder<'a> {
     /// `FUN_0x140002700(5368725523, x)` -- both are two- and three-byte
     /// strings the blind scan is right to skip and this is right to read.
     ///
-    /// Deliberately strict: read-only storage, a null immediately before so
-    /// the run is a whole string rather than somebody's suffix, and printable
-    /// bytes all the way to the terminator.
-    pub(in crate::midend::builder) fn read_c_string_from_binary(
+    /// Deliberately strict: read-only storage, a terminator immediately before
+    /// so the run is a whole string rather than somebody's suffix, and
+    /// printable characters all the way to the terminator.
+    ///
+    /// The same bytes can also be UTF-16. `L"path"` is `70 00 61 00 ...`, and
+    /// read a byte at a time it stops after one character: the call printed
+    /// as `GetEnvironmentVariableW("p")`. A byte string of two or more
+    /// characters cannot also be UTF-16 text (its first code unit would have
+    /// a printable high byte, which no accepted unit has), so the UTF-16
+    /// reading is only consulted when the byte reading is one character or
+    /// none. It is taken when it is the run the `strings` extractor reports
+    /// as wide: at least two code units from the same printable range, a
+    /// zero code unit before and after. A lone `70 00 00 00` stays `"p"`:
+    /// the bytes cannot say which it is.
+    pub(in crate::midend::builder) fn read_string_literal_from_binary(
         &self,
         address: u64,
     ) -> Option<String> {
@@ -625,31 +640,24 @@ impl<'a> PreviewBuilder<'a> {
         }
         let offset_in_section = address.checked_sub(section.virtual_address)?;
         let file_offset = section.file_offset.checked_add(offset_in_section)? as usize;
-        let bytes = inner.data.as_slice();
-        // A run that starts mid-string is a suffix pointer, not a literal.
-        if file_offset == 0 || bytes.get(file_offset - 1) != Some(&0) {
-            return None;
-        }
         let section_end = (section.file_offset + section.file_size) as usize;
-        let limit = section_end.min(file_offset + MAX_INLINE_STRING_LEN);
-        let mut end = file_offset;
-        while end < limit {
-            match bytes.get(end) {
-                Some(0) => break,
-                Some(&byte)
-                    if matches!(byte, 0x09 | 0x0a | 0x0d) || (0x20..0x7f).contains(&byte) =>
-                {
-                    end += 1
-                }
-                _ => return None,
-            }
+        let bytes = inner.data.get(..section_end.min(inner.data.len()))?;
+        let narrow = read_narrow_string(bytes, file_offset, MAX_INLINE_STRING_LEN);
+        if narrow.as_ref().is_some_and(|text| text.len() >= 2) {
+            return narrow.map(|text| narrow_string_literal(&text));
         }
-        if end == file_offset || bytes.get(end) != Some(&0) {
-            return None;
+        if binary.is_little_endian()
+            && let Some(text) = read_utf16le_string(bytes, file_offset, MAX_INLINE_STRING_LEN)
+        {
+            // `wchar_t` is 16 bits only under the Windows ABI.
+            let prefix = if inner.format.starts_with("PE") || inner.format.contains("COFF") {
+                Utf16LiteralPrefix::WideChar
+            } else {
+                Utf16LiteralPrefix::Char16
+            };
+            return Some(utf16_string_literal(&text, prefix));
         }
-        std::str::from_utf8(&bytes[file_offset..end])
-            .ok()
-            .map(str::to_string)
+        narrow.map(|text| narrow_string_literal(&text))
     }
 
     fn read_pointer_from_binary(&self, address: u64) -> Option<u64> {
@@ -670,7 +678,7 @@ impl<'a> PreviewBuilder<'a> {
                 .checked_add(section.file_size.min(section.virtual_size))
                 .is_some_and(|end| (start..end).contains(&address))
         })?;
-        // Same exposure as `read_c_string_from_binary`: an unmapped section
+        // Same exposure as `read_string_literal_from_binary`: an unmapped section
         // reports virtual address zero, so a small constant resolves into it.
         if !section.is_readable {
             return None;
@@ -2439,4 +2447,61 @@ mod slot_param_name_tests {
         assert_ne!(name, "param_10", "slot local took a parameter's name");
         assert!(name.starts_with("param_10_"), "unexpected name {name}");
     }
+}
+
+/// The NUL-terminated byte string starting at `start`: printable ASCII (and
+/// tab/newline/return) up to a terminator within `max_len` bytes, preceded by
+/// a NUL so it is not the tail of a longer string.
+fn read_narrow_string(bytes: &[u8], start: usize, max_len: usize) -> Option<String> {
+    if start == 0 || bytes.get(start - 1) != Some(&0) {
+        return None;
+    }
+    let limit = bytes.len().min(start.saturating_add(max_len));
+    let mut end = start;
+    while end < limit {
+        match bytes[end] {
+            0 => break,
+            byte if matches!(byte, 0x09 | 0x0a | 0x0d) || (0x20..0x7f).contains(&byte) => end += 1,
+            _ => return None,
+        }
+    }
+    if end == start || bytes.get(end) != Some(&0) {
+        return None;
+    }
+    std::str::from_utf8(&bytes[start..end])
+        .ok()
+        .map(str::to_string)
+}
+
+/// The UTF-16LE string starting at `start`, under the rule the `strings`
+/// extractor reports wide text by (`fission_static::analysis::strings`): at
+/// least two code units, each printable ASCII, Latin-1 or Latin Extended-A,
+/// ended by a zero code unit within `max_units`, and preceded by one so it is
+/// not the tail of a longer string.
+fn read_utf16le_string(bytes: &[u8], start: usize, max_units: usize) -> Option<String> {
+    const MIN_UNITS: usize = 2;
+    let unit_at = |offset: usize| -> Option<u16> {
+        let pair = bytes.get(offset..offset.checked_add(2)?)?;
+        Some(u16::from_le_bytes([pair[0], pair[1]]))
+    };
+    if unit_at(start.checked_sub(2)?)? != 0 {
+        return None;
+    }
+    let mut units = Vec::new();
+    loop {
+        let unit = unit_at(start + 2 * units.len())?;
+        if unit == 0 {
+            break;
+        }
+        if units.len() == max_units
+            || !matches!(unit, 0x09 | 0x0a | 0x0d | 0x20..=0x7e | 0xa0..=0x17f)
+        {
+            return None;
+        }
+        units.push(unit);
+    }
+    if units.len() < MIN_UNITS {
+        return None;
+    }
+    String::from_utf16(&units).ok()
 }

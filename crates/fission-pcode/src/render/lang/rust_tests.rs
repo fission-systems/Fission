@@ -415,6 +415,33 @@ fn calls_keep_their_count_and_order_against_the_c_print() {
     assert_eq!(calls_in_order(&rust(body), &names), c_calls);
 }
 
+/// A UTF-16 literal is its code units in memory: Rust spells the bytes, the
+/// C print keeps the `L` that says the characters are two bytes wide.
+#[test]
+fn utf16_string_literals_keep_their_width() {
+    let body = || {
+        vec![HirStmt::Expr(
+            HirExpr::Call {
+                origin: None,
+                target: "GetEnvironmentVariableW".into(),
+                args: vec![HirExpr::AddressOfGlobal("L\"p\u{e9}\"".into())],
+                ty: int(32, true),
+            },
+            Default::default(),
+        )]
+    };
+    let text = rust(body());
+    assert!(
+        text.contains("b\"p\\0\\xe9\\0\\0\\0\".as_ptr().cast_mut()"),
+        "{text}"
+    );
+    let text = c(body());
+    assert!(
+        text.contains("GetEnvironmentVariableW(L\"p\\u{e9}\")"),
+        "{text}"
+    );
+}
+
 #[test]
 fn externs_are_declared_in_an_unsafe_extern_block() {
     let text = rust(vec![

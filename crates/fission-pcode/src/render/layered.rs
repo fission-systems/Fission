@@ -2859,8 +2859,10 @@ pub(crate) fn printed_string_literals<'s>(
         .into_iter()
         .map(|(name, address)| PrintedGlobal {
             name: name.clone(),
+            // One character of the literal: a byte, or a UTF-16 code unit.
             ty: NirType::Int {
-                bits: 8,
+                bits: fission_midend_core::ir::string_literal_width(name)
+                    .map_or(8, |width| width.unit_bits()),
                 signed: false,
             },
             address: *address,

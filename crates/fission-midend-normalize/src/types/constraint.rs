@@ -645,10 +645,13 @@ fn get_expr_type(expr: &PreHirExpr, var_types: &HashMap<String, NirType>) -> Nir
         PreHirExpr::Load { ty, .. } => ty.clone(),
         PreHirExpr::Index { elem_ty, .. } => elem_ty.clone(),
         PreHirExpr::FieldAccess { ty, .. } => ty.clone(),
-        PreHirExpr::AddressOfGlobal(name) if name.starts_with('"') => {
+        PreHirExpr::AddressOfGlobal(name)
+            if let Some(width) = fission_midend_core::ir::string_literal_width(name) =>
+        {
+            // `char` is signed here; a UTF-16 unit is `wchar_t`/`char16_t`.
             NirType::Ptr(Box::new(NirType::Int {
-                bits: 8,
-                signed: true,
+                bits: width.unit_bits(),
+                signed: width == fission_midend_core::ir::StringLiteralWidth::Narrow,
             }))
         }
         PreHirExpr::AddressOfGlobal(_) | PreHirExpr::AddressOfLocal(_) => {

@@ -1,5 +1,5 @@
 use super::*;
-use fission_midend_core::ir::{SsaUseSite, SsaValueDefinition};
+use fission_midend_core::ir::{SsaUseSite, SsaValueDefinition, is_string_literal_name};
 
 /// Total `lower_varnode_inner` entries one top-level lowering may spend.
 ///
@@ -685,15 +685,14 @@ impl<'a> PreviewBuilder<'a> {
                 // The loader names a scanned string by its text. Printed, the
                 // literal no longer says where it is, so the address it was
                 // read from is kept beside it, as for one read below.
-                if name.starts_with('"') {
+                if is_string_literal_name(name) {
                     self.record_string_literal_address(name, address);
                 }
                 return Ok(PreHirExpr::AddressOfGlobal(name.clone()));
             }
             // Short strings the load-time scan is right to skip -- see
-            // `read_c_string_from_binary`.
-            if let Some(text) = self.read_c_string_from_binary(address) {
-                let literal = format!("\"{}\"", text.escape_default());
+            // `read_string_literal_from_binary`.
+            if let Some(literal) = self.read_string_literal_from_binary(address) {
                 self.record_string_literal_address(&literal, address);
                 return Ok(PreHirExpr::AddressOfGlobal(literal));
             }
