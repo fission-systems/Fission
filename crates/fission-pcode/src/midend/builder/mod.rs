@@ -22,6 +22,7 @@ mod materialize;
 mod memory;
 mod pointee_layout;
 mod scalar_ssa;
+mod ssa_dead_pieces;
 mod ssa_emission;
 mod ssa_live_ranges;
 mod ssa_recurrences;
