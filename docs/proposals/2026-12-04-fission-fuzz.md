@@ -370,9 +370,9 @@ per-execution hot path:
      §12);
    - PE behind planted-bug fixtures built from source (done:
      `planted_x64.exe`, `planted_x86_32.exe`, §12);
-   - on PE, a Windows HLE that dispatches faults to SEH handlers, and a
-     `CreateFile`/`ReadFile` model that reads `--file`. Today `ReadFile`
-     reads standard input whatever the handle;
+   - on PE, a `CreateFile`/`ReadFile` model that reads `--file` (done:
+     `planted_file_x64.exe`, `tests/pe_file.rs`);
+   - on PE, a Windows HLE that dispatches faults to SEH handlers;
    - argv placeholders;
    - a harder fixture (a checksum-gated or word-compared magic) to evaluate
      mutation apart from cmp-log;
