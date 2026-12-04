@@ -10,15 +10,23 @@ baseline. [PR #1633](https://github.com/fission-systems/Fission/pull/1633)
 added the concrete rows when it began applying each snapshot's declared
 return conversion.
 
-| Entry | Function | Older concrete comparable / planned | Symbolic counterexample | Machine return carrier |
-| --- | --- | ---: | --- | --- |
-| `0x103dc` | `sel_zero` | 49/49 agreed | `(0, 0x80000000)` | W0 = `0x80000000` |
-| `0x103e8` | `sel_two` | 343/343 agreed | `(0, 0, 0xffffffff)` | W0 = `0xffffffff` |
+The [hosted semantic gate](https://github.com/fission-systems/Fission/actions/runs/47284490972)
+at that exact source commit measured the following using CLI SHA-256
+`69a5ecc5091cdf92d9190f4b21e58f03913947bdbe96a1522e74d195fea301b4`.
 
-Measured with the available pre-#1633 CLI, SHA-256
-`97f23b034a7d4137e8bcf3c7575d90a588ff7460f5fcb92c9ab97c5b442b26a6`.
-The source revision of this diagnostic binary was unavailable. The current
-main gate's concrete outcomes are pending an exact-SHA rebuild.
+| Entry | Function | Concrete | Ground truth | Symbolic counterexample |
+| --- | --- | --- | --- | --- |
+| `0x103dc` | `sel_zero` | Diverged, 49/49 compared, 12 disagreements | Equivalent, 256/256 agreed | `(0, 0x80000000)` |
+| `0x103e8` | `sel_two` | Diverged, 343/343 compared, 147 disagreements | Equivalent, 256/256 agreed | `(0, 0, 0xffffffff)` |
+
+The first concrete witness on each row has PreHIR return `4294967295`
+and HIR return `-1`. Machine checks on the symbolic inputs observed W0
+equal to `0x80000000` and `0xffffffff` respectively. Those checks and
+the alternative symbolic modes below used the older exploratory CLI
+SHA-256 `97f23b034a7d4137e8bcf3c7575d90a588ff7460f5fcb92c9ab97c5b442b26a6`
+with unrecorded source revision. On that CLI, the two concrete checks
+agreed on 49/49 and 343/343 inputs before #1633's conversion was measured
+on main.
 
 Reproduce one row with `fission_cli verify <binary> --addr <entry> --tier <tier> --json`.
 The machine observations use `fission_cli call` with the same raw words in
