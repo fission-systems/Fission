@@ -94,24 +94,26 @@ answer and every wrong input in the emulator: the right answer must be accepted
 and each wrong input rejected, or the entry must be listed in
 `targets/ungradeable.json` and still fail. The list is checked in both
 directions, so an entry that starts to calibrate has to be taken off it.
-Current result: 80 of 82 calibrate. A round skips the two that do not unless
-given `--include-ungradeable`:
+Current result: 81 of 82 calibrate. The one that does not,
+`crc_gate.O2.aarch64`, runs to a clean exit but the emulator rejects its right
+answer: at `-O2` the compiler vectorizes the CRC table fill into NEON code and
+the table stays zero in the emulator. A round skips it unless given
+`--include-ungradeable`.
 
-- `crc_gate.O2.aarch64` runs to a clean exit but the emulator rejects its right
-  answer: at `-O2` the compiler vectorizes the CRC table fill into NEON code and
-  the table stays zero in the emulator.
-- `serial_check.O0.aarch64` calls libc `memcmp` (every other build inlines it),
-  which the emulator has no model for. The fallback value let a wrong prefix,
-  `XYZ-4D2B-BA55-3480`, print `license accepted`. Round 2 found it; the key's
-  rejects now include that input. Grading now treats any run with
-  `metrics.hle_misses` as no evidence, so this cannot recur silently on
-  another target.
+`serial_check.O0.aarch64` was the second until the emulator modelled libc
+`memcmp`. That build calls it (every other build inlines it), and the missing
+model's fallback 0 let a wrong prefix, `XYZ-4D2B-BA55-3480`, print `license
+accepted`. Round 2 found it; the key's rejects include that input, and
+grading still treats any run with `metrics.hle_misses` as no evidence, so an
+unmodelled function cannot pass silently on another target. The sandbox now
+says so as well: a run with HLE misses carries a `hle_miss` entry in its JSON
+`warnings` (and in the `--contract v1` envelope's) and prints the same warning
+on stderr.
 
-Two emulator gaps surfaced while building the matrix and were routed around in
-the targets, not fixed: `strchr` is an unimplemented HLE stub (it returns a
-synthetic fallback, so a program using it is silently wrong in the emulator;
-`multi_fn` scans for the colon by hand), and the AArch64 stack-protector canary
-above. Both are Fission needs a tester that runs these programs may well report.
+One emulator gap surfaced while building the matrix and was routed around in
+the targets, not fixed: the AArch64 stack-protector canary above. (`strchr`,
+the other one, is modelled now; `multi_fn` still scans for the colon by hand.)
+It is a Fission need a tester that runs these programs may well report.
 
 **ARMv7 is not in the matrix.** Grading is emulator-based, and `fission_cli
 sandbox` refuses a 32-bit ELF (`Unsupported binary format for sandbox loader:
@@ -175,7 +177,7 @@ Selection:
 | `--variants` | `base` (round 1's builds, the default), `O0`, `O2`, `Os`, or `all` |
 | `--arch` | `x86_64`, `aarch64` or `all`; default `x86_64` |
 | `--include-ungradeable` | also select entries the emulator cannot grade |
-| `--model` | default `haiku` |
+| `--model` | fixed: `claude-haiku-5-5` (`haiku` is accepted as its name); any other model is refused. Pinned 2026-12-03 so rounds stay comparable: the `haiku` alias would follow the next Haiku release, and a need's instance count or the solve rate would then move with the model, not with `fission_cli`. Changing it is an edit to `TESTER_MODEL` in `tester.py`, recorded with the round that first uses it |
 | `--max-round-usd N` | a hard cap: the plan is refused if testers x `--usd-per-tester` exceeds it |
 
 Then, on the same build:
@@ -468,3 +470,74 @@ because of the Write bug. Its free text repeats six of round 1's nine needs on
 programs and ISAs round 1 never ran, and adds three themes: lost loop-carried
 state, unresolved jump and function-pointer tables, and batch computation. None
 of that is admitted until a round with working reports gates it.
+
+## Round 3
+
+Run 2026-12-03, recorded in [`re-needs/rounds/003/`](re-needs/rounds/003/README.md):
+76 testers on `claude-haiku-5-5`, the model pinned in #1660. The matrix is
+round 2's less `serial_check.O0.aarch64`, which was ungradeable at the time.
+USD 0.08 cap each, `--max-round-usd 6.5`, `--parallel 4`, keychain auth. It ran
+on the same `fission_cli` build as round 2, before #1664, so the memcmp fix is
+not in it.
+
+**Canary first.** Three testers (`serial_check`, `switch_router` and
+`dispatch_table`, at `-O2` on x86-64) spent USD 0.067 under the #1659 harness.
+They wrote 11 reports with Edit and solved all three targets.
+`switch_router` was solved through a Rhai search script under `notes/`. The
+canary's gate gave 5 admitted and 2 already-supported. Its records were not
+kept.
+
+**Spend and solves.** USD 1.28 (median USD 0.014 a tester, max USD 0.086).
+
+| Outcome | Testers | Detail |
+|---|---|---|
+| Solved | 69 | every one `emulator-accepts` |
+| `switch_router` partial | 5 | stopped by `script run`'s fixed 1M-operation / 500 ms limit |
+| Wrong answer | 1 | `vault.Os.x86_64` submitted `cold-…` for `c0ld-…`, after the pseudocode dropped the key's loop-carried update; the emulator rejected it correctly |
+| No report | 1 | ran out of budget |
+
+Every program other than `switch_router` was solved at least 5 of 6 times.
+
+**Reports.** 264, between 3 and 5 per tester. The gate:
+
+| Verdict | Count |
+|---|---|
+| admitted | 131 |
+| already-supported | 11 |
+| not-reproducible | 62 |
+| overspecified | 54 |
+| unrunnable | 6 |
+
+Kuna's bar of at least two `already-supported` verdicts is met for the first
+time. Clustering made 75 new needs and bumped 5, for 84 open needs.
+
+**Clusters are fine-grained.** The key includes each report's flag set and
+acceptance clause shape, so one defect reported in different words lands in
+several needs. The sandbox log flood alone is about eight needs. This is
+deterministic and never over-merges. A builder's fix flips every need that
+shares the defect, and `needs check --write` closes them together. The
+families below group the 131 admitted reports by hand (subcommand plus title
+keywords). They are a reading aid, not the clustering.
+
+| Admitted | Programs | Evidence | Family |
+|---|---|---|---|
+| 25 | 12 | static | `main` not identified: `list` shows an eh_frame stub or nothing, and `_start` passes it as a literal address |
+| 25 | 11 | static | decomp drops a store, branch, call or loop update, or reads a never-assigned value (CRC table store x5, `puts` path) |
+| 24 | 11 | emulator | `sandbox` output: per-instruction INFO/DEBUG trace, and guest stdout as a byte array |
+| 18 | 10 | static | decomp presentation: magic integers for float range checks, `__isnan()` with no argument, raw register names |
+| 15 | 4 | static | jump tables and function-pointer tables unresolved (`__fission_branchind`, raw `.data.rel.ro` arithmetic) |
+| 9 | 7 | static | `disasm` silently stops at 20 instructions; `--arch` refused on a single-arch ELF |
+| 4 | 4 | static | `hex`: `-n` vs `--count`, hex literals refused in `--count`, PT_LOAD memory without a section refused |
+| 4 | 3 | static | `script run`: fixed 1M-op / 500 ms limit, `print()` dropped, undocumented `emit()` |
+| 4 | 4 | verifier | `verify` diverges: wrong `mulsd` operand, wrong `puts` argument, wrong multiplier |
+
+**Against rounds 1 and 2.**
+
+| Round | Testers | Spend | Solved | Reports | Admitted | Needs after |
+|---|---|---|---|---|---|---|
+| 1 | 4 | USD 0.084 | 4 | 16 | 10 | 9 |
+| 2 | 77 | USD 0.98 | 64 | 0 (Write bug) | — | 9 |
+| 3 | 76 | USD 1.28 | 69 | 264 | 131 | 84 |
+
+The top three families were round 2's top three ungated themes, and the gate
+now confirms them across both ISAs.

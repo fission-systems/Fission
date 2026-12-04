@@ -370,23 +370,11 @@ fn fold_float_binop(
         return None;
     }
     let _ = profile.rounding;
+    // A NaN operand gives a NaN result, which `to_expr` declines to pin
+    // under `PreserveUncertainty`: no separate check of the operands.
     let res = match (ConcreteFloat::from_expr(a)?, ConcreteFloat::from_expr(b)?) {
-        (ConcreteFloat::F32(x), ConcreteFloat::F32(y)) => {
-            if profile.nan_policy == NanFoldPolicy::PreserveUncertainty
-                && (x.is_nan() || y.is_nan())
-            {
-                return None;
-            }
-            ConcreteFloat::F32(f32_op(x, y))
-        }
-        (ConcreteFloat::F64(x), ConcreteFloat::F64(y)) => {
-            if profile.nan_policy == NanFoldPolicy::PreserveUncertainty
-                && (x.is_nan() || y.is_nan())
-            {
-                return None;
-            }
-            ConcreteFloat::F64(f64_op(x, y))
-        }
+        (ConcreteFloat::F32(x), ConcreteFloat::F32(y)) => ConcreteFloat::F32(f32_op(x, y)),
+        (ConcreteFloat::F64(x), ConcreteFloat::F64(y)) => ConcreteFloat::F64(f64_op(x, y)),
         _ => return None,
     };
     res.to_expr(profile.nan_policy)
@@ -576,22 +564,15 @@ impl SymExpr {
                 }),
             );
         }
-        match &a {
-            Self::Const { val, size } => Self::Const {
-                val: (!val) & bitvector_mask(*size),
-                size: *size,
+        // A constant folds inside `new_xor`.
+        let mask = bitvector_mask(width_bits);
+        Self::new_xor(
+            a,
+            Self::Const {
+                val: mask,
+                size: width_bits,
             },
-            _ => {
-                let mask = bitvector_mask(width_bits);
-                Self::new_xor(
-                    a,
-                    Self::Const {
-                        val: mask,
-                        size: width_bits,
-                    },
-                )
-            }
-        }
+        )
     }
 
     pub fn new_eq(a: SymExpr, b: SymExpr) -> Self {
@@ -667,14 +648,9 @@ impl SymExpr {
         if wa != wb {
             return Self::Slt(Box::new(a), Box::new(b));
         }
+        // Two constants here have one width: `wa == wb` above.
         match (&a, &b) {
-            (
-                Self::Const { val: v1, size },
-                Self::Const {
-                    val: v2,
-                    size: other_size,
-                },
-            ) if size == other_size => Self::Const {
+            (Self::Const { val: v1, size }, Self::Const { val: v2, .. }) => Self::Const {
                 val: u64::from(signed_value(*v1, *size) < signed_value(*v2, *size)),
                 size: 1,
             },
@@ -689,14 +665,9 @@ impl SymExpr {
         if wa != wb {
             return Self::Sle(Box::new(a), Box::new(b));
         }
+        // Two constants here have one width: `wa == wb` above.
         match (&a, &b) {
-            (
-                Self::Const { val: v1, size },
-                Self::Const {
-                    val: v2,
-                    size: other_size,
-                },
-            ) if size == other_size => Self::Const {
+            (Self::Const { val: v1, size }, Self::Const { val: v2, .. }) => Self::Const {
                 val: u64::from(signed_value(*v1, *size) <= signed_value(*v2, *size)),
                 size: 1,
             },
@@ -790,20 +761,14 @@ impl SymExpr {
         if profile.fold_arithmetic {
             let _ = profile.rounding;
             if let Some(cf) = ConcreteFloat::from_expr(&a) {
+                // `sqrt(NaN)` is NaN, which `to_expr` handles by policy.
                 let folded = match cf {
-                    ConcreteFloat::F32(x)
-                        if !(profile.nan_policy == NanFoldPolicy::PreserveUncertainty
-                            && x.is_nan()) =>
-                    {
+                    ConcreteFloat::F32(x) => {
                         ConcreteFloat::F32(x.sqrt()).to_expr(profile.nan_policy)
                     }
-                    ConcreteFloat::F64(x)
-                        if !(profile.nan_policy == NanFoldPolicy::PreserveUncertainty
-                            && x.is_nan()) =>
-                    {
+                    ConcreteFloat::F64(x) => {
                         ConcreteFloat::F64(x.sqrt()).to_expr(profile.nan_policy)
                     }
-                    _ => None,
                 };
                 if let Some(expr) = folded {
                     return expr;
@@ -1181,5 +1146,27 @@ mod width_convention_tests {
         }
         assert_eq!(Sort::BitVector(8).byte_size(), 1);
         assert_eq!(Sort::BitVector(9).byte_size(), 2);
+    }
+}
+
+#[cfg(test)]
+mod width_helpers {
+    use super::*;
+
+    /// The helpers are total: a width outside 1..=64 bits has a defined
+    /// answer even though nothing folds at one.
+    #[test]
+    fn masks_and_signed_values_at_every_width_boundary() {
+        assert_eq!(bitvector_mask(0), 0);
+        assert_eq!(bitvector_mask(1), 1);
+        assert_eq!(bitvector_mask(63), u64::MAX >> 1);
+        assert_eq!(bitvector_mask(64), u64::MAX);
+        assert_eq!(bitvector_mask(65), u64::MAX);
+        assert_eq!(signed_value(u64::MAX, 0), 0);
+        assert_eq!(signed_value(1, 1), -1);
+        assert_eq!(signed_value(0x7f, 8), 127);
+        assert_eq!(signed_value(0x180, 8), -128);
+        assert_eq!(signed_value(u64::MAX, 64), -1);
+        assert_eq!(signed_value(1 << 63, 64), i128::from(i64::MIN));
     }
 }

@@ -1260,60 +1260,101 @@ fn expr_is_low_cost_inline_candidate(expr: &PreHirExpr) -> bool {
 }
 
 pub fn collapse_redundant_conditional_returns(stmts: &mut Vec<PreHirStmt>) -> bool {
-    let mut changed = false;
-    let mut rewritten = Vec::with_capacity(stmts.len());
-    let mut idx = 0usize;
-
-    while idx < stmts.len() {
-        let Some(PreHirStmt::If {
-            cond,
+    let has_collapse = stmts.iter().enumerate().any(|(idx, stmt)| {
+        let PreHirStmt::If {
             then_body,
             else_body,
             ..
-        }) = stmts.get(idx)
+        } = stmt
         else {
-            rewritten.push(stmts[idx].clone());
-            idx += 1;
-            continue;
+            return false;
         };
-
-        let then_ret = single_return_stmt(then_body);
-        let else_ret = single_return_stmt(else_body);
-
-        if let (Some(then_ret), Some(else_ret)) = (then_ret.clone(), else_ret.clone())
-            && then_ret == else_ret
+        let then_ret = single_return_stmt_ref(then_body);
+        let else_ret = single_return_stmt_ref(else_body);
+        if let (Some(t), Some(e)) = (then_ret, else_ret)
+            && t == e
         {
-            changed = true;
-            if expr_has_side_effects(cond) {
-                rewritten.push(PreHirStmt::Expr(cond.clone(), Default::default()));
-            }
-            rewritten.push(then_ret);
-            idx += 1;
-            continue;
+            return true;
         }
+        stmts
+            .get(idx + 1)
+            .and_then(as_return_stmt)
+            .is_some_and(|next_ret| {
+                (then_ret.is_some_and(|ret| ret == next_ret) && else_body.is_empty())
+                    || (else_ret.is_some_and(|ret| ret == next_ret) && then_body.is_empty())
+            })
+    });
+    if !has_collapse {
+        return false;
+    }
 
-        if let Some(next_ret) = stmts.get(idx + 1).and_then(as_return_stmt) {
-            let then_matches_next =
-                then_ret.as_ref().is_some_and(|ret| ret == next_ret) && else_body.is_empty();
-            let else_matches_next =
-                else_ret.as_ref().is_some_and(|ret| ret == next_ret) && then_body.is_empty();
-            if then_matches_next || else_matches_next {
+    let mut changed = false;
+    let mut rewritten = Vec::with_capacity(stmts.len());
+    {
+        let mut iter = stmts.drain(..).peekable();
+
+        while let Some(stmt) = iter.next() {
+            let PreHirStmt::If {
+                cond,
+                then_body,
+                else_body,
+                origin,
+            } = stmt
+            else {
+                rewritten.push(stmt);
+                continue;
+            };
+
+            let both_equal_return = match (
+                single_return_stmt_ref(&then_body),
+                single_return_stmt_ref(&else_body),
+            ) {
+                (Some(t), Some(e)) => t == e,
+                _ => false,
+            };
+            if both_equal_return {
                 changed = true;
-                if expr_has_side_effects(cond) {
-                    rewritten.push(PreHirStmt::Expr(cond.clone(), Default::default()));
+                if expr_has_side_effects(&cond) {
+                    rewritten.push(PreHirStmt::Expr(cond, Default::default()));
                 }
-                idx += 1;
+                if let Some(PreHirStmt::Return(expr, _)) =
+                    std::rc::Rc::unwrap_or_clone(then_body).into_iter().next()
+                {
+                    rewritten.push(PreHirStmt::Return(expr, Default::default()));
+                }
                 continue;
             }
+
+            let matches_next = iter
+                .peek()
+                .and_then(as_return_stmt)
+                .is_some_and(|next_ret| {
+                    let then_matches_next = single_return_stmt_ref(&then_body)
+                        .is_some_and(|ret| ret == next_ret)
+                        && else_body.is_empty();
+                    let else_matches_next = single_return_stmt_ref(&else_body)
+                        .is_some_and(|ret| ret == next_ret)
+                        && then_body.is_empty();
+                    then_matches_next || else_matches_next
+                });
+            if matches_next {
+                changed = true;
+                if expr_has_side_effects(&cond) {
+                    rewritten.push(PreHirStmt::Expr(cond, Default::default()));
+                }
+                continue;
+            }
+
+            rewritten.push(PreHirStmt::If {
+                origin,
+                cond,
+                then_body,
+                else_body,
+            });
         }
-
-        rewritten.push(stmts[idx].clone());
-        idx += 1;
     }
 
-    if changed {
-        *stmts = rewritten;
-    }
+    *stmts = rewritten;
     changed
 }
 
@@ -1328,9 +1369,9 @@ fn return_expr(stmt: &PreHirStmt) -> Option<&PreHirExpr> {
     }
 }
 
-fn single_return_stmt(body: &[PreHirStmt]) -> Option<PreHirStmt> {
+fn single_return_stmt_ref(body: &[PreHirStmt]) -> Option<&PreHirStmt> {
     match body {
-        [PreHirStmt::Return(expr, _)] => Some(PreHirStmt::Return(expr.clone(), Default::default())),
+        [ret @ PreHirStmt::Return(_, _)] => Some(ret),
         _ => None,
     }
 }

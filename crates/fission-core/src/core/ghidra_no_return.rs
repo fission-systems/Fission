@@ -95,7 +95,7 @@ impl GhidraNoReturnIndex {
 
         // ── 1. Parse constraint manifest ────────────────────────────────────
         let constraints_path = base.join("noReturnFunctionConstraints.xml");
-        let constraint_entries = std::fs::read_to_string(&constraints_path)
+        let constraint_entries = crate::core::resource_fs::read_to_string(&constraints_path)
             .map(|text| parse_constraints_xml(&text))
             .unwrap_or_default();
 
@@ -104,7 +104,7 @@ impl GhidraNoReturnIndex {
 
         for (format_name, compiler_key, file_name) in &constraint_entries {
             let list_path = base.join(file_name);
-            let Ok(text) = std::fs::read_to_string(&list_path) else {
+            let Ok(text) = crate::core::resource_fs::read_to_string(&list_path) else {
                 continue;
             };
             let names = parse_no_return_names(&text);
@@ -119,15 +119,14 @@ impl GhidraNoReturnIndex {
 
         for subdir in &["symbols/win32", "symbols/win64"] {
             let hints_dir = base.join(subdir);
-            let Ok(entries) = std::fs::read_dir(&hints_dir) else {
+            let Ok(entries) = crate::core::resource_fs::read_dir(&hints_dir) else {
                 continue;
             };
-            for entry in entries.flatten() {
-                let path = entry.path();
+            for path in entries {
                 if path.extension().and_then(|e| e.to_str()) != Some("hints") {
                     continue;
                 }
-                let Ok(text) = std::fs::read_to_string(&path) else {
+                let Ok(text) = crate::core::resource_fs::read_to_string(&path) else {
                     continue;
                 };
                 let (dll_name, names) = parse_hints_xml(&text);

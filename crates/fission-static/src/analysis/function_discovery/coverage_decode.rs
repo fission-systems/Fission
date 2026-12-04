@@ -1,10 +1,23 @@
-//! Compact instruction facts the linear sweep shares with the passes that
-//! decode the same code again: candidate validation and the coverage walk.
+//! The one decode cache of function discovery.
+//!
+//! The linear sweep decodes every executable byte once. Every pass after it
+//! decodes the same instructions again: candidate validation for each scanner
+//! (call targets, symbol seeds, data pointers, signature patterns, tail
+//! calls), the coverage walk, the pattern scan's contiguity check and the
+//! boundary check before a start. On a large x86-64 image those passes issued
+//! about five decodes per swept instruction, all but a few hundred of them at
+//! addresses the sweep had already decoded in the same context. So the sweep
+//! keeps a compact row for each instruction it decoded, every later decode in
+//! discovery asks [`DecodeCache`] first, and only an address the sweep did not
+//! reach -- another mode, a start inside a swept instruction, a chunk boundary
+//! -- is decoded again.
+
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use fission_sleigh::runtime::{
     DecodedFlowKind, DecodedInstruction, DecodedReferenceKind, PackedContextOverride,
+    RuntimeSleighFrontend,
 };
-use rustc_hash::FxHashMap;
 
 pub(super) const COVERAGE_WINDOW_BYTES: usize = 15;
 
@@ -130,32 +143,235 @@ impl SweptInstruction {
     }
 }
 
-/// Instructions the linear sweep decoded, offered to later passes over the
-/// same image.
-///
-/// All of them read the same binary allocation with the same frontend. A row
-/// is keyed on both the virtual address and the byte position, so mapped
-/// section aliases cannot inherit instructions decoded at a different PC or
-/// file offset, and it holds how many bytes its decode read. It is served only
-/// to a decode in the context the sweep decoded in.
-pub(super) struct CoverageDecodes {
-    context: Option<PackedContextOverride>,
-    rows: FxHashMap<(u64, usize), (u8, SweptInstruction)>,
+/// Rows the cache keeps for a whole image, at most: about 5 bytes each, plus
+/// 18 for a row with a branch or call target. The sweep spreads them over its
+/// chunks by size, so which instructions are kept is a function of the image
+/// alone. Eight million covers a 30 MB `.text`; past that the sweep keeps
+/// each chunk's first instructions and the rest are decoded again.
+pub(super) const MAX_SWEPT_ROWS: usize = 8 << 20;
+
+/// Bytes a [`SweptRun`] spans at most: offsets inside it are `u16`.
+pub(super) const MAX_RUN_BYTES: usize = 1 << 16;
+
+const FLOW_MASK: u8 = 0b0111;
+const MNEMONIC_REJECTED: u8 = 1 << 3;
+const HAS_DIRECT_TARGET: u8 = 1 << 4;
+const HAS_REFERENCE_TARGET: u8 = 1 << 5;
+
+fn flow_code(kind: DecodedFlowKind) -> u8 {
+    match kind {
+        DecodedFlowKind::None => 0,
+        DecodedFlowKind::Jump => 1,
+        DecodedFlowKind::ConditionalJump => 2,
+        DecodedFlowKind::Call => 3,
+        DecodedFlowKind::Return => 4,
+        DecodedFlowKind::Interrupt => 5,
+        DecodedFlowKind::Syscall => 6,
+    }
 }
 
-impl CoverageDecodes {
-    pub(super) fn new(
-        context: Option<PackedContextOverride>,
-        rows: impl IntoIterator<Item = ((u64, usize), (u8, SweptInstruction))>,
-    ) -> Self {
+fn flow_kind(code: u8) -> DecodedFlowKind {
+    match code & FLOW_MASK {
+        1 => DecodedFlowKind::Jump,
+        2 => DecodedFlowKind::ConditionalJump,
+        3 => DecodedFlowKind::Call,
+        4 => DecodedFlowKind::Return,
+        5 => DecodedFlowKind::Interrupt,
+        6 => DecodedFlowKind::Syscall,
+        _ => DecodedFlowKind::None,
+    }
+}
+
+/// A [`SweptInstruction`] in three bytes: its length, how many bytes its
+/// decode read, and its flags. Targets live beside it in [`SweptRun`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct PackedRow {
+    length: u8,
+    prefix: u8,
+    flags: u8,
+}
+
+/// The instructions one sweep chunk decoded, in address order.
+///
+/// A row is found by its offset from the chunk's first byte, so it can only be
+/// served to a decode at the same virtual address reading the same bytes in
+/// place: mapped section aliases cannot inherit instructions decoded at a
+/// different PC or file offset.
+#[derive(Debug)]
+pub(super) struct SweptRun {
+    address: u64,
+    input: usize,
+    starts: Vec<u16>,
+    rows: Vec<PackedRow>,
+    target_starts: Vec<u16>,
+    targets: Vec<[u64; 2]>,
+}
+
+impl SweptRun {
+    /// An empty run for the chunk `bytes`, mapped at `address`.
+    pub(super) fn new(address: u64, bytes: &[u8]) -> Self {
         Self {
-            context,
-            rows: rows.into_iter().collect(),
+            address,
+            input: bytes.as_ptr() as usize,
+            starts: Vec::new(),
+            rows: Vec::new(),
+            target_starts: Vec::new(),
+            targets: Vec::new(),
         }
     }
 
     pub(super) fn len(&self) -> usize {
         self.rows.len()
+    }
+
+    /// Record the instruction decoded at `address` from the bytes at `input`,
+    /// whose decode read `prefix` bytes. Rows arrive in address order; one
+    /// that does not fit the run (out of order, outside its span, read from
+    /// other bytes, or too long to pack) is left out, and is decoded again
+    /// when a later pass asks for it.
+    pub(super) fn push(
+        &mut self,
+        address: u64,
+        input: usize,
+        prefix: usize,
+        instruction: &SweptInstruction,
+    ) {
+        let Some(offset) = address
+            .checked_sub(self.address)
+            .and_then(|offset| u16::try_from(offset).ok())
+        else {
+            return;
+        };
+        if input != self.input.wrapping_add(usize::from(offset))
+            || self.starts.last().is_some_and(|&last| last >= offset)
+        {
+            return;
+        }
+        let (Ok(length), Ok(prefix)) = (u8::try_from(instruction.length), u8::try_from(prefix))
+        else {
+            return;
+        };
+        let mut flags = flow_code(instruction.flow_kind);
+        if instruction.mnemonic_rejected {
+            flags |= MNEMONIC_REJECTED;
+        }
+        if instruction.direct_target.is_some() {
+            flags |= HAS_DIRECT_TARGET;
+        }
+        if instruction.reference_target.is_some() {
+            flags |= HAS_REFERENCE_TARGET;
+        }
+        if flags & (HAS_DIRECT_TARGET | HAS_REFERENCE_TARGET) != 0 {
+            self.target_starts.push(offset);
+            self.targets.push([
+                instruction.direct_target.unwrap_or(0),
+                instruction.reference_target.unwrap_or(0),
+            ]);
+        }
+        self.starts.push(offset);
+        self.rows.push(PackedRow {
+            length,
+            prefix,
+            flags,
+        });
+    }
+
+    /// Give back the growth slack once the chunk is swept.
+    pub(super) fn finish(&mut self) {
+        self.starts.shrink_to_fit();
+        self.rows.shrink_to_fit();
+        self.target_starts.shrink_to_fit();
+        self.targets.shrink_to_fit();
+    }
+
+    /// The row at `address`, when it was decoded from `window` (read in place)
+    /// and read no further than `window` reaches.
+    fn get(&self, address: u64, window: &[u8]) -> Option<SweptInstruction> {
+        let offset = u16::try_from(address.checked_sub(self.address)?).ok()?;
+        if window.as_ptr() as usize != self.input.wrapping_add(usize::from(offset)) {
+            return None;
+        }
+        let index = self.starts.binary_search(&offset).ok()?;
+        let row = self.rows[index];
+        if usize::from(row.prefix) > window.len() {
+            return None;
+        }
+        let [direct, reference] = if row.flags & (HAS_DIRECT_TARGET | HAS_REFERENCE_TARGET) != 0 {
+            let target = self.target_starts.binary_search(&offset).ok()?;
+            self.targets[target]
+        } else {
+            [0, 0]
+        };
+        Some(SweptInstruction {
+            length: u32::from(row.length),
+            mnemonic_rejected: row.flags & MNEMONIC_REJECTED != 0,
+            flow_kind: flow_kind(row.flags),
+            direct_target: (row.flags & HAS_DIRECT_TARGET != 0).then_some(direct),
+            reference_target: (row.flags & HAS_REFERENCE_TARGET != 0).then_some(reference),
+        })
+    }
+}
+
+/// Every decode function discovery makes goes through here.
+///
+/// It holds the instructions the linear sweep decoded, keyed on the virtual
+/// address and the byte position, each with how many bytes its decode read,
+/// and serves one only to a decode that starts in the context the sweep
+/// decoded in. A decode it cannot serve goes to the frontend and is counted.
+pub(super) struct DecodeCache {
+    context: Option<PackedContextOverride>,
+    /// Sorted by address; each spans at most [`MAX_RUN_BYTES`].
+    runs: Vec<SweptRun>,
+    decodes: AtomicUsize,
+}
+
+impl DecodeCache {
+    /// The cache for a sweep in `context` that left `runs` and issued
+    /// `sweep_decodes` decodes of its own.
+    pub(super) fn new(
+        context: Option<PackedContextOverride>,
+        mut runs: Vec<SweptRun>,
+        sweep_decodes: usize,
+    ) -> Self {
+        runs.retain(|run| !run.rows.is_empty());
+        runs.sort_unstable_by_key(|run| (run.address, run.input));
+        Self {
+            context,
+            runs,
+            decodes: AtomicUsize::new(sweep_decodes),
+        }
+    }
+
+    /// A cache with no swept rows: every decode goes to the frontend.
+    #[cfg(test)]
+    pub(super) fn empty() -> Self {
+        Self::new(None, Vec::new(), 0)
+    }
+
+    pub(super) fn len(&self) -> usize {
+        self.runs.iter().map(SweptRun::len).sum()
+    }
+
+    /// Rows holding a target, and the bytes the rows take on the heap.
+    pub(super) fn footprint(&self) -> (usize, usize) {
+        let targets = self.runs.iter().map(|run| run.targets.len()).sum();
+        let bytes = self.runs.capacity() * std::mem::size_of::<SweptRun>()
+            + self
+                .runs
+                .iter()
+                .map(|run| {
+                    run.starts.capacity() * 2
+                        + run.rows.capacity() * std::mem::size_of::<PackedRow>()
+                        + run.target_starts.capacity() * 2
+                        + run.targets.capacity() * 16
+                })
+                .sum::<usize>();
+        (targets, bytes)
+    }
+
+    /// Decodes issued to the frontend so far, the sweep's included.
+    pub(super) fn decode_count(&self) -> usize {
+        self.decodes.load(Ordering::Relaxed)
     }
 
     /// The instruction the sweep decoded at `address` from these very bytes
@@ -166,13 +382,61 @@ impl CoverageDecodes {
         address: u64,
         window: &[u8],
         context: Option<PackedContextOverride>,
-    ) -> Option<&SweptInstruction> {
+    ) -> Option<SweptInstruction> {
         if context != self.context {
             return None;
         }
-        self.rows
-            .get(&(address, window.as_ptr() as usize))
-            .filter(|(prefix, _)| usize::from(*prefix) <= window.len())
-            .map(|(_, instruction)| instruction)
+        let end = self.runs.partition_point(|run| run.address <= address);
+        self.runs[..end]
+            .iter()
+            .rev()
+            .take_while(|run| address - run.address < MAX_RUN_BYTES as u64)
+            .find_map(|run| run.get(address, window))
+    }
+
+    /// The instruction at `address`: the swept row when there is one, else a
+    /// fresh decode of `window`. `None` when the bytes do not decode.
+    pub(super) fn instruction(
+        &self,
+        frontend: &RuntimeSleighFrontend,
+        address: u64,
+        window: &[u8],
+        context: Option<PackedContextOverride>,
+    ) -> Option<SweptInstruction> {
+        if let Some(swept) = self.get(address, window, context) {
+            return Some(swept);
+        }
+        self.decode_single(frontend, window, address, context)
+            .ok()
+            .and_then(|inst| SweptInstruction::from_decoded(&inst))
+    }
+
+    /// [`RuntimeSleighFrontend::decode_single_no_pcode`], counted.
+    pub(super) fn decode_single(
+        &self,
+        frontend: &RuntimeSleighFrontend,
+        bytes: &[u8],
+        address: u64,
+        context: Option<PackedContextOverride>,
+    ) -> anyhow::Result<DecodedInstruction> {
+        self.decodes.fetch_add(1, Ordering::Relaxed);
+        frontend.decode_single_no_pcode(bytes, address, context)
+    }
+
+    /// One instruction of [`RuntimeSleighFrontend::decode_window_no_pcode_in_context`],
+    /// which also checks the context commits it queues; counted.
+    pub(super) fn decode_one_checked(
+        &self,
+        frontend: &RuntimeSleighFrontend,
+        bytes: &[u8],
+        address: u64,
+        context: Option<PackedContextOverride>,
+    ) -> Option<DecodedInstruction> {
+        self.decodes.fetch_add(1, Ordering::Relaxed);
+        frontend
+            .decode_window_no_pcode_in_context(bytes, address, 1, context)
+            .ok()?
+            .into_iter()
+            .next()
     }
 }

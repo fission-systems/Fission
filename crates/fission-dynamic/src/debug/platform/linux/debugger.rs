@@ -53,6 +53,12 @@ pub struct LinuxDebugger {
     /// The tracee was last resumed to execute one instruction, so the trap
     /// that follows is that step and not a breakpoint, wherever it lands.
     resumed_by_step: bool,
+    /// The signal of the signal-delivery stop last reported, owed to the
+    /// tracee. ptrace holds a signal back from its target until the tracer
+    /// restarts it with that signal as the request's data; restarting with 0
+    /// discards it. The next continue, step or detach passes it on, once,
+    /// unless [`ExecutionBackend::discard_pending_signal`] withheld it.
+    pending_signal: Option<nix::sys::signal::Signal>,
 }
 
 /// How far past an `INT3` the instruction pointer is when the trap is
@@ -69,6 +75,7 @@ impl LinuxDebugger {
             pending_events: VecDeque::new(),
             ttd_timeline: None,
             resumed_by_step: false,
+            pending_signal: None,
         }
     }
 
@@ -128,9 +135,14 @@ impl LinuxDebugger {
     /// Without this, resuming from a breakpoint either re-executes the `INT3`
     /// (trapping forever) or, if the PC was left past it, runs from the middle
     /// of the instruction the breakpoint replaced.
+    ///
+    /// `signal` is delivered with the step, as `PTRACE_SINGLESTEP` does: the
+    /// tracee then stops at the first instruction of the handler, the
+    /// breakpoint goes back, and it is hit when the handler returns to it.
     fn step_over_breakpoint(
         &mut self,
         pid: u32,
+        signal: Option<nix::sys::signal::Signal>,
     ) -> FissionResult<Option<nix::sys::wait::WaitStatus>> {
         use nix::sys::ptrace;
         use nix::sys::wait::waitpid;
@@ -148,7 +160,7 @@ impl LinuxDebugger {
         };
 
         Self::poke_byte(pid, pc, original)?;
-        let stepped = ptrace::step(Pid::from_raw(pid as i32), None)
+        let stepped = ptrace::step(Pid::from_raw(pid as i32), signal)
             .map_err(|e| FissionError::debug(format!("Step over breakpoint failed: {}", e)))
             .and_then(|()| {
                 waitpid(Pid::from_raw(pid as i32), None)
@@ -162,6 +174,35 @@ impl LinuxDebugger {
         stepped.map(Some)
     }
 
+    /// The tracee stopped for `signal`, which is not one of the debugger's own
+    /// traps: report it, and keep it to deliver on the next resume when the
+    /// stop is the signal on its way to the tracee.
+    ///
+    /// Without `PTRACE_SEIZE` a job-control group stop looks the same to
+    /// `waitpid` as the delivery of the signal that caused it, and
+    /// `PTRACE_GETSIGINFO` is what tells them apart: it fails with `EINVAL`
+    /// in a group stop, where there is nothing left to deliver. `SIGSTOP` is
+    /// reported and not passed on: delivering it would only stop the tracee
+    /// again, and the debugger resuming from the stop is what lifts it.
+    fn note_signal_stop(
+        &mut self,
+        pid: u32,
+        signal: nix::sys::signal::Signal,
+    ) -> FissionResult<DebugEvent> {
+        use nix::sys::ptrace;
+        use nix::sys::signal::Signal;
+        use nix::unistd::Pid;
+
+        let registers = self.note_stop(pid)?;
+        let delivery = ptrace::getsiginfo(Pid::from_raw(pid as i32)).is_ok();
+        self.pending_signal = (delivery && signal != Signal::SIGSTOP).then_some(signal);
+        Ok(DebugEvent::Exception {
+            code: signal as u32,
+            address: registers.pc,
+            first_chance: true,
+        })
+    }
+
     /// The process ended while we were stepping it: report it the way
     /// `poll_event` does.
     fn note_process_ended(&mut self, status: nix::sys::wait::WaitStatus) {
@@ -173,6 +214,7 @@ impl LinuxDebugger {
             _ => return,
         };
         self.target_pid = None;
+        self.pending_signal = None;
         self.state.attached_pid = None;
         self.state.status = DebugStatus::Terminated;
         self.state.event_count = self.state.event_count.saturating_add(1);
@@ -588,6 +630,8 @@ impl ExecutionBackend for LinuxDebugger {
 
         self.target_pid = Some(pid);
         self.target_start_time = read_proc_start_time(pid);
+        // The attach stop is the debugger's own SIGSTOP: nothing is owed.
+        self.pending_signal = None;
         self.state.attached_pid = Some(pid);
         self.state.status = DebugStatus::Suspended;
         self.state.last_event = Some(format!("Attached to PID {}", pid));
@@ -661,6 +705,7 @@ impl ExecutionBackend for LinuxDebugger {
 
         self.target_pid = Some(pid);
         self.target_start_time = read_proc_start_time(pid);
+        self.pending_signal = None;
         let registers = match self.fetch_registers(pid) {
             Ok(registers) => registers,
             Err(error) => {
@@ -716,12 +761,15 @@ impl ExecutionBackend for LinuxDebugger {
 
         // Leave no breakpoint instruction behind in a process we let go of.
         self.restore_breakpoint_bytes(pid)?;
-        ptrace::detach(Pid::from_raw(pid as i32), None).map_err(|e| {
+        // A signal the tracee stopped for goes with it: let go of, it would
+        // have received it.
+        ptrace::detach(Pid::from_raw(pid as i32), self.pending_signal).map_err(|e| {
             FissionError::debug(format!("Failed to detach from process {}: {}", pid, e))
         })?;
 
         self.state.breakpoints.clear();
         self.resumed_by_step = false;
+        self.pending_signal = None;
         self.target_pid = None;
         self.state.attached_pid = None;
         self.state.status = DebugStatus::Detached;
@@ -773,15 +821,29 @@ impl ExecutionBackend for LinuxDebugger {
             .target_pid
             .ok_or_else(|| FissionError::debug("Not attached"))?;
 
+        // The signal goes with whichever restart comes first: the step off a
+        // breakpoint, or the continue. Taken only once that restart worked.
+        let signal = self.pending_signal;
+
         // Leaving a breakpoint: run its instruction first, with it lifted.
-        match self.step_over_breakpoint(pid)? {
-            Some(nix::sys::wait::WaitStatus::Stopped(_, nix::sys::signal::Signal::SIGTRAP))
-            | None => {}
+        let signal = match self.step_over_breakpoint(pid, signal)? {
+            None => signal,
+            Some(nix::sys::wait::WaitStatus::Stopped(_, nix::sys::signal::Signal::SIGTRAP)) => {
+                self.pending_signal = None;
+                None
+            }
             Some(
                 status @ (nix::sys::wait::WaitStatus::Exited(..)
                 | nix::sys::wait::WaitStatus::Signaled(..)),
             ) => {
                 self.note_process_ended(status);
+                return Ok(());
+            }
+            Some(nix::sys::wait::WaitStatus::Stopped(_, other)) => {
+                // A signal arrived during the step: that is the stop.
+                self.pending_signal = None;
+                let event = self.note_signal_stop(pid, other)?;
+                self.pending_events.push_back(event);
                 return Ok(());
             }
             Some(other) => {
@@ -790,11 +852,12 @@ impl ExecutionBackend for LinuxDebugger {
                     other
                 )));
             }
-        }
+        };
 
-        ptrace::cont(Pid::from_raw(pid as i32), None)
+        ptrace::cont(Pid::from_raw(pid as i32), signal)
             .map_err(|e| FissionError::debug(format!("Continue failed: {}", e)))?;
 
+        self.pending_signal = None;
         self.resumed_by_step = false;
         self.state.status = DebugStatus::Running;
         Ok(())
@@ -808,10 +871,13 @@ impl ExecutionBackend for LinuxDebugger {
             .target_pid
             .ok_or_else(|| FissionError::debug("Not attached"))?;
 
+        let signal = self.pending_signal;
+
         // On a breakpoint the step is the breakpoint's own instruction, run
         // with it lifted; report it as the single-step event it is.
-        match self.step_over_breakpoint(pid)? {
+        match self.step_over_breakpoint(pid, signal)? {
             Some(nix::sys::wait::WaitStatus::Stopped(_, nix::sys::signal::Signal::SIGTRAP)) => {
+                self.pending_signal = None;
                 // The stop is already here, so its state is taken now: the
                 // registers and the timeline otherwise still describe the
                 // breakpoint that was just left.
@@ -827,6 +893,12 @@ impl ExecutionBackend for LinuxDebugger {
                 self.note_process_ended(status);
                 return Ok(());
             }
+            Some(nix::sys::wait::WaitStatus::Stopped(_, other)) => {
+                self.pending_signal = None;
+                let event = self.note_signal_stop(pid, other)?;
+                self.pending_events.push_back(event);
+                return Ok(());
+            }
             Some(other) => {
                 return Err(FissionError::debug(format!(
                     "Unexpected stop while stepping over a breakpoint: {:?}",
@@ -836,12 +908,24 @@ impl ExecutionBackend for LinuxDebugger {
             None => {}
         }
 
-        ptrace::step(Pid::from_raw(pid as i32), None)
+        ptrace::step(Pid::from_raw(pid as i32), signal)
             .map_err(|e| FissionError::debug(format!("Single step failed: {}", e)))?;
 
+        self.pending_signal = None;
         self.resumed_by_step = true;
         self.state.status = DebugStatus::Running;
         Ok(())
+    }
+
+    fn pending_signal(&self) -> Option<u32> {
+        self.pending_signal.map(|signal| signal as u32)
+    }
+
+    fn discard_pending_signal(&mut self) -> FissionResult<Option<u32>> {
+        if self.target_pid.is_none() {
+            return Err(FissionError::debug("Not attached"));
+        }
+        Ok(self.pending_signal.take().map(|signal| signal as u32))
     }
 
     fn poll_event(
@@ -875,6 +959,7 @@ impl ExecutionBackend for LinuxDebugger {
                 }
                 WaitStatus::Exited(_, code) => {
                     self.target_pid = None;
+                    self.pending_signal = None;
                     self.state.attached_pid = None;
                     self.state.status = DebugStatus::Terminated;
                     self.state.event_count = self.state.event_count.saturating_add(1);
@@ -885,6 +970,7 @@ impl ExecutionBackend for LinuxDebugger {
                 }
                 WaitStatus::Signaled(_, signal, _) => {
                     self.target_pid = None;
+                    self.pending_signal = None;
                     self.state.attached_pid = None;
                     self.state.status = DebugStatus::Terminated;
                     self.state.event_count = self.state.event_count.saturating_add(1);
@@ -935,13 +1021,7 @@ impl ExecutionBackend for LinuxDebugger {
                         }));
                     }
 
-                    self.state.registers = Some(registers.clone());
-                    self.record_ttd_snapshot(pid, registers.clone());
-                    return Ok(Some(crate::debug::types::DebugEvent::Exception {
-                        code: signal as u32,
-                        address: registers.pc,
-                        first_chance: true,
-                    }));
+                    return self.note_signal_stop(pid, signal).map(Some);
                 }
                 _ => {}
             }

@@ -390,6 +390,30 @@ class TripwireTests(unittest.TestCase):
         self.assertTrue(self.summarize("Read", "../../scripts/repipe/targets/x.c")["contaminated"])
 
 
+class TesterModelTests(unittest.TestCase):
+    """Testers are pinned to one Haiku id so rounds stay comparable."""
+
+    def test_the_alias_resolves_to_the_pinned_id(self):
+        self.assertEqual(tester_mod.resolve_model("haiku"), "claude-haiku-5-5")
+        self.assertEqual(tester_mod.resolve_model("claude-haiku-5-5"), "claude-haiku-5-5")
+
+    def test_any_other_model_is_refused(self):
+        for m in ("sonnet", "opus", "claude-sonnet-5-5", "claude-haiku-4-5-20251001"):
+            with self.assertRaises(SystemExit):
+                tester_mod.resolve_model(m)
+
+    def test_the_cli_refuses_another_model_before_planning(self):
+        with self.assertRaises(SystemExit):
+            repipe_mod.main(["round", "--round", "9", "--usd-per-tester", "0.05", "--model", "sonnet"])
+
+    def test_a_dry_run_names_the_pinned_id(self):
+        p = tester_mod.run_round(9, ["serial_check"], "haiku", 0.05, 60, Path("/bin/echo"),
+                                 tester_mod.HERE.parent.parent, Path(tempfile.mkdtemp()), None,
+                                 1, False, [])
+        self.assertEqual(p["model"], "claude-haiku-5-5")
+        self.assertIn("--model claude-haiku-5-5", p["command_template"])
+
+
 class TesterEnvTests(unittest.TestCase):
     def test_resource_root_reaches_the_tester_and_host_session_state_does_not(self):
         host = {"FISSION_RESOURCE_ROOT": "/ck/utils", "ANTHROPIC_BASE_URL": "http://host",
@@ -633,7 +657,7 @@ class PlanLimitTests(unittest.TestCase):
         p = tester_mod.plan(2, ["a", "b", "c", "d"], "haiku", 0.1, Path("/s"), "login", {}, 1.0)
         self.assertEqual(p["estimate_usd"], 0.08)
         self.assertEqual(p["usd_round_cap"], 0.4)
-        self.assertIn("round 1 measured", p["estimate_basis"])
+        self.assertIn("rounds 1-2 measured", p["estimate_basis"])
         self.assertIsNone(tester_mod.plan(2, ["a"], "sonnet", 0.1, Path("/s"))["estimate_usd"])
 
 

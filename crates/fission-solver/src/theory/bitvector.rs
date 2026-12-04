@@ -135,24 +135,16 @@ impl BvTheorySolver {
                 continue;
             }
             match expr {
-                SymExpr::Var {
-                    id: ast_id, sort, ..
-                } => {
-                    let expected_width = sort.expect_bv();
+                SymExpr::Var { id: ast_id, .. } => {
+                    // `width_bits` is this variable's own sort width.
                     let Some(bits) = self.aig.get_var_bits(*ast_id).cloned() else {
-                        if expected_width != width_bits {
-                            self.aig.note_unsupported(
-                                "model bit width differs from scalar sort".into(),
-                            );
-                            continue;
-                        }
                         // Unconstrained variable never lowered into the AIG:
                         // explicitly report default zero completion rather than
                         // mutating AIG/CNF state.
                         extracted.insert(*node_id, crate::solver::ModelValue::DefaultCompleted(0));
                         continue;
                     };
-                    if bits.len() != width_bits as usize || expected_width != width_bits {
+                    if bits.len() != width_bits as usize {
                         self.aig
                             .note_unsupported("model bit width differs from scalar sort".into());
                         continue;

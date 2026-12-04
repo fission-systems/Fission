@@ -292,6 +292,99 @@ fn function_discovery_promotes_only_sleigh_validated_symbol_seeds() {
     assert_eq!(thunk.external_library.as_deref(), Some("example.dll"));
 }
 
+/// A 32-bit image whose code calls two linker import thunks
+/// (`jmp dword ptr [slot]`, six bytes, one instruction) and one function that
+/// merely *starts* with an indirect jump through memory that is no import slot.
+///
+/// ```text
+/// 0x401000  call 0x401100 ; call 0x401106 ; call 0x401200 ; ret
+/// 0x401100  jmp [0x402000]      ; slot is the import `example.dll!ReadThing`
+/// 0x401106  jmp [0x402004]      ; slot is the import `example.dll!WriteThing`
+/// 0x401200  jmp [0x403000]      ; 0x403000 is no import slot
+/// ```
+fn pe32_import_thunk_shell() -> fission_loader::LoadedBinary {
+    let mut bytes = vec![0xcc; 0x1000];
+    bytes[0x000..0x00f].copy_from_slice(&[
+        0xe8, 0xfb, 0x00, 0x00, 0x00, // call 0x401100
+        0xe8, 0xfc, 0x00, 0x00, 0x00, // call 0x401106
+        0xe8, 0xf1, 0x01, 0x00, 0x00, // call 0x401200
+    ]);
+    bytes[0x00f] = 0xc3;
+    bytes[0x100..0x106].copy_from_slice(&[0xff, 0x25, 0x00, 0x20, 0x40, 0x00]);
+    bytes[0x106..0x10c].copy_from_slice(&[0xff, 0x25, 0x04, 0x20, 0x40, 0x00]);
+    bytes[0x200..0x206].copy_from_slice(&[0xff, 0x25, 0x00, 0x30, 0x40, 0x00]);
+
+    LoadedBinaryBuilder::new("import-thunks32.bin".to_string(), DataBuffer::Heap(bytes))
+        .format("PE")
+        .image_base(0x400000)
+        .entry_point(0x401000)
+        .arch_spec("x86:LE:32:default")
+        .is_64bit(false)
+        .add_section(SectionInfo {
+            name: ".text".to_string(),
+            virtual_address: 0x401000,
+            virtual_size: 0x1000,
+            file_offset: 0,
+            file_size: 0x1000,
+            is_executable: true,
+            is_readable: true,
+            is_writable: false,
+        })
+        .add_iat_symbol(0x402000, "example.dll!ReadThing".to_string())
+        .add_iat_symbol(0x402004, "example.dll!WriteThing".to_string())
+        .build()
+        .expect("synthetic binary")
+}
+
+/// A call target that is one `jmp [import slot]` is a function, named for the
+/// import and linked to its slot. It is one instruction, so the routine
+/// validator (three instructions minimum) never admits it; the loader's own
+/// fact -- the slot is an import -- is what does.
+#[test]
+fn discovery_recognizes_an_import_thunk_called_from_code() {
+    let _guard = sleigh_runtime_discovery_lock();
+    let mut binary = pe32_import_thunk_shell();
+
+    let report = discover_functions_with_runtime(&mut binary);
+
+    assert!(!report.unsupported_runtime);
+    for (address, name, slot) in [
+        (0x401100, "ReadThing", 0x402000),
+        (0x401106, "WriteThing", 0x402004),
+    ] {
+        let thunk = binary
+            .function_at_exact(address)
+            .unwrap_or_else(|| panic!("thunk at {address:#x} was not recognized"));
+        assert!(thunk.is_thunk_like, "{address:#x}");
+        assert_eq!(thunk.name, name);
+        assert_eq!(thunk.kind.as_deref(), Some("import_thunk"));
+        assert_eq!(thunk.thunk_target, Some(slot));
+        assert_eq!(thunk.external_library.as_deref(), Some("example.dll"));
+        assert!(!thunk.is_import, "a thunk is code, not the import entry");
+    }
+}
+
+/// Negative control: a function that starts with `jmp [mem]` to an address no
+/// import owns is not a thunk -- and, being one instruction, not a function.
+#[test]
+fn discovery_does_not_treat_a_jump_through_a_non_import_slot_as_a_thunk() {
+    let _guard = sleigh_runtime_discovery_lock();
+    let mut binary = pe32_import_thunk_shell();
+
+    let report = discover_functions_with_runtime(&mut binary);
+
+    // The sweep did reach the non-import jump as a call target, so its absence
+    // below is a decision and not a function nobody looked at.
+    assert_eq!(report.call_target_count, 3);
+    assert!(
+        binary
+            .function_at_exact(0x401200)
+            .is_none_or(|function| !function.is_thunk_like && function.thunk_target.is_none()),
+        "{:?}",
+        binary.function_at_exact(0x401200)
+    );
+}
+
 #[test]
 fn discovery_keeps_known_call_targets_and_still_promotes_unknown_targets() {
     let _guard = sleigh_runtime_discovery_lock();
@@ -552,16 +645,11 @@ fn walk_function_boundaries_stops_at_tail_call_to_known_function() {
         0x401000,
         &known_functions,
         &executable_ranges(&binary),
-        None,
+        &super::coverage_decode::DecodeCache::empty(),
     );
     let sweep = super::control_flow_scan::scan_executable_sections(&binary, &frontend);
     let entry_bytes = binary.view_bytes(0x401000, 15).unwrap();
-    assert!(
-        sweep
-            .coverage_decodes
-            .get(0x401000, entry_bytes, None)
-            .is_some()
-    );
+    assert!(sweep.decodes.get(0x401000, entry_bytes, None).is_some());
     assert_eq!(
         walk_function_boundaries(
             &binary,
@@ -569,7 +657,7 @@ fn walk_function_boundaries_stops_at_tail_call_to_known_function() {
             0x401000,
             &known_functions,
             &executable_ranges(&binary),
-            Some(&sweep.coverage_decodes),
+            &sweep.decodes,
         ),
         boundaries
     );
@@ -605,7 +693,7 @@ fn walk_function_boundaries_coalesces_fallthrough_without_covering_a_branch_gap(
         start,
         &HashSet::from([start]),
         &executable_ranges(&binary),
-        None,
+        &super::coverage_decode::DecodeCache::empty(),
     );
     assert_eq!(intervals, [(start, start + 5), (start + 12, start + 13)]);
 }
@@ -664,7 +752,7 @@ fn walk_function_boundaries_terminates_on_noreturn_call() {
         0x401000,
         &known_functions,
         &executable_ranges(&binary),
-        None,
+        &super::coverage_decode::DecodeCache::empty(),
     );
 
     assert!(
@@ -782,6 +870,7 @@ fn a_code_pointer_with_the_mode_bit_set_is_a_thumb_function_start() {
         &executable_ranges,
         &known,
         None,
+        &super::coverage_decode::DecodeCache::empty(),
     );
     let thumb_d = found
         .iter()
@@ -896,6 +985,7 @@ fn scan_data_references_decodes_big_endian_pointers() {
         &executable_ranges,
         &known,
         None,
+        &super::coverage_decode::DecodeCache::empty(),
     );
     assert!(
         found.iter().any(|s| s.address == 0x1004),
@@ -994,10 +1084,8 @@ fn the_executable_sweep_finds_the_same_targets_at_every_rayon_pool_size() {
 #[test]
 fn candidate_validation_reuses_a_swept_instruction_only_in_the_sweeps_context() {
     use super::candidate_validation::validate_subroutine_candidate_in_context;
-    use super::coverage_decode::{
-        CoverageDecodes, CoverageFlow, CoverageInstruction, SweptInstruction,
-    };
-    use fission_sleigh::runtime::{DecodedFlowKind, PackedContextOverride, RuntimeSleighFrontend};
+    use super::coverage_decode::{DecodeCache, SweptInstruction, SweptRun};
+    use fission_sleigh::runtime::{PackedContextOverride, RuntimeSleighFrontend};
     use std::collections::{HashMap, HashSet};
     use std::sync::Arc;
 
@@ -1014,8 +1102,12 @@ fn candidate_validation_reuses_a_swept_instruction_only_in_the_sweeps_context() 
         .decode_single_no_pcode(&[0xc3], entry, None)
         .unwrap();
     let sentinel = SweptInstruction::from_decoded(&ret).unwrap();
-    let row = ((entry, window.as_ptr() as usize), (1, sentinel));
-    let validate = |swept: Option<&CoverageDecodes>| {
+    let run = || {
+        let mut run = SweptRun::new(entry, window);
+        run.push(entry, window.as_ptr() as usize, 1, &sentinel);
+        vec![run]
+    };
+    let validate = |decodes: &DecodeCache| {
         validate_subroutine_candidate_in_context(
             &binary,
             &frontend,
@@ -1027,19 +1119,24 @@ fn candidate_validation_reuses_a_swept_instruction_only_in_the_sweeps_context() 
             &mut HashMap::new(),
             None,
             None,
-            swept,
+            decodes,
         )
         .0
     };
 
-    assert!(!validate(None), "the jmp out of the image is invalid");
-    let same_context = CoverageDecodes::new(None, [row]);
-    assert!(validate(Some(&same_context)), "the swept return is used");
-    let other_context = CoverageDecodes::new(Some(PackedContextOverride::default()), [row]);
     assert!(
-        !validate(Some(&other_context)),
+        !validate(&DecodeCache::empty()),
+        "the jmp out of the image is invalid"
+    );
+    let same_context = DecodeCache::new(None, run(), 0);
+    assert!(validate(&same_context), "the swept return is used");
+    assert_eq!(same_context.decode_count(), 0, "and nothing is decoded");
+    let other_context = DecodeCache::new(Some(PackedContextOverride::default()), run(), 0);
+    assert!(
+        !validate(&other_context),
         "a sweep in another context is not used"
     );
+    assert_eq!(other_context.decode_count(), 1);
 }
 
 /// The swept record keeps only what its two readers use; both views it gives
@@ -1090,4 +1187,138 @@ fn a_swept_instruction_gives_validation_and_coverage_the_same_view_as_the_decode
             inst.mnemonic.is_empty() || inst.mnemonic.to_lowercase() == "invalid"
         );
     }
+}
+
+/// A swept row comes back as the instruction it packed, targets included, and
+/// only to a decode at the same address reading the same bytes in place.
+#[test]
+fn a_swept_run_gives_back_each_instruction_it_packed_and_only_from_its_own_bytes() {
+    use super::coverage_decode::{DecodeCache, SweptInstruction, SweptRun};
+    use fission_sleigh::runtime::RuntimeSleighFrontend;
+
+    let _guard = sleigh_runtime_discovery_lock();
+    let frontend = RuntimeSleighFrontend::new_for_language("x86-64").unwrap();
+    // call rel32; call [rip+x]; jne rel8; mov rax,[rip+x]; jmp rel8; nop; ret
+    let bytes = [
+        0xe8, 0x10, 0x00, 0x00, 0x00, 0xff, 0x15, 0x20, 0x00, 0x00, 0x00, 0x75, 0x02, 0x48, 0x8b,
+        0x05, 0x30, 0x00, 0x00, 0x00, 0xeb, 0x00, 0x90, 0xc3,
+    ];
+    let decoded = frontend
+        .decode_window_no_pcode_with_read_prefixes(&bytes, 0x401000, usize::MAX, None, true)
+        .unwrap();
+    assert_eq!(decoded.len(), 7);
+    let mut run = SweptRun::new(0x401000, &bytes);
+    let mut offset = 0;
+    for (inst, prefix) in &decoded {
+        let swept = SweptInstruction::from_decoded(inst).unwrap();
+        run.push(
+            inst.address,
+            bytes.as_ptr() as usize + offset,
+            prefix.unwrap(),
+            &swept,
+        );
+        offset += inst.length;
+    }
+    let cache = DecodeCache::new(None, vec![run], 0);
+    assert_eq!(cache.len(), 7);
+    let mut offset = 0;
+    for (inst, prefix) in &decoded {
+        let window = &bytes[offset..];
+        assert_eq!(
+            cache.get(inst.address, window, None),
+            SweptInstruction::from_decoded(inst),
+            "{inst:?}"
+        );
+        let short = &window[..prefix.unwrap() - 1];
+        assert_eq!(cache.get(inst.address, short, None), None, "read past it");
+        let copy = window.to_vec();
+        assert_eq!(cache.get(inst.address, &copy, None), None, "other bytes");
+        offset += inst.length;
+    }
+    assert_eq!(
+        cache.get(0x401001, &bytes[1..], None),
+        None,
+        "mid-instruction"
+    );
+    assert_eq!(cache.decode_count(), 0);
+}
+
+/// Function discovery decodes each instruction about once.
+///
+/// The sweep decodes the executable bytes, and every later pass -- candidate
+/// validation for each scanner, the coverage walk, the boundary and
+/// contiguity checks -- reads the sweep's instructions instead of decoding
+/// them again. Before they shared one cache, this Go binary took 138,722
+/// decodes for 125,564 swept instructions (the data-pointer validation and the
+/// later coverage walks decoded on their own), and a large x86-64 image 5.8
+/// decodes per swept instruction.
+#[test]
+fn function_discovery_decodes_each_instruction_about_once() {
+    let _guard = sleigh_runtime_discovery_lock();
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../fission-loader/testdata/go_hello_linux_amd64.elf");
+    let mut binary = fission_loader::LoadedBinary::from_file(&path).unwrap();
+    let report = super::discover_functions_with_runtime(&mut binary);
+    let swept = report.decoded_instruction_count;
+    assert!(swept > 100_000, "{report:?}");
+    assert!(report.accepted_function_count > 0, "{report:?}");
+    assert!(
+        report.decode_count <= swept + swept / 50,
+        "{} decodes for {swept} swept instructions",
+        report.decode_count
+    );
+}
+
+/// Outside the sweep, which fills it, every decode in function discovery asks
+/// [`DecodeCache`](super::coverage_decode::DecodeCache): a pass that called the
+/// frontend itself would decode the image again, unseen by the decode count.
+#[test]
+fn every_discovery_decode_after_the_sweep_goes_through_the_decode_cache() {
+    let sources = [
+        (
+            "candidate_validation.rs",
+            include_str!("candidate_validation.rs"),
+        ),
+        ("data_references.rs", include_str!("data_references.rs")),
+        ("ghidra_patterns.rs", include_str!("ghidra_patterns.rs")),
+        (
+            "instruction_boundaries.rs",
+            include_str!("instruction_boundaries.rs"),
+        ),
+        ("load_config.rs", include_str!("load_config.rs")),
+        ("msvc_eh.rs", include_str!("msvc_eh.rs")),
+        ("pipeline.rs", include_str!("pipeline.rs")),
+        ("ranges.rs", include_str!("ranges.rs")),
+        ("tail_calls.rs", include_str!("tail_calls.rs")),
+        ("targets.rs", include_str!("targets.rs")),
+        ("thumb.rs", include_str!("thumb.rs")),
+    ];
+    let mut offenders = Vec::new();
+    for (name, source) in sources {
+        let code = source.split("#[cfg(test)]\nmod tests").next().unwrap();
+        // Join method chains split across lines, and drop comments.
+        let code: String = code
+            .lines()
+            .map(|line| line.split("//").next().unwrap().trim())
+            .collect::<Vec<_>>()
+            .join("\n")
+            .replace("\n.", ".");
+        for (at, _) in code.match_indices(".decode_") {
+            let method = code[at + 1..]
+                .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+                .next()
+                .unwrap();
+            if !code[at + 1 + method.len()..].starts_with('(') {
+                continue; // a field, such as `decode_count`
+            }
+            let receiver = code[..at]
+                .rsplit(|c: char| !(c.is_alphanumeric() || c == '_'))
+                .next()
+                .unwrap();
+            if receiver != "decodes" {
+                offenders.push(format!("{name}: {receiver}.{method}("));
+            }
+        }
+    }
+    assert!(offenders.is_empty(), "{offenders:#?}");
 }

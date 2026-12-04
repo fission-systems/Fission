@@ -29,6 +29,9 @@ pub struct ConcolicPathState {
     pub vfs: crate::os::vfs::SimVFS,
     pub stdin_buffer: Option<Vec<u8>>,
     pub heap_cursor: u64,
+    /// [`Emulator::scratch_bytes`]'s page and cursor. The page is guest
+    /// memory, restored with `machine_state`; the cursor has to match it.
+    pub(crate) scratch: Option<(u64, u64)>,
     pub image_info: Option<crate::os::linux::image_info::ImageInfo>,
     pub pe_image_info: Option<crate::os::windows::image_info::PeImageInfo>,
     pub fs_base: u64,
@@ -93,6 +96,7 @@ impl ConcolicPathState {
             vfs: emu.vfs.clone(),
             stdin_buffer: emu.stdin_buffer.clone(),
             heap_cursor: emu.heap_cursor,
+            scratch: emu.scratch,
             image_info: emu.image_info.clone(),
             pe_image_info: emu.pe_image_info.clone(),
             fs_base: emu.fs_base,
@@ -123,6 +127,24 @@ impl ConcolicPathState {
     /// Restore all captured guest-visible state into `emu` and flush the
     /// decoded block cache so sibling memory versions cannot execute stale blocks.
     pub fn restore(&self, emu: &mut Emulator) -> Result<()> {
+        self.restore_with(emu, Translations::Flush)
+    }
+
+    /// [`Self::restore`] for a caller that restores this *same* checkpoint
+    /// over and over (a fuzzer, a sweep of calls from one baseline).
+    ///
+    /// The decoded block cache is kept, except blocks the restored image may
+    /// not back: those on executable pages the run since the last restore
+    /// wrote to, and those on pages first decoded since then that are not
+    /// executable in this checkpoint's page map. Flushing everything instead
+    /// made every run re-decode its whole path. Only sound when every run
+    /// since the cache was last flushed started from this checkpoint: blocks
+    /// decoded from another image's bytes would survive.
+    pub fn restore_keeping_translations(&self, emu: &mut Emulator) -> Result<()> {
+        self.restore_with(emu, Translations::KeepUnchanged)
+    }
+
+    fn restore_with(&self, emu: &mut Emulator, translations: Translations) -> Result<()> {
         if self.version != CONCOLIC_PATH_STATE_VERSION {
             bail!(
                 "unsupported ConcolicPathState version {} (expected {})",
@@ -134,21 +156,41 @@ impl ConcolicPathState {
         // mismatched OS snapshot fails before mutating the emulator.
         emu.os.restore_concolic_state(self.os_state.as_deref())?;
 
-        let hooks = std::mem::take(&mut emu.state.hooks);
-        emu.state = self.machine_state.clone();
-        emu.state.hooks = hooks;
+        match translations {
+            Translations::Flush => {
+                let hooks = std::mem::take(&mut emu.state.hooks);
+                emu.state = self.machine_state.clone();
+                emu.state.hooks = hooks;
+                emu.vfs = self.vfs.clone();
+            }
+            // The same checkpoint again and again: reuse the buffers.
+            Translations::KeepUnchanged => {
+                emu.state.restore_from(&self.machine_state);
+                emu.vfs.restore_from(&self.vfs);
+            }
+        }
         emu.state.normalize_host_reg_file();
 
-        // Invalidate cached decoded TBs and bump the cache epoch because restored RAM
-        // can contain code bytes different from the previous sibling's run.
-        emu.block_cache.flush_all();
+        match translations {
+            // Invalidate cached decoded TBs and bump the cache epoch because restored RAM
+            // can contain code bytes different from the previous sibling's run.
+            Translations::Flush => emu.block_cache.flush_all(),
+            Translations::KeepUnchanged => {
+                let page_map = &emu.state.page_map;
+                emu.block_cache.drop_blocks_for_restore(|page| {
+                    page_map
+                        .check_access(page, crate::pcode::page_map::AccessKind::Execute)
+                        .is_ok()
+                });
+            }
+        }
 
         emu.inst_count = self.step_index;
         emu.pc = self.pc;
         emu.pc_override = self.pc_override;
-        emu.vfs = self.vfs.clone();
         emu.stdin_buffer = self.stdin_buffer.clone();
         emu.heap_cursor = self.heap_cursor;
+        emu.scratch = self.scratch;
         emu.image_info = self.image_info.clone();
         emu.pe_image_info = self.pe_image_info.clone();
         emu.fs_base = self.fs_base;
@@ -174,6 +216,13 @@ impl ConcolicPathState {
         emu.blocked_syscall_events = self.blocked_syscall_events.clone();
         Ok(())
     }
+}
+
+/// What a restore does with the decoded block cache.
+#[derive(Clone, Copy)]
+enum Translations {
+    Flush,
+    KeepUnchanged,
 }
 
 /// A concolic execution state.

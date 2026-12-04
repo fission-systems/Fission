@@ -48,7 +48,7 @@ impl SpaceLayout {
     pub fn from_compiled(cf: &CompiledFrontend) -> Self {
         let mut by_name = BTreeMap::new();
         for (idx, space) in &cf.sla_spaces {
-            by_name.insert(space.name.clone(), *idx);
+            by_name.insert(space.name.to_string(), *idx);
         }
 
         let const_space = by_name.get("const").copied().unwrap_or(0);

@@ -30,9 +30,25 @@ import probe as probe_mod
 HERE = Path(__file__).resolve().parent
 MAX_USD_PER_TESTER = 5.0  # a typo guard; raising it is an edit, not a flag
 MAX_PARALLEL = 4
-# Round 1 measured USD 0.019-0.023 per haiku tester (14-33 turns). The estimate
-# is that figure times the tester count; it is not a bound (the caps are).
+# Testers run on Haiku 5.5 only, named by its exact id (the user's decision,
+# 2026-12-03). The `haiku` alias would follow the next Haiku release, and rounds
+# on different models are not comparable: a need's instance count or a solve
+# rate would move with the model rather than with fission_cli. Round 2's alias
+# resolved to this id in every transcript. Changing it is an edit, not a flag.
+TESTER_MODEL = "claude-haiku-5-5"
+MODEL_ALIASES = ("haiku", TESTER_MODEL)
+# Round 1 measured USD 0.019-0.023 per tester (14-33 turns); round 2 USD 0.013
+# on average (77 testers, but none could file a report, which costs turns).
+# The estimate is this figure times the tester count; it is not a bound (the
+# caps are).
 HAIKU_USD_PER_TESTER = 0.02
+
+
+def resolve_model(model: str) -> str:
+    """The tester model: always :data:`TESTER_MODEL`; anything else is refused."""
+    if model not in MODEL_ALIASES:
+        raise SystemExit(f"testers run on {TESTER_MODEL} only (got {model!r}); see TESTER_MODEL in tester.py")
+    return TESTER_MODEL
 
 AUTH_MODES = ("login", "keychain")
 KEYCHAIN_SERVICE = "fission-repipe-anthropic"
@@ -193,6 +209,7 @@ def offered_tool_problems(model: str, auth: str, timeout_s: int = 90) -> list:
     so it is skipped and returns no problems."""
     if auth != "keychain":
         return []
+    model = resolve_model(model)
     env = tester_env("login")  # no ANTHROPIC_API_KEY; under --bare the login is never read
     with tempfile.TemporaryDirectory() as d:
         (Path(d) / "notes").mkdir()
@@ -233,10 +250,10 @@ def plan(round_no: int, targets: list, model: str, usd: float, state: Path, auth
                    "arches": sorted({index[t]["arch"] for t in targets if t in index})},
         "arenas": [str(state / f"round-{round_no:03d}" / t / "arena") for t in targets],
     }
-    if model == "haiku":
+    if model in MODEL_ALIASES:
         p["estimate_usd"] = round(HAIKU_USD_PER_TESTER * len(targets), 2)
-        p["estimate_basis"] = (f"round 1 measured about USD {HAIKU_USD_PER_TESTER:.2f} per haiku tester "
-                               f"(USD 0.019-0.023, 14-33 turns); harder targets may cost more. "
+        p["estimate_basis"] = (f"rounds 1-2 measured USD 0.013-0.02 per {TESTER_MODEL} tester; "
+                               f"USD {HAIKU_USD_PER_TESTER:.2f} is used; harder targets may cost more. "
                                f"The caps, not the estimate, bound the spend")
     else:
         p["estimate_usd"] = None
@@ -372,6 +389,7 @@ def run_round(round_no, targets_sel, model, usd, timeout_s, cli, repo, state, ou
               parallel, confirm, prior, auth="login", max_round_usd=None) -> dict:
     if auth not in AUTH_MODES:
         raise SystemExit(f"--auth must be one of {AUTH_MODES}")
+    model = resolve_model(model)
     targets = grade_mod.targets_index(repo)
     tasks = json.loads((HERE / "targets" / "tasks.json").read_text())
     unknown = [t for t in targets_sel if t not in targets]

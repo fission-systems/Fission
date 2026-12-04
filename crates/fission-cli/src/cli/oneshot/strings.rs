@@ -82,15 +82,15 @@ pub(super) fn print_strings(
         let rows: Vec<serde_json::Value> = strings
             .iter()
             .map(|found| {
+                // `section` is required by the schema: null, not absent, for
+                // bytes outside every section (an ELF or PE header).
                 let mut row = serde_json::json!({
                     "file_offset": format!("0x{:x}", found.file_offset),
                     "string": found.text,
+                    "section": found.section,
                 });
                 if let Some(address) = found.address {
                     row["address"] = serde_json::json!(format!("0x{address:x}"));
-                }
-                if let Some(section) = &found.section {
-                    row["section"] = serde_json::json!(section);
                 }
                 if with_xrefs {
                     row["referrers"] = serde_json::json!(

@@ -62,7 +62,7 @@ pub(crate) fn decode_rust_sleigh_pcode(
     continue_past_indirect_branch: bool,
     retry_on_decode_error: bool,
 ) -> Result<crate::PcodeFunction, String> {
-    decode::decode_rust_sleigh_pcode(
+    decode::decode_rust_sleigh_pcode_without_userops(
         binary,
         name,
         entry_address,
@@ -72,14 +72,14 @@ pub(crate) fn decode_rust_sleigh_pcode(
         retry_on_decode_error,
         None,
     )
-    .map(|(p, _, _)| p)
+    .map(|(p, _)| p)
     .map_err(|f| f.message)
 }
 
 /// Decode a direct callee and report whether the bounded decode covered a
-/// trustworthy whole-function byte/instruction window. Callers still need to
-/// validate the p-code control-flow shape before treating derived effects as
-/// exact.
+/// trustworthy whole-function byte/instruction window plus exact single-pass
+/// lifted instruction count (when clean). Callers still need to validate the
+/// p-code control-flow shape before treating derived effects as exact.
 pub(crate) fn decode_rust_sleigh_pcode_with_completion(
     binary: &LoadedBinary,
     name: &str,
@@ -89,8 +89,8 @@ pub(crate) fn decode_rust_sleigh_pcode_with_completion(
     function_size: u64,
     continue_past_indirect_branch: bool,
     retry_on_decode_error: bool,
-) -> Result<(crate::PcodeFunction, bool), String> {
-    let (pcode, diag, _) = decode::decode_rust_sleigh_pcode(
+) -> Result<(crate::PcodeFunction, bool, Option<usize>), String> {
+    let (pcode, diag) = decode::decode_rust_sleigh_pcode_without_userops(
         binary,
         name,
         entry_address,
@@ -115,5 +115,9 @@ pub(crate) fn decode_rust_sleigh_pcode_with_completion(
         .stop_reason
         .starts_with("success_after_sibling_language_retry:");
 
-    Ok((pcode, exact_byte_window && completed_without_recovery))
+    Ok((
+        pcode,
+        exact_byte_window && completed_without_recovery,
+        diag.single_pass_instructions,
+    ))
 }

@@ -23,11 +23,13 @@ C 출력)는 모두 Fission 자체의 Rust 코드가 처리합니다. 인터페�
 JSON 계약을 제공합니다. GUI는 의도적으로 두지 않습니다.
 
 <p align="center">
-  <img src="docs/assets/demo/fission-demo.gif" alt="작은 x86-64 Linux 샘플에 대한 fission_cli 실행: info, list, switch·구조체 접근·루프 디컴파일, 같은 호출의 JSON 출력" width="900" />
+  <img src="docs/assets/demo/fission-demo.gif" alt="작은 x86-64 Linux 샘플에 대한 fission_cli 실행: 함수 목록, 소스와 나란히 놓은 switch 디컴파일, 같은 호출의 JSON 계약 출력, 에뮬레이터에서 결과를 검사하는 verify" width="900" />
 </p>
 
-현재 CLI를 편집 없이 실제로 실행한 화면입니다. 샘플 소스, 빌드 스크립트, 녹화
-스크립트는 [`docs/assets/demo/`](docs/assets/demo/)에 있습니다.
+영상 속 모든 명령과 출력은 현재 CLI를 실제로 실행해 스크립트로 캡처한 것이고,
+Remotion으로 애니메이션만 입혔습니다. 다시 입력하거나 편집한 내용은 없습니다.
+샘플, 캡처 스크립트, 영상 소스는 [`docs/assets/demo/`](docs/assets/demo/)에
+있습니다([MP4](docs/assets/demo/fission-demo.mp4)로도 볼 수 있습니다).
 
 ## 설치
 

@@ -1,0 +1,26 @@
+{
+  "cmd": [
+    "decomp",
+    "{{BIN}}",
+    "--addr",
+    "0x10017c0"
+  ],
+  "contract": false,
+  "expect": [
+    {
+      "exit": 0
+    },
+    {
+      "stdout": "contains",
+      "value": "field_0"
+    },
+    {
+      "stdout": "contains",
+      "value": "245"
+    }
+  ],
+  "repeat": 2,
+  "schema": "fission-repipe/probe/v1",
+  "target": "frame_parser.O0.x86_64",
+  "timeout_s": 120
+}

@@ -41,7 +41,7 @@ fission_cli --contract v1 list ./target.bin --json
 | 0 | Done. A batch with some good items still exits 0; failures are listed in `data`. | Check each item's `error` and `fell_back`. |
 | 1 | No usable result (`all_items_failed`, `quality_budget_exceeded`, `unclassified`) | Read `error.message` and the item `error` fields. |
 | 2 | Bad arguments (`usage_error`, `json_required`) | Fix the call; `--help` on the subcommand. |
-| 3 | Input missing, unreadable or unsupported (`input_not_found`, `input_unsupported_format`), or a `--name` that did not resolve (`function_not_found`, `function_ambiguous`) | Check the path and the file type; for names, `list` and pass `--addr`. |
+| 3 | Input missing, unreadable or unsupported (`input_not_found`, `input_unsupported_format`), a `--name` that did not resolve or an address no function covers (`function_not_found`, `function_ambiguous`), or an address no section stores bytes for (`address_unmapped`) | Check the path and the file type; for names, `list` and pass `--addr`; for addresses, `info --sections`. |
 | 4 | Some items failed and `--fail-on-partial` was given (`partial_failure`) | Retry the failed addresses one by one. |
 | 5 | Time limit hit (`function_timeout`, retryable) | Raise `--timeout-ms` or narrow the scope. |
 | 6 | Resources missing (`resource_root_missing`) | Set `--resource-root` or `FISSION_RESOURCE_ROOT`; `fission_cli resources status` shows what resolved. |
@@ -110,8 +110,8 @@ fission_cli --contract v1 types ./target.bin --json
 
 `--addr` takes a hex address. To select by name, use `--name` (exact match; a name
 that stands for several addresses fails with `function_ambiguous` and lists them,
-and a missing one with `function_not_found`). Stripped binaries have no names, so
-use `list` and `--addr` there.
+and a missing one with `function_not_found`). A function without a symbol is listed,
+disassembled and decompiled as `sub_<hex address>`, and `--name` accepts that too.
 
 ```bash
 fission_cli --contract v1 decomp ./target.bin --name main --json
@@ -237,6 +237,7 @@ fission_cli patch ./target.bin --addr 0x401760 --nop 5 --output patched.bin
 | Archive (`.zip`, `.tgz`) | Extract it and analyse the executable inside. |
 | Packed binary | Fission has no unpacker. Unpack with another tool first, then analyse the output. |
 | Missing signatures/detectors | `--resource-root DIR` or `FISSION_RESOURCE_ROOT`. |
+| PE imports shown as `DLL:Ordinal_N` | Put the exporting DLL (named as the import names it, any case) beside the PE or in a `--library-path DIR` (repeatable); the name then comes from that DLL's export table, and `info --imports --json` `origin` says which file. Without the DLL the ordinal stays an explicit unknown. |
 | Your own FID databases | `--signature-path DIR` (repeatable) or `FISSION_SIGNATURE_PATH`; searched after the bundle. A directory that does not exist is an error. `resources status` shows what was found. |
 
 ## Report honestly

@@ -269,15 +269,6 @@ fn array_sort_widths(sort: &Sort) -> Option<(u32, u32)> {
     }
 }
 
-/// A constant's value: its low `size` bits, which is all lowering reads.
-fn constant_value(expr: &SymExpr) -> u64 {
-    match expr {
-        SymExpr::Const { val, size } if *size < 64 => val & ((1u64 << size) - 1),
-        SymExpr::Const { val, .. } => *val,
-        _ => unreachable!("only called on a constant"),
-    }
-}
-
 impl Solver {
     pub fn new() -> Self {
         let sat = crate::sat::SatSolver::new();
@@ -1417,12 +1408,19 @@ impl Solver {
     // is a constant, return the concrete value immediately without invoking the
     // SAT backend (reference: angr solver.py `@concrete_path_*` decorators).
 
-    /// Check if the current path constraints + optional extra constraints are
-    /// satisfiable. On SAT, the model is populated.
+    /// Whether the current assertions plus `extra` were shown satisfiable. On
+    /// SAT, the model is populated.
+    ///
+    /// `false` covers both `Unsat` and `Unknown`, so it is not a proof that
+    /// the constraints are impossible: a caller that prunes, rejects or
+    /// concludes on `false` must call [`Self::check_sat_with_oracle`] and act
+    /// only on [`SatResult::Unsat`].
     pub fn satisfiable(&mut self, extra: &[SymExpr]) -> bool {
         self.satisfiable_with_oracle(extra, None)
     }
 
+    /// [`Self::satisfiable`] with a memory oracle; `false` is likewise not a
+    /// proof of unsatisfiability.
     pub fn satisfiable_with_oracle(
         &mut self,
         extra: &[SymExpr],
@@ -1462,29 +1460,11 @@ impl Solver {
                 base_satisfiable: false,
             };
         }
-        // Pending permanent assertions were caught up by the validation above,
-        // so pre-existing persistent unsupported errors stay distinct from
-        // this temporary query.
-        if !self.bv_theory.load_into_sat(&mut self.sat) {
-            let result = self.refuted();
-            if result == SatResult::Unsat {
-                self.last_unknown = None;
-                return EvalReport {
-                    values: Vec::new(),
-                    witnesses: Vec::new(),
-                    termination: EvalTermination::Exhausted,
-                    base_satisfiable: false,
-                };
-            }
-            let reason = UnknownReason::Unsupported(self.bv_theory.unsupported().to_vec());
-            self.last_unknown = Some(reason.clone());
-            return EvalReport {
-                values: Vec::new(),
-                witnesses: Vec::new(),
-                termination: EvalTermination::Unknown(reason),
-                base_satisfiable: false,
-            };
-        }
+        // The validation above caught up pending permanent assertions and
+        // loaded their clauses (`sync_backend`), so pre-existing persistent
+        // unsupported errors stay distinct from this temporary query. A
+        // refuted load needs no branch here: unsatisfiability is sticky and
+        // the search below answers `Unsat`, which reports `Exhausted`.
         if !self.bv_theory.unsupported().is_empty() {
             let reason = UnknownReason::Unsupported(self.bv_theory.unsupported().to_vec());
             self.last_unknown = Some(reason.clone());
@@ -1690,7 +1670,8 @@ impl Solver {
             return false;
         }
         match expr {
-            SymExpr::Const { .. } => constant_value(expr) != 0,
+            // A one-bit constant (validated above): its low bit is its value.
+            SymExpr::Const { val, .. } => val & 1 != 0,
             _ => {
                 // NOT(expr) must be *refuted*. `!satisfiable(..)` also counted
                 // `Unknown` as proof, which made "could not tell" read as
@@ -1713,7 +1694,7 @@ impl Solver {
             return false;
         }
         match expr {
-            SymExpr::Const { .. } => constant_value(expr) == 0,
+            SymExpr::Const { val, .. } => val & 1 == 0,
             _ => {
                 // `expr` must be refuted, for the same reason as `is_true`.
                 let positive = SymExpr::new_neq(expr.clone(), SymExpr::new_const(0, 1));
@@ -1808,5 +1789,37 @@ impl Solver {
             }
         }
         Some(best)
+    }
+}
+
+#[cfg(test)]
+mod configuration_survives_rebuilds {
+    use super::*;
+
+    #[test]
+    fn the_restart_unit_survives_a_rebuild() {
+        let mut solver = Solver::new();
+        solver.set_restart_unit(Some(7));
+        assert_eq!(solver.sat().restart_unit(), Some(7));
+        solver.assert(SymExpr::new_eq(
+            SymExpr::new_var("x", 8),
+            SymExpr::new_const(1, 8),
+        ));
+        solver.clear_assertions();
+        assert_eq!(solver.sat().restart_unit(), Some(7), "after a rebuild");
+        solver.set_restart_unit(Some(0));
+        assert_eq!(solver.sat().restart_unit(), None);
+    }
+
+    /// A one-bit constant answers by its payload's low bit, the only bit
+    /// lowering reads.
+    #[test]
+    fn a_constant_condition_is_its_low_bit() {
+        let mut solver = Solver::new();
+        for (val, truth) in [(0, false), (1, true), (2, false), (3, true)] {
+            let c = SymExpr::Const { val, size: 1 };
+            assert_eq!(solver.is_true(&c), truth, "{val}");
+            assert_eq!(solver.is_false(&c), !truth, "{val}");
+        }
     }
 }

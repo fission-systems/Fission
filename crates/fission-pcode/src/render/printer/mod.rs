@@ -104,6 +104,8 @@ impl LineTrace<'_> {
                 return;
             }
             match expr {
+                HirExpr::Call { target, .. }
+                    if target == fission_midend_core::labels::UNRECOVERED_ARGUMENT => {}
                 HirExpr::Call { origin, args, .. } => {
                     sites.push(*origin);
                     for arg in args {

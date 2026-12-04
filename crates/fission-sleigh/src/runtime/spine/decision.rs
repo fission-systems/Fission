@@ -36,7 +36,7 @@ pub struct RuntimeSelection<'a> {
 pub struct RuntimeMatchTrace {
     pub root_bucket: Arc<str>,
     pub probes: RuntimeMatchProbes,
-    pub leaf_constructor_indexes: Vec<usize>,
+    pub leaf_constructor_indexes: Arc<[usize]>,
     pub matched_leaf_pattern: Option<Arc<CompiledDisjointPattern>>,
 }
 
@@ -73,7 +73,7 @@ type ProbePath = SmallVec<[RuntimeMatchProbe; 8]>;
 
 pub fn select_constructor<'a, E, M>(
     subtable: &'a CompiledSubtableDefinition,
-    table_name: &str,
+    table_name: &Arc<str>,
     mut evaluator: E,
     mut constructor_matches: M,
 ) -> Result<Option<RuntimeSelection<'a>>>
@@ -93,7 +93,7 @@ where
 
 fn walk_decision_tree<'a, E, M>(
     subtable: &'a CompiledSubtableDefinition,
-    root_bucket: &str,
+    root_bucket: &Arc<str>,
     node_index: usize,
     evaluator: &mut E,
     constructor_matches: &mut M,
@@ -145,7 +145,7 @@ where
             let mut selected = None;
             for entry in leaf_entries.as_ref() {
                 let Some((constructor_index, constructor)) =
-                    resolve_leaf_constructor(subtable, entry)
+                    resolve_leaf_constructor(subtable, entry)?
                 else {
                     continue;
                 };
@@ -194,14 +194,19 @@ where
                 constructor_id: entry.constructor_id,
                 constructor_slot,
                 trace: RuntimeMatchTrace {
-                    root_bucket: root_bucket.into(),
+                    root_bucket: Arc::clone(root_bucket),
                     probes: RuntimeMatchProbes(
                         (!path.is_empty()).then(|| Arc::from(path.as_slice())),
                     ),
-                    leaf_constructor_indexes: leaf_entries
-                        .iter()
-                        .map(|entry| entry.constructor_index)
-                        .collect(),
+                    // The same at every visit to this node: computed once.
+                    leaf_constructor_indexes: Arc::clone(
+                        node.shared_leaf_constructor_indexes.get_or_init(|| {
+                            leaf_entries
+                                .iter()
+                                .map(|entry| entry.constructor_index)
+                                .collect()
+                        }),
+                    ),
                     matched_leaf_pattern: constructor.runtime_ready.then(|| entry.pattern.clone()),
                 },
             }))
@@ -218,7 +223,7 @@ where
                 );
             }
             for value in values {
-                let Some(edge) = node.branches.iter().find(|edge| edge.value == value) else {
+                let Some(edge) = branch_for_value(node, value) else {
                     if trace_walk {
                         eprintln!(
                             "[decision-walk miss] node={} probe={:?} value={} branches={:?}",
@@ -255,6 +260,22 @@ where
     }
 }
 
+/// The edge a probe value takes out of `node`.
+///
+/// Edge values are distinct within a node (one edge per value), and a node
+/// read from a `.sla` file holds the edge for value `v` at index `v`, so the
+/// edge is looked for there first. Searching every edge instead cost up to
+/// 256 comparisons at each x86 opcode-byte node of every decode.
+fn branch_for_value(
+    node: &crate::compiler::CompiledDecisionNode,
+    value: u8,
+) -> Option<&crate::compiler::CompiledDecisionEdge> {
+    node.branches
+        .get(usize::from(value))
+        .filter(|edge| edge.value == value)
+        .or_else(|| node.branches.iter().find(|edge| edge.value == value))
+}
+
 fn selection_constructor_slot(
     subtable: &CompiledSubtableDefinition,
     constructor: &CompiledExecutableConstructor,
@@ -267,35 +288,41 @@ fn selection_constructor_slot(
     (subtable.sla_subtable_id == 0 && entry_subtable_id == 0).then_some(constructor_index)
 }
 
+/// The constructor a leaf entry names. `Ok(None)` when the entry names none
+/// of this table's constructors; a lazily held constructor that does not
+/// decode is an error, never `None`.
 fn resolve_leaf_constructor<'a>(
     subtable: &'a CompiledSubtableDefinition,
     entry: &CompiledDecisionLeafEntry,
-) -> Option<(usize, &'a std::sync::Arc<CompiledExecutableConstructor>)> {
+) -> Result<Option<(usize, &'a std::sync::Arc<CompiledExecutableConstructor>)>> {
     let constructor_index = if entry.subtable_id != 0 || !subtable.constructors_by_sla_id.is_empty()
     {
         if entry.subtable_id != 0
             && subtable.sla_subtable_id != 0
             && entry.subtable_id != subtable.sla_subtable_id
         {
-            return None;
+            return Ok(None);
         }
-        subtable
+        let found = subtable
             .constructors_by_sla_id
             .get(&entry.constructor_id)
             .copied()
             .or_else(|| {
                 subtable
                     .constructors
-                    .iter()
-                    .position(|constructor| constructor.constructor_id == entry.constructor_id)
-            })?
+                    .position_of_constructor_id(entry.constructor_id)
+            });
+        let Some(index) = found else {
+            return Ok(None);
+        };
+        index
     } else {
         entry.constructor_index
     };
-    subtable
-        .constructors
-        .get(constructor_index)
-        .map(|constructor| (constructor_index, constructor))
+    let constructor = subtable.constructors.get(constructor_index).map_err(|e| {
+        crate::runtime::spine::compiled_table::constructor_decode_error(&subtable.name, e)
+    })?;
+    Ok(constructor.map(|constructor| (constructor_index, constructor)))
 }
 
 fn always_true_instruction_pattern() -> CompiledDisjointPattern {
@@ -393,6 +420,39 @@ mod tests {
     use anyhow::{anyhow, bail};
     use std::collections::BTreeMap;
 
+    /// `branch_for_value` takes the edge a linear search over the node's edges
+    /// takes, for every value at every node of a checked-in frontend, and the
+    /// direct index finds every edge (a `.sla` node holds edge `v` at index `v`).
+    #[test]
+    fn branch_for_value_agrees_with_searching_every_edge() {
+        let compiled = crate::compiler::compile_x86_64_frontend().unwrap();
+        let (mut edges, mut direct) = (0usize, 0usize);
+        for subtable in compiled.subtables.values() {
+            for node in &subtable.decision_tree.nodes {
+                let mut values: Vec<u8> = node.branches.iter().map(|edge| edge.value).collect();
+                values.sort_unstable();
+                values.dedup();
+                assert_eq!(values.len(), node.branches.len(), "edge values repeat");
+                edges += node.branches.len();
+                for value in 0..=u8::MAX {
+                    let searched = node.branches.iter().find(|edge| edge.value == value);
+                    let taken = branch_for_value(node, value);
+                    assert_eq!(
+                        taken.map(std::ptr::from_ref),
+                        searched.map(std::ptr::from_ref)
+                    );
+                    direct += usize::from(
+                        node.branches
+                            .get(usize::from(value))
+                            .is_some_and(|edge| edge.value == value),
+                    );
+                }
+            }
+        }
+        assert!(edges > 0);
+        assert_eq!(direct, edges, "an edge is not at the index of its value");
+    }
+
     struct BytesEvaluator {
         instruction: Vec<u8>,
         context: Vec<u8>,
@@ -439,6 +499,7 @@ mod tests {
         let frontend = crate::compiler::compile_x86_64_frontend().expect("compile x86-64 frontend");
         let constructor = frontend.subtables["instruction"]
             .constructors
+            .expect_built()
             .iter()
             .find(|constructor| constructor.runtime_ready)
             .expect("executable constructor");
@@ -452,6 +513,7 @@ mod tests {
             branches: Vec::new(),
             leaf_constructor_indexes: Vec::new(),
             leaf_entries: Vec::new(),
+            shared_leaf_constructor_indexes: Default::default(),
         };
         let mut subtable = subtable_with_tree(CompiledDecisionTree {
             root_node_index: 0,
@@ -483,7 +545,7 @@ mod tests {
 
         let selection = select_constructor(
             &subtable,
-            "instruction",
+            &"instruction".into(),
             BytesEvaluator {
                 instruction: Vec::new(),
                 context: Vec::new(),
@@ -497,7 +559,7 @@ mod tests {
             selection.trace.probes.0.as_deref(),
             Some(&[RuntimeMatchProbe { probe, value: 1 }][..])
         );
-        assert_eq!(selection.trace.leaf_constructor_indexes, [0]);
+        assert_eq!(*selection.trace.leaf_constructor_indexes, [0]);
     }
 
     struct FailingProbeEvaluator;
@@ -524,8 +586,9 @@ mod tests {
             name: "instruction".to_string(),
             sla_subtable_id: 0,
             constructors_by_sla_id: BTreeMap::new(),
-            constructors: Vec::new(),
+            constructors: Default::default(),
             decision_tree,
+            shared_name: Default::default(),
         }
     }
 
@@ -543,12 +606,18 @@ mod tests {
                 branches: Vec::new(),
                 leaf_constructor_indexes: Vec::new(),
                 leaf_entries: Vec::new(),
+                shared_leaf_constructor_indexes: Default::default(),
             }],
             decision_node_count: 1,
         });
 
-        let error = select_constructor(&subtable, "instruction", FailingProbeEvaluator, |_| Ok(()))
-            .expect_err("decision probe evaluator errors must fail closed");
+        let error = select_constructor(
+            &subtable,
+            &"instruction".into(),
+            FailingProbeEvaluator,
+            |_| Ok(()),
+        )
+        .expect_err("decision probe evaluator errors must fail closed");
 
         assert!(
             error.to_string().contains("synthetic probe failure"),

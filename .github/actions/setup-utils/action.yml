@@ -28,16 +28,56 @@ runs:
         # missing means a specific capability is silently degraded rather than
         # the tree being wholly absent.
         slaspec_count=$(find utils/sleigh-specs -name '*.slaspec' 2>/dev/null | wc -l | tr -d ' ')
-        fpk_count=$(find utils -name '*.fpk' 2>/dev/null | wc -l | tr -d ' ')
-        # The DIE corpus is one packed file now (5d8af943); the 2,066 .sg
-        # scripts it was parsed from live in the gitignored utils/source/.
-        die_packed=$(find utils/signatures/die -name 'die_signatures.fpk' 2>/dev/null | wc -l | tr -d ' ')
+        # Type libraries, ordinals and the DIE corpus are compiled into the
+        # binary from crates/fission-resources/data (ADR 0022). The DIE corpus
+        # is one packed file; the .sg scripts it was parsed from are not shipped.
+        die_packed=$(find crates/fission-resources/data/signatures/die -name 'die_signatures.fpk' 2>/dev/null | wc -l | tr -d ' ')
 
-        echo "utils/: ${slaspec_count} slaspec, ${fpk_count} fpk, ${die_packed} packed DIE corpus"
+        echo "utils/: ${slaspec_count} slaspec; ${die_packed} packed DIE corpus in fission-resources"
 
         test "${slaspec_count}" -gt 100 || {
           echo "ERROR: expected >100 .slaspec, found ${slaspec_count}"; exit 1; }
-        test "${fpk_count}" -gt 200 || {
-          echo "ERROR: expected >200 .fpk (FID, signatures, ordinals, Go), found ${fpk_count}"; exit 1; }
         test "${die_packed}" -eq 1 || {
-          echo "ERROR: expected utils/signatures/die/detect-it-easy/die_signatures.fpk, found ${die_packed}"; exit 1; }
+          echo "ERROR: expected crates/fission-resources/data/signatures/die/detect-it-easy/die_signatures.fpk, found ${die_packed}"; exit 1; }
+
+    # FID databases are not in the repository (ADR 0022). They are installed
+    # from fission-systems/fission-data, pinned in resources.lock, into the
+    # per-user bundle every fission_cli and test binary on this runner finds.
+    # The archive is cached by the lock's hash; saved only from main or a PR
+    # (a merge-queue ref is deleted after the merge, nothing could restore it).
+    - name: Restore the FID archive
+      id: fid-cache
+      uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+      with:
+        path: ~/.fission-resources-cache
+        key: fission-resources-${{ runner.os }}-${{ hashFiles('resources.lock') }}
+    - name: Install FID databases
+      if: runner.os != 'Windows'
+      shell: bash
+      run: |
+        set -euo pipefail
+        FISSION_RESOURCES_CACHE="$HOME/.fission-resources-cache" sh scripts/install-resources.sh
+    - name: Install FID databases (Windows)
+      if: runner.os == 'Windows'
+      shell: pwsh
+      run: |
+        $env:FISSION_RESOURCES_CACHE = Join-Path $HOME '.fission-resources-cache'
+        ./scripts/install-resources.ps1
+    - name: Check the installed FID databases
+      shell: bash
+      run: |
+        set -euo pipefail
+        case "$RUNNER_OS" in
+          macOS) dest="$HOME/Library/Application Support/fission/resources" ;;
+          Windows) dest="$(cygpath -u "$LOCALAPPDATA")/fission/resources" ;;
+          *) dest="${XDG_DATA_HOME:-$HOME/.local/share}/fission/resources" ;;
+        esac
+        n=$(find "$dest/signatures/fid" -name '*.fpk' | wc -l | tr -d ' ')
+        echo "installed FID: $n packs in $dest"
+        test "$n" -eq 228 || { echo "ERROR: expected 228 installed FID packs, found $n"; exit 1; }
+    - name: Save the FID archive
+      if: steps.fid-cache.outputs.cache-hit != 'true' && !startsWith(github.ref, 'refs/heads/gh-readonly-queue/')
+      uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+      with:
+        path: ~/.fission-resources-cache
+        key: fission-resources-${{ runner.os }}-${{ hashFiles('resources.lock') }}

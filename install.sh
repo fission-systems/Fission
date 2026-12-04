@@ -32,7 +32,7 @@
 #   bin/fission_cli           -> ../lib/fission/current/bin/fission_cli
 #   share/fission             -> ../lib/fission/current/share/fission (or per-dir links if user files exist)
 #   lib/fission/releases/<id>/bin/fission_cli
-#   lib/fission/releases/<id>/share/fission/{sleigh-specs,signatures,ghidra-data}
+#   lib/fission/releases/<id>/share/fission/{sleigh-specs,ghidra-data}
 #   lib/fission/current       -> releases/<active-id>
 #   lib/fission/previous      -> releases/<previous-id>
 #
@@ -54,8 +54,11 @@ REQUIRE_CHECKSUM="${FISSION_REQUIRE_CHECKSUM:-0}"
 KEEP_GENERATIONS="${FISSION_KEEP_GENERATIONS:-2}"
 LOCK_TIMEOUT="${FISSION_LOCK_TIMEOUT:-5}"
 
+# `signatures` stays managed so an upgrade retires the link a release before
+# ADR 0022 left; it is copied when an (older) archive has it, never required.
 MANAGED_SHARE_ITEMS="sleigh-specs signatures ghidra-data fission-resources.json"
-REQUIRED_RESOURCE_DIRS="sleigh-specs signatures ghidra-data"
+REQUIRED_RESOURCE_DIRS="sleigh-specs ghidra-data"
+OPTIONAL_RESOURCE_DIRS="signatures"
 
 WORK_DIR=""
 STAGE_DIR=""
@@ -559,8 +562,8 @@ if isinstance(rman, dict):
     if state in ("mismatch", "invalid"):
         sys.exit(1)
 
-res = payload.get("resources") or {}
-if isinstance(res, dict) and "signatures_base" in res and not res.get("signatures_base"):
+# The binary found a bundle (its own share/fission) at all.
+if isinstance(rman, dict) and "path" in rman and not rman.get("path"):
     sys.exit(1)
 ' "$expected_ver" || return 1
   fi
@@ -628,7 +631,8 @@ snapshot_legacy_install_if_needed() {
 }
 
 # $PREFIX/share/fission is always a real directory that holds one symlink per
-# managed item (sleigh-specs, signatures, ghidra-data, fission-resources.json)
+# managed item (sleigh-specs, ghidra-data, fission-resources.json; signatures in
+# releases before ADR 0022)
 # into lib/fission/current. Anything else a user keeps there lives in the
 # prefix, not in a release directory, so pruning old generations cannot delete it.
 sync_prefix_entrypoints() {
@@ -829,6 +833,10 @@ do_install() {
   chmod 755 "$STAGE_DIR/gen/bin/fission_cli" || die "failed to mark staged binary executable"
 
   for d in $REQUIRED_RESOURCE_DIRS; do
+    cp -R "$root/share/fission/$d" "$STAGE_DIR/gen/share/fission/$d" || die "failed to stage resource dir: $d"
+  done
+  for d in $OPTIONAL_RESOURCE_DIRS; do
+    [ -d "$root/share/fission/$d" ] || continue
     cp -R "$root/share/fission/$d" "$STAGE_DIR/gen/share/fission/$d" || die "failed to stage resource dir: $d"
   done
   if [ -f "$root/share/fission/fission-resources.json" ]; then
