@@ -217,7 +217,18 @@ pub(crate) fn build_nir_type_context(
         if function.is_import {
             continue;
         }
-        let class = if function.is_export && function.is_thunk {
+        // A thunk that does nothing but jump through an import slot *is* that
+        // import for its callers, so it takes the import's identity: the type
+        // library's prototype and effect summaries are keyed on it, and an
+        // ELF PLT stub (listed as an import) already reaches them that way.
+        let class = if function.is_thunk
+            && !function.is_export
+            && function
+                .thunk_target
+                .is_some_and(|slot| binary.iat_symbols.contains_key(&slot))
+        {
+            CandidateClass::Import
+        } else if function.is_export && function.is_thunk {
             CandidateClass::ExportThunk
         } else if function.is_export {
             CandidateClass::Export
