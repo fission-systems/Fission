@@ -32,7 +32,7 @@ pub use discovery::{
     generated_root, generated_root_for_arch, generated_root_for_entry_spec,
     ghidra_language_manifest_path, infer_arch_from_entry_spec, packaged_sla_for_entry_spec,
     require_packaged_sla_for_entry_spec, sla_for_language, sleigh_build_cache_root,
-    sleigh_compiled_root, sleigh_languages_root, sleigh_specs_root, spec_root_for_arch,
+    sleigh_languages_root, sleigh_specs_root, spec_root_for_arch,
 };
 pub use equivalence::{
     build_runtime_fixture_report, EquivalenceMismatchKind, RuntimeParityFixture,
@@ -638,13 +638,11 @@ fn compile_frontend_for_entry_spec_in(
 /// own artifact of it (the runtime's lazily decoded one): the entry id, a key
 /// for its `.sla` image, and the image itself, read only when asked for.
 ///
-/// The key needs no image. For an entry pinned in the spec root's
-/// `compiled.sha256` it is derived from the pinned element-stream digest: the
-/// image is compiled from source and refused unless its stream has that
-/// digest, so the digest fixes the tables exactly. For a root built before
-/// ADR 0022 with a checked-in `.sla`, it is the content key of that file. The
-/// two are fingerprinted under different domain tags so they cannot coincide.
-/// A caller whose artifact is still valid never compiles or reads the image.
+/// The key needs no image: it is derived from the entry's pinned
+/// element-stream digest (compiled into the binary). The image is compiled
+/// from source and refused unless its stream has that digest, so the digest
+/// fixes the tables exactly. A caller whose artifact is still valid never
+/// compiles or reads the image.
 #[derive(Clone)]
 pub struct FrontendSources {
     pub entry_id: String,
@@ -671,8 +669,7 @@ impl std::fmt::Debug for FrontendSources {
 }
 
 impl FrontendSources {
-    /// Whether [`Self::sla`] has been resolved (or the key had to read a
-    /// checked-in image).
+    /// Whether [`Self::sla`] has been resolved.
     pub fn image_resolved(&self) -> bool {
         self.image.get().is_some()
     }
@@ -702,37 +699,18 @@ pub fn frontend_sources(entry_spec: &Path) -> Result<FrontendSources> {
     let entry_id = entry_id_from_path(entry_spec)?;
     let identity = discovery::sla_identity_for_entry_spec(entry_spec)?
         .ok_or_else(|| discovery::missing_compiled_sla(entry_spec))?;
-    let (sla_key, read) = sla_key_for_identity(identity)?;
-    let image = std::sync::Arc::new(OnceLock::new());
-    if let Some(read) = read {
-        let _ = image.set(Ok(read));
-    }
     Ok(FrontendSources {
         entry_id,
-        sla_key,
+        sla_key: sla_key_for_identity(&identity),
         entry_spec: entry_spec.to_path_buf(),
-        image,
+        image: std::sync::Arc::new(OnceLock::new()),
     })
 }
 
-/// The artifact key for an image identity, and the image when computing the
-/// key had to read it (a checked-in `.sla`). A pinned identity is keyed on its
-/// digest and reads nothing.
-fn sla_key_for_identity(
-    identity: discovery::SlaIdentity,
-) -> Result<(u64, Option<(PathBuf, Vec<u8>)>)> {
-    match identity {
-        discovery::SlaIdentity::Pinned { digest } => Ok((
-            content_fingerprint(&[b"pinned-stream", digest.as_bytes()]),
-            None,
-        )),
-        discovery::SlaIdentity::CheckedIn(path) => {
-            let bytes = fs::read(&path)
-                .with_context(|| format!("read compiled SLEIGH artifact {}", path.display()))?;
-            let key = content_fingerprint(&[b"sla-image", &bytes]);
-            Ok((key, Some((path, bytes))))
-        }
-    }
+/// The artifact key for an image identity: a fingerprint of its pinned
+/// digest. Reads nothing.
+fn sla_key_for_identity(identity: &discovery::SlaIdentity) -> u64 {
+    content_fingerprint(&[b"pinned-stream", identity.digest.as_bytes()])
 }
 
 /// The frontend [`compile_frontend_for_entry_spec`] returns for `entry_spec`,
@@ -1573,12 +1551,6 @@ mod tests {
             sources.sla_key,
             content_fingerprint(&[b"pinned-stream", digest.as_bytes()])
         );
-        // The domain tag keeps it apart from a checked-in image with the
-        // same bytes as the digest text.
-        assert_ne!(
-            sources.sla_key,
-            content_fingerprint(&[b"sla-image", digest.as_bytes()])
-        );
         // Asking for the image compiles (or reuses) the verified one.
         let (path, bytes) = sources.sla().expect("image");
         assert!(path.is_file());
@@ -1595,42 +1567,23 @@ mod tests {
         );
     }
 
-    /// A root built before ADR 0022 keys on its checked-in image's bytes,
-    /// under a tag that keeps it apart from a pinned digest's key, and the
-    /// image read for the key is handed on instead of read again.
+    /// An entry is keyed by its pinned digest alone: the key reads no image,
+    /// and another digest is another key.
     #[test]
-    fn a_checked_in_sla_is_keyed_by_its_bytes_and_a_pin_by_its_digest() {
-        let image = fs::read(sla_for_language("6502", "6502").unwrap()).unwrap();
-        let dir = fission_util::tempdir::tempdir().unwrap();
-        let path = dir.path().join("6502.sla");
-        fs::write(&path, &image).unwrap();
-
-        let (key, read) =
-            sla_key_for_identity(discovery::SlaIdentity::CheckedIn(path.clone())).unwrap();
-        assert_eq!(key, content_fingerprint(&[b"sla-image", &image]));
-        assert_eq!(read, Some((path.clone(), image.clone())));
-
-        // Another image, another key.
-        let mut other = image.clone();
-        *other.last_mut().unwrap() ^= 1;
-        fs::write(&path, &other).unwrap();
-        let (other_key, _) = sla_key_for_identity(discovery::SlaIdentity::CheckedIn(path)).unwrap();
-        assert_ne!(other_key, key);
-
+    fn a_pin_is_keyed_by_its_digest() {
         let digest = "ab".repeat(32);
-        let (pinned, read) = sla_key_for_identity(discovery::SlaIdentity::Pinned {
+        let key = sla_key_for_identity(&discovery::SlaIdentity {
             digest: digest.clone(),
-        })
-        .unwrap();
-        assert_eq!(read, None, "a pinned key reads nothing");
+        });
         assert_eq!(
-            pinned,
+            key,
             content_fingerprint(&[b"pinned-stream", digest.as_bytes()])
         );
         assert_ne!(
-            pinned,
-            content_fingerprint(&[b"sla-image", digest.as_bytes()]),
-            "the domain tags keep the two kinds of key apart"
+            key,
+            sla_key_for_identity(&discovery::SlaIdentity {
+                digest: "cd".repeat(32)
+            })
         );
     }
 

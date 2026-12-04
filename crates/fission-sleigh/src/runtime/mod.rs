@@ -583,54 +583,49 @@ mod table_failure_tests {
     /// A `.sla` that should exist but cannot be produced is an error for the
     /// table APIs that need it (and logged, then `None`, for the `Option`
     /// ones), never a silent "no tables". Negative control: a language of
-    /// the same tree whose pin is right gets its table.
+    /// the same tree whose source is intact gets its table.
     ///
-    /// Points the process's spec root at a copy whose `compiled.sha256` pins
-    /// 6502/6502 to a digest its source does not compile to. nextest runs
-    /// each test in its own process.
+    /// Points the process's spec root at a copy of the 6502 sources in which
+    /// 6502.slaspec is edited, so it no longer compiles to the digest compiled
+    /// into the binary. nextest runs each test in its own process.
     #[test]
     fn a_sla_that_cannot_be_produced_is_an_error_not_missing_tables() {
         let scratch = fission_util::tempdir::tempdir().unwrap();
-        let original = crate::compiler::sleigh_specs_root();
+        let checkout = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("specs");
         let copy = scratch.path().join("specs");
         let languages = copy.join("languages/6502");
         std::fs::create_dir_all(&languages).unwrap();
-        for file in std::fs::read_dir(original.join("languages/6502")).unwrap() {
+        for file in std::fs::read_dir(checkout.join("languages/6502")).unwrap() {
             let file = file.unwrap();
             std::fs::copy(file.path(), languages.join(file.file_name())).unwrap();
         }
         std::fs::copy(
-            original.join("ghidra_language_manifest.json"),
+            checkout.join("ghidra_language_manifest.json"),
             copy.join("ghidra_language_manifest.json"),
         )
         .unwrap();
-        let pins = std::fs::read_to_string(original.join("compiled.sha256")).unwrap();
-        let wrong = pins
-            .lines()
-            .map(|line| match line.split_once("  ") {
-                Some((_, "6502/6502")) => format!("{}  6502/6502", "0".repeat(64)),
-                _ => line.to_string(),
-            })
-            .collect::<Vec<_>>()
-            .join("\n");
-        assert_ne!(wrong, pins.trim_end(), "6502/6502 is pinned");
-        std::fs::write(copy.join("compiled.sha256"), wrong + "\n").unwrap();
         std::env::set_var("FISSION_SLEIGH_SPEC_DIR", &copy);
         std::env::set_var("FISSION_SLEIGH_CACHE_DIR", scratch.path().join("cache"));
 
-        let broken = BinaryLoadSpec::new("ELF", 0, "6502:LE:16:default", "gcc", "unit-test");
-        let err = try_register_map_for_load_spec(&broken).expect_err("a broken .sla is an error");
-        assert!(format!("{err:#}").contains("pins 6502/6502"), "{err:#}");
-        assert!(try_userop_map_for_load_spec(&broken).is_err());
-        assert!(register_map_for_load_spec(&broken).is_none());
-
+        // Negative control first: with the source intact, 65C02 (which
+        // includes 6502.slaspec) resolves and has a table.
         let intact = BinaryLoadSpec::new("ELF", 0, "65C02:LE:16:default", "gcc", "unit-test");
         let registers = try_register_map_for_load_spec(&intact)
             .expect("65c02 resolves")
             .expect("65c02 has a table");
+        assert!(!registers.is_empty());
+
+        let slaspec = languages.join("6502.slaspec");
+        let mut text = std::fs::read_to_string(&slaspec).unwrap();
+        text.push_str("\ndefine pcodeop fission_test_only_edit;\n");
+        std::fs::write(&slaspec, text).unwrap();
+        let broken = BinaryLoadSpec::new("ELF", 0, "6502:LE:16:default", "gcc", "unit-test");
+        let err = try_register_map_for_load_spec(&broken).expect_err("a broken .sla is an error");
         std::env::remove_var("FISSION_SLEIGH_SPEC_DIR");
         std::env::remove_var("FISSION_SLEIGH_CACHE_DIR");
-        assert!(!registers.is_empty());
+        assert!(format!("{err:#}").contains("pins 6502/6502"), "{err:#}");
+        assert!(try_userop_map_for_load_spec(&broken).is_err());
+        assert!(register_map_for_load_spec(&broken).is_none());
     }
 }
 

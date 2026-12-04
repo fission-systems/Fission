@@ -931,6 +931,7 @@ name = "fission-sleigh-specs"
 version = "0.7.0"
 dependencies = [
  "fission-util",
+ "tracing",
  "zstd",
 ]
 

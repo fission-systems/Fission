@@ -117,8 +117,12 @@ fn main() -> anyhow::Result<()> {
   - compatibility aliases like `aarch64`, `arm32`, `powerpc`, `riscv`
 - Spec root resolution order:
   - `FISSION_SLEIGH_SPEC_DIR`
-  - a `sleigh-specs/` in an explicit or installed resource bundle
-  - the spec tree embedded in the binary, unpacked once to `<cache>/sleigh-specs/<id>`
+  - a `sleigh-specs/` under an explicit `--resource-root` / `FISSION_RESOURCE_ROOT`
+    (an installed bundle's copy is ignored)
+  - the spec tree embedded in the binary, unpacked once to `<cache>/sleigh-specs/<id>` and
+    checked against the embedded archive once per process
+  - whichever root is used, each `.sla` compiled from it must match the digest compiled into
+    the binary
 - The checked-in spec snapshot is mirrored from:
   - `vendor/ghidra/ghidra_12.2_PUBLIC/Ghidra/Processors/*/data/languages/` (see `specs/README.md` for the local deviations)
 - `RuntimeSleighFrontend::new(path)` infers language name from the file stem.

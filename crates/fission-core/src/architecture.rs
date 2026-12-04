@@ -1090,9 +1090,9 @@ struct LanguageManifest {
 /// Ghidra's `Toy` architecture (its internal test/example ISA, never a real
 /// decompilation target) is marked `executable_candidate` there too, despite
 /// having no release build. So this also requires the entry to have a
-/// compiled form: a digest pinned in the spec root's `compiled.sha256` (the
-/// languages `fission-sleigh` compiles from source and checks against it),
-/// or, in a bundle built before ADR 0022, a `compiled/<processor>/<entry_id>.sla`.
+/// compiled form: a digest pinned in the `compiled.sha256` compiled into the
+/// binary ([`fission_sleigh_specs::pinned_digests`]), the languages
+/// `fission-sleigh` compiles from source and checks against it.
 pub fn known_language_ids() -> Result<HashSet<String>, String> {
     let path = sleigh_specs_root().join("ghidra_language_manifest.json");
     let content = fs::read_to_string(&path).map_err(|e| {
@@ -1107,24 +1107,12 @@ pub fn known_language_ids() -> Result<HashSet<String>, String> {
             path.display()
         )
     })?;
-    let compiled_root = sleigh_specs_root().join("compiled");
-    let digest_path = sleigh_specs_root().join(fission_sleigh_specs::DIGEST_MANIFEST);
-    let pinned = match fs::read_to_string(&digest_path) {
-        Ok(text) => fission_sleigh_specs::parse_digest_manifest(&text)
-            .map_err(|e| format!("{}: {e}", digest_path.display()))?,
-        Err(_) => Default::default(),
-    };
+    let pinned = fission_sleigh_specs::pinned_digests();
     Ok(manifest
         .entries
         .into_iter()
         .filter(|e| e.runtime_status == "executable_candidate")
-        .filter(|e| {
-            pinned.contains_key(&format!("{}/{}", e.processor, e.entry_id))
-                || compiled_root
-                    .join(&e.processor)
-                    .join(format!("{}.sla", e.entry_id))
-                    .is_file()
-        })
+        .filter(|e| pinned.contains_key(&format!("{}/{}", e.processor, e.entry_id)))
         .flat_map(|e| e.language_ids)
         .collect())
 }

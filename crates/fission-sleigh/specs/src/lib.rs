@@ -4,13 +4,14 @@
 //! `ghidra_language_manifest.json`, `compiled.sha256`; see `README.md`).
 //! `build.rs` packs it into one zstd-compressed archive. Everything that reads
 //! specs reads files from a directory, so [`materialize`] unpacks the archive
-//! once into a per-version directory under a cache and returns that
-//! directory. The `.sla` images are not in it: `fission-sleigh` compiles each
-//! language from this source on first use and checks it against
-//! `compiled.sha256`.
+//! into a per-version directory under a cache, checks it against the archive
+//! on every call, and returns that directory. The `.sla` images are not in
+//! it: `fission-sleigh` compiles each language from this source on first use
+//! and checks it against the digests compiled into the binary
+//! ([`pinned_digests`]), not against any file on disk.
 //!
 //! A spec root given explicitly (`FISSION_SLEIGH_SPEC_DIR`, `--resource-root`,
-//! an installed bundle) is resolved before this; see
+//! `FISSION_RESOURCE_ROOT`) is resolved before this; see
 //! `fission_core::resource_roots::find_sleigh_specs_root`.
 //!
 //! [ADR 0022]: https://github.com/fission-systems/Fission/blob/main/docs/adr/0022-one-binary-embedded-resources.md
@@ -63,20 +64,31 @@ pub fn files() -> io::Result<Vec<(String, Vec<u8>)>> {
         .collect())
 }
 
-/// The embedded spec tree as a directory: `<cache_base>/<ID>`, unpacked on
-/// the first call that finds it missing.
+/// The embedded spec tree as a directory: `<cache_base>/<ID>`.
 ///
-/// The directory is filled under a temporary name and renamed into place once
-/// complete, so concurrent processes never read a half-written tree; when
-/// several unpack at once, the first rename wins and the others discard their
-/// copy.
+/// The directory is not trusted because it exists: every call checks that
+/// its files are exactly the embedded archive (their archive digest is
+/// [`ID`]; [`tree_matches_archive`]) and unpacks the archive again when they
+/// are not, whether files were edited, added or removed. Unpacking goes to a
+/// temporary directory that is renamed into place once complete, so
+/// concurrent processes never read a half-written tree; a tree that fails the
+/// check is moved aside first. Only a directory this check passed in this
+/// process is an [`is_embedded_tree`].
 pub fn materialize(cache_base: &Path) -> io::Result<PathBuf> {
     let target = cache_base.join(ID);
-    if target.join(COMPLETE_MARKER).is_file() {
-        return Ok(target);
+    if tree_matches_archive(&target)? {
+        return Ok(mark_verified(target));
+    }
+    if target.exists() {
+        tracing::warn!(
+            "{} is not the embedded SLEIGH spec tree {ID}; unpacking it again",
+            target.display()
+        );
     }
     std::fs::create_dir_all(cache_base)?;
     let staging = fission_util::tempdir::tempdir_in(cache_base)?;
+    #[cfg(test)]
+    UNPACKS.with(|n| n.set(n.get() + 1));
     for (path, contents) in files()? {
         let dest = staging.path().join(&path);
         if let Some(parent) = dest.parent() {
@@ -86,30 +98,131 @@ pub fn materialize(cache_base: &Path) -> io::Result<PathBuf> {
     }
     std::fs::write(staging.path().join(COMPLETE_MARKER), ID)?;
 
-    if target.exists() && !target.join(COMPLETE_MARKER).is_file() {
-        // An incomplete tree left by a process that died mid-rename on a
-        // platform where rename is not atomic. Never read; replace it.
-        let _ = std::fs::remove_dir_all(&target);
-    }
-    match std::fs::rename(staging.path(), &target) {
-        Ok(()) => {
+    for _ in 0..8 {
+        // Another process may have installed a good tree meanwhile.
+        if tree_matches_archive(&target)? {
+            return Ok(mark_verified(target));
+        }
+        if target.exists() {
+            let aside = fission_util::tempdir::tempdir_in(cache_base)?;
+            match std::fs::rename(&target, aside.path().join("stale")) {
+                Ok(()) => drop(aside), // removes the stale tree
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e),
+            }
+        }
+        if std::fs::rename(staging.path(), &target).is_ok() {
             // The tree now lives at `target`; nothing left to clean up.
             std::mem::forget(staging);
-            Ok(target)
+            return Ok(mark_verified(target));
         }
-        // Another process got there first; its tree is the same archive.
-        Err(_) if target.join(COMPLETE_MARKER).is_file() => Ok(target),
-        Err(e) => Err(e),
     }
+    Err(io::Error::other(format!(
+        "could not install the embedded SLEIGH specs at {}",
+        target.display()
+    )))
 }
 
-/// Whether `root` is a complete tree [`materialize`] unpacked from this
-/// binary's archive. Such a tree's content is fixed by [`ID`], so anything
-/// derived from it can be keyed by the id alone.
+#[cfg(test)]
+thread_local! {
+    /// Archive unpacks [`materialize`] ran on this thread, for its tests.
+    static UNPACKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Trees [`materialize`] checked against the archive in this process.
+static VERIFIED: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
+
+fn mark_verified(root: PathBuf) -> PathBuf {
+    let mut verified = VERIFIED.lock().unwrap_or_else(|e| e.into_inner());
+    if !verified.contains(&root) {
+        verified.push(root.clone());
+    }
+    root
+}
+
+/// Whether `root` is a tree [`materialize`] returned in this process, so its
+/// files were checked against this binary's archive. Its content is then
+/// fixed by [`ID`], and anything derived from it can be keyed by the id
+/// alone. A directory that only looks like one (named [`ID`], with the
+/// marker) is not.
 #[must_use]
 pub fn is_embedded_tree(root: &Path) -> bool {
-    root.file_name().is_some_and(|name| name == ID)
-        && std::fs::read(root.join(COMPLETE_MARKER)).is_ok_and(|id| id == ID.as_bytes())
+    VERIFIED
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .any(|verified| verified == root)
+}
+
+/// Whether the files under `root` are exactly the embedded archive: packed
+/// the way `build.rs` packs them (paths in order, the completion marker
+/// left out), their BLAKE3 digest is the one [`ID`] abbreviates. A missing
+/// `root`, or one without the completion marker, does not match. Anything
+/// but a plain file or directory inside (a symlink, say) is a mismatch.
+pub fn tree_matches_archive(root: &Path) -> io::Result<bool> {
+    if std::fs::read(root.join(COMPLETE_MARKER)).map_or(true, |id| id != ID.as_bytes()) {
+        return Ok(false);
+    }
+    fn walk(root: &Path, dir: &Path, out: &mut Vec<(String, PathBuf)>) -> io::Result<bool> {
+        for entry in std::fs::read_dir(dir)? {
+            let entry = entry?;
+            let path = entry.path();
+            let kind = entry.file_type()?;
+            let rel = path
+                .strip_prefix(root)
+                .map_err(|_| invalid(format!("{} outside the tree", path.display())))?;
+            let Some(rel) = rel
+                .components()
+                .map(|c| c.as_os_str().to_str())
+                .collect::<Option<Vec<_>>>()
+                .map(|parts| parts.join("/"))
+            else {
+                return Ok(false);
+            };
+            if kind.is_dir() {
+                if !walk(root, &path, out)? {
+                    return Ok(false);
+                }
+            } else if kind.is_file() {
+                if rel != COMPLETE_MARKER {
+                    out.push((rel, path));
+                }
+            } else {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+    let mut files = Vec::new();
+    if !walk(root, root, &mut files)? {
+        return Ok(false);
+    }
+    files.sort_by(|a, b| a.0.cmp(&b.0));
+    let mut hasher = fission_util::blake3::Hasher::new();
+    hasher.update(archive::MAGIC);
+    for (rel, path) in &files {
+        let contents = std::fs::read(path)?;
+        hasher.update(&(rel.len() as u32).to_le_bytes());
+        hasher.update(rel.as_bytes());
+        hasher.update(&(contents.len() as u64).to_le_bytes());
+        hasher.update(&contents);
+    }
+    Ok(hasher.finalize().to_hex().starts_with(ID))
+}
+
+/// The digests the spec tree's `compiled.sha256` pins, as compiled into this
+/// binary: `<arch>/<entry>` → SHA-256 of the entry's `.sla` element stream.
+/// This copy, not any file on disk, is what a compiled `.sla` is checked
+/// against, so an unpacked tree or a spec root given at run time cannot
+/// change what counts as the right image.
+#[must_use]
+pub fn pinned_digests() -> &'static std::collections::BTreeMap<String, String> {
+    static PINNED: std::sync::OnceLock<std::collections::BTreeMap<String, String>> =
+        std::sync::OnceLock::new();
+    PINNED.get_or_init(|| {
+        parse_digest_manifest(include_str!("../compiled.sha256"))
+            .expect("the compiled-in compiled.sha256 parses (checked by this crate's tests)")
+    })
 }
 
 /// Name of the digest manifest at the spec root: one `<sha256>  <arch>/<entry>`
@@ -208,11 +321,10 @@ mod tests {
         assert!(is_embedded_tree(&first));
         assert!(!is_embedded_tree(base.path()));
 
-        // A second call finds the marker and does not rewrite the tree.
-        let probe = first.join("languages/x86/x86-64.slaspec");
-        std::fs::write(&probe, b"left alone").unwrap();
+        // A second call checks the tree, finds it intact and does not unpack.
+        let unpacks = UNPACKS.with(std::cell::Cell::get);
         assert_eq!(materialize(base.path()).unwrap(), first);
-        assert_eq!(std::fs::read(&probe).unwrap(), b"left alone");
+        assert_eq!(UNPACKS.with(std::cell::Cell::get), unpacks);
 
         // No staging directories are left behind.
         let leftovers: Vec<_> = std::fs::read_dir(base.path())
@@ -220,6 +332,73 @@ mod tests {
             .map(|e| e.unwrap().file_name())
             .collect();
         assert_eq!(leftovers, vec![std::ffi::OsString::from(ID)]);
+    }
+
+    /// The unpacked tree is checked against the archive, not trusted for its
+    /// marker: an edited, added or removed file is detected and the tree is
+    /// unpacked again. Negative control: the intact tree in the test above
+    /// is not.
+    #[test]
+    fn a_tree_that_differs_from_the_archive_is_unpacked_again() {
+        let base = fission_util::tempdir::tempdir().unwrap();
+        let tree = materialize(base.path()).expect("unpack");
+        let slaspec = tree.join("languages/x86/x86-64.slaspec");
+        let pspec = tree.join("languages/AARCH64/AARCH64.pspec");
+        let original = std::fs::read(&slaspec).unwrap();
+        let tamper: [(&str, Box<dyn Fn()>); 4] = [
+            (
+                "an edited .slaspec",
+                Box::new(|| std::fs::write(&slaspec, b"# edited\n").unwrap()),
+            ),
+            (
+                "an edited .pspec",
+                Box::new(|| std::fs::write(&pspec, b"<processor_spec/>").unwrap()),
+            ),
+            (
+                "an added file",
+                Box::new(|| std::fs::write(tree.join("languages/x86/extra.sinc"), b"").unwrap()),
+            ),
+            (
+                "a removed file",
+                Box::new(|| std::fs::remove_file(&slaspec).unwrap()),
+            ),
+        ];
+        for (what, change) in tamper {
+            change();
+            assert!(!tree_matches_archive(&tree).unwrap(), "{what} not detected");
+            let unpacks = UNPACKS.with(std::cell::Cell::get);
+            assert_eq!(materialize(base.path()).unwrap(), tree, "{what}");
+            assert_eq!(UNPACKS.with(std::cell::Cell::get), unpacks + 1, "{what}");
+            assert!(tree_matches_archive(&tree).unwrap(), "{what}: not restored");
+            assert_eq!(std::fs::read(&slaspec).unwrap(), original, "{what}");
+            assert!(!tree.join("languages/x86/extra.sinc").exists(), "{what}");
+        }
+        // Nothing but the tree is left in the base directory.
+        let leftovers: Vec<_> = std::fs::read_dir(base.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(leftovers, vec![std::ffi::OsString::from(ID)]);
+    }
+
+    /// A directory that looks like an unpacked tree -- named by the id, with
+    /// the marker -- is not an embedded tree unless this process checked it.
+    #[test]
+    fn a_lookalike_tree_is_not_an_embedded_tree() {
+        let base = fission_util::tempdir::tempdir().unwrap();
+        let fake = base.path().join(ID);
+        std::fs::create_dir_all(fake.join("languages")).unwrap();
+        std::fs::write(fake.join(COMPLETE_MARKER), ID).unwrap();
+        assert!(!tree_matches_archive(&fake).unwrap());
+        assert!(!is_embedded_tree(&fake));
+    }
+
+    #[test]
+    fn the_compiled_in_digests_are_the_checked_in_manifest() {
+        let text =
+            std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join(DIGEST_MANIFEST))
+                .unwrap();
+        assert_eq!(*pinned_digests(), parse_digest_manifest(&text).unwrap());
     }
 
     #[test]

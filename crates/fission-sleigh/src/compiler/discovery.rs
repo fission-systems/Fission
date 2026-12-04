@@ -21,13 +21,6 @@ pub fn sleigh_languages_root() -> PathBuf {
     sleigh_specs_root().join("languages")
 }
 
-/// Where a spec root built before ADR 0022 keeps its compiled `.sla` images
-/// (`compiled/<arch>/<entry>.sla`). A current root has none: its images are
-/// compiled from source ([`packaged_sla_for_entry_spec`]).
-pub fn sleigh_compiled_root() -> PathBuf {
-    sleigh_specs_root().join("compiled")
-}
-
 fn normalize_sleigh_specs_root(path: PathBuf) -> PathBuf {
     if path
         .file_name()
@@ -69,17 +62,20 @@ pub fn generated_root_for_arch(arch: &str) -> PathBuf {
 /// The `.sla` image for an entry spec, or `None` when the entry has no
 /// compiled form.
 ///
-/// A spec root built before ADR 0022 ships `compiled/<arch>/<entry>.sla`, and
-/// that file is used as it is. Otherwise an entry whose element-stream digest
-/// is pinned in the root's `compiled.sha256` is compiled from its `.slaspec`
-/// by `fission-slacomp` on first use, checked against that digest and cached
-/// ([`compiled_sla_from_source`]). An entry without a digest (Ghidra's `Toy`)
+/// An entry whose element-stream digest is pinned in the `compiled.sha256`
+/// compiled into the binary ([`fission_sleigh_specs::pinned_digests`]) is
+/// compiled from its `.slaspec` under the resolved spec root by
+/// `fission-slacomp` on first use, checked against that digest and cached
+/// ([`compiled_sla_from_source`]). The digests come from the binary, never
+/// from the spec root, so neither an unpacked tree nor a root given at run
+/// time can change what counts as the right image; a root whose source
+/// differs fails to compile to it. A `compiled/` directory in a root built
+/// before ADR 0022 is ignored. An entry without a digest (Ghidra's `Toy`)
 /// has no compiled form.
 pub fn packaged_sla_for_entry_spec(entry_spec: &Path) -> Result<Option<PathBuf>> {
     match sla_identity_for_entry_spec(entry_spec)? {
         None => Ok(None),
-        Some(SlaIdentity::CheckedIn(path)) => Ok(Some(path)),
-        Some(SlaIdentity::Pinned { digest }) => {
+        Some(SlaIdentity { digest }) => {
             let stem = entry_id_from_path(entry_spec)?;
             let arch = infer_arch_from_entry_spec(entry_spec)?;
             compiled_sla_from_source(&sleigh_specs_root(), entry_spec, &arch, &stem, &digest)
@@ -89,31 +85,20 @@ pub fn packaged_sla_for_entry_spec(entry_spec: &Path) -> Result<Option<PathBuf>>
 }
 
 /// What determines an entry's `.sla` image, found without compiling or
-/// reading it.
+/// reading it: the SHA-256 (lowercase hex) its element stream must have. The
+/// image is accepted only with that digest, so the digest alone fixes what
+/// it decodes to.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum SlaIdentity {
-    /// A spec root built before ADR 0022: the image is this file.
-    CheckedIn(PathBuf),
-    /// The image is compiled from source and accepted only if its element
-    /// stream has this SHA-256 (lowercase hex, from `compiled.sha256`), so the
-    /// digest alone fixes what the image decodes to.
-    Pinned { digest: String },
+pub struct SlaIdentity {
+    pub digest: String,
 }
 
-/// The [`SlaIdentity`] of `entry_spec` under the resolved spec root, or `None`
-/// when the entry has no compiled form. Reads no image and compiles nothing.
+/// The [`SlaIdentity`] of `entry_spec`, or `None` when the entry has no
+/// compiled form. Reads no image and compiles nothing.
 pub fn sla_identity_for_entry_spec(entry_spec: &Path) -> Result<Option<SlaIdentity>> {
     let stem = entry_id_from_path(entry_spec)?;
     let arch = infer_arch_from_entry_spec(entry_spec)?;
-    let root = sleigh_specs_root();
-    let checked_in = root
-        .join("compiled")
-        .join(&arch)
-        .join(format!("{stem}.sla"));
-    if checked_in.is_file() {
-        return Ok(Some(SlaIdentity::CheckedIn(checked_in)));
-    }
-    Ok(pinned_stream_digest(&root, &arch, &stem)?.map(|digest| SlaIdentity::Pinned { digest }))
+    Ok(pinned_stream_digest(&arch, &stem).map(|digest| SlaIdentity { digest }))
 }
 
 /// Same as [`packaged_sla_for_entry_spec`], but required for production lift frontends.
@@ -123,12 +108,10 @@ pub fn require_packaged_sla_for_entry_spec(entry_spec: &Path) -> Result<PathBuf>
 
 /// The error for an entry that has no compiled form.
 pub(crate) fn missing_compiled_sla(entry_spec: &Path) -> anyhow::Error {
-    let root = sleigh_specs_root();
     anyhow!(
-        "missing compiled .sla for {}: no digest for it in {} and no {}",
+        "missing compiled .sla for {}: no digest is pinned for it in the compiled-in {}",
         entry_spec.display(),
-        root.join(fission_sleigh_specs::DIGEST_MANIFEST).display(),
-        sleigh_compiled_root().display()
+        fission_sleigh_specs::DIGEST_MANIFEST
     )
 }
 
@@ -142,92 +125,45 @@ pub fn sla_for_language(arch: &str, entry_id: &str) -> Result<PathBuf> {
     )
 }
 
-/// Every entry of the resolved spec root that has a compiled form, as
-/// `(arch, entry id)` in path order: the entries of its `compiled.sha256`, or,
-/// in a root built before ADR 0022 that has none, the `.sla` files under
-/// `compiled/`. Pass each to [`sla_for_language`] for its image.
+/// Every entry that has a compiled form, as `(arch, entry id)` in path
+/// order: the entries of the compiled-in `compiled.sha256`. Pass each to
+/// [`sla_for_language`] for its image.
 pub fn compiled_language_entries() -> Result<Vec<(String, String)>> {
-    let root = sleigh_specs_root();
-    let path = root.join(fission_sleigh_specs::DIGEST_MANIFEST);
-    if let Ok(text) = fs::read_to_string(&path) {
-        let digests = fission_sleigh_specs::parse_digest_manifest(&text)
-            .map_err(|e| anyhow!("{}: {e}", path.display()))?;
-        return digests
-            .into_keys()
-            .map(|entry| {
-                entry
-                    .split_once('/')
-                    .map(|(arch, id)| (arch.to_string(), id.to_string()))
-                    .ok_or_else(|| anyhow!("{}: entry {entry} is not <arch>/<id>", path.display()))
-            })
-            .collect();
-    }
-    let compiled = sleigh_compiled_root();
-    let mut out = Vec::new();
-    for arch in fs::read_dir(&compiled).with_context(|| format!("read {}", compiled.display()))? {
-        let arch = arch?.path();
-        for sla in fs::read_dir(&arch)? {
-            let sla = sla?.path();
-            if sla.extension().is_some_and(|e| e == "sla") {
-                let name = |p: &Path| {
-                    p.file_stem()
-                        .unwrap_or_default()
-                        .to_string_lossy()
-                        .into_owned()
-                };
-                out.push((
-                    arch.file_name()
-                        .unwrap_or_default()
-                        .to_string_lossy()
-                        .into_owned(),
-                    name(&sla),
-                ));
-            }
-        }
-    }
-    out.sort();
-    Ok(out)
+    fission_sleigh_specs::pinned_digests()
+        .keys()
+        .map(|entry| {
+            entry
+                .split_once('/')
+                .map(|(arch, id)| (arch.to_string(), id.to_string()))
+                .ok_or_else(|| anyhow!("compiled-in digest entry {entry} is not <arch>/<id>"))
+        })
+        .collect()
 }
 
-/// The digest pinned for `<arch>/<stem>` in `root`'s `compiled.sha256`;
-/// `None` when the root has no manifest or the entry is not in it.
-fn pinned_stream_digest(root: &Path, arch: &str, stem: &str) -> Result<Option<String>> {
-    type Digests = std::sync::Arc<BTreeMap<String, String>>;
-    // Parsed once per root and process, a missing file included: every
-    // frontend and register-map lookup asks. A process that creates or edits
-    // `compiled.sha256` under a root it already asked about keeps seeing the
-    // first version. The CLI never does, and nextest runs each test in its
-    // own process, but an in-process test must not rewrite a manifest it has
-    // already resolved; give it a fresh root instead.
-    static PARSED: std::sync::Mutex<BTreeMap<PathBuf, Option<Digests>>> =
-        std::sync::Mutex::new(BTreeMap::new());
-    if let Some(parsed) = PARSED.lock().unwrap_or_else(|e| e.into_inner()).get(root) {
-        return Ok(parsed
-            .as_ref()
-            .and_then(|digests| digests.get(&format!("{arch}/{stem}")).cloned()));
-    }
-    let path = root.join(fission_sleigh_specs::DIGEST_MANIFEST);
-    let parsed = match fs::read_to_string(&path) {
-        Ok(text) => Some(std::sync::Arc::new(
-            fission_sleigh_specs::parse_digest_manifest(&text)
-                .map_err(|e| anyhow!("{}: {e}", path.display()))?,
-        )),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-        Err(e) => return Err(e).with_context(|| format!("read {}", path.display())),
-    };
-    let digest = parsed
-        .as_ref()
-        .and_then(|digests| digests.get(&format!("{arch}/{stem}")).cloned());
-    PARSED
+/// The digest pinned for `<arch>/<stem>` in the compiled-in `compiled.sha256`.
+fn pinned_stream_digest(arch: &str, stem: &str) -> Option<String> {
+    fission_sleigh_specs::pinned_digests()
+        .get(&format!("{arch}/{stem}"))
+        .cloned()
+}
+
+/// Compiled images resolved in this process, by entry spec path. Each entry
+/// has its own lock, so resolving one language never waits on another's
+/// compile; the map's own lock is held only to find or add an entry.
+type SourceSlaSlot = std::sync::Arc<std::sync::Mutex<Option<PathBuf>>>;
+static SOURCE_SLA: std::sync::Mutex<BTreeMap<PathBuf, SourceSlaSlot>> =
+    std::sync::Mutex::new(BTreeMap::new());
+
+/// The lock and memo [`compiled_sla_from_source`] holds while it resolves
+/// `entry_spec`.
+fn source_sla_slot(entry_spec: &Path) -> SourceSlaSlot {
+    SOURCE_SLA
         .lock()
         .unwrap_or_else(|e| e.into_inner())
-        .insert(root.to_path_buf(), parsed);
-    Ok(digest)
+        .entry(entry_spec.to_path_buf())
+        .or_default()
+        .clone()
 }
-
-/// Compiled images resolved in this process, by entry spec path.
-static SOURCE_SLA: std::sync::Mutex<BTreeMap<PathBuf, PathBuf>> =
-    std::sync::Mutex::new(BTreeMap::new());
 
 /// Compile `entry_spec` to a `.sla` image, or reuse the one an earlier
 /// process compiled from the same sources.
@@ -252,8 +188,9 @@ pub fn compiled_sla_from_source(
     stem: &str,
     digest: &str,
 ) -> Result<PathBuf> {
-    let mut resolved = SOURCE_SLA.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(path) = resolved.get(entry_spec) {
+    let slot = source_sla_slot(entry_spec);
+    let mut resolved = slot.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(path) = resolved.as_ref() {
         return Ok(path.clone());
     }
     let key = sla_source_key(root, arch, digest)?;
@@ -266,7 +203,7 @@ pub fn compiled_sla_from_source(
         stem,
         digest,
     )?;
-    resolved.insert(entry_spec.to_path_buf(), path.clone());
+    *resolved = Some(path.clone());
     Ok(path)
 }
 
@@ -308,10 +245,12 @@ fn resolve_source_sla(
         .map_err(|e| anyhow!("compile SLEIGH spec {}: {e}", entry_spec.display()))?;
     check_sla_stream(&image, digest).map_err(|why| {
         anyhow!(
-            "{} compiles to an image other than the one {} pins {arch}/{stem} to ({why:#}): \
-             the spec source is not the one the digest was recorded for",
+            "{} (spec root {}) compiles to an image other than the one the compiled-in {} \
+             pins {arch}/{stem} to ({why:#}): the spec source is not the one this binary was \
+             built with",
             entry_spec.display(),
-            root.join(fission_sleigh_specs::DIGEST_MANIFEST).display()
+            root.display(),
+            fission_sleigh_specs::DIGEST_MANIFEST
         )
     })?;
     tracing::info!(
@@ -350,10 +289,29 @@ thread_local! {
     static SOURCE_COMPILES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-/// Where compiled `.sla` go when the cache cannot be written: a directory of
-/// this process's own under the system temp directory.
+/// Where compiled `.sla` go when the cache cannot be written: this process's
+/// own directory inside one private to the user
+/// ([`fission_util::tempdir::private_temp_dir`]), or, when even that cannot be
+/// had, a fresh directory this process created exclusively. Never a path in
+/// the shared temp directory that another user could have planted.
 fn unwritable_cache_fallback_root() -> PathBuf {
-    std::env::temp_dir().join(format!("fission-sleigh-{}", std::process::id()))
+    static ROOT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    ROOT.get_or_init(|| {
+        fission_util::tempdir::private_temp_dir("fission-sleigh")
+            .map(|dir| dir.join(std::process::id().to_string()))
+            .or_else(|_| {
+                fission_util::tempdir::tempdir().map(|dir| {
+                    let path = dir.path().to_path_buf();
+                    std::mem::forget(dir);
+                    path
+                })
+            })
+            .unwrap_or_else(|e| {
+                tracing::error!("no fallback directory for compiled SLEIGH images: {e}");
+                PathBuf::from("/nonexistent-fission-sleigh-fallback")
+            })
+    })
+    .clone()
 }
 
 /// `Ok` when `image`'s element stream hashes to `digest`.
@@ -534,23 +492,38 @@ mod source_sla_tests {
         }
     }
 
+    /// Points this test process's SLEIGH caches (compiled images, the
+    /// embedded spec tree) at a scratch directory, so tests never write to or
+    /// read from the user's real cache. Process-wide, set once.
+    fn scratch_cache() -> PathBuf {
+        static DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+        DIR.get_or_init(|| {
+            let dir = fission_util::tempdir::tempdir().unwrap();
+            let path = dir.path().to_path_buf();
+            std::mem::forget(dir);
+            std::env::set_var("FISSION_SLEIGH_CACHE_DIR", &path);
+            path
+        })
+        .clone()
+    }
+
     /// A spec root holding only the 6502 sources (small and quick to compile),
-    /// and the digest the resolved root pins for `6502/6502`.
+    /// copied from the checkout rather than an unpacked cache, and the digest
+    /// compiled in for `6502/6502`.
     fn root_with_6502() -> (fission_util::tempdir::TempDir, PathBuf, String) {
         let dir = fission_util::tempdir::tempdir().unwrap();
         let root = dir.path().join("sleigh-specs");
         copy_tree(
-            &sleigh_languages_root().join("6502"),
+            &Path::new(env!("CARGO_MANIFEST_DIR")).join("specs/languages/6502"),
             &root.join("languages").join("6502"),
         );
-        let digest = pinned_stream_digest(&sleigh_specs_root(), "6502", "6502")
-            .unwrap()
-            .expect("6502/6502 pinned");
+        let digest = pinned_stream_digest("6502", "6502").expect("6502/6502 pinned");
         (dir, root, digest)
     }
 
     #[test]
     fn a_compile_matching_its_pinned_digest_is_cached() {
+        let scratch = scratch_cache();
         let (_dir, root, digest) = root_with_6502();
         let spec = root.join("languages/6502/6502.slaspec");
         let sla = compiled_sla_from_source(&root, &spec, "6502", "6502", &digest).unwrap();
@@ -560,7 +533,11 @@ mod source_sla_tests {
             digest
         );
         let key = sla_source_key(&root, "6502", &digest).unwrap();
-        assert!(sla.starts_with(sleigh_build_cache_root().join("sla").join(key)));
+        assert!(
+            sla.starts_with(scratch.join("sla").join(key)),
+            "{}",
+            sla.display()
+        );
         // A second resolution reuses it.
         assert_eq!(
             compiled_sla_from_source(&root, &spec, "6502", "6502", &digest).unwrap(),
@@ -572,21 +549,38 @@ mod source_sla_tests {
     /// compiles to, the image is refused and nothing is cached for it.
     #[test]
     fn a_compile_that_differs_from_its_pinned_digest_is_refused() {
-        let (_dir, root, _) = root_with_6502();
-        let spec = root.join("languages/6502/6502.slaspec");
+        let (dir, root, _) = root_with_6502();
+        let cache = dir.path().join("cache");
         let wrong = "0".repeat(64);
-        let err = compiled_sla_from_source(&root, &spec, "6502", "6502", &wrong)
-            .expect_err("a mismatching digest must be refused");
+        let err = resolve(&cache, &root, &wrong).expect_err("a mismatching digest must be refused");
         assert!(
             err.to_string().contains("pins 6502/6502"),
             "unexpected error: {err:#}"
         );
         let key = sla_source_key(&root, "6502", &wrong).unwrap();
-        assert!(!sleigh_build_cache_root()
-            .join("sla")
-            .join(key)
-            .join("6502/6502.sla")
-            .exists());
+        assert!(!cache.join("sla").join(key).join("6502/6502.sla").exists());
+    }
+
+    /// Each entry has its own lock: resolving one does not wait while another
+    /// entry's lock is held (as it is for the length of that entry's compile).
+    #[test]
+    fn resolving_one_entry_does_not_wait_on_another() {
+        scratch_cache();
+        let (_dir, root, digest) = root_with_6502();
+        let busy = source_sla_slot(&root.join("languages/6502/65c02.slaspec"));
+        let _held = busy.lock().unwrap();
+        let spec = root.join("languages/6502/6502.slaspec");
+        let (tx, rx) = std::sync::mpsc::channel();
+        let thread_root = root.clone();
+        std::thread::spawn(move || {
+            let resolved = compiled_sla_from_source(&thread_root, &spec, "6502", "6502", &digest);
+            let _ = tx.send(resolved.is_ok());
+        });
+        assert_eq!(
+            rx.recv_timeout(std::time::Duration::from_secs(120)),
+            Ok(true),
+            "6502 waited on 65c02's lock"
+        );
     }
 
     fn compiles() -> usize {
@@ -700,7 +694,9 @@ mod source_sla_tests {
 
     #[test]
     fn the_embedded_root_is_keyed_by_its_id_alone() {
+        let scratch = scratch_cache();
         let root = fission_core::resource_roots::embedded_sleigh_specs_root();
+        assert!(root.starts_with(&scratch), "{}", root.display());
         assert_eq!(
             sla_source_key(&root, "x86", "irrelevant").unwrap(),
             format!("embedded-{}", fission_sleigh_specs::ID)

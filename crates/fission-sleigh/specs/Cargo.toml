@@ -13,6 +13,7 @@ build = "build.rs"
 [dependencies]
 zstd = "0.14"
 fission-util = { path = "../../fission-util" }
+tracing = "0.1"
 
 [build-dependencies]
 zstd = "0.14"

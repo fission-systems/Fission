@@ -12,8 +12,9 @@ Current ownership:
 - the spec source, `specs/` (crate `fission-sleigh-specs`, compiled into the binary; ADR 0022), and
   language/spec path resolution (`<spec root>/languages/<Processor>/**/*.slaspec`)
 - the compiled `.sla` overlay — **required** for production lift: compiled from source by
-  `fission-slacomp` on first use, checked against `specs/compiled.sha256`, cached by source key
-  (`compiler::discovery`); a pre-ADR-0022 bundle's `compiled/<arch>/<entry>.sla` is used as is
+  `fission-slacomp` on first use, checked against the `compiled.sha256` compiled into the binary
+  (`fission_sleigh_specs::pinned_digests`, never the spec root's copy), cached by source key and
+  re-checked on every read (`compiler::discovery`); a spec root's `compiled/` is ignored
 - compiler-only Sleigh front-end generation (`src/compiler/`, `target/fission-sleigh/generated/<Processor>/<entry-id>/`)
 - compiled runtime registry and decode/lift contracts (`src/runtime/`)
 - typed fail-closed runtime errors while generated p-code execution is incomplete
