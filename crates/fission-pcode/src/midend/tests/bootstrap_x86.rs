@@ -3854,8 +3854,11 @@ fn a_pointer_to_utf16_text_is_a_wide_literal_not_its_first_character() {
 /// Requiring a zero unit before it printed `LoadLibraryW("U")`.
 #[test]
 fn a_utf16_string_right_after_a_byte_string_is_whole() {
-    let mut rdata = b"\0RegDeleteKeyExW\0".to_vec();
+    // 18 bytes: the byte string ends on an even boundary, so the UTF-16 array
+    // after it is 2-aligned with no padding, as in the binary this came from.
+    let mut rdata = b"\0\0RegDeleteKeyExW\0".to_vec();
     let start = rdata.len() as u64;
+    assert_eq!(start % 2, 0);
     rdata.extend("USER32.DLL".encode_utf16().flat_map(u16::to_le_bytes));
     rdata.extend([0, 0, 0, 0]);
     let code = render_pointer_into_rdata(&rdata, start, "PE64");
