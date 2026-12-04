@@ -3089,6 +3089,9 @@ impl Emulator {
         //   2. Cache miss → decode the block, cache it, interpret it.
 
         if let Some(block) = self.block_cache.lookup(self.pc) {
+            if block.self_loop && self.skip_self_loop() {
+                return Ok(!self.halt_requested);
+            }
             self.metrics.tbs_cache_hits += 1;
             // The cached block's revision is the one this execution reports;
             // `notify_block` takes it from here. Not written back into
@@ -3129,6 +3132,43 @@ impl Emulator {
             self.block_cache.set_block_revision(start_pc, rev);
         }
         self.run_prepared_interpreted(&block)
+    }
+
+    /// Spend the instruction budget on a block that branches to itself and
+    /// does nothing else, at once instead of one iteration per pass of the
+    /// run loop.
+    ///
+    /// Each iteration leaves the machine as it found it except for the
+    /// instruction, p-code-op and block-cache-hit counts, so adding those up
+    /// front is the same run. It stops short of the budget by what the run
+    /// loop's budget tail takes (`MAX_TB_INSNS - 1` instructions), which
+    /// then runs as it always did. Declined whenever anything could see or
+    /// end an iteration in between: no budget, a deadline, a breakpoint at
+    /// the block, block or instruction observers, a TTD recording, or a
+    /// pending signal. Returns whether it skipped anything.
+    fn skip_self_loop(&mut self) -> bool {
+        let Some(limit) = self.max_inst else {
+            return false;
+        };
+        let tail = MAX_TB_INSNS as u64 - 1;
+        let remaining = limit.saturating_sub(self.inst_count);
+        if remaining <= tail
+            || self.deadline.is_some()
+            || self.observe.block
+            || self.observe.insn
+            || self.is_breakpoint(self.pc)
+            || (self.ttd_snapshot_interval > 0 && self.ttd.is_recording())
+            || self.signals.pending != 0
+            || self.pc_override.is_some()
+            || self.sym_stop_requested
+        {
+            return false;
+        }
+        let skipped = remaining - tail;
+        self.inst_count += skipped;
+        self.pcode_ops = self.pcode_ops.saturating_add(skipped);
+        self.metrics.tbs_cache_hits = self.metrics.tbs_cache_hits.saturating_add(skipped);
+        true
     }
 
     /// A block stopped on a memory fault a callback recorded.

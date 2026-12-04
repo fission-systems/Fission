@@ -337,7 +337,7 @@ impl UniqueFile {
 
     /// `size` (1..=8) bytes at `addr`, little-endian, zero-extended. The
     /// interpreter's compact path; `addr + size` is within the table.
-    #[inline]
+    #[inline(always)]
     pub(crate) fn load(&self, addr: u64, size: usize) -> u64 {
         let at = addr as usize;
         let (page, offset) = (at / UNIQUE_PAGE, at % UNIQUE_PAGE);
@@ -353,7 +353,7 @@ impl UniqueFile {
     }
 
     /// Store the low `size` (1..=8) bytes of `value` at `addr`.
-    #[inline]
+    #[inline(always)]
     pub(crate) fn store(&mut self, addr: u64, size: usize, value: u64) {
         let at = addr as usize;
         let (page, offset) = (at / UNIQUE_PAGE, at % UNIQUE_PAGE);
@@ -382,7 +382,7 @@ fn yes() -> bool {
 
 /// A little-endian value of 1 to 8 bytes, without a `memcpy` call for the
 /// common widths.
-#[inline]
+#[inline(always)]
 pub(crate) fn le_load(bytes: &[u8]) -> u64 {
     match bytes.len() {
         8 => u64::from_le_bytes(bytes.try_into().expect("8 bytes")),
@@ -398,7 +398,7 @@ pub(crate) fn le_load(bytes: &[u8]) -> u64 {
 }
 
 /// Store the low `bytes.len()` (1..=8) bytes of `value`.
-#[inline]
+#[inline(always)]
 pub(crate) fn le_store(bytes: &mut [u8], value: u64) {
     match bytes.len() {
         8 => bytes.copy_from_slice(&value.to_le_bytes()),
@@ -629,13 +629,17 @@ impl MachineState {
             size,
             crate::pcode::page_map::AccessKind::Read,
         )?;
-        // One lookup, not `contains_key` then `get_mut`: `spaces` is a HAMT
-        // too, so the pair hashed the space id twice on every access.
-        let space = self
-            .spaces
-            .entry(space_id)
-            .or_insert_with(|| AddressSpace::new(format!("space_{space_id}")));
-        space.read_into(addr, buf);
+        // A read needs no `entry`: that takes the map's nodes for writing
+        // (a copy-on-write check on each), and memory reads come through
+        // here. A space read before it exists is still created, as before.
+        match self.spaces.get(&space_id) {
+            Some(space) => space.read_into(addr, buf),
+            None => self
+                .spaces
+                .entry(space_id)
+                .or_insert_with(|| AddressSpace::new(format!("space_{space_id}")))
+                .read_into(addr, buf),
+        }
 
         if self.tracing_memory && space_id == self.spaces_layout.ram {
             self.trace_mem_reads.push((addr, buf.to_vec()));
