@@ -40,7 +40,7 @@ impl WindowsDebugger {
     }
 
     /// Clear the trap flag during rollback.
-    fn clear_trap_flag(&mut self, thread_id: u32) -> FissionResult<()> {
+    pub(super) fn clear_trap_flag(&mut self, thread_id: u32) -> FissionResult<()> {
         self.set_trap_flag_state(thread_id, false)
     }
 
@@ -71,6 +71,15 @@ impl WindowsDebugger {
         let Some(thread_id) = self.event_thread_id() else {
             return Ok(false);
         };
+        // An exception passed back to the target does not resume the thread
+        // where it stands: it goes to the target's exception handlers. One
+        // raised by the instruction under a breakpoint leaves the thread on
+        // the breakpoint, but a step off it here would never end, and would
+        // leave the breakpoint lifted. If a handler resumes the instruction,
+        // the breakpoint is hit again and stepped off then.
+        if self.pending_continue_status == Some(super::DBG_EXCEPTION_NOT_HANDLED) {
+            return Ok(false);
+        }
         let Some((address, original_byte)) = self.armed_breakpoint_under(thread_id) else {
             return Ok(false);
         };
