@@ -299,6 +299,16 @@ impl SimVFS {
         (fallback, None)
     }
 
+    /// Whether `path` names a file: one the VFS was seeded with, one aliased
+    /// to a host file, or a host file at that path. A path it does not know
+    /// does not exist -- opening it for reading fails rather than reading as
+    /// empty. The rule the CRT's `fopen` and Win32 `CreateFile` share.
+    pub fn path_known(&self, path: &str) -> bool {
+        self.path_seeds.contains_key(path)
+            || self.host_aliases.contains_key(path)
+            || Path::new(path).is_file()
+    }
+
     pub fn contains_fd(&self, fd: u64) -> bool {
         self.files.contains_key(&fd)
     }

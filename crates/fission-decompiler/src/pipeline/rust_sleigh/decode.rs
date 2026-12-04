@@ -11,6 +11,9 @@ pub(crate) struct DecodeDiag {
     pub attempts: usize,
     pub stop_reason: String,
     pub template_source_counts: std::collections::BTreeMap<String, usize>,
+    /// Exact lifted instruction count when a single-pass decode finished
+    /// without indirect-edge fixpoint iterations or error retries.
+    pub single_pass_instructions: Option<usize>,
 }
 
 #[derive(Debug)]
@@ -28,6 +31,7 @@ fn check_decode_cancellation(attempts: usize) -> Result<(), DecodeFailure> {
                 attempts,
                 stop_reason: "timed_out".into(),
                 template_source_counts: Default::default(),
+                single_pass_instructions: None,
             },
         }),
         Err(fission_core::cancellation::CancellationReason::Cancelled) => Err(DecodeFailure {
@@ -36,6 +40,7 @@ fn check_decode_cancellation(attempts: usize) -> Result<(), DecodeFailure> {
                 attempts,
                 stop_reason: "cancelled".into(),
                 template_source_counts: Default::default(),
+                single_pass_instructions: None,
             },
         }),
     }
@@ -115,6 +120,63 @@ pub(crate) fn decode_rust_sleigh_pcode(
     ),
     DecodeFailure,
 > {
+    decode_rust_sleigh_pcode_with_userops_flag(
+        binary,
+        name,
+        entry_address,
+        max_bytes,
+        instruction_limit,
+        continue_past_indirect_branch,
+        retry_on_decode_error,
+        cached_decoded,
+        true,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn decode_rust_sleigh_pcode_without_userops(
+    binary: &LoadedBinary,
+    name: &str,
+    entry_address: u64,
+    max_bytes: usize,
+    instruction_limit: usize,
+    continue_past_indirect_branch: bool,
+    retry_on_decode_error: bool,
+    cached_decoded: Option<std::sync::Arc<fission_sleigh::runtime::DecodedPcodeFunction>>,
+) -> Result<(PcodeFunction, DecodeDiag), DecodeFailure> {
+    let (pcode, diag, _) = decode_rust_sleigh_pcode_with_userops_flag(
+        binary,
+        name,
+        entry_address,
+        max_bytes,
+        instruction_limit,
+        continue_past_indirect_branch,
+        retry_on_decode_error,
+        cached_decoded,
+        false,
+    )?;
+    Ok((pcode, diag))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn decode_rust_sleigh_pcode_with_userops_flag(
+    binary: &LoadedBinary,
+    name: &str,
+    entry_address: u64,
+    max_bytes: usize,
+    instruction_limit: usize,
+    continue_past_indirect_branch: bool,
+    retry_on_decode_error: bool,
+    cached_decoded: Option<std::sync::Arc<fission_sleigh::runtime::DecodedPcodeFunction>>,
+    collect_userops: bool,
+) -> Result<
+    (
+        PcodeFunction,
+        DecodeDiag,
+        std::collections::HashMap<u32, String>,
+    ),
+    DecodeFailure,
+> {
     check_decode_cancellation(0)?;
     let load_spec = binary.load_spec().ok_or_else(|| DecodeFailure {
         message: format!(
@@ -125,6 +187,7 @@ pub(crate) fn decode_rust_sleigh_pcode(
             attempts: 0,
             stop_reason: "missing_load_spec".into(),
             template_source_counts: Default::default(),
+            single_pass_instructions: None,
         },
     })?;
 
@@ -136,6 +199,7 @@ pub(crate) fn decode_rust_sleigh_pcode(
                     attempts: 0,
                     stop_reason: "lifter_init_failed".into(),
                     template_source_counts: Default::default(),
+                    single_pass_instructions: None,
                 },
             }
         })?;
@@ -148,17 +212,23 @@ pub(crate) fn decode_rust_sleigh_pcode(
             attempts: 0,
             stop_reason: "lifter_init_failed".into(),
             template_source_counts: Default::default(),
+            single_pass_instructions: None,
         },
     })?;
-    let userops = lifter
-        .compiled_frontend()
-        .map(|c| {
-            c.userops
-                .iter()
-                .map(|(&k, v)| (k, v.clone()))
-                .collect::<std::collections::HashMap<u32, String>>()
-        })
-        .unwrap_or_default();
+    let build_userops = || {
+        if !collect_userops {
+            return std::collections::HashMap::new();
+        }
+        lifter
+            .compiled_frontend()
+            .map(|c| {
+                c.userops
+                    .iter()
+                    .map(|(&k, v)| (k, v.clone()))
+                    .collect::<std::collections::HashMap<u32, String>>()
+            })
+            .unwrap_or_default()
+    };
     let address_state = lifter.normalize_low_bit_code_address(entry_address);
     let decode_entry_address = address_state.address;
     // A Thumb-only image (Cortex-M/ARMv7-M) is a *fact*, not a guess: it has
@@ -199,6 +269,7 @@ pub(crate) fn decode_rust_sleigh_pcode(
                 attempts: 0,
                 stop_reason: "view_bytes_unavailable".into(),
                 template_source_counts: Default::default(),
+                single_pass_instructions: None,
             },
         })?;
 
@@ -244,8 +315,9 @@ pub(crate) fn decode_rust_sleigh_pcode(
                 attempts: 0,
                 stop_reason: "success_cached_fid_decode".into(),
                 template_source_counts,
+                single_pass_instructions: None,
             },
-            userops,
+            build_userops(),
         ));
     }
     // Thumb-only targets (Cortex-M/ARMv7-M) can NEVER execute ARM-mode
@@ -312,6 +384,9 @@ pub(crate) fn decode_rust_sleigh_pcode(
     match result {
         Ok(lifted) => {
             let template_source_counts = lifted.template_source_counts.clone();
+            let single_pass_instructions = discovered_edges
+                .is_empty()
+                .then_some(lifted.instructions.len());
             try_record_direct_call_targets(
                 &binary.hash,
                 active_context_override.is_some(),
@@ -324,8 +399,9 @@ pub(crate) fn decode_rust_sleigh_pcode(
                     attempts: 1,
                     stop_reason: first_lift_stop_reason.into(),
                     template_source_counts,
+                    single_pass_instructions,
                 },
-                userops.clone(),
+                build_userops(),
             ))
         }
         Err(first_err) => {
@@ -377,8 +453,9 @@ pub(crate) fn decode_rust_sleigh_pcode(
                                         variant_lifter.entry().entry_id
                                     ),
                                     template_source_counts,
+                                    single_pass_instructions: None,
                                 },
-                                userops.clone(),
+                                build_userops(),
                             ));
                         }
                     }
@@ -406,8 +483,9 @@ pub(crate) fn decode_rust_sleigh_pcode(
                                     attempts: 2,
                                     stop_reason: "success_after_strict_indirect_retry".into(),
                                     template_source_counts,
+                                    single_pass_instructions: None,
                                 },
-                                userops.clone(),
+                                build_userops(),
                             ));
                         }
                     }
@@ -446,8 +524,9 @@ pub(crate) fn decode_rust_sleigh_pcode(
                                     attempts: 2,
                                     stop_reason: "success_after_truncated_retry".into(),
                                     template_source_counts,
+                                    single_pass_instructions: None,
                                 },
-                                userops.clone(),
+                                build_userops(),
                             ));
                         }
                         truncated_retry_failed = true;
@@ -474,8 +553,9 @@ pub(crate) fn decode_rust_sleigh_pcode(
                             attempts: 2,
                             stop_reason: "success_from_decode_fixpoint_fallback".into(),
                             template_source_counts,
+                            single_pass_instructions: None,
                         },
-                        userops.clone(),
+                        build_userops(),
                     ));
                 }
 
@@ -513,8 +593,9 @@ pub(crate) fn decode_rust_sleigh_pcode(
                                 attempts: 2,
                                 stop_reason: "success_after_forced_low_bit_code_mode_retry".into(),
                                 template_source_counts,
+                                single_pass_instructions: None,
                             },
-                            userops.clone(),
+                            build_userops(),
                         ));
                     }
                 }
@@ -538,8 +619,9 @@ pub(crate) fn decode_rust_sleigh_pcode(
                         attempts: 2,
                         stop_reason: "success_from_decode_fixpoint_fallback".into(),
                         template_source_counts,
+                        single_pass_instructions: None,
                     },
-                    userops.clone(),
+                    build_userops(),
                 ));
             }
             // Every retry failed. If the decode fixed point had a round that
@@ -561,8 +643,9 @@ pub(crate) fn decode_rust_sleigh_pcode(
                         attempts: 2,
                         stop_reason: "success_from_decode_fixpoint_fallback".into(),
                         template_source_counts,
+                        single_pass_instructions: None,
                     },
-                    userops.clone(),
+                    build_userops(),
                 ));
             }
             Err(DecodeFailure {
@@ -578,6 +661,7 @@ pub(crate) fn decode_rust_sleigh_pcode(
                     }
                     .into(),
                     template_source_counts: Default::default(),
+                    single_pass_instructions: None,
                 },
             })
         }
