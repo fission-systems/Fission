@@ -205,13 +205,15 @@ pub fn find_ghidra_data_dir() -> Option<PathBuf> {
     })
 }
 
-/// Resolve the SLEIGH specs directory containing `languages/`, `compiled/`, and manifests.
+/// Resolve the SLEIGH specs directory containing `languages/` and manifests
+/// (and, in bundles built before ADR 0022, `compiled/`).
 ///
 /// Order of evaluation:
 /// 1. `FISSION_SLEIGH_SPEC_DIR` environment variable (normalizing any trailing `languages/`).
 /// 2. Explicit and ambient bundle roots (`prioritized_bundle_roots()`), checking for
 ///    `sleigh-specs/`, `utils/sleigh-specs/`, or direct `languages/`.
-/// 3. Workspace root from `find_workspace_root("FISSION_ROOT")`, looking under `utils/sleigh-specs`.
+/// 3. The spec source compiled into the binary, unpacked once per spec version
+///    under the cache directory ([`embedded_sleigh_specs_root`]).
 #[must_use]
 pub fn find_sleigh_specs_root() -> PathBuf {
     if let Some(path) = std::env::var_os("FISSION_SLEIGH_SPEC_DIR") {
@@ -238,21 +240,41 @@ pub fn find_sleigh_specs_root() -> PathBuf {
             return root;
         }
     }
-    crate::core::utils::find_workspace_root("FISSION_ROOT")
-        .unwrap_or_else(|| PathBuf::from("."))
-        .join("utils")
-        .join("sleigh-specs")
+    embedded_sleigh_specs_root()
+}
+
+/// The embedded spec source ([`fission_sleigh_specs`]) as a directory,
+/// unpacked on first use under `<cache>/sleigh-specs/<id>` (the system temp
+/// directory when there is no cache directory). Unpacked once per process;
+/// when that fails, the error is logged and the returned directory does not
+/// exist, so every reader fails as it would on a missing spec tree.
+#[must_use]
+pub fn embedded_sleigh_specs_root() -> PathBuf {
+    static ROOT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    ROOT.get_or_init(|| {
+        let base = fission_cache_dir()
+            .unwrap_or_else(|| std::env::temp_dir().join("fission"))
+            .join("sleigh-specs");
+        fission_sleigh_specs::materialize(&base).unwrap_or_else(|e| {
+            tracing::error!(
+                "could not unpack the embedded SLEIGH specs under {}: {e}",
+                base.display()
+            );
+            base.join(fission_sleigh_specs::ID)
+        })
+    })
+    .clone()
 }
 
 /// One resource that analysis cannot run without, as it resolved.
 ///
-/// Until [ADR 0022] step 2 compiles them in, the SLEIGH specs are read from
-/// disk. Without them every lift fails, so function discovery keeps only
-/// entry points and exports. The Ghidra data is compiled in; it can be
-/// missing only when `FISSION_GHIDRA_DATA_DIR` names an incomplete directory,
-/// and then the loader cannot map a machine type to a language. Neither
-/// failure names what is missing, so it is checked here, before analysis
-/// starts.
+/// The SLEIGH specs and the Ghidra data are compiled in ([ADR 0022]), but an
+/// override (`FISSION_SLEIGH_SPEC_DIR`, `FISSION_GHIDRA_DATA_DIR`, a resource
+/// root) can name an incomplete tree, and an embedded copy that fails its
+/// digest check counts as missing. Without the specs every lift fails, so
+/// function discovery keeps only entry points and exports. Without the Ghidra
+/// data the loader cannot map a machine type to a language. Neither failure
+/// names what is missing, so it is checked here, before analysis starts.
 ///
 /// [ADR 0022]: https://github.com/fission-systems/Fission/blob/main/docs/adr/0022-one-binary-embedded-resources.md
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -293,10 +315,14 @@ pub fn required_resource_statuses() -> Vec<RequiredResourceStatus> {
     ]
 }
 
-/// Spec source (`languages/`) and the compiled `.sla` the lifter executes
-/// (`compiled/`) must both be there.
+/// Spec source (`languages/`) and the compiled form the lifter executes must
+/// both be there: the digests the `.sla` compiled from the source is checked
+/// against (`compiled.sha256`, ADR 0022), or, in a bundle built before that,
+/// the checked-in `.sla` (`compiled/`).
 fn sleigh_specs_complete(root: &Path) -> bool {
-    root.join("languages").is_dir() && root.join("compiled").is_dir()
+    root.join("languages").is_dir()
+        && (root.join(fission_sleigh_specs::DIGEST_MANIFEST).is_file()
+            || root.join("compiled").is_dir())
 }
 
 /// Analysis was asked for, but a [`RequiredResourceStatus`] is not present.
@@ -945,6 +971,43 @@ mod resource_bundle_tests {
 
         let cache = fission_cache_dir();
         assert!(cache.is_some(), "platform cache dir should resolve");
+    }
+
+    #[test]
+    fn the_embedded_sleigh_specs_unpack_into_a_spec_root() {
+        let root = embedded_sleigh_specs_root();
+        assert!(root.ends_with(fission_sleigh_specs::ID), "{root:?}");
+        for file in [
+            "ghidra_language_manifest.json",
+            "compiled.sha256",
+            "languages/x86/x86-64.slaspec",
+            "languages/AARCH64/AARCH64.ldefs",
+        ] {
+            assert!(root.join(file).is_file(), "{file} missing under {root:?}");
+        }
+        assert_eq!(embedded_sleigh_specs_root(), root, "unpacked once");
+        assert!(
+            sleigh_specs_complete(&root),
+            "the embedded tree is complete"
+        );
+    }
+
+    /// A spec root is complete with source and either compiled form: the
+    /// digest manifest (no `.sla` at all, as embedded) or a pre-ADR 0022
+    /// `compiled/` directory. Source alone, or a compiled form alone, is not.
+    #[test]
+    fn a_spec_root_is_complete_with_source_and_either_compiled_form() {
+        let dir = fission_util::tempdir::tempdir().unwrap();
+        let root = dir.path();
+        let pinned = root.join(fission_sleigh_specs::DIGEST_MANIFEST);
+        fs::write(&pinned, "").unwrap();
+        assert!(!sleigh_specs_complete(root), "digests without source");
+        fs::create_dir_all(root.join("languages")).unwrap();
+        assert!(sleigh_specs_complete(root), "source + digest manifest");
+        fs::remove_file(&pinned).unwrap();
+        assert!(!sleigh_specs_complete(root), "source alone");
+        fs::create_dir_all(root.join("compiled")).unwrap();
+        assert!(sleigh_specs_complete(root), "source + checked-in .sla");
     }
 
     #[test]

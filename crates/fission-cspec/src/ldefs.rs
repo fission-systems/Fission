@@ -563,7 +563,7 @@ mod tests {
             Some("x86gcc.cspec")
         );
     }
-    /// Integration test: build the real index from `utils/sleigh-specs/languages`.
+    /// Integration test: build the real index from `crates/fission-sleigh/specs/languages`.
     ///
     /// Validates canonical Ghidra pairs that every Fission target depends on.
     #[test]
@@ -574,11 +574,11 @@ mod tests {
             .nth(2) // crates/fission-pcode → repo root
             .unwrap()
             .to_path_buf();
-        let languages_root = repo_root.join("utils/sleigh-specs/languages");
+        let languages_root = repo_root.join("crates/fission-sleigh/specs/languages");
 
         assert!(
             languages_root.exists(),
-            "{} is committed under utils/; a missing copy is a broken checkout",
+            "{} is committed under crates/fission-sleigh/specs; a missing copy is a broken checkout",
             languages_root.display()
         );
 
@@ -635,10 +635,10 @@ mod tests {
             .nth(2)
             .unwrap()
             .to_path_buf();
-        let languages_root = repo_root.join("utils/sleigh-specs/languages");
+        let languages_root = repo_root.join("crates/fission-sleigh/specs/languages");
         assert!(
             languages_root.exists(),
-            "{} is committed under utils/; a missing copy is a broken checkout",
+            "{} is committed under crates/fission-sleigh/specs; a missing copy is a broken checkout",
             languages_root.display()
         );
         let index = build_ldefs_index(&languages_root);
@@ -755,7 +755,7 @@ mod tests {
             .ancestors()
             .nth(2)
             .unwrap();
-        let valid = repo_root.join("utils/sleigh-specs/languages");
+        let valid = repo_root.join("crates/fission-sleigh/specs/languages");
         if valid.is_dir() {
             assert!(
                 !global_ldefs_index(&valid).is_empty(),

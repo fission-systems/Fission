@@ -590,6 +590,7 @@ version = "0.7.0"
 dependencies = [
  "anyhow",
  "fission-resources",
+ "fission-sleigh-specs",
  "fission-util",
  "rkyv",
  "serde",
@@ -914,6 +915,7 @@ dependencies = [
  "fission-loader",
  "fission-pcode-ir",
  "fission-slacomp",
+ "fission-sleigh-specs",
  "fission-static",
  "fission-util",
  "flate2",
@@ -922,6 +924,14 @@ dependencies = [
  "serde_json",
  "smallvec",
  "tracing",
+]
+
+[[package]]
+name = "fission-sleigh-specs"
+version = "0.7.0"
+dependencies = [
+ "fission-util",
+ "zstd",
 ]
 
 [[package]]

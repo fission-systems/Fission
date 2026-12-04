@@ -80,7 +80,9 @@ fission_cli inventory <SUBCOMMAND> ...
 
 FID databases, Detect It Easy corpora, Win32 typeinfo JSON, pattern signatures, and related assets resolve through **`fission_core::PATHS`** (`PathConfig::detect` in [`crates/fission-core/src/core/path_config.rs`](https://github.com/fission-systems/Fission/blob/main/crates/fission-core/src/core/path_config.rs), with bundle-root probing in [`resource_roots.rs`](https://github.com/fission-systems/Fission/blob/main/crates/fission-core/src/core/resource_roots.rs)). Function-start patterns, type libraries, ordinals and DIE are compiled into the binary (`resources status` reports them as `embedded:signatures/...`), and FID databases are installed (below). A bundle root such as **`{bundle}/signatures/`** (`--resource-root`, an installed per-user bundle) that carries one of these files still takes precedence over the embedded copy.
 
-Every install channel uses one layout, `<prefix>/bin/fission_cli` beside `<prefix>/share/fission/{sleigh-specs,ghidra-data,fission-resources.json}`, which the binary finds as `exe_parent/../share/fission` with no configuration: Homebrew (`<cellar>/share/fission`), `install.sh` (`~/.local`), an unpacked release archive, and `cargo install` plus `fission-resources.tar.gz` unpacked into `~/.cargo/share/fission`.
+The SLEIGH specs are compiled into the binary as well: their source is unpacked once to `<cache>/sleigh-specs/<id>`, and each language's `.sla` is compiled from it on first use and cached under the SLEIGH cache (`FISSION_SLEIGH_CACHE_DIR`). `FISSION_SLEIGH_SPEC_DIR`, or a bundle with a `sleigh-specs/` directory, still takes precedence.
+
+Every install channel uses one layout, `<prefix>/bin/fission_cli` beside `<prefix>/share/fission/{ghidra-data,fission-resources.json}`, which the binary finds as `exe_parent/../share/fission` with no configuration: Homebrew (`<cellar>/share/fission`), `install.sh` (`~/.local`), an unpacked release archive, and `cargo install` plus `fission-resources.tar.gz` unpacked into `~/.cargo/share/fission`.
 
 On Unix, `install.sh` stores immutable versioned generations under `<prefix>/lib/fission/releases/<generation>/` and flips `<prefix>/lib/fission/current` atomically after staging, archive safety checks, checksum/manifest checks, silent-downgrade guards (`--allow-downgrade` to override), and pre/post-activation health checks; already-running processes stay pinned to their generation while new invocations see `current`. Use `--rollback` to restore both the previous binary and resources, `--prune` to remove old generations beyond `--keep`, `--uninstall` to remove Fission-managed files while preserving custom files under `<prefix>/share/fission`, or `FISSION_ARCHIVE=<path>` (`--require-checksum` to fail without `.sha256`) for offline installation. Windows remains documented as manual extraction of the release `.zip` archive.
 
@@ -111,7 +113,7 @@ A directory named through `--signature-path` or `FISSION_SIGNATURE_PATH` must ex
 
 After those, detection considers executable-adjacent paths (`fission-data`, `share/fission`, common Unix prefixes), user data directories (`XDG_DATA_HOME`, platform data dirs), then existing workspace discovery (`FISSION_ROOT`, or a checkout found upward from the working directory), then legacy CWD-relative search paths. Missing optional corpora keep prior **degraded** behavior (optional `None` paths); pipelines must not fail closed solely because DiE or type corpora are absent.
 
-Two resources are **required**: the SLEIGH specs (`sleigh-specs/`, with `languages/` and `compiled/`) and the Ghidra data (`ghidra-data/`, with `Ghidra/`). They are not compiled in yet ([ADR 0022](adr/0022-one-binary-embedded-resources.md) step 2). Without them the loader cannot pick a language and no function can be lifted, so discovery would keep only entry points and exports. Every command that loads a binary therefore checks for both first and fails with `resource_root_missing` (exit 6 under `--contract v1`, 1 otherwise), naming each missing resource and every bundle root it searched. A `fission_cli` copied out of its archive, or the standalone `fission_cli-x86_64-unknown-linux-gnu` asset, needs `fission-resources.tar.gz` unpacked into `<directory of fission_cli>/../share/fission`, or `--resource-root`.
+Two resources are **required**: the SLEIGH specs (a `sleigh-specs/` tree with `languages/` and either `compiled.sha256` or, in a bundle built before [ADR 0022](adr/0022-one-binary-embedded-resources.md) step 2, `compiled/`) and the Ghidra data (`ghidra-data/`, with `Ghidra/`). The specs are compiled in, so they are missing only when an override names an incomplete tree; the Ghidra data is not compiled in yet. Without them the loader cannot pick a language and no function can be lifted, so discovery would keep only entry points and exports. Every command that loads a binary therefore checks for both first and fails with `resource_root_missing` (exit 6 under `--contract v1`, 1 otherwise), naming each missing resource and every bundle root it searched. A `fission_cli` copied out of its archive, or the standalone `fission_cli-x86_64-unknown-linux-gnu` asset, needs `fission-resources.tar.gz` unpacked into `<directory of fission_cli>/../share/fission`, or `--resource-root`.
 
 ### Inspect resolution
 
@@ -906,8 +908,8 @@ fission_cli fuzz app.elf --file input.bin --argv input.bin --dict tokens.txt --j
   `--arg ptr --arg len`.
 - Without them the program runs from its entry point and reads the input from
   stdin (`--stdin`, the default) or from the guest file `--file` names;
-  `--argv` adds arguments after `argv[0]`. ELF only; x86-64 is the only
-  tested target.
+  `--argv` adds arguments after `argv[0]`. ELF only; x86-64 and AArch64
+  are the tested targets.
 - Every execution restores one checkpoint of the loaded state (or of the
   state at `--snapshot-at`), so executions do not see each other.
 - A crash is a guest fault: an access to unmapped or protected memory

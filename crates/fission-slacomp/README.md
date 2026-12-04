@@ -1,26 +1,27 @@
 # fission-slacomp
 
 Fission's SLEIGH compiler: a `.slaspec` and its includes to a `.sla` image.
-It is a build-time tool for #1199. The runtime still lifts from the checked-in
-`utils/sleigh-specs/compiled/**/*.sla`. `fission-sleigh` depends on it only for
-`compile_frontend_for_entry_spec_from_source`, which builds a frontend from
-this compiler's in-memory element stream and is not on the production lift
-path yet; a `fission-sleigh` test requires that frontend to equal the
-checked-in `.sla` one for every entry. What it gives Fission is a way to recompile a patched spec without
-Ghidra's Java `support/sleigh`, and a test that every checked-in `.sla` is
-what its source compiles to.
+Since ADR 0022 it is on the runtime path: the repository has no compiled
+`.sla` files, and `fission-sleigh` compiles each language from the spec source
+(`crates/fission-sleigh/specs`) the first time it is needed, checks the
+element stream against `crates/fission-sleigh/specs/compiled.sha256`, and
+caches the image. It also builds a frontend directly from the in-memory
+stream (`compile_frontend_for_entry_spec_from_source`). It reproduced every
+`.sla` that Ghidra's Java `support/sleigh` had built for Fission byte for
+byte before those were removed (#1199), so a patched spec needs no Ghidra
+install.
 
 ```bash
-# from the .slaspec's directory, as the checked-in files were built
-cargo run --release -p fission-slacomp -- x86-64.slaspec ../../compiled/x86/x86-64.sla
-# every checked-in .sla, compared byte for byte
+# from the .slaspec's directory
+cargo run --release -p fission-slacomp -- x86-64.slaspec /tmp/x86-64.sla
+# every spec, its element stream checked against compiled.sha256
 cargo nextest run -p fission-slacomp
 ```
 
 `fission_slacomp` takes `sleigh`'s flags (`-a`, `-y`, `-D`, and so on). The library
 entry points are `compile_slaspec(path)`, which returns the `.sla` image, and
 `compile_slaspec_stream(path)`, which returns the uncompressed packed element
-stream whose SHA-256 `utils/sleigh-specs/compiled.sha256` pins. They open files relative to the spec's
+stream whose SHA-256 `crates/fission-sleigh/specs/compiled.sha256` pins. They open files relative to the spec's
 directory and never reads or changes the process's working directory, so
 the source names recorded in the image match a `sleigh x.slaspec` run from there.
 
@@ -113,7 +114,7 @@ built, because that is what the checked-in files are.
    plain IEEE arithmetic also makes the output independent of the host.
 2. **The image is compressed by zlib's own algorithm** (`src/base/deflate.rs`,
    a transcription of zlib 1.3.1's level-6 `deflate_slow` and `trees.c`).
-   Every checked-in `.sla` is exactly zlib level 6, and other deflate
+   Every `.sla` Fission had checked in is exactly zlib level 6, and other deflate
    implementations (flate2's default miniz_oxide among them) pick different
    matches and blocks.
 
@@ -127,8 +128,8 @@ kuna's compiler may gain fixes worth taking. To take them:
 2. Apply the hunks that touch code still present here, rewriting paths as
    above. A hunk that only touches removed code needs nothing.
 3. Run `cargo nextest run -p fission-slacomp`. It must still report every
-   checked-in `.sla` identical. If an entry differs, the fix changes compiler
-   output, and the `.sla` changes need their own evidence and review, as a
-   spec change does (`utils/sleigh-specs/README.md`).
+   stream digest pinned. If an entry differs, the fix changes compiler
+   output, and the digest change needs its own evidence and review, as a
+   spec change does (`crates/fission-sleigh/specs/README.md`).
 4. Update the commit in every file's first line, in this README, in
    `NOTICE` and in `THIRD_PARTY.md`.

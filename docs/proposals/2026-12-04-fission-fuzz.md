@@ -77,9 +77,10 @@ a read one past the end faults (the guard-page trick). Each execution:
 The fuzzer hand-codes no ISA detail. Registers, argument slots, stack
 alignment and the return-address convention come from cspec/SLEIGH-backed
 `ArchInfo`, as in `fission_cli call`. `Harness::build` accepts any ELF whose
-architecture `ArchInfo` supports, and refuses other formats. **x86-64 is the
-only target tested**, by the planted-bug fixture. Others need a fixture of
-their own before being claimed (§11).
+architecture `ArchInfo` supports, and refuses other formats. **x86-64 and
+AArch64 are the targets tested**, each by a planted-bug fixture built from
+the same source. AArch64 needed no harness code: only a fixture. Others need
+a fixture of their own before being claimed (§11).
 
 Typed arguments beyond integers (structs, a second buffer, a length that
 must match a field) are a harness description: future work, and a plugin
@@ -347,8 +348,10 @@ per-execution hot path:
      feedback is disabled);
    - the emulator pieces each have a test that fails without them.
 3. **Next.**
-   - AArch64 and x86-32 ELF, then PE, each behind a planted-bug fixture built
-     from source;
+   - AArch64 ELF behind a planted-bug fixture built from source (done:
+     `planted_aarch64.elf`, §12);
+   - x86-32 ELF, then PE, each behind a planted-bug fixture built from
+     source;
    - argv placeholders;
    - a harder fixture (a checksum-gated or word-compared magic) to evaluate
      mutation apart from cmp-log;
@@ -411,6 +414,35 @@ coverage, corpus; `fission_cli fuzz planted_x64.elf {--name parse|--stdin}
 - function harness: 255,600 – 270,100 execs/s;
 - whole program: 46,000 – 48,600 execs/s.
 
+**AArch64, MEASURED.** `planted_aarch64.elf` is the same `planted.c`,
+built by clang 18 and LLD 18 (`--target=aarch64-linux-gnu`, same flags;
+`build.sh`). The acceptance tests in `tests/planted.rs` run on both
+fixtures. Time to first crash, with the same command and seeds 0–19 as the
+x86-64 table:
+
+| Harness | Mode | Budget | Seeds that found it | Executions to the crash |
+|---|---|---|---|---|
+| function (`--name parse`) | coverage + cmp-log | 20,000 | 20/20 | 131 on every seed |
+| whole program (`--stdin`) | coverage + cmp-log | 20,000 | 20/20 | 774 on every seed |
+| function | coverage, `--no-cmplog` | 20,000 | 3/20 | 16,457; 16,994; 18,158 |
+| whole program | coverage, `--no-cmplog` | 20,000 | 2/20 | 11,703; 17,459 |
+| both | seeds only or uniform random | 20,000 | 0/20 | — |
+
+Execs/s, quick-release, `--seed 1 --execs 20000 --max-inst 10000 --max-len
+64 --json`, 3 runs each, same 4-core container for both ISAs:
+
+| Fixture | function harness | whole program |
+|---|---|---|
+| `planted_x64.elf` | 233,000 – 239,500 | 37,200 – 41,800 |
+| `planted_aarch64.elf` | 298,700 – 316,300 | 10,500 – 11,100 |
+
+The AArch64 whole program is slower because it runs more guest code, not
+because of the harness. With `--feedback none --no-cmplog` it retires 118
+instructions per execution against 26 on x86-64 (MEASURED, `instructions /
+execs`). gcc drops the `checksum` call in `_start`, whose result is masked
+with `& 0`; clang keeps it, and that loop runs over the bytes read (seen in
+the disassembly).
+
 **MEASURED binary size** (`cargo build -p fission-cli --release --locked`,
 with and without `--features fuzz`, same tree):
 
@@ -430,10 +462,11 @@ with and without `--features fuzz`, same tree):
   architecture manual, and any syscall on the path against the HLE's model.
   `verify` and `call` remain the tools for decompiler correctness; `fuzz`
   does not feed them.
-- **Run-time resources.** The fuzzer lifts with the compiled `.sla` under
-  `utils/sleigh-specs/`, resolved through `PathConfig`
-  (`--resource-root`). It adds no resource paths. Its test fixture
-  `planted_x64.elf` is a checked-in 9 KiB binary, rebuilt from
+- **Run-time resources.** The fuzzer lifts with the `.sla` compiled from the
+  spec source (`crates/fission-sleigh/specs/`, embedded in the binary),
+  resolved through `PathConfig` (`--resource-root`). It adds no resource
+  paths. Its test fixtures `planted_x64.elf` (9 KiB) and
+  `planted_aarch64.elf` (1.4 KiB) are checked-in binaries, rebuilt from
   `testdata/src/planted.c` by `build.sh`.
 
 - **Translation blocks vs CFG edges.** Block boundaries split basic blocks

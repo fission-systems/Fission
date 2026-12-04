@@ -51,7 +51,7 @@ class ChangePlanTests(unittest.TestCase):
 
     def test_lift_and_interpreter_changes_run_the_native_differential(self):
         for path in ("crates/fission-sleigh/src/runtime/lift.rs",
-                     "utils/sleigh-specs/languages/AARCH64/AARCH64instructions.sinc",
+                     "crates/fission-sleigh/specs/languages/AARCH64/AARCH64instructions.sinc",
                      "crates/fission-emulator/src/pcode/eval.rs",
                      "crates/fission-emulator/src/interp.rs",
                      "crates/fission-emulator/src/arch/vector.rs",

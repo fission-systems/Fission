@@ -6,7 +6,10 @@ The previous architecture-specific hand-lifter path has been removed.
 
 ## What this crate owns
 
-- Local language/spec path resolution from `utils/sleigh-specs/languages/<Processor>/**/*.slaspec`
+- The SLEIGH spec source, `specs/` (compiled into the binary as crate `fission-sleigh-specs`), and
+  language/spec path resolution from `<spec root>/languages/<Processor>/**/*.slaspec`
+- Each language's `.sla` image, compiled from source by `fission-slacomp` on first use and checked
+  against `specs/compiled.sha256` before it is cached
 - Runtime registry and decode/lift contracts under `runtime/`
 - Typed fail-closed errors for generated front-ends that are not executable yet
 - Basic block reconstruction from p-code control flow (`build_cfg_blocks`)
@@ -22,7 +25,7 @@ The previous architecture-specific hand-lifter path has been removed.
 - Current mirror coverage:
   - `38` Ghidra processors
   - `146` checked-in `.slaspec` variants
-  - canonical processor/variant manifest: `utils/sleigh-specs/ghidra_language_manifest.json`
+  - canonical processor/variant manifest: `specs/ghidra_language_manifest.json`
 
 ## Public API surface
 
@@ -88,7 +91,7 @@ crates/fission-sleigh/
 use fission_sleigh::runtime::RuntimeSleighFrontend;
 
 fn main() -> anyhow::Result<()> {
-    // Example language names available in utils/sleigh-specs/languages/<Processor>/:
+    // Example language names available in specs/languages/<Processor>/:
     // - "x86-64"
     // - "AARCH64"
     // - "AARCH64:LE:64:v8A" (if derivable from checked-in .ldefs)
@@ -110,13 +113,14 @@ fn main() -> anyhow::Result<()> {
 
 - `RuntimeSleighFrontend::new_for_language("<name>")` looks for:
   - exact entry-spec stem
-  - exact derived language id when present in `utils/sleigh-specs/ghidra_language_manifest.json`
+  - exact derived language id when present in `ghidra_language_manifest.json`
   - compatibility aliases like `aarch64`, `arm32`, `powerpc`, `riscv`
 - Spec root resolution order:
   - `FISSION_SLEIGH_SPEC_DIR`
-  - repo-relative `utils/sleigh-specs`
+  - a `sleigh-specs/` in an explicit or installed resource bundle
+  - the spec tree embedded in the binary, unpacked once to `<cache>/sleigh-specs/<id>`
 - The checked-in spec snapshot is mirrored from:
-  - `vendor/ghidra/ghidra_12.2_PUBLIC/Ghidra/Processors/*/data/languages/` (see `utils/sleigh-specs/README.md` for the local deviations)
+  - `vendor/ghidra/ghidra_12.2_PUBLIC/Ghidra/Processors/*/data/languages/` (see `specs/README.md` for the local deviations)
 - `RuntimeSleighFrontend::new(path)` infers language name from the file stem.
 
 ## Ghidra clean-room runtime spine

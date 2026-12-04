@@ -65,6 +65,19 @@ pub fn load_construct_templates_from_sla_stream(
     })
 }
 
+/// The packed element stream of a `.sla` image: its bytes after the
+/// `sla\x04` header, inflated.
+pub(crate) fn inflate_sla_image(image: &[u8]) -> Result<Vec<u8>> {
+    let artifact = decode_compiled_sla(PathBuf::from("<image>"), image)?;
+    if artifact.version != GHIDRA_SLA_FORMAT_VERSION {
+        bail!(
+            "compiled SLEIGH image has format version {}, expected {GHIDRA_SLA_FORMAT_VERSION}",
+            artifact.version
+        );
+    }
+    Ok(artifact.payload)
+}
+
 pub fn load_native_language_from_sla(path: impl AsRef<Path>) -> Result<SlaLanguage> {
     Ok(load_construct_templates_from_sla(path)?.native)
 }

@@ -26,6 +26,7 @@ members = [
     "crates/fission-plugin",
     "crates/fission-cli",
     "crates/fission-sleigh",
+    "crates/fission-sleigh/specs",
     "crates/fission-slacomp",
     "crates/fission-emulator",
     "crates/fission-fuzz",

@@ -1,11 +1,12 @@
 //! Fission's SLEIGH compiler: a `.slaspec` and its includes to a `.sla` image.
 //!
-//! A build-time tool (#1199). The runtime still reads the checked-in `.sla`
-//! files under `utils/sleigh-specs/compiled/`; `fission-sleigh` can also build
-//! a frontend from [`compile_slaspec_stream`] (not yet the production path).
-//! This crate exists so a
-//! spec fix can be recompiled without Ghidra's Java `support/sleigh`, and its
-//! parity test checks that it reproduces every checked-in file.
+//! On the runtime path since ADR 0022: the repository has no compiled `.sla`,
+//! and `fission-sleigh` compiles each language from the embedded spec source
+//! on first use, checking the element stream against the pinned
+//! `compiled.sha256` before caching the image. It also builds a frontend
+//! directly from [`compile_slaspec_stream`]. The parity test checks every spec
+//! against those digests, which were recorded from the `.sla` files Ghidra's
+//! Java `support/sleigh` built and this compiler reproduced byte for byte.
 //!
 //! The compiler is a port of Ghidra's `slgh_compile`/`slghparse`/`slghscan`
 //! (C++), adapted from the Apache-2.0 `kuna-slacomp` crate and the parts of
@@ -55,7 +56,7 @@ pub fn compile_slaspec(slaspec: &Path) -> Result<Vec<u8>, CompileError> {
 /// Compile `slaspec` as [`compile_slaspec`] does and return the packed element
 /// stream, uncompressed: the bytes a `.sla` image holds after its `sla\x04`
 /// header once inflated. This is what the digest manifest
-/// (`utils/sleigh-specs/compiled.sha256`) pins, independent of compression.
+/// (`crates/fission-sleigh/specs/compiled.sha256`) pins, independent of compression.
 pub fn compile_slaspec_stream(slaspec: &Path) -> Result<Vec<u8>, CompileError> {
     compile_with(slaspec, |compiler, name| compiler.compile_to_stream(name))
 }

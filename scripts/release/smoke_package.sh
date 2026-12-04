@@ -37,7 +37,7 @@ root=$(find "$work/unpack" -mindepth 1 -maxdepth 1 -type d | head -1)
 cli="$root/bin/fission_cli"
 [ -f "$cli.exe" ] && cli="$cli.exe"
 [ -x "$cli" ] || { echo "smoke: no bin/fission_cli in $archive" >&2; exit 1; }
-for d in sleigh-specs ghidra-data; do
+for d in ghidra-data; do
   [ -d "$root/share/fission/$d" ] || { echo "smoke: share/fission/$d missing" >&2; exit 1; }
 done
 cp "$fixture" "$work/cwd/"

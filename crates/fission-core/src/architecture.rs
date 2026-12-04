@@ -1088,7 +1088,7 @@ struct LanguageManifest {
 }
 
 /// Every SLEIGH language ID (`processor:endian:size:variant`) confirmed
-/// `executable_candidate` in `utils/sleigh-specs/ghidra_language_manifest.json`
+/// `executable_candidate` in the spec root's `ghidra_language_manifest.json`
 /// -- i.e. lift-ready per `sla_runtime_ready_audit`, regardless of whether
 /// any `.opinion` constraint can auto-select it from a real binary's format
 /// header. Used to validate a manually-specified `--language` override
@@ -1101,12 +1101,10 @@ struct LanguageManifest {
 /// The manifest's own `runtime_status` isn't fully trustworthy on its own:
 /// Ghidra's `Toy` architecture (its internal test/example ISA, never a real
 /// decompilation target) is marked `executable_candidate` there too, despite
-/// having no compiled `.sla` checked in under `compiled/Toy/` -- confirmed
-/// by running `sla_runtime_ready_audit --all` directly, which hard-errors
-/// on exactly this ("missing checked-in compiled .sla"). So this also
-/// requires the compiled artifact (`compiled/<processor>/<entry_id>.sla`)
-/// to actually exist on disk before accepting an entry, rather than
-/// trusting the manifest field alone.
+/// having no release build. So this also requires the entry to have a
+/// compiled form: a digest pinned in the spec root's `compiled.sha256` (the
+/// languages `fission-sleigh` compiles from source and checks against it),
+/// or, in a bundle built before ADR 0022, a `compiled/<processor>/<entry_id>.sla`.
 pub fn known_language_ids() -> Result<HashSet<String>, String> {
     let path = sleigh_specs_root().join("ghidra_language_manifest.json");
     let content = fs::read_to_string(&path).map_err(|e| {
@@ -1122,15 +1120,22 @@ pub fn known_language_ids() -> Result<HashSet<String>, String> {
         )
     })?;
     let compiled_root = sleigh_specs_root().join("compiled");
+    let digest_path = sleigh_specs_root().join(fission_sleigh_specs::DIGEST_MANIFEST);
+    let pinned = match fs::read_to_string(&digest_path) {
+        Ok(text) => fission_sleigh_specs::parse_digest_manifest(&text)
+            .map_err(|e| format!("{}: {e}", digest_path.display()))?,
+        Err(_) => Default::default(),
+    };
     Ok(manifest
         .entries
         .into_iter()
         .filter(|e| e.runtime_status == "executable_candidate")
         .filter(|e| {
-            compiled_root
-                .join(&e.processor)
-                .join(format!("{}.sla", e.entry_id))
-                .is_file()
+            pinned.contains_key(&format!("{}/{}", e.processor, e.entry_id))
+                || compiled_root
+                    .join(&e.processor)
+                    .join(format!("{}.sla", e.entry_id))
+                    .is_file()
         })
         .flat_map(|e| e.language_ids)
         .collect())
@@ -1200,7 +1205,7 @@ mod tests {
     #[test]
     fn shipped_cr16_ldefs_keeps_only_its_uncommented_language() {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../utils/sleigh-specs/languages/CR16/CR16.ldefs");
+            .join("../fission-sleigh/specs/languages/CR16/CR16.ldefs");
         let contents = std::fs::read_to_string(&path)
             .unwrap_or_else(|e| panic!("committed {} unreadable: {e}", path.display()));
         let tags = scan_xml_tags(&contents);
@@ -1475,7 +1480,7 @@ mod tests {
     #[test]
     fn checked_in_ghidra_manifest_keeps_expected_coverage() {
         let manifest: serde_json::Value = serde_json::from_str(include_str!(
-            "../../../utils/sleigh-specs/ghidra_language_manifest.json"
+            "../../fission-sleigh/specs/ghidra_language_manifest.json"
         ))
         .expect("parse Ghidra language manifest");
         assert_eq!(manifest["processor_count"], 39);
