@@ -34,6 +34,10 @@ fn merge_intervals(mut intervals: Vec<(u64, u64)>) -> Vec<(u64, u64)> {
 pub(super) struct InstructionCoverage {
     intervals: Vec<(u64, u64)>,
     known_functions: HashSet<u64>,
+    /// Direct call targets the walks decoded, sorted and deduplicated. A
+    /// function found after the sweep (a Thumb start a code pointer names in
+    /// an ARM image) has calls the sweep never decoded in its mode.
+    call_targets: Vec<u64>,
 }
 
 impl InstructionCoverage {
@@ -45,10 +49,10 @@ impl InstructionCoverage {
         decodes: &DecodeCache,
     ) -> Self {
         use rayon::prelude::*;
-        let boundaries: Vec<(u64, u64)> = known_functions
+        let walks: Vec<FunctionWalk> = known_functions
             .par_iter()
-            .flat_map_iter(|&addr| {
-                walk_function_boundaries(
+            .map(|&addr| {
+                walk_function(
                     binary,
                     frontend,
                     addr,
@@ -58,13 +62,28 @@ impl InstructionCoverage {
                 )
             })
             .collect();
-
-        let intervals = merge_intervals(boundaries);
-
-        Self {
-            intervals,
+        let mut coverage = Self {
+            intervals: Vec::new(),
             known_functions: known_functions.clone(),
+            call_targets: Vec::new(),
+        };
+        coverage.absorb(walks);
+        coverage
+    }
+
+    fn absorb(&mut self, walks: Vec<FunctionWalk>) {
+        let mut all_intervals = std::mem::take(&mut self.intervals);
+        for walk in walks {
+            all_intervals.extend(walk.boundaries);
+            self.call_targets.extend(walk.call_targets);
         }
+        self.intervals = merge_intervals(all_intervals);
+        self.call_targets.sort_unstable();
+        self.call_targets.dedup();
+    }
+
+    pub(super) fn call_targets(&self) -> &[u64] {
+        &self.call_targets
     }
 
     /// Walk each new start in parallel against the same set of known
@@ -83,16 +102,11 @@ impl InstructionCoverage {
         self.known_functions.extend(addrs.iter().copied());
         use rayon::prelude::*;
         let known = &self.known_functions;
-        let new_boundaries: Vec<(u64, u64)> = addrs
+        let walks: Vec<FunctionWalk> = addrs
             .par_iter()
-            .flat_map_iter(|&addr| {
-                walk_function_boundaries(binary, frontend, addr, known, executable_ranges, decodes)
-            })
+            .map(|&addr| walk_function(binary, frontend, addr, known, executable_ranges, decodes))
             .collect();
-
-        let mut all_intervals = std::mem::take(&mut self.intervals);
-        all_intervals.extend(new_boundaries);
-        self.intervals = merge_intervals(all_intervals);
+        self.absorb(walks);
     }
 
     pub(super) fn covers(&self, addr: u64) -> bool {
@@ -121,6 +135,7 @@ impl InstructionCoverage {
         Self {
             intervals,
             known_functions,
+            call_targets: Vec::new(),
         }
     }
 
@@ -140,7 +155,34 @@ pub(super) fn walk_function_boundaries(
     executable_ranges: &[(u64, u64)],
     decodes: &DecodeCache,
 ) -> Vec<(u64, u64)> {
+    walk_function(
+        binary,
+        frontend,
+        addr,
+        known_functions,
+        executable_ranges,
+        decodes,
+    )
+    .boundaries
+}
+
+/// What one walk from a function start decoded: the instruction ranges it
+/// covered and the direct call targets it passed.
+struct FunctionWalk {
+    boundaries: Vec<(u64, u64)>,
+    call_targets: Vec<u64>,
+}
+
+fn walk_function(
+    binary: &LoadedBinary,
+    frontend: &RuntimeSleighFrontend,
+    addr: u64,
+    known_functions: &HashSet<u64>,
+    executable_ranges: &[(u64, u64)],
+    decodes: &DecodeCache,
+) -> FunctionWalk {
     let mut boundaries = Vec::new();
+    let mut call_targets = Vec::new();
     // The mode the function runs in: the image's, or its own when the loader
     // or a pattern said so.
     let mode_context = decode_context_for_address(binary, frontend, addr, None);
@@ -200,7 +242,9 @@ pub(super) fn walk_function_boundaries(
                 match instruction.flow {
                     CoverageFlow::Stop => break,
                     CoverageFlow::Call(target) => {
-                        if is_target_no_return(binary, normalize_target(binary, target)) {
+                        let target = normalize_target(binary, target);
+                        call_targets.push(target);
+                        if is_target_no_return(binary, target) {
                             break;
                         }
                     }
@@ -226,7 +270,10 @@ pub(super) fn walk_function_boundaries(
             }
         }
     }
-    boundaries
+    FunctionWalk {
+        boundaries,
+        call_targets,
+    }
 }
 
 fn is_x86(binary: &LoadedBinary) -> bool {

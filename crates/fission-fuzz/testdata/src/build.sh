@@ -12,6 +12,8 @@
 # from kernel32.def and kernel32_x86.def via llvm-dlltool, so no Windows SDK
 # is needed. /brepro and /dynamicbase:no make the images reproducible and
 # keep them at their preferred base.
+# gated_x64.elf and gated_aarch64.elf: gated.c, the same way as the
+# planted_*.elf of their ISA.
 # hle_miss_x64.elf: hle_miss.S, a PIE linked against a stub library
 # (unmodelled_stub.c, built here and not kept) for its one import.
 set -eu
@@ -27,6 +29,11 @@ clang=${CLANG:-clang}
 # shellcheck disable=SC2086
 $clang --target=aarch64-linux-gnu -fuse-ld=lld -Wno-unused-command-line-argument $flags \
     -o "$here/../planted_aarch64.elf" "$here/planted.c"
+# shellcheck disable=SC2086
+$cc $flags -o "$here/../gated_x64.elf" "$here/gated.c"
+# shellcheck disable=SC2086
+$clang --target=aarch64-linux-gnu -fuse-ld=lld -Wno-unused-command-line-argument $flags \
+    -o "$here/../gated_aarch64.elf" "$here/gated.c"
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 $cc -shared -nostdlib -fPIC -Wl,-soname,libunmodelled.so -Wl,--build-id=none \

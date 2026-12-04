@@ -69,8 +69,18 @@ pub(crate) fn unpack_for_analysis(
     }
 }
 
+/// Fail before a binary is loaded when the SLEIGH specs or the Ghidra data
+/// are missing. Without them the loader cannot pick a language or every lift
+/// fails; discovery then keeps only entry points and exports, and the command
+/// would print that as if it were the whole program. Every path that loads a
+/// binary for analysis calls this first.
+pub(crate) fn require_runtime_resources() -> Result<()> {
+    fission_core::resource_roots::require_runtime_resources().map_err(anyhow::Error::new)
+}
+
 /// Load `path` the way every static command does: unpacked when possible.
 pub(crate) fn load_analysed(path: &Path) -> Result<LoadedBinary> {
+    require_runtime_resources()?;
     let bytes = std::fs::read(path)
         .with_context(|| format!("failed to read binary at {}", path.display()))?;
     let (bytes, unpacked_from) = unpack_for_analysis(bytes, path);

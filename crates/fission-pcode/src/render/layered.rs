@@ -3854,6 +3854,157 @@ mod global_decl_tests {
         assert!(!rendered.contains("*uVar1 = param_1;"), "{rendered}");
     }
 
+    /// A function whose `uVar1` may point at the global at 0x2000, or at
+    /// `param_2`, depending on the path that reached each statement.
+    fn global_alias_function(body: Vec<HirStmt>) -> HirFunction {
+        let uint = NirType::Int {
+            bits: 32,
+            signed: false,
+        };
+        let binding = |name: &str, ty: NirType, origin| NirBinding {
+            name: name.to_string(),
+            ty,
+            surface_type_name: None,
+            origin: Some(origin),
+            initializer: None,
+        };
+        HirFunction {
+            name: "store_through_label".to_string(),
+            int_param_offsets: Vec::new(),
+            params: vec![
+                binding("param_1", uint.clone(), NirBindingOrigin::ParamIndex(0)),
+                binding(
+                    "param_2",
+                    NirType::Ptr(Box::new(uint.clone())),
+                    NirBindingOrigin::ParamIndex(1),
+                ),
+            ],
+            locals: vec![binding(
+                "uVar1",
+                NirType::Ptr(Box::new(uint)),
+                NirBindingOrigin::TempPreserved,
+            )],
+            return_type: NirType::Unknown,
+            body,
+            ..HirFunction::default()
+        }
+    }
+
+    fn assign_var(name: &str, rhs: HirExpr) -> HirStmt {
+        HirStmt::Assign {
+            origin: Default::default(),
+            lhs: HirLValue::Var(name.to_string()),
+            rhs,
+        }
+    }
+
+    fn point_at_global() -> HirStmt {
+        assign_var(
+            "uVar1",
+            HirExpr::Const(
+                0x2000,
+                NirType::Ptr(Box::new(NirType::Int {
+                    bits: 32,
+                    signed: false,
+                })),
+            ),
+        )
+    }
+
+    fn store_through_alias() -> HirStmt {
+        HirStmt::Assign {
+            origin: Default::default(),
+            lhs: HirLValue::Deref {
+                ptr: Box::new(HirExpr::Var("uVar1".to_string())),
+                ty: NirType::Int {
+                    bits: 32,
+                    signed: false,
+                },
+            },
+            rhs: HirExpr::Var("param_1".to_string()),
+        }
+    }
+
+    fn goto_if_param_1(label: &str) -> HirStmt {
+        HirStmt::If {
+            cond: HirExpr::Var("param_1".to_string()),
+            then_body: vec![HirStmt::Goto(label.to_string())],
+            else_body: Vec::new(),
+            origin: Default::default(),
+        }
+    }
+
+    fn render_after_global_recovery(mut hir: HirFunction) -> String {
+        let options = preview_options_with_global("math_sink");
+        crate::render::recover_global_symbol_accesses(&mut hir, &options);
+        render_hir_function_with_global_decls(&hir, &options)
+    }
+
+    /// A goto reaches `L` while `uVar1` still holds `param_2`, so the store
+    /// after `L` cannot be renamed to the global that only the fall-through
+    /// path assigned.
+    #[test]
+    fn recover_global_symbol_accesses_forgets_aliases_at_a_label() {
+        let rendered = render_after_global_recovery(global_alias_function(vec![
+            assign_var("uVar1", HirExpr::Var("param_2".to_string())),
+            goto_if_param_1("L"),
+            point_at_global(),
+            HirStmt::Label("L".to_string()),
+            store_through_alias(),
+        ]));
+
+        assert!(rendered.contains("*uVar1 = param_1;"), "{rendered}");
+        assert!(!rendered.contains("math_sink = param_1;"), "{rendered}");
+    }
+
+    /// The goto after the loop enters its body at `L` with `uVar1` holding
+    /// `param_2`, and the back edge carries that value to the store at the top
+    /// of the body, although the body never assigns `uVar1`.
+    #[test]
+    fn recover_global_symbol_accesses_forgets_aliases_in_a_loop_entered_by_goto() {
+        let rendered = render_after_global_recovery(global_alias_function(vec![
+            point_at_global(),
+            HirStmt::While {
+                cond: HirExpr::Var("param_1".to_string()),
+                body: vec![
+                    store_through_alias(),
+                    HirStmt::Label("L".to_string()),
+                    assign_var(
+                        "param_1",
+                        HirExpr::Binary {
+                            op: fission_midend_core::HirBinaryOp::Sub,
+                            lhs: Box::new(HirExpr::Var("param_1".to_string())),
+                            rhs: Box::new(HirExpr::Const(1, NirType::Unknown)),
+                            ty: NirType::Unknown,
+                        },
+                    ),
+                ],
+                origin: Default::default(),
+            },
+            assign_var("uVar1", HirExpr::Var("param_2".to_string())),
+            HirStmt::Goto("L".to_string()),
+        ]));
+
+        assert!(rendered.contains("*uVar1 = param_1;"), "{rendered}");
+        assert!(!rendered.contains("math_sink = param_1;"), "{rendered}");
+    }
+
+    /// Control: an alias made after the label holds on every path to the
+    /// store, so the store still names the global.
+    #[test]
+    fn recover_global_symbol_accesses_keeps_aliases_assigned_after_a_label() {
+        let rendered = render_after_global_recovery(global_alias_function(vec![
+            assign_var("uVar1", HirExpr::Var("param_2".to_string())),
+            goto_if_param_1("L"),
+            HirStmt::Label("L".to_string()),
+            point_at_global(),
+            store_through_alias(),
+        ]));
+
+        assert!(rendered.contains("math_sink = param_1;"), "{rendered}");
+        assert!(!rendered.contains("*uVar1 = param_1;"), "{rendered}");
+    }
+
     /// Two globals share a name: a 45-byte one at 0x2000 and an 8-byte one at
     /// 0x2800, and the function stores 8 bytes to the second. Which size the
     /// name stands for used to follow `HashMap` iteration order, so the store

@@ -313,7 +313,8 @@ A crash id is `crash-<n>-<kind>-<pc>`.
   - any decompiler-side crate is reachable: `fission-pcode`,
     `fission-decompiler`, `fission-midend-{prehir,normalize,structuring}`,
     `fission-dir`, `fission-cli`, `fission-causal` or `fission-quotient`;
-  - the set of static-side crates reached grows.
+    since the leak below was removed, also `fission-static`,
+    `fission-midend-core` or `fission-analysis-db`.
 
   It runs in the normal test lane whenever fission-fuzz or any of its
   dependencies change (CI selects reverse dependencies).
@@ -322,10 +323,14 @@ A crash id is `crash-<n>-<kind>-<pc>`.
   ARM/Thumb decode context of an address, `core.rs`, `Emulator::new`). That
   dependency pulls `fission-static`, `fission-cspec`, `fission-midend-core`
   and `fission-analysis-db` into everything that depends on the emulator,
-  `fission-fuzz` included. The boundary test records these four as a
-  ratchet: entries may be removed, never added. Moving that one function
-  into the emulator (or into `fission-cspec` behind a narrower crate) is
-  separate follow-up work.
+  `fission-fuzz` included. The boundary test recorded these four as a
+  ratchet. **Removed after the MVP:** the image facts the rule reads (Thumb
+  image, Cortex-M vector table, known Thumb functions) moved to
+  `fission-loader` (`LoadedBinary::decodes_in_low_bit_mode`), which the
+  emulator applies directly. `fission-static` keeps
+  `decode_context_for_address` as the static side's composition of that fact
+  with the frontend's context override. The emulator no longer depends on
+  `fission-static`.
 - **Feature gate.** `fission_cli fuzz` is behind the non-default cargo
   feature `fuzz`, and the subcommand always parses. A build without the
   feature answers "Fuzzing support is not compiled into this build", as the
@@ -376,7 +381,6 @@ per-execution hot path:
    - a harder fixture (a checksum-gated or word-compared magic) to evaluate
      mutation apart from cmp-log;
    - the bounded solver stage;
-   - removing the `fission-static` edge;
    - deciding whether `fuzz` joins the default features.
 
 ## 12. Measurement plan and Phase 2 measurements
@@ -524,6 +528,54 @@ The whole-program runs retire 155 (x64) and 176 (x86-32) instructions per
 execution with `--feedback none --no-cmplog`. Like the AArch64 build, clang
 keeps the `checksum` call.
 
+**Word compares and a checksum, MEASURED.** `planted.c` checks its magic
+one byte at a time, so coverage alone can climb it by havoc (the
+`--no-cmplog` rows above). `gated.c` removes that ladder. It builds into
+`gated_x64.elf` (gcc) and `gated_aarch64.elf` (clang), and `parse` has three
+gates:
+
+1. a 32-bit magic at bytes 0..4, one compare;
+2. a second 32-bit magic at bytes 8..12, one compare;
+3. at bytes 4..8, a checksum of bytes 8 to the end of the input (`sum * 31 +
+   byte`), also one compare.
+
+The disassembly shows each gate as a single word compare: `cmpl $imm,(%rdi)`,
+`cmpl $imm,8(%rdi)` and `cmp 4(%rdi),%eax` on x86-64; `ldr w8` then `cmp` on
+AArch64. No partial match opens an edge. The checksum's expected value is
+computed, not a constant, and any change to the body breaks it again.
+
+Same command as the tables above (`--execs N --max-inst 10000 --max-len 64
+--stop-on-crash --json`, seeds 0–19), on the function harness (`--name
+parse`) and the whole program (`--stdin`):
+
+| Fixture | Mode | Budget | Function harness | Whole program |
+|---|---|---|---|---|
+| `gated_x64.elf` | coverage + cmp-log | 20,000 | 20/20, 243 every seed | 20/20, 277 every seed |
+| `gated_aarch64.elf` | coverage + cmp-log | 20,000 | 20/20, 94 every seed | 20/20, 120 every seed |
+| both | coverage, `--no-cmplog` | 20,000 | 0/20 (4 edges) | 0/20 (8 edges) |
+| both | coverage, `--no-cmplog` | 200,000 | 0/20 (4 edges) | not run |
+| both | seeds only (`--feedback none`), cmp-log on | 200,000 | 0/20 (6 edges) | not run |
+| both | uniform random | 200,000 | 0/20 (4 edges) | not run |
+
+So:
+
+- On word-wide compares, havoc with coverage feedback made no progress at
+  all: 200,000 executions never got past the first gate.
+- The input-to-state stage reads all three values off the recorded
+  comparisons, the computed checksum included.
+- The stage needs coverage feedback to chain: with feedback off, it runs on
+  the seeds only, and the input that passes the first word is never admitted
+  for it to read the second off.
+- With the stage limited to one-byte operands, the fuzzer no longer gets
+  through; this was the acceptance test's negative control.
+
+Minimization does not reach the 12-byte minimum here. The checksum ties
+bytes 4..8 to the body's length, so no single deletion keeps the input
+crashing. Minimization stopped at 16 bytes: `BUG!` followed by four zero
+bytes, with the checksum of that body. The acceptance tests
+(`tests/gated.rs`) therefore check the minimized input against all three
+gates rather than against one byte string.
+
 **MEASURED binary size** (`cargo build -p fission-cli --release --locked`,
 with and without `--features fuzz`, same tree):
 
@@ -549,7 +601,9 @@ with and without `--features fuzz`, same tree):
   (`--resource-root`). It adds no resource paths. Its test fixtures
   `planted_x64.elf` (9 KiB), `planted_x86_32.elf` (8.6 KiB),
   `planted_aarch64.elf` (1.4 KiB), `planted_x64.exe` (2.5 KiB) and
-  `planted_x86_32.exe` (3 KiB) are checked-in binaries, rebuilt from `testdata/src/planted.c` by `build.sh`.
+  `planted_x86_32.exe` (3 KiB), `gated_x64.elf` (9 KiB) and
+  `gated_aarch64.elf` (1.4 KiB) are checked-in binaries, rebuilt from
+  `testdata/src/planted.c` and `gated.c` (with `sys.h`) by `build.sh`.
 
 - **Translation blocks vs CFG edges.** Block boundaries split basic blocks
   every 8 instructions. That adds edges; that it never loses path
