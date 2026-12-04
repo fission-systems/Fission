@@ -95,6 +95,7 @@ mod tests {
         for _ in 0..levels {
             let shared = Rc::new(body);
             body = vec![PreHirStmt::If {
+                origin: Default::default(),
                 cond: PreHirExpr::Var("c".to_string()),
                 then_body: Rc::clone(&shared),
                 else_body: shared,
@@ -122,6 +123,7 @@ mod tests {
         let body = vec![
             PreHirStmt::Goto("a".to_string()),
             PreHirStmt::If {
+                origin: Default::default(),
                 cond: PreHirExpr::Var("c".to_string()),
                 then_body: Rc::new(vec![PreHirStmt::Goto("b".to_string())]),
                 else_body: Rc::new(vec![PreHirStmt::Goto("c".to_string())]),

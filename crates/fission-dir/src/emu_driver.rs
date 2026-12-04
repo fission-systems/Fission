@@ -1121,6 +1121,55 @@ impl EmulatorHarness {
         ))
     }
 
+    /// The whole register file as it stands now: every byte of the register
+    /// space from offset 0 to the end of the last register the language
+    /// names. Flags, segment bases and vector registers included -- what an
+    /// independent interpreter needs to start from exactly this state.
+    pub fn register_file(&mut self) -> Result<Vec<u8>> {
+        let space = self.emu.state.register_space();
+        let end = self
+            .emu
+            .register_map
+            .values()
+            .filter(|(s, _, _)| *s == space)
+            .map(|(_, offset, size)| offset + u64::from(*size))
+            .max()
+            .unwrap_or(0);
+        self.emu.state.read_space_readonly(space, 0, end as usize)
+    }
+
+    /// Where register `name` sits in [`Self::register_file`]: its offset and
+    /// size in bytes. `None` for a name the language does not define.
+    pub fn register_location(&self, name: &str) -> Option<(u64, u32)> {
+        let space = self.emu.state.register_space();
+        self.emu
+            .register_map
+            .iter()
+            .find(|(k, (s, _, _))| k.eq_ignore_ascii_case(name) && *s == space)
+            .map(|(_, (_, offset, size))| (*offset, *size))
+    }
+
+    /// The target's general-purpose registers, in the order
+    /// [`crate::initial_state::InitialState::register_word`] indexes them.
+    pub fn general_registers(&self) -> Vec<&'static str> {
+        self.emu.arch.gp_regs.to_vec()
+    }
+
+    /// The calling convention's return-value register.
+    pub fn return_register(&self) -> &'static str {
+        self.emu.arch.cc.return_reg()
+    }
+
+    /// The stack pointer and program counter registers.
+    pub fn stack_and_pc_registers(&self) -> (&'static str, &'static str) {
+        (self.emu.arch.sp_reg, self.emu.arch.pc_reg)
+    }
+
+    /// How many integer argument registers the calling convention has.
+    pub fn argument_register_count(&self) -> usize {
+        self.emu.arch.cc.arg_regs().len()
+    }
+
     /// Registers as they stand now -- after [`Self::begin_run`], what the
     /// function finds at entry. Names the machine does not know are left out.
     pub fn registers(&mut self, names: &[String]) -> Vec<(String, i64)> {

@@ -1,6 +1,7 @@
 //! Emitted identities for complete scalar phi storage. Heritage owns the
 //! values; this plan owns only their names and placement of edge copies.
 use super::*;
+use fission_midend_core::ir::SSA_ENTRY_PREDECESSOR;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 /// Values reaching an operation input through the existing phi-copy graph.
@@ -543,7 +544,7 @@ impl<'a> PreviewBuilder<'a> {
                 let expr = match &terminators[block] {
                     LoweredTerminator::Cond { cond, .. } => Some(cond),
                     LoweredTerminator::Switch { expr, .. } => Some(expr),
-                    LoweredTerminator::Return(expr) => expr.as_ref(),
+                    LoweredTerminator::Return(expr, _) => expr.as_ref(),
                     LoweredTerminator::Unsupported { target_expr, .. } => target_expr.as_ref(),
                     _ => None,
                 };
@@ -708,6 +709,11 @@ impl<'a> PreviewBuilder<'a> {
                     .transported_phis
                     .contains(&copy.destination)
         }) {
+            // Virtual caller-edge initialization copies on block 0 have no
+            // CFG predecessor block on which edge copies can be emitted yet.
+            if copy.predecessor == SSA_ENTRY_PREDECESSOR {
+                reject!();
+            }
             let pred = copy.predecessor as usize;
             let Some(successors) = self.heritage_successors.get(pred) else {
                 reject!();
@@ -774,6 +780,7 @@ impl<'a> PreviewBuilder<'a> {
                 cond,
                 true_target,
                 false_target: Some(false_target),
+                ..
             }) = self.lower_block_terminator(block)
             else {
                 return false;
@@ -819,6 +826,7 @@ impl<'a> PreviewBuilder<'a> {
             self.terminator_cache.insert(
                 block,
                 LoweredTerminator::Cond {
+                    origin: Default::default(),
                     cond: PreHirExpr::Var(snapshot),
                     true_target,
                     false_target: Some(false_target),
@@ -833,6 +841,16 @@ impl<'a> PreviewBuilder<'a> {
         true
     }
 
+    /// Whether `value` reaches an observable use: a use other than a
+    /// copy or cast, or a copy into a transported phi, following copies and
+    /// casts forward.
+    ///
+    /// This is reachability over the copy graph, so every value is explored
+    /// at most once per query. `seen` is never unwound: a value already seen
+    /// has been (or is being) explored in full, and if it led anywhere
+    /// observable the query has already answered `true`. Unwinding it on the
+    /// way out made the walk enumerate every path instead of every value,
+    /// which is exponential in the length of a chain of register swaps.
     fn ssa_value_has_observable_use(&self, value: SsaValueId) -> bool {
         self.ssa_value_has_observable_use_inner(value, &mut BTreeSet::new())
     }
@@ -840,9 +858,9 @@ impl<'a> PreviewBuilder<'a> {
     fn ssa_value_has_observable_use_inner(
         &self,
         value: SsaValueId,
-        visiting: &mut BTreeSet<SsaValueId>,
+        seen: &mut BTreeSet<SsaValueId>,
     ) -> bool {
-        if !visiting.insert(value) {
+        if !seen.insert(value) {
             return false;
         }
         if self.scalar_ssa.out_of_ssa_copies.iter().any(|copy| {
@@ -852,7 +870,6 @@ impl<'a> PreviewBuilder<'a> {
                     .transported_phis
                     .contains(&copy.destination)
         }) {
-            visiting.remove(&value);
             return true;
         }
         let observable = self
@@ -873,13 +890,12 @@ impl<'a> PreviewBuilder<'a> {
                         op: site.op,
                     }) {
                         return outputs.iter().any(|piece| {
-                            self.ssa_value_has_observable_use_inner(piece.value, visiting)
+                            self.ssa_value_has_observable_use_inner(piece.value, seen)
                         });
                     }
                 }
                 true
             });
-        visiting.remove(&value);
         observable
     }
 
@@ -1254,6 +1270,7 @@ impl<'a> PreviewBuilder<'a> {
                     }
                 };
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var(self.ssa_emission.bindings[&piece.value].clone()),
                     rhs: ssa_piece_view(shifted, value.storage.size),
                 }
@@ -1349,10 +1366,12 @@ impl<'a> PreviewBuilder<'a> {
             let then_body = self.ssa_edge_copy_stmts(block, branch.true_successor);
             let else_body = self.ssa_edge_copy_stmts(block, branch.false_successor);
             body.push(PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var(branch.snapshot.clone()),
                 rhs: branch.condition,
             });
             body.push(PreHirStmt::If {
+                origin: Default::default(),
                 cond: PreHirExpr::Var(branch.snapshot),
                 then_body: then_body.into(),
                 else_body: else_body.into(),
@@ -1488,7 +1507,7 @@ fn ssa_transfer_definitions(
 ) -> bool {
     for stmt in body {
         match stmt {
-            PreHirStmt::Assign { lhs, rhs } => {
+            PreHirStmt::Assign { lhs, rhs, .. } => {
                 if check_reads && !ssa_expr_initialized(rhs, state, tracked) {
                     return false;
                 }
@@ -1518,6 +1537,7 @@ fn ssa_transfer_definitions(
                 cond,
                 then_body,
                 else_body,
+                ..
             } => {
                 if check_reads && !ssa_expr_initialized(cond, state, tracked) {
                     return false;
@@ -1557,14 +1577,14 @@ fn ssa_transfer_definitions(
                     *state = then_state;
                 }
             }
-            PreHirStmt::Expr(expr)
-            | PreHirStmt::Return(Some(expr))
+            PreHirStmt::Expr(expr, _)
+            | PreHirStmt::Return(Some(expr), _)
             | PreHirStmt::VaStart { va_list: expr, .. } => {
                 if check_reads && !ssa_expr_initialized(expr, state, tracked) {
                     return false;
                 }
             }
-            PreHirStmt::Return(None) => {}
+            PreHirStmt::Return(None, _) => {}
             // Block lowering should not contain independent nonlocal control;
             // those shapes need their own edge correspondence proof.
             _ => return false,
@@ -1578,11 +1598,74 @@ fn ssa_piece_type(size: u32) -> NirType {
 }
 
 #[cfg(test)]
+mod observable_use_reachability_tests {
+    use crate::midend::orchestrate::render_mlil_preview;
+    use fission_midend_core::ir::MlilPreviewOptions;
+    use fission_pcode_ir::PcodeFunction;
+    use fission_sleigh::runtime::{RuntimeSleighFrontend, build_cfg_blocks};
+    use std::collections::{BTreeMap, BTreeSet};
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    const BASE: u64 = 0x1000;
+
+    fn lift_x86_32(code: &[u8]) -> PcodeFunction {
+        let frontend =
+            RuntimeSleighFrontend::new_for_language("x86:LE:32:default").expect("x86-32 runtime");
+        let (mut ops, mut lengths, mut addresses) = (Vec::new(), BTreeMap::new(), Vec::new());
+        let mut at = 0usize;
+        while at < code.len() {
+            let address = BASE + at as u64;
+            let (lifted, length) = frontend
+                .decode_and_lift_with_len(&code[at..], address)
+                .unwrap_or_else(|e| panic!("lift at {at:#x}: {e}"));
+            addresses.push(address);
+            lengths.insert(address, length as u64);
+            ops.extend(lifted);
+            at += length as usize;
+        }
+        let blocks = build_cfg_blocks(
+            BASE,
+            &addresses,
+            &lengths,
+            ops,
+            &BTreeSet::new(),
+            &BTreeMap::new(),
+            &BTreeSet::new(),
+        );
+        PcodeFunction { blocks }
+    }
+
+    /// Found by the decompile-pipeline fuzz target: 43 `xchg eax, esi`
+    /// followed by `das`. Each swap's values reach the next swap through
+    /// several copies, so walking every path through the copy graph doubled
+    /// per instruction and the render never finished. Walking every value
+    /// once renders it in well under a second; the bound only separates
+    /// "finishes" from "exponential".
+    #[test]
+    fn a_long_chain_of_register_swaps_renders_in_bounded_time() {
+        let mut code = vec![0x96u8; 43]; // xchg eax, esi
+        code.push(0x2f); // das
+        let pcode = lift_x86_32(&code);
+        let (done, finished) = mpsc::channel();
+        std::thread::spawn(move || {
+            let result = render_mlil_preview(&pcode, "swaps", BASE, &MlilPreviewOptions::default());
+            let _ = done.send(result.is_ok());
+        });
+        let rendered = finished
+            .recv_timeout(Duration::from_secs(60))
+            .expect("rendering 43 register swaps must not take exponential time");
+        assert!(rendered, "the swap chain renders");
+    }
+}
+
+#[cfg(test)]
 mod initialization_tests {
     use super::*;
 
     fn assign(name: &str, rhs: PreHirExpr) -> PreHirStmt {
         PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var(name.into()),
             rhs,
         }
@@ -1617,6 +1700,7 @@ mod initialization_tests {
         let tracked = SsaTrackedNames::new(&tracked);
         let input = tracked.state_of(&["decision".to_string()]);
         let body = vec![PreHirStmt::If {
+            origin: Default::default(),
             cond: PreHirExpr::Var("decision".into()),
             then_body: vec![assign("carrier", PreHirExpr::Const(7, NirType::Unknown))].into(),
             else_body: Vec::new().into(),
@@ -1738,6 +1822,7 @@ pub(crate) fn validate_parallel_copy_schedule(
         let PreHirStmt::Assign {
             lhs: PreHirLValue::Var(lhs),
             rhs: PreHirExpr::Var(rhs),
+            ..
         } = stmt
         else {
             return Err(StructuralViolation::new(
@@ -1797,6 +1882,7 @@ fn schedule_parallel_copies(
         }) {
             let (destination, source, _) = copies.remove(index);
             body.push(PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var(destination),
                 rhs: PreHirExpr::Var(source),
             });
@@ -1805,6 +1891,7 @@ fn schedule_parallel_copies(
             let saved = destination.clone();
             let temporary = fresh(ty);
             body.push(PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var(temporary.clone()),
                 rhs: PreHirExpr::Var(saved.clone()),
             });
@@ -1984,6 +2071,7 @@ mod tests {
             let PreHirStmt::Assign {
                 lhs: PreHirLValue::Var(lhs),
                 rhs: PreHirExpr::Var(rhs),
+                ..
             } = stmt
             else {
                 panic!("copy only");
@@ -1998,6 +2086,7 @@ mod tests {
     #[test]
     fn parallel_copy_schedule_validator_accepts_valid_and_rejects_malformed() {
         let var_copy = |dst: &str, src: &str| PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var(dst.into()),
             rhs: PreHirExpr::Var(src.into()),
         };
@@ -2437,6 +2526,7 @@ mod parallel_copy_property_tests {
             let PreHirStmt::Assign {
                 lhs: PreHirLValue::Var(lhs),
                 rhs: PreHirExpr::Var(rhs),
+                ..
             } = stmt
             else {
                 return Err(format!("step {step_idx}: non-var-copy stmt {stmt:?}"));
@@ -2604,6 +2694,7 @@ mod parallel_copy_property_tests {
                 copies
                     .into_iter()
                     .map(|(d, s, _)| PreHirStmt::Assign {
+                        origin: Default::default(),
                         lhs: PreHirLValue::Var(d),
                         rhs: PreHirExpr::Var(s),
                     })
@@ -2630,6 +2721,7 @@ mod parallel_copy_property_tests {
                     .into_iter()
                     .filter(|(_, s, _)| seen_src.insert(s.clone()))
                     .map(|(d, s, _)| PreHirStmt::Assign {
+                        origin: Default::default(),
                         lhs: PreHirLValue::Var(d),
                         rhs: PreHirExpr::Var(s),
                     })
@@ -2647,5 +2739,87 @@ mod parallel_copy_property_tests {
                 schedule_parallel_copies(copies, |_| "unrelated_0".to_string())
             };
         assert!(verify_parallel_copy_schedule_with(&swap_case, &mut clobbering_temp).is_err());
+    }
+
+    #[test]
+    fn entry_loop_carried_storage_declines_ssa_emission_rather_than_dropping_caller_edge() {
+        let reg = |offset: u64, size: u32| Varnode {
+            space_id: REGISTER_SPACE_ID,
+            offset,
+            size,
+            is_constant: false,
+            constant_val: 0,
+        };
+        let uni = |offset: u64, size: u32| Varnode {
+            space_id: UNIQUE_SPACE_ID,
+            offset,
+            size,
+            is_constant: false,
+            constant_val: 0,
+        };
+        let pcode = PcodeFunction {
+            blocks: vec![
+                crate::pcode::PcodeBasicBlock {
+                    index: 0,
+                    start_address: 0x1000,
+                    successors: vec![0, 1],
+                    ops: vec![
+                        PcodeOp {
+                            seq_num: 0,
+                            opcode: PcodeOpcode::Copy,
+                            address: 0x1000,
+                            output: Some(uni(0x100, 4)),
+                            inputs: vec![reg(0x38, 4)], // EDI (SystemV param 0)
+                            asm_mnemonic: None,
+                        },
+                        PcodeOp {
+                            seq_num: 1,
+                            opcode: PcodeOpcode::IntAdd,
+                            address: 0x1004,
+                            output: Some(reg(0x38, 4)),
+                            inputs: vec![reg(0x38, 4), Varnode::constant(1, 4)],
+                            asm_mnemonic: None,
+                        },
+                        PcodeOp {
+                            seq_num: 2,
+                            opcode: PcodeOpcode::CBranch,
+                            address: 0x1008,
+                            output: None,
+                            inputs: vec![Varnode::constant(0x1000, 8), reg(0x30, 1)],
+                            asm_mnemonic: None,
+                        },
+                    ],
+                },
+                crate::pcode::PcodeBasicBlock {
+                    index: 1,
+                    start_address: 0x1010,
+                    successors: vec![],
+                    ops: vec![PcodeOp {
+                        seq_num: 0,
+                        opcode: PcodeOpcode::Return,
+                        address: 0x1010,
+                        output: None,
+                        inputs: vec![],
+                        asm_mnemonic: None,
+                    }],
+                },
+            ],
+        };
+        let options = MlilPreviewOptions {
+            is_64bit: true,
+            pointer_size: 8,
+            calling_convention: CallingConvention::SystemVAmd64,
+            ..MlilPreviewOptions::default()
+        };
+        let mut builder = PreviewBuilder::new(&pcode, &options, None);
+        builder.prepare_ssa_emission();
+        assert!(
+            !builder.ssa_emission.storages.contains(&SsaStorageKey {
+                space_id: REGISTER_SPACE_ID,
+                offset: 0x38,
+                size: 4,
+            }),
+            "entry-loop carried storage with SSA_ENTRY_PREDECESSOR copy must not be admitted to SSA emission"
+        );
     }
 }

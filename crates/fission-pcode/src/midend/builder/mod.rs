@@ -704,16 +704,19 @@ impl<'a> PreviewBuilder<'a> {
         if fission_core::cancellation::is_current_cancelled() {
             return Err(MlilPreviewError::UnsupportedPattern("cancelled"));
         }
+        MlilPreviewError::work_budget_checkpoint()?;
 
         self.run_incremental_heritage()?;
         if fission_core::cancellation::is_current_cancelled() {
             return Err(MlilPreviewError::UnsupportedPattern("cancelled"));
         }
+        MlilPreviewError::work_budget_checkpoint()?;
         self.prime_call_result_bindings();
         self.prepare_ssa_emission();
         if fission_core::cancellation::is_current_cancelled() {
             return Err(MlilPreviewError::UnsupportedPattern("cancelled"));
         }
+        MlilPreviewError::work_budget_checkpoint()?;
 
         let mut body = Vec::new();
         if self.pcode.blocks.len() == 1 {
@@ -729,7 +732,9 @@ impl<'a> PreviewBuilder<'a> {
             let mut self_referencing = false;
             body.extend(self.lower_block_stmts(block)?);
             match self.lower_block_terminator(0)? {
-                LoweredTerminator::Return(expr) => body.push(PreHirStmt::Return(expr)),
+                LoweredTerminator::Return(expr, origin) => {
+                    body.push(PreHirStmt::Return(expr, origin))
+                }
                 LoweredTerminator::Fallthrough(None) => {}
                 LoweredTerminator::Fallthrough(Some(target)) | LoweredTerminator::Goto(target) => {
                     self_referencing |= target == own_addr;
@@ -739,9 +744,11 @@ impl<'a> PreviewBuilder<'a> {
                     cond,
                     true_target,
                     false_target,
+                    ..
                 } => {
                     self_referencing |= true_target == own_addr || false_target == Some(own_addr);
                     body.push(PreHirStmt::If {
+                        origin: Default::default(),
                         cond,
                         then_body: vec![PreHirStmt::Goto(block_label(true_target))].into(),
                         else_body: false_target
@@ -774,6 +781,7 @@ impl<'a> PreviewBuilder<'a> {
                     default_target,
                     min_val,
                     proof,
+                    ..
                 } => {
                     self_referencing |=
                         targets.contains(&own_addr) || default_target == Some(own_addr);
@@ -810,6 +818,7 @@ impl<'a> PreviewBuilder<'a> {
                             })
                             .collect();
                         body.push(PreHirStmt::Switch {
+                            origin: Default::default(),
                             expr,
                             cases,
                             default: default_target
@@ -850,6 +859,9 @@ impl<'a> PreviewBuilder<'a> {
             body = self.build_multiblock_body()?;
             self.telemetry.core.structuring_duration_ms +=
                 structuring_start.elapsed().as_millis() as usize;
+            // Structuring treats an exhausted budget like an exhausted
+            // structuring limit and degrades; the function still fails closed.
+            MlilPreviewError::work_budget_checkpoint()?;
             if preview_builder_diag_enabled() {
                 eprintln!("[DIAG] build_hir multiblock_done: stmts={}", body.len());
             }
@@ -860,8 +872,8 @@ impl<'a> PreviewBuilder<'a> {
             .iter()
             .rev()
             .find_map(|stmt| match stmt {
-                PreHirStmt::Return(Some(expr)) => Some(expr_type(expr)),
-                PreHirStmt::Return(None) => Some(NirType::Unknown),
+                PreHirStmt::Return(Some(expr), _) => Some(expr_type(expr)),
+                PreHirStmt::Return(None, _) => Some(NirType::Unknown),
                 _ => None,
             })
             .unwrap_or(NirType::Unknown);
@@ -984,8 +996,8 @@ impl<'a> PreviewBuilder<'a> {
         let mut has_value_return = false;
         for stmt in stmts {
             match stmt {
-                PreHirStmt::Return(None) => has_bare_return = true,
-                PreHirStmt::Return(Some(_)) => has_value_return = true,
+                PreHirStmt::Return(None, _) => has_bare_return = true,
+                PreHirStmt::Return(Some(_), _) => has_value_return = true,
                 PreHirStmt::Block(body)
                 | PreHirStmt::While { body, .. }
                 | PreHirStmt::DoWhile { body, .. }
@@ -1015,7 +1027,7 @@ impl<'a> PreviewBuilder<'a> {
                     has_value_return |= value;
                 }
                 PreHirStmt::Assign { .. }
-                | PreHirStmt::Expr(_)
+                | PreHirStmt::Expr(_, _)
                 | PreHirStmt::VaStart { .. }
                 | PreHirStmt::Label(_)
                 | PreHirStmt::Goto(_)
@@ -1070,6 +1082,26 @@ impl<'a> PreviewBuilder<'a> {
         evidence: UnsupportedControlEvidence,
         target_expr: Option<PreHirExpr>,
     ) -> PreHirStmt {
+        // Whatever this becomes -- a tail call, its `return`, an indirect
+        // jump -- stands for the transfer that ends the source block.
+        let origin = evidence
+            .source_block
+            .and_then(|start| self.pcode.blocks.iter().find(|b| b.start_address == start))
+            .and_then(|block| {
+                self.block_terminator_index(block)
+                    .and_then(|term_idx| block.ops.get(term_idx))
+            })
+            .map_or(StmtOrigin::NONE, |op| StmtOrigin::at(op.address));
+        let mut stmt = self.emit_unsupported_control_surface_unstamped(evidence, target_expr);
+        fill_stmt_origins(std::slice::from_mut(&mut stmt), origin);
+        stmt
+    }
+
+    fn emit_unsupported_control_surface_unstamped(
+        &mut self,
+        evidence: UnsupportedControlEvidence,
+        target_expr: Option<PreHirExpr>,
+    ) -> PreHirStmt {
         if matches!(
             evidence.surface,
             IndirectControlSurface::BranchInd | IndirectControlSurface::SwitchLike
@@ -1098,10 +1130,14 @@ impl<'a> PreviewBuilder<'a> {
             if result_is_proven_non_source {
                 let call = target_expr.expect("call target was checked above");
                 return PreHirStmt::Block(
-                    vec![PreHirStmt::Expr(call), PreHirStmt::Return(None)].into(),
+                    vec![
+                        PreHirStmt::Expr(call, Default::default()),
+                        PreHirStmt::Return(None, Default::default()),
+                    ]
+                    .into(),
                 );
             }
-            return PreHirStmt::Return(target_expr);
+            return PreHirStmt::Return(target_expr, Default::default());
         }
 
         // A jump that leaves the function has to end the printed path too.
@@ -1122,16 +1158,18 @@ impl<'a> PreviewBuilder<'a> {
                 return stmt;
             }
             match stmt {
-                PreHirStmt::Expr(call @ PreHirExpr::Call { .. })
+                PreHirStmt::Expr(call @ PreHirExpr::Call { .. }, _)
                     if !matches!(
                         &call,
                         PreHirExpr::Call { target, .. }
                             if this.call_result_is_proven_non_source(target)
                     ) =>
                 {
-                    PreHirStmt::Return(Some(call))
+                    PreHirStmt::Return(Some(call), Default::default())
                 }
-                stmt => PreHirStmt::Block(vec![stmt, PreHirStmt::Return(None)].into()),
+                stmt => PreHirStmt::Block(
+                    vec![stmt, PreHirStmt::Return(None, Default::default())].into(),
+                ),
             }
         };
 
@@ -1143,12 +1181,15 @@ impl<'a> PreviewBuilder<'a> {
         {
             return end_path(
                 self,
-                PreHirStmt::Expr(PreHirExpr::Call {
-                    origin: None,
-                    target: resolved_target,
-                    args: Vec::new(),
-                    ty: NirType::Unknown,
-                }),
+                PreHirStmt::Expr(
+                    PreHirExpr::Call {
+                        origin: None,
+                        target: resolved_target,
+                        args: Vec::new(),
+                        ty: NirType::Unknown,
+                    },
+                    Default::default(),
+                ),
             );
         }
 
@@ -1167,22 +1208,28 @@ impl<'a> PreviewBuilder<'a> {
                 .indirect_surface_preserved_count += 1;
             return end_path(
                 self,
-                PreHirStmt::Expr(PreHirExpr::Call {
-                    origin: None,
-                    target: pseudo_target.to_string(),
-                    args: target_expr.into_iter().collect(),
-                    ty: NirType::Unknown,
-                }),
+                PreHirStmt::Expr(
+                    PreHirExpr::Call {
+                        origin: None,
+                        target: pseudo_target.to_string(),
+                        args: target_expr.into_iter().collect(),
+                        ty: NirType::Unknown,
+                    },
+                    Default::default(),
+                ),
             );
         }
         end_path(
             self,
-            PreHirStmt::Expr(PreHirExpr::Call {
-                origin: None,
-                target: "__fission_indirect_cf_unsupported".to_string(),
-                args: Vec::new(),
-                ty: NirType::Unknown,
-            }),
+            PreHirStmt::Expr(
+                PreHirExpr::Call {
+                    origin: None,
+                    target: "__fission_indirect_cf_unsupported".to_string(),
+                    args: Vec::new(),
+                    ty: NirType::Unknown,
+                },
+                Default::default(),
+            ),
         )
     }
 
@@ -1215,6 +1262,7 @@ impl<'a> PreviewBuilder<'a> {
         site: LoweringSite,
         f: impl FnOnce(&mut Self) -> T,
     ) -> T {
+        fission_core::work_budget::charge(fission_core::work_budget::WorkStage::NirBuild, 1);
         let prev = self.current_lowering_site;
         self.lowering_site_depth += 1;
         self.current_lowering_site = Some(site);

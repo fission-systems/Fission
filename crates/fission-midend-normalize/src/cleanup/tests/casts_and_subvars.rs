@@ -14,13 +14,17 @@ fn cast_elision_removes_self_widening_assignment() {
         }],
         body: vec![
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("uVar84".to_string()),
                 rhs: PreHirExpr::Cast {
                     ty: int(64),
                     expr: Box::new(PreHirExpr::Var("uVar84".to_string())),
                 },
             },
-            PreHirStmt::Return(Some(PreHirExpr::Var("uVar84".to_string()))),
+            PreHirStmt::Return(
+                Some(PreHirExpr::Var("uVar84".to_string())),
+                Default::default(),
+            ),
         ],
         ..Default::default()
     };
@@ -29,7 +33,10 @@ fn cast_elision_removes_self_widening_assignment() {
     assert_eq!(func.body.len(), 1);
     assert_eq!(
         func.body[0],
-        PreHirStmt::Return(Some(PreHirExpr::Var("uVar84".to_string()))),
+        PreHirStmt::Return(
+            Some(PreHirExpr::Var("uVar84".to_string())),
+            Default::default()
+        ),
     );
 }
 
@@ -46,6 +53,7 @@ fn cast_elision_keeps_self_narrowing_assignment_to_wide_binding() {
             initializer: None,
         }],
         body: vec![PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var("xVar29".to_string()),
             rhs: PreHirExpr::Cast {
                 ty: int(32),
@@ -118,6 +126,7 @@ fn subvar_trim_eliminates_redundant_casts() {
         body: vec![
             // x = (u32)b
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("x".to_string()),
                 rhs: PreHirExpr::Cast {
                     ty: u32_ty.clone(),
@@ -126,6 +135,7 @@ fn subvar_trim_eliminates_redundant_casts() {
             },
             // res1 = (u8)x
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("res1".to_string()),
                 rhs: PreHirExpr::Cast {
                     ty: u8_ty.clone(),
@@ -134,6 +144,7 @@ fn subvar_trim_eliminates_redundant_casts() {
             },
             // z = y & 0xff
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("z".to_string()),
                 rhs: PreHirExpr::Binary {
                     op: PreHirBinaryOp::And,
@@ -144,6 +155,7 @@ fn subvar_trim_eliminates_redundant_casts() {
             },
             // res2 = (u8)z
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("res2".to_string()),
                 rhs: PreHirExpr::Cast {
                     ty: u8_ty.clone(),
@@ -213,6 +225,7 @@ fn subvar_trim_does_not_drop_narrowing_intermediate_cast() {
         body: vec![
             // trunc = (u8)x
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("trunc".to_string()),
                 rhs: PreHirExpr::Cast {
                     ty: u8_ty,
@@ -221,6 +234,7 @@ fn subvar_trim_does_not_drop_narrowing_intermediate_cast() {
             },
             // res = (u32)trunc
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("res".to_string()),
                 rhs: PreHirExpr::Cast {
                     ty: u32_ty,
@@ -252,6 +266,7 @@ fn subvar_trim_does_not_move_a_read_past_a_redefinition_of_its_source() {
         initializer: None,
     };
     let assign = |lhs: &str, rhs: PreHirExpr| PreHirStmt::Assign {
+        origin: Default::default(),
         lhs: PreHirLValue::Var(lhs.to_string()),
         rhs,
     };
@@ -274,7 +289,7 @@ fn subvar_trim_does_not_move_a_read_past_a_redefinition_of_its_source() {
                     expr: Box::new(PreHirExpr::Var("t".to_string())),
                 },
             ),
-            PreHirStmt::Return(Some(PreHirExpr::Var("r".to_string()))),
+            PreHirStmt::Return(Some(PreHirExpr::Var("r".to_string())), Default::default()),
         ],
         return_type: u32_ty,
         ..Default::default()
@@ -306,6 +321,7 @@ fn subvar_trim_does_not_move_a_stack_slot_read_past_a_call() {
         initializer: None,
     };
     let assign = |lhs: &str, rhs: PreHirExpr| PreHirStmt::Assign {
+        origin: Default::default(),
         lhs: PreHirLValue::Var(lhs.to_string()),
         rhs,
     };
@@ -327,12 +343,15 @@ fn subvar_trim_does_not_move_a_stack_slot_read_past_a_call() {
                     expr: Box::new(PreHirExpr::Var("slot".to_string())),
                 },
             ),
-            PreHirStmt::Expr(PreHirExpr::Call {
-                origin: None,
-                target: "mktime".to_string(),
-                args: vec![PreHirExpr::Var("sp".to_string())],
-                ty: int(64),
-            }),
+            PreHirStmt::Expr(
+                PreHirExpr::Call {
+                    origin: None,
+                    target: "mktime".to_string(),
+                    args: vec![PreHirExpr::Var("sp".to_string())],
+                    ty: int(64),
+                },
+                Default::default(),
+            ),
             assign(
                 "r",
                 PreHirExpr::Cast {
@@ -340,7 +359,7 @@ fn subvar_trim_does_not_move_a_stack_slot_read_past_a_call() {
                     expr: Box::new(PreHirExpr::Var("t".to_string())),
                 },
             ),
-            PreHirStmt::Return(Some(PreHirExpr::Var("r".to_string()))),
+            PreHirStmt::Return(Some(PreHirExpr::Var("r".to_string())), Default::default()),
         ],
         return_type: u32_ty,
         ..Default::default()

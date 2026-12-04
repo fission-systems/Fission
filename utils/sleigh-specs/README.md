@@ -6,6 +6,7 @@ This directory is the canonical checked-in SLEIGH spec data root for Fission.
 - Compiled lift artifacts: `utils/sleigh-specs/compiled/` (Ghidra 12.2 `.sla` snapshots, taken from the `ghidra_12.2_PUBLIC_20261016` release)
 - Manifest: `utils/sleigh-specs/ghidra_language_manifest.json`
 - Integrity manifest: `utils/sleigh-specs/MANIFEST.sha256.json`
+- Element-stream digests: `utils/sleigh-specs/compiled.sha256` (see *Changing a spec*)
 
 The `fission-sleigh` crate resolves specs in this order:
 
@@ -21,6 +22,35 @@ Ghidra installs are not required at runtime.
 The legacy crate-local path remains a temporary fallback during migration. New
 tooling should use this directory.
 
+## Changing a spec: the digest manifest
+
+`compiled.sha256` pins the SHA-256 of each entry's packed element stream: the bytes of
+`compiled/<arch>/<entry>.sla` after its `sla\x04` header, inflated. Compression is not
+covered. The digests were recorded from the checked-in `.sla` files, which Ghidra's Java
+compiler built, not from Fission's compiler. `cargo nextest run -p fission-slacomp` compiles
+every `languages/<entry>.slaspec` with `fission_slacomp::compile_slaspec_stream` and fails on
+any entry whose stream digest differs, printing the produced digest next to the pinned one.
+The manifest lists exactly the non-`Toy/` sources. When the `.sla` files leave the repository
+(#1199, ADR 0022) this file remains the oracle.
+
+A line changes only with the source edit that causes it, in the same commit, and only this way:
+
+1. The parent commit passes the test: on the unchanged source the compiler reproduces the
+   current digest. This shows the compiler, not the edit, did not move.
+2. Edit the source, recompile the affected `.sla` (command above), and run the test. It fails
+   on exactly the entries the edit should change; copy each produced digest from the failure
+   into `compiled.sha256`. An entry failing that the edit should not touch is a finding, not
+   a digest to copy.
+3. Add a row to the log below: date, entries, reason, PR.
+
+A change to the compiler itself leaves every digest as it is. One that moves a digest is a
+compiler bug unless it fixes a disagreement with the reference compiler, shown with evidence
+and logged here.
+
+| Date | Entries | Reason | PR |
+|---|---|---|---|
+| 2026-12-04 | all 137 | First recorded, from the checked-in `.sla` | #1715 |
+
 ## Local deviations from upstream Ghidra 12.2
 
 Upstream specs are not ground truth ([ADR 0017](../../docs/adr/0017-ghidra-is-not-an-oracle.md)).
@@ -29,6 +59,20 @@ a byte-for-byte recompile control, and a test that fails with the upstream `.sla
 Recompile with the release's Java compiler, `support/sleigh` (run from the `.slaspec`'s
 directory): it reproduces the checked-in AArch64 `.sla` byte for byte, while the native
 `Ghidra/Features/Decompiler/os/*/sleigh` builds a different `AARCH64_AppleSilicon.sla`.
+Fission's own compiler (`crates/fission-slacomp`, #1199) reproduces every checked-in `.sla`
+byte for byte as well, and needs no Ghidra install. From the `.slaspec`'s directory:
+
+```bash
+cargo run --release -p fission-slacomp -- <entry>.slaspec ../../compiled/<arch>/<entry>.sla
+```
+
+(`fission_slacomp` takes `sleigh`'s flags.) `cargo nextest run -p fission-slacomp`
+recompiles every file under `compiled/` from `languages/` and fails, naming the first
+differing byte of each entry, unless all are identical, so a source edit without its
+`.sla` refresh, or the reverse, fails there. It ranks decision-tree fields with fdlibm's
+`log`, which is what Java's `Math.log` returns: with the host `log` of macOS, which rounds
+`ln(5/13)` one ulp differently, an exact entropy tie in `ARM8_le`/`ARM8m_le` resolves to
+another field.
 
 `languages/` is upstream `Ghidra/Processors/<P>/data/languages/` verbatim (the `.sla`
 files go to `compiled/`), except for the following. Re-apply them when upgrading;
@@ -213,6 +257,78 @@ each is recorded in `MANIFEST.sha256.json` (`source_path`).
   after the destination. It now requires `mod=3` (`Rmr64`); memory forms use the `rm32`
   constructor (SDM Vol. 2A: `EXTRACTPS reg/m32, xmm1, imm8`). Evidence: the x86-64 native
   differential (#1355). Re-apply with `scripts/sleigh/apply_x86_extractps_memory_form.py`.
+- `AARCH64/AARCH64sve.sinc`, `AARCH64sve2.sinc` (new), `AARCH64base.sinc` and the three
+  `AARCH64*.slaspec` (and the three compiled `AARCH64*.sla`), from comparing Kuna's fixes
+  with the Arm ARM. SVE cannot run on the Apple M-series host of the native differential
+  (no non-streaming SVE), so these follow the pseudocode and are checked by lift tests
+  (`runtime/arm_state_semantics_tests.rs`): `CNTB/H/W/D` and the zeroing `LD1W {Zt.S}`
+  (scalar plus immediate, scalar plus scalar) and `DUP Zd.S, Wn` no longer pass the old
+  destination to their user op (it is not an input: `X[d] = count * imm`, Pg/Z zeroes);
+  `WHILELO`/`WHILELS`/`WHILELT`/`WHILELE` set NZCV as `PredTest` does (N first lane
+  active, Z none, C last lane not active, V clear; the active prefix is compared with the
+  lane count. For LS/LE the pseudocode's `operand1 + 1` wraps at the scalar width, so with
+  limit = UINT_MAX / INT_MAX every compare holds, every lane is active and NZCV = 1000)
+  where upstream left the flags of an earlier instruction; SVE2 `EOR3` (`Zdn = Zdn ^ Zm ^ Zk`), absent from
+  12.2, is a new constructor in `AARCH64sve2.sinc` (included after
+  `AARCH64instructions.sinc`; only EOR3 so far). The `CASP` pair (64- and 32-bit) ending in
+  XZR/WZR (`Rs` or `Rt` = 30) reads zero for `X[31]` and discards its writeback instead of using the
+  `xzr` varnode as a register (an Apple M4 stores the new pair; upstream did not, found by
+  a curated native-differential case). `AARCH64_base_PACoptions.sinc`: with ShowPAC=0 each
+  `PAC*`/`AUT*` (register and Z forms), `*1716`, `XPACI` and `XPACD` copies its register
+  onto itself instead of lifting no p-code, so a function whose only write to x0 is one
+  no longer decompiles as `void f(void)`; a modelling choice (the PAC bits are not
+  modelled; hardware changes the register), not a hardware result. Re-apply with
+  `scripts/sleigh/apply_aarch64_sve_dataflow_and_while_flags.py`. Not changed: the B/H/D
+  sizes of `DUP` and of every `LD1*` (and the `LD1W` gather and `.D` forms) keep their
+  old-destination argument; the other `WHILE*`
+  families (`WHILEGE`, SVE2) do not exist in 12.2.
+- `ARM/ARM.sinc`, `ARMinstructions.sinc`, `ARMTHUMBinstructions.sinc`, `ARMneon.sinc` (and the
+  sixteen compiled `ARM*.sla`): `VCMP`/`VCMPE` set C for unordered operands (FPCompare gives
+  NZCV = 0011; upstream's `op2 f<= op1` is false for a NaN); scalar `VCVT` from a signed or
+  unsigned 32-bit integer to single or double is `int2float` (upstream's user ops
+  `VectorSignedToFloat`/`VectorUnsignedToFloat` are not evaluable; round to nearest, other
+  FPSCR.RMode values are not modelled; the half-precision forms are unchanged); `MCR`,
+  `MRC`, `MCR2`, `MRC2` (A32 and Thumb) pass the encoded CRn/CRm numbers instead of the
+  never-written `cr0`..`cr15` registers; Thumb `MCRR`/`MCRR2`/`MRRC`/`MRRC2` stay available
+  when `CDE` is defined (ARMv8-M), since CDE takes coprocessor field `0b1110`, not the
+  `0b1100` of the 64-bit transfers; `MRS Rd, <banked register>` (A1, `SYSm = M:M1`) decodes
+  as a user op `readBankedReg(SYSm)`; `MRS Rd, CPSR` returns GE<3:0> and the control bits
+  (user op `readCPSRControl`) and `MSR CPSR_<fields>` writes GE, the control bits
+  (`writeCPSRControl`) and, in the immediate form too, N Z C V Q; the A32 single-register
+  `POP {pc}` (`ldr pc, [sp], #4`) is `return [pc]` (upstream: `goto [pc]`, decompiled as a
+  call through the unassigned LR) unless `LRset` marks an indirect call. Evidence: Arm ARM
+  pseudocode (A32/Thumb cannot run natively on the host); each has a lift test. Re-apply
+  with `scripts/sleigh/apply_arm_architectural_state_and_coprocessor.py`. Not changed:
+  `CDP`, `LDC`, `STC`, `MCRR` and `MRRC` still pass their `cr` pseudo-registers, and the
+  Thumb A-profile `mrs Rd, apsr` keeps upstream's lift (only the A32 `MRS` was changed).
+- `x86/ia.sinc`, `x86/avx512.sinc` (and the compiled `x86.sla`, `x86-64.sla`): seven lifts that
+  disagree with the Intel SDM, found by triaging the fixes the Kuna decompiler made to its
+  copy of the Ghidra specs against these 12.2 files (judged by what the instruction does, not
+  by Kuna's text; two of Kuna's other fixes, GH-9184 and GH-8790's `0F 18`, 12.2 already has).
+  (1) A REX prefix that a legacy prefix follows is ignored (SDM Vol. 2A, 2.2.1): upstream
+  read the second prefix as the opcode, so `f3 48 67 ab` and `48 67 f3 48 a5` did not decode;
+  an x86-64 constructor now undoes the REX (bits and operand size) and decodes on.
+  (2) VMX instructions set CF and ZF from their status and clear the other arithmetic flags
+  (SDM Vol. 3C, 31.2): INVEPT, INVVPID, VMCLEAR, VMLAUNCH, VMRESUME, VMPTRLD, VMWRITE, VMXOFF
+  and VMXON return 0, 1 or 2 (VMsucceed, VMfailValid, VMfailInvalid) from their userop,
+  VMREAD takes it from a new `vmx_status` userop, and VMPTRST stores the VMCS pointer to its
+  operand (upstream passed the operand in and wrote nothing). (3) UIRET sets RSP to the third
+  popped value (upstream popped into RSP and then added 8 to it) and TESTUI clears OF, SF, ZF,
+  AF and PF. (4) `VGATHERPF{0,1}{D,Q}P{S,D}` take the VSIB operand VSCATTERPF already uses,
+  so the ZMM/YMM index is named and no dword is loaded (upstream read the index as a general
+  register); `z_vm64z` is defined in the 32-bit build for them. (5) BOUND checks its limits:
+  it loads the two signed limits at the operand width and calls the side-effecting userops
+  `x86_bound_check16`/`x86_bound_check32` (upstream lifted it to nothing). (6) RDTSC, RDPMC
+  and XGETBV zero-extend EAX and EDX into RAX and RDX in 64-bit mode. (7) In the 32-bit build
+  `rel16` truncates the target to 16 bits after a 0x66 prefix (SDM: `tempEIP AND 0000FFFFH`);
+  the default-16-bit modes keep upstream's flat-address form (`protectedMode` is 0 in
+  `x86.pspec`, so it cannot tell them apart), and x86-64 is unchanged. Not changed: `FIST`/
+  `FISTP`/`FISTTP` still lift as `round`/`trunc` and ignore FPUControlWord.RC; modelling it
+  needs a rewrite that restores `(int)x` for the round-toward-zero idiom, in the decompiler.
+  Evidence: the SDM sections cited in the script and a before/after lift of the encodings in
+  `crates/fission-sleigh/tests/integration/x86_kuna_parity.rs` (each test fails on the
+  released `.sla`); 2,000,000 random strings per mode (x86-64 and x86-32) lifted with
+  both specs differ only in the instructions above. Re-apply with `scripts/sleigh/apply_x86_kuna_parity.py`.
 - `Toy/` is from the Ghidra source tree (it has no `data/languages` in the release) and
   has no compiled `.sla`.
 

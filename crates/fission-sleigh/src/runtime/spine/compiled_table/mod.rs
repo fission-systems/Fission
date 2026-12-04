@@ -684,6 +684,7 @@ fn context_commit_handle_is_const_space(handle: &RuntimeHandle) -> Result<bool> 
         .as_ref()
         .ok_or_else(|| anyhow!("context commit handle missing primary space metadata"))?
         .name
+        .as_ref()
         == "const")
 }
 

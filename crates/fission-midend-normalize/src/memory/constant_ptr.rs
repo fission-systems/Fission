@@ -35,11 +35,11 @@ fn process_statement_list(
 
 fn process_stmt(stmt: &mut PreHirStmt, context: &GlobalSymbolContext, changed: &mut bool) {
     match stmt {
-        PreHirStmt::Assign { lhs, rhs } => {
+        PreHirStmt::Assign { lhs, rhs, .. } => {
             process_lvalue(lhs, context, changed);
             process_expr(rhs, context, changed);
         }
-        PreHirStmt::Expr(expr) | PreHirStmt::Return(Some(expr)) => {
+        PreHirStmt::Expr(expr, _) | PreHirStmt::Return(Some(expr), _) => {
             process_expr(expr, context, changed);
         }
         PreHirStmt::VaStart { va_list, .. } => {
@@ -58,6 +58,7 @@ fn process_stmt(stmt: &mut PreHirStmt, context: &GlobalSymbolContext, changed: &
             cond,
             then_body,
             else_body,
+            ..
         } => {
             process_expr(cond, context, changed);
             process_statement_list(
@@ -75,6 +76,7 @@ fn process_stmt(stmt: &mut PreHirStmt, context: &GlobalSymbolContext, changed: &
             expr,
             cases,
             default,
+            ..
         } => {
             process_expr(expr, context, changed);
             for case in cases {
@@ -95,6 +97,7 @@ fn process_stmt(stmt: &mut PreHirStmt, context: &GlobalSymbolContext, changed: &
             cond,
             update,
             body,
+            ..
         } => {
             if let Some(init) = init {
                 process_stmt(init, context, changed);
@@ -111,7 +114,7 @@ fn process_stmt(stmt: &mut PreHirStmt, context: &GlobalSymbolContext, changed: &
                 changed,
             );
         }
-        PreHirStmt::Return(None)
+        PreHirStmt::Return(None, _)
         | PreHirStmt::Label(_)
         | PreHirStmt::Goto(_)
         | PreHirStmt::Break

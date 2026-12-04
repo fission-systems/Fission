@@ -17,6 +17,8 @@ pub use instruction_reuse::{InstructionRecords, InstructionReuse};
 pub use lift::{attach_inferred_indirect_edges, resolve_indirect_branch_targets};
 pub use packed_decode::PackedDecodedPcodeFunction;
 pub use raw_decode_seed::RawDecodeSeed;
+#[cfg(test)]
+mod arm_state_semantics_tests;
 mod registry;
 mod spine;
 #[cfg(test)]
@@ -301,6 +303,10 @@ pub struct RuntimeSleighFrontend {
     language: String,
     entry: EntrySpec,
     status: RuntimeFrontendStatus,
+    /// The registry's execution engine for `entry`, resolved once here: the
+    /// registry is immutable, and looking it up by entry id on every decode
+    /// cost a string-keyed map walk per instruction.
+    engine: Option<ExecutionEngineKey>,
     compiled: Option<std::sync::Arc<CompiledFrontend>>,
 }
 

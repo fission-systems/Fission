@@ -48,13 +48,18 @@ impl<'a> PreviewBuilder<'a> {
         candidate: &VarnodeKey,
         requested: &VarnodeKey,
     ) -> bool {
-        self.options.is_64bit
-            && !candidate.is_constant
-            && !requested.is_constant
-            && candidate.space_id != requested.space_id
-            && candidate.size >= requested.size
-            && self.gpr_family_index_for_key(candidate) == self.gpr_family_index_for_key(requested)
-            && self.gpr_family_index_for_key(candidate).is_some()
+        if !self.options.is_64bit
+            || candidate.is_constant
+            || requested.is_constant
+            || candidate.space_id == requested.space_id
+            || candidate.size < requested.size
+        {
+            return false;
+        }
+        let Some(candidate_family) = self.gpr_family_index_for_key(candidate) else {
+            return false;
+        };
+        self.gpr_family_index_for_key(requested) == Some(candidate_family)
     }
 
     pub(in crate::midend::builder) fn register_key_cross_space_zero_extends(
@@ -62,14 +67,19 @@ impl<'a> PreviewBuilder<'a> {
         candidate: &VarnodeKey,
         requested: &VarnodeKey,
     ) -> bool {
-        self.options.is_64bit
-            && !candidate.is_constant
-            && !requested.is_constant
-            && candidate.space_id != requested.space_id
-            && candidate.size == 4
-            && requested.size == 8
-            && self.gpr_family_index_for_key(candidate) == self.gpr_family_index_for_key(requested)
-            && self.gpr_family_index_for_key(candidate).is_some()
+        if !self.options.is_64bit
+            || candidate.is_constant
+            || requested.is_constant
+            || candidate.space_id == requested.space_id
+            || candidate.size != 4
+            || requested.size != 8
+        {
+            return false;
+        }
+        let Some(candidate_family) = self.gpr_family_index_for_key(candidate) else {
+            return false;
+        };
+        self.gpr_family_index_for_key(requested) == Some(candidate_family)
     }
 
     pub(in crate::midend::builder) fn gpr_family_index_for_key(
@@ -138,12 +148,25 @@ impl<'a> PreviewBuilder<'a> {
         candidate: &Varnode,
         requested: &Varnode,
     ) -> bool {
+        if candidate.is_constant || requested.is_constant {
+            return false;
+        }
         let candidate_key = VarnodeKey::from(candidate);
         let requested_key = VarnodeKey::from(requested);
-        Self::varnode_covers(candidate, requested)
-            || self.register_key_zero_extends(&candidate_key, &requested_key)
-            || self.register_key_cross_space_covers(&candidate_key, &requested_key)
-            || self.register_key_cross_space_zero_extends(&candidate_key, &requested_key)
+        if candidate.space_id == requested.space_id {
+            return Self::register_key_covers(&candidate_key, &requested_key)
+                || Self::unique_key_covers(&candidate_key, &requested_key)
+                || self.register_key_zero_extends(&candidate_key, &requested_key);
+        }
+        if !self.options.is_64bit
+            || (candidate.size < requested.size && !(candidate.size == 4 && requested.size == 8))
+        {
+            return false;
+        }
+        let Some(candidate_family) = self.gpr_family_index_for_key(&candidate_key) else {
+            return false;
+        };
+        self.gpr_family_index_for_key(&requested_key) == Some(candidate_family)
     }
 
     pub(super) fn project_alias_def_expr(
@@ -155,34 +178,24 @@ impl<'a> PreviewBuilder<'a> {
         let Some(output) = op.output.as_ref() else {
             return expr;
         };
-        if VarnodeKey::from(output) == VarnodeKey::from(requested) {
+        let output_key = VarnodeKey::from(output);
+        let requested_key = VarnodeKey::from(requested);
+        if output_key == requested_key {
             return expr;
         }
-        if self.register_key_zero_extends(&VarnodeKey::from(output), &VarnodeKey::from(requested)) {
+        if self.register_key_zero_extends(&output_key, &requested_key)
+            || self.register_key_cross_space_zero_extends(&output_key, &requested_key)
+            || self.register_key_cross_space_covers(&output_key, &requested_key)
+            || self.aarch64_gpr_low_view_alias(output, requested)
+        {
             return PreHirExpr::Cast {
                 ty: type_from_size(requested.size, false),
                 expr: Box::new(expr),
             };
         }
-        if self.register_key_cross_space_zero_extends(
-            &VarnodeKey::from(output),
-            &VarnodeKey::from(requested),
-        ) || self.register_key_cross_space_covers(
-            &VarnodeKey::from(output),
-            &VarnodeKey::from(requested),
-        ) {
-            return PreHirExpr::Cast {
-                ty: type_from_size(requested.size, false),
-                expr: Box::new(expr),
-            };
-        }
-        if self.aarch64_gpr_low_view_alias(output, requested) {
-            return PreHirExpr::Cast {
-                ty: type_from_size(requested.size, false),
-                expr: Box::new(expr),
-            };
-        }
-        if !Self::varnode_covers(output, requested) {
+        if !(Self::register_key_covers(&output_key, &requested_key)
+            || Self::unique_key_covers(&output_key, &requested_key))
+        {
             return expr;
         }
         let byte_offset = self.projection_shift_bytes(output, requested);
@@ -1136,5 +1149,38 @@ impl<'a> PreviewBuilder<'a> {
                         .first()
                         .is_some_and(|input| input.is_constant && input.constant_val == 0)
             })
+    }
+}
+
+#[cfg(test)]
+mod register_alias_perf_tests {
+    use super::*;
+    use crate::pcode::PcodeFunction;
+
+    #[test]
+    fn varnode_aliases_value_handles_constants_same_space_and_cross_space_gpr() {
+        let pcode = PcodeFunction { blocks: Vec::new() };
+        let mut options = MlilPreviewOptions::default();
+        options.calling_convention = CallingConvention::SystemVAmd64;
+        options.is_64bit = true;
+        let builder = PreviewBuilder::new(&pcode, &options, None);
+
+        let vn = |space_id, offset, size| Varnode {
+            space_id,
+            offset,
+            size,
+            is_constant: false,
+            constant_val: 0,
+        };
+        let c0 = Varnode::constant(0, 8);
+        let rax_reg = vn(RUST_SLEIGH_REGISTER_SPACE_ID, 0x0, 8);
+        let eax_reg = vn(RUST_SLEIGH_REGISTER_SPACE_ID, 0x0, 4);
+        let rbx_reg = vn(RUST_SLEIGH_REGISTER_SPACE_ID, 0x18, 8);
+
+        assert!(!builder.varnode_aliases_value(&c0, &rax_reg));
+        assert!(!builder.varnode_aliases_value(&rax_reg, &c0));
+        assert!(builder.varnode_aliases_value(&rax_reg, &eax_reg));
+        assert!(builder.varnode_aliases_value(&eax_reg, &rax_reg));
+        assert!(!builder.varnode_aliases_value(&rax_reg, &rbx_reg));
     }
 }

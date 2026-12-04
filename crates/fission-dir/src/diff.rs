@@ -508,9 +508,10 @@ mod tests {
         HirFunction {
             params: vec![hir_param("a", 0), hir_param("b", 1)],
             body: vec![HirStmt::If {
+                origin: Default::default(),
                 cond: hir_a_gt_b(),
-                then_body: vec![HirStmt::Return(Some(hvar("a")))],
-                else_body: vec![HirStmt::Return(Some(hvar("b")))],
+                then_body: vec![HirStmt::Return(Some(hvar("a")), Default::default())],
+                else_body: vec![HirStmt::Return(Some(hvar("b")), Default::default())],
             }],
             ..Default::default()
         }
@@ -524,13 +525,14 @@ mod tests {
     fn max_dir() -> PreHirFunction {
         prehir_func(vec![
             PreHirStmt::If {
+                origin: Default::default(),
                 cond: prehir_a_gt_b(),
                 then_body: vec![PreHirStmt::Goto("L_then".to_string())].into(),
                 else_body: vec![].into(),
             },
-            PreHirStmt::Return(Some(prehir_var("b"))),
+            PreHirStmt::Return(Some(prehir_var("b")), Default::default()),
             PreHirStmt::Label("L_then".to_string()),
-            PreHirStmt::Return(Some(prehir_var("a"))),
+            PreHirStmt::Return(Some(prehir_var("a")), Default::default()),
         ])
     }
 
@@ -551,7 +553,10 @@ mod tests {
     /// trivially reporting everything as equivalent.
     #[test]
     fn diverging_dir_and_hir_are_caught_with_a_concrete_repro() {
-        let buggy_prehir = prehir_func(vec![PreHirStmt::Return(Some(prehir_var("a")))]);
+        let buggy_prehir = prehir_func(vec![PreHirStmt::Return(
+            Some(prehir_var("a")),
+            Default::default(),
+        )]);
         let outcome = diff_prehir_hir(&buggy_prehir, &max_hir(), &default_samples(2));
         match outcome {
             VerifyOutcome::Diverged(divs) => {
@@ -588,6 +593,7 @@ mod tests {
         ];
         let body = vec![
             HirStmt::While {
+                origin: Default::default(),
                 cond: HirExpr::Binary {
                     op: HirBinaryOp::SLe,
                     lhs: Box::new(hvar("i")),
@@ -596,6 +602,7 @@ mod tests {
                 },
                 body: vec![
                     HirStmt::Assign {
+                        origin: Default::default(),
                         lhs: HirLValue::Var("acc".to_string()),
                         rhs: HirExpr::Binary {
                             op: HirBinaryOp::Add,
@@ -605,6 +612,7 @@ mod tests {
                         },
                     },
                     HirStmt::Assign {
+                        origin: Default::default(),
                         lhs: HirLValue::Var("i".to_string()),
                         rhs: HirExpr::Binary {
                             op: HirBinaryOp::Add,
@@ -615,7 +623,7 @@ mod tests {
                     },
                 ],
             },
-            HirStmt::Return(Some(hvar("acc"))),
+            HirStmt::Return(Some(hvar("acc")), Default::default()),
         ];
         let result = interpret_hir(&body, &params, &locals, &[5]).expect("interpret");
         assert_eq!(result, Some(15)); // 0+1+2+3+4+5
@@ -645,6 +653,7 @@ mod tests {
         ];
         let body = vec![
             PreHirStmt::While {
+                origin: Default::default(),
                 cond: PreHirExpr::Binary {
                     op: PreHirBinaryOp::SLe,
                     lhs: Box::new(prehir_var("i")),
@@ -653,6 +662,7 @@ mod tests {
                 },
                 body: vec![
                     PreHirStmt::Assign {
+                        origin: Default::default(),
                         lhs: PreHirLValue::Var("acc".to_string()),
                         rhs: PreHirExpr::Binary {
                             op: PreHirBinaryOp::Add,
@@ -662,6 +672,7 @@ mod tests {
                         },
                     },
                     PreHirStmt::Assign {
+                        origin: Default::default(),
                         lhs: PreHirLValue::Var("i".to_string()),
                         rhs: PreHirExpr::Binary {
                             op: PreHirBinaryOp::Add,
@@ -673,7 +684,7 @@ mod tests {
                 ]
                 .into(),
             },
-            PreHirStmt::Return(Some(prehir_var("acc"))),
+            PreHirStmt::Return(Some(prehir_var("acc")), Default::default()),
         ];
         let result = interpret_prehir(&body, &params, &locals, &[5]).expect("interpret");
         assert_eq!(result, Some(15)); // 0+1+2+3+4+5
@@ -703,22 +714,28 @@ mod tests {
     fn div_ten_by_x_pair() -> (PreHirFunction, HirFunction) {
         let pre = PreHirFunction {
             params: vec![prehir_param("x", 0)],
-            body: vec![PreHirStmt::Return(Some(PreHirExpr::Binary {
-                op: PreHirBinaryOp::Div,
-                lhs: Box::new(PreHirExpr::Const(10, i32_ty())),
-                rhs: Box::new(prehir_var("x")),
-                ty: i32_ty(),
-            }))],
+            body: vec![PreHirStmt::Return(
+                Some(PreHirExpr::Binary {
+                    op: PreHirBinaryOp::Div,
+                    lhs: Box::new(PreHirExpr::Const(10, i32_ty())),
+                    rhs: Box::new(prehir_var("x")),
+                    ty: i32_ty(),
+                }),
+                Default::default(),
+            )],
             ..Default::default()
         };
         let hir = HirFunction {
             params: vec![hir_param("x", 0)],
-            body: vec![HirStmt::Return(Some(HirExpr::Binary {
-                op: HirBinaryOp::Div,
-                lhs: Box::new(HirExpr::Const(10, i32_ty())),
-                rhs: Box::new(hvar("x")),
-                ty: i32_ty(),
-            }))],
+            body: vec![HirStmt::Return(
+                Some(HirExpr::Binary {
+                    op: HirBinaryOp::Div,
+                    lhs: Box::new(HirExpr::Const(10, i32_ty())),
+                    rhs: Box::new(hvar("x")),
+                    ty: i32_ty(),
+                }),
+                Default::default(),
+            )],
             ..Default::default()
         };
         (pre, hir)
@@ -807,6 +824,7 @@ mod tests {
         let hir_asym = HirFunction {
             params: vec![hir_param("x", 0)],
             body: vec![HirStmt::If {
+                origin: Default::default(),
                 cond: HirExpr::Binary {
                     op: HirBinaryOp::LogicalOr,
                     lhs: Box::new(HirExpr::Binary {
@@ -823,23 +841,29 @@ mod tests {
                     }),
                     ty: bool_ty(),
                 },
-                then_body: vec![HirStmt::Return(Some(HirExpr::Binary {
-                    op: HirBinaryOp::Div,
-                    lhs: Box::new(HirExpr::Const(10, i32_ty())),
-                    rhs: Box::new(hvar("x")),
-                    ty: i32_ty(),
-                }))],
-                else_body: vec![HirStmt::Return(Some(HirExpr::Binary {
-                    op: HirBinaryOp::Div,
-                    lhs: Box::new(HirExpr::Const(10, i32_ty())),
-                    rhs: Box::new(HirExpr::Binary {
-                        op: HirBinaryOp::Sub,
-                        lhs: Box::new(hvar("x")),
-                        rhs: Box::new(HirExpr::Const(2, i32_ty())),
+                then_body: vec![HirStmt::Return(
+                    Some(HirExpr::Binary {
+                        op: HirBinaryOp::Div,
+                        lhs: Box::new(HirExpr::Const(10, i32_ty())),
+                        rhs: Box::new(hvar("x")),
                         ty: i32_ty(),
                     }),
-                    ty: i32_ty(),
-                }))],
+                    Default::default(),
+                )],
+                else_body: vec![HirStmt::Return(
+                    Some(HirExpr::Binary {
+                        op: HirBinaryOp::Div,
+                        lhs: Box::new(HirExpr::Const(10, i32_ty())),
+                        rhs: Box::new(HirExpr::Binary {
+                            op: HirBinaryOp::Sub,
+                            lhs: Box::new(hvar("x")),
+                            rhs: Box::new(HirExpr::Const(2, i32_ty())),
+                            ty: i32_ty(),
+                        }),
+                        ty: i32_ty(),
+                    }),
+                    Default::default(),
+                )],
             }],
             ..Default::default()
         };

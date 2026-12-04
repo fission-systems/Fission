@@ -25,6 +25,7 @@ mod calling_convention;
 mod clamp_dump;
 mod cross_pass_validation;
 mod entry_param_promotion;
+mod line_provenance;
 mod normalize_arith;
 mod normalize_defuse;
 mod normalize_flag_recovery;
@@ -45,6 +46,7 @@ mod type_hints_imports;
 mod type_hints_stack_slots;
 mod typed_output;
 mod unique_x86_regs;
+mod work_budget;
 
 fn reg(offset: u64, size: u32) -> Varnode {
     Varnode {

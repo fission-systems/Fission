@@ -3,10 +3,10 @@
 
 use fission_dir::report::VerifyOutcome;
 use fission_dir::{
-    AdmissibleCase, ConstraintKind, EmulatorHarness, EscapedFramePointer, FoundationIdentity,
-    FrameExclusionJustification, Grounding, InitialStateDomain, MachineFlow, RunPlan,
-    TerminationKind, WitnessKind, call_sites, check_admissible_case, check_ground_truth_report,
-    decompile_one,
+    AdmissibleCase, BUDGET_STOP_RUNS, ConstraintKind, EmulatorHarness, EscapedFramePointer,
+    FoundationIdentity, FrameExclusionJustification, Grounding, InitialStateDomain, MachineFlow,
+    RunPlan, TerminationKind, WitnessKind, call_sites, check_admissible_case,
+    check_ground_truth_report, decompile_one,
 };
 use fission_loader::loader::{FunctionInfo, LoadedBinary};
 use fission_midend_core::ir::{
@@ -222,7 +222,8 @@ fn to_prehir_expr(expr: &HirExpr) -> PreHirExpr {
 
 fn to_prehir_stmt(stmt: &HirStmt) -> PreHirStmt {
     match stmt {
-        HirStmt::Assign { lhs, rhs } => PreHirStmt::Assign {
+        HirStmt::Assign { lhs, rhs, .. } => PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: match lhs {
                 HirLValue::Var(name) => PreHirLValue::Var(name.clone()),
                 HirLValue::Deref { ptr, ty } => PreHirLValue::Deref {
@@ -233,8 +234,10 @@ fn to_prehir_stmt(stmt: &HirStmt) -> PreHirStmt {
             },
             rhs: to_prehir_expr(rhs),
         },
-        HirStmt::Return(expr) => PreHirStmt::Return(expr.as_ref().map(to_prehir_expr)),
-        HirStmt::Expr(expr) => PreHirStmt::Expr(to_prehir_expr(expr)),
+        HirStmt::Return(expr, _) => {
+            PreHirStmt::Return(expr.as_ref().map(to_prehir_expr), Default::default())
+        }
+        HirStmt::Expr(expr, _) => PreHirStmt::Expr(to_prehir_expr(expr), Default::default()),
         other => panic!("unsupported stmt in test helper: {other:?}"),
     }
 }
@@ -294,9 +297,10 @@ fn escaping_frame_pointer_catches_write_loss_and_refuses_unjustified_pass() {
         vec![binding("param_1", int_ty(32, true))],
         vec![binding("local_x", int_ty(32, true))],
         ptr_ty(),
-        vec![HirStmt::Return(Some(HirExpr::AddressOfLocal(
-            "local_x".to_string(),
-        )))],
+        vec![HirStmt::Return(
+            Some(HirExpr::AddressOfLocal("local_x".to_string())),
+            Default::default(),
+        )],
     );
     let buggy_report = check_admissible_case(
         &mut harness,
@@ -328,10 +332,14 @@ fn escaping_frame_pointer_catches_write_loss_and_refuses_unjustified_pass() {
         ptr_ty(),
         vec![
             HirStmt::Assign {
+                origin: Default::default(),
                 lhs: HirLValue::Var("local_x".to_string()),
                 rhs: HirExpr::Var("param_1".to_string()),
             },
-            HirStmt::Return(Some(HirExpr::AddressOfLocal("local_x".to_string()))),
+            HirStmt::Return(
+                Some(HirExpr::AddressOfLocal("local_x".to_string())),
+                Default::default(),
+            ),
         ],
     );
     let matching_report = check_admissible_case(
@@ -384,7 +392,10 @@ fn caller_stack_write_above_entry_sp_is_not_excluded_by_frame() {
         vec![binding("param_1", int_ty(32, true))],
         Vec::new(),
         int_ty(32, true),
-        vec![HirStmt::Return(Some(HirExpr::Const(0, int_ty(32, true))))],
+        vec![HirStmt::Return(
+            Some(HirExpr::Const(0, int_ty(32, true))),
+            Default::default(),
+        )],
     );
     let grounding = leaf_grounding(&elf.path, TEST_CODE_VADDR, BTreeMap::new());
     let report = check_admissible_case(
@@ -443,13 +454,17 @@ fn out_param_aliasing_private_frame_remains_observable() {
         int_ty(32, true),
         vec![
             HirStmt::Assign {
+                origin: Default::default(),
                 lhs: HirLValue::Deref {
                     ptr: Box::new(HirExpr::Var("param_1".to_string())),
                     ty: int_ty(32, true),
                 },
                 rhs: HirExpr::Var("param_2".to_string()),
             },
-            HirStmt::Return(Some(HirExpr::Const(0, int_ty(32, true)))),
+            HirStmt::Return(
+                Some(HirExpr::Const(0, int_ty(32, true))),
+                Default::default(),
+            ),
         ],
     );
     let grounding = leaf_grounding(&elf.path, TEST_CODE_VADDR, BTreeMap::new());
@@ -485,7 +500,10 @@ fn out_param_aliasing_private_frame_remains_observable() {
         ],
         Vec::new(),
         int_ty(32, true),
-        vec![HirStmt::Return(Some(HirExpr::Const(0, int_ty(32, true))))],
+        vec![HirStmt::Return(
+            Some(HirExpr::Const(0, int_ty(32, true))),
+            Default::default(),
+        )],
     );
     let div_report = check_admissible_case(
         &mut harness,
@@ -532,6 +550,7 @@ fn partial_byte_write_agrees_as_native_admissible_and_catches_wide_overwrite() {
         int_ty(32, true),
         vec![
             HirStmt::Assign {
+                origin: Default::default(),
                 lhs: HirLValue::Deref {
                     ptr: Box::new(HirExpr::PtrOffset {
                         base: Box::new(HirExpr::Var("param_1".to_string())),
@@ -544,7 +563,10 @@ fn partial_byte_write_agrees_as_native_admissible_and_catches_wide_overwrite() {
                     expr: Box::new(HirExpr::Var("param_2".to_string())),
                 },
             },
-            HirStmt::Return(Some(HirExpr::Var("param_2".to_string()))),
+            HirStmt::Return(
+                Some(HirExpr::Var("param_2".to_string())),
+                Default::default(),
+            ),
         ],
     );
     let grounding = leaf_grounding(&elf.path, TEST_CODE_VADDR, BTreeMap::new());
@@ -573,6 +595,7 @@ fn partial_byte_write_agrees_as_native_admissible_and_catches_wide_overwrite() {
         int_ty(32, true),
         vec![
             HirStmt::Assign {
+                origin: Default::default(),
                 lhs: HirLValue::Deref {
                     ptr: Box::new(HirExpr::PtrOffset {
                         base: Box::new(HirExpr::Var("param_1".to_string())),
@@ -582,7 +605,10 @@ fn partial_byte_write_agrees_as_native_admissible_and_catches_wide_overwrite() {
                 },
                 rhs: HirExpr::Var("param_2".to_string()),
             },
-            HirStmt::Return(Some(HirExpr::Var("param_2".to_string()))),
+            HirStmt::Return(
+                Some(HirExpr::Var("param_2".to_string())),
+                Default::default(),
+            ),
         ],
     );
     let wide = check_admissible_case(
@@ -617,10 +643,13 @@ fn invalid_pointer_separates_synthetic_lazy_memory_from_native_fault() {
         vec![binding("param_1", ptr_ty())],
         Vec::new(),
         int_ty(32, true),
-        vec![HirStmt::Return(Some(HirExpr::Load {
-            ptr: Box::new(HirExpr::Var("param_1".to_string())),
-            ty: int_ty(32, true),
-        }))],
+        vec![HirStmt::Return(
+            Some(HirExpr::Load {
+                ptr: Box::new(HirExpr::Var("param_1".to_string())),
+                ty: int_ty(32, true),
+            }),
+            Default::default(),
+        )],
     );
 
     let grounding = leaf_grounding(&elf.path, TEST_CODE_VADDR, BTreeMap::new());
@@ -664,7 +693,10 @@ fn invalid_pointer_separates_synthetic_lazy_memory_from_native_fault() {
         vec![binding("param_1", ptr_ty())],
         Vec::new(),
         int_ty(32, true),
-        vec![HirStmt::Return(Some(HirExpr::Const(0, int_ty(32, true))))],
+        vec![HirStmt::Return(
+            Some(HirExpr::Const(0, int_ty(32, true))),
+            Default::default(),
+        )],
     );
     let asym = check_admissible_case(
         &mut harness,
@@ -722,7 +754,10 @@ fn prehir_only_synthetic_read_is_not_native_admissible() {
         vec![binding("param_1", ptr_ty())],
         Vec::new(),
         int_ty(32, true),
-        vec![HirStmt::Return(Some(HirExpr::Const(0, int_ty(32, true))))],
+        vec![HirStmt::Return(
+            Some(HirExpr::Const(0, int_ty(32, true))),
+            Default::default(),
+        )],
     );
     // Same observable behaviour, but the dead load goes through lazy memory.
     let reading = make_hir(
@@ -732,13 +767,17 @@ fn prehir_only_synthetic_read_is_not_native_admissible() {
         int_ty(32, true),
         vec![
             HirStmt::Assign {
+                origin: Default::default(),
                 lhs: HirLValue::Var("t".to_string()),
                 rhs: HirExpr::Load {
                     ptr: Box::new(HirExpr::Var("param_1".to_string())),
                     ty: int_ty(32, true),
                 },
             },
-            HirStmt::Return(Some(HirExpr::Const(0, int_ty(32, true)))),
+            HirStmt::Return(
+                Some(HirExpr::Const(0, int_ty(32, true))),
+                Default::default(),
+            ),
         ],
     );
     let grounding = leaf_grounding(&elf.path, TEST_CODE_VADDR, BTreeMap::new());
@@ -934,6 +973,111 @@ fn modeled_calls_stay_synthetic_and_unmodeled_calls_report_skipped_denominator()
     assert!(!unmodeled.unresolved_effects.is_empty());
 }
 
+/// A suite whose every run exhausts the emulator's step budget stops after
+/// [`BUDGET_STOP_RUNS`] runs and says so; one whose runs finish runs every
+/// planned run.
+#[test]
+fn a_suite_that_only_exhausts_budgets_stops_early_and_reports_it() {
+    let path = fixture();
+    let binary = LoadedBinary::from_file(&path).expect("load fixture");
+    let start_addr = symbol_address(&binary, "_start");
+    let mut harness = EmulatorHarness::build(&path, Some(5_000)).expect("harness");
+    let fake_hir = make_hir(
+        "_start",
+        Vec::new(),
+        Vec::new(),
+        int_ty(32, true),
+        vec![HirStmt::Return(
+            Some(HirExpr::Const(0, int_ty(32, true))),
+            Default::default(),
+        )],
+    );
+    let grounding = leaf_grounding(&path, start_addr, BTreeMap::new());
+    let planned = 4 * BUDGET_STOP_RUNS;
+    let report = check_ground_truth_report(
+        &mut harness,
+        start_addr,
+        &PreHirFunction::default(),
+        &fake_hir,
+        &RunPlan {
+            runs: planned,
+            ..RunPlan::default()
+        },
+        &grounding,
+    );
+    let d = &report.denominators;
+    assert!(
+        matches!(&report.outcome, VerifyOutcome::Inconclusive { reason } if reason.contains("stopped early")),
+        "a suite that never finishes a run is inconclusive and says it stopped: {:?}",
+        report.outcome
+    );
+    assert_eq!(d.attempted_runs, BUDGET_STOP_RUNS, "{d:?}");
+    assert_eq!(d.unknown_runs, BUDGET_STOP_RUNS, "{d:?}");
+    assert_eq!(d.budget_stopped_runs, planned - BUDGET_STOP_RUNS, "{d:?}");
+    assert_eq!(d.consistency_error(), None);
+    assert!(
+        report
+            .unresolved_effects
+            .iter()
+            .any(|e| e.description.contains("not attempted")),
+        "the report must say runs were not attempted: {:?}",
+        report.unresolved_effects
+    );
+    assert_denominators_consistent(&report);
+
+    // Control: a plan no longer than the stop threshold runs every run.
+    let short = check_ground_truth_report(
+        &mut harness,
+        start_addr,
+        &PreHirFunction::default(),
+        &fake_hir,
+        &RunPlan {
+            runs: BUDGET_STOP_RUNS,
+            ..RunPlan::default()
+        },
+        &grounding,
+    );
+    assert_eq!(short.denominators.attempted_runs, BUDGET_STOP_RUNS);
+    assert_eq!(short.denominators.budget_stopped_runs, 0);
+    assert_denominators_consistent(&short);
+
+    // Control: runs that finish are all attempted and checked.
+    // 89 f8    mov eax, edi
+    // c3       ret
+    let id_elf = build_x86_64_elf("budget_stop_identity", &[0x89, 0xf8, 0xc3]);
+    let id_grounding = leaf_grounding(&id_elf.path, TEST_CODE_VADDR, BTreeMap::new());
+    let mut id_harness = EmulatorHarness::build(&id_elf.path, Some(50_000)).expect("harness");
+    let id_hir = make_hir(
+        "identity",
+        vec![binding("param_1", int_ty(32, true))],
+        Vec::new(),
+        int_ty(32, true),
+        vec![HirStmt::Return(
+            Some(HirExpr::Var("param_1".to_string())),
+            Default::default(),
+        )],
+    );
+    let id_report = check_ground_truth_report(
+        &mut id_harness,
+        TEST_CODE_VADDR,
+        &to_prehir(&id_hir),
+        &id_hir,
+        &RunPlan {
+            runs: planned,
+            ..RunPlan::default()
+        },
+        &id_grounding,
+    );
+    assert!(
+        matches!(id_report.outcome, VerifyOutcome::Equivalent { .. }),
+        "{:?}",
+        id_report.outcome
+    );
+    assert_eq!(id_report.denominators.attempted_runs, planned);
+    assert_eq!(id_report.denominators.budget_stopped_runs, 0);
+    assert_denominators_consistent(&id_report);
+}
+
 /// 7. Termination / fault mismatch:
 /// Non-terminating loop (`HitBudget`) and integer divide-by-zero vs. returning HIR.
 /// Neither is agreement; neither is a sound counterexample either.
@@ -949,7 +1093,10 @@ fn termination_and_arithmetic_fault_mismatches_never_silently_pass() {
         Vec::new(),
         Vec::new(),
         int_ty(32, true),
-        vec![HirStmt::Return(Some(HirExpr::Const(0, int_ty(32, true))))],
+        vec![HirStmt::Return(
+            Some(HirExpr::Const(0, int_ty(32, true))),
+            Default::default(),
+        )],
     );
     let start_grounding = leaf_grounding(&path, start_addr, BTreeMap::new());
     let loop_report = check_admissible_case(
@@ -999,12 +1146,15 @@ fn termination_and_arithmetic_fault_mismatches_never_silently_pass() {
         ],
         Vec::new(),
         int_ty(32, true),
-        vec![HirStmt::Return(Some(HirExpr::Binary {
-            op: HirBinaryOp::Div,
-            lhs: Box::new(HirExpr::Var("param_1".to_string())),
-            rhs: Box::new(HirExpr::Var("param_2".to_string())),
-            ty: int_ty(32, true),
-        }))],
+        vec![HirStmt::Return(
+            Some(HirExpr::Binary {
+                op: HirBinaryOp::Div,
+                lhs: Box::new(HirExpr::Var("param_1".to_string())),
+                rhs: Box::new(HirExpr::Var("param_2".to_string())),
+                ty: int_ty(32, true),
+            }),
+            Default::default(),
+        )],
     );
     let div_prehir = to_prehir(&faithful_div_hir);
     let div_trap = check_admissible_case(
@@ -1232,6 +1382,13 @@ fn assert_denominators_consistent(report: &fission_dir::GroundTruthReport) {
     );
     assert!(d.unjustified_frame_runs <= d.unknown_runs, "{d:?}");
     assert!(d.attempted_runs <= d.planned_runs, "{d:?}");
+    if d.budget_stopped_runs > 0 {
+        assert_eq!(
+            d.attempted_runs + d.budget_stopped_runs,
+            d.planned_runs,
+            "{d:?}"
+        );
+    }
 }
 
 fn aggregate_ty(size: u32) -> NirType {
@@ -1243,6 +1400,7 @@ fn aggregate_ty(size: u32) -> NirType {
 
 fn store_i32_at(base: HirExpr, offset: i64, value: HirExpr) -> HirStmt {
     HirStmt::Assign {
+        origin: Default::default(),
         lhs: HirLValue::Deref {
             ptr: Box::new(HirExpr::PtrOffset {
                 base: Box::new(base),
@@ -1255,15 +1413,18 @@ fn store_i32_at(base: HirExpr, offset: i64, value: HirExpr) -> HirStmt {
 }
 
 fn call_stmt(site: u64, args: Vec<HirExpr>) -> HirStmt {
-    HirStmt::Expr(HirExpr::Call {
-        origin: Some(fission_midend_core::ir::CallOrigin {
-            instruction_address: site,
-            pcode_sequence: 0,
-        }),
-        target: "callee".to_string(),
-        args,
-        ty: int_ty(32, true),
-    })
+    HirStmt::Expr(
+        HirExpr::Call {
+            origin: Some(fission_midend_core::ir::CallOrigin {
+                instruction_address: site,
+                pcode_sequence: 0,
+            }),
+            target: "callee".to_string(),
+            args,
+            ty: int_ty(32, true),
+        },
+        Default::default(),
+    )
 }
 
 fn local(name: &str) -> HirExpr {
@@ -1302,7 +1463,7 @@ fn returned_frame_pointer_difference_at_plus_64_is_caught() {
         ptr_ty(),
         vec![
             store_i32_at(local("buf"), 64, HirExpr::Const(7, int_ty(32, true))),
-            HirStmt::Return(Some(local("buf"))),
+            HirStmt::Return(Some(local("buf")), Default::default()),
         ],
     );
     let report = check_admissible_case(
@@ -1326,7 +1487,7 @@ fn returned_frame_pointer_difference_at_plus_64_is_caught() {
         params.clone(),
         locals.clone(),
         ptr_ty(),
-        vec![HirStmt::Return(Some(local("buf")))],
+        vec![HirStmt::Return(Some(local("buf")), Default::default())],
     );
     let report = check_admissible_case(
         &mut harness,
@@ -1352,7 +1513,7 @@ fn returned_frame_pointer_difference_at_plus_64_is_caught() {
         ptr_ty(),
         vec![
             store_i32_at(local("buf"), 64, HirExpr::Var("param_1".to_string())),
-            HirStmt::Return(Some(local("buf"))),
+            HirStmt::Return(Some(local("buf")), Default::default()),
         ],
     );
     let report = check_admissible_case(
@@ -1396,10 +1557,13 @@ fn returned_interior_frame_pointer_negative_offset_difference_is_caught() {
         ptr_ty(),
         vec![
             store_i32_at(local("buf"), 0x38, HirExpr::Const(7, int_ty(32, true))),
-            HirStmt::Return(Some(HirExpr::PtrOffset {
-                base: Box::new(local("buf")),
-                offset: 0x40,
-            })),
+            HirStmt::Return(
+                Some(HirExpr::PtrOffset {
+                    base: Box::new(local("buf")),
+                    offset: 0x40,
+                }),
+                Default::default(),
+            ),
         ],
     );
     let report = check_admissible_case(
@@ -1465,7 +1629,10 @@ fn frame_object_passed_to_callee_is_compared_in_full() {
         int_ty(32, true),
         vec![
             call_stmt(call_site, vec![local("buf")]),
-            HirStmt::Return(Some(HirExpr::Const(0, int_ty(32, true)))),
+            HirStmt::Return(
+                Some(HirExpr::Const(0, int_ty(32, true))),
+                Default::default(),
+            ),
         ],
     );
     let report = check_ground_truth_report(
@@ -1495,7 +1662,10 @@ fn frame_object_passed_to_callee_is_compared_in_full() {
         vec![
             call_stmt(call_site, vec![local("buf")]),
             store_i32_at(local("buf"), 64, HirExpr::Const(43, int_ty(32, true))),
-            HirStmt::Return(Some(HirExpr::Const(0, int_ty(32, true)))),
+            HirStmt::Return(
+                Some(HirExpr::Const(0, int_ty(32, true))),
+                Default::default(),
+            ),
         ],
     );
     let report = check_ground_truth_report(
@@ -1521,7 +1691,10 @@ fn frame_object_passed_to_callee_is_compared_in_full() {
         vec![
             call_stmt(call_site, vec![local("buf")]),
             store_i32_at(local("buf"), 64, HirExpr::Const(42, int_ty(32, true))),
-            HirStmt::Return(Some(HirExpr::Const(0, int_ty(32, true)))),
+            HirStmt::Return(
+                Some(HirExpr::Const(0, int_ty(32, true))),
+                Default::default(),
+            ),
         ],
     );
     let report = check_ground_truth_report(
@@ -1578,13 +1751,17 @@ fn stored_frame_pointer_is_detected_after_many_callee_escapes() {
         .map(|&site| call_stmt(site, vec![local("buf")]))
         .collect();
     body.push(HirStmt::Assign {
+        origin: Default::default(),
         lhs: HirLValue::Deref {
             ptr: Box::new(HirExpr::Var("param_2".to_string())),
             ty: ptr_ty(),
         },
         rhs: local("buf"),
     });
-    body.push(HirStmt::Return(Some(HirExpr::Const(0, int_ty(32, true)))));
+    body.push(HirStmt::Return(
+        Some(HirExpr::Const(0, int_ty(32, true))),
+        Default::default(),
+    ));
     let hir = make_hir(
         "stored_after_many_calls",
         vec![binding("param_2", ptr_ty())],
@@ -1663,7 +1840,10 @@ fn aliased_input_object_is_observable_past_a_fixed_window() {
         params.clone(),
         Vec::new(),
         int_ty(32, true),
-        vec![HirStmt::Return(Some(HirExpr::Const(0, int_ty(32, true))))],
+        vec![HirStmt::Return(
+            Some(HirExpr::Const(0, int_ty(32, true))),
+            Default::default(),
+        )],
     );
     let report = check_admissible_case(
         &mut harness,
@@ -1691,7 +1871,10 @@ fn aliased_input_object_is_observable_past_a_fixed_window() {
                 0x12c,
                 HirExpr::Var("param_2".to_string()),
             ),
-            HirStmt::Return(Some(HirExpr::Const(0, int_ty(32, true)))),
+            HirStmt::Return(
+                Some(HirExpr::Const(0, int_ty(32, true))),
+                Default::default(),
+            ),
         ],
     );
     let report = check_admissible_case(
@@ -1725,7 +1908,10 @@ fn callee_saved_clobber_is_never_counted_as_agreement() {
         vec![binding("param_1", int_ty(32, true))],
         Vec::new(),
         int_ty(32, true),
-        vec![HirStmt::Return(Some(HirExpr::Var("param_1".to_string())))],
+        vec![HirStmt::Return(
+            Some(HirExpr::Var("param_1".to_string())),
+            Default::default(),
+        )],
     );
     let report = check_admissible_case(
         &mut harness,
@@ -1761,10 +1947,13 @@ fn undefined_read_divergence_is_counted_as_diverged() {
         vec![binding("param_1", int_ty(32, true))],
         vec![binding("local_x", int_ty(32, true))],
         int_ty(32, true),
-        vec![HirStmt::Return(Some(HirExpr::Load {
-            ptr: Box::new(local("local_x")),
-            ty: int_ty(32, true),
-        }))],
+        vec![HirStmt::Return(
+            Some(HirExpr::Load {
+                ptr: Box::new(local("local_x")),
+                ty: int_ty(32, true),
+            }),
+            Default::default(),
+        )],
     );
     let report = check_admissible_case(
         &mut harness,
@@ -1815,7 +2004,10 @@ fn inferred_extent_too_small_with_callee_escape_is_never_equivalent() {
         int_ty(32, true),
         vec![
             call_stmt(call_site, vec![local("buf")]),
-            HirStmt::Return(Some(HirExpr::Const(0, int_ty(32, true)))),
+            HirStmt::Return(
+                Some(HirExpr::Const(0, int_ty(32, true))),
+                Default::default(),
+            ),
         ],
     );
     let report = check_ground_truth_report(

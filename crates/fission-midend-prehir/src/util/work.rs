@@ -37,12 +37,12 @@ fn pre_hir_expr_nodes_fit_budget<'a>(
     while let Some(node) = stack.pop() {
         match node {
             Node::Stmt(stmt) => match stmt {
-                PreHirStmt::Assign { lhs, rhs } => {
+                PreHirStmt::Assign { lhs, rhs, .. } => {
                     stack.push(Node::LValue(lhs));
                     stack.push(Node::Expr(rhs));
                 }
                 PreHirStmt::VaStart { va_list, .. } => stack.push(Node::Expr(va_list)),
-                PreHirStmt::Expr(expr) | PreHirStmt::Return(Some(expr)) => {
+                PreHirStmt::Expr(expr, _) | PreHirStmt::Return(Some(expr), _) => {
                     stack.push(Node::Expr(expr));
                 }
                 PreHirStmt::Block(body)
@@ -61,6 +61,7 @@ fn pre_hir_expr_nodes_fit_budget<'a>(
                     cond,
                     update,
                     body,
+                    ..
                 } => {
                     stack.extend(body.iter().map(Node::Stmt));
                     if let Some(init) = init {
@@ -77,6 +78,7 @@ fn pre_hir_expr_nodes_fit_budget<'a>(
                     cond,
                     then_body,
                     else_body,
+                    ..
                 } => {
                     stack.push(Node::Expr(cond));
                     stack.extend(then_body.iter().map(Node::Stmt));
@@ -86,6 +88,7 @@ fn pre_hir_expr_nodes_fit_budget<'a>(
                     expr,
                     cases,
                     default,
+                    ..
                 } => {
                     stack.push(Node::Expr(expr));
                     for case in cases {
@@ -93,7 +96,7 @@ fn pre_hir_expr_nodes_fit_budget<'a>(
                     }
                     stack.extend(default.iter().map(Node::Stmt));
                 }
-                PreHirStmt::Return(None)
+                PreHirStmt::Return(None, _)
                 | PreHirStmt::Break
                 | PreHirStmt::Continue
                 | PreHirStmt::Label(_)
@@ -167,12 +170,15 @@ mod tests {
             bits: 32,
             signed: false,
         };
-        let body = vec![PreHirStmt::Return(Some(PreHirExpr::Binary {
-            op: PreHirBinaryOp::Add,
-            lhs: Box::new(PreHirExpr::Const(1, ty.clone())),
-            rhs: Box::new(PreHirExpr::Const(2, ty.clone())),
-            ty,
-        }))];
+        let body = vec![PreHirStmt::Return(
+            Some(PreHirExpr::Binary {
+                op: PreHirBinaryOp::Add,
+                lhs: Box::new(PreHirExpr::Const(1, ty.clone())),
+                rhs: Box::new(PreHirExpr::Const(2, ty.clone())),
+                ty,
+            }),
+            Default::default(),
+        )];
 
         assert!(pre_hir_body_expr_nodes_fit_budget(&body, 3));
         assert!(!pre_hir_body_expr_nodes_fit_budget(&body, 2));

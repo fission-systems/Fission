@@ -373,18 +373,21 @@ fn stmt_list_uses_var(stmts: &[PreHirStmt], name: &str) -> bool {
 
 fn stmt_uses_var(stmt: &PreHirStmt, name: &str) -> bool {
     match stmt {
-        PreHirStmt::Assign { lhs, rhs } => lvalue_uses_var(lhs, name) || expr_uses_var(rhs, name),
-        PreHirStmt::Expr(expr) | PreHirStmt::Return(Some(expr)) => expr_uses_var(expr, name),
+        PreHirStmt::Assign { lhs, rhs, .. } => {
+            lvalue_uses_var(lhs, name) || expr_uses_var(rhs, name)
+        }
+        PreHirStmt::Expr(expr, _) | PreHirStmt::Return(Some(expr), _) => expr_uses_var(expr, name),
         PreHirStmt::If {
             cond,
             then_body,
             else_body,
+            ..
         } => {
             expr_uses_var(cond, name)
                 || stmt_list_uses_var(then_body, name)
                 || stmt_list_uses_var(else_body, name)
         }
-        PreHirStmt::While { cond, body } | PreHirStmt::DoWhile { body, cond } => {
+        PreHirStmt::While { cond, body, .. } | PreHirStmt::DoWhile { body, cond, .. } => {
             expr_uses_var(cond, name) || stmt_list_uses_var(body, name)
         }
         PreHirStmt::For {
@@ -392,6 +395,7 @@ fn stmt_uses_var(stmt: &PreHirStmt, name: &str) -> bool {
             cond,
             update,
             body,
+            ..
         } => {
             init.as_deref()
                 .is_some_and(|stmt| stmt_uses_var(stmt, name))
@@ -405,6 +409,7 @@ fn stmt_uses_var(stmt: &PreHirStmt, name: &str) -> bool {
             expr,
             cases,
             default,
+            ..
         } => {
             expr_uses_var(expr, name)
                 || cases
@@ -413,7 +418,7 @@ fn stmt_uses_var(stmt: &PreHirStmt, name: &str) -> bool {
                 || stmt_list_uses_var(default, name)
         }
         PreHirStmt::Block(body) => stmt_list_uses_var(body, name),
-        PreHirStmt::Return(None)
+        PreHirStmt::Return(None, _)
         | PreHirStmt::VaStart { .. }
         | PreHirStmt::Label(_)
         | PreHirStmt::Goto(_)
@@ -497,17 +502,18 @@ fn rewrite_alias_stmts(
     let mut changed = false;
     for stmt in stmts {
         match stmt {
-            PreHirStmt::Assign { lhs, rhs } => {
+            PreHirStmt::Assign { lhs, rhs, .. } => {
                 changed |= rewrite_alias_lvalue(lhs, aliases, pointer_bytes);
                 changed |= rewrite_alias_expr(rhs, aliases, pointer_bytes);
             }
-            PreHirStmt::Expr(expr) | PreHirStmt::Return(Some(expr)) => {
+            PreHirStmt::Expr(expr, _) | PreHirStmt::Return(Some(expr), _) => {
                 changed |= rewrite_alias_expr(expr, aliases, pointer_bytes);
             }
             PreHirStmt::If {
                 cond,
                 then_body,
                 else_body,
+                ..
             } => {
                 changed |= rewrite_alias_expr(cond, aliases, pointer_bytes);
                 changed |= rewrite_alias_stmts(
@@ -521,7 +527,7 @@ fn rewrite_alias_stmts(
                     pointer_bytes,
                 );
             }
-            PreHirStmt::While { cond, body } | PreHirStmt::DoWhile { body, cond } => {
+            PreHirStmt::While { cond, body, .. } | PreHirStmt::DoWhile { body, cond, .. } => {
                 changed |= rewrite_alias_expr(cond, aliases, pointer_bytes);
                 changed |= rewrite_alias_stmts(
                     std::rc::Rc::<Vec<PreHirStmt>>::make_mut(body),
@@ -534,6 +540,7 @@ fn rewrite_alias_stmts(
                 cond,
                 update,
                 body,
+                ..
             } => {
                 if let Some(init) = init.as_deref_mut() {
                     changed |=
@@ -556,6 +563,7 @@ fn rewrite_alias_stmts(
                 expr,
                 cases,
                 default,
+                ..
             } => {
                 changed |= rewrite_alias_expr(expr, aliases, pointer_bytes);
                 for case in cases {
@@ -578,7 +586,7 @@ fn rewrite_alias_stmts(
                     pointer_bytes,
                 );
             }
-            PreHirStmt::Return(None)
+            PreHirStmt::Return(None, _)
             | PreHirStmt::VaStart { .. }
             | PreHirStmt::Label(_)
             | PreHirStmt::Goto(_)
@@ -712,16 +720,19 @@ mod tests {
             locals: Vec::new(),
             return_type: NirType::Unknown,
             surface_return_type_name: None,
-            body: vec![PreHirStmt::Return(Some(PreHirExpr::Load {
-                ptr: Box::new(PreHirExpr::PtrOffset {
-                    base: Box::new(PreHirExpr::Var("param_1".to_string())),
-                    offset: 8,
+            body: vec![PreHirStmt::Return(
+                Some(PreHirExpr::Load {
+                    ptr: Box::new(PreHirExpr::PtrOffset {
+                        base: Box::new(PreHirExpr::Var("param_1".to_string())),
+                        offset: 8,
+                    }),
+                    ty: NirType::Int {
+                        bits: 32,
+                        signed: false,
+                    },
                 }),
-                ty: NirType::Int {
-                    bits: 32,
-                    signed: false,
-                },
-            }))],
+                Default::default(),
+            )],
             calling_convention: Default::default(),
             is_64bit: true,
             is_big_endian: false,
@@ -761,17 +772,21 @@ mod tests {
             return_type: NirType::Unknown,
             surface_return_type_name: None,
             body: vec![
-                PreHirStmt::Expr(PreHirExpr::Load {
-                    ptr: Box::new(PreHirExpr::PtrOffset {
-                        base: Box::new(PreHirExpr::Var("param_1".to_string())),
-                        offset: 4,
-                    }),
-                    ty: NirType::Int {
-                        bits: 32,
-                        signed: false,
+                PreHirStmt::Expr(
+                    PreHirExpr::Load {
+                        ptr: Box::new(PreHirExpr::PtrOffset {
+                            base: Box::new(PreHirExpr::Var("param_1".to_string())),
+                            offset: 4,
+                        }),
+                        ty: NirType::Int {
+                            bits: 32,
+                            signed: false,
+                        },
                     },
-                }),
+                    Default::default(),
+                ),
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Deref {
                         ptr: Box::new(PreHirExpr::PtrOffset {
                             base: Box::new(PreHirExpr::Var("param_1".to_string())),
@@ -852,11 +867,15 @@ mod tests {
             return_type: NirType::Unknown,
             surface_return_type_name: None,
             body: vec![
-                PreHirStmt::Expr(PreHirExpr::Load {
-                    ptr: Box::new(PreHirExpr::Var("node".to_string())),
-                    ty: u8_ty.clone(),
-                }),
+                PreHirStmt::Expr(
+                    PreHirExpr::Load {
+                        ptr: Box::new(PreHirExpr::Var("node".to_string())),
+                        ty: u8_ty.clone(),
+                    },
+                    Default::default(),
+                ),
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Index {
                         base: Box::new(PreHirExpr::Var("node".to_string())),
                         index: Box::new(PreHirExpr::Const(
@@ -930,11 +949,15 @@ mod tests {
                 initializer: None,
             }],
             body: vec![
-                PreHirStmt::Expr(PreHirExpr::Load {
-                    ptr: Box::new(PreHirExpr::Var("node".to_string())),
-                    ty: u8_ty.clone(),
-                }),
+                PreHirStmt::Expr(
+                    PreHirExpr::Load {
+                        ptr: Box::new(PreHirExpr::Var("node".to_string())),
+                        ty: u8_ty.clone(),
+                    },
+                    Default::default(),
+                ),
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Index {
                         base: Box::new(PreHirExpr::Var("node".to_string())),
                         index: Box::new(PreHirExpr::Var("i".to_string())),
@@ -1004,13 +1027,17 @@ mod tests {
             return_type: NirType::Unknown,
             surface_return_type_name: None,
             body: vec![
-                PreHirStmt::Expr(PreHirExpr::FieldAccess {
-                    base: Box::new(PreHirExpr::Var("node".to_string())),
-                    field_name: "flags".to_string(),
-                    offset: 0,
-                    ty: u8_ty,
-                }),
+                PreHirStmt::Expr(
+                    PreHirExpr::FieldAccess {
+                        base: Box::new(PreHirExpr::Var("node".to_string())),
+                        field_name: "flags".to_string(),
+                        offset: 0,
+                        ty: u8_ty,
+                    },
+                    Default::default(),
+                ),
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::FieldAccess {
                         base: Box::new(PreHirExpr::Var("node".to_string())),
                         field_name: "value".to_string(),
@@ -1065,17 +1092,23 @@ mod tests {
                 return_type: NirType::Unknown,
                 surface_return_type_name: None,
                 body: vec![
-                    PreHirStmt::Expr(PreHirExpr::Load {
-                        ptr: Box::new(PreHirExpr::Var("values".to_string())),
-                        ty: u32_ty.clone(),
-                    }),
-                    PreHirStmt::Expr(PreHirExpr::Load {
-                        ptr: Box::new(PreHirExpr::PtrOffset {
-                            base: Box::new(PreHirExpr::Var("values".to_string())),
-                            offset: i64::from(bits / 8),
-                        }),
-                        ty: u32_ty.clone(),
-                    }),
+                    PreHirStmt::Expr(
+                        PreHirExpr::Load {
+                            ptr: Box::new(PreHirExpr::Var("values".to_string())),
+                            ty: u32_ty.clone(),
+                        },
+                        Default::default(),
+                    ),
+                    PreHirStmt::Expr(
+                        PreHirExpr::Load {
+                            ptr: Box::new(PreHirExpr::PtrOffset {
+                                base: Box::new(PreHirExpr::Var("values".to_string())),
+                                offset: i64::from(bits / 8),
+                            }),
+                            ty: u32_ty.clone(),
+                        },
+                        Default::default(),
+                    ),
                 ],
                 calling_convention: Default::default(),
                 is_64bit: true,
@@ -1129,46 +1162,58 @@ mod tests {
             return_type: NirType::Unknown,
             surface_return_type_name: None,
             body: vec![
-                PreHirStmt::Expr(PreHirExpr::Load {
-                    ptr: Box::new(PreHirExpr::PtrOffset {
-                        base: Box::new(PreHirExpr::Var("param_1".to_string())),
-                        offset: 0,
-                    }),
-                    ty: NirType::Int {
-                        bits: 32,
-                        signed: true,
+                PreHirStmt::Expr(
+                    PreHirExpr::Load {
+                        ptr: Box::new(PreHirExpr::PtrOffset {
+                            base: Box::new(PreHirExpr::Var("param_1".to_string())),
+                            offset: 0,
+                        }),
+                        ty: NirType::Int {
+                            bits: 32,
+                            signed: true,
+                        },
                     },
-                }),
-                PreHirStmt::Expr(PreHirExpr::Load {
-                    ptr: Box::new(PreHirExpr::PtrOffset {
-                        base: Box::new(PreHirExpr::Var("param_1".to_string())),
-                        offset: 4,
-                    }),
-                    ty: NirType::Int {
-                        bits: 32,
-                        signed: true,
+                    Default::default(),
+                ),
+                PreHirStmt::Expr(
+                    PreHirExpr::Load {
+                        ptr: Box::new(PreHirExpr::PtrOffset {
+                            base: Box::new(PreHirExpr::Var("param_1".to_string())),
+                            offset: 4,
+                        }),
+                        ty: NirType::Int {
+                            bits: 32,
+                            signed: true,
+                        },
                     },
-                }),
-                PreHirStmt::Expr(PreHirExpr::Load {
-                    ptr: Box::new(PreHirExpr::PtrOffset {
-                        base: Box::new(PreHirExpr::Var("param_1".to_string())),
-                        offset: 8,
-                    }),
-                    ty: NirType::Int {
-                        bits: 32,
-                        signed: true,
+                    Default::default(),
+                ),
+                PreHirStmt::Expr(
+                    PreHirExpr::Load {
+                        ptr: Box::new(PreHirExpr::PtrOffset {
+                            base: Box::new(PreHirExpr::Var("param_1".to_string())),
+                            offset: 8,
+                        }),
+                        ty: NirType::Int {
+                            bits: 32,
+                            signed: true,
+                        },
                     },
-                }),
-                PreHirStmt::Expr(PreHirExpr::Load {
-                    ptr: Box::new(PreHirExpr::PtrOffset {
-                        base: Box::new(PreHirExpr::Var("param_1".to_string())),
-                        offset: 12,
-                    }),
-                    ty: NirType::Int {
-                        bits: 32,
-                        signed: true,
+                    Default::default(),
+                ),
+                PreHirStmt::Expr(
+                    PreHirExpr::Load {
+                        ptr: Box::new(PreHirExpr::PtrOffset {
+                            base: Box::new(PreHirExpr::Var("param_1".to_string())),
+                            offset: 12,
+                        }),
+                        ty: NirType::Int {
+                            bits: 32,
+                            signed: true,
+                        },
                     },
-                }),
+                    Default::default(),
+                ),
             ],
             calling_convention: Default::default(),
             is_64bit: true,
@@ -1213,46 +1258,58 @@ mod tests {
             return_type: NirType::Unknown,
             surface_return_type_name: None,
             body: vec![
-                PreHirStmt::Expr(PreHirExpr::Load {
-                    ptr: Box::new(PreHirExpr::PtrOffset {
-                        base: Box::new(PreHirExpr::Var("param_1".to_string())),
-                        offset: 0,
-                    }),
-                    ty: NirType::Int {
-                        bits: 64,
-                        signed: false,
+                PreHirStmt::Expr(
+                    PreHirExpr::Load {
+                        ptr: Box::new(PreHirExpr::PtrOffset {
+                            base: Box::new(PreHirExpr::Var("param_1".to_string())),
+                            offset: 0,
+                        }),
+                        ty: NirType::Int {
+                            bits: 64,
+                            signed: false,
+                        },
                     },
-                }),
-                PreHirStmt::Expr(PreHirExpr::Load {
-                    ptr: Box::new(PreHirExpr::PtrOffset {
-                        base: Box::new(PreHirExpr::Var("param_1".to_string())),
-                        offset: 8,
-                    }),
-                    ty: NirType::Int {
-                        bits: 64,
-                        signed: false,
+                    Default::default(),
+                ),
+                PreHirStmt::Expr(
+                    PreHirExpr::Load {
+                        ptr: Box::new(PreHirExpr::PtrOffset {
+                            base: Box::new(PreHirExpr::Var("param_1".to_string())),
+                            offset: 8,
+                        }),
+                        ty: NirType::Int {
+                            bits: 64,
+                            signed: false,
+                        },
                     },
-                }),
-                PreHirStmt::Expr(PreHirExpr::Load {
-                    ptr: Box::new(PreHirExpr::PtrOffset {
-                        base: Box::new(PreHirExpr::Var("param_1".to_string())),
-                        offset: 16,
-                    }),
-                    ty: NirType::Int {
-                        bits: 32,
-                        signed: false,
+                    Default::default(),
+                ),
+                PreHirStmt::Expr(
+                    PreHirExpr::Load {
+                        ptr: Box::new(PreHirExpr::PtrOffset {
+                            base: Box::new(PreHirExpr::Var("param_1".to_string())),
+                            offset: 16,
+                        }),
+                        ty: NirType::Int {
+                            bits: 32,
+                            signed: false,
+                        },
                     },
-                }),
-                PreHirStmt::Expr(PreHirExpr::Load {
-                    ptr: Box::new(PreHirExpr::PtrOffset {
-                        base: Box::new(PreHirExpr::Var("param_1".to_string())),
-                        offset: 20,
-                    }),
-                    ty: NirType::Int {
-                        bits: 32,
-                        signed: false,
+                    Default::default(),
+                ),
+                PreHirStmt::Expr(
+                    PreHirExpr::Load {
+                        ptr: Box::new(PreHirExpr::PtrOffset {
+                            base: Box::new(PreHirExpr::Var("param_1".to_string())),
+                            offset: 20,
+                        }),
+                        ty: NirType::Int {
+                            bits: 32,
+                            signed: false,
+                        },
                     },
-                }),
+                    Default::default(),
+                ),
             ],
             calling_convention: Default::default(),
             is_64bit: true,
@@ -1306,46 +1363,58 @@ mod tests {
             return_type: NirType::Unknown,
             surface_return_type_name: None,
             body: vec![
-                PreHirStmt::Expr(PreHirExpr::Load {
-                    ptr: Box::new(PreHirExpr::PtrOffset {
-                        base: Box::new(PreHirExpr::Var("param_1".to_string())),
-                        offset: 0,
-                    }),
-                    ty: NirType::Int {
-                        bits: 64,
-                        signed: false,
+                PreHirStmt::Expr(
+                    PreHirExpr::Load {
+                        ptr: Box::new(PreHirExpr::PtrOffset {
+                            base: Box::new(PreHirExpr::Var("param_1".to_string())),
+                            offset: 0,
+                        }),
+                        ty: NirType::Int {
+                            bits: 64,
+                            signed: false,
+                        },
                     },
-                }),
-                PreHirStmt::Expr(PreHirExpr::Load {
-                    ptr: Box::new(PreHirExpr::PtrOffset {
-                        base: Box::new(PreHirExpr::Var("param_1".to_string())),
-                        offset: 8,
-                    }),
-                    ty: NirType::Int {
-                        bits: 64,
-                        signed: false,
+                    Default::default(),
+                ),
+                PreHirStmt::Expr(
+                    PreHirExpr::Load {
+                        ptr: Box::new(PreHirExpr::PtrOffset {
+                            base: Box::new(PreHirExpr::Var("param_1".to_string())),
+                            offset: 8,
+                        }),
+                        ty: NirType::Int {
+                            bits: 64,
+                            signed: false,
+                        },
                     },
-                }),
-                PreHirStmt::Expr(PreHirExpr::Load {
-                    ptr: Box::new(PreHirExpr::PtrOffset {
-                        base: Box::new(PreHirExpr::Var("param_1".to_string())),
-                        offset: 16,
-                    }),
-                    ty: NirType::Int {
-                        bits: 32,
-                        signed: false,
+                    Default::default(),
+                ),
+                PreHirStmt::Expr(
+                    PreHirExpr::Load {
+                        ptr: Box::new(PreHirExpr::PtrOffset {
+                            base: Box::new(PreHirExpr::Var("param_1".to_string())),
+                            offset: 16,
+                        }),
+                        ty: NirType::Int {
+                            bits: 32,
+                            signed: false,
+                        },
                     },
-                }),
-                PreHirStmt::Expr(PreHirExpr::Load {
-                    ptr: Box::new(PreHirExpr::PtrOffset {
-                        base: Box::new(PreHirExpr::Var("param_1".to_string())),
-                        offset: 20,
-                    }),
-                    ty: NirType::Int {
-                        bits: 32,
-                        signed: false,
+                    Default::default(),
+                ),
+                PreHirStmt::Expr(
+                    PreHirExpr::Load {
+                        ptr: Box::new(PreHirExpr::PtrOffset {
+                            base: Box::new(PreHirExpr::Var("param_1".to_string())),
+                            offset: 20,
+                        }),
+                        ty: NirType::Int {
+                            bits: 32,
+                            signed: false,
+                        },
                     },
-                }),
+                    Default::default(),
+                ),
             ],
             calling_convention: Default::default(),
             is_64bit: true,

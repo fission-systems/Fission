@@ -5,88 +5,146 @@
 
 use super::{HirExpr, HirFunction, HirLValue, HirStmt, MlilPreviewOptions};
 use fission_midend_core::ir::NirType;
-use std::collections::{HashMap, HashSet};
+use rustc_hash::{FxHashMap, FxHashSet};
+use std::collections::HashMap;
 
-/// Known globals by address, and the byte size of each named object.
-struct Globals {
-    names: HashMap<u64, String>,
-    sizes: HashMap<String, u64>,
+/// On-demand view of known globals and shadowed local/parameter/function names.
+///
+/// Resolving global symbols lazily avoids cloning and sorting the entire
+/// binary's global symbol table (`O(G log G)`) for every decompiled function.
+struct GlobalsView<'a> {
+    raw_names: &'a HashMap<u64, String>,
+    raw_sizes: &'a HashMap<u64, u64>,
+    shadowed: FxHashSet<&'a str>,
+    size_cache: FxHashMap<String, Option<u64>>,
+    has_any_valid: Option<bool>,
 }
 
-impl Globals {
+impl<'a> GlobalsView<'a> {
+    fn new(
+        fn_name: &'a str,
+        params: &'a [crate::midend::NirBinding],
+        locals: &'a [crate::midend::NirBinding],
+        options: &'a MlilPreviewOptions,
+    ) -> Self {
+        let mut shadowed = FxHashSet::with_capacity_and_hasher(
+            1 + params.len() + locals.len(),
+            Default::default(),
+        );
+        shadowed.insert(fn_name);
+        for binding in params {
+            shadowed.insert(binding.name.as_str());
+        }
+        for binding in locals {
+            shadowed.insert(binding.name.as_str());
+        }
+        Self {
+            raw_names: &options.global_names,
+            raw_sizes: &options.global_sizes,
+            shadowed,
+            size_cache: FxHashMap::default(),
+            has_any_valid: None,
+        }
+    }
+
+    #[inline]
+    fn is_valid_unshadowed(&self, name: &str) -> bool {
+        is_c_identifier(name) && !self.shadowed.contains(name)
+    }
+
+    #[inline]
+    fn get_name_at(&mut self, addr: u64) -> Option<String> {
+        let name = self.raw_names.get(&addr)?;
+        if self.is_valid_unshadowed(name) {
+            self.has_any_valid = Some(true);
+            Some(name.clone())
+        } else {
+            None
+        }
+    }
+
+    fn any_valid_global(&mut self) -> bool {
+        if let Some(cached) = self.has_any_valid {
+            return cached;
+        }
+        let valid = self
+            .raw_names
+            .values()
+            .any(|name| self.is_valid_unshadowed(name));
+        self.has_any_valid = Some(valid);
+        valid
+    }
+
+    fn size_for_name(&mut self, name: &str) -> Option<u64> {
+        if self.raw_sizes.is_empty() {
+            return None;
+        }
+        if let Some(&cached) = self.size_cache.get(name) {
+            return cached;
+        }
+        // Several globals can share a name (file-scope statics of different
+        // translation units), and a name-keyed map keeps the highest-addressed
+        // valid entry deterministically, matching ascending address-order
+        // insertion.
+        let mut best_addr: Option<u64> = None;
+        let mut best_size: Option<u64> = None;
+        if self.is_valid_unshadowed(name) {
+            for (&addr, entry_name) in self.raw_names {
+                if entry_name == name
+                    && let Some(&size) = self.raw_sizes.get(&addr)
+                    && best_addr.is_none_or(|prev| addr > prev)
+                {
+                    best_addr = Some(addr);
+                    best_size = Some(size);
+                }
+            }
+        }
+        self.size_cache.insert(name.to_string(), best_size);
+        best_size
+    }
+
     /// A name is the whole object: an access of another width through its
     /// address stays an access through its address. `*(uint *)&g` on an
     /// 8-byte `g` reads or writes 4 bytes; `g` would be all 8.
-    fn names_whole_object(&self, name: &str, access: &NirType) -> bool {
-        match (self.sizes.get(name), super::printer::type_byte_size(access)) {
-            (Some(&size), Some(width)) => size == u64::from(width),
-            _ => true,
+    fn names_whole_object(&mut self, name: &str, access: &NirType) -> bool {
+        let Some(width) = super::printer::type_byte_size(access) else {
+            return true;
+        };
+        match self.size_for_name(name) {
+            Some(size) => size == u64::from(width),
+            None => true,
         }
     }
 }
 
 pub(crate) fn recover_global_symbol_accesses(hir: &mut HirFunction, options: &MlilPreviewOptions) {
-    let names = global_symbol_name_map(hir, options);
-    if names.is_empty() {
+    if options.global_names.is_empty() {
         return;
     }
-    // Several globals can share a name (file-scope statics of different
-    // translation units), and a name-keyed map keeps one of them. Visiting in
-    // address order makes the kept one the same on every run, and the same one
-    // `global_decl_types` declares; iterating the `HashMap` let the size check
-    // below see 8 bytes on one run and 45 on the next.
-    let sizes = globals_in_address_order(&names)
-        .filter_map(|(addr, name)| Some((name.clone(), *options.global_sizes.get(&addr)?)))
-        .collect();
-    let globals = Globals { names, sizes };
-    let mut aliases = HashMap::new();
-    recover_global_symbol_accesses_in_stmts(&mut hir.body, &globals, &mut aliases);
-}
-
-/// `globals` sorted by address. A name-keyed map built from this keeps the
-/// highest-addressed global of each name, deterministically.
-pub(crate) fn globals_in_address_order(
-    globals: &HashMap<u64, String>,
-) -> impl Iterator<Item = (u64, &String)> {
-    let mut by_address: Vec<(u64, &String)> =
-        globals.iter().map(|(addr, name)| (*addr, name)).collect();
-    by_address.sort_unstable_by_key(|(addr, _)| *addr);
-    by_address.into_iter()
-}
-
-fn global_symbol_name_map(hir: &HirFunction, options: &MlilPreviewOptions) -> HashMap<u64, String> {
-    options
-        .global_names
-        .iter()
-        .filter(|(_, name)| is_c_identifier(name))
-        .filter(|(_, name)| {
-            name.as_str() != hir.name
-                && !hir.params.iter().any(|binding| binding.name == **name)
-                && !hir.locals.iter().any(|binding| binding.name == **name)
-        })
-        .map(|(addr, name)| (*addr, name.clone()))
-        .collect()
+    let mut globals = GlobalsView::new(&hir.name, &hir.params, &hir.locals, options);
+    let mut aliases = FxHashMap::default();
+    recover_global_symbol_accesses_in_stmts(&mut hir.body, &mut globals, &mut aliases);
 }
 
 fn recover_global_symbol_accesses_in_stmts(
     stmts: &mut [HirStmt],
-    globals: &Globals,
-    aliases: &mut HashMap<String, String>,
+    globals: &mut GlobalsView<'_>,
+    aliases: &mut FxHashMap<String, String>,
 ) {
     for stmt in stmts {
         match stmt {
-            HirStmt::Assign { lhs, rhs } => {
+            HirStmt::Assign { lhs, rhs, .. } => {
                 recover_global_symbol_accesses_in_expr(rhs, globals, aliases);
                 recover_global_symbol_accesses_in_lvalue(lhs, globals, aliases);
                 if let HirLValue::Var(name) = lhs {
-                    if let Some(global_name) = global_pointer_alias(rhs, &globals.names) {
+                    if let Some(global_name) = global_pointer_alias(rhs, globals) {
                         aliases.insert(name.clone(), global_name);
                     } else {
-                        aliases.remove(name);
+                        aliases.remove(name.as_str());
                     }
                 }
             }
-            HirStmt::Expr(expr) | HirStmt::Return(Some(expr)) => {
+            HirStmt::Expr(expr, _) | HirStmt::Return(Some(expr), _) => {
                 recover_global_symbol_accesses_in_expr(expr, globals, aliases);
             }
             HirStmt::VaStart { va_list, .. } => {
@@ -95,79 +153,114 @@ fn recover_global_symbol_accesses_in_stmts(
             HirStmt::Block(body) => {
                 recover_global_symbol_accesses_in_stmts(body, globals, aliases);
             }
-            HirStmt::While { cond, body } => {
-                let mut assigned = HashSet::new();
-                collect_assigned_vars_in_stmts(body, &mut assigned);
-                let mut loop_aliases = aliases.clone();
-                loop_aliases.retain(|name, _| !assigned.contains(name));
+            HirStmt::While { cond, body, .. } => {
+                let mut loop_aliases = if aliases.is_empty() {
+                    FxHashMap::default()
+                } else {
+                    let mut assigned = FxHashSet::default();
+                    collect_assigned_vars_in_stmts(body, &mut assigned);
+                    let mut map = aliases.clone();
+                    map.retain(|name, _| !assigned.contains(name.as_str()));
+                    aliases.retain(|name, _| !assigned.contains(name.as_str()));
+                    map
+                };
                 recover_global_symbol_accesses_in_expr(cond, globals, &loop_aliases);
                 recover_global_symbol_accesses_in_stmts(body, globals, &mut loop_aliases);
-                aliases.retain(|name, _| !assigned.contains(name));
             }
-            HirStmt::DoWhile { body, cond } => {
-                let mut assigned = HashSet::new();
-                collect_assigned_vars_in_stmts(body, &mut assigned);
-                let mut loop_aliases = aliases.clone();
-                loop_aliases.retain(|name, _| !assigned.contains(name));
+            HirStmt::DoWhile { body, cond, .. } => {
+                let mut loop_aliases = if aliases.is_empty() {
+                    FxHashMap::default()
+                } else {
+                    let mut assigned = FxHashSet::default();
+                    collect_assigned_vars_in_stmts(body, &mut assigned);
+                    let mut map = aliases.clone();
+                    map.retain(|name, _| !assigned.contains(name.as_str()));
+                    aliases.retain(|name, _| !assigned.contains(name.as_str()));
+                    map
+                };
                 recover_global_symbol_accesses_in_stmts(body, globals, &mut loop_aliases);
                 recover_global_symbol_accesses_in_expr(cond, globals, &loop_aliases);
-                aliases.retain(|name, _| !assigned.contains(name));
             }
             HirStmt::Switch {
                 expr,
                 cases,
                 default,
+                ..
             } => {
                 recover_global_symbol_accesses_in_expr(expr, globals, aliases);
-                let mut all_assigned = HashSet::new();
-                let mut fallthrough_assigned = HashSet::new();
-                for case in cases {
-                    let mut case_assigned = HashSet::new();
-                    collect_assigned_vars_in_stmts(&case.body, &mut case_assigned);
-                    let mut case_aliases = aliases.clone();
-                    case_aliases.retain(|name, _| !fallthrough_assigned.contains(name));
-                    recover_global_symbol_accesses_in_stmts(
-                        &mut case.body,
-                        globals,
-                        &mut case_aliases,
-                    );
-                    all_assigned.extend(case_assigned.iter().cloned());
-                    if stmts_end_unconditionally(&case.body) {
-                        fallthrough_assigned.clear();
-                    } else {
-                        fallthrough_assigned.extend(case_assigned);
+                if aliases.is_empty() {
+                    let mut case_aliases = FxHashMap::default();
+                    for case in cases {
+                        case_aliases.clear();
+                        recover_global_symbol_accesses_in_stmts(
+                            &mut case.body,
+                            globals,
+                            &mut case_aliases,
+                        );
                     }
+                    case_aliases.clear();
+                    recover_global_symbol_accesses_in_stmts(default, globals, &mut case_aliases);
+                } else {
+                    let mut all_assigned = FxHashSet::default();
+                    let mut fallthrough_assigned = FxHashSet::default();
+                    for case in cases {
+                        let mut case_assigned = FxHashSet::default();
+                        collect_assigned_vars_in_stmts(&case.body, &mut case_assigned);
+                        let mut case_aliases = aliases.clone();
+                        case_aliases
+                            .retain(|name, _| !fallthrough_assigned.contains(name.as_str()));
+                        recover_global_symbol_accesses_in_stmts(
+                            &mut case.body,
+                            globals,
+                            &mut case_aliases,
+                        );
+                        all_assigned.extend(case_assigned.iter().cloned());
+                        if stmts_end_unconditionally(&case.body) {
+                            fallthrough_assigned.clear();
+                        } else {
+                            fallthrough_assigned.extend(case_assigned);
+                        }
+                    }
+                    collect_assigned_vars_in_stmts(default, &mut all_assigned);
+                    let mut default_aliases = aliases.clone();
+                    default_aliases.retain(|name, _| !fallthrough_assigned.contains(name.as_str()));
+                    recover_global_symbol_accesses_in_stmts(default, globals, &mut default_aliases);
+                    aliases.retain(|name, _| !all_assigned.contains(name.as_str()));
                 }
-                collect_assigned_vars_in_stmts(default, &mut all_assigned);
-                let mut default_aliases = aliases.clone();
-                default_aliases.retain(|name, _| !fallthrough_assigned.contains(name));
-                recover_global_symbol_accesses_in_stmts(default, globals, &mut default_aliases);
-                aliases.retain(|name, _| !all_assigned.contains(name));
             }
             HirStmt::If {
                 cond,
                 then_body,
                 else_body,
+                ..
             } => {
                 recover_global_symbol_accesses_in_expr(cond, globals, aliases);
-                let mut then_aliases = aliases.clone();
-                let mut else_aliases = aliases.clone();
-                recover_global_symbol_accesses_in_stmts(then_body, globals, &mut then_aliases);
-                recover_global_symbol_accesses_in_stmts(else_body, globals, &mut else_aliases);
-                aliases.retain(|name, global| {
-                    then_aliases
-                        .get(name)
-                        .is_some_and(|then_global| then_global == global)
-                        && else_aliases
-                            .get(name)
-                            .is_some_and(|else_global| else_global == global)
-                });
+                if aliases.is_empty() {
+                    let mut then_aliases = FxHashMap::default();
+                    let mut else_aliases = FxHashMap::default();
+                    recover_global_symbol_accesses_in_stmts(then_body, globals, &mut then_aliases);
+                    recover_global_symbol_accesses_in_stmts(else_body, globals, &mut else_aliases);
+                } else {
+                    let mut then_aliases = aliases.clone();
+                    let mut else_aliases = aliases.clone();
+                    recover_global_symbol_accesses_in_stmts(then_body, globals, &mut then_aliases);
+                    recover_global_symbol_accesses_in_stmts(else_body, globals, &mut else_aliases);
+                    aliases.retain(|name, global| {
+                        then_aliases
+                            .get(name.as_str())
+                            .is_some_and(|then_global| then_global == global)
+                            && else_aliases
+                                .get(name.as_str())
+                                .is_some_and(|else_global| else_global == global)
+                    });
+                }
             }
             HirStmt::For {
                 init,
                 cond,
                 update,
                 body,
+                ..
             } => {
                 if let Some(init) = init.as_mut() {
                     recover_global_symbol_accesses_in_stmts(
@@ -176,28 +269,44 @@ fn recover_global_symbol_accesses_in_stmts(
                         aliases,
                     );
                 }
-                let mut assigned = HashSet::new();
-                if let Some(update) = update.as_deref() {
-                    collect_assigned_vars_in_stmt(update, &mut assigned);
+                if aliases.is_empty() {
+                    let mut loop_aliases = FxHashMap::default();
+                    if let Some(cond) = cond {
+                        recover_global_symbol_accesses_in_expr(cond, globals, &loop_aliases);
+                    }
+                    if let Some(update) = update.as_mut() {
+                        let mut update_aliases = FxHashMap::default();
+                        recover_global_symbol_accesses_in_stmts(
+                            std::slice::from_mut(update),
+                            globals,
+                            &mut update_aliases,
+                        );
+                    }
+                    recover_global_symbol_accesses_in_stmts(body, globals, &mut loop_aliases);
+                } else {
+                    let mut assigned = FxHashSet::default();
+                    if let Some(update) = update.as_deref() {
+                        collect_assigned_vars_in_stmt(update, &mut assigned);
+                    }
+                    collect_assigned_vars_in_stmts(body, &mut assigned);
+                    let mut loop_aliases = aliases.clone();
+                    loop_aliases.retain(|name, _| !assigned.contains(name.as_str()));
+                    if let Some(cond) = cond {
+                        recover_global_symbol_accesses_in_expr(cond, globals, &loop_aliases);
+                    }
+                    if let Some(update) = update.as_mut() {
+                        let mut update_aliases = loop_aliases.clone();
+                        recover_global_symbol_accesses_in_stmts(
+                            std::slice::from_mut(update),
+                            globals,
+                            &mut update_aliases,
+                        );
+                    }
+                    recover_global_symbol_accesses_in_stmts(body, globals, &mut loop_aliases);
+                    aliases.retain(|name, _| !assigned.contains(name.as_str()));
                 }
-                collect_assigned_vars_in_stmts(body, &mut assigned);
-                let mut loop_aliases = aliases.clone();
-                loop_aliases.retain(|name, _| !assigned.contains(name));
-                if let Some(cond) = cond {
-                    recover_global_symbol_accesses_in_expr(cond, globals, &loop_aliases);
-                }
-                if let Some(update) = update.as_mut() {
-                    let mut update_aliases = loop_aliases.clone();
-                    recover_global_symbol_accesses_in_stmts(
-                        std::slice::from_mut(update),
-                        globals,
-                        &mut update_aliases,
-                    );
-                }
-                recover_global_symbol_accesses_in_stmts(body, globals, &mut loop_aliases);
-                aliases.retain(|name, _| !assigned.contains(name));
             }
-            HirStmt::Return(None)
+            HirStmt::Return(None, _)
             | HirStmt::Label(_)
             | HirStmt::Goto(_)
             | HirStmt::Break
@@ -208,13 +317,13 @@ fn recover_global_symbol_accesses_in_stmts(
 
 fn recover_global_symbol_accesses_in_lvalue(
     lvalue: &mut HirLValue,
-    globals: &Globals,
-    aliases: &HashMap<String, String>,
+    globals: &mut GlobalsView<'_>,
+    aliases: &FxHashMap<String, String>,
 ) {
     match lvalue {
         HirLValue::Deref { ptr, ty } => {
             recover_global_symbol_accesses_in_expr(ptr, globals, aliases);
-            if let Some(name) = global_pointer_alias(ptr, &globals.names)
+            if let Some(name) = global_pointer_alias(ptr, globals)
                 .or_else(|| global_pointer_alias_from_expr(ptr, aliases))
                 && globals.names_whole_object(&name, ty)
             {
@@ -234,13 +343,13 @@ fn recover_global_symbol_accesses_in_lvalue(
 
 fn recover_global_symbol_accesses_in_expr(
     expr: &mut HirExpr,
-    globals: &Globals,
-    aliases: &HashMap<String, String>,
+    globals: &mut GlobalsView<'_>,
+    aliases: &FxHashMap<String, String>,
 ) {
     match expr {
         HirExpr::Load { ptr, ty } => {
             recover_global_symbol_accesses_in_expr(ptr, globals, aliases);
-            if let Some(name) = global_pointer_alias(ptr, &globals.names)
+            if let Some(name) = global_pointer_alias(ptr, globals)
                 .or_else(|| global_pointer_alias_from_expr(ptr, aliases))
                 && globals.names_whole_object(&name, ty)
             {
@@ -284,27 +393,27 @@ fn recover_global_symbol_accesses_in_expr(
     }
 }
 
-fn global_pointer_alias(expr: &HirExpr, globals: &HashMap<u64, String>) -> Option<String> {
+fn global_pointer_alias(expr: &HirExpr, globals: &mut GlobalsView<'_>) -> Option<String> {
     match expr {
         HirExpr::Const(value, _) => u64::try_from(*value)
             .ok()
-            .and_then(|addr| globals.get(&addr).cloned()),
+            .and_then(|addr| globals.get_name_at(addr)),
         HirExpr::Cast { expr, .. }
         | HirExpr::PtrOffset {
             base: expr,
             offset: 0,
         } => global_pointer_alias(expr, globals),
-        HirExpr::AddressOfGlobal(name) => Some(name.clone()),
+        HirExpr::AddressOfGlobal(name) => globals.any_valid_global().then(|| name.clone()),
         _ => None,
     }
 }
 
 fn global_pointer_alias_from_expr(
     expr: &HirExpr,
-    aliases: &HashMap<String, String>,
+    aliases: &FxHashMap<String, String>,
 ) -> Option<String> {
     match expr {
-        HirExpr::Var(name) => aliases.get(name).cloned(),
+        HirExpr::Var(name) => aliases.get(name.as_str()).cloned(),
         HirExpr::Cast { expr, .. }
         | HirExpr::PtrOffset {
             base: expr,
@@ -324,13 +433,13 @@ pub(crate) fn is_c_identifier(name: &str) -> bool {
         && chars.all(|ch| ch == '_' || ch.is_ascii_alphanumeric())
 }
 
-fn collect_assigned_vars_in_stmts(stmts: &[HirStmt], out: &mut HashSet<String>) {
+fn collect_assigned_vars_in_stmts(stmts: &[HirStmt], out: &mut FxHashSet<String>) {
     for stmt in stmts {
         collect_assigned_vars_in_stmt(stmt, out);
     }
 }
 
-fn collect_assigned_vars_in_stmt(stmt: &HirStmt, out: &mut HashSet<String>) {
+fn collect_assigned_vars_in_stmt(stmt: &HirStmt, out: &mut FxHashSet<String>) {
     match stmt {
         HirStmt::Assign { lhs, .. } => {
             if let HirLValue::Var(name) = lhs {
@@ -365,8 +474,8 @@ fn collect_assigned_vars_in_stmt(stmt: &HirStmt, out: &mut HashSet<String>) {
             }
             collect_assigned_vars_in_stmts(default, out);
         }
-        HirStmt::Expr(_)
-        | HirStmt::Return(_)
+        HirStmt::Expr(_, _)
+        | HirStmt::Return(_, _)
         | HirStmt::VaStart { .. }
         | HirStmt::Label(_)
         | HirStmt::Goto(_)
@@ -380,7 +489,7 @@ fn stmts_end_unconditionally(stmts: &[HirStmt]) -> bool {
         return false;
     };
     match last {
-        HirStmt::Break | HirStmt::Continue | HirStmt::Return(_) | HirStmt::Goto(_) => true,
+        HirStmt::Break | HirStmt::Continue | HirStmt::Return(_, _) | HirStmt::Goto(_) => true,
         HirStmt::Block(body) => stmts_end_unconditionally(body),
         HirStmt::If {
             then_body,
@@ -392,5 +501,85 @@ fn stmts_end_unconditionally(stmts: &[HirStmt]) -> bool {
                 && stmts_end_unconditionally(else_body)
         }
         _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::midend::NirBinding;
+
+    fn i64_const(addr: u64) -> HirExpr {
+        HirExpr::Const(
+            addr as i64,
+            NirType::Int {
+                bits: 64,
+                signed: false,
+            },
+        )
+    }
+
+    #[test]
+    fn recover_global_symbol_accesses_uses_highest_address_size_and_respects_shadowing() {
+        let u32_ty = NirType::Int {
+            bits: 32,
+            signed: false,
+        };
+        let mut options = MlilPreviewOptions::default();
+        options.global_names.insert(0x1000, "dup_global".into());
+        options.global_names.insert(0x2000, "dup_global".into());
+        options.global_names.insert(0x3000, "param_shadow".into());
+        options.global_sizes.insert(0x1000, 8);
+        options.global_sizes.insert(0x2000, 4);
+        options.global_sizes.insert(0x3000, 4);
+
+        let mut hir = HirFunction {
+            name: "caller".into(),
+            params: vec![NirBinding {
+                name: "param_shadow".into(),
+                ty: u32_ty.clone(),
+                surface_type_name: None,
+                origin: None,
+                initializer: None,
+            }],
+            body: vec![
+                // *(uint32*)0x1000 uses highest-addressed "dup_global" size (4 bytes) -> rewrites to Var
+                HirStmt::Assign {
+                    origin: Default::default(),
+                    lhs: HirLValue::Var("x".into()),
+                    rhs: HirExpr::Load {
+                        ptr: Box::new(i64_const(0x1000)),
+                        ty: u32_ty.clone(),
+                    },
+                },
+                // Shadowed by parameter -> remains dereference
+                HirStmt::Assign {
+                    origin: Default::default(),
+                    lhs: HirLValue::Var("y".into()),
+                    rhs: HirExpr::Load {
+                        ptr: Box::new(i64_const(0x3000)),
+                        ty: u32_ty,
+                    },
+                },
+            ],
+            ..HirFunction::default()
+        };
+
+        recover_global_symbol_accesses(&mut hir, &options);
+
+        assert!(matches!(
+            &hir.body[0],
+            HirStmt::Assign {
+                rhs: HirExpr::Var(name),
+                ..
+            } if name == "dup_global"
+        ));
+        assert!(matches!(
+            &hir.body[1],
+            HirStmt::Assign {
+                rhs: HirExpr::Load { .. },
+                ..
+            }
+        ));
     }
 }

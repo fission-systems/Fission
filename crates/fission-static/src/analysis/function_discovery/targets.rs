@@ -3,6 +3,7 @@ use fission_sleigh::runtime::{
     DecodedFlowKind, DecodedInstruction, DecodedReferenceKind, RuntimeSleighFrontend,
 };
 
+use super::coverage_decode::DecodeCache;
 use super::thumb::decode_context_for_address;
 
 pub(crate) fn normalize_target(binary: &LoadedBinary, target: u64) -> u64 {
@@ -191,17 +192,15 @@ pub(super) fn terminal_import_thunk_target(
     binary: &LoadedBinary,
     frontend: &RuntimeSleighFrontend,
     address: u64,
+    decodes: &DecodeCache,
 ) -> Option<u64> {
     let Some(bytes) = binary.view_bytes(address, 15) else {
         return None;
     };
     let context = decode_context_for_address(binary, frontend, address, None);
-    let Ok(decoded) = frontend.decode_window_no_pcode_in_context(bytes, address, 1, context) else {
-        return None;
-    };
-    let Some(instruction) = decoded.first() else {
-        return None;
-    };
+    // Every reference is read here, so the swept row (which keeps one) does
+    // not serve; a few decodes per function, once each.
+    let instruction = decodes.decode_one_checked(frontend, bytes, address, context)?;
     if instruction.flow_kind != DecodedFlowKind::Jump
         && !instruction.mnemonic.eq_ignore_ascii_case("jmp")
     {

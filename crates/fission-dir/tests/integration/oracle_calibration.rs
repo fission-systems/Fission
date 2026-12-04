@@ -48,12 +48,15 @@ fn hir_param(name: &str, idx: usize, ty: NirType) -> NirBinding {
 fn pre_bin(op: PreHirBinaryOp, a: &str, b: &str) -> PreHirFunction {
     PreHirFunction {
         params: vec![pre_param(a, 0, i32_ty()), pre_param(b, 1, i32_ty())],
-        body: vec![PreHirStmt::Return(Some(PreHirExpr::Binary {
-            op,
-            lhs: Box::new(PreHirExpr::Var(a.to_string())),
-            rhs: Box::new(PreHirExpr::Var(b.to_string())),
-            ty: i32_ty(),
-        }))],
+        body: vec![PreHirStmt::Return(
+            Some(PreHirExpr::Binary {
+                op,
+                lhs: Box::new(PreHirExpr::Var(a.to_string())),
+                rhs: Box::new(PreHirExpr::Var(b.to_string())),
+                ty: i32_ty(),
+            }),
+            Default::default(),
+        )],
         ..Default::default()
     }
 }
@@ -61,12 +64,15 @@ fn pre_bin(op: PreHirBinaryOp, a: &str, b: &str) -> PreHirFunction {
 fn hir_bin(op: HirBinaryOp, a: &str, b: &str) -> HirFunction {
     HirFunction {
         params: vec![hir_param(a, 0, i32_ty()), hir_param(b, 1, i32_ty())],
-        body: vec![HirStmt::Return(Some(HirExpr::Binary {
-            op,
-            lhs: Box::new(HirExpr::Var(a.to_string())),
-            rhs: Box::new(HirExpr::Var(b.to_string())),
-            ty: i32_ty(),
-        }))],
+        body: vec![HirStmt::Return(
+            Some(HirExpr::Binary {
+                op,
+                lhs: Box::new(HirExpr::Var(a.to_string())),
+                rhs: Box::new(HirExpr::Var(b.to_string())),
+                ty: i32_ty(),
+            }),
+            Default::default(),
+        )],
         ..Default::default()
     }
 }
@@ -146,6 +152,7 @@ fn calibration_store_and_call_corruption_are_visible_in_run_observations() {
     let params = vec![hir_param("buf", 0, ptr_ty()), hir_param("val", 1, i32_ty())];
     let clean_store_body = vec![
         HirStmt::Assign {
+            origin: Default::default(),
             lhs: HirLValue::Deref {
                 ptr: Box::new(HirExpr::Var("buf".into())),
                 ty: NirType::Int {
@@ -155,10 +162,11 @@ fn calibration_store_and_call_corruption_are_visible_in_run_observations() {
             },
             rhs: HirExpr::Var("val".into()),
         },
-        HirStmt::Return(Some(HirExpr::Const(0, i32_ty()))),
+        HirStmt::Return(Some(HirExpr::Const(0, i32_ty())), Default::default()),
     ];
     let corrupt_store_body = vec![
         HirStmt::Assign {
+            origin: Default::default(),
             lhs: HirLValue::Deref {
                 ptr: Box::new(HirExpr::PtrOffset {
                     base: Box::new(HirExpr::Var("buf".into())),
@@ -171,7 +179,7 @@ fn calibration_store_and_call_corruption_are_visible_in_run_observations() {
             },
             rhs: HirExpr::Var("val".into()),
         },
-        HirStmt::Return(Some(HirExpr::Const(0, i32_ty()))),
+        HirStmt::Return(Some(HirExpr::Const(0, i32_ty())), Default::default()),
     ];
     let image = [(0x2000u64, 0u8), (0x2001, 0), (0x2004, 0)];
     let world = World {
@@ -189,28 +197,34 @@ fn calibration_store_and_call_corruption_are_visible_in_run_observations() {
     // 2. HIR-only call argument corruption, return value unchanged.
     let call_params = vec![hir_param("x", 0, i32_ty())];
     let clean_call_body = vec![
-        HirStmt::Expr(HirExpr::Call {
-            origin: Some(CallOrigin {
-                instruction_address: 0x1000,
-                pcode_sequence: 0,
-            }),
-            target: "sink".into(),
-            args: vec![HirExpr::Var("x".into())],
-            ty: i32_ty(),
-        }),
-        HirStmt::Return(Some(HirExpr::Const(1, i32_ty()))),
+        HirStmt::Expr(
+            HirExpr::Call {
+                origin: Some(CallOrigin {
+                    instruction_address: 0x1000,
+                    pcode_sequence: 0,
+                }),
+                target: "sink".into(),
+                args: vec![HirExpr::Var("x".into())],
+                ty: i32_ty(),
+            },
+            Default::default(),
+        ),
+        HirStmt::Return(Some(HirExpr::Const(1, i32_ty())), Default::default()),
     ];
     let corrupt_call_body = vec![
-        HirStmt::Expr(HirExpr::Call {
-            origin: Some(CallOrigin {
-                instruction_address: 0x1000,
-                pcode_sequence: 0,
-            }),
-            target: "sink".into(),
-            args: vec![HirExpr::Const(999, i32_ty())],
-            ty: i32_ty(),
-        }),
-        HirStmt::Return(Some(HirExpr::Const(1, i32_ty()))),
+        HirStmt::Expr(
+            HirExpr::Call {
+                origin: Some(CallOrigin {
+                    instruction_address: 0x1000,
+                    pcode_sequence: 0,
+                }),
+                target: "sink".into(),
+                args: vec![HirExpr::Const(999, i32_ty())],
+                ty: i32_ty(),
+            },
+            Default::default(),
+        ),
+        HirStmt::Return(Some(HirExpr::Const(1, i32_ty())), Default::default()),
     ];
     let call_stub = |_idx: usize| 0u64;
     let call_world = World {
@@ -242,17 +256,21 @@ fn calibration_missing_truncated_and_asymmetric_faults_never_pass() {
     // 2. Truncated trace (asymmetric fuel exhaustion on HIR loop vs terminating PreHIR).
     let terminating_pre = PreHirFunction {
         params: vec![pre_param("x", 0, i32_ty())],
-        body: vec![PreHirStmt::Return(Some(PreHirExpr::Var("x".into())))],
+        body: vec![PreHirStmt::Return(
+            Some(PreHirExpr::Var("x".into())),
+            Default::default(),
+        )],
         ..Default::default()
     };
     let infinite_loop_hir = HirFunction {
         params: vec![hir_param("x", 0, i32_ty())],
         body: vec![
             HirStmt::While {
+                origin: Default::default(),
                 cond: HirExpr::Const(1, NirType::Bool),
                 body: vec![],
             },
-            HirStmt::Return(Some(HirExpr::Var("x".into()))),
+            HirStmt::Return(Some(HirExpr::Var("x".into())), Default::default()),
         ],
         ..Default::default()
     };
@@ -274,10 +292,11 @@ fn calibration_missing_truncated_and_asymmetric_faults_never_pass() {
         params: vec![pre_param("x", 0, i32_ty())],
         body: vec![
             PreHirStmt::While {
+                origin: Default::default(),
                 cond: PreHirExpr::Const(1, NirType::Bool),
                 body: vec![].into(),
             },
-            PreHirStmt::Return(Some(PreHirExpr::Var("x".into()))),
+            PreHirStmt::Return(Some(PreHirExpr::Var("x".into())), Default::default()),
         ],
         ..Default::default()
     };
@@ -288,12 +307,15 @@ fn calibration_missing_truncated_and_asymmetric_faults_never_pass() {
     // 3. Asymmetric unsupported construct/call (no stub in default World).
     let unmodeled_call_hir = HirFunction {
         params: vec![hir_param("x", 0, i32_ty())],
-        body: vec![HirStmt::Return(Some(HirExpr::Call {
-            origin: None,
-            target: "unmodeled_intrinsic".into(),
-            args: vec![HirExpr::Var("x".into())],
-            ty: i32_ty(),
-        }))],
+        body: vec![HirStmt::Return(
+            Some(HirExpr::Call {
+                origin: None,
+                target: "unmodeled_intrinsic".into(),
+                args: vec![HirExpr::Var("x".into())],
+                ty: i32_ty(),
+            }),
+            Default::default(),
+        )],
         ..Default::default()
     };
     let asym_unsup = diff_prehir_hir_detailed(&terminating_pre, &unmodeled_call_hir, &[vec![1]]);

@@ -107,7 +107,7 @@ pub fn explicit_bundle_roots() -> Vec<PathBuf> {
 
 /// Auto-discovered install/user bundle roots. Use after workspace resources to
 /// keep repo-local development deterministic and avoid slow user/system probes
-/// when `utils/signatures` is available.
+/// when a checkout has its own signatures tree.
 #[must_use]
 pub fn ambient_bundle_roots() -> Vec<PathBuf> {
     let mut seen = Vec::new();
@@ -143,13 +143,24 @@ pub fn signatures_base_from_bundle_root(bundle_root: &Path) -> Option<PathBuf> {
     None
 }
 
-/// The bundle root the signatures resolve from (explicit, then installed
+/// Whether `root` is a resource bundle: one with a signatures tree, or a
+/// release bundle, recognised by its manifest. Since ADR 0022 a release
+/// bundle has no `signatures/` (it is compiled into the binary), only
+/// `sleigh-specs/`, `ghidra-data/` and the manifest.
+fn is_bundle_root(root: &Path) -> bool {
+    signatures_base_from_bundle_root(root).is_some()
+        || root
+            .join(crate::core::resource_manifest::RESOURCE_MANIFEST_FILE)
+            .is_file()
+}
+
+/// The bundle root the resources resolve from (explicit, then installed
 /// layouts): the root whose manifest describes the installed resources.
 #[must_use]
 pub fn resolved_bundle_root() -> Option<PathBuf> {
     prioritized_bundle_roots()
         .into_iter()
-        .find(|root| root.exists() && signatures_base_from_bundle_root(root).is_some())
+        .find(|root| root.exists() && is_bundle_root(root))
 }
 
 #[must_use]
@@ -338,35 +349,65 @@ fn push_probe(out: &mut Vec<ResourceRootProbe>, kind: &str, path: PathBuf) {
 pub fn resource_status_snapshot(build: BuildIdentity) -> ResourceStatusSnapshot {
     let cfg = PathConfig::detect();
     let roots = probe_resource_root_candidates();
-    let die_pe = cfg.get_die_signatures_path();
-    let die_corpus_present = cfg.die_dir.as_ref().is_some_and(|p| p.exists()) || die_pe.is_some();
-    let win_api = cfg.get_win_api_signatures_path();
-    let clib = cfg.get_generic_clib_signatures_path();
-    let clib64 = cfg.get_generic_clib_64_signatures_path();
-    let mac = cfg.get_mac_osx_signatures_path();
+    let provider = crate::resources::ResourceProvider::from_paths(cfg.clone());
+    // A file the configuration resolves, else the copy compiled into the binary.
+    let either = |found: Option<PathBuf>, rel: &str| -> Option<String> {
+        found
+            .map(|p| path_display(&p))
+            .or_else(|| provider.signature_file(rel).map(|f| f.describe()))
+    };
+    let die_pe = either(cfg.get_die_signatures_path(), "die/pe_signatures.json");
+    let die_corpus_present = cfg.die_dir.as_ref().is_some_and(|p| p.exists())
+        || die_pe.is_some()
+        || provider
+            .signature_file("die/detect-it-easy/die_signatures.fpk")
+            .is_some();
+    let win_api = either(
+        cfg.get_win_api_signatures_path(),
+        "typeinfo/win32/win_api_signatures.fpk",
+    );
+    let clib = either(
+        cfg.get_generic_clib_signatures_path(),
+        "typeinfo/generic/generic_clib_signatures.fpk",
+    );
+    let clib64 = either(
+        cfg.get_generic_clib_64_signatures_path(),
+        "typeinfo/generic/generic_clib_64_signatures.fpk",
+    );
+    let mac = either(
+        cfg.get_mac_osx_signatures_path(),
+        "typeinfo/mac_10.9/mac_osx_signatures.fpk",
+    );
+    let win32_typeinfo_dir = cfg.gdt_dir.as_ref().map(path_display).or_else(|| {
+        win_api
+            .as_ref()
+            .map(|_| "embedded:signatures/typeinfo/win32".to_owned())
+    });
+    let patterns_dir = provider.patterns_source();
     let resources = ResourceAvailability {
         signatures_base: cfg.signatures_base.as_ref().map(path_display),
         workspace_root: cfg.workspace_root.as_ref().map(path_display),
-        win32_typeinfo_dir: cfg.gdt_dir.as_ref().map(path_display),
-        win32_typeinfo_present: cfg.gdt_dir.as_ref().is_some_and(|p| p.exists()),
+        win32_typeinfo_present: cfg.gdt_dir.as_ref().is_some_and(|p| p.exists())
+            || win32_typeinfo_dir.is_some(),
+        win32_typeinfo_dir,
         fid_dir: cfg.fid_dir.as_ref().map(path_display),
         fid_present: cfg.fid_dir.as_ref().is_some_and(|p| p.exists()),
         fidb_java_dir: cfg.fidb_java_dir.as_ref().map(path_display),
         fidb_java_present: cfg.fidb_java_dir.as_ref().is_some_and(|p| p.exists()),
         die_dir: cfg.die_dir.as_ref().map(path_display),
         die_corpus_present,
-        patterns_dir: cfg.patterns_dir.as_ref().map(path_display),
-        patterns_present: cfg.patterns_dir.as_ref().is_some_and(|p| p.exists()),
-        die_pe_signatures_json: die_pe.as_ref().map(path_display),
+        patterns_present: patterns_dir.is_some(),
+        patterns_dir,
         die_pe_json_present: die_pe.is_some(),
-        win_api_pipe_text: win_api.as_ref().map(path_display),
+        die_pe_signatures_json: die_pe,
         win_api_pipe_text_present: win_api.is_some(),
-        generic_clib_pipe_text: clib.as_ref().map(path_display),
+        win_api_pipe_text: win_api,
         generic_clib_pipe_text_present: clib.is_some(),
-        generic_clib_64_pipe_text: clib64.as_ref().map(path_display),
+        generic_clib_pipe_text: clib,
         generic_clib_64_pipe_text_present: clib64.is_some(),
-        mac_osx_pipe_text: mac.as_ref().map(path_display),
+        generic_clib_64_pipe_text: clib64,
         mac_osx_pipe_text_present: mac.is_some(),
+        mac_osx_pipe_text: mac,
     };
     let signature_paths = user_signature_dirs()
         .into_iter()
@@ -599,6 +640,118 @@ mod resource_bundle_tests {
         assert_eq!(cfg.signatures_base.as_ref(), Some(&sig));
 
         set_cli_resource_bundle_root(None);
+    }
+
+    #[test]
+    fn a_kind_the_bundle_lacks_does_not_come_from_the_working_directory() {
+        let _guard = DETECT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        // A bundle with typeinfo only, and a working directory that looks like
+        // a checkout: `utils/signatures/{fid,die,patterns}` and a bare
+        // `signatures/fid/`, as could sit beside a sample being analysed.
+        let bundle = fission_util::tempdir::tempdir().unwrap();
+        fs::create_dir_all(bundle.path().join("signatures/typeinfo/win32")).unwrap();
+        let cwd = fission_util::tempdir::tempdir().unwrap();
+        for kind in ["fid", "die", "patterns", "typeinfo/win32"] {
+            let dir = cwd.path().join("utils/signatures").join(kind);
+            fs::create_dir_all(&dir).unwrap();
+        }
+        fs::create_dir_all(cwd.path().join("signatures/fid")).unwrap();
+        // Pattern files planted where the old search lists looked.
+        for dir in [
+            "utils/signatures/patterns/ghidra",
+            "signatures/patterns/ghidra",
+        ] {
+            let dir = cwd.path().join(dir);
+            fs::create_dir_all(&dir).unwrap();
+            touch(&dir, &["ARM_LE_patterns.xml"]);
+        }
+        touch(
+            &cwd.path().join("utils/signatures/fid"),
+            &[
+                "planted.fn.fpk",
+                "fid_vs2019_x64.fidbf",
+                "fid_vs2019_x86.fidbf",
+            ],
+        );
+        touch(
+            &cwd.path().join("utils/signatures/die"),
+            &["pe_signatures.json"],
+        );
+        touch(
+            &cwd.path().join("utils/signatures/typeinfo/win32"),
+            &["windows_vs12_64.gdt"],
+        );
+
+        let previous = std::env::current_dir().unwrap();
+        set_cli_resource_bundle_root(Some(bundle.path().to_path_buf()));
+        std::env::set_current_dir(cwd.path()).unwrap();
+        let cfg = PathConfig::detect();
+        // Resolved while the planted directory is still the working directory.
+        let pattern = crate::resources::ResourceProvider::from_paths(cfg.clone())
+            .pattern_file("ghidra/ARM_LE_patterns.xml");
+        std::env::set_current_dir(previous).unwrap();
+        set_cli_resource_bundle_root(None);
+
+        assert_eq!(
+            cfg.signatures_base,
+            Some(bundle.path().join("signatures")),
+            "the explicit bundle resolves"
+        );
+        assert!(
+            matches!(
+                pattern,
+                Some(crate::resources::ResourceFile::Embedded { .. })
+            ),
+            "a bundle without patterns falls back to the binary, not the cwd: {pattern:?}"
+        );
+        // FID may legitimately come from an installed per-user bundle on the
+        // machine running this test (scripts/install-resources.sh); what must
+        // never happen is a path taken from the working directory.
+        let from_cwd = |p: &Path| !p.is_absolute() || p.starts_with(cwd.path());
+        assert!(
+            !cfg.fid_dir.as_deref().is_some_and(from_cwd),
+            "{:?}",
+            cfg.fid_dir
+        );
+        assert_eq!(cfg.die_dir, None);
+        assert_eq!(cfg.patterns_dir, None);
+        assert!(
+            !cfg.get_fid_path(true, Some("windows"))
+                .as_deref()
+                .is_some_and(from_cwd)
+        );
+        assert_eq!(cfg.find_fid_file("fid_vs2019_x64.fidbf"), None);
+        assert_eq!(cfg.get_die_signatures_path(), None);
+        assert!(
+            !cfg.all_fid_database_paths().iter().any(|p| from_cwd(p)),
+            "{:?}",
+            cfg.all_fid_database_paths()
+        );
+    }
+
+    #[test]
+    fn a_release_bundle_without_signatures_is_found_by_its_manifest() {
+        let _guard = DETECT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        // The ADR 0022 archive layout: no signatures/, they are compiled in.
+        let bundle = fission_util::tempdir::tempdir().unwrap();
+        fs::create_dir_all(bundle.path().join("sleigh-specs")).unwrap();
+        fs::create_dir_all(bundle.path().join("ghidra-data")).unwrap();
+        set_cli_resource_bundle_root(Some(bundle.path().to_path_buf()));
+        let without_manifest = resolved_bundle_root();
+        fs::write(
+            bundle
+                .path()
+                .join(crate::core::resource_manifest::RESOURCE_MANIFEST_FILE),
+            b"{}",
+        )
+        .unwrap();
+        let with_manifest = resolved_bundle_root();
+        set_cli_resource_bundle_root(None);
+
+        // Negative control: the same directory without a manifest is not a
+        // bundle, so whatever resolved is not it.
+        assert_ne!(without_manifest.as_deref(), Some(bundle.path()));
+        assert_eq!(with_manifest.as_deref(), Some(bundle.path()));
     }
 
     #[test]

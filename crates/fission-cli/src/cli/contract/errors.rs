@@ -123,6 +123,12 @@ pub const ERROR_CODES: &[CodeInfo] = &[
         summary: "The requested name stands for several function addresses; pass --addr.",
     },
     CodeInfo {
+        code: "address_unmapped",
+        kind: ErrorKind::Input,
+        retryable: false,
+        summary: "The requested address has no stored bytes in any mapped section.",
+    },
+    CodeInfo {
         code: "quality_budget_exceeded",
         kind: ErrorKind::Failed,
         retryable: false,
@@ -172,6 +178,20 @@ impl std::fmt::Display for QualityBudgetExceeded {
 impl std::error::Error for QualityBudgetExceeded {}
 
 /// A `--name` selector that did not resolve to exactly one function.
+/// An address that no mapped section stores bytes for. Carried inside the
+/// `io::Error` a byte-reading command returns, so it classifies as
+/// `address_unmapped` instead of `unclassified`.
+#[derive(Debug)]
+pub(crate) struct AddressUnmapped(pub String);
+
+impl std::fmt::Display for AddressUnmapped {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for AddressUnmapped {}
+
 #[derive(Debug)]
 pub(crate) struct FunctionSelectorError(pub crate::cli::oneshot::NameLookupError);
 
@@ -190,10 +210,21 @@ impl std::error::Error for FunctionSelectorError {}
 /// unrecognised maps to `unclassified` rather than guessing.
 pub fn classify_error(error: &anyhow::Error) -> &'static str {
     for cause in error.chain() {
-        if let Some(io) = cause.downcast_ref::<std::io::Error>()
-            && io.kind() == std::io::ErrorKind::NotFound
-        {
-            return "input_not_found";
+        if let Some(io) = cause.downcast_ref::<std::io::Error>() {
+            if io.kind() == std::io::ErrorKind::NotFound {
+                return "input_not_found";
+            }
+            // `io::Error::source` skips the wrapped error itself, so the
+            // chain never yields it; look inside explicitly.
+            if io
+                .get_ref()
+                .is_some_and(|inner| inner.downcast_ref::<AddressUnmapped>().is_some())
+            {
+                return "address_unmapped";
+            }
+        }
+        if cause.downcast_ref::<AddressUnmapped>().is_some() {
+            return "address_unmapped";
         }
     }
     if let Some(selector) = error
@@ -360,5 +391,31 @@ mod tests {
             anyhow::Error::new(QualityBudgetExceeded("HLE quality budget exceeded".into()))
                 .context("span trace:\n  0: run");
         assert_eq!(classify_error(&budget), "quality_budget_exceeded");
+    }
+
+    /// `hex` returns the unmapped address as an `io::Error` carrying
+    /// `AddressUnmapped`; the code must survive that wrapping and an
+    /// `anyhow` context on top of it.
+    #[test]
+    fn an_unmapped_address_inside_an_io_error_has_its_own_code() {
+        let io = std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            AddressUnmapped("0x1 is not inside any mapped section".into()),
+        );
+        let error = anyhow::Error::new(io).context("span trace:\n  0: run");
+        assert_eq!(classify_error(&error), "address_unmapped");
+
+        let bare = anyhow::Error::new(AddressUnmapped("0x1".into()));
+        assert_eq!(classify_error(&bare), "address_unmapped");
+
+        let other = anyhow::Error::new(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "something else",
+        ));
+        assert_eq!(classify_error(&other), "unclassified");
+        assert_eq!(
+            lookup("address_unmapped").expect("registered").kind,
+            ErrorKind::Input
+        );
     }
 }

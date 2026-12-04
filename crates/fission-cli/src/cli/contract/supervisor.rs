@@ -299,9 +299,27 @@ fn batch_counts(data: &Value) -> Option<(usize, usize)> {
     Some((rows.len(), failed))
 }
 
+/// Warnings a command put in its own output (`data.warnings`, each
+/// `{code, message}`), for the envelope's `warnings`. A reader that checks
+/// only the envelope still learns that a verdict may be wrong.
+fn data_warnings(data: &Value) -> Vec<Value> {
+    let Some(items) = data.get("warnings").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    items
+        .iter()
+        .filter_map(|item| {
+            let code = item.get("code").and_then(Value::as_str)?;
+            let message = item.get("message").and_then(Value::as_str)?;
+            Some(json!({ "code": code, "message": message }))
+        })
+        .collect()
+}
+
 fn succeed(command: &str, data: Value, fail_on_partial: bool, start: Instant) -> i32 {
     let counts = batch_counts(&data);
     let mut map = base(command, true, start);
+    map.insert("warnings".into(), Value::Array(data_warnings(&data)));
     map.insert("schema_version".into(), json!(1));
     if let Some((total, failed)) = counts {
         map.insert(
@@ -522,6 +540,24 @@ mod tests {
         let data = json!([{ "name": "a" }, { "name": "b" }]);
         assert_eq!(batch_counts(&data), None);
         assert_eq!(batch_counts(&json!({ "name": "a" })), None);
+    }
+
+    #[test]
+    fn data_warnings_reach_the_envelope_and_malformed_ones_do_not() {
+        let data = json!({
+            "exit_code": 0,
+            "warnings": [
+                { "code": "hle_miss", "message": "memcmp x1" },
+                { "code": "no_message" },
+                "not an object"
+            ]
+        });
+        assert_eq!(
+            data_warnings(&data),
+            vec![json!({ "code": "hle_miss", "message": "memcmp x1" })]
+        );
+        assert!(data_warnings(&json!({ "exit_code": 0 })).is_empty());
+        assert!(data_warnings(&json!([{ "warnings": [] }])).is_empty());
     }
 
     #[test]

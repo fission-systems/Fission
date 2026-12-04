@@ -80,6 +80,7 @@ pub(super) fn fold_if_else_pure_same_var_assign(stmts: &mut Vec<HirStmt>) -> boo
             cond,
             then_body,
             else_body,
+            ..
         } = stmt
         else {
             continue;
@@ -108,6 +109,7 @@ pub(super) fn fold_if_else_pure_same_var_assign(stmts: &mut Vec<HirStmt>) -> boo
         }
         let ty = expr_result_type(then_rhs);
         *stmt = HirStmt::Assign {
+            origin: Default::default(),
             lhs: HirLValue::Var(then_name.to_string()),
             rhs: HirExpr::Select {
                 cond: Box::new(cond.clone()),
@@ -159,6 +161,7 @@ pub(super) fn fold_if_return_fallthrough_return(
             cond,
             then_body,
             else_body,
+            ..
         } = &stmts[i]
         else {
             i += 1;
@@ -195,7 +198,7 @@ pub(super) fn fold_if_return_fallthrough_return(
             i += 1;
             continue;
         }
-        let Some(HirStmt::Return(Some(else_ret))) = stmts.get(j) else {
+        let Some(HirStmt::Return(Some(else_ret), _)) = stmts.get(j) else {
             i += 1;
             continue;
         };
@@ -212,7 +215,7 @@ pub(super) fn fold_if_return_fallthrough_return(
         };
         // Drop labels between if and fallthrough return, then replace both.
         stmts.drain(i..=j);
-        stmts.insert(i, HirStmt::Return(Some(select)));
+        stmts.insert(i, HirStmt::Return(Some(select), Default::default()));
         changed = true;
         // Stay at i to allow chained folds on the new return.
         i += 1;
@@ -255,6 +258,8 @@ pub(super) fn fold_seed_if_overwrite_assign(stmts: &mut Vec<HirStmt>) -> bool {
         let HirStmt::Assign {
             lhs: HirLValue::Var(seed_name),
             rhs: seed_rhs,
+            origin,
+            ..
         } = &stmts[i]
         else {
             i += 1;
@@ -266,12 +271,14 @@ pub(super) fn fold_seed_if_overwrite_assign(stmts: &mut Vec<HirStmt>) -> bool {
         }
         let seed_name = seed_name.clone();
         let seed_rhs = seed_rhs.clone();
+        let origin = *origin;
 
         let j = i + 1;
         let Some(HirStmt::If {
             cond,
             then_body,
             else_body,
+            ..
         }) = stmts.get(j)
         else {
             i += 1;
@@ -322,6 +329,7 @@ pub(super) fn fold_seed_if_overwrite_assign(stmts: &mut Vec<HirStmt>) -> bool {
         stmts.insert(
             i,
             HirStmt::Assign {
+                origin,
                 lhs: HirLValue::Var(seed_name),
                 rhs: select,
             },
@@ -382,6 +390,7 @@ pub(super) fn fold_empty_then_invert_else(stmts: &mut Vec<HirStmt>) -> bool {
                 cond,
                 then_body,
                 else_body,
+                ..
             } => {
                 changed |= fold_empty_then_invert_else(then_body);
                 changed |= fold_empty_then_invert_else(else_body);

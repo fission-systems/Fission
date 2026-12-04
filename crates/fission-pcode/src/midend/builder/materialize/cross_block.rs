@@ -1340,6 +1340,7 @@ impl<'a> PreviewBuilder<'a> {
                 .materialization
                 .replacement_plan_merge_binding_count += 1;
             stmts.push(PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var(binding.name),
                 rhs: select_rhs.unwrap_or_else(|| PreHirExpr::Call {
                     origin: None,
@@ -1445,6 +1446,9 @@ impl<'a> PreviewBuilder<'a> {
         let mut predecessor_blocks = Vec::with_capacity(phi.operands.len());
         let mut incoming_by_pred = HashMap::default();
         for operand in &phi.operands {
+            if operand.predecessor == fission_midend_core::ir::SSA_ENTRY_PREDECESSOR {
+                return None;
+            }
             let pred_addr = self
                 .pcode
                 .blocks

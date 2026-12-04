@@ -10,25 +10,33 @@ fn int_ty(bits: u32, signed: bool) -> NirType {
 fn batched_use_counts_match_per_variable_counts_in_nested_statements() {
     let ty = int_ty(32, true);
     let stmts = [HirStmt::For {
+        origin: Default::default(),
         init: Some(Box::new(HirStmt::Assign {
+            origin: Default::default(),
             lhs: HirLValue::Var("index".into()),
             rhs: HirExpr::Const(0, ty.clone()),
         })),
         cond: Some(HirExpr::Var("more".into())),
         update: Some(Box::new(HirStmt::Assign {
+            origin: Default::default(),
             lhs: HirLValue::Var("index".into()),
             rhs: HirExpr::Var("index".into()),
         })),
         body: vec![HirStmt::If {
+            origin: Default::default(),
             cond: HirExpr::Var("more".into()),
             then_body: vec![HirStmt::Assign {
+                origin: Default::default(),
                 lhs: HirLValue::Deref {
                     ptr: Box::new(HirExpr::Var("destination".into())),
                     ty,
                 },
                 rhs: HirExpr::AddressOfLocal("local".into()),
             }],
-            else_body: vec![HirStmt::Return(Some(HirExpr::Var("index".into())))],
+            else_body: vec![HirStmt::Return(
+                Some(HirExpr::Var("index".into())),
+                Default::default(),
+            )],
         }],
     }];
     let mut uses = HashMap::new();
@@ -72,6 +80,7 @@ fn return_folds_keep_a_store_to_a_global() {
     let ty = int_ty(32, true);
     let body = vec![
         HirStmt::Assign {
+            origin: Default::default(),
             lhs: HirLValue::Var("g".into()),
             rhs: HirExpr::Binary {
                 op: HirBinaryOp::Sub,
@@ -80,7 +89,7 @@ fn return_folds_keep_a_store_to_a_global() {
                 ty: ty.clone(),
             },
         },
-        HirStmt::Return(Some(HirExpr::Var("g".into()))),
+        HirStmt::Return(Some(HirExpr::Var("g".into())), Default::default()),
     ];
     let globals: HashSet<String> = ["g".to_string()].into_iter().collect();
     let mut collapsed = body.clone();
@@ -116,10 +125,11 @@ fn hir_presentation_keeps_a_write_to_a_stack_slot_nothing_reads_by_name() {
         return_type: int_ty(32, true),
         body: vec![
             HirStmt::Assign {
+                origin: Default::default(),
                 lhs: HirLValue::Var("local_2".into()),
                 rhs: HirExpr::Const(111, int_ty(32, true)),
             },
-            HirStmt::Return(Some(HirExpr::Var("x".into()))),
+            HirStmt::Return(Some(HirExpr::Var("x".into())), Default::default()),
         ],
         ..Default::default()
     };
@@ -149,14 +159,16 @@ fn hir_presentation_keeps_a_write_to_a_global_nothing_reads() {
         return_type: int_ty(32, true),
         body: vec![
             HirStmt::Assign {
+                origin: Default::default(),
                 lhs: HirLValue::Var("max_flush_loops".into()),
                 rhs: HirExpr::Var("x".into()),
             },
             HirStmt::Assign {
+                origin: Default::default(),
                 lhs: HirLValue::Var("dead_local".into()),
                 rhs: HirExpr::Var("x".into()),
             },
-            HirStmt::Return(Some(HirExpr::Var("x".into()))),
+            HirStmt::Return(Some(HirExpr::Var("x".into())), Default::default()),
         ],
         ..Default::default()
     };
@@ -193,7 +205,10 @@ fn hir_presentation_drops_unused_home_local() {
             local("x"),
         ],
         return_type: int_ty(32, true),
-        body: vec![HirStmt::Return(Some(HirExpr::Var("x".into())))],
+        body: vec![HirStmt::Return(
+            Some(HirExpr::Var("x".into())),
+            Default::default(),
+        )],
         ..Default::default()
     };
     apply_hir_presentation(&mut func);
@@ -217,7 +232,9 @@ fn hir_presentation_keeps_local_referenced_only_in_dowhile_condition() {
         locals: vec![local("guard"), local("cursor")],
         return_type: int_ty(32, true),
         body: vec![HirStmt::DoWhile {
+            origin: Default::default(),
             body: vec![HirStmt::Assign {
+                origin: Default::default(),
                 lhs: HirLValue::Var("cursor".into()),
                 rhs: HirExpr::Binary {
                     op: fission_midend_core::ir::HirBinaryOp::Add,
@@ -255,6 +272,7 @@ fn hir_presentation_keeps_snapshot_used_after_loop_cursor_update() {
         return_type: int_ty(32, true),
         body: vec![
             HirStmt::Assign {
+                origin: Default::default(),
                 lhs: HirLValue::Var("end".into()),
                 rhs: HirExpr::Binary {
                     op: HirBinaryOp::Add,
@@ -264,7 +282,9 @@ fn hir_presentation_keeps_snapshot_used_after_loop_cursor_update() {
                 },
             },
             HirStmt::DoWhile {
+                origin: Default::default(),
                 body: vec![HirStmt::Assign {
+                    origin: Default::default(),
                     lhs: HirLValue::Var("data".into()),
                     rhs: HirExpr::Binary {
                         op: HirBinaryOp::Add,
@@ -280,7 +300,7 @@ fn hir_presentation_keeps_snapshot_used_after_loop_cursor_update() {
                     ty: NirType::Bool,
                 },
             },
-            HirStmt::Return(Some(HirExpr::Var("data".into()))),
+            HirStmt::Return(Some(HirExpr::Var("data".into())), Default::default()),
         ],
         ..Default::default()
     };
@@ -327,18 +347,22 @@ fn hir_presentation_folds_add_ints_param_home_and_temp() {
         return_type: int_ty(32, true),
         body: vec![
             HirStmt::Assign {
+                origin: Default::default(),
                 lhs: HirLValue::Var("param_10".into()),
                 rhs: HirExpr::Var("param_1".into()),
             },
             HirStmt::Assign {
+                origin: Default::default(),
                 lhs: HirLValue::Var("param_18".into()),
                 rhs: HirExpr::Var("param_2".into()),
             },
             HirStmt::Assign {
+                origin: Default::default(),
                 lhs: HirLValue::Var("uVar6".into()),
                 rhs: HirExpr::Var("param_18".into()),
             },
             HirStmt::Assign {
+                origin: Default::default(),
                 lhs: HirLValue::Var("uVar6".into()),
                 rhs: HirExpr::Binary {
                     op: HirBinaryOp::Add,
@@ -347,7 +371,7 @@ fn hir_presentation_folds_add_ints_param_home_and_temp() {
                     ty: int_ty(32, true),
                 },
             },
-            HirStmt::Return(Some(HirExpr::Var("uVar6".into()))),
+            HirStmt::Return(Some(HirExpr::Var("uVar6".into())), Default::default()),
         ],
         ..Default::default()
     };
@@ -391,12 +415,15 @@ fn hir_presentation_folds_add_ints_param_home_and_temp() {
     );
     assert_eq!(func.body.len(), 1);
     match &func.body[0] {
-        HirStmt::Return(Some(HirExpr::Binary {
-            op: HirBinaryOp::Add,
-            lhs,
-            rhs,
-            ..
-        })) => {
+        HirStmt::Return(
+            Some(HirExpr::Binary {
+                op: HirBinaryOp::Add,
+                lhs,
+                rhs,
+                ..
+            }),
+            _,
+        ) => {
             let names = match (lhs.as_ref(), rhs.as_ref()) {
                 (HirExpr::Var(a), HirExpr::Var(b)) => (a.as_str(), b.as_str()),
                 other => panic!("expected var+var, got {other:?}"),
@@ -421,10 +448,12 @@ fn hir_presentation_keeps_mutated_param_home() {
         return_type: int_ty(32, true),
         body: vec![
             HirStmt::Assign {
+                origin: Default::default(),
                 lhs: HirLValue::Var("param_10".into()),
                 rhs: HirExpr::Var("param_1".into()),
             },
             HirStmt::Assign {
+                origin: Default::default(),
                 lhs: HirLValue::Var("param_10".into()),
                 rhs: HirExpr::Binary {
                     op: HirBinaryOp::Shr,
@@ -433,7 +462,7 @@ fn hir_presentation_keeps_mutated_param_home() {
                     ty: int_ty(32, true),
                 },
             },
-            HirStmt::Return(Some(HirExpr::Var("param_10".into()))),
+            HirStmt::Return(Some(HirExpr::Var("param_10".into())), Default::default()),
         ],
         ..Default::default()
     };
@@ -450,7 +479,7 @@ fn hir_presentation_keeps_mutated_param_home() {
     assert!(
         !matches!(
             func.body.as_slice(),
-            [HirStmt::Return(Some(HirExpr::Var(n)))] if n == "param_1"
+            [HirStmt::Return(Some(HirExpr::Var(n)), _)] if n == "param_1"
         ),
         "must not drop the shift: {code}"
     );
@@ -466,6 +495,7 @@ fn hir_presentation_keeps_saved_call_result_across_redef() {
         return_type: int_ty(32, true),
         body: vec![
             HirStmt::Assign {
+                origin: Default::default(),
                 lhs: HirLValue::Var("rax".into()),
                 rhs: HirExpr::Call {
                     origin: None,
@@ -475,10 +505,12 @@ fn hir_presentation_keeps_saved_call_result_across_redef() {
                 },
             },
             HirStmt::Assign {
+                origin: Default::default(),
                 lhs: HirLValue::Var("rbx".into()),
                 rhs: HirExpr::Var("rax".into()),
             },
             HirStmt::Assign {
+                origin: Default::default(),
                 lhs: HirLValue::Var("rax".into()),
                 rhs: HirExpr::Call {
                     origin: None,
@@ -488,6 +520,7 @@ fn hir_presentation_keeps_saved_call_result_across_redef() {
                 },
             },
             HirStmt::Assign {
+                origin: Default::default(),
                 lhs: HirLValue::Var("rax".into()),
                 rhs: HirExpr::Binary {
                     op: HirBinaryOp::Add,
@@ -496,7 +529,7 @@ fn hir_presentation_keeps_saved_call_result_across_redef() {
                     ty: int_ty(32, true),
                 },
             },
-            HirStmt::Return(Some(HirExpr::Var("rax".into()))),
+            HirStmt::Return(Some(HirExpr::Var("rax".into())), Default::default()),
         ],
         ..Default::default()
     };
@@ -536,45 +569,53 @@ fn hir_presentation_recovers_clamp_goto_diamond() {
         return_type: int_ty(32, true),
         body: vec![
             HirStmt::Assign {
+                origin: Default::default(),
                 lhs: HirLValue::Var("param_10".into()),
                 rhs: HirExpr::Var("param_1".into()),
             },
             HirStmt::Assign {
+                origin: Default::default(),
                 lhs: HirLValue::Var("param_18".into()),
                 rhs: HirExpr::Var("param_2".into()),
             },
             HirStmt::Assign {
+                origin: Default::default(),
                 lhs: HirLValue::Var("param_20".into()),
                 rhs: HirExpr::Var("param_3".into()),
             },
             HirStmt::If {
+                origin: Default::default(),
                 cond: le("param_18", "param_10"),
                 then_body: vec![HirStmt::Goto("L1".into())],
                 else_body: vec![],
             },
             HirStmt::Assign {
+                origin: Default::default(),
                 lhs: HirLValue::Var("rax".into()),
                 rhs: HirExpr::Var("param_18".into()),
             },
             HirStmt::Goto("Lret".into()),
             HirStmt::Label("L1".into()),
             HirStmt::If {
+                origin: Default::default(),
                 cond: le("param_10", "param_20"),
                 then_body: vec![HirStmt::Goto("L2".into())],
                 else_body: vec![],
             },
             HirStmt::Assign {
+                origin: Default::default(),
                 lhs: HirLValue::Var("rax".into()),
                 rhs: HirExpr::Var("param_20".into()),
             },
             HirStmt::Goto("Lret".into()),
             HirStmt::Label("L2".into()),
             HirStmt::Assign {
+                origin: Default::default(),
                 lhs: HirLValue::Var("rax".into()),
                 rhs: HirExpr::Var("param_10".into()),
             },
             HirStmt::Label("Lret".into()),
-            HirStmt::Return(Some(HirExpr::Var("rax".into()))),
+            HirStmt::Return(Some(HirExpr::Var("rax".into())), Default::default()),
         ],
         ..Default::default()
     };
@@ -633,21 +674,24 @@ fn hir_presentation_keeps_goto_target_after_unconditional_return() {
         return_type: int_ty(32, true),
         body: vec![
             HirStmt::If {
+                origin: Default::default(),
                 cond: le("param_1", "param_1"),
                 then_body: vec![HirStmt::Goto("L1".into())],
                 else_body: vec![],
             },
             HirStmt::Assign {
+                origin: Default::default(),
                 lhs: HirLValue::Var("x".into()),
                 rhs: HirExpr::Const(1, int_ty(32, true)),
             },
-            HirStmt::Return(Some(HirExpr::Var("x".into()))),
+            HirStmt::Return(Some(HirExpr::Var("x".into())), Default::default()),
             HirStmt::Label("L1".into()),
             HirStmt::Assign {
+                origin: Default::default(),
                 lhs: HirLValue::Var("y".into()),
                 rhs: HirExpr::Const(2, int_ty(32, true)),
             },
-            HirStmt::Return(Some(HirExpr::Var("y".into()))),
+            HirStmt::Return(Some(HirExpr::Var("y".into())), Default::default()),
         ],
         ..Default::default()
     };
@@ -677,18 +721,23 @@ fn hir_presentation_keeps_nested_goto_target_after_unconditional_return() {
         return_type: int_ty(32, true),
         body: vec![
             HirStmt::If {
+                origin: Default::default(),
                 cond: le("param_1", "param_1"),
                 then_body: vec![HirStmt::Goto("L1".into())],
                 else_body: vec![],
             },
-            HirStmt::Return(Some(HirExpr::Const(1, int_ty(32, true)))),
+            HirStmt::Return(
+                Some(HirExpr::Const(1, int_ty(32, true))),
+                Default::default(),
+            ),
             HirStmt::Block(vec![
                 HirStmt::Label("L1".into()),
                 HirStmt::Assign {
+                    origin: Default::default(),
                     lhs: HirLValue::Var("x".into()),
                     rhs: HirExpr::Const(2, int_ty(32, true)),
                 },
-                HirStmt::Return(Some(HirExpr::Var("x".into()))),
+                HirStmt::Return(Some(HirExpr::Var("x".into())), Default::default()),
             ]),
         ],
         ..Default::default()
@@ -705,6 +754,7 @@ fn hir_presentation_keeps_nested_goto_target_after_unconditional_return() {
 #[test]
 fn hir_presentation_keeps_cross_scope_target_during_local_if_recovery() {
     let cond = || HirStmt::If {
+        origin: Default::default(),
         cond: le("param_1", "param_1"),
         then_body: vec![HirStmt::Goto("L1".into())],
         else_body: vec![],
@@ -718,13 +768,17 @@ fn hir_presentation_keeps_cross_scope_target_during_local_if_recovery() {
             cond(),
             HirStmt::Block(vec![
                 cond(),
-                HirStmt::Return(Some(HirExpr::Const(1, int_ty(32, true)))),
+                HirStmt::Return(
+                    Some(HirExpr::Const(1, int_ty(32, true))),
+                    Default::default(),
+                ),
                 HirStmt::Label("L1".into()),
                 HirStmt::Assign {
+                    origin: Default::default(),
                     lhs: HirLValue::Var("x".into()),
                     rhs: HirExpr::Const(2, int_ty(32, true)),
                 },
-                HirStmt::Return(Some(HirExpr::Var("x".into()))),
+                HirStmt::Return(Some(HirExpr::Var("x".into())), Default::default()),
             ]),
         ],
         ..Default::default()
@@ -764,20 +818,24 @@ fn hir_presentation_recovers_count_bits_while_loop() {
         return_type: int_ty(32, true),
         body: vec![
             HirStmt::Assign {
+                origin: Default::default(),
                 lhs: HirLValue::Var("param_10".into()),
                 rhs: HirExpr::Var("param_1".into()),
             },
             HirStmt::Assign {
+                origin: Default::default(),
                 lhs: HirLValue::Var("local_4".into()),
                 rhs: HirExpr::Const(0, int_ty(32, true)),
             },
             HirStmt::Goto("Lcond".into()),
             HirStmt::Label("Lbody".into()),
             HirStmt::Assign {
+                origin: Default::default(),
                 lhs: HirLValue::Var("uVar7".into()),
                 rhs: HirExpr::Var("param_10".into()),
             },
             HirStmt::Assign {
+                origin: Default::default(),
                 lhs: HirLValue::Var("uVar7".into()),
                 rhs: HirExpr::Binary {
                     op: HirBinaryOp::And,
@@ -787,6 +845,7 @@ fn hir_presentation_recovers_count_bits_while_loop() {
                 },
             },
             HirStmt::Assign {
+                origin: Default::default(),
                 lhs: HirLValue::Var("local_4".into()),
                 rhs: HirExpr::Binary {
                     op: HirBinaryOp::Add,
@@ -796,6 +855,7 @@ fn hir_presentation_recovers_count_bits_while_loop() {
                 },
             },
             HirStmt::Assign {
+                origin: Default::default(),
                 lhs: HirLValue::Var("param_10".into()),
                 rhs: HirExpr::Binary {
                     op: HirBinaryOp::Shr,
@@ -806,11 +866,12 @@ fn hir_presentation_recovers_count_bits_while_loop() {
             },
             HirStmt::Label("Lcond".into()),
             HirStmt::If {
+                origin: Default::default(),
                 cond: HirExpr::Var("param_10".into()),
                 then_body: vec![HirStmt::Goto("Lbody".into())],
                 else_body: vec![],
             },
-            HirStmt::Return(Some(HirExpr::Var("local_4".into()))),
+            HirStmt::Return(Some(HirExpr::Var("local_4".into())), Default::default()),
         ],
         ..Default::default()
     };
@@ -868,17 +929,21 @@ fn hir_presentation_folds_while_true_break_guard() {
         return_type: int_ty(32, true),
         body: vec![
             HirStmt::Assign {
+                origin: Default::default(),
                 lhs: HirLValue::Var("param_10".into()),
                 rhs: HirExpr::Var("param_1".into()),
             },
             HirStmt::Assign {
+                origin: Default::default(),
                 lhs: HirLValue::Var("local_4".into()),
                 rhs: HirExpr::Const(0, int_ty(32, true)),
             },
             HirStmt::While {
+                origin: Default::default(),
                 cond: HirExpr::Const(1, int_ty(32, false)),
                 body: vec![
                     HirStmt::If {
+                        origin: Default::default(),
                         cond: HirExpr::Unary {
                             op: HirUnaryOp::Not,
                             expr: Box::new(HirExpr::Var("param_10".into())),
@@ -888,6 +953,7 @@ fn hir_presentation_folds_while_true_break_guard() {
                         else_body: vec![],
                     },
                     HirStmt::Assign {
+                        origin: Default::default(),
                         lhs: HirLValue::Var("local_4".into()),
                         rhs: HirExpr::Binary {
                             op: HirBinaryOp::Add,
@@ -902,6 +968,7 @@ fn hir_presentation_folds_while_true_break_guard() {
                         },
                     },
                     HirStmt::Assign {
+                        origin: Default::default(),
                         lhs: HirLValue::Var("param_10".into()),
                         rhs: HirExpr::Binary {
                             op: HirBinaryOp::Shr,
@@ -912,7 +979,7 @@ fn hir_presentation_folds_while_true_break_guard() {
                     },
                 ],
             },
-            HirStmt::Return(Some(HirExpr::Var("local_4".into()))),
+            HirStmt::Return(Some(HirExpr::Var("local_4".into())), Default::default()),
         ],
         ..Default::default()
     };
@@ -959,6 +1026,7 @@ fn hir_presentation_folds_nullcheck_select_return_join() {
         return_type: int_ty(64, false),
         body: vec![
             HirStmt::Assign {
+                origin: Default::default(),
                 lhs: HirLValue::Var("rax".into()),
                 rhs: HirExpr::Select {
                     cond: Box::new(HirExpr::Unary {
@@ -976,21 +1044,24 @@ fn hir_presentation_folds_nullcheck_select_return_join() {
                     ty: int_ty(64, false),
                 },
             },
-            HirStmt::Return(Some(HirExpr::Select {
-                cond: Box::new(HirExpr::Unary {
-                    op: HirUnaryOp::Not,
-                    expr: Box::new(HirExpr::Binary {
-                        op: HirBinaryOp::Eq,
-                        lhs: Box::new(HirExpr::Var("param_1".into())),
-                        rhs: Box::new(HirExpr::Const(0, int_ty(64, false))),
+            HirStmt::Return(
+                Some(HirExpr::Select {
+                    cond: Box::new(HirExpr::Unary {
+                        op: HirUnaryOp::Not,
+                        expr: Box::new(HirExpr::Binary {
+                            op: HirBinaryOp::Eq,
+                            lhs: Box::new(HirExpr::Var("param_1".into())),
+                            rhs: Box::new(HirExpr::Const(0, int_ty(64, false))),
+                            ty: NirType::Bool,
+                        }),
                         ty: NirType::Bool,
                     }),
-                    ty: NirType::Bool,
+                    then_expr: Box::new(HirExpr::Var("rax".into())),
+                    else_expr: Box::new(HirExpr::Const(0, int_ty(64, false))),
+                    ty: int_ty(64, false),
                 }),
-                then_expr: Box::new(HirExpr::Var("rax".into())),
-                else_expr: Box::new(HirExpr::Const(0, int_ty(64, false))),
-                ty: int_ty(64, false),
-            })),
+                Default::default(),
+            ),
         ],
         ..Default::default()
     };
@@ -1017,6 +1088,7 @@ fn hir_presentation_drops_dead_flag_and_popcount_noise() {
         body: vec![
             // Dead parity chain (never read).
             HirStmt::Assign {
+                origin: Default::default(),
                 lhs: HirLValue::Var("uVar1".into()),
                 rhs: HirExpr::Binary {
                     op: HirBinaryOp::And,
@@ -1026,6 +1098,7 @@ fn hir_presentation_drops_dead_flag_and_popcount_noise() {
                 },
             },
             HirStmt::Assign {
+                origin: Default::default(),
                 lhs: HirLValue::Var("xVar2".into()),
                 rhs: HirExpr::Call {
                     origin: None,
@@ -1036,6 +1109,7 @@ fn hir_presentation_drops_dead_flag_and_popcount_noise() {
             },
             // Live flag used once in return — should inline.
             HirStmt::Assign {
+                origin: Default::default(),
                 lhs: HirLValue::Var("zf".into()),
                 rhs: HirExpr::Binary {
                     op: HirBinaryOp::Eq,
@@ -1045,6 +1119,7 @@ fn hir_presentation_drops_dead_flag_and_popcount_noise() {
                 },
             },
             HirStmt::Assign {
+                origin: Default::default(),
                 lhs: HirLValue::Var("result".into()),
                 rhs: HirExpr::Select {
                     cond: Box::new(HirExpr::Unary {
@@ -1057,7 +1132,7 @@ fn hir_presentation_drops_dead_flag_and_popcount_noise() {
                     ty: int_ty(32, true),
                 },
             },
-            HirStmt::Return(Some(HirExpr::Var("result".into()))),
+            HirStmt::Return(Some(HirExpr::Var("result".into())), Default::default()),
         ],
         ..Default::default()
     };
@@ -1085,18 +1160,21 @@ fn hir_presentation_peels_identity_casts() {
         params: vec![param("param_1")],
         locals: vec![],
         return_type: int_ty(32, true),
-        body: vec![HirStmt::Return(Some(HirExpr::Cast {
-            ty: int_ty(32, true),
-            expr: Box::new(HirExpr::Cast {
+        body: vec![HirStmt::Return(
+            Some(HirExpr::Cast {
                 ty: int_ty(32, true),
-                expr: Box::new(HirExpr::Var("param_1".into())),
+                expr: Box::new(HirExpr::Cast {
+                    ty: int_ty(32, true),
+                    expr: Box::new(HirExpr::Var("param_1".into())),
+                }),
             }),
-        }))],
+            Default::default(),
+        )],
         ..Default::default()
     };
     apply_hir_presentation(&mut func);
     match &func.body[0] {
-        HirStmt::Return(Some(HirExpr::Var(n))) if n == "param_1" => {}
+        HirStmt::Return(Some(HirExpr::Var(n)), _) if n == "param_1" => {}
         other => panic!("expected return param_1 after cast peel, got {other:?}"),
     }
 }
@@ -1113,13 +1191,16 @@ fn hir_presentation_keeps_signed_lane_zero_extension() {
         name: "packed_lane".into(),
         params: vec![param("lane")],
         return_type: int_ty(64, false),
-        body: vec![HirStmt::Return(Some(HirExpr::Cast {
-            ty: int_ty(64, false),
-            expr: Box::new(HirExpr::Cast {
-                ty: int_ty(32, false),
-                expr: Box::new(signed_lane),
+        body: vec![HirStmt::Return(
+            Some(HirExpr::Cast {
+                ty: int_ty(64, false),
+                expr: Box::new(HirExpr::Cast {
+                    ty: int_ty(32, false),
+                    expr: Box::new(signed_lane),
+                }),
             }),
-        }))],
+            Default::default(),
+        )],
         ..Default::default()
     };
 
@@ -1144,13 +1225,16 @@ fn hir_presentation_keeps_a_truncation_under_a_widening_cast() {
         name: "low_byte".into(),
         params: vec![wide],
         return_type: int_ty(32, false),
-        body: vec![HirStmt::Return(Some(HirExpr::Cast {
-            ty: int_ty(32, false),
-            expr: Box::new(HirExpr::Cast {
-                ty: int_ty(8, false),
-                expr: Box::new(HirExpr::Var("wide".into())),
+        body: vec![HirStmt::Return(
+            Some(HirExpr::Cast {
+                ty: int_ty(32, false),
+                expr: Box::new(HirExpr::Cast {
+                    ty: int_ty(8, false),
+                    expr: Box::new(HirExpr::Var("wide".into())),
+                }),
             }),
-        }))],
+            Default::default(),
+        )],
         ..Default::default()
     };
 
@@ -1181,13 +1265,16 @@ fn hir_presentation_peels_a_widening_cast_over_a_narrower_unsigned_value() {
         name: "widen".into(),
         params: vec![narrow],
         return_type: int_ty(64, false),
-        body: vec![HirStmt::Return(Some(HirExpr::Cast {
-            ty: int_ty(64, false),
-            expr: Box::new(HirExpr::Cast {
-                ty: int_ty(32, false),
-                expr: Box::new(sum),
+        body: vec![HirStmt::Return(
+            Some(HirExpr::Cast {
+                ty: int_ty(64, false),
+                expr: Box::new(HirExpr::Cast {
+                    ty: int_ty(32, false),
+                    expr: Box::new(sum),
+                }),
             }),
-        }))],
+            Default::default(),
+        )],
         ..Default::default()
     };
 
@@ -1210,14 +1297,17 @@ fn hir_presentation_recovers_signum_goto_diamond() {
         return_type: int_ty(32, true),
         body: vec![
             HirStmt::Assign {
+                origin: Default::default(),
                 lhs: HirLValue::Var("param_10".into()),
                 rhs: HirExpr::Var("param_1".into()),
             },
             HirStmt::Assign {
+                origin: Default::default(),
                 lhs: HirLValue::Var("iVar4".into()),
                 rhs: HirExpr::Var("param_10".into()),
             },
             HirStmt::If {
+                origin: Default::default(),
                 cond: HirExpr::Binary {
                     op: HirBinaryOp::LogicalOr,
                     lhs: Box::new(HirExpr::Binary {
@@ -1238,12 +1328,14 @@ fn hir_presentation_recovers_signum_goto_diamond() {
                 else_body: vec![],
             },
             HirStmt::Assign {
+                origin: Default::default(),
                 lhs: HirLValue::Var("xVar9".into()),
                 rhs: HirExpr::Const(1, int_ty(32, true)),
             },
             HirStmt::Goto("Lret".into()),
             HirStmt::Label("La".into()),
             HirStmt::If {
+                origin: Default::default(),
                 cond: HirExpr::Binary {
                     op: HirBinaryOp::SLe,
                     lhs: Box::new(HirExpr::Const(0, int_ty(32, true))),
@@ -1254,17 +1346,19 @@ fn hir_presentation_recovers_signum_goto_diamond() {
                 else_body: vec![],
             },
             HirStmt::Assign {
+                origin: Default::default(),
                 lhs: HirLValue::Var("xVar9".into()),
                 rhs: HirExpr::Const(-1, int_ty(32, true)),
             },
             HirStmt::Goto("Lret".into()),
             HirStmt::Label("Lb".into()),
             HirStmt::Assign {
+                origin: Default::default(),
                 lhs: HirLValue::Var("xVar9".into()),
                 rhs: HirExpr::Const(0, int_ty(32, true)),
             },
             HirStmt::Label("Lret".into()),
-            HirStmt::Return(Some(HirExpr::Var("xVar9".into()))),
+            HirStmt::Return(Some(HirExpr::Var("xVar9".into())), Default::default()),
         ],
         ..Default::default()
     };
@@ -1301,7 +1395,7 @@ fn count_calls_in_stmts(stmts: &[HirStmt]) -> usize {
 fn count_calls_in_stmt(stmt: &HirStmt) -> usize {
     match stmt {
         HirStmt::Assign { rhs, .. } => count_calls_in_expr(rhs),
-        HirStmt::Expr(e) | HirStmt::Return(Some(e)) => count_calls_in_expr(e),
+        HirStmt::Expr(e, _) | HirStmt::Return(Some(e), _) => count_calls_in_expr(e),
         HirStmt::Block(b) | HirStmt::While { body: b, .. } | HirStmt::DoWhile { body: b, .. } => {
             count_calls_in_stmts(b)
         }
@@ -1309,6 +1403,7 @@ fn count_calls_in_stmt(stmt: &HirStmt) -> usize {
             cond,
             then_body,
             else_body,
+            ..
         } => {
             count_calls_in_expr(cond)
                 + count_calls_in_stmts(then_body)
@@ -1319,6 +1414,7 @@ fn count_calls_in_stmt(stmt: &HirStmt) -> usize {
             cond,
             update,
             body,
+            ..
         } => {
             init.as_ref().map_or(0, |s| count_calls_in_stmt(s))
                 + cond.as_ref().map_or(0, |e| count_calls_in_expr(e))
@@ -1329,6 +1425,7 @@ fn count_calls_in_stmt(stmt: &HirStmt) -> usize {
             expr,
             cases,
             default,
+            ..
         } => {
             count_calls_in_expr(expr)
                 + cases
@@ -1377,6 +1474,7 @@ fn hir_presentation_does_not_duplicate_multi_use_call() {
         return_type: int_ty(32, true),
         body: vec![
             HirStmt::Assign {
+                origin: Default::default(),
                 lhs: HirLValue::Var("x".into()),
                 rhs: HirExpr::Call {
                     origin: None,
@@ -1387,6 +1485,7 @@ fn hir_presentation_does_not_duplicate_multi_use_call() {
             },
             // Second use of x — must keep materialization (one call only).
             HirStmt::Assign {
+                origin: Default::default(),
                 lhs: HirLValue::Var("y".into()),
                 rhs: HirExpr::Binary {
                     op: HirBinaryOp::Add,
@@ -1395,12 +1494,15 @@ fn hir_presentation_does_not_duplicate_multi_use_call() {
                     ty: int_ty(32, true),
                 },
             },
-            HirStmt::Return(Some(HirExpr::Binary {
-                op: HirBinaryOp::Add,
-                lhs: Box::new(HirExpr::Var("x".into())),
-                rhs: Box::new(HirExpr::Var("y".into())),
-                ty: int_ty(32, true),
-            })),
+            HirStmt::Return(
+                Some(HirExpr::Binary {
+                    op: HirBinaryOp::Add,
+                    lhs: Box::new(HirExpr::Var("x".into())),
+                    rhs: Box::new(HirExpr::Var("y".into())),
+                    ty: int_ty(32, true),
+                }),
+                Default::default(),
+            ),
         ],
         ..Default::default()
     };
@@ -1431,6 +1533,7 @@ fn hir_presentation_collapses_single_use_call_return_without_duplicating() {
         return_type: int_ty(32, true),
         body: vec![
             HirStmt::Assign {
+                origin: Default::default(),
                 lhs: HirLValue::Var("x".into()),
                 rhs: HirExpr::Call {
                     origin: None,
@@ -1439,7 +1542,7 @@ fn hir_presentation_collapses_single_use_call_return_without_duplicating() {
                     ty: int_ty(32, true),
                 },
             },
-            HirStmt::Return(Some(HirExpr::Var("x".into()))),
+            HirStmt::Return(Some(HirExpr::Var("x".into())), Default::default()),
         ],
         ..Default::default()
     };
@@ -1461,17 +1564,20 @@ fn hir_presentation_folds_if_else_pure_assign_to_select() {
         return_type: int_ty(32, true),
         body: vec![
             HirStmt::If {
+                origin: Default::default(),
                 cond: le("param_1", "0"),
                 then_body: vec![HirStmt::Assign {
+                    origin: Default::default(),
                     lhs: HirLValue::Var("x".into()),
                     rhs: HirExpr::Const(0, int_ty(32, true)),
                 }],
                 else_body: vec![HirStmt::Assign {
+                    origin: Default::default(),
                     lhs: HirLValue::Var("x".into()),
                     rhs: HirExpr::Var("param_1".into()),
                 }],
             },
-            HirStmt::Return(Some(HirExpr::Var("x".into()))),
+            HirStmt::Return(Some(HirExpr::Var("x".into())), Default::default()),
         ],
         ..Default::default()
     };
@@ -1496,9 +1602,16 @@ fn hir_presentation_keeps_if_else_pure_returns_as_statements() {
         locals: vec![],
         return_type: int_ty(32, true),
         body: vec![HirStmt::If {
+            origin: Default::default(),
             cond: le("param_1", "0"),
-            then_body: vec![HirStmt::Return(Some(HirExpr::Const(0, int_ty(32, true))))],
-            else_body: vec![HirStmt::Return(Some(HirExpr::Var("param_1".into())))],
+            then_body: vec![HirStmt::Return(
+                Some(HirExpr::Const(0, int_ty(32, true))),
+                Default::default(),
+            )],
+            else_body: vec![HirStmt::Return(
+                Some(HirExpr::Var("param_1".into())),
+                Default::default(),
+            )],
         }],
         ..Default::default()
     };
@@ -1519,8 +1632,10 @@ fn hir_presentation_does_not_fold_effectful_if_else_assign() {
         return_type: int_ty(32, true),
         body: vec![
             HirStmt::If {
+                origin: Default::default(),
                 cond: le("param_1", "0"),
                 then_body: vec![HirStmt::Assign {
+                    origin: Default::default(),
                     lhs: HirLValue::Var("x".into()),
                     rhs: HirExpr::Call {
                         origin: None,
@@ -1530,11 +1645,12 @@ fn hir_presentation_does_not_fold_effectful_if_else_assign() {
                     },
                 }],
                 else_body: vec![HirStmt::Assign {
+                    origin: Default::default(),
                     lhs: HirLValue::Var("x".into()),
                     rhs: HirExpr::Var("param_1".into()),
                 }],
             },
-            HirStmt::Return(Some(HirExpr::Var("x".into()))),
+            HirStmt::Return(Some(HirExpr::Var("x".into())), Default::default()),
         ],
         ..Default::default()
     };
@@ -1558,14 +1674,16 @@ fn hir_presentation_strips_empty_else() {
         return_type: int_ty(32, true),
         body: vec![
             HirStmt::If {
+                origin: Default::default(),
                 cond: le("param_1", "0"),
                 then_body: vec![HirStmt::Assign {
+                    origin: Default::default(),
                     lhs: HirLValue::Var("y".into()),
                     rhs: HirExpr::Const(0, int_ty(32, true)),
                 }],
                 else_body: vec![HirStmt::Block(vec![])],
             },
-            HirStmt::Return(Some(HirExpr::Var("y".into()))),
+            HirStmt::Return(Some(HirExpr::Var("y".into())), Default::default()),
         ],
         ..Default::default()
     };
@@ -1590,11 +1708,15 @@ fn hir_presentation_keeps_if_return_fallthrough_return_as_statements() {
         return_type: int_ty(32, true),
         body: vec![
             HirStmt::If {
+                origin: Default::default(),
                 cond: le("param_1", "0"),
-                then_body: vec![HirStmt::Return(Some(HirExpr::Const(0, int_ty(32, true))))],
+                then_body: vec![HirStmt::Return(
+                    Some(HirExpr::Const(0, int_ty(32, true))),
+                    Default::default(),
+                )],
                 else_body: vec![],
             },
-            HirStmt::Return(Some(HirExpr::Var("param_1".into()))),
+            HirStmt::Return(Some(HirExpr::Var("param_1".into())), Default::default()),
         ],
         ..Default::default()
     };
@@ -1617,6 +1739,7 @@ fn hir_presentation_keeps_branch_defs_used_after_if() {
         return_type: int_ty(32, true),
         body: vec![
             HirStmt::If {
+                origin: Default::default(),
                 cond: HirExpr::Binary {
                     op: HirBinaryOp::SGt,
                     lhs: Box::new(HirExpr::Var("param_1".into())),
@@ -1624,15 +1747,17 @@ fn hir_presentation_keeps_branch_defs_used_after_if() {
                     ty: NirType::Bool,
                 },
                 then_body: vec![HirStmt::Assign {
+                    origin: Default::default(),
                     lhs: HirLValue::Var("x".into()),
                     rhs: HirExpr::Const(1, int_ty(32, true)),
                 }],
                 else_body: vec![HirStmt::Assign {
+                    origin: Default::default(),
                     lhs: HirLValue::Var("x".into()),
                     rhs: HirExpr::Const(-1, int_ty(32, true)),
                 }],
             },
-            HirStmt::Return(Some(HirExpr::Var("x".into()))),
+            HirStmt::Return(Some(HirExpr::Var("x".into())), Default::default()),
         ],
         ..Default::default()
     };
@@ -1659,6 +1784,7 @@ fn hir_presentation_signum_like_keeps_defined_return() {
         return_type: int_ty(32, true),
         body: vec![
             HirStmt::If {
+                origin: Default::default(),
                 // NIR-ish: `0 < param_1` (const-left; canonicalize may commute).
                 cond: HirExpr::Binary {
                     op: HirBinaryOp::SLt,
@@ -1667,11 +1793,13 @@ fn hir_presentation_signum_like_keeps_defined_return() {
                     ty: NirType::Bool,
                 },
                 then_body: vec![HirStmt::Assign {
+                    origin: Default::default(),
                     lhs: HirLValue::Var("xVar9".into()),
                     rhs: HirExpr::Const(1, int_ty(32, true)),
                 }],
                 else_body: vec![
                     HirStmt::Assign {
+                        origin: Default::default(),
                         lhs: HirLValue::Var("sf".into()),
                         rhs: HirExpr::Binary {
                             op: HirBinaryOp::SLt,
@@ -1681,6 +1809,7 @@ fn hir_presentation_signum_like_keeps_defined_return() {
                         },
                     },
                     HirStmt::Assign {
+                        origin: Default::default(),
                         lhs: HirLValue::Var("xVar9".into()),
                         rhs: HirExpr::Select {
                             cond: Box::new(HirExpr::Unary {
@@ -1695,7 +1824,7 @@ fn hir_presentation_signum_like_keeps_defined_return() {
                     },
                 ],
             },
-            HirStmt::Return(Some(HirExpr::Var("xVar9".into()))),
+            HirStmt::Return(Some(HirExpr::Var("xVar9".into())), Default::default()),
         ],
         ..Default::default()
     };
@@ -1720,18 +1849,21 @@ fn hir_presentation_inverts_empty_then_else() {
         return_type: int_ty(32, true),
         body: vec![
             HirStmt::Assign {
+                origin: Default::default(),
                 lhs: HirLValue::Var("x".into()),
                 rhs: HirExpr::Const(1, int_ty(32, true)),
             },
             HirStmt::If {
+                origin: Default::default(),
                 cond: le("param_1", "0"),
                 then_body: vec![],
                 else_body: vec![HirStmt::Assign {
+                    origin: Default::default(),
                     lhs: HirLValue::Var("x".into()),
                     rhs: HirExpr::Const(0, int_ty(32, true)),
                 }],
             },
-            HirStmt::Return(Some(HirExpr::Var("x".into()))),
+            HirStmt::Return(Some(HirExpr::Var("x".into())), Default::default()),
         ],
         ..Default::default()
     };
@@ -1756,14 +1888,21 @@ fn hir_presentation_canonicalizes_const_left_comparison() {
         locals: vec![],
         return_type: int_ty(32, true),
         body: vec![HirStmt::If {
+            origin: Default::default(),
             cond: HirExpr::Binary {
                 op: HirBinaryOp::SLe,
                 lhs: Box::new(HirExpr::Const(0, int_ty(32, true))),
                 rhs: Box::new(HirExpr::Var("param_1".into())),
                 ty: NirType::Bool,
             },
-            then_body: vec![HirStmt::Return(Some(HirExpr::Const(1, int_ty(32, true))))],
-            else_body: vec![HirStmt::Return(Some(HirExpr::Const(0, int_ty(32, true))))],
+            then_body: vec![HirStmt::Return(
+                Some(HirExpr::Const(1, int_ty(32, true))),
+                Default::default(),
+            )],
+            else_body: vec![HirStmt::Return(
+                Some(HirExpr::Const(0, int_ty(32, true))),
+                Default::default(),
+            )],
         }],
         ..Default::default()
     };
@@ -1789,6 +1928,7 @@ fn hir_presentation_peels_not_eq_zero() {
         locals: vec![],
         return_type: int_ty(32, true),
         body: vec![HirStmt::If {
+            origin: Default::default(),
             cond: HirExpr::Unary {
                 op: HirUnaryOp::Not,
                 expr: Box::new(HirExpr::Binary {
@@ -1799,8 +1939,14 @@ fn hir_presentation_peels_not_eq_zero() {
                 }),
                 ty: NirType::Bool,
             },
-            then_body: vec![HirStmt::Return(Some(HirExpr::Const(1, int_ty(32, true))))],
-            else_body: vec![HirStmt::Return(Some(HirExpr::Const(0, int_ty(32, true))))],
+            then_body: vec![HirStmt::Return(
+                Some(HirExpr::Const(1, int_ty(32, true))),
+                Default::default(),
+            )],
+            else_body: vec![HirStmt::Return(
+                Some(HirExpr::Const(0, int_ty(32, true))),
+                Default::default(),
+            )],
         }],
         ..Default::default()
     };
@@ -2041,18 +2187,21 @@ fn hir_presentation_folds_seed_if_overwrite_assign() {
         return_type: int_ty(32, true),
         body: vec![
             HirStmt::Assign {
+                origin: Default::default(),
                 lhs: HirLValue::Var("x".into()),
                 rhs: HirExpr::Var("param_1".into()),
             },
             HirStmt::If {
+                origin: Default::default(),
                 cond: le("x", "0"),
                 then_body: vec![HirStmt::Assign {
+                    origin: Default::default(),
                     lhs: HirLValue::Var("x".into()),
                     rhs: HirExpr::Const(0, int_ty(32, true)),
                 }],
                 else_body: vec![],
             },
-            HirStmt::Return(Some(HirExpr::Var("x".into()))),
+            HirStmt::Return(Some(HirExpr::Var("x".into())), Default::default()),
         ],
         ..Default::default()
     };
@@ -2085,15 +2234,30 @@ fn hir_presentation_recovers_switch_from_lowered_if_chain() {
         locals: vec![],
         return_type: int_ty(32, true),
         body: vec![HirStmt::If {
+            origin: Default::default(),
             cond: eq_const("param_1", 1),
-            then_body: vec![HirStmt::Return(Some(HirExpr::Const(10, int_ty(32, true))))],
+            then_body: vec![HirStmt::Return(
+                Some(HirExpr::Const(10, int_ty(32, true))),
+                Default::default(),
+            )],
             else_body: vec![HirStmt::If {
+                origin: Default::default(),
                 cond: eq_const("param_1", 2),
-                then_body: vec![HirStmt::Return(Some(HirExpr::Const(20, int_ty(32, true))))],
+                then_body: vec![HirStmt::Return(
+                    Some(HirExpr::Const(20, int_ty(32, true))),
+                    Default::default(),
+                )],
                 else_body: vec![HirStmt::If {
+                    origin: Default::default(),
                     cond: eq_const("param_1", 3),
-                    then_body: vec![HirStmt::Return(Some(HirExpr::Const(30, int_ty(32, true))))],
-                    else_body: vec![HirStmt::Return(Some(HirExpr::Const(-1, int_ty(32, true))))],
+                    then_body: vec![HirStmt::Return(
+                        Some(HirExpr::Const(30, int_ty(32, true))),
+                        Default::default(),
+                    )],
+                    else_body: vec![HirStmt::Return(
+                        Some(HirExpr::Const(-1, int_ty(32, true))),
+                        Default::default(),
+                    )],
                 }],
             }],
         }],
@@ -2118,7 +2282,12 @@ fn hir_presentation_recovers_switch_from_lowered_if_chain() {
 fn break_if_chain_func(break_arm: usize) -> HirFunction {
     // while (1) { if (p==1) A else if (p==2) B else if (p==3) C else D }
     // with `break;` placed in the chosen arm (0..=2 = case arms, 3 = else tail).
-    let ret = |v: i64| HirStmt::Return(Some(HirExpr::Const(v, int_ty(32, true))));
+    let ret = |v: i64| {
+        HirStmt::Return(
+            Some(HirExpr::Const(v, int_ty(32, true))),
+            Default::default(),
+        )
+    };
     let arm = |idx: usize, v: i64| {
         if idx == break_arm {
             vec![HirStmt::Break]
@@ -2132,14 +2301,18 @@ fn break_if_chain_func(break_arm: usize) -> HirFunction {
         locals: vec![],
         return_type: int_ty(32, true),
         body: vec![HirStmt::While {
+            origin: Default::default(),
             cond: HirExpr::Const(1, int_ty(32, true)),
             body: vec![HirStmt::If {
+                origin: Default::default(),
                 cond: eq_const("param_1", 1),
                 then_body: arm(0, 10),
                 else_body: vec![HirStmt::If {
+                    origin: Default::default(),
                     cond: eq_const("param_1", 2),
                     then_body: arm(1, 20),
                     else_body: vec![HirStmt::If {
+                        origin: Default::default(),
                         cond: eq_const("param_1", 3),
                         then_body: arm(2, 30),
                         else_body: arm(3, -1),
@@ -2170,8 +2343,14 @@ fn hir_presentation_keeps_if_chain_when_arm_breaks_out_of_loop() {
 #[test]
 fn hir_presentation_recovers_switch_when_break_is_inside_a_nested_loop() {
     // The nested loop captures its own `break`, so nothing leaves the chain.
-    let ret = |v: i64| HirStmt::Return(Some(HirExpr::Const(v, int_ty(32, true))));
+    let ret = |v: i64| {
+        HirStmt::Return(
+            Some(HirExpr::Const(v, int_ty(32, true))),
+            Default::default(),
+        )
+    };
     let inner = vec![HirStmt::While {
+        origin: Default::default(),
         cond: HirExpr::Const(1, int_ty(32, true)),
         body: vec![HirStmt::Break],
     }];
@@ -2181,12 +2360,15 @@ fn hir_presentation_recovers_switch_when_break_is_inside_a_nested_loop() {
         locals: vec![],
         return_type: int_ty(32, true),
         body: vec![HirStmt::If {
+            origin: Default::default(),
             cond: eq_const("param_1", 1),
             then_body: inner,
             else_body: vec![HirStmt::If {
+                origin: Default::default(),
                 cond: eq_const("param_1", 2),
                 then_body: vec![ret(20)],
                 else_body: vec![HirStmt::If {
+                    origin: Default::default(),
                     cond: eq_const("param_1", 3),
                     then_body: vec![ret(30)],
                     else_body: vec![ret(-1)],
@@ -2218,24 +2400,30 @@ fn hir_presentation_keeps_a_label_that_a_goto_outside_its_block_still_targets() 
         return_type: int_ty(32, true),
         body: vec![
             HirStmt::If {
+                origin: Default::default(),
                 cond: eq_const("param_1", 1),
                 then_body: vec![
                     HirStmt::If {
+                        origin: Default::default(),
                         cond: eq_const("param_2", 2),
                         then_body: vec![HirStmt::Goto("L".into())],
                         else_body: vec![],
                     },
                     HirStmt::Label("L".into()),
-                    HirStmt::Return(Some(HirExpr::Var("param_2".into()))),
+                    HirStmt::Return(Some(HirExpr::Var("param_2".into())), Default::default()),
                 ],
                 else_body: vec![],
             },
             HirStmt::If {
+                origin: Default::default(),
                 cond: eq_const("param_1", 3),
                 then_body: vec![HirStmt::Goto("L".into())],
                 else_body: vec![],
             },
-            HirStmt::Return(Some(HirExpr::Const(0, int_ty(32, true)))),
+            HirStmt::Return(
+                Some(HirExpr::Const(0, int_ty(32, true))),
+                Default::default(),
+            ),
         ],
         ..Default::default()
     };
@@ -2261,12 +2449,23 @@ fn hir_presentation_keeps_two_arm_if_chain_as_if_else() {
         locals: vec![],
         return_type: int_ty(32, true),
         body: vec![HirStmt::If {
+            origin: Default::default(),
             cond: eq_const("param_1", 1),
-            then_body: vec![HirStmt::Return(Some(HirExpr::Const(10, int_ty(32, true))))],
+            then_body: vec![HirStmt::Return(
+                Some(HirExpr::Const(10, int_ty(32, true))),
+                Default::default(),
+            )],
             else_body: vec![HirStmt::If {
+                origin: Default::default(),
                 cond: eq_const("param_1", 2),
-                then_body: vec![HirStmt::Return(Some(HirExpr::Const(20, int_ty(32, true))))],
-                else_body: vec![HirStmt::Return(Some(HirExpr::Const(-1, int_ty(32, true))))],
+                then_body: vec![HirStmt::Return(
+                    Some(HirExpr::Const(20, int_ty(32, true))),
+                    Default::default(),
+                )],
+                else_body: vec![HirStmt::Return(
+                    Some(HirExpr::Const(-1, int_ty(32, true))),
+                    Default::default(),
+                )],
             }],
         }],
         ..Default::default()
@@ -2300,15 +2499,30 @@ fn hir_presentation_declines_switch_recovery_for_impure_load_expr() {
         locals: vec![],
         return_type: int_ty(32, true),
         body: vec![HirStmt::If {
+            origin: Default::default(),
             cond: cond("param_1", 1),
-            then_body: vec![HirStmt::Return(Some(HirExpr::Const(10, int_ty(32, true))))],
+            then_body: vec![HirStmt::Return(
+                Some(HirExpr::Const(10, int_ty(32, true))),
+                Default::default(),
+            )],
             else_body: vec![HirStmt::If {
+                origin: Default::default(),
                 cond: cond("param_1", 2),
-                then_body: vec![HirStmt::Return(Some(HirExpr::Const(20, int_ty(32, true))))],
+                then_body: vec![HirStmt::Return(
+                    Some(HirExpr::Const(20, int_ty(32, true))),
+                    Default::default(),
+                )],
                 else_body: vec![HirStmt::If {
+                    origin: Default::default(),
                     cond: cond("param_1", 3),
-                    then_body: vec![HirStmt::Return(Some(HirExpr::Const(30, int_ty(32, true))))],
-                    else_body: vec![HirStmt::Return(Some(HirExpr::Const(-1, int_ty(32, true))))],
+                    then_body: vec![HirStmt::Return(
+                        Some(HirExpr::Const(30, int_ty(32, true))),
+                        Default::default(),
+                    )],
+                    else_body: vec![HirStmt::Return(
+                        Some(HirExpr::Const(-1, int_ty(32, true))),
+                        Default::default(),
+                    )],
                 }],
             }],
         }],
@@ -2374,7 +2588,7 @@ fn hir_presentation_recovers_switch_from_binary_search_decision_tree() {
         params: vec![param("param_1")],
         locals: vec![],
         return_type: int_ty(32, true),
-        body: vec![HirStmt::Return(Some(tree))],
+        body: vec![HirStmt::Return(Some(tree), Default::default())],
         ..Default::default()
     };
     apply_hir_presentation(&mut func);
@@ -2407,7 +2621,7 @@ fn hir_presentation_declines_decision_tree_with_inconsistent_default() {
         params: vec![param("param_1")],
         locals: vec![],
         return_type: int_ty(32, true),
-        body: vec![HirStmt::Return(Some(tree))],
+        body: vec![HirStmt::Return(Some(tree), Default::default())],
         ..Default::default()
     };
     apply_hir_presentation(&mut func);
@@ -2444,7 +2658,7 @@ fn hir_presentation_decision_tree_leaves_unrelated_leaf_ternary_intact() {
         params: vec![param("param_1"), param("param_2")],
         locals: vec![],
         return_type: int_ty(32, true),
-        body: vec![HirStmt::Return(Some(tree))],
+        body: vec![HirStmt::Return(Some(tree), Default::default())],
         ..Default::default()
     };
     apply_hir_presentation(&mut func);
@@ -2516,7 +2730,7 @@ fn hir_presentation_recovers_switch_with_biased_range_group_and_conditional_defa
         params: vec![param("param_1")],
         locals: vec![],
         return_type: int_ty(32, true),
-        body: vec![HirStmt::Return(Some(tree))],
+        body: vec![HirStmt::Return(Some(tree), Default::default())],
         ..Default::default()
     };
     apply_hir_presentation(&mut func);
@@ -2545,14 +2759,17 @@ fn layered_render_does_not_mutate_input_and_keeps_nir_mechanical() {
         return_type: int_ty(32, true),
         body: vec![
             HirStmt::Assign {
+                origin: Default::default(),
                 lhs: HirLValue::Var("param_10".into()),
                 rhs: HirExpr::Var("param_1".into()),
             },
             HirStmt::Assign {
+                origin: Default::default(),
                 lhs: HirLValue::Var("param_18".into()),
                 rhs: HirExpr::Var("param_2".into()),
             },
             HirStmt::Assign {
+                origin: Default::default(),
                 lhs: HirLValue::Var("uVar6".into()),
                 rhs: HirExpr::Binary {
                     op: HirBinaryOp::Add,
@@ -2561,7 +2778,7 @@ fn layered_render_does_not_mutate_input_and_keeps_nir_mechanical() {
                     ty: int_ty(32, true),
                 },
             },
-            HirStmt::Return(Some(HirExpr::Var("uVar6".into()))),
+            HirStmt::Return(Some(HirExpr::Var("uVar6".into())), Default::default()),
         ],
         ..Default::default()
     };
@@ -2594,14 +2811,17 @@ fn hir_presentation_folds_seed_while_to_for() {
         return_type: i32.clone(),
         body: vec![
             HirStmt::Assign {
+                origin: Default::default(),
                 lhs: HirLValue::Var("acc".into()),
                 rhs: HirExpr::Const(0, i32.clone()),
             },
             HirStmt::Assign {
+                origin: Default::default(),
                 lhs: HirLValue::Var("i".into()),
                 rhs: HirExpr::Const(0, i32.clone()),
             },
             HirStmt::While {
+                origin: Default::default(),
                 cond: HirExpr::Binary {
                     op: HirBinaryOp::SLt,
                     lhs: Box::new(HirExpr::Var("i".into())),
@@ -2610,6 +2830,7 @@ fn hir_presentation_folds_seed_while_to_for() {
                 },
                 body: vec![
                     HirStmt::Assign {
+                        origin: Default::default(),
                         lhs: HirLValue::Var("acc".into()),
                         rhs: HirExpr::Binary {
                             op: HirBinaryOp::Add,
@@ -2619,6 +2840,7 @@ fn hir_presentation_folds_seed_while_to_for() {
                         },
                     },
                     HirStmt::Assign {
+                        origin: Default::default(),
                         lhs: HirLValue::Var("i".into()),
                         rhs: HirExpr::Binary {
                             op: HirBinaryOp::Add,
@@ -2629,7 +2851,7 @@ fn hir_presentation_folds_seed_while_to_for() {
                     },
                 ],
             },
-            HirStmt::Return(Some(HirExpr::Var("acc".into()))),
+            HirStmt::Return(Some(HirExpr::Var("acc".into())), Default::default()),
         ],
         ..Default::default()
     };
@@ -2678,10 +2900,12 @@ fn hir_presentation_does_not_for_fold_when_induction_reassigned_in_body() {
         return_type: i32.clone(),
         body: vec![
             HirStmt::Assign {
+                origin: Default::default(),
                 lhs: HirLValue::Var("i".into()),
                 rhs: HirExpr::Const(0, i32.clone()),
             },
             HirStmt::While {
+                origin: Default::default(),
                 cond: HirExpr::Binary {
                     op: HirBinaryOp::SLt,
                     lhs: Box::new(HirExpr::Var("i".into())),
@@ -2690,6 +2914,7 @@ fn hir_presentation_does_not_for_fold_when_induction_reassigned_in_body() {
                 },
                 body: vec![
                     HirStmt::Assign {
+                        origin: Default::default(),
                         lhs: HirLValue::Var("i".into()),
                         rhs: HirExpr::Call {
                             origin: None,
@@ -2699,6 +2924,7 @@ fn hir_presentation_does_not_for_fold_when_induction_reassigned_in_body() {
                         },
                     },
                     HirStmt::Assign {
+                        origin: Default::default(),
                         lhs: HirLValue::Var("i".into()),
                         rhs: HirExpr::Binary {
                             op: HirBinaryOp::Add,
@@ -2736,10 +2962,12 @@ fn hir_presentation_does_not_for_fold_unrelated_seed() {
         return_type: i32.clone(),
         body: vec![
             HirStmt::Assign {
+                origin: Default::default(),
                 lhs: HirLValue::Var("x".into()),
                 rhs: HirExpr::Const(0, i32.clone()),
             },
             HirStmt::While {
+                origin: Default::default(),
                 cond: HirExpr::Binary {
                     op: HirBinaryOp::SLt,
                     lhs: Box::new(HirExpr::Var("i".into())),
@@ -2747,6 +2975,7 @@ fn hir_presentation_does_not_for_fold_unrelated_seed() {
                     ty: NirType::Bool,
                 },
                 body: vec![HirStmt::Assign {
+                    origin: Default::default(),
                     lhs: HirLValue::Var("i".into()),
                     rhs: HirExpr::Binary {
                         op: HirBinaryOp::Add,
@@ -2777,16 +3006,18 @@ fn goto_recovery_empty_fallthrough_does_not_conditionalize_following_code() {
         return_type: i32.clone(),
         body: vec![
             HirStmt::If {
+                origin: Default::default(),
                 cond: HirExpr::Var("c".into()),
                 then_body: vec![HirStmt::Goto("Ljoin".into())],
                 else_body: vec![],
             },
             HirStmt::Label("Ljoin".into()),
             HirStmt::Assign {
+                origin: Default::default(),
                 lhs: HirLValue::Var("x".into()),
                 rhs: HirExpr::Const(42, i32.clone()),
             },
-            HirStmt::Return(Some(HirExpr::Var("x".into()))),
+            HirStmt::Return(Some(HirExpr::Var("x".into())), Default::default()),
         ],
         ..Default::default()
     };
@@ -2799,7 +3030,7 @@ fn goto_recovery_empty_fallthrough_does_not_conditionalize_following_code() {
     assert!(
         func.body
             .iter()
-            .any(|s| matches!(s, HirStmt::Return(Some(_)))),
+            .any(|s| matches!(s, HirStmt::Return(Some(_), _))),
         "unconditional return must remain at top level: {:?}",
         func.body
     );
@@ -2815,17 +3046,20 @@ fn goto_recovery_while_preserves_lcond_when_externally_referenced() {
         return_type: i32.clone(),
         body: vec![
             HirStmt::If {
+                origin: Default::default(),
                 cond: HirExpr::Var("skip".into()),
                 then_body: vec![HirStmt::Goto("Lcond".into())],
                 else_body: vec![],
             },
             HirStmt::Assign {
+                origin: Default::default(),
                 lhs: HirLValue::Var("x".into()),
                 rhs: HirExpr::Const(1, i32.clone()),
             },
             HirStmt::Goto("Lcond".into()),
             HirStmt::Label("Lbody".into()),
             HirStmt::Assign {
+                origin: Default::default(),
                 lhs: HirLValue::Var("x".into()),
                 rhs: HirExpr::Binary {
                     op: HirBinaryOp::Add,
@@ -2836,11 +3070,12 @@ fn goto_recovery_while_preserves_lcond_when_externally_referenced() {
             },
             HirStmt::Label("Lcond".into()),
             HirStmt::If {
+                origin: Default::default(),
                 cond: HirExpr::Var("cond".into()),
                 then_body: vec![HirStmt::Goto("Lbody".into())],
                 else_body: vec![],
             },
-            HirStmt::Return(Some(HirExpr::Var("x".into()))),
+            HirStmt::Return(Some(HirExpr::Var("x".into())), Default::default()),
         ],
         ..Default::default()
     };
@@ -2866,8 +3101,10 @@ fn goto_recovery_does_not_rewrite_outer_lcond_inside_inner_loop_to_continue() {
             HirStmt::Goto("Lcond".into()),
             HirStmt::Label("Lbody".into()),
             HirStmt::While {
+                origin: Default::default(),
                 cond: HirExpr::Var("c2".into()),
                 body: vec![HirStmt::If {
+                    origin: Default::default(),
                     cond: HirExpr::Var("c1".into()),
                     then_body: vec![HirStmt::Goto("Lcond".into())],
                     else_body: vec![],
@@ -2875,11 +3112,12 @@ fn goto_recovery_does_not_rewrite_outer_lcond_inside_inner_loop_to_continue() {
             },
             HirStmt::Label("Lcond".into()),
             HirStmt::If {
+                origin: Default::default(),
                 cond: HirExpr::Var("c1".into()),
                 then_body: vec![HirStmt::Goto("Lbody".into())],
                 else_body: vec![],
             },
-            HirStmt::Return(Some(HirExpr::Var("x".into()))),
+            HirStmt::Return(Some(HirExpr::Var("x".into())), Default::default()),
         ],
         ..Default::default()
     };
@@ -2915,10 +3153,12 @@ fn fold_seed_while_to_for_rejects_uncaptured_continue_and_allows_inner_continue(
         ty: NirType::Bool,
     };
     let init = HirStmt::Assign {
+        origin: Default::default(),
         lhs: HirLValue::Var("i".into()),
         rhs: HirExpr::Const(0, i32.clone()),
     };
     let step = HirStmt::Assign {
+        origin: Default::default(),
         lhs: HirLValue::Var("i".into()),
         rhs: HirExpr::Binary {
             op: HirBinaryOp::Add,
@@ -2936,9 +3176,11 @@ fn fold_seed_while_to_for_rejects_uncaptured_continue_and_allows_inner_continue(
         body: vec![
             init.clone(),
             HirStmt::While {
+                origin: Default::default(),
                 cond: cond.clone(),
                 body: vec![
                     HirStmt::If {
+                        origin: Default::default(),
                         cond: HirExpr::Var("flag".into()),
                         then_body: vec![HirStmt::Continue],
                         else_body: vec![],
@@ -2967,9 +3209,11 @@ fn fold_seed_while_to_for_rejects_uncaptured_continue_and_allows_inner_continue(
         body: vec![
             init,
             HirStmt::While {
+                origin: Default::default(),
                 cond,
                 body: vec![
                     HirStmt::While {
+                        origin: Default::default(),
                         cond: HirExpr::Var("flag".into()),
                         body: vec![HirStmt::Continue],
                     },
@@ -2995,11 +3239,12 @@ fn trivial_assign_return_and_seed_if_do_not_fold_across_labels() {
     let i32 = int_ty(32, true);
     let mut ret_stmts = vec![
         HirStmt::Assign {
+            origin: Default::default(),
             lhs: HirLValue::Var("x".into()),
             rhs: HirExpr::Const(1, i32.clone()),
         },
         HirStmt::Label("L_ret".into()),
-        HirStmt::Return(Some(HirExpr::Var("x".into()))),
+        HirStmt::Return(Some(HirExpr::Var("x".into())), Default::default()),
     ];
     assert!(
         !collapse_trivial_assign_returns(&mut ret_stmts, &HashSet::new()),
@@ -3008,19 +3253,22 @@ fn trivial_assign_return_and_seed_if_do_not_fold_across_labels() {
     assert!(
         ret_stmts
             .iter()
-            .any(|s| matches!(s, HirStmt::Return(Some(HirExpr::Var(v))) if v == "x")),
+            .any(|s| matches!(s, HirStmt::Return(Some(HirExpr::Var(v)), _) if v == "x")),
         "{ret_stmts:?}"
     );
 
     let mut seed_stmts = vec![
         HirStmt::Assign {
+            origin: Default::default(),
             lhs: HirLValue::Var("x".into()),
             rhs: HirExpr::Const(1, i32.clone()),
         },
         HirStmt::Label("L_mid".into()),
         HirStmt::If {
+            origin: Default::default(),
             cond: HirExpr::Var("cond".into()),
             then_body: vec![HirStmt::Assign {
+                origin: Default::default(),
                 lhs: HirLValue::Var("x".into()),
                 rhs: HirExpr::Const(2, i32),
             }],

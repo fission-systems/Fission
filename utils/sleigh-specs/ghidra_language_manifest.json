@@ -388,6 +388,7 @@
         "AARCH64ldst.sinc",
         "AARCH64neon.sinc",
         "AARCH64sve.sinc",
+        "AARCH64sve2.sinc",
         "AppleSilicon.ldefs"
       ],
       "runtime_status": "executable_candidate",
@@ -425,6 +426,7 @@
         "AARCH64ldst.sinc",
         "AARCH64neon.sinc",
         "AARCH64sve.sinc",
+        "AARCH64sve2.sinc",
         "AppleSilicon.ldefs"
       ],
       "runtime_status": "executable_candidate",
@@ -461,6 +463,7 @@
         "AARCH64ldst.sinc",
         "AARCH64neon.sinc",
         "AARCH64sve.sinc",
+        "AARCH64sve2.sinc",
         "AppleSilicon.ldefs"
       ],
       "runtime_status": "executable_candidate",

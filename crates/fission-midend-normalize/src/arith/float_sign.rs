@@ -173,7 +173,7 @@ fn visit_expr(expr: &mut PreHirExpr, var_types: &HashMap<String, NirType>) -> bo
 fn visit_stmt(stmt: &mut PreHirStmt, var_types: &HashMap<String, NirType>) -> bool {
     let mut changed = false;
     match stmt {
-        PreHirStmt::Assign { lhs, rhs } => {
+        PreHirStmt::Assign { lhs, rhs, .. } => {
             changed |= visit_expr(rhs, var_types);
             match lhs {
                 PreHirLValue::Deref { ptr, .. } => {
@@ -189,7 +189,7 @@ fn visit_stmt(stmt: &mut PreHirStmt, var_types: &HashMap<String, NirType>) -> bo
                 _ => {}
             }
         }
-        PreHirStmt::Expr(expr) => {
+        PreHirStmt::Expr(expr, _) => {
             changed |= visit_expr(expr, var_types);
         }
         PreHirStmt::VaStart { va_list, .. } => {
@@ -200,7 +200,7 @@ fn visit_stmt(stmt: &mut PreHirStmt, var_types: &HashMap<String, NirType>) -> bo
                 changed |= visit_stmt(s, var_types);
             }
         }
-        PreHirStmt::While { cond, body } | PreHirStmt::DoWhile { cond, body } => {
+        PreHirStmt::While { cond, body, .. } | PreHirStmt::DoWhile { cond, body, .. } => {
             changed |= visit_expr(cond, var_types);
             for s in std::rc::Rc::<Vec<PreHirStmt>>::make_mut(body) {
                 changed |= visit_stmt(s, var_types);
@@ -211,6 +211,7 @@ fn visit_stmt(stmt: &mut PreHirStmt, var_types: &HashMap<String, NirType>) -> bo
             cond,
             update,
             body,
+            ..
         } => {
             if let Some(i) = init {
                 changed |= visit_stmt(i.as_mut(), var_types);
@@ -229,6 +230,7 @@ fn visit_stmt(stmt: &mut PreHirStmt, var_types: &HashMap<String, NirType>) -> bo
             cond,
             then_body,
             else_body,
+            ..
         } => {
             changed |= visit_expr(cond, var_types);
             for s in std::rc::Rc::<Vec<PreHirStmt>>::make_mut(then_body) {
@@ -242,6 +244,7 @@ fn visit_stmt(stmt: &mut PreHirStmt, var_types: &HashMap<String, NirType>) -> bo
             expr,
             cases,
             default,
+            ..
         } => {
             changed |= visit_expr(expr, var_types);
             for case in cases {
@@ -253,7 +256,7 @@ fn visit_stmt(stmt: &mut PreHirStmt, var_types: &HashMap<String, NirType>) -> bo
                 changed |= visit_stmt(s, var_types);
             }
         }
-        PreHirStmt::Return(Some(expr)) => {
+        PreHirStmt::Return(Some(expr), _) => {
             changed |= visit_expr(expr, var_types);
         }
         _ => {}
@@ -289,6 +292,7 @@ mod tests {
             body: vec![
                 // `((int32_t)f) & 0x7fffffff` converts float->int, not raw bits.
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("r1".to_string()),
                     rhs: PreHirExpr::Binary {
                         op: PreHirBinaryOp::And,
@@ -302,6 +306,7 @@ mod tests {
                 },
                 // `((double)f) ^ 0x80000000` widens f32->f64, not f32 raw bits.
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("r2".to_string()),
                     rhs: PreHirExpr::Binary {
                         op: PreHirBinaryOp::Xor,

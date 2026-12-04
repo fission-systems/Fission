@@ -258,19 +258,19 @@ impl<'a> PreviewBuilder<'a> {
                 continue;
             }
             let candidate = &block.ops[op_idx];
-            if candidate
-                .output
-                .as_ref()
-                .is_some_and(|output| Self::varnode_matches_key(output, &key))
-            {
+            if candidate.output.as_ref().is_some_and(|output| {
+                output.is_constant == key.is_constant
+                    && output.space_id == key.space_id
+                    && Self::varnode_matches_key(output, &key)
+            }) {
                 finished_block = Some(block_idx);
                 continue;
             }
-            if candidate
-                .inputs
-                .iter()
-                .any(|input| Self::varnode_matches_key(input, &key))
-            {
+            if candidate.inputs.iter().any(|input| {
+                input.is_constant == key.is_constant
+                    && input.space_id == key.space_id
+                    && Self::varnode_matches_key(input, &key)
+            }) {
                 consumer_count += 1;
                 has_phi_merge_use |= candidate.opcode == PcodeOpcode::MultiEqual;
             }
@@ -303,7 +303,7 @@ pub(in crate::midend::builder) struct SpaceOpIndex {
 }
 
 impl SpaceOpIndex {
-    const BUCKET_SHIFT: u32 = 4;
+    const BUCKET_SHIFT: u32 = 3;
     const MAX_BUCKET_SPAN: u64 = 64;
 
     /// The inclusive bucket range a varnode's bytes fall in, or `None` when it

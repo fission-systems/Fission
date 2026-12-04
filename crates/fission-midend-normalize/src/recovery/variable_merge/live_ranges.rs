@@ -21,17 +21,17 @@ impl LiveRangeCollector {
 
     fn visit_stmt(&mut self, stmt: &PreHirStmt) {
         match stmt {
-            PreHirStmt::Assign { lhs, rhs } => {
+            PreHirStmt::Assign { lhs, rhs, .. } => {
                 self.visit_lvalue(lhs);
                 self.visit_expr(rhs);
             }
-            PreHirStmt::Expr(expr) | PreHirStmt::Return(Some(expr)) => {
+            PreHirStmt::Expr(expr, _) | PreHirStmt::Return(Some(expr), _) => {
                 self.visit_expr(expr);
             }
             PreHirStmt::Block(body) => {
                 self.visit_stmts(body);
             }
-            PreHirStmt::While { cond, body } => {
+            PreHirStmt::While { cond, body, .. } => {
                 let loop_start = self.stmt_counter;
                 self.visit_expr(cond);
                 self.visit_stmts(body);
@@ -39,7 +39,7 @@ impl LiveRangeCollector {
                 self.control_intervals.push((loop_start, loop_end));
                 self.extend_loop_ranges(loop_start, loop_end);
             }
-            PreHirStmt::DoWhile { body, cond } => {
+            PreHirStmt::DoWhile { body, cond, .. } => {
                 let loop_start = self.stmt_counter;
                 self.visit_stmts(body);
                 self.visit_expr(cond);
@@ -52,6 +52,7 @@ impl LiveRangeCollector {
                 cond,
                 update,
                 body,
+                ..
             } => {
                 let loop_start = self.stmt_counter;
                 if let Some(init_stmt) = init {
@@ -72,6 +73,7 @@ impl LiveRangeCollector {
                 expr,
                 cases,
                 default,
+                ..
             } => {
                 let switch_start = self.stmt_counter;
                 self.visit_expr(expr);
@@ -86,6 +88,7 @@ impl LiveRangeCollector {
                 cond,
                 then_body,
                 else_body,
+                ..
             } => {
                 self.visit_expr(cond);
                 self.visit_stmts(then_body);

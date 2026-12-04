@@ -1,0 +1,20 @@
+{
+  "cmd": [
+    "hex",
+    "{{BIN}}",
+    "--addr",
+    "0x1000400",
+    "--count",
+    "0xE0"
+  ],
+  "contract": false,
+  "expect": [
+    {
+      "exit": 0
+    }
+  ],
+  "repeat": 2,
+  "schema": "fission-repipe/probe/v1",
+  "target": "tiny_vm.O2.x86_64",
+  "timeout_s": 120
+}
