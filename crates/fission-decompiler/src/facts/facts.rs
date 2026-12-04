@@ -1535,6 +1535,16 @@ fn lock_forwarded_arity_cache() -> std::sync::MutexGuard<
     })
 }
 
+/// `FISSION_PREVIEW_DIAG`: why a forwarded slot's receiver could not be
+/// counted. `opaque` names the body that made the opaque transfer.
+fn trace_forwarded_arity(address: u64, reason: &str) {
+    static ENABLED: LazyLock<bool> =
+        LazyLock::new(|| std::env::var_os("FISSION_PREVIEW_DIAG").is_some());
+    if *ENABLED {
+        eprintln!("[CALLEE-ARITY-DIAG] receiver=0x{address:x} unknown={reason}");
+    }
+}
+
 /// Whether a `CALLOTHER` reads the argument registers without naming them:
 /// a supervisor call. A userop the language table does not name could be
 /// one, so it counts.
@@ -1619,7 +1629,10 @@ impl ForwardedArityResolver<'_> {
                     path_dependent |= resolution.path_dependent;
                     resolution.arity
                 }
-                ArgumentTransfer::Opaque => ConsumedArgumentArity::UNKNOWN,
+                ArgumentTransfer::Opaque => {
+                    trace_forwarded_arity(self.stack.last().copied().unwrap_or(0), "opaque");
+                    ConsumedArgumentArity::UNKNOWN
+                }
             };
             let consumed = receiver.proven();
             if let Some(&slot) = site.slots.iter().rev().find(|&&slot| slot < consumed) {
@@ -1653,6 +1666,7 @@ impl ForwardedArityResolver<'_> {
             return leaf(arity, false);
         }
         if self.stack.contains(&target) {
+            trace_forwarded_arity(target, "cycle");
             return leaf(ConsumedArgumentArity::UNKNOWN, true);
         }
         let depth = self.stack.len();
@@ -1667,14 +1681,21 @@ impl ForwardedArityResolver<'_> {
             };
         }
         if depth >= FORWARDED_ARITY_DEPTH_LIMIT {
+            trace_forwarded_arity(target, "depth-limit");
             return leaf(ConsumedArgumentArity::UNKNOWN, true);
         }
         let mut resolution = match self.receivers.body_use(target) {
             // A failed decode may be a spent work budget, not a property of
             // the callee.
-            Err(()) => return leaf(ConsumedArgumentArity::UNKNOWN, true),
+            Err(()) => {
+                trace_forwarded_arity(target, "decode-failed");
+                return leaf(ConsumedArgumentArity::UNKNOWN, true);
+            }
             // A truncated body may read any slot past where it stops.
-            Ok(None) => leaf(ConsumedArgumentArity::UNKNOWN, false),
+            Ok(None) => {
+                trace_forwarded_arity(target, "truncated-decode");
+                leaf(ConsumedArgumentArity::UNKNOWN, false)
+            }
             Ok(Some(body_use)) => {
                 self.stack.push(target);
                 let resolution = self.body_arity(&body_use);
@@ -1753,12 +1774,18 @@ impl ReceiverFacts for BinaryReceiverFacts<'_> {
                 Some(signature) => ConsumedArgumentArity::AtLeast {
                     min: signature.params.len(),
                 },
-                None => ConsumedArgumentArity::UNKNOWN,
+                None => {
+                    trace_forwarded_arity(target, "import-without-prototype");
+                    ConsumedArgumentArity::UNKNOWN
+                }
             });
         }
         // Not a function this binary has a body for: a jump into the middle
         // of one, or into a split-off cold block.
-        function.is_none().then_some(ConsumedArgumentArity::UNKNOWN)
+        function.is_none().then(|| {
+            trace_forwarded_arity(target, "not-a-function");
+            ConsumedArgumentArity::UNKNOWN
+        })
     }
 }
 
@@ -1985,10 +2012,11 @@ fn build_preview_callee_summaries_uncached(
 
             if std::env::var_os("FISSION_PREVIEW_DIAG").is_some() {
                 eprintln!(
-                    "[CALLEE-TYPE-DIAG] target={} evidence={} arity={} pointer_pointees={:?} surface_types={:?}",
+                    "[CALLEE-TYPE-DIAG] target={} evidence={} arity={} exact={} pointer_pointees={:?} surface_types={:?}",
                     target_name,
                     evidence.label(),
                     arity,
+                    proven_exact,
                     param_pointer_pointees,
                     param_surface_type_names
                 );
