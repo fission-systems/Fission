@@ -93,7 +93,14 @@ pub fn discover_functions_with_runtime(binary: &mut LoadedBinary) -> FunctionDis
                 Some(&all_references),
                 &decodes,
             );
-            if valid { Some(addr) } else { None }
+            // A linker import thunk is one instruction (`jmp [IAT slot]`),
+            // below the minimum a routine needs to validate. It is a start
+            // because the loader names its slot, not because of its shape.
+            if valid || terminal_import_thunk_target(binary, &frontend, addr, &decodes).is_some() {
+                Some(addr)
+            } else {
+                None
+            }
         })
         .collect();
     if discovery_diag_enabled() {
