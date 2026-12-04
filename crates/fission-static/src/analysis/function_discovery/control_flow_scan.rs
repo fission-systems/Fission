@@ -1,6 +1,6 @@
 use fission_loader::LoadedBinary;
 use fission_sleigh::runtime::{
-    DecodedFlowKind, DecodedInstruction, DecodedReferenceKind, PackedContextOverride,
+    DecodedFlowKind, DecodedInstruction, DecodedReferenceKind, PackedContextOverride, Resync,
     RuntimeSleighFrontend,
 };
 
@@ -322,6 +322,7 @@ fn scan_section_references(
     let mut issued = 0usize;
     let mut offset = 0usize;
     let mut current = base_address;
+    let mut resync = Resync::new(frontend.instruction_alignment());
 
     while offset < bytes.len() {
         let remaining = &bytes[offset..];
@@ -349,6 +350,7 @@ fn scan_section_references(
                         run.push(instruction.address, input, prefix, &swept);
                     }
                     batch_bytes += instruction.length;
+                    resync.absorb(instruction.length);
                     collect_instruction_targets(
                         binary,
                         instruction,
@@ -369,6 +371,7 @@ fn scan_section_references(
         match frontend.decode_single_no_pcode(remaining, current, sweep_context) {
             Ok(instruction) if instruction.length > 0 && instruction.length <= remaining.len() => {
                 let step = instruction.length;
+                resync.absorb(step);
                 collect_instruction_targets(
                     binary,
                     &instruction,
@@ -382,10 +385,12 @@ fn scan_section_references(
                 current = current.saturating_add(step as u64);
             }
             _ => {
-                // Thumb instructions are 2-byte aligned, so resyncing a byte
-                // at a time only produces misaligned decodes of the same
-                // bytes; step by the architecture's own alignment instead.
-                let step = if sweep_context.is_some() { 2 } else { 1 };
+                // Step by the stream's own grain, never below the language's
+                // instruction alignment. A byte at a time decoded A32 words
+                // from the middle, and the branch targets of those decodes
+                // point into the middle of real instructions, where candidate
+                // validation's offcut check then rejects real functions.
+                let step = resync.step();
                 offset = offset.saturating_add(step);
                 current = current.saturating_add(step as u64);
             }

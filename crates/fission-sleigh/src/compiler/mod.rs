@@ -542,7 +542,7 @@ fn discover_all_entry_specs_uncached() -> Result<Vec<EntrySpec>> {
 ///
 /// The runtime's frontend artifact (`runtime::frontend_artifact`) holds the
 /// same bincode data and keys itself by this constant too.
-pub const FRONTEND_CACHE_LAYOUT: u32 = 5;
+pub const FRONTEND_CACHE_LAYOUT: u32 = 6;
 
 pub fn compile_frontend_for_entry_spec(entry_spec: &Path) -> Result<CompiledFrontend> {
     let sla_path = discovery::require_packaged_sla_for_entry_spec(entry_spec)?;

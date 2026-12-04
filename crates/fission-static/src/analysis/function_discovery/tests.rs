@@ -1768,3 +1768,73 @@ fn a_code_pointer_to_a_rotated_loop_head_is_not_a_function_start() {
     // The loop calls g; the image decodes.
     assert!(starts.contains(&POOL_IMAGE_G), "{starts:x?}");
 }
+
+/// An A32 literal-pool word the decoder rejects must not make the sweep
+/// decode from the middle of words. With a one-byte resync, the pool word
+/// `0x0004e2b8` followed by a word whose low byte is `0xeb` reads, one byte
+/// on, as `bl` (`0xeb0004e2`) to an address that is not 4-aligned: a branch
+/// target in the middle of a real instruction, which candidate validation's
+/// offcut check then holds against real functions (NETGEAR RAX50 `upnpd`:
+/// 28 of 691 call targets validated). Resyncing on the stream's 4-byte grain
+/// finds the real call after the pool and nothing else.
+#[test]
+fn the_executable_sweep_resyncs_on_the_a32_grain_past_a_literal_pool() {
+    use fission_loader::loader::types::ArchitectureDescriptor;
+    use fission_sleigh::runtime::RuntimeSleighFrontend;
+
+    const TEXT: u64 = 0x1_0000;
+    let mut words: Vec<u32> = vec![
+        0xe92d_4010, // 0x10000 push {r4, lr}
+        0xeb00_0002, // 0x10004 bl 0x10014
+        0xe8bd_8010, // 0x10008 pop {r4, pc}
+        0x0004_e2b8, // 0x1000c literal pool: no A32 constructor matches
+        0x0000_00eb, // 0x10010 literal pool: decodes (andeq), low byte 0xeb
+        0xe92d_4010, // 0x10014 push {r4, lr}
+        0xe3a0_0000, // 0x10018 mov r0, #0
+        0xe8bd_8010, // 0x1001c pop {r4, pc}
+    ];
+    // Keep the misaligned `bl` target (0x1139d) inside the section, so only
+    // its alignment can exclude it.
+    words.resize(0x1400 / 4, 0xe1a0_0000); // mov r0, r0
+    let bytes: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
+    let size = bytes.len() as u64;
+    let binary = LoadedBinaryBuilder::new("a32-pool.bin".to_string(), DataBuffer::Heap(bytes))
+        .format("ELF")
+        .entry_point(TEXT)
+        .arch_spec("ARM:LE:32:v8")
+        .architecture(ArchitectureDescriptor {
+            processor: "ARM".to_string(),
+            endian: "little".to_string(),
+            bitness: 32,
+            variant: "v8".to_string(),
+            abi: None,
+            raw_machine: "EM_ARM".to_string(),
+        })
+        .add_section(SectionInfo {
+            name: ".text".to_string(),
+            virtual_address: TEXT,
+            virtual_size: size,
+            file_offset: 0,
+            file_size: size,
+            is_executable: true,
+            is_readable: true,
+            is_writable: false,
+        })
+        .build()
+        .expect("A32 image");
+
+    let _guard = sleigh_runtime_discovery_lock();
+    let frontend = RuntimeSleighFrontend::new_for_load_spec(binary.load_spec().expect("load spec"))
+        .expect("ARM runtime");
+    let found = super::control_flow_scan::scan_executable_sections(&binary, &frontend);
+    assert_eq!(found.call_targets, vec![0x1_0014]);
+    let misaligned: Vec<_> = found
+        .jump_targets
+        .iter()
+        .filter(|target| *target % 4 != 0)
+        .collect();
+    assert!(
+        misaligned.is_empty(),
+        "misaligned jump targets {misaligned:x?}"
+    );
+}
