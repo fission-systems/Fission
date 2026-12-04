@@ -3894,7 +3894,7 @@ fn cdq_or_via_copy_of_wide_still_collapses_srem() {
 /// `movq %gs:0x60, %rax` (the classic `TEB.ProcessEnvironmentBlock`
 /// access, the first hop of the `PEB.BeingDebugged` anti-debug check).
 /// `GS_OFFSET` is a real SLEIGH register at register-space offset `0x118`
-/// (`utils/sleigh-specs/languages/x86/ia.sinc`: `FS_OFFSET`/`GS_OFFSET`
+/// (`crates/fission-sleigh/specs/languages/x86/ia.sinc`: `FS_OFFSET`/`GS_OFFSET`
 /// declared as a 2-entry array starting at `0x110`, `GS_OFFSET` = second
 /// entry = `0x110 + 8` on a 64-bit build).
 #[test]

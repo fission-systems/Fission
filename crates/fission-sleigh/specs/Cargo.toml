@@ -1,0 +1,19 @@
+[package]
+name = "fission-sleigh-specs"
+version = "0.6.0"
+edition = "2021"
+authors = ["Fission Dev Team"]
+description = "SLEIGH specification source (Ghidra processor specs with Fission's fixes), compiled into the Fission binary"
+repository = "https://github.com/fission-systems/Fission"
+license = "Apache-2.0"
+readme = "README.md"
+publish = false
+build = "build.rs"
+
+[dependencies]
+zstd = "0.14"
+fission-util = { path = "../../fission-util" }
+
+[build-dependencies]
+zstd = "0.14"
+fission-util = { path = "../../fission-util" }

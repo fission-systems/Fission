@@ -206,13 +206,15 @@ pub fn find_ghidra_data_root() -> PathBuf {
         .join("ghidra-data")
 }
 
-/// Resolve the SLEIGH specs directory containing `languages/`, `compiled/`, and manifests.
+/// Resolve the SLEIGH specs directory containing `languages/` and manifests
+/// (and, in bundles built before ADR 0022, `compiled/`).
 ///
 /// Order of evaluation:
 /// 1. `FISSION_SLEIGH_SPEC_DIR` environment variable (normalizing any trailing `languages/`).
 /// 2. Explicit and ambient bundle roots (`prioritized_bundle_roots()`), checking for
 ///    `sleigh-specs/`, `utils/sleigh-specs/`, or direct `languages/`.
-/// 3. Workspace root from `find_workspace_root("FISSION_ROOT")`, looking under `utils/sleigh-specs`.
+/// 3. The spec source compiled into the binary, unpacked once per spec version
+///    under the cache directory ([`embedded_sleigh_specs_root`]).
 #[must_use]
 pub fn find_sleigh_specs_root() -> PathBuf {
     if let Some(path) = std::env::var_os("FISSION_SLEIGH_SPEC_DIR") {
@@ -239,10 +241,30 @@ pub fn find_sleigh_specs_root() -> PathBuf {
             return root;
         }
     }
-    crate::core::utils::find_workspace_root("FISSION_ROOT")
-        .unwrap_or_else(|| PathBuf::from("."))
-        .join("utils")
-        .join("sleigh-specs")
+    embedded_sleigh_specs_root()
+}
+
+/// The embedded spec source ([`fission_sleigh_specs`]) as a directory,
+/// unpacked on first use under `<cache>/sleigh-specs/<id>` (the system temp
+/// directory when there is no cache directory). Unpacked once per process;
+/// when that fails, the error is logged and the returned directory does not
+/// exist, so every reader fails as it would on a missing spec tree.
+#[must_use]
+pub fn embedded_sleigh_specs_root() -> PathBuf {
+    static ROOT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    ROOT.get_or_init(|| {
+        let base = fission_cache_dir()
+            .unwrap_or_else(|| std::env::temp_dir().join("fission"))
+            .join("sleigh-specs");
+        fission_sleigh_specs::materialize(&base).unwrap_or_else(|e| {
+            tracing::error!(
+                "could not unpack the embedded SLEIGH specs under {}: {e}",
+                base.display()
+            );
+            base.join(fission_sleigh_specs::ID)
+        })
+    })
+    .clone()
 }
 
 #[must_use]
@@ -786,6 +808,21 @@ mod resource_bundle_tests {
 
         let cache = fission_cache_dir();
         assert!(cache.is_some(), "platform cache dir should resolve");
+    }
+
+    #[test]
+    fn the_embedded_sleigh_specs_unpack_into_a_spec_root() {
+        let root = embedded_sleigh_specs_root();
+        assert!(root.ends_with(fission_sleigh_specs::ID), "{root:?}");
+        for file in [
+            "ghidra_language_manifest.json",
+            "compiled.sha256",
+            "languages/x86/x86-64.slaspec",
+            "languages/AARCH64/AARCH64.ldefs",
+        ] {
+            assert!(root.join(file).is_file(), "{file} missing under {root:?}");
+        }
+        assert_eq!(embedded_sleigh_specs_root(), root, "unpacked once");
     }
 
     #[test]

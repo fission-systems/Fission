@@ -28,11 +28,11 @@ pub use ast::{AstConstructor, AstItem, SpecAst, WithContextFrame};
 pub use codegen::{GeneratedArtifact, GeneratedArtifactSet};
 use discovery::generated_output_root_for_entry_spec;
 pub use discovery::{
-    checked_in_compiled_sla_available, entry_id_from_path, entry_spec_from_path, generated_root,
-    generated_root_for_arch, generated_root_for_entry_spec, ghidra_language_manifest_path,
-    infer_arch_from_entry_spec, packaged_sla_for_entry_spec, require_packaged_sla_for_entry_spec,
-    sleigh_build_cache_root, sleigh_compiled_root, sleigh_languages_root, sleigh_specs_root,
-    spec_root_for_arch,
+    compiled_language_entries, compiled_sla_from_source, entry_id_from_path, entry_spec_from_path,
+    generated_root, generated_root_for_arch, generated_root_for_entry_spec,
+    ghidra_language_manifest_path, infer_arch_from_entry_spec, packaged_sla_for_entry_spec,
+    require_packaged_sla_for_entry_spec, sla_for_language, sleigh_build_cache_root,
+    sleigh_compiled_root, sleigh_languages_root, sleigh_specs_root, spec_root_for_arch,
 };
 pub use equivalence::{
     build_runtime_fixture_report, EquivalenceMismatchKind, RuntimeParityFixture,
@@ -954,35 +954,18 @@ pub fn write_x86_64_generated_artifacts(output_root: &Path) -> Result<GeneratedA
 mod tests {
     use super::*;
 
-    /// Every checked-in `.sla` entry: the frontend built from Fission's own
-    /// compile of the `.slaspec` equals the one built from the checked-in
-    /// `.sla`. Both sides skip the per-user cache.
+    /// Every compiled entry: the frontend built from its `.sla` image (as
+    /// production resolves it, compiled from source and checked against
+    /// `compiled.sha256`) equals the one built from Fission's in-memory
+    /// compile of the `.slaspec`. Both sides skip the per-user frontend cache.
     #[test]
-    fn source_compiled_frontend_equals_checked_in_sla_frontend_for_every_entry() {
-        fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
-            let mut entries: Vec<_> = fs::read_dir(dir)
-                .unwrap_or_else(|e| panic!("read {}: {e}", dir.display()))
-                .map(|e| e.expect("directory entry").path())
-                .collect();
-            entries.sort();
-            for path in entries {
-                if path.is_dir() {
-                    walk(&path, out);
-                } else if path.extension().is_some_and(|e| e == "sla") {
-                    out.push(path);
-                }
-            }
-        }
-        let compiled_root = sleigh_compiled_root();
-        let mut slas = Vec::new();
-        walk(&compiled_root, &mut slas);
+    fn source_compiled_frontend_equals_sla_image_frontend_for_every_entry() {
+        let entries = compiled_language_entries().expect("compiled entries");
         assert!(
-            !slas.is_empty(),
-            "no .sla under {}",
-            compiled_root.display()
+            entries.len() > 100,
+            "only {} compiled entries",
+            entries.len()
         );
-        // Largest first, so a big spec does not finish last on one thread.
-        slas.sort_by_key(|p| std::cmp::Reverse(fs::metadata(p).map(|m| m.len()).unwrap_or(0)));
 
         let next = std::sync::atomic::AtomicUsize::new(0);
         let failures = std::sync::Mutex::new(Vec::new());
@@ -992,16 +975,18 @@ mod tests {
             for _ in 0..threads {
                 scope.spawn(|| loop {
                     let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    let Some(sla) = slas.get(i) else { break };
-                    let relative = sla.strip_prefix(&compiled_root).expect("under compiled/");
-                    let entry = relative.with_extension("").display().to_string();
+                    let Some((arch, id)) = entries.get(i) else {
+                        break;
+                    };
+                    let entry = format!("{arch}/{id}");
                     let slaspec = sleigh_languages_root()
-                        .join(relative)
-                        .with_extension("slaspec");
+                        .join(arch)
+                        .join(format!("{id}.slaspec"));
                     let outcome = (|| -> Result<Option<String>> {
-                        let bytes = fs::read(sla)?;
+                        let sla = sla_for_language(arch, id)?;
+                        let bytes = fs::read(&sla)?;
                         let from_sla = compile_frontend_uncached(&slaspec, |compiled| {
-                            apply_sla_overlay(compiled, sla, &bytes)
+                            apply_sla_overlay(compiled, &sla, &bytes)
                         })?;
                         let from_source = compile_frontend_for_entry_spec_from_source(&slaspec)?;
                         Ok((from_sla != from_source).then(|| {
@@ -1029,7 +1014,7 @@ mod tests {
             failures.is_empty(),
             "{} of {} entries differ:\n{}",
             failures.len(),
-            slas.len(),
+            entries.len(),
             failures.join("\n")
         );
     }
@@ -1287,18 +1272,20 @@ mod tests {
     }
 
     #[test]
-    fn compile_frontend_requires_checked_in_sla_overlay() {
+    fn compile_frontend_requires_a_compiled_form() {
         let entry_spec = spec_root_for_arch("Toy").join("toy_le.slaspec");
         let err = compile_frontend_for_entry_spec(&entry_spec)
-            .expect_err("Toy slaspecs have no checked-in .sla overlay");
+            .expect_err("Toy slaspecs have no pinned compiled form");
         assert!(
-            err.to_string().contains("missing checked-in compiled .sla"),
+            err.to_string().contains("missing compiled .sla"),
             "unexpected error: {err:#}"
         );
     }
 
+    /// Production resolves x86-64's `.sla` by compiling the embedded source,
+    /// and the image it gets is the one `compiled.sha256` pins.
     #[test]
-    fn packaged_sla_discovery_uses_utils_compiled_root() {
+    fn x86_64_sla_is_compiled_from_source_and_matches_its_pinned_digest() {
         let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
         let source = fs::read_to_string(manifest_dir.join("src/compiler/discovery.rs"))
             .expect("read discovery module");
@@ -1307,15 +1294,15 @@ mod tests {
             !source.contains(&processor_specific_path),
             "discovery module must not construct processor-specific Ghidra install paths"
         );
-        assert!(
-            source.contains("sleigh_compiled_root"),
-            "discovery module should route packaged SLA lookup through utils/sleigh-specs/compiled"
-        );
-        let x86_64_sla = sleigh_compiled_root().join("x86").join("x86-64.sla");
-        assert!(
-            x86_64_sla.is_file(),
-            "expected checked-in x86-64.sla at {}",
-            x86_64_sla.display()
+        let sla = sla_for_language("x86", "x86-64").expect("x86-64 .sla");
+        let stream = sla::inflate_sla_image(&fs::read(&sla).unwrap()).unwrap();
+        let digests = fission_sleigh_specs::parse_digest_manifest(
+            &fs::read_to_string(sleigh_specs_root().join("compiled.sha256")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            fission_util::hex::to_hex(&fission_util::sha256::sha256(&stream)),
+            digests["x86/x86-64"]
         );
     }
 

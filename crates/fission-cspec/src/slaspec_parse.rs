@@ -1,7 +1,7 @@
 //! Minimal SLEIGH `.slaspec`/`.sinc` preprocessor and `define register` extractor.
 //!
 //! Used to build [`RegisterModel`](super::register_model::RegisterModel) from checked-in
-//! `utils/sleigh-specs` without a Ghidra install or compiled `.sla` artifacts.
+//! `crates/fission-sleigh/specs` without a Ghidra install or compiled `.sla` artifacts.
 
 use std::collections::{BTreeMap, HashSet};
 use std::fs;

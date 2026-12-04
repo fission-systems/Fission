@@ -164,8 +164,8 @@ fn sla_runtime_maps_for_language(language_id: &str) -> Option<std::sync::Arc<Sla
 
 /// Extract the register name → (offset, size) map for the given `BinaryLoadSpec`.
 ///
-/// Reads the checked-in packaged `.sla` file (Ghidra's canonical `ELEM_VARNODE_SYM` table)
-/// from `utils/sleigh-specs/compiled/` and converts it into the flat register map.
+/// Reads the language's `.sla` (Ghidra's canonical `ELEM_VARNODE_SYM` table, compiled from
+/// the spec source; see `packaged_sla_for_entry_spec`) and converts it into the flat register map.
 /// The parse is cached per `.sla` file for the life of the process.
 ///
 /// Returns `None` if the SLA file is unavailable or the library cannot be decoded.
