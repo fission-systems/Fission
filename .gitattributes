@@ -11,14 +11,6 @@
 *.h     text eol=lf
 *.go    text eol=lf
 
-# SLEIGH spec source is embedded byte for byte and compiled.sha256 pins what it
-# compiles to, so a checkout must not rewrite its line endings (Windows
-# core.autocrlf would turn LF into CRLF): that would change the archive id
-# per platform and can change what a spec compiles to.
-crates/fission-sleigh/specs/languages/**                    -text
-crates/fission-sleigh/specs/compiled.sha256                 -text
-crates/fission-sleigh/specs/ghidra_language_manifest.json   -text
-
 # ─── Binary file markers ──────────────────────────────────────────────────────
 *.exe   binary
 *.dll   binary
@@ -27,3 +19,12 @@ crates/fission-sleigh/specs/ghidra_language_manifest.json   -text
 *.png   binary
 *.jpg   binary
 *.jpeg  binary
+
+# ─── Compiled-in resource data (ADR 0022) ─────────────────────────────────────
+# SLEIGH spec source is embedded byte for byte and compiled.sha256 pins what it
+# compiles to, so a checkout must not rewrite its line endings (Windows
+# core.autocrlf would turn LF into CRLF): that would change the archive id
+# per platform and can change what a spec compiles to.
+crates/fission-sleigh/specs/languages/**                    -text
+crates/fission-sleigh/specs/compiled.sha256                 -text
+crates/fission-sleigh/specs/ghidra_language_manifest.json   -text
