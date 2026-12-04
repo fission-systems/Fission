@@ -36,7 +36,7 @@ pub use external_symbol::{
 };
 pub use function_discovery::{
     FunctionDiscoveryReport, decided_low_bit_mode, decode_context_for_address,
-    discover_functions_with_runtime, image_executes_thumb, image_holds_low_bit_mode_code,
+    discover_functions_with_runtime,
 };
 pub use function_provenance::{
     FunctionProvenanceIndex, FunctionProvenanceKind, FunctionProvenanceRecord,
