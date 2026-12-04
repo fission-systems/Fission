@@ -278,11 +278,10 @@ pub fn win32_stdcall_pop_bytes(func_name: &str) -> u64 {
         | "GetModuleFileNameA"
         | "GetModuleFileNameW"
         | "GetEnvironmentVariableA"
-        | "GetEnvironmentVariableW"
-        | "SetFilePointer" => 12,
+        | "GetEnvironmentVariableW" => 12,
 
         // 4 args (16 bytes)
-        "VirtualAlloc" | "VirtualProtect" | "VirtualFreeEx" | "HeapReAlloc"
+        "SetFilePointer" | "VirtualAlloc" | "VirtualProtect" | "VirtualFreeEx" | "HeapReAlloc"
         | "RtlReAllocateHeap" | "MessageBoxA" | "MessageBoxW" => 16,
 
         // 5 args / 20 bytes
@@ -436,6 +435,9 @@ mod tests {
         assert_eq!(cc.callee_pop_bytes("GetProcAddress"), 8);
         assert_eq!(cc.callee_pop_bytes("HeapAlloc"), 12);
         assert_eq!(cc.callee_pop_bytes("VirtualAlloc"), 16);
+        // SetFilePointer(hFile, lDistanceToMove, lpDistanceToMoveHigh, dwMoveMethod)
+        assert_eq!(cc.callee_pop_bytes("SetFilePointer"), 16);
+        assert_eq!(cc.callee_pop_bytes("SetFilePointerEx"), 20);
         assert_eq!(cc.callee_pop_bytes("WriteFile"), 20);
         assert_eq!(cc.callee_pop_bytes("CreateFileA"), 28);
         assert_eq!(cc.callee_pop_bytes("WideCharToMultiByte"), 32);

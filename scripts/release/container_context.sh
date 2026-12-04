@@ -35,7 +35,7 @@ for arch in "${arches[@]}"; do
   mkdir -p "$ctx/$arch/share/doc/fission-cli"
   mv "$ctx/$arch/LICENSE" "$ctx/$arch/NOTICE" "$ctx/$arch/README.md" "$ctx/$arch/share/doc/fission-cli/"
   [ -x "$ctx/$arch/bin/fission_cli" ] || die "$archive has no bin/fission_cli"
-  [ -d "$ctx/$arch/share/fission/sleigh-specs" ] || die "$archive has no share/fission"
+  [ -d "$ctx/$arch/share/fission/ghidra-data" ] || die "$archive has no share/fission"
   # Readable by the image's unprivileged user whatever the runner's umask.
   chmod -R a+rX "$ctx/$arch"
 done

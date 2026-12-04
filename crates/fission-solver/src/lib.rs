@@ -2,6 +2,7 @@ pub mod aig;
 pub mod ast;
 pub mod cnf;
 pub mod oracle;
+pub mod record;
 pub mod sat;
 pub mod smtlib;
 pub mod solver;

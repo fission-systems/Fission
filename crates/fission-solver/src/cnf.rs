@@ -21,12 +21,17 @@ impl Lit {
         self.0.unsigned_abs()
     }
 
+    /// Whether this is the negation of its variable. A literal is never 0.
+    pub fn is_negated(self) -> bool {
+        self.0.is_negative()
+    }
+
     /// Returns a 0-indexed integer for this literal: 2 * (var - 1) + sign
     pub fn index(self) -> usize {
         let v = self.var();
         debug_assert!(v > 0);
         let idx = (v - 1) * 2;
-        if self.0 < 0 {
+        if self.is_negated() {
             (idx + 1) as usize
         } else {
             idx as usize
@@ -140,7 +145,6 @@ pub fn parse_dimacs_cnf(dimacs: &str) -> Result<(u32, Vec<Clause>), String> {
     let mut header: Option<(u32, usize)> = None;
     let mut clauses = Vec::new();
     let mut current: Vec<Lit> = Vec::new();
-    let mut in_clause = false;
 
     for (line_idx, raw_line) in dimacs.lines().enumerate() {
         let line_no = line_idx + 1;
@@ -174,7 +178,6 @@ pub fn parse_dimacs_cnf(dimacs: &str) -> Result<(u32, Vec<Clause>), String> {
                 .map_err(|e| format!("line {line_no}: invalid literal `{tok}`: {e}"))?;
             if val == 0 {
                 clauses.push(Clause(std::mem::take(&mut current)));
-                in_clause = false;
             } else {
                 let var = val.unsigned_abs();
                 if var > num_vars {
@@ -183,14 +186,13 @@ pub fn parse_dimacs_cnf(dimacs: &str) -> Result<(u32, Vec<Clause>), String> {
                     ));
                 }
                 current.push(Lit(val));
-                in_clause = true;
             }
         }
     }
 
     let (num_vars, expected_clauses) =
         header.ok_or_else(|| "missing `p cnf` header".to_string())?;
-    if in_clause || !current.is_empty() {
+    if !current.is_empty() {
         return Err("unterminated trailing clause without `0`".to_string());
     }
     if clauses.len() != expected_clauses {
@@ -200,6 +202,18 @@ pub fn parse_dimacs_cnf(dimacs: &str) -> Result<(u32, Vec<Clause>), String> {
         ));
     }
     Ok((num_vars, clauses))
+}
+
+/// SHA-256's `Ch`: the bit of `f` where `e` is set, of `g` where it is not.
+/// The two terms never share a bit, so `^` and `|` agree here.
+fn sha256_choose(e: u32, f: u32, g: u32) -> u32 {
+    (e & f) ^ (!e & g)
+}
+
+/// SHA-256's `Maj`: each bit set in at least two of the three words. Where
+/// all three are set the terms are all one, so `^` and `|` agree here too.
+fn sha256_majority(a: u32, b: u32, c: u32) -> u32 {
+    (a & b) ^ (a & c) ^ (b & c)
 }
 
 /// FIPS 180-4 SHA-256 hex digest for binding CNF and proof certificates to exact bytes.
@@ -247,14 +261,14 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
         let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut hh] = h;
         for i in 0..64 {
             let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
-            let ch = (e & f) ^ ((!e) & g);
+            let ch = sha256_choose(e, f, g);
             let temp1 = hh
                 .wrapping_add(s1)
                 .wrapping_add(ch)
                 .wrapping_add(K[i])
                 .wrapping_add(w[i]);
             let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
-            let maj = (a & b) ^ (a & c) ^ (b & c);
+            let maj = sha256_majority(a, b, c);
             let temp2 = s0.wrapping_add(maj);
 
             hh = g;

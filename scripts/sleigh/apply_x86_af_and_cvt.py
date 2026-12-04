@@ -40,7 +40,7 @@ lift (the native differential, crates/fission-emulator/tests/native_differential
    of the operand's width. The VEX/EVEX forms (VCVT*) and the MMX CVT*PI forms are not
    changed.
 
-Usage: apply_x86_af_and_cvt.py LANGDIR   (LANGDIR is utils/sleigh-specs/languages/x86;
+Usage: apply_x86_af_and_cvt.py LANGDIR   (LANGDIR is crates/fission-sleigh/specs/languages/x86;
 edits ia.sinc and lockable.sinc in place). It is idempotent. Recompile x86.slaspec and
 x86-64.slaspec with the Ghidra `support/sleigh` of the same release and refresh
 MANIFEST.sha256.json.

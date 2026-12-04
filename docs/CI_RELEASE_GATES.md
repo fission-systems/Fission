@@ -264,7 +264,7 @@ register, flag, vector register and a 16 KiB scratch buffer.
   case id, bytes, input state and both results, and the command that reruns
   only that case.
 - **Where.** On pull requests and merge candidates that touch
-  `crates/fission-sleigh/`, `utils/sleigh-specs/`,
+  `crates/fission-sleigh/` (including the spec source in `specs/`),
   `crates/fission-emulator/src/pcode*`, `interp.rs`, `block.rs`, `arch/`,
   the float helpers (`float_ops.rs`, `softfloat.rs`), or the test itself, the `native-diff` pre-merge lane runs it on `ubuntu-24.04`
   (x86-64) and `ubuntu-24.04-arm` (AArch64): about 10 s of test time after the
@@ -513,7 +513,7 @@ repository settings.
 
 ## Resource bundle (`utils/`) assets
 
-Runtime data lives under [`utils/`](https://github.com/fission-systems/Fission/tree/main/utils) (Sleigh specs, signatures, ghidra-data).
+Runtime data lives under [`utils/`](https://github.com/fission-systems/Fission/tree/main/utils) (ghidra-data); the SLEIGH spec source and the signature packs are compiled into the binary (ADR 0022).
 It **is** checked into git as of 2026-08-19. Only `utils/source/` (the inputs the
 packed artifacts are built from) stays ignored. Packing the databases into `.fpk`
 brought the tree down to a size git can carry, which removed the `assets-v*` bundle
@@ -529,7 +529,7 @@ without anyone being able to see it.
 
 Rules:
 
-1. Platform packages **fail the release** if `utils/sleigh-specs` is missing/incomplete.
+1. Platform packages **fail the release** if `utils/ghidra-data` is missing. The SLEIGH spec source is compiled into the binary from `crates/fission-sleigh/specs` (ADR 0022), whose build fails with fewer than 100 `.slaspec`.
 2. `utils/` reaches consumers through the clone, the platform archive, or `fission-resources.tar.gz`; all three are cut from the same tagged checkout.
 3. Regenerate packed artifacts (`.fpk`) with the scripts in [`scripts/`](https://github.com/fission-systems/Fission/tree/main/scripts) and commit them; there is no separate publish step for CI to pick them up.
 4. Every bundle carries `fission-resources.json`: the Fission version, tag and commit it was cut from, and a digest of each directory. A release binary embeds the same tag and commit. The package smokes and the publish job refuse a release whose tag, binary identity (`resources status --json`) and manifests disagree, and the tag must equal the CLI's Cargo version before anything builds ([`check_identity.py`](https://github.com/fission-systems/Fission/blob/main/scripts/release/check_identity.py)).

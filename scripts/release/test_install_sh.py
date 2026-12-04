@@ -20,7 +20,7 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 INSTALL_SH = REPO_ROOT / "install.sh"
-RESOURCE_DIRS = ("sleigh-specs", "ghidra-data")
+RESOURCE_DIRS = ("ghidra-data",)
 
 
 def _digest_tree(path: Path) -> dict:
@@ -78,7 +78,7 @@ if sys.argv[1:2] == ["--version"]:
     sys.exit(0)
 
 if sys.argv[1:4] == ["resources", "status", "--json"]:
-    spec_ver_file = bundle / "sleigh-specs" / "version.txt"
+    spec_ver_file = bundle / "ghidra-data" / "version.txt"
     spec_ver = spec_ver_file.read_text(encoding="utf-8").strip() if spec_ver_file.is_file() else None
     manifest_file = bundle / "fission-resources.json"
     state = "missing"
@@ -255,7 +255,7 @@ class InstallShTests(unittest.TestCase):
         self.assertEqual(status["resource_manifest"]["state"], "match")
         # Compatibility symlink / path resolves identically.
         self.assertEqual(
-            (self.prefix / "share" / "fission" / "sleigh-specs" / "version.txt")
+            (self.prefix / "share" / "fission" / "ghidra-data" / "version.txt")
             .read_text(encoding="utf-8")
             .strip(),
             expected_version,
@@ -289,25 +289,29 @@ class InstallShTests(unittest.TestCase):
         self.run_install("--rollback")
         self.assert_active_pair("0.4.0")
 
-    def test_a_pre_adr_0022_signatures_dir_is_kept_then_retired(self) -> None:
-        # Archives before ADR 0022 shipped share/fission/signatures; installing
-        # one still stages it, and upgrading to an archive without it leaves no
-        # dangling link behind.
-        old = build_release_archive(self.fixtures, "0.3.0", extra_dirs=("signatures",))
+    def test_pre_adr_0022_signatures_and_sleigh_specs_dirs_are_kept_then_retired(self) -> None:
+        # Archives before ADR 0022 shipped share/fission/signatures and
+        # share/fission/sleigh-specs; installing one still stages them, and
+        # upgrading to an archive without them leaves no dangling link behind.
+        legacy = ("signatures", "sleigh-specs")
+        old = build_release_archive(self.fixtures, "0.3.0", extra_dirs=legacy)
         new = build_release_archive(self.fixtures, "0.4.0")
         share = self.prefix / "share" / "fission"
 
         self.run_install("--archive", str(old))
         self.assert_active_pair("0.3.0")
-        self.assertEqual((share / "signatures" / "version.txt").read_text(encoding="utf-8").strip(), "0.3.0")
+        for d in legacy:
+            self.assertEqual((share / d / "version.txt").read_text(encoding="utf-8").strip(), "0.3.0", d)
 
         self.run_install("--archive", str(new))
         self.assert_active_pair("0.4.0")
-        self.assertFalse((share / "signatures").exists() or (share / "signatures").is_symlink())
+        for d in legacy:
+            self.assertFalse((share / d).exists() or (share / d).is_symlink(), d)
 
         self.run_install("--rollback")
         self.assert_active_pair("0.3.0")
-        self.assertTrue((share / "signatures" / "version.txt").is_file())
+        for d in legacy:
+            self.assertTrue((share / d / "version.txt").is_file(), d)
 
     def test_downgrade_blocked_by_default_and_allowed_explicitly(self) -> None:
         v3 = build_release_archive(self.fixtures, "0.3.0")
@@ -468,8 +472,9 @@ class InstallShTests(unittest.TestCase):
         legacy_bin.chmod(0o755)
 
         share = self.prefix / "share" / "fission"
-        # A flat install predates ADR 0022, so it still has signatures/.
-        for d in (*RESOURCE_DIRS, "signatures"):
+        # A flat install predates ADR 0022, so it still has signatures/ and
+        # sleigh-specs/.
+        for d in (*RESOURCE_DIRS, "signatures", "sleigh-specs"):
             d_path = share / d
             d_path.mkdir(parents=True, exist_ok=True)
             (d_path / "version.txt").write_text("0.3.0\n", encoding="utf-8")
@@ -504,7 +509,7 @@ class InstallShTests(unittest.TestCase):
         )
         self.assertIn("0.3.0", ver_proc.stdout)
         self.assertEqual(
-            (self.prefix / "share" / "fission" / "sleigh-specs" / "version.txt")
+            (self.prefix / "share" / "fission" / "ghidra-data" / "version.txt")
             .read_text(encoding="utf-8")
             .strip(),
             "0.3.0",

@@ -19,7 +19,7 @@ Run `fission_cli --help` for the installed command list and
 | Record runtime evidence | `evidence` |
 | Experimental | `quotient`, `fuzz` |
 | Save decisions and write a patched copy | `db`, `patch` |
-| Automate and inspect the installation | `inventory`, `script`, `resources`, `languages`, `schema`, `skill` |
+| Automate and inspect the installation | `inventory`, `script`, `resources`, `languages`, `schema`, `skill`, `mcp` |
 
 Legacy flat invocations remain available as deprecated compatibility shims. Use subcommands for new integrations.
 
@@ -80,7 +80,15 @@ fission_cli inventory <SUBCOMMAND> ...
 
 FID databases, Detect It Easy corpora, Win32 typeinfo JSON, pattern signatures, and related assets resolve through **`fission_core::PATHS`** (`PathConfig::detect` in [`crates/fission-core/src/core/path_config.rs`](https://github.com/fission-systems/Fission/blob/main/crates/fission-core/src/core/path_config.rs), with bundle-root probing in [`resource_roots.rs`](https://github.com/fission-systems/Fission/blob/main/crates/fission-core/src/core/resource_roots.rs)). Function-start patterns, type libraries, ordinals and DIE are compiled into the binary (`resources status` reports them as `embedded:signatures/...`), and FID databases are installed (below). A bundle root such as **`{bundle}/signatures/`** (`--resource-root`, an installed per-user bundle) that carries one of these files still takes precedence over the embedded copy.
 
-Every install channel uses one layout, `<prefix>/bin/fission_cli` beside `<prefix>/share/fission/{sleigh-specs,ghidra-data,fission-resources.json}`, which the binary finds as `exe_parent/../share/fission` with no configuration: Homebrew (`<cellar>/share/fission`), `install.sh` (`~/.local`), an unpacked release archive, and `cargo install` plus `fission-resources.tar.gz` unpacked into `~/.cargo/share/fission`.
+The SLEIGH specs are compiled into the binary as well, together with the SHA-256 that `compiled.sha256` pins for each language's compiled `.sla` (its decode tables and p-code semantics).
+
+- **Where things go.** On first use the spec source is unpacked to `<cache>/sleigh-specs/<id>`, and each language's `.sla` is compiled from it and cached under `<cache>/fission-sleigh/sla/`. `<cache>` is `fission/cache` in the platform cache directory: `~/Library/Caches` on macOS, `$XDG_CACHE_HOME` or `~/.cache` on Linux, `%LOCALAPPDATA%` on Windows. `FISSION_SLEIGH_CACHE_DIR` moves both (specs under `<dir>/specs`). When `CARGO_TARGET_DIR` is set (a development environment) and `FISSION_SLEIGH_CACHE_DIR` is not, the `fission-sleigh` part goes to `<CARGO_TARGET_DIR>/fission-sleigh` instead.
+- **What is checked.** A `.sla` is checked against its pinned digest when it is resolved, once per process, and the checked bytes are what is parsed; the cached file is not read again. A cached `.sla` that does not match is compiled again. The unpacked tree is hashed against the embedded archive the first time, then given a stat stamp (each file's size, change time and inode on Unix; size and modification time on Windows), and later processes compare the stamp instead of hashing 16 MB again. A file whose size and stamped time both stay the same is not noticed. That happens with a same-size edit within one change-time granule on a coarse filesystem (HFS+, FAT, some NFS), or a same-size edit with its modification time put back on Windows. Only the files that are not `.sla` are exposed: `.pspec`, `.cspec`, `.ldefs`, `.opinion` and the language manifest. Every `.sla` is still checked against its digest.
+- **Cost.** The first lift of a language costs about 2–3x the instructions of a cached one (x86-64 5.5G → 10.3G, AArch64 3.2G → 7.9G, Thumb 1.7G → 5.1G in the before/after measurement of ADR 0022 step 2; the largest spec, AndeStar, about 18G); later processes reuse the cache.
+- **Unwritable cache.** Fission warns once and uses a private per-user temporary directory (mode 0700, checked to be owned by the user), or failing that a fresh one for the current process only, so every process then pays the first-use cost again.
+- **Overrides.** Only an explicit override replaces the embedded specs: `FISSION_SLEIGH_SPEC_DIR`, or a `sleigh-specs/` directory under `--resource-root` / `FISSION_RESOURCE_ROOT`. A `sleigh-specs/` in an installed bundle (beside the binary or in the user data directory) is ignored. An override's `.sla` must still compile to the digest compiled into the binary, or the lift fails, so it cannot change how instructions decode or what p-code they lift to. Its other files are used as given: `.pspec` (context and register defaults), `.cspec` (calling conventions), `.ldefs` and `.opinion` (which language a binary gets) and the manifest.
+
+Every install channel uses one layout, `<prefix>/bin/fission_cli` beside `<prefix>/share/fission/{ghidra-data,fission-resources.json}`, which the binary finds as `exe_parent/../share/fission` with no configuration: Homebrew (`<cellar>/share/fission`), `install.sh` (`~/.local`), an unpacked release archive, and `cargo install` plus `fission-resources.tar.gz` unpacked into `~/.cargo/share/fission`.
 
 On Unix, `install.sh` stores immutable versioned generations under `<prefix>/lib/fission/releases/<generation>/` and flips `<prefix>/lib/fission/current` atomically after staging, archive safety checks, checksum/manifest checks, silent-downgrade guards (`--allow-downgrade` to override), and pre/post-activation health checks; already-running processes stay pinned to their generation while new invocations see `current`. Use `--rollback` to restore both the previous binary and resources, `--prune` to remove old generations beyond `--keep`, `--uninstall` to remove Fission-managed files while preserving custom files under `<prefix>/share/fission`, or `FISSION_ARCHIVE=<path>` (`--require-checksum` to fail without `.sha256`) for offline installation. Windows remains documented as manual extraction of the release `.zip` archive.
 
@@ -112,7 +120,7 @@ A directory named through `--signature-path` or `FISSION_SIGNATURE_PATH` must ex
 
 After those, detection considers executable-adjacent paths (`fission-data`, `share/fission`, common Unix prefixes), user data directories (`XDG_DATA_HOME`, platform data dirs), then existing workspace discovery (`FISSION_ROOT`, or a checkout found upward from the working directory), then legacy CWD-relative search paths. Missing optional corpora keep prior **degraded** behavior (optional `None` paths); pipelines must not fail closed solely because DiE or type corpora are absent.
 
-Two resources are **required**: the SLEIGH specs (`sleigh-specs/`, with `languages/` and `compiled/`) and the Ghidra data (`ghidra-data/`, with `Ghidra/`). They are not compiled in yet ([ADR 0022](adr/0022-one-binary-embedded-resources.md) step 2). Without them the loader cannot pick a language and no function can be lifted, so discovery would keep only entry points and exports. Every command that loads a binary therefore checks for both first and fails with `resource_root_missing` (exit 6 under `--contract v1`, 1 otherwise), naming each missing resource and every bundle root it searched. A `fission_cli` copied out of its archive, or the standalone `fission_cli-x86_64-unknown-linux-gnu` asset, needs `fission-resources.tar.gz` unpacked into `<directory of fission_cli>/../share/fission`, or `--resource-root`.
+Two resources are **required**: the SLEIGH specs (a `sleigh-specs/` tree with `languages/` and either `compiled.sha256` or, in a bundle built before [ADR 0022](adr/0022-one-binary-embedded-resources.md) step 2, `compiled/`; only the source is used, and the digests come from the binary) and the Ghidra data (`ghidra-data/`, with `Ghidra/`). The specs are compiled in, so they are missing only when an explicit override names an incomplete tree; the Ghidra data is not compiled in yet. Without them the loader cannot pick a language and no function can be lifted, so discovery would keep only entry points and exports. Every command that loads a binary therefore checks for both first and fails with `resource_root_missing` (exit 6 under `--contract v1`, 1 otherwise), naming each missing resource and every bundle root it searched. A `fission_cli` copied out of its archive, or the standalone `fission_cli-x86_64-unknown-linux-gnu` asset, needs `fission-resources.tar.gz` unpacked into `<directory of fission_cli>/../share/fission`, or `--resource-root`.
 
 ### Inspect resolution
 
@@ -125,6 +133,15 @@ fission_cli --resource-root /path/to/fission-data resources status --json
 Use **`--json`** when automation needs stable fields (`required_resources`, `resource_roots`, `resources`).
 
 `required_resources` lists `sleigh_specs` and `ghidra_data` with the directory each resolved to and whether it is `present`. When one is not, `resources status` still prints the full report and then exits non-zero, so an install or health check that runs it fails.
+
+### Licences and notices
+
+```bash
+fission_cli resources notices
+fission_cli resources notices --json
+```
+
+Prints Fission's `LICENSE` and `NOTICE`, then the licence, notice and disclaimer files of every third-party data set compiled into the binary (Ghidra's for `ghidra-data/`, Detect It Easy's for `signatures/die/`), each headed by its source (`embedded:<path>`). A `fission_cli` distributed on its own carries its attribution with it. `--json` emits `{"notices": [{"source", "text"}]}`.
 
 `build` is the release this binary was built from: `version`, and `tag` and
 `sha` for a release build (`null` otherwise; `fission_cli --version` prints
@@ -459,6 +476,28 @@ fission_cli debug session ./target \
   --json
 ```
 
+On Linux, a stop for a signal on its way to the target is reported as an
+`exception` event whose code is the signal number, and the next `continue`,
+`step` or `detach` delivers that signal, so the target's handler or default
+action runs as it would without a debugger. The debugger's own breakpoint and
+step traps, its attach stop, `SIGSTOP`, and job-control group stops are not
+passed on.
+
+On Windows, an exception the target raises is reported as an `exception` event
+with its `code`, `address` and `first_chance`. The next `continue`, `step` or
+`detach` passes it back unhandled, so the target's handlers get it. At second
+chance none handled it, and the process ends with the exception's code, as it
+would without a debugger. Breakpoint and single-step traps are the debugger's to
+handle, whoever raised them. This includes an `INT3` or trap-flag trap in the
+target's own code (`DebugBreak`, `__debugbreak`) and the WOW64 forms of both. Such
+a trap is reported as a `breakpoint_hit` or `single_step` event and resumed as
+handled (`DBG_CONTINUE`): the target runs on past it, and its own handler for
+the trap does not run. This matches WinDbg's default (`sx`: break, handled). A
+program that looks for a debugger by catching its own `INT3` therefore finds
+one. There is no option to pass such a trap on to the target. The first
+breakpoint of a session, the system's breakpoint at launch or attach, is reported
+and resumed the same way.
+
 For observation-driven control, use `--interactive`. The CLI launches or
 attaches first, then reads one command per stdin line. It emits a `session_started`
 JSON line, flushes one `command_result` line for each command, and ends with a
@@ -491,6 +530,16 @@ is never left selected: the selection falls back to the main thread, else the
 lowest live thread. On Windows, `step` with a thread selected other than the
 event thread is refused while the event thread stands on one of the session's
 breakpoints; `continue` or step that thread first.
+
+With `--emulator`, `stop` is one of `stepped`, `breakpoint:0x<addr>`,
+`watchpoint:0x<addr>`, `returned` (the function under `run-until`/`step-out`
+returned), `exited`, `signal:<signo>`, `halted`, `instruction-budget`,
+`symbolic-gate`, `no-more-code` and `interrupted`. `signal:<signo>` means a
+fault the guest did not handle killed it, as the kernel would (`signal:11` for
+an unmapped access): it did not exit and has no exit code, even where the
+process-exit event carries `exit_code` 0. `instruction-budget` is the
+emulator's own instruction limit (`--max-inst`), not something the guest did.
+Neither is a crash of Fission.
 
 The module report keeps runtime mapping ranges and file offsets separate from
 ELF analysis VAs. A resolved ELF transform includes `load_bias` and the formula
@@ -940,8 +989,13 @@ fission_cli fuzz app.elf --file input.bin --argv input.bin --dict tokens.txt --j
   `--arg ptr --arg len`.
 - Without them the program runs from its entry point and reads the input from
   stdin (`--stdin`, the default) or from the guest file `--file` names;
-  `--argv` adds arguments after `argv[0]`. ELF only; x86-64 and AArch64
-  are the tested targets.
+  `--argv` adds arguments after `argv[0]`.
+- ELF runs under the Linux HLE and PE under the Windows HLE. Tested
+  targets: ELF on x86-64, x86-32 and AArch64; PE on x86-64 and x86-32.
+- On PE, `--file` reaches a program that opens the file with
+  `CreateFileA`/`CreateFileW` and reads it with `ReadFile`, or through the
+  CRT (`fopen`); the Windows HLE serves both from the input. A PE without a
+  symbol table needs `--addr`, not `--name`.
 - Every execution restores one checkpoint of the loaded state (or of the
   state at `--snapshot-at`), so executions do not see each other.
 - A crash is a guest fault: an access to unmapped or protected memory
@@ -949,6 +1003,12 @@ fission_cli fuzz app.elf --file input.bin --argv input.bin --dict tokens.txt --j
   signal (`fatal_signal`) or an `undecodable_instruction`. Each is minimized
   (`--minimize-execs`) and replayed; `reproduced` says whether the minimized
   input crashes the same way.
+- An emulator stop is a run the emulator could not carry on faithfully: an
+  unimplemented operation or syscall, or a call to a function the HLE does
+  not model. The emulator answers such a call with a synthetic 0, so a run
+  that made one is a stop naming the calls, whatever it did next; a crash
+  or hang after it is never reported as a finding. `emulator_stops` counts
+  them by reason.
 - A timeout is the instruction budget `--max-inst`, never wall-clock time.
   With one `--seed`, every field but `timing` is the same on every run.
 - `--feedback none` (mutate the seeds only) and `--feedback random` (uniform
@@ -960,7 +1020,7 @@ fission_cli fuzz app.elf --file input.bin --argv input.bin --dict tokens.txt --j
 The JSON (`schema` `fission.fuzz.v1`) has `execs`, `coverage` (`edges`
 reached), `corpus`, `crashes` (each with `kind`, `pc`, `found_at_exec`,
 `input`, `minimized`, `fault`, `pc_trace`, `registers`, `stack`),
-`timeouts`, `budget` and `timing`. With `--out DIR` the corpus, every crash's
+`timeouts`, `emulator_stops`, `budget` and `timing`. With `--out DIR` the corpus, every crash's
 input and minimized input, and `report.json` are written there. The emulator
 runs the binary's code, so use this only on binaries you may run.
 
@@ -1983,12 +2043,48 @@ guide that matches the version it is about to drive. A unit test checks every
 nested subcommands, flags) and every error code it names against the registry,
 so a renamed flag fails CI instead of an agent's session.
 
+## MCP server (`mcp`)
+
+```bash
+fission_cli mcp
+fission_cli --resource-root /opt/fission/share/fission --no-db mcp
+```
+
+Serves five commands to AI agents as a Model Context Protocol server: one
+JSON-RPC 2.0 message per line on stdin and stdout, protocol revisions
+2024-11-05 to 2025-11-25. It exits when stdin closes.
+
+| Tool | Arguments | Runs |
+|---|---|---|
+| `info` | `binary` | `info <binary> --json` |
+| `list_functions` | `binary` | `list <binary> --json` |
+| `decompile` | `binary`, one of `address` / `name`, optional `timeout_ms` | `decomp <binary> --addr/--name ... --json` |
+| `xrefs` | `binary`, `to` and/or `function` | `xrefs <binary> --to/--function ... --json` |
+| `verify` | `binary`, `address`, optional `tier`, `runs`, `seed` | `verify <binary> --addr ... --json` |
+
+Each call runs `fission_cli --contract v1 <command> ... --json` as a child
+process and returns its envelope as the tool's text result, with `isError` set
+when `ok` is not `true`. `decompile` drops each item's `preview_build_stats` and
+`preview_hint_stats`, which are optional untyped telemetry; nothing else is
+changed. Global flags given to `mcp` are passed to every call, except
+`--contract` and `--fail-on-partial`. Unknown or missing arguments come back as a
+tool error the agent can correct. Calls run in parallel, one thread each. The
+`initialize` reply's `instructions` point the agent at `fission_cli skill`.
+
+The Claude Code plugin in `packaging/claude-plugin/` (listed by
+`.claude-plugin/marketplace.json`) starts this server and ships the `skill`
+guide as its `fission-cli` skill; after editing `skills/fission/SKILL.md`, run
+`scripts/release/sync_claude_plugin_skill.sh <fission_cli>` (a test fails until
+the copy matches). Design:
+[`proposals/2026-12-04-agent-plugin-and-mcp.md`](proposals/2026-12-04-agent-plugin-and-mcp.md).
+
 ## Machine contract (`--contract v1`)
 
 For AI agents and scripts that must branch on the result without parsing human
 text. Combine `--contract v1` (or `FISSION_CONTRACT=v1`) with the
 command's `--json` flag. `debug session --interactive` has a separate JSON
-Lines protocol, and `schema` and `skill` return their own documents. Design: [`proposals/2026-10-26-agent-first-cli-contract.md`](proposals/2026-10-26-agent-first-cli-contract.md).
+Lines protocol, `schema` and `skill` return their own documents, and `mcp`
+is a JSON-RPC server that sets the contract on each call it makes. Design: [`proposals/2026-10-26-agent-first-cli-contract.md`](proposals/2026-10-26-agent-first-cli-contract.md).
 
 ```bash
 fission_cli --contract v1 list app.exe --json

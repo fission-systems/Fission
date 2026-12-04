@@ -11,7 +11,7 @@ use std::collections::HashMap;
 use fission_pcode_ir::space::{is_register_space_id, is_unique_space_id};
 
 use super::*;
-use crate::compiler::{load_construct_templates_from_sla, sleigh_compiled_root};
+use crate::compiler::{load_construct_templates_from_sla, sla_for_language};
 
 /// One user-op call: its id, the register name of each input that is one, and the values.
 struct Call {
@@ -68,9 +68,7 @@ fn lift(language: &str, code: &[u8], thumb: bool) -> Result<Lifted, String> {
     } else {
         "ARM"
     };
-    let sla = sleigh_compiled_root()
-        .join(dir)
-        .join(format!("{language}.sla"));
+    let sla = sla_for_language(dir, language).expect(".sla");
     let by_name: HashMap<String, (u64, u32)> = load_construct_templates_from_sla(&sla)
         .expect(".sla")
         .register_map

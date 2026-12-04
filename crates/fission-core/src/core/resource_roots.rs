@@ -175,44 +175,57 @@ pub fn fission_cache_dir() -> Option<PathBuf> {
     fission_util::dirs::cache_dir().map(|d| d.join("fission").join("cache"))
 }
 
-/// Resolve the Ghidra data directory containing `.opinion` and `.xml` constraints.
+/// The Ghidra data directory on disk, when one is configured or installed.
+/// `None` means the copy compiled into the binary is used
+/// ([`crate::core::resources::GhidraData`]).
 ///
-/// Order of evaluation:
-/// 1. `FISSION_GHIDRA_DATA_DIR` environment variable.
-/// 2. Explicit and ambient bundle roots (`prioritized_bundle_roots()`), checking for
-///    `ghidra-data/`, `utils/ghidra-data/`, or direct Ghidra structure.
-/// 3. Workspace root from `find_workspace_root("FISSION_ROOT")`, looking under `utils/ghidra-data`.
+/// Order of evaluation ([ADR 0022] §6):
+/// 1. `FISSION_GHIDRA_DATA_DIR`, taken as given: a directory the user named
+///    that turns out incomplete is reported, not silently replaced.
+/// 2. A bundle root the operator named (`--resource-root`,
+///    `FISSION_RESOURCE_ROOT`: `explicit_bundle_roots()`), checking for
+///    `ghidra-data/`, `utils/ghidra-data/`, or a direct Ghidra structure. A
+///    root supplies the data only when it has the `Ghidra/` tree; one without
+///    it falls through to the next root.
+///
+/// An installed or per-user bundle found on its own (`ambient_bundle_roots()`)
+/// is not used: it may be left over from an older release, and the binary's
+/// own copy is the one it was built and tested with. The SLEIGH specs resolve
+/// the same way. The working directory and the checkout are never searched
+/// (#1676).
+///
+/// [ADR 0022]: https://github.com/fission-systems/Fission/blob/main/docs/adr/0022-one-binary-embedded-resources.md
 #[must_use]
-pub fn find_ghidra_data_root() -> PathBuf {
+pub fn find_ghidra_data_dir() -> Option<PathBuf> {
     if let Some(path) = std::env::var_os("FISSION_GHIDRA_DATA_DIR") {
-        return PathBuf::from(path);
+        return Some(PathBuf::from(path));
     }
-    for root in prioritized_bundle_roots() {
-        let candidate = root.join("ghidra-data");
-        if candidate.is_dir() {
-            return candidate;
-        }
-        let candidate_utils = root.join("utils").join("ghidra-data");
-        if candidate_utils.is_dir() {
-            return candidate_utils;
-        }
-        if root.join("Ghidra").join("Features").is_dir() {
-            return root;
-        }
-    }
-    crate::core::utils::find_workspace_root("FISSION_ROOT")
-        .unwrap_or_else(|| PathBuf::from("."))
-        .join("utils")
-        .join("ghidra-data")
+    explicit_bundle_roots().into_iter().find_map(|root| {
+        [
+            root.join("ghidra-data"),
+            root.join("utils").join("ghidra-data"),
+            root,
+        ]
+        .into_iter()
+        .find(|candidate| candidate.join("Ghidra").join("Features").is_dir())
+    })
 }
 
-/// Resolve the SLEIGH specs directory containing `languages/`, `compiled/`, and manifests.
+/// Resolve the SLEIGH specs directory containing `languages/` and manifests.
 ///
 /// Order of evaluation:
 /// 1. `FISSION_SLEIGH_SPEC_DIR` environment variable (normalizing any trailing `languages/`).
-/// 2. Explicit and ambient bundle roots (`prioritized_bundle_roots()`), checking for
-///    `sleigh-specs/`, `utils/sleigh-specs/`, or direct `languages/`.
-/// 3. Workspace root from `find_workspace_root("FISSION_ROOT")`, looking under `utils/sleigh-specs`.
+/// 2. Explicit bundle roots only (`--resource-root`, `FISSION_RESOURCE_ROOT`;
+///    [`explicit_bundle_roots`]), checking for `sleigh-specs/`,
+///    `utils/sleigh-specs/`, or direct `languages/`. A bundle found next to
+///    the binary or in the user data directory is not used: an install from
+///    before ADR 0022 left one there, and after an upgrade it would silently
+///    replace the specs this binary was built with.
+/// 3. The spec source compiled into the binary ([`embedded_sleigh_specs_root`]).
+///
+/// Whichever root is used, a compiled `.sla` is checked against the digests
+/// compiled into the binary, so an explicit root whose source differs from
+/// this binary's fails to lift rather than lifting differently.
 #[must_use]
 pub fn find_sleigh_specs_root() -> PathBuf {
     if let Some(path) = std::env::var_os("FISSION_SLEIGH_SPEC_DIR") {
@@ -226,7 +239,7 @@ pub fn find_sleigh_specs_root() -> PathBuf {
         }
         return path;
     }
-    for root in prioritized_bundle_roots() {
+    for root in explicit_bundle_roots() {
         let candidate = root.join("sleigh-specs");
         if candidate.is_dir() {
             return candidate;
@@ -239,27 +252,97 @@ pub fn find_sleigh_specs_root() -> PathBuf {
             return root;
         }
     }
-    crate::core::utils::find_workspace_root("FISSION_ROOT")
-        .unwrap_or_else(|| PathBuf::from("."))
-        .join("utils")
-        .join("sleigh-specs")
+    embedded_sleigh_specs_root()
+}
+
+/// The embedded spec source ([`fission_sleigh_specs`]) as a directory,
+/// `<base>/<id>`, checked against the archive and unpacked when it does not
+/// match ([`fission_sleigh_specs::materialize`]), once per process.
+///
+/// `<base>` is `$FISSION_SLEIGH_CACHE_DIR/specs` when that is set, else
+/// `<cache>/sleigh-specs`, else (no cache directory) a directory private to
+/// the user under the system temp directory
+/// ([`fission_util::tempdir::private_temp_dir`]), never a shared one. When
+/// that fails, the error is logged and the returned directory does not exist,
+/// so every reader fails as it would on a missing spec tree.
+#[must_use]
+pub fn embedded_sleigh_specs_root() -> PathBuf {
+    static ROOT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    ROOT.get_or_init(|| {
+        let primary = if let Some(dir) = std::env::var_os("FISSION_SLEIGH_CACHE_DIR") {
+            Some(PathBuf::from(dir).join("specs"))
+        } else {
+            fission_cache_dir().map(|cache| cache.join("sleigh-specs"))
+        };
+        if let Some(base) = &primary {
+            match fission_sleigh_specs::materialize(base) {
+                Ok(root) => return root,
+                Err(e) => tracing::warn!(
+                    "could not unpack the embedded SLEIGH specs under {} ({e}); using a \
+                     private temporary directory instead",
+                    base.display()
+                ),
+            }
+        }
+        // The cache is missing or unwritable: a per-user directory only this
+        // user can write, checked to be theirs, and failing that a fresh one
+        // this process created exclusively (left behind, unpacked again by the
+        // next process). Never a shared, predictable path another user could
+        // have planted.
+        match fission_util::tempdir::private_temp_dir("fission") {
+            Ok(dir) => match fission_sleigh_specs::materialize(&dir.join("sleigh-specs")) {
+                Ok(root) => return root,
+                Err(e) => tracing::warn!(
+                    "could not unpack the embedded SLEIGH specs under {} ({e})",
+                    dir.display()
+                ),
+            },
+            Err(e) => tracing::warn!("no private temporary directory: {e}"),
+        }
+        let fresh = match fission_util::tempdir::tempdir() {
+            Ok(dir) => {
+                let path = dir.path().to_path_buf();
+                std::mem::forget(dir);
+                path
+            }
+            Err(e) => {
+                tracing::error!("no directory for the embedded SLEIGH specs: {e}");
+                return PathBuf::from("/nonexistent-fission-sleigh-specs");
+            }
+        };
+        tracing::warn!(
+            "the embedded SLEIGH specs are unpacked for this process only, under {}",
+            fresh.display()
+        );
+        fission_sleigh_specs::materialize(&fresh).unwrap_or_else(|e| {
+            tracing::error!(
+                "could not unpack the embedded SLEIGH specs under {}: {e}",
+                fresh.display()
+            );
+            fresh.join(fission_sleigh_specs::ID)
+        })
+    })
+    .clone()
 }
 
 /// One resource that analysis cannot run without, as it resolved.
 ///
-/// Until [ADR 0022] step 2 compiles them in, the SLEIGH specs and the Ghidra
-/// data are read from disk. Without the specs every lift fails, so function
-/// discovery keeps only entry points and exports. Without the Ghidra data the
-/// loader cannot map a machine type to a language. Neither failure names the
-/// missing directory, so it is checked here, before analysis starts.
+/// The SLEIGH specs are compiled in ([ADR 0022] step 2), but an override
+/// (`FISSION_SLEIGH_SPEC_DIR`, a resource root) can name an incomplete tree,
+/// and then every lift fails, so function discovery keeps only entry points
+/// and exports. The Ghidra data is compiled in too; it can be missing only
+/// when `FISSION_GHIDRA_DATA_DIR` names an incomplete directory, and then the
+/// loader cannot map a machine type to a language. Neither failure names what
+/// is missing, so it is checked here, before analysis starts.
 ///
 /// [ADR 0022]: https://github.com/fission-systems/Fission/blob/main/docs/adr/0022-one-binary-embedded-resources.md
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct RequiredResourceStatus {
     /// `sleigh_specs` or `ghidra_data`.
     pub name: &'static str,
-    /// The directory it resolved to. When no candidate matched, this is the
-    /// last fallback that was tried.
+    /// The directory it resolved to, or `embedded:<dir>` for the copy
+    /// compiled into the binary. When no candidate matched, this is the last
+    /// fallback that was tried.
     pub path: String,
     pub present: bool,
 }
@@ -268,30 +351,41 @@ pub struct RequiredResourceStatus {
 #[must_use]
 pub fn required_resource_statuses() -> Vec<RequiredResourceStatus> {
     let specs = find_sleigh_specs_root();
-    let ghidra = find_ghidra_data_root();
+    let ghidra = crate::core::resources::GhidraData::resolve();
     vec![
         RequiredResourceStatus {
             name: "sleigh_specs",
             present: sleigh_specs_complete(&specs),
             path: path_display(&specs),
         },
-        RequiredResourceStatus {
-            name: "ghidra_data",
-            present: ghidra_data_complete(&ghidra),
-            path: path_display(&ghidra),
-        },
+        ghidra_data_status(&ghidra, ghidra.verify()),
     ]
 }
 
-/// Spec source (`languages/`) and the compiled `.sla` the lifter executes
-/// (`compiled/`) must both be there.
-fn sleigh_specs_complete(root: &Path) -> bool {
-    root.join("languages").is_dir() && root.join("compiled").is_dir()
+/// The `ghidra_data` entry for `data`, given how its digest check went: a
+/// copy that fails it is missing, and the report says why.
+fn ghidra_data_status(
+    data: &crate::core::resources::GhidraData,
+    verified: Result<usize, String>,
+) -> RequiredResourceStatus {
+    RequiredResourceStatus {
+        name: "ghidra_data",
+        present: verified.is_ok(),
+        path: match verified {
+            Ok(_) => data.describe(),
+            Err(e) => format!("{} (digest check failed: {e})", data.describe()),
+        },
+    }
 }
 
-/// The opinion files and no-return lists live under `Ghidra/`.
-fn ghidra_data_complete(root: &Path) -> bool {
-    root.join("Ghidra").is_dir()
+/// Spec source (`languages/`) and the compiled form the lifter executes must
+/// both be there: the digests the `.sla` compiled from the source is checked
+/// against (`compiled.sha256`, ADR 0022), or, in a bundle built before that,
+/// the checked-in `.sla` (`compiled/`).
+fn sleigh_specs_complete(root: &Path) -> bool {
+    root.join("languages").is_dir()
+        && (root.join(fission_sleigh_specs::DIGEST_MANIFEST).is_file()
+            || root.join("compiled").is_dir())
 }
 
 /// Analysis was asked for, but a [`RequiredResourceStatus`] is not present.
@@ -650,7 +744,7 @@ fn user_data_bundle_roots() -> Vec<PathBuf> {
 #[cfg(test)]
 mod resource_bundle_tests {
     use super::*;
-    use crate::core::path_config::PathConfig;
+    use crate::core::path_config::{PathConfig, legacy_workspace_signatures_dir};
     use std::fs;
     use std::sync::Mutex;
 
@@ -748,42 +842,33 @@ mod resource_bundle_tests {
     #[test]
     fn a_kind_the_bundle_lacks_does_not_come_from_the_working_directory() {
         let _guard = DETECT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        // A bundle with typeinfo only, and a working directory that looks like
-        // a checkout: `utils/signatures/{fid,die,patterns}` and a bare
-        // `signatures/fid/`, as could sit beside a sample being analysed.
+        // Select a bundle with only typeinfo and plant resources in both
+        // legacy checkout layouts in the working directory beside a sample.
         let bundle = fission_util::tempdir::tempdir().unwrap();
         fs::create_dir_all(bundle.path().join("signatures/typeinfo/win32")).unwrap();
         let cwd = fission_util::tempdir::tempdir().unwrap();
+        let legacy = legacy_workspace_signatures_dir(cwd.path());
+        let direct = cwd.path().join("signatures");
         for kind in ["fid", "die", "patterns", "typeinfo/win32"] {
-            let dir = cwd.path().join("utils/signatures").join(kind);
-            fs::create_dir_all(&dir).unwrap();
+            fs::create_dir_all(legacy.join(kind)).unwrap();
         }
-        fs::create_dir_all(cwd.path().join("signatures/fid")).unwrap();
+        fs::create_dir_all(direct.join("fid")).unwrap();
         // Pattern files planted where the old search lists looked.
-        for dir in [
-            "utils/signatures/patterns/ghidra",
-            "signatures/patterns/ghidra",
-        ] {
-            let dir = cwd.path().join(dir);
+        for root in [&legacy, &direct] {
+            let dir = root.join("patterns").join("ghidra");
             fs::create_dir_all(&dir).unwrap();
             touch(&dir, &["ARM_LE_patterns.xml"]);
         }
         touch(
-            &cwd.path().join("utils/signatures/fid"),
+            &legacy.join("fid"),
             &[
                 "planted.fn.fpk",
                 "fid_vs2019_x64.fidbf",
                 "fid_vs2019_x86.fidbf",
             ],
         );
-        touch(
-            &cwd.path().join("utils/signatures/die"),
-            &["pe_signatures.json"],
-        );
-        touch(
-            &cwd.path().join("utils/signatures/typeinfo/win32"),
-            &["windows_vs12_64.gdt"],
-        );
+        touch(&legacy.join("die"), &["pe_signatures.json"]);
+        touch(&legacy.join("typeinfo/win32"), &["windows_vs12_64.gdt"]);
 
         let previous = std::env::current_dir().unwrap();
         set_cli_resource_bundle_root(Some(bundle.path().to_path_buf()));
@@ -877,7 +962,7 @@ mod resource_bundle_tests {
         let reported =
             resource_status_snapshot(BuildIdentity::new("0.0.0", None, None)).required_resources;
         fs::create_dir_all(specs.join("compiled")).unwrap();
-        fs::create_dir_all(ghidra.join("Ghidra")).unwrap();
+        crate::core::resources::write_embedded_ghidra_data(&ghidra);
         let complete = require_runtime_resources();
         unsafe {
             std::env::remove_var("FISSION_SLEIGH_SPEC_DIR");
@@ -905,6 +990,66 @@ mod resource_bundle_tests {
         assert!(complete.is_ok(), "{complete:?}");
     }
 
+    /// A copy that fails its digest check is reported missing, with the
+    /// reason; one that passes is present.
+    #[test]
+    fn a_ghidra_data_copy_that_fails_its_digest_check_is_missing() {
+        use crate::core::resources::GhidraData;
+        let bad = ghidra_data_status(&GhidraData::Embedded, Err("x.opinion: sha256 0".into()));
+        assert!(!bad.present);
+        assert_eq!(
+            bad.path,
+            "embedded:ghidra-data (digest check failed: x.opinion: sha256 0)"
+        );
+        let good = ghidra_data_status(&GhidraData::Embedded, Ok(43));
+        assert!(good.present);
+        assert_eq!(good.path, "embedded:ghidra-data");
+        let err = RequiredResourcesMissing {
+            missing: vec![bad],
+            searched: Vec::new(),
+        }
+        .to_string();
+        assert!(err.contains("digest check failed"), "{err}");
+    }
+
+    #[test]
+    fn an_ambient_bundle_does_not_override_the_embedded_ghidra_data() {
+        let _guard = DETECT_LOCK.lock().expect("detect lock poisoned");
+        set_cli_resource_bundle_root(None);
+
+        // A per-user bundle with a complete Ghidra tree, as a release before
+        // ADR 0022 could leave behind.
+        let dir = fission_util::tempdir::tempdir().unwrap();
+        let stale = dir.path().join("fission").join("resources");
+        fs::create_dir_all(stale.join("ghidra-data").join("Ghidra").join("Features")).unwrap();
+        let previous = std::env::var_os("XDG_DATA_HOME");
+        // SAFETY: serialized by `DETECT_LOCK`; no concurrent readers of this env var in tests.
+        unsafe {
+            std::env::set_var("XDG_DATA_HOME", dir.path());
+            std::env::remove_var("FISSION_GHIDRA_DATA_DIR");
+            std::env::remove_var("FISSION_RESOURCE_ROOT");
+        }
+        let ambient_is_a_candidate = ambient_bundle_roots().contains(&stale);
+        let resolved = crate::core::resources::GhidraData::resolve();
+        // Named explicitly, the same tree is used.
+        set_cli_resource_bundle_root(Some(stale.clone()));
+        let explicit = find_ghidra_data_dir();
+        set_cli_resource_bundle_root(None);
+        unsafe {
+            match previous {
+                Some(v) => std::env::set_var("XDG_DATA_HOME", v),
+                None => std::env::remove_var("XDG_DATA_HOME"),
+            }
+        }
+
+        assert!(
+            ambient_is_a_candidate,
+            "the test bundle must be one the probe finds"
+        );
+        assert_eq!(resolved, crate::core::resources::GhidraData::Embedded);
+        assert_eq!(explicit, Some(stale.join("ghidra-data")));
+    }
+
     #[test]
     fn env_fission_resource_root_selects_bundle() {
         let _guard = DETECT_LOCK.lock().expect("detect lock poisoned");
@@ -929,14 +1074,110 @@ mod resource_bundle_tests {
 
     #[test]
     fn find_ghidra_data_and_sleigh_specs_roots_resolve() {
-        let ghidra = find_ghidra_data_root();
-        assert!(ghidra.exists(), "ghidra data root should exist: {ghidra:?}");
+        scratch_sleigh_cache();
+        // Other tests point FISSION_GHIDRA_DATA_DIR at scratch trees.
+        let _guard = DETECT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let ghidra = crate::core::resources::GhidraData::resolve();
+        assert!(
+            ghidra.is_complete(),
+            "ghidra data should resolve: {ghidra:?}"
+        );
 
         let specs = find_sleigh_specs_root();
         assert!(specs.exists(), "sleigh specs root should exist: {specs:?}");
 
         let cache = fission_cache_dir();
         assert!(cache.is_some(), "platform cache dir should resolve");
+    }
+
+    /// Points this test process's SLEIGH caches (the embedded spec tree
+    /// among them) at a scratch directory, so tests never unpack into or
+    /// read from the user's real cache. Process-wide, set once.
+    fn scratch_sleigh_cache() -> PathBuf {
+        static DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+        DIR.get_or_init(|| {
+            let dir = fission_util::tempdir::tempdir().unwrap();
+            let path = dir.path().to_path_buf();
+            std::mem::forget(dir);
+            // SAFETY: set once, before any reader in this test process.
+            unsafe { std::env::set_var("FISSION_SLEIGH_CACHE_DIR", &path) };
+            path
+        })
+        .clone()
+    }
+
+    #[test]
+    fn the_embedded_sleigh_specs_unpack_into_a_spec_root() {
+        let scratch = scratch_sleigh_cache();
+        let root = embedded_sleigh_specs_root();
+        assert!(root.ends_with(fission_sleigh_specs::ID), "{root:?}");
+        assert!(
+            root.starts_with(&scratch),
+            "{root:?} is not under {scratch:?}"
+        );
+        assert!(fission_sleigh_specs::is_embedded_tree(&root));
+        for file in [
+            "ghidra_language_manifest.json",
+            "compiled.sha256",
+            "languages/x86/x86-64.slaspec",
+            "languages/AARCH64/AARCH64.ldefs",
+        ] {
+            assert!(root.join(file).is_file(), "{file} missing under {root:?}");
+        }
+        assert_eq!(embedded_sleigh_specs_root(), root, "unpacked once");
+        assert!(
+            sleigh_specs_complete(&root),
+            "the embedded tree is complete"
+        );
+    }
+
+    /// A spec root is complete with source and either compiled form: the
+    /// digest manifest (no `.sla` at all, as embedded) or a pre-ADR 0022
+    /// `compiled/` directory. Source alone, or a compiled form alone, is not.
+    #[test]
+    fn a_spec_root_is_complete_with_source_and_either_compiled_form() {
+        let dir = fission_util::tempdir::tempdir().unwrap();
+        let root = dir.path();
+        let pinned = root.join(fission_sleigh_specs::DIGEST_MANIFEST);
+        fs::write(&pinned, "").unwrap();
+        assert!(!sleigh_specs_complete(root), "digests without source");
+        fs::create_dir_all(root.join("languages")).unwrap();
+        assert!(sleigh_specs_complete(root), "source + digest manifest");
+        fs::remove_file(&pinned).unwrap();
+        assert!(!sleigh_specs_complete(root), "source alone");
+        fs::create_dir_all(root.join("compiled")).unwrap();
+        assert!(sleigh_specs_complete(root), "source + checked-in .sla");
+    }
+
+    /// A `sleigh-specs/` in an auto-discovered bundle (here the user data
+    /// directory, as an install from before ADR 0022 left it) does not
+    /// replace the embedded specs; only an explicit root does (next test).
+    #[test]
+    fn an_ambient_bundle_does_not_override_the_embedded_specs() {
+        let _guard = DETECT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        scratch_sleigh_cache();
+        let data = fission_util::tempdir::tempdir().unwrap();
+        let stale = data.path().join("fission/resources/sleigh-specs");
+        fs::create_dir_all(stale.join("languages")).unwrap();
+        fs::create_dir_all(stale.join("compiled")).unwrap();
+        set_cli_resource_bundle_root(None);
+        // SAFETY: serialized by `DETECT_LOCK`.
+        unsafe {
+            std::env::remove_var("FISSION_RESOURCE_ROOT");
+            std::env::remove_var("FISSION_SLEIGH_SPEC_DIR");
+            std::env::set_var("XDG_DATA_HOME", data.path());
+        }
+        assert!(
+            user_data_bundle_roots().contains(&data.path().join("fission/resources")),
+            "the stale bundle is an ambient root"
+        );
+        let resolved = find_sleigh_specs_root();
+        unsafe { std::env::remove_var("XDG_DATA_HOME") };
+        assert_ne!(
+            resolved, stale,
+            "an ambient bundle replaced the embedded specs"
+        );
+        assert_eq!(resolved, embedded_sleigh_specs_root());
     }
 
     #[test]
@@ -950,7 +1191,15 @@ mod resource_bundle_tests {
         fs::create_dir_all(&specs_dir).unwrap();
 
         set_cli_resource_bundle_root(Some(dir.path().to_path_buf()));
-        assert_eq!(find_ghidra_data_root(), ghidra_dir);
+        // An empty `ghidra-data/` does not supply the data: the next source
+        // (another bundle, else the embedded copy) does.
+        assert_ne!(find_ghidra_data_dir(), Some(ghidra_dir.clone()));
+        fs::create_dir_all(ghidra_dir.join("Ghidra").join("Features")).unwrap();
+        assert_eq!(find_ghidra_data_dir(), Some(ghidra_dir.clone()));
+        assert_eq!(
+            crate::core::resources::GhidraData::resolve(),
+            crate::core::resources::GhidraData::Dir(ghidra_dir)
+        );
         assert_eq!(find_sleigh_specs_root(), specs_dir);
 
         set_cli_resource_bundle_root(None);
