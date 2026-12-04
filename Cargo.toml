@@ -32,6 +32,7 @@ members = [
     "crates/fission-dir",
     "crates/fission-causal",
     "crates/fission-quotient",
+    "crates/fission-wasm",
     "xtask",
 ]
 
