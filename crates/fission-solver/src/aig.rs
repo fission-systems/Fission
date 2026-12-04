@@ -662,9 +662,11 @@ impl AigManager {
         } else {
             AigLit::FALSE
         };
+        // The caller refuses an amount of another width (noted unsupported).
+        debug_assert_eq!(amount.len(), width, "a shift amount has the value's width");
         let mut out = a.to_vec();
         let mut stage = 0usize;
-        while stage < amount.len() && (1usize << stage) < width {
+        while (1usize << stage) < width {
             if self.call_budget_exceeded.is_some() {
                 break;
             }
@@ -1245,20 +1247,12 @@ impl AigManager {
                 let nc = &self.dag_nodes[cond.0 as usize];
                 let nt = &self.dag_nodes[t.0 as usize];
                 let nf = &self.dag_nodes[f.0 as usize];
+                // Lowering reads only a scalar's width, so a float branch
+                // next to a bit pattern needs no float label here.
                 let sort = if nt.sort == nf.sort {
                     nt.sort.clone()
                 } else {
-                    match (&nt.sort, &nf.sort) {
-                        (Sort::Float(wt), Sort::BitVector(wf))
-                        | (Sort::BitVector(wf), Sort::Float(wt))
-                            if wt == wf =>
-                        {
-                            Sort::Float(*wt)
-                        }
-                        _ => {
-                            Sort::BitVector(sort_bit_width(&nt.sort).max(sort_bit_width(&nf.sort)))
-                        }
-                    }
+                    Sort::BitVector(sort_bit_width(&nt.sort).max(sort_bit_width(&nf.sort)))
                 };
                 let pure = nc.is_pure_bv
                     && nt.is_pure_bv
@@ -1498,17 +1492,15 @@ impl AigManager {
                             stack.push(Phase::Enter { id: index });
                         }
                         DagOp::Shl(a, b) | DagOp::Lshr(a, b) | DagOp::Ashr(a, b) => {
-                            let a_w = sort_bit_width(&self.dag_nodes[a.0 as usize].sort);
-                            let b_w = sort_bit_width(&self.dag_nodes[b.0 as usize].sort);
-                            let b_is_const =
-                                matches!(self.dag_nodes[b.0 as usize].op, DagOp::Const { .. });
+                            // The amount is lowered even when `finish_dag_node`
+                            // will not read its bits (a constant, or a width
+                            // it refuses): lowering it costs little and
+                            // changes nothing.
                             stack.push(Phase::Finish {
                                 id,
                                 prior_unsupported,
                             });
-                            if a_w == b_w && !b_is_const {
-                                stack.push(Phase::Enter { id: b });
-                            }
+                            stack.push(Phase::Enter { id: b });
                             stack.push(Phase::Enter { id: a });
                         }
                         DagOp::FNeg(a)

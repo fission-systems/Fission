@@ -1,4 +1,4 @@
-use crate::ast::{Sort, SymExpr, SymNodeId};
+use crate::ast::{Sort, SymExpr};
 use crate::cnf::{parse_dimacs_cnf, sha256_hex, to_dimacs_cnf, Clause, Lit};
 use crate::validate::{validate_query_with_nodes, ValidationError};
 use std::collections::HashMap;
@@ -434,11 +434,8 @@ pub enum CertifiedVerdict {
     CertificateCheckFailed { error: ProofCheckError },
 }
 
-fn collect_pure_bv_nodes(
-    expr: &SymExpr,
-    nodes: &mut HashMap<SymNodeId, SymExpr>,
-    unsupported: &mut Vec<String>,
-) {
+/// Why `expr` is outside the pure-bitvector certificate scope, if it is.
+fn collect_pure_bv_unsupported(expr: &SymExpr, unsupported: &mut Vec<String>) {
     expr.visit_preorder(&mut |node| {
         match node.get_sort() {
             Sort::Array { .. } => unsupported.push(format!(
@@ -452,9 +449,6 @@ fn collect_pure_bv_nodes(
             Sort::BitVector(_) => {}
         }
         match node {
-            SymExpr::Var { id, .. } => {
-                nodes.entry(*id).or_insert_with(|| node.clone());
-            }
             SymExpr::ArraySelect { .. } | SymExpr::ArrayStore { .. } => {
                 unsupported
                     .push("array theory operation outside pure-BV certificate scope".to_string());
@@ -490,10 +484,9 @@ pub fn solve_pure_bv_certified(
     assumptions: &[SymExpr],
     config: &CertifiedQueryConfig,
 ) -> CertifiedVerdict {
-    let mut nodes: HashMap<SymNodeId, SymExpr> = HashMap::new();
     let mut unsupported_reasons: Vec<String> = Vec::new();
     for expr in assertions.iter().chain(assumptions.iter()) {
-        collect_pure_bv_nodes(expr, &mut nodes, &mut unsupported_reasons);
+        collect_pure_bv_unsupported(expr, &mut unsupported_reasons);
     }
     if !unsupported_reasons.is_empty() {
         unsupported_reasons.sort();
@@ -503,7 +496,9 @@ pub fn solve_pure_bv_certified(
         };
     }
 
-    if let Err(err) = validate_query_with_nodes(assertions, assumptions, &nodes) {
+    // Every variable occurs in the assertions or assumptions themselves, so
+    // there are no separately declared nodes to check.
+    if let Err(err) = validate_query_with_nodes(assertions, assumptions, &HashMap::new()) {
         return CertifiedVerdict::Unsupported {
             reasons: vec![validation_error_summary(&err)],
         };
@@ -1882,6 +1877,54 @@ mod retention_regressions {
         assert!(close(sat.activity[2], 2.0), "{}", sat.activity[2]);
         assert!(close(sat.activity[3], 4.0), "{}", sat.activity[3]);
         assert!(close(sat.var_inc, 1.0), "{}", sat.var_inc);
+    }
+
+    /// The two-watched-literal invariant: a clause of two or more literals
+    /// is watched exactly twice, on the negations of its first two literals.
+    /// Checked after searches with many conflicts, backjumps, restarts and
+    /// collections, where losing a watch would not show in the answer until a
+    /// clause went unwatched altogether.
+    #[test]
+    fn every_clause_keeps_its_two_watches() {
+        let mut state = 0x0A7C_4E55_0000_0001u64;
+        let mut next = move || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        for _ in 0..300 {
+            let n = 10 + (next() % 15) as u32;
+            let mut sat = SatSolver::new();
+            sat.set_restart_unit(Some(1 + next() % 3));
+            sat.gc_threshold = 10;
+            for _ in 0..(n * 4 + (next() % u64::from(n)) as u32) {
+                let clause: Vec<Lit> = (0..3)
+                    .map(|_| Lit::new(1 + (next() % u64::from(n)) as u32, next() % 2 == 0))
+                    .collect();
+                if !sat.add_clause(clause) {
+                    break;
+                }
+            }
+            let _ = sat.solve();
+            let mut count = vec![0usize; sat.clauses.len()];
+            for (lit_index, ws) in sat.watches.iter().enumerate() {
+                for w in ws {
+                    let c = &sat.clauses[w.clause_idx].0;
+                    assert!(
+                        c[..2].iter().any(|l| l.not().index() == lit_index),
+                        "clause {} is watched on a literal that is not one of its first two",
+                        w.clause_idx
+                    );
+                    count[w.clause_idx] += 1;
+                }
+            }
+            for (i, c) in sat.clauses.iter().enumerate() {
+                if c.0.len() >= 2 {
+                    assert_eq!(count[i], 2, "clause {i} {:?}", c.0);
+                }
+            }
+        }
     }
 
     #[test]

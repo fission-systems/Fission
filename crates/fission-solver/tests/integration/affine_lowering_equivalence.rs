@@ -303,3 +303,40 @@ fn the_affine_pilot_declines_terms_that_are_not_pure_bitvectors() {
         assert!(rewrites(&around(leaf, width)) > 0, "{why}");
     }
 }
+
+/// A variable stays pure across calls: lowering it once, then a form over
+/// it, still rewrites the form.
+#[test]
+fn a_variable_seen_in_an_earlier_call_is_still_pure() {
+    let x = SymExpr::new_var("x", 8);
+    let form = SymExpr::Add(
+        b(SymExpr::Mul(b(x.clone()), b(SymExpr::new_const(3, 8)))),
+        b(SymExpr::new_var("y", 8)),
+    );
+    let mut aig = AigManager::new();
+    let _ = aig.lower_expr(&x);
+    aig.reset_lowering_stats();
+    let _ = aig.lower_expr(&form);
+    assert_eq!(aig.lowering_stats().modular_affine_rewrites, 1);
+}
+
+/// A sum of constants is one constant: one rewrite, and its value.
+#[test]
+fn a_sum_of_constants_lowers_to_the_constant() {
+    let sum = SymExpr::Add(b(SymExpr::new_const(200, 8)), b(SymExpr::new_const(100, 8)));
+    let mut aig = AigManager::new();
+    let bits = aig.lower_expr(&sum);
+    assert_eq!(aig.lowering_stats().modular_affine_rewrites, 1);
+    let value = bits
+        .iter()
+        .enumerate()
+        .map(|(i, &bit)| {
+            assert!(
+                bit == AigLit::TRUE || bit == AigLit::FALSE,
+                "a constant bit"
+            );
+            u64::from(bit == AigLit::TRUE) << i
+        })
+        .sum::<u64>();
+    assert_eq!(value, 300 % 256);
+}

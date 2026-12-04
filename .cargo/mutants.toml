@@ -29,6 +29,9 @@ exclude_re = [
     'replace \|\| with && in SatSolver::solve_with_remaining_budget$',
     # Feeds only the eviction count in a debug log line.
     'replace - with [+/] in SatSolver::gc_learned$',
+    # Which of two equally active children moves up: either keeps the heap
+    # ordered, and the decision-order test checks the order.
+    'replace > with >= in VarOrder::percolate_down$',
 
     # fission-solver/src/cnf.rs ------------------------------------------------
 

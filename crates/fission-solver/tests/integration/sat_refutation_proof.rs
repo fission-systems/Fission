@@ -494,3 +494,51 @@ fn an_assumption_against_a_root_fact_is_a_conflict() {
     assert_eq!(sat.solve_limited(None, &[y, x]), Some(true));
     assert_eq!(sat.solve_limited(None, &[]), Some(true));
 }
+
+/// A query outside the certificate scope says why, by name.
+#[test]
+fn an_uncertifiable_query_names_its_reasons() {
+    let reasons =
+        |q: SymExpr| match solve_pure_bv_certified(&[q], &[], &CertifiedQueryConfig::default()) {
+            CertifiedVerdict::Unsupported { reasons } => reasons,
+            other => panic!("{other:?}"),
+        };
+    let sel = SymExpr::ArraySelect {
+        array: Box::new(SymExpr::new_array_var("mem", 8, 8)),
+        index: Box::new(SymExpr::new_var("idx", 8)),
+    };
+    let r = reasons(SymExpr::Eq(
+        Box::new(sel),
+        Box::new(SymExpr::new_const(0, 8)),
+    ));
+    assert!(
+        r.iter()
+            .any(|m| m == "array theory operation outside pure-BV certificate scope"),
+        "{r:?}"
+    );
+    assert!(
+        r.iter()
+            .any(|m| m.starts_with("array sort unsupported in pure BV")),
+        "{r:?}"
+    );
+    let f = SymExpr::new_float_var("f", 32);
+    let r = reasons(SymExpr::FEq(Box::new(f.clone()), Box::new(f)));
+    assert!(
+        r.iter()
+            .any(|m| m == "floating-point operation outside pure-BV certificate scope"),
+        "{r:?}"
+    );
+    assert!(
+        r.iter()
+            .any(|m| m.starts_with("float sort unsupported in pure BV")),
+        "{r:?}"
+    );
+    let var = |w| SymExpr::Var {
+        id: 9_998,
+        name: "bad".to_string(),
+        sort: Sort::BitVector(w),
+    };
+    let r = reasons(SymExpr::Eq(Box::new(var(8)), Box::new(var(16))));
+    assert_eq!(r.len(), 1);
+    assert!(r[0].contains("ConflictingVarSort"), "{r:?}");
+}
