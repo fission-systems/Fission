@@ -47,3 +47,24 @@ pub fn absent(what: &str) {
     );
     eprintln!("skipping: {what} is absent (set {REQUIRE_ENV}=1 to make this a failure)");
 }
+
+/// The installed FID databases' directory, or `None` after reporting them
+/// absent ([`absent`]).
+///
+/// FID is an external input since it left the repository (ADR 0022): it is
+/// installed by `scripts/install-resources.sh` / `.ps1`, which CI runs in
+/// `setup-utils` before setting [`REQUIRE_ENV`].
+#[must_use]
+pub fn installed_fid_dir() -> Option<std::path::PathBuf> {
+    let found = crate::PATHS.fid_dir.clone().filter(|dir| {
+        std::fs::read_dir(dir).is_ok_and(|entries| {
+            entries
+                .flatten()
+                .any(|e| e.file_name().to_string_lossy().ends_with(".fn.fpk"))
+        })
+    });
+    if found.is_none() {
+        absent("the FID databases (install them with scripts/install-resources.sh)");
+    }
+    found
+}

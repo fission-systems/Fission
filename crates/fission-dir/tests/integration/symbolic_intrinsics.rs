@@ -166,6 +166,50 @@ fn unsigned_carry_is_the_wrapped_sum_below_an_operand() {
     );
 }
 
+/// `adc`'s shape: a flag added to a value. The call is an integer operand of
+/// the `+` (its type is its return type, as the printer reads it), so the
+/// addition is not taken for pointer arithmetic and refused.
+#[test]
+fn a_flag_added_to_a_value_is_proved() {
+    let u64_ty = int(64, false);
+    // `a + carry(a, b) == a`: the carry is clear, so `a + b` did not wrap.
+    let pre = pbin(
+        PreHirBinaryOp::Eq,
+        pbin(
+            PreHirBinaryOp::Add,
+            pv("a"),
+            pcall("__carry", vec![pv("a"), pv("b")], u64_ty.clone()),
+            u64_ty.clone(),
+        ),
+        pv("a"),
+        NirType::Bool,
+    );
+    let sum = || hbin(HirBinaryOp::Add, hv("a"), hv("b"), u64_ty.clone());
+    let (p, h) = pair(
+        u64_ty.clone(),
+        pre.clone(),
+        hbin(HirBinaryOp::Le, hv("a"), sum(), NirType::Bool),
+    );
+    assert_eq!(
+        check_symbolic_equivalence_report(&p, &h).outcome,
+        SymbolicOutcome::Equivalent,
+        "a <= a + b"
+    );
+    // Negative control: the carry itself is the opposite.
+    let (p, h) = pair(
+        u64_ty.clone(),
+        pre,
+        hbin(HirBinaryOp::Lt, sum(), hv("a"), NirType::Bool),
+    );
+    assert!(
+        matches!(
+            check_symbolic_equivalence_report(&p, &h).outcome,
+            SymbolicOutcome::Diverged(_)
+        ),
+        "a + b < a is the carry, not its absence"
+    );
+}
+
 /// The second operand is taken at the first one's width: `__carry(a8, b32)`
 /// adds `b`'s low byte.
 #[test]

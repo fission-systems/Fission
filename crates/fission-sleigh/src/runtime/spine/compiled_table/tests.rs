@@ -25,6 +25,48 @@ fn assert_spec_derived_lift(
     ops
 }
 
+/// A decoded state's match trace records its table name and the leaf's
+/// constructor indexes by sharing what the frontend's tables hold, so two
+/// decodes of the same bytes carry the same allocations. Building them per
+/// selection was two heap allocations at every table of every decode.
+#[test]
+fn match_traces_share_table_names_and_leaf_indexes_across_decodes() {
+    fn traces(state: &spine::RuntimeConstructState, out: &mut Vec<spine::RuntimeMatchTrace>) {
+        out.push(state.match_trace.clone());
+        for handle in &state.handles {
+            if let Some(sub) = &handle.subtable_state {
+                traces(sub, out);
+            }
+        }
+    }
+    let compiled = compile_x86_64_frontend().expect("compile frontend");
+    // mov rax, [rbx + rcx*4 + 0x10]; add eax, 7; call rel32
+    for bytes in [
+        &[0x48, 0x8b, 0x44, 0x8b, 0x10][..],
+        &[0x83, 0xc0, 0x07],
+        &[0xe8, 0, 0, 0, 0],
+    ] {
+        let (mut first, mut second) = (Vec::new(), Vec::new());
+        traces(
+            &decode_instruction_raw_state(&compiled, bytes, 0x1000).unwrap(),
+            &mut first,
+        );
+        traces(
+            &decode_instruction_raw_state(&compiled, bytes, 0x1000).unwrap(),
+            &mut second,
+        );
+        assert!(first.len() > 1, "{bytes:02x?}: expected nested tables");
+        assert_eq!(first, second);
+        for (a, b) in first.iter().zip(&second) {
+            assert!(std::sync::Arc::ptr_eq(&a.root_bucket, &b.root_bucket));
+            assert!(std::sync::Arc::ptr_eq(
+                &a.leaf_constructor_indexes,
+                &b.leaf_constructor_indexes
+            ));
+        }
+    }
+}
+
 #[test]
 fn runtime_window_and_length_helpers_fail_closed_on_invalid_widths() {
     assert_eq!(checked_memory_window_offset(0x1000, 0x1003).unwrap(), 3);
@@ -65,7 +107,7 @@ fn context_commit_const_space_check_requires_primary_space_metadata() {
 
     let mut const_handle = handle;
     const_handle.fixed.space = Some(CompiledSpaceRef {
-        name: "const".to_string(),
+        name: "const".into(),
         index: 0,
         word_size: 1,
         addr_size: 8,
@@ -77,7 +119,7 @@ fn context_commit_const_space_check_requires_primary_space_metadata() {
 fn sla_template_feature_audit_smoke() {
     require_packaged_ghidra_sla!();
     let compiled = compile_x86_64_frontend().expect("compile frontend");
-    let audit = audit_sla_template_features(&compiled);
+    let audit = audit_sla_template_features(&compiled).unwrap();
     let ctor_count: usize = compiled
         .subtables
         .values()
@@ -325,6 +367,61 @@ fn fid_full_hash_matches_ghidra_exactly_for_sib_addressing() {
         .expect("SIB with scale+32-bit disp hashes");
     assert_eq!(hashes.full_count, 4);
     assert_eq!(hashes.full_hash, 0xf66301fb4931933a);
+}
+
+/// A walked constructor's fixed facts are computed once and shared: the spec
+/// of the handle it exports is the same allocation on every decode, and its
+/// construct nodes are allocated at their final size instead of regrown.
+/// Each of these was a heap allocation per constructor of every decode.
+#[test]
+fn walked_constructors_reuse_their_fixed_facts_across_decodes() {
+    fn exports(
+        state: &spine::RuntimeConstructState,
+        out: &mut Vec<std::sync::Arc<CompiledOperandSpec>>,
+    ) {
+        assert_eq!(
+            state.construct_nodes.capacity(),
+            state.construct_nodes.len(),
+            "{}: construct nodes were regrown",
+            state.constructor.mnemonic
+        );
+        if let Some(handle) = &state.exported_handle {
+            out.push(std::sync::Arc::clone(&handle.spec));
+        }
+        for handle in &state.handles {
+            if let Some(sub) = &handle.subtable_state {
+                exports(sub, out);
+            }
+        }
+    }
+    let compiled = compile_x86_64_frontend().expect("compile frontend");
+    // mov rax, [rbx + rcx*4 + 0x10]; add eax, 7; call rel32
+    for bytes in [
+        &[0x48, 0x8b, 0x44, 0x8b, 0x10][..],
+        &[0x83, 0xc0, 0x07],
+        &[0xe8, 0, 0, 0, 0],
+    ] {
+        let (mut first, mut second) = (Vec::new(), Vec::new());
+        exports(
+            &decode_instruction_raw_state(&compiled, bytes, 0x1000).unwrap(),
+            &mut first,
+        );
+        exports(
+            &decode_instruction_raw_state(&compiled, bytes, 0x1000).unwrap(),
+            &mut second,
+        );
+        assert!(
+            !first.is_empty(),
+            "{bytes:02x?}: no constructor exported a handle"
+        );
+        assert_eq!(first, second);
+        for (a, b) in first.iter().zip(&second) {
+            assert!(
+                std::sync::Arc::ptr_eq(a, b),
+                "{bytes:02x?}: export spec rebuilt"
+            );
+        }
+    }
 }
 
 #[test]
@@ -2127,4 +2224,94 @@ fn fid_hashes_match_ghidra_exactly_for_aarch64_stp_ldp_prologue_epilogue() {
     assert_eq!(hashes.full_hash, 0x4a06046bdb27e6a8);
     assert_eq!(hashes.specific_count, 4);
     assert_eq!(hashes.specific_hash, 0x40e0a873f2f711d3);
+}
+
+/// A bound handle names its space by sharing the name the frontend already
+/// holds, so decoding the same bytes twice yields the same name allocations.
+/// Copying the name per handle was a heap allocation on every decoded
+/// operand, a few percent of a decode sweep.
+#[test]
+fn bound_handles_share_space_names_across_decodes() {
+    fn names(state: &spine::RuntimeConstructState, out: &mut Vec<std::sync::Arc<str>>) {
+        for handle in state.handles.iter().chain(&state.exported_handle) {
+            for space in [
+                &handle.fixed.space,
+                &handle.fixed.offset_space,
+                &handle.fixed.temp_space,
+            ]
+            .into_iter()
+            .flatten()
+            {
+                out.push(std::sync::Arc::clone(&space.name));
+            }
+            if let Some(sub) = &handle.subtable_state {
+                names(sub, out);
+            }
+        }
+    }
+    let compiled = compile_x86_64_frontend().expect("compile frontend");
+    // mov rax, [rbx + rcx*4 + 0x10]; add eax, 7; call rel32
+    for bytes in [
+        &[0x48, 0x8b, 0x44, 0x8b, 0x10][..],
+        &[0x83, 0xc0, 0x07],
+        &[0xe8, 0, 0, 0, 0],
+    ] {
+        let (mut first, mut second) = (Vec::new(), Vec::new());
+        names(
+            &decode_instruction_raw_state(&compiled, bytes, 0x1000).unwrap(),
+            &mut first,
+        );
+        names(
+            &decode_instruction_raw_state(&compiled, bytes, 0x1000).unwrap(),
+            &mut second,
+        );
+        assert!(!first.is_empty(), "{bytes:02x?}: no handle carried a space");
+        assert_eq!(first.len(), second.len());
+        for (a, b) in first.iter().zip(&second) {
+            assert!(
+                std::sync::Arc::ptr_eq(a, b),
+                "{bytes:02x?}: space {a} was copied, not shared"
+            );
+        }
+    }
+}
+
+/// A constructor of a lazily held table that does not decode stops the
+/// decode with the typed `CorruptRuntimeArtifact` error: it is not skipped,
+/// so another constructor cannot be selected in its place, and nothing
+/// panics or aborts.
+#[test]
+fn an_undecodable_lazy_constructor_is_a_typed_error_not_a_missing_constructor() {
+    use crate::compiler::{ExecutableConstructors, LazyConstructorEntry};
+    let mut compiled = compile_x86_64_frontend().expect("compile x86-64 frontend");
+    let instruction = compiled.subtables.get_mut("instruction").unwrap();
+    // 0xff bytes read as an absurd length prefix: the bounded decode must
+    // report it rather than try to allocate it.
+    let garbage = std::sync::Arc::new(vec![0xffu8; 64]);
+    let entries = (0..instruction.constructors.len())
+        .map(|index| LazyConstructorEntry {
+            start: 0,
+            len: 64,
+            constructor_id: instruction.constructors.constructor_id(index).unwrap(),
+            consumes_sequential_operand_bytes: None,
+        })
+        .collect();
+    instruction.constructors = ExecutableConstructors::lazy(garbage, entries);
+
+    let error = decode_instruction(&compiled, &[0x90], 0x1000).expect_err("nop must not decode");
+    let typed = error
+        .chain()
+        .find_map(|cause| cause.downcast_ref::<crate::runtime::RuntimeSleighError>())
+        .unwrap_or_else(|| panic!("untyped error: {error:#}"));
+    assert!(
+        matches!(
+            typed,
+            crate::runtime::RuntimeSleighError::CorruptRuntimeArtifact { table, .. } if table == "instruction"
+        ),
+        "{typed}"
+    );
+    // Recorded process-wide, so a caller that treats decode errors as "not
+    // code" cannot make the command succeed with code missing.
+    let recorded = crate::runtime::runtime_artifact_failure().expect("failure recorded");
+    assert!(recorded.contains("instruction"), "{recorded}");
 }

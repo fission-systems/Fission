@@ -211,16 +211,8 @@ fn retained_payload(state: &RuntimeConstructState) -> Option<usize> {
             Some(())
         }
         fn handle(&mut self, handle: &RuntimeHandle) -> Option<()> {
-            for space in [
-                &handle.fixed.space,
-                &handle.fixed.offset_space,
-                &handle.fixed.temp_space,
-            ]
-            .into_iter()
-            .flatten()
-            {
-                self.add(space.name.capacity())?;
-            }
+            // Space names are shared with the compiled frontend's space table
+            // (`Arc<str>`), so they are not payload this entry owns.
             if let Some(value) = &handle.debug_value {
                 self.operand(value)?;
             }
@@ -259,20 +251,8 @@ fn retained_payload(state: &RuntimeConstructState) -> Option<usize> {
                     .capacity()
                     .checked_mul(std::mem::size_of::<(usize, Arc<CompiledDisjointPattern>)>())?,
             )?;
-            self.add(
-                state
-                    .match_trace
-                    .leaf_constructor_indexes
-                    .capacity()
-                    .checked_mul(std::mem::size_of::<usize>())?,
-            )?;
-            self.add(
-                state
-                    .match_trace
-                    .root_bucket
-                    .len()
-                    .checked_add(2 * std::mem::size_of::<usize>())?,
-            )?;
+            // The trace's table name and leaf indexes are shared with the
+            // frontend's tables, so they are not payload this entry owns.
             self.add(
                 state
                     .match_trace

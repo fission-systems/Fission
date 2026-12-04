@@ -169,16 +169,57 @@ fn stored_through_param_pointer(func: &PreHirFunction, target: &str) -> bool {
     }
     let abi = abi_state_for_func(func);
     spilled_to.iter().all(|addr| {
-        let mut names = HashSet::default();
-        collect_var_names_in_expr(addr, &mut names);
-        !names.is_empty()
-            && names.iter().all(|name| {
-                abi.param_slot_for_name(name).is_some()
-                    || abi.float_param_slot_for_name(name).is_some()
-                    || func.params.iter().any(|p| &p.name == name)
-                    || name.starts_with("param_")
-            })
+        let mut saw_var = false;
+        let ok = expr_all_vars_are_params(addr, &mut saw_var, &abi, func);
+        saw_var && ok
     })
+}
+
+fn expr_all_vars_are_params(
+    expr: &PreHirExpr,
+    saw_var: &mut bool,
+    abi: &AbiState,
+    func: &PreHirFunction,
+) -> bool {
+    match expr {
+        PreHirExpr::Var(name) | PreHirExpr::AddressOfLocal(name) => {
+            *saw_var = true;
+            abi.param_slot_for_name(name).is_some()
+                || abi.float_param_slot_for_name(name).is_some()
+                || func.params.iter().any(|p| &p.name == name)
+                || name.starts_with("param_")
+        }
+        PreHirExpr::Cast { expr: inner, .. }
+        | PreHirExpr::Unary { expr: inner, .. }
+        | PreHirExpr::Load { ptr: inner, .. }
+        | PreHirExpr::PtrOffset { base: inner, .. }
+        | PreHirExpr::AggregateCopy { src: inner, .. }
+        | PreHirExpr::FieldAccess { base: inner, .. } => {
+            expr_all_vars_are_params(inner, saw_var, abi, func)
+        }
+        PreHirExpr::Binary { lhs, rhs, .. } => {
+            expr_all_vars_are_params(lhs, saw_var, abi, func)
+                && expr_all_vars_are_params(rhs, saw_var, abi, func)
+        }
+        PreHirExpr::Select {
+            cond,
+            then_expr,
+            else_expr,
+            ..
+        } => {
+            expr_all_vars_are_params(cond, saw_var, abi, func)
+                && expr_all_vars_are_params(then_expr, saw_var, abi, func)
+                && expr_all_vars_are_params(else_expr, saw_var, abi, func)
+        }
+        PreHirExpr::Call { args, .. } => args
+            .iter()
+            .all(|arg| expr_all_vars_are_params(arg, saw_var, abi, func)),
+        PreHirExpr::Index { base, index, .. } => {
+            expr_all_vars_are_params(base, saw_var, abi, func)
+                && expr_all_vars_are_params(index, saw_var, abi, func)
+        }
+        PreHirExpr::Const(_, _) | PreHirExpr::AddressOfGlobal(_) => true,
+    }
 }
 
 /// Addresses `target` was stored to as a bare value (`*addr = target;`).
@@ -670,16 +711,16 @@ fn hardware_names_for_slot(func: &PreHirFunction, slot: usize) -> Vec<String> {
         collect_var_names_in_stmt(stmt, &mut body_vars);
     }
     for name in body_vars {
-        if abi.param_slot_for_name(&name) == Some(slot)
-            || abi.float_param_slot_for_name(&name) == Some(slot)
+        if abi.param_slot_for_name(name) == Some(slot)
+            || abi.float_param_slot_for_name(name) == Some(slot)
         {
-            names.insert(name);
+            names.insert(name.to_string());
         }
     }
     names.into_iter().collect()
 }
 
-fn collect_var_names_in_stmt(stmt: &PreHirStmt, vars: &mut HashSet<String>) {
+fn collect_var_names_in_stmt<'a>(stmt: &'a PreHirStmt, vars: &mut HashSet<&'a str>) {
     match stmt {
         PreHirStmt::Assign { rhs, .. } => collect_var_names_in_expr(rhs, vars),
         PreHirStmt::Return(Some(expr), _) => collect_var_names_in_expr(expr, vars),
@@ -707,10 +748,10 @@ fn collect_var_names_in_stmt(stmt: &PreHirStmt, vars: &mut HashSet<String>) {
     }
 }
 
-fn collect_var_names_in_expr(expr: &PreHirExpr, vars: &mut HashSet<String>) {
+fn collect_var_names_in_expr<'a>(expr: &'a PreHirExpr, vars: &mut HashSet<&'a str>) {
     match expr {
         PreHirExpr::Var(name) | PreHirExpr::AddressOfLocal(name) => {
-            vars.insert(name.clone());
+            vars.insert(name.as_str());
         }
         PreHirExpr::Cast { expr: inner, .. }
         | PreHirExpr::Unary { expr: inner, .. }

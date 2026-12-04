@@ -76,7 +76,7 @@
       "exit_code": 3,
       "kind": "input",
       "retryable": false,
-      "summary": "No discovered function has the requested name."
+      "summary": "No discovered function has the requested name or covers the requested address."
     },
     {
       "code": "function_ambiguous",
@@ -84,6 +84,13 @@
       "kind": "input",
       "retryable": false,
       "summary": "The requested name stands for several function addresses; pass --addr."
+    },
+    {
+      "code": "address_unmapped",
+      "exit_code": 3,
+      "kind": "input",
+      "retryable": false,
+      "summary": "The requested address has no stored bytes in any mapped section."
     },
     {
       "code": "quality_budget_exceeded",

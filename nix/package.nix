@@ -23,8 +23,10 @@ rustPlatform.buildRustPackage {
   inherit (manifest.package) version;
 
   # Only what the build reads: the workspace (every member must be present for
-  # Cargo to load it), the resources and the manifest writer. Not the
-  # `vendor` reference link, docs, benchmarks or scratch target dirs.
+  # Cargo to load it), the resources, the manifest writer, and the files
+  # fission-cli compiles in with `include_str!` (`fission_cli skill` and
+  # `schema`). Not the `vendor` reference link, the rest of docs, benchmarks
+  # or scratch target dirs.
   src = lib.fileset.toSource {
     inherit root;
     fileset = lib.fileset.unions [
@@ -34,12 +36,20 @@ rustPlatform.buildRustPackage {
       ../crates
       ../xtask
       ../utils/sleigh-specs
-      ../utils/signatures
       ../utils/ghidra-data
       ../scripts/release/resource_manifest.py
+      ../skills
+      ../docs/schemas
+      ../docs/CLI.md
+      ../docs/CRACKME_WORKFLOW.md
+      ../docs/EVALUATION.md
+      ../docs/VERIFY_REPLAY.md
       ../LICENSE
       ../NOTICE
       ../README.md
+      ../README.ja.md
+      ../README.ko.md
+      ../README.zh-CN.md
     ];
   };
 
@@ -63,7 +73,7 @@ rustPlatform.buildRustPackage {
 
   postInstall = ''
     mkdir -p $out/share/fission
-    cp -R utils/sleigh-specs utils/signatures utils/ghidra-data $out/share/fission/
+    cp -R utils/sleigh-specs utils/ghidra-data $out/share/fission/
     python3 scripts/release/resource_manifest.py $out/share/fission --root .
     install -Dm644 -t $out/share/doc/fission-cli LICENSE NOTICE README.md
   '';

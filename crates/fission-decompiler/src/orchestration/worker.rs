@@ -378,6 +378,13 @@ fn finalize_worker_result(
         )
     })?;
 
+    // A worker's runtime artifact failure outlives the worker: recorded here,
+    // it fails the command (`fission_cli` checks it) even if this request is
+    // otherwise only counted as a rejected function.
+    if let Some(reason) = &response.runtime_artifact_failure {
+        fission_sleigh::runtime::record_runtime_artifact_failure(format!("in a worker: {reason}"));
+    }
+
     // Identity, when present, must match on every response.
     if let Some(got_request_id) = response.request_id
         && got_request_id != sent_request_id
@@ -2017,6 +2024,69 @@ mod tests {
         );
     }
 
+    /// A worker process that recorded a SLEIGH runtime artifact decode
+    /// failure answers failure and carries the reason, even for a request it
+    /// rendered. (Each nextest test is its own process, so the record does not
+    /// reach other tests.)
+    #[test]
+    fn a_worker_with_a_runtime_artifact_failure_answers_failure_and_carries_it() {
+        assert!(fission_sleigh::runtime::runtime_artifact_failure().is_none());
+        let rendered = crate::types::NirWorkerResponse {
+            request_id: Some(7),
+            address: Some(0x1000),
+            success: true,
+            code: Some("int f(void) { return 0; }".to_string()),
+            build_stats: None,
+            hint_stats: None,
+            error: None,
+            runtime_artifact_failure: None,
+        };
+        assert!(super::fail_on_runtime_artifact_failure(rendered.clone()).success);
+
+        fission_sleigh::runtime::record_runtime_artifact_failure(
+            "table instruction: injected".to_string(),
+        );
+        let answered = super::fail_on_runtime_artifact_failure(rendered);
+        assert!(!answered.success);
+        assert_eq!(answered.code, None);
+        assert_eq!(
+            answered.runtime_artifact_failure.as_deref(),
+            Some("table instruction: injected")
+        );
+        // The entry point the worker binaries call applies it too.
+        let via_entry = super::execute_nir_worker(&sample_request(16));
+        assert!(!via_entry.success);
+        assert!(via_entry.runtime_artifact_failure.is_some());
+    }
+
+    /// The supervisor records a worker's reported runtime artifact failure in
+    /// its own process, so `fission_cli` fails the command although the
+    /// worker, and its record, are gone.
+    #[cfg(unix)]
+    #[test]
+    fn the_supervisor_records_a_worker_runtime_artifact_failure() {
+        assert!(fission_sleigh::runtime::runtime_artifact_failure().is_none());
+        let tmp = TempScriptDir::new("artifact_failure");
+        let script = tmp.write_executable(
+            "artifact_failure.sh",
+            "cat >/dev/null
+\
+             printf '{\"request_id\":42,\"address\":5368713216,\"success\":false,\"code\":null,\"build_stats\":null,\"hint_stats\":null,\"error\":\"artifact\",\"runtime_artifact_failure\":\"table instruction: injected\"}'\n\
+             exit 2",
+        );
+        let mut req = sample_request(16);
+        req.request_id = Some(42);
+        let outcome = execute_nir_worker_request_with_config(
+            &req,
+            &WorkerRunConfig::with_path(script, 20_000),
+        );
+        assert!(outcome.is_err(), "a failed worker answer is not success");
+        assert_eq!(
+            fission_sleigh::runtime::runtime_artifact_failure(),
+            Some("in a worker: table instruction: injected")
+        );
+    }
+
     #[test]
     fn execute_nir_worker_echoes_request_identity_and_taxonomy_recognizes_new_failures() {
         let mut req = sample_request(16);
@@ -2148,6 +2218,26 @@ pub fn exit_when_supervisor_dies() {
 }
 
 pub fn execute_nir_worker(request: &NirWorkerRequest) -> NirWorkerResponse {
+    fail_on_runtime_artifact_failure(render_nir_response(request))
+}
+
+/// A worker that recorded a SLEIGH runtime artifact decode failure reports
+/// it and does not report success: whatever it computed may be missing code,
+/// and the record dies with the worker process unless the response carries
+/// it to the supervisor (#1199).
+fn fail_on_runtime_artifact_failure(mut response: NirWorkerResponse) -> NirWorkerResponse {
+    if let Some(reason) = fission_sleigh::runtime::runtime_artifact_failure() {
+        response.success = false;
+        response.code = None;
+        response.error = Some(format!(
+            "the SLEIGH runtime artifact did not decode in the worker ({reason})"
+        ));
+        response.runtime_artifact_failure = Some(reason.to_string());
+    }
+    response
+}
+
+fn render_nir_response(request: &NirWorkerRequest) -> NirWorkerResponse {
     match render_nir_request(request) {
         Ok((code, build_stats, hint_stats)) => NirWorkerResponse {
             request_id: request.request_id,
@@ -2157,6 +2247,7 @@ pub fn execute_nir_worker(request: &NirWorkerRequest) -> NirWorkerResponse {
             build_stats,
             hint_stats,
             error: None,
+            runtime_artifact_failure: None,
         },
         Err(error) => NirWorkerResponse {
             request_id: request.request_id,
@@ -2166,6 +2257,7 @@ pub fn execute_nir_worker(request: &NirWorkerRequest) -> NirWorkerResponse {
             build_stats: None,
             hint_stats: None,
             error: Some(error),
+            runtime_artifact_failure: None,
         },
     }
 }

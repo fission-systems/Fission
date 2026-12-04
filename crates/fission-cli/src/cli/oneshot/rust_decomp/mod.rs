@@ -29,7 +29,7 @@ pub(crate) enum RenderOutcomeKind {
     /// The render ran to an analysis outcome (success, assembly fallback or
     /// a reported analysis error).
     Analysis,
-    /// The render ran and the analysis panicked or exceeded its time budget.
+    /// The render ran and the analysis panicked or exhausted a work budget.
     AnalysisAborted,
     /// The batch runner failed around the render.
     Infrastructure(record::InfrastructureFailureKind),
@@ -315,7 +315,7 @@ fn record_into_function_render_result(
         | CliRustOutcome::HardError { .. } => RenderOutcomeKind::Analysis,
         CliRustOutcome::WorkerInternalError { kind, .. } => match kind {
             record::AbortedRenderKind::AnalysisPanicked
-            | record::AbortedRenderKind::AnalysisTimedOut => RenderOutcomeKind::AnalysisAborted,
+            | record::AbortedRenderKind::BudgetExhausted(_) => RenderOutcomeKind::AnalysisAborted,
             record::AbortedRenderKind::Infrastructure(kind) => {
                 RenderOutcomeKind::Infrastructure(*kind)
             }
@@ -350,10 +350,14 @@ pub(crate) fn make_aborted_render_result(
     config: RenderConfig,
 ) -> FunctionRenderResult {
     let fallback = match kind {
+        // Typed: the listing is always attached, whatever the message says.
+        record::AbortedRenderKind::BudgetExhausted(_) => {
+            fallback::assembly_listing(binary, binary.inner().data.as_slice(), func, &message)
+        }
         record::AbortedRenderKind::AnalysisPanicked
-        | record::AbortedRenderKind::AnalysisTimedOut
         | record::AbortedRenderKind::Infrastructure(
-            record::InfrastructureFailureKind::WorkerInternalError,
+            record::InfrastructureFailureKind::WorkerInternalError
+            | record::InfrastructureFailureKind::TimedOut,
         ) => {
             fallback::make_assembly_fallback(binary, binary.inner().data.as_slice(), func, &message)
         }
@@ -426,13 +430,13 @@ pub(crate) fn render_one_function_inner(
     // `FunctionInfo::name` may legitimately be empty (stripped binary, no
     // symbol) -- unlike the empty name, an empty rendered signature
     // (`uint (void) { ... }`) isn't valid C and can't be addressed by
-    // identifier downstream. Synthesize the same `sub_{addr:x}` fallback
-    // every other render path already applies, so every render path
-    // agrees on one name for an unnamed function.
+    // identifier downstream. Use the name `list` and `disasm` show for it
+    // (`FunctionInfo::display_name`), so every surface agrees on one name
+    // for an unnamed function.
     let named_func;
     let func: &FunctionInfo = if func.name.trim().is_empty() {
         named_func = FunctionInfo {
-            name: format!("sub_{:x}", func.address),
+            name: func.display_name().into_owned(),
             ..func.clone()
         };
         &named_func
@@ -440,15 +444,33 @@ pub(crate) fn render_one_function_inner(
         func
     };
 
-    match render_with_rust_sleigh(
-        binary,
-        facts,
-        func,
-        config.timeout_ms,
-        config.resource_limits,
-        config.prehir,
-        config.output_language,
-    ) {
+    // One meter per function: every stage, retry and recovery attempt of
+    // this render charges it, and it is read back below to classify the row.
+    let meter = fission_core::work_budget::WorkMeter::new(config.resource_limits.stage_limits());
+    let rendered = fission_core::work_budget::with_work_scope(meter.clone(), || {
+        render_with_rust_sleigh(
+            binary,
+            facts,
+            func,
+            config.timeout_ms,
+            config.resource_limits,
+            config.prehir,
+            config.output_language,
+        )
+    });
+    // A budget that ran out decides the row before the watchdog does: it is
+    // a property of the input, the same on any machine, while the watchdog
+    // depends on how loaded this one is.
+    if let Some(exhausted) = meter.exhausted() {
+        return make_aborted_render_result(
+            binary,
+            func,
+            record::AbortedRenderKind::BudgetExhausted(exhausted),
+            exhausted.to_string(),
+            config,
+        );
+    }
+    match rendered {
         Ok(rendered) => {
             if let Err(reason) = fission_core::cancellation::check_current_cancellation() {
                 return match reason {
@@ -464,7 +486,9 @@ pub(crate) fn render_one_function_inner(
                         make_aborted_render_result(
                             binary,
                             func,
-                            record::AbortedRenderKind::AnalysisTimedOut,
+                            record::AbortedRenderKind::Infrastructure(
+                                record::InfrastructureFailureKind::TimedOut,
+                            ),
                             message,
                             config,
                         )
@@ -536,7 +560,9 @@ pub(crate) fn render_one_function_inner(
                     return make_aborted_render_result(
                         binary,
                         func,
-                        record::AbortedRenderKind::AnalysisTimedOut,
+                        record::AbortedRenderKind::Infrastructure(
+                            record::InfrastructureFailureKind::TimedOut,
+                        ),
                         error_text,
                         config,
                     );
@@ -548,7 +574,9 @@ pub(crate) fn render_one_function_inner(
                         return make_aborted_render_result(
                             binary,
                             func,
-                            record::AbortedRenderKind::AnalysisTimedOut,
+                            record::AbortedRenderKind::Infrastructure(
+                                record::InfrastructureFailureKind::TimedOut,
+                            ),
                             error_text,
                             config,
                         );
@@ -624,7 +652,7 @@ pub(crate) fn run_decompilation_rust_sleigh(
     if functions.is_empty() && cli.address.is_some() {
         let addr = cli.address.unwrap_or_default();
         let synthetic = vec![FunctionInfo {
-            name: format!("sub_{:x}", addr),
+            name: FunctionInfo::generic_name(addr),
             address: addr,
             size: 0,
             is_export: false,
@@ -748,6 +776,7 @@ fn run_with_functions(
             infrastructure_failed = acct.infrastructure_failed,
             not_started = acct.not_started,
             cancelled = acct.cancelled,
+            timed_out = acct.timed_out,
             synthesized_rows = acct.synthesized_rows,
             join_errors = acct.join_errors,
             spawn_errors = acct.spawn_errors,

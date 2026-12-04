@@ -38,6 +38,14 @@ fn ptr_ty() -> NirType {
     NirType::Ptr(Box::new(i32_ty()))
 }
 
+/// `uint8_t *`: the one pointer type whose `p + n` adds `n` bytes.
+fn byte_ptr_ty() -> NirType {
+    NirType::Ptr(Box::new(NirType::Int {
+        bits: 8,
+        signed: false,
+    }))
+}
+
 fn pre_bind(name: &str, ty: NirType, slot: Option<usize>) -> PreHirBinding {
     PreHirBinding {
         name: name.to_string(),
@@ -322,9 +330,10 @@ fn a_model_over_free_memory_is_not_called_a_divergence() {
 /// `p[i]` is the int at `p + 4*i`, `i` extended by its own signedness.
 #[test]
 fn index_scales_by_the_element_size_and_extends_the_index_by_its_sign() {
+    // PreHIR's `p + 4*i` adds bytes: `p` is a byte pointer there.
     let params_pre = || {
         vec![
-            pre_bind("p", ptr_ty(), Some(0)),
+            pre_bind("p", byte_ptr_ty(), Some(0)),
             pre_bind("i", i32_ty(), Some(1)),
         ]
     };
@@ -343,7 +352,7 @@ fn index_scales_by_the_element_size_and_extends_the_index_by_its_sign() {
             params_pre(),
             vec![],
             vec![pret(pload(
-                pbin(PreHirBinaryOp::Add, pv("p"), scaled, ptr_ty()),
+                pbin(PreHirBinaryOp::Add, pv("p"), scaled, byte_ptr_ty()),
                 i32_ty(),
             ))],
         )
@@ -538,7 +547,7 @@ fn pointer_arithmetic_wraps_at_the_target_width() {
     };
     let pre = pre_fn(
         NirType::Bool,
-        vec![pre_bind("p", ptr_ty(), Some(0))],
+        vec![pre_bind("p", byte_ptr_ty(), Some(0))],
         vec![],
         vec![pret(pbin(
             PreHirBinaryOp::Eq,
@@ -546,13 +555,13 @@ fn pointer_arithmetic_wraps_at_the_target_width() {
                 PreHirBinaryOp::Add,
                 pv("p"),
                 PreHirExpr::Const(0xffff_ffff, u32_ty.clone()),
-                ptr_ty(),
+                byte_ptr_ty(),
             ),
             pbin(
                 PreHirBinaryOp::Sub,
                 pv("p"),
                 PreHirExpr::Const(1, u32_ty),
-                ptr_ty(),
+                byte_ptr_ty(),
             ),
             NirType::Bool,
         ))],
@@ -622,5 +631,83 @@ fn stores_and_struct_values_stay_refused() {
             SymbolicOutcome::Unsupported(_)
         ),
         "member access on a value is refused"
+    );
+}
+
+/// `p + 4` on an `int *` is 16 bytes on in the printed C; this tier adds
+/// bytes, so it refuses the addition rather than read it as `+4` bytes. A
+/// byte-pointer `+4` against it must not be proved: the two read different
+/// ints. The same addition on a `uint8_t *` is four bytes, and is proved.
+#[test]
+fn pointer_arithmetic_on_a_wide_element_is_not_read_as_bytes() {
+    let pre = pre_fn(
+        i32_ty(),
+        vec![pre_bind("p", byte_ptr_ty(), Some(0))],
+        vec![],
+        vec![pret(pload(
+            pbin(
+                PreHirBinaryOp::Add,
+                pv("p"),
+                PreHirExpr::Const(4, i64_ty()),
+                byte_ptr_ty(),
+            ),
+            i32_ty(),
+        ))],
+    );
+    let hir_with = |p_ty: NirType| {
+        hir_fn(
+            i32_ty(),
+            vec![hir_bind("p", p_ty.clone(), Some(0))],
+            vec![],
+            vec![hret(hload(
+                hbin(HirBinaryOp::Add, hv("p"), HirExpr::Const(4, i64_ty()), p_ty),
+                i32_ty(),
+            ))],
+        )
+    };
+
+    let int_step = check(&pre, &hir_with(ptr_ty()), Some(64));
+    assert!(
+        !matches!(int_step.outcome, SymbolicOutcome::Equivalent),
+        "*(p + 4) on int * is p + 16 bytes, not p + 4: {:?}",
+        int_step.outcome
+    );
+    assert!(
+        matches!(int_step.outcome, SymbolicOutcome::Unsupported(_)),
+        "refused, not guessed: {:?}",
+        int_step.outcome
+    );
+    assert_equivalent(
+        &check(&pre, &hir_with(byte_ptr_ty()), Some(64)),
+        "*(p + 4) on uint8_t * is p + 4 bytes",
+    );
+
+    // A select whose annotation is an integer is still a pointer in the
+    // printed C when an arm is one: the step on it scales too.
+    let select_step = hir_fn(
+        i32_ty(),
+        vec![hir_bind("p", ptr_ty(), Some(0))],
+        vec![],
+        vec![hret(hload(
+            hbin(
+                HirBinaryOp::Add,
+                HirExpr::Select {
+                    cond: Box::new(HirExpr::Const(1, NirType::Bool)),
+                    then_expr: Box::new(hv("p")),
+                    else_expr: Box::new(hv("p")),
+                    ty: i64_ty(),
+                },
+                HirExpr::Const(4, i64_ty()),
+                i64_ty(),
+            ),
+            i32_ty(),
+        ))],
+    );
+    assert!(
+        !matches!(
+            check(&pre, &select_step, Some(64)).outcome,
+            SymbolicOutcome::Equivalent
+        ),
+        "a step on an int-typed select over int * scales in the printed C"
     );
 }

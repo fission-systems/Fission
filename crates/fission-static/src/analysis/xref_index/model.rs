@@ -31,7 +31,8 @@ pub enum XrefSourceCategory {
 /// Resolved target (VA when known + optional symbol).
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize)]
 pub struct XrefTarget {
-    #[serde(skip_serializing_if = "Option::is_none")]
+    /// Always serialized: `null` when only a symbol is known (an unresolved
+    /// relocation). The xrefs v1 schema requires the key.
     pub address: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub symbol: Option<String>,
