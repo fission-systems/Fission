@@ -1,13 +1,15 @@
 # fission-wasm
 
 Fission as a WebAssembly module. The host passes bytes in and gets JSON back.
-The module answers the CLI's JSON contract for `info`, `list`, `disasm` and
-`decomp --addr`. It also drives an emulator debug session that can step
+The module answers the CLI's JSON contract for `info`, `list`, `disasm`,
+`decomp --addr` and `verify --addr`. It also drives an emulator debug session that can step
 backwards. It reads no files and writes none, starts no processes and starts
 no threads.
 
 It is a library and a contract only. Fission is agent-first and has no GUI by
-design, and this crate adds no web UI.
+design, and this crate adds no web UI. [`web/try/`](../../web/try/) is a static
+demo page of this library (try.fission-systems.dev), kept outside the crate:
+it shows what the module answers, and is not a product GUI.
 
 ## Build
 
@@ -61,6 +63,16 @@ prints, built by the same function the printer calls
 | `list` | none | `list --json` |
 | `disasm` | `address`, `count` (default 16) | `disasm --addr --count --json` |
 | `decomp` | `address` | `decomp --addr --json`, rendered on the calling thread |
+| `verify` | `address`; optional `tier`, `runs`, `seed`, `max_inst`, `name` | `verify --addr --json` with those flags (`--tier`, `--runs`, `--seed`, `--max-inst`, `--name`) |
+
+`verify` parses its fields with the command line's own parser, so the
+defaults are the command's (every tier, 256 ground-truth runs, the default
+seed) and so are the checks (an unknown `tier` is an error). It loads the
+binary as `fission_cli verify` does, without function discovery, and builds
+the object with the function the command prints
+(`fission-cli/tests/integration/verify_embed_parity_cli.rs` compares the two).
+The ground-truth tier runs the function in Fission's emulator, in the module;
+nothing runs natively.
 
 ### Emulator session ops
 
@@ -194,3 +206,9 @@ Linear memory after the smoke run: 407,764,992 bytes. The module reserves a
 | `disasm` | 2 |
 | `emu.continue` | 5 |
 | Every other op | ≤ 1 |
+
+`verify` was measured separately: a quick-release build under Node 24
+`node:wasi` on an Apple-silicon Mac, two single runs. `sum_bytes` with every
+tier and 256 ground-truth runs took 700 and 741 ms. On all 21 functions of
+the fixture, the module's `verify` answer equals the native
+`fission_cli verify --json` output field for field.

@@ -1,7 +1,8 @@
 //! Fission as a WebAssembly module: bytes in, JSON out.
 //!
 //! The module answers JSON requests with JSON responses. A request names an
-//! `op`. The analysis ops (`load`, `info`, `list`, `disasm`, `decomp`) answer
+//! `op`. The analysis ops (`load`, `info`, `list`, `disasm`, `decomp`,
+//! `verify`) answer
 //! with the payload the matching `fission_cli ... --json` command prints. The
 //! `emu.*` ops drive an emulator debug session and answer with the objects a
 //! `fission_cli debug --emulator session` prints. Nothing is read from or
@@ -146,6 +147,14 @@ fn dispatch(state: &mut State, request: &Value, data: &[u8]) -> Outcome {
             let rows = program(state)?.decomp(address).map_err(|e| e.to_string())?;
             Ok((rows, Vec::new()))
         }
+        "verify" => {
+            let address = address(request, "address")?;
+            let flags = verify_flags(request)?;
+            let report = program(state)?
+                .verify(address, &flags)
+                .map_err(|e| format!("{e:#}"))?;
+            Ok((report, Vec::new()))
+        }
         "emu.create" => {
             let (bytes, name) = state
                 .image
@@ -287,6 +296,35 @@ fn emulator_op(backend: &mut EmulatorBackend, op: &str, request: &Value) -> Resu
         "emu.state" => session_state_json(backend, thread),
         other => return Err(format!("unknown op `{other}`")),
     })
+}
+
+/// The `verify` request's optional fields as the command's flags: `tier`
+/// (`concrete`, `ground-truth`, `symbolic`, `all`), `runs`, `seed`,
+/// `max_inst` and `name`. The command line parses them, so its defaults and
+/// its checks apply.
+fn verify_flags(request: &Value) -> Result<Vec<String>, String> {
+    let mut flags = Vec::new();
+    if let Some(tier) = request.get("tier") {
+        let tier = tier.as_str().ok_or("`tier` must be a string")?;
+        flags.extend(["--tier".to_string(), tier.to_string()]);
+    }
+    for (field, flag) in [
+        ("runs", "--runs"),
+        ("seed", "--seed"),
+        ("max_inst", "--max-inst"),
+    ] {
+        if let Some(value) = request.get(field) {
+            let value = value
+                .as_u64()
+                .ok_or_else(|| format!("`{field}` must be a number"))?;
+            flags.extend([flag.to_string(), value.to_string()]);
+        }
+    }
+    if let Some(name) = request.get("name") {
+        let name = name.as_str().ok_or("`name` must be a string")?;
+        flags.push(format!("--name={name}"));
+    }
+    Ok(flags)
 }
 
 /// `"01 02 0a"` or `"01020a"`.

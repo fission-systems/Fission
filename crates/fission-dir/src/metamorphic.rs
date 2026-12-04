@@ -907,7 +907,8 @@ pub fn transform_edge_split_and_permute(
     if units.len() > 2 {
         let tail = &mut units[1..];
         for i in (1..tail.len()).rev() {
-            let j = (rng.next_u64() as usize) % (i + 1);
+            // Reduced in u64, so the permutation is the same on a 32-bit host.
+            let j = (rng.next_u64() % (i as u64 + 1)) as usize;
             tail.swap(i, j);
         }
         // Guarantee a genuine non-identity block permutation when >= 2 movable units exist.

@@ -1,8 +1,9 @@
 //! The module's contract, driven natively through `handle` on the checked-in
 //! fixture: the analysis ops answer with the CLI's payloads and the emulator
 //! session runs `sum_bytes(buf, 5)` with a breakpoint, a step, a step back
-//! and memory/register reads. The same sequence runs under node against the
-//! wasm build (`tests/node/smoke.mjs`).
+//! and memory/register reads. `verify` answers with the object
+//! `fission_cli verify --addr --json` prints. The same sequence runs under
+//! node against the wasm build (`tests/node/smoke.mjs`).
 
 use fission_wasm::handle;
 use serde_json::{Value, json};
@@ -114,6 +115,65 @@ fn analysis_and_an_emulator_session_over_the_fixture() {
     assert_eq!(returned["result"]["pc"], START);
     let regs = ok(json!({"op": "emu.read_regs"}), &[]);
     assert_eq!(regs["result"]["registers"]["rax"], "0xf");
+}
+
+/// `verify` answers with `verify --addr <a> --json` for the request's fields
+/// (here `--tier ground-truth --runs 16 --seed 7`), built by the function
+/// the command prints (checked against the command itself in
+/// `fission-cli/tests/integration/verify_embed_parity_cli.rs`).
+#[test]
+fn verify_answers_with_the_command_payload() {
+    let Some(bytes) = fixture() else {
+        return;
+    };
+    ok(json!({"op": "load", "name": "fixture.elf"}), &bytes);
+    let answer = ok(
+        json!({"op": "verify", "address": SUM_BYTES, "tier": "ground-truth", "runs": 16, "seed": 7}),
+        &[],
+    );
+    let program = fission_cli::cli::oneshot::embed::Program::load(bytes, "fixture.elf").unwrap();
+    let flags: Vec<String> = ["--tier", "ground-truth", "--runs", "16", "--seed", "7"]
+        .iter()
+        .map(|f| f.to_string())
+        .collect();
+    let expected = program.verify(0x201470, &flags).unwrap();
+    assert_eq!(answer["result"], expected);
+
+    let report = &answer["result"];
+    assert_eq!(report["seed"], 7);
+    let ground_truth = &report["tiers"]["ground_truth"];
+    assert_eq!(ground_truth["denominators"]["planned_runs"], 16);
+    assert!(ground_truth["checked"].as_u64().is_some(), "{report}");
+    // Only the tier asked for ran.
+    assert!(report["tiers"].get("symbolic").is_none(), "{report}");
+
+    // The command line's checks apply: an unknown tier is refused.
+    let refused = handle(
+        &json!({"op": "verify", "address": SUM_BYTES, "tier": "proof"}).to_string(),
+        &[],
+    );
+    assert_eq!(refused["status"], "error");
+    assert!(
+        refused["error"].as_str().unwrap().contains("proof"),
+        "{refused}"
+    );
+}
+
+#[test]
+fn verify_before_load_is_an_error() {
+    // A fresh thread has a fresh module state (it is thread-local).
+    std::thread::spawn(|| {
+        let answer = handle(r#"{"op": "verify", "address": "0x201470"}"#, &[]);
+        assert_eq!(answer["status"], "error");
+        assert!(
+            answer["error"]
+                .as_str()
+                .unwrap()
+                .contains("no binary loaded")
+        );
+    })
+    .join()
+    .unwrap();
 }
 
 #[test]
