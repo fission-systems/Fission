@@ -184,9 +184,11 @@ pub fn fission_cache_dir() -> Option<PathBuf> {
 ///    that turns out incomplete is reported, not silently replaced.
 /// 2. A bundle root the operator named (`--resource-root`,
 ///    `FISSION_RESOURCE_ROOT`: `explicit_bundle_roots()`), checking for
-///    `ghidra-data/`, `utils/ghidra-data/`, or a direct Ghidra structure. A
-///    root supplies the data only when it has the `Ghidra/` tree; one without
-///    it falls through to the next root.
+///    `ghidra-data/`, `utils/ghidra-data/`, or a direct `Ghidra/` tree, as
+///    [`find_sleigh_specs_root`] checks for `sleigh-specs/`. A named root
+///    that has the directory supplies it even when it is incomplete, and the
+///    digest check then reports it missing: an operator who named a bundle
+///    is told it is broken instead of silently getting the embedded copy.
 ///
 /// An installed or per-user bundle found on its own (`ambient_bundle_roots()`)
 /// is not used: it may be left over from an older release, and the binary's
@@ -204,10 +206,10 @@ pub fn find_ghidra_data_dir() -> Option<PathBuf> {
         [
             root.join("ghidra-data"),
             root.join("utils").join("ghidra-data"),
-            root,
         ]
         .into_iter()
-        .find(|candidate| candidate.join("Ghidra").join("Features").is_dir())
+        .find(|candidate| candidate.is_dir())
+        .or_else(|| root.join("Ghidra").is_dir().then_some(root))
     })
 }
 
@@ -426,11 +428,35 @@ impl std::error::Error for RequiredResourcesMissing {}
 
 /// Fail before analysis when a required resource is missing, naming it and
 /// every place that was searched, instead of returning partial results.
+///
+/// When both are present it also loads the Ghidra no-return index
+/// ([`crate::core::ghidra_no_return::ghidra_no_return_index_checked`]) the
+/// analysis passes read, so a list that cannot be loaded stops the command
+/// here rather than leaving those functions unmarked.
 pub fn require_runtime_resources() -> Result<(), RequiredResourcesMissing> {
-    let missing: Vec<_> = required_resource_statuses()
-        .into_iter()
-        .filter(|r| !r.present)
-        .collect();
+    require_resources_and_no_return_index(required_resource_statuses(), || {
+        crate::core::ghidra_no_return::ghidra_no_return_index_checked().map(|_| ())
+    })
+}
+
+/// [`require_runtime_resources`] over given statuses and no-return loader.
+fn require_resources_and_no_return_index(
+    statuses: Vec<RequiredResourceStatus>,
+    load_no_return_index: impl FnOnce() -> Result<(), String>,
+) -> Result<(), RequiredResourcesMissing> {
+    let mut missing: Vec<_> = statuses.into_iter().filter(|r| !r.present).collect();
+    if missing.is_empty() {
+        if let Err(e) = load_no_return_index() {
+            missing.push(RequiredResourceStatus {
+                name: "ghidra_data",
+                path: format!(
+                    "{} (no-return data failed to load: {e})",
+                    crate::core::resources::GhidraData::resolve().describe()
+                ),
+                present: false,
+            });
+        }
+    }
     if missing.is_empty() {
         return Ok(());
     }
@@ -992,6 +1018,48 @@ mod resource_bundle_tests {
         assert!(complete.is_ok(), "{complete:?}");
     }
 
+    /// The no-return index is loaded at the resource check: when it fails,
+    /// the check refuses with the reason; when a resource is already missing
+    /// it is not attempted; when it loads, the check passes.
+    #[test]
+    fn a_no_return_index_that_fails_to_load_stops_the_resource_check() {
+        let present = || {
+            vec![
+                RequiredResourceStatus {
+                    name: "sleigh_specs",
+                    path: "specs".into(),
+                    present: true,
+                },
+                RequiredResourceStatus {
+                    name: "ghidra_data",
+                    path: "data".into(),
+                    present: true,
+                },
+            ]
+        };
+        let err = require_resources_and_no_return_index(present(), || {
+            Err("Ghidra/Features/Base/data/ElfFunctionsThatDoNotReturn is missing".into())
+        })
+        .expect_err("a failed no-return load refuses");
+        assert_eq!(err.missing.len(), 1);
+        assert_eq!(err.missing[0].name, "ghidra_data");
+        assert!(
+            err.to_string()
+                .contains("no-return data failed to load: Ghidra/Features/Base/data/ElfFunctionsThatDoNotReturn is missing"),
+            "{err}"
+        );
+
+        let mut statuses = present();
+        statuses[0].present = false;
+        let err = require_resources_and_no_return_index(statuses, || {
+            panic!("not attempted while a resource is missing")
+        })
+        .expect_err("specs missing");
+        assert_eq!(err.missing[0].name, "sleigh_specs");
+
+        assert!(require_resources_and_no_return_index(present(), || Ok(())).is_ok());
+    }
+
     /// A copy that fails its digest check is reported missing, with the
     /// reason; one that passes is present.
     #[test]
@@ -1193,18 +1261,46 @@ mod resource_bundle_tests {
         fs::create_dir_all(&specs_dir).unwrap();
 
         set_cli_resource_bundle_root(Some(dir.path().to_path_buf()));
-        // An empty `ghidra-data/` does not supply the data: the next source
-        // (another bundle, else the embedded copy) does.
-        assert_ne!(find_ghidra_data_dir(), Some(ghidra_dir.clone()));
-        fs::create_dir_all(ghidra_dir.join("Ghidra").join("Features")).unwrap();
+        // A named root's `ghidra-data/` is used even when it is empty, as its
+        // `sleigh-specs/` is, and is then reported missing rather than
+        // replaced by the embedded copy.
+        assert_eq!(find_ghidra_data_dir(), Some(ghidra_dir.clone()));
+        let incomplete = required_resource_statuses();
+        crate::core::resources::write_embedded_ghidra_data(&ghidra_dir);
+        let complete = required_resource_statuses();
         assert_eq!(find_ghidra_data_dir(), Some(ghidra_dir.clone()));
         assert_eq!(
             crate::core::resources::GhidraData::resolve(),
-            crate::core::resources::GhidraData::Dir(ghidra_dir)
+            crate::core::resources::GhidraData::Dir(ghidra_dir.clone())
         );
         assert_eq!(find_sleigh_specs_root(), specs_dir);
 
+        // A root with neither directory leaves the embedded copy in place.
+        let bare = fission_util::tempdir::tempdir().unwrap();
+        set_cli_resource_bundle_root(Some(bare.path().to_path_buf()));
+        let bare_resolved = find_ghidra_data_dir();
         set_cli_resource_bundle_root(None);
+
+        let status = |statuses: &[RequiredResourceStatus]| {
+            statuses
+                .iter()
+                .find(|r| r.name == "ghidra_data")
+                .cloned()
+                .expect("ghidra_data is reported")
+        };
+        let incomplete = status(&incomplete);
+        assert!(!incomplete.present, "{incomplete:?}");
+        assert!(
+            incomplete
+                .path
+                .starts_with(&ghidra_dir.display().to_string())
+                && incomplete.path.contains("no Ghidra/ tree"),
+            "{incomplete:?}"
+        );
+        let complete = status(&complete);
+        assert!(complete.present, "{complete:?}");
+        assert_eq!(complete.path, ghidra_dir.display().to_string());
+        assert_eq!(bare_resolved, None);
     }
 
     #[cfg(unix)]
