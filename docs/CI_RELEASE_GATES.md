@@ -513,7 +513,7 @@ repository settings.
 
 ## Resource bundle (`utils/`) assets
 
-Runtime data lives under [`utils/`](https://github.com/fission-systems/Fission/tree/main/utils) (ghidra-data); the SLEIGH spec source and the signature packs are compiled into the binary (ADR 0022).
+Runtime data is compiled into the binary (ADR 0022): the Ghidra data and the signature packs from `crates/fission-resources/data/`, the SLEIGH spec source from `crates/fission-sleigh/specs/`. [`utils/`](https://github.com/fission-systems/Fission/tree/main/utils) keeps only its manifest and the gitignored packer inputs (`utils/source/`).
 It **is** checked into git as of 2026-08-19. Only `utils/source/` (the inputs the
 packed artifacts are built from) stays ignored. Packing the databases into `.fpk`
 brought the tree down to a size git can carry, which removed the `assets-v*` bundle
