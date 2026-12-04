@@ -169,6 +169,15 @@ fission_cli --contract v1 decomp hello --name sum_to --json
 
 ### Claude Code、Codex 及其他 MCP 客户端
 
+<p align="center">
+  <img src="docs/assets/demo/fission-agent-demo.gif" alt="Claude Code 通过 fission_cli mcp 破解一个小型 x86-64 Linux crackme:列出函数,反编译 check_key,用 python3 反推校验得到密钥,再运行二进制,输出 Access granted" width="900" />
+</p>
+
+上面是一次真实的 Claude Code 会话，它只拿到二进制和这个 MCP 服务器：反编译密钥
+校验，反推出密钥，再用该密钥运行程序。回放中的提示、工具调用和结果都是捕获的
+原文；crackme 源码、会话记录和捕获脚本都在
+[`docs/assets/demo/`](docs/assets/demo/)(另有 [MP4](docs/assets/demo/fission-agent-demo.mp4) 版本)。
+
 只要 `fission_cli` 在 PATH 中，本仓库的 Claude Code 插件就会添加
 `fission-cli` 技能和一个 MCP 服务器：
 

@@ -185,6 +185,16 @@ in [`docs/schemas/`](docs/schemas/).
 
 ### Claude Code, Codex and other MCP clients
 
+<p align="center">
+  <img src="docs/assets/demo/fission-agent-demo.gif" alt="Claude Code cracking a small x86-64 Linux crackme through fission_cli mcp: it lists the functions, decompiles check_key, inverts the check with python3 to get the key, and runs the binary, which prints Access granted" width="900" />
+</p>
+
+Above, a real Claude Code session gets only the binary and this MCP server. It
+decompiles the key check, inverts it, and runs the program with the key it
+found. Every prompt, tool call and result in the replay is captured text; the
+crackme's source, the session and the capture script are in
+[`docs/assets/demo/`](docs/assets/demo/) (also as [MP4](docs/assets/demo/fission-agent-demo.mp4)).
+
 With `fission_cli` on PATH, the Claude Code plugin in this repository adds the
 `fission-cli` skill and an MCP server:
 
