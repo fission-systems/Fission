@@ -449,6 +449,13 @@ fission_cli debug session ./target \
   --json
 ```
 
+On Linux, a stop for a signal on its way to the target is reported as an
+`exception` event whose code is the signal number, and the next `continue`,
+`step` or `detach` delivers that signal, so the target's handler or default
+action runs as it would without a debugger. The debugger's own breakpoint and
+step traps, its attach stop, `SIGSTOP`, and job-control group stops are not
+passed on.
+
 For observation-driven control, use `--interactive`. The CLI launches or
 attaches first, then reads one command per stdin line. It emits a `session_started`
 JSON line, flushes one `command_result` line for each command, and ends with a

@@ -82,6 +82,32 @@ pub trait ExecutionBackend: Send {
     /// Single step one instruction
     fn single_step(&mut self) -> FissionResult<()>;
 
+    /// The signal the target stopped for, still owed to it: the next resume
+    /// or detach delivers it, as the program would have received it with no
+    /// debugger attached. `None` when nothing is pending or the backend does
+    /// not track signals.
+    ///
+    /// Only a stop for a signal on its way to the target leaves one pending;
+    /// the debugger's own breakpoint and step traps, and stops that are not a
+    /// delivery (a job-control group stop), never do.
+    fn pending_signal(&self) -> Option<u32> {
+        None
+    }
+
+    /// Withhold the pending signal from the target: the next resume or detach
+    /// delivers nothing. Returns the signal discarded, or `None` when there
+    /// was none.
+    ///
+    /// This is the explicit form of what a resume used to do silently. A
+    /// backend that cannot deliver or withhold signals refuses rather than
+    /// claim it did.
+    fn discard_pending_signal(&mut self) -> FissionResult<Option<u32>> {
+        Err(fission_core::err!(
+            debug,
+            "this backend does not track signals owed to the target"
+        ))
+    }
+
     /// Why execution last stopped, in one word, or `None` if this backend
     /// does not know.
     ///
