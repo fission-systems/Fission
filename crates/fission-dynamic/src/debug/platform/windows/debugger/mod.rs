@@ -1564,6 +1564,113 @@ mod tests {
         assert_eq!(exit_code, 0xC000_0005, "the process ends with the fault");
     }
 
+    /// Two threads that each call `tick` a fixed number of times, together.
+    /// Its first argument names a file it writes `tick`'s address to before
+    /// it stops at a `DebugBreak`; it exits with the number of calls made.
+    const TWO_THREAD_TICK_TARGET: &str = r#"
+use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+use std::sync::{Arc, Barrier};
+
+const ROUNDS: usize = 100;
+static TICKS: AtomicUsize = AtomicUsize::new(0);
+
+#[link(name = "kernel32")]
+extern "system" {
+    fn DebugBreak();
+}
+
+#[inline(never)]
+fn tick() {
+    TICKS.fetch_add(1, SeqCst);
+}
+
+fn main() {
+    let report = std::env::args().nth(1).unwrap();
+    std::fs::write(&report, format!("{:x}\n", tick as fn() as usize)).unwrap();
+    unsafe { DebugBreak() };
+    let start = Arc::new(Barrier::new(2));
+    let workers: Vec<_> = (0..2)
+        .map(|_| {
+            let start = start.clone();
+            std::thread::spawn(move || {
+                start.wait();
+                for _ in 0..ROUNDS {
+                    tick();
+                }
+            })
+        })
+        .collect();
+    for worker in workers {
+        worker.join().unwrap();
+    }
+    std::process::exit(TICKS.load(SeqCst) as i32);
+}
+"#;
+
+    /// Every call two threads make to a function with a breakpoint on it is
+    /// a hit. The step off a hit ran every thread with the breakpoint
+    /// lifted, so the other thread called through it unseen; and a hit
+    /// reported while that step ran replaced it, so the step's end was
+    /// reported as a step nobody asked for.
+    #[test]
+    fn windows_native_backend_a_breakpoint_two_threads_run_through_is_hit_by_every_call() {
+        let dir = std::env::temp_dir().join(format!("fission-win-ticks-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let source = dir.join("ticks.rs");
+        std::fs::write(&source, TWO_THREAD_TICK_TARGET).unwrap();
+        let binary = dir.join("ticks.exe");
+        let status = std::process::Command::new("rustc")
+            .arg("-O")
+            .arg("-o")
+            .arg(&binary)
+            .arg(&source)
+            .status()
+            .expect("rustc builds the test target");
+        assert!(status.success(), "the two-thread target must compile");
+        let report = dir.join("tick-address.txt");
+        let _ = std::fs::remove_file(&report);
+
+        let mut debugger: Box<dyn ExecutionBackend> = Box::new(WindowsDebugger::new());
+        let result = (|| -> FissionResult<(Vec<DebugEvent>, u32, u64)> {
+            debugger.launch(
+                binary.to_str().unwrap(),
+                &[report.to_str().unwrap().to_string()],
+            )?;
+            let mut tick_at = None;
+            let (events, exit_code) = run_to_exit(debugger.as_mut(), |debugger, event| {
+                if tick_at.is_none() && matches!(event, DebugEvent::BreakpointHit { .. }) {
+                    if let Ok(text) = std::fs::read_to_string(&report) {
+                        let address = u64::from_str_radix(text.trim(), 16)
+                            .map_err(|e| FissionError::debug(format!("bad address: {e}")))?;
+                        debugger.set_sw_breakpoint(address)?;
+                        tick_at = Some(address);
+                    }
+                }
+                Ok(())
+            })?;
+            let tick_at =
+                tick_at.ok_or_else(|| FissionError::debug("the target never reported"))?;
+            Ok((events, exit_code, tick_at))
+        })();
+        if result.is_err() {
+            let _ = debugger.terminate();
+        }
+        let (events, exit_code, tick_at) = result.expect("the target runs to its end");
+        let hits = events
+            .iter()
+            .filter(|event| {
+                matches!(event, DebugEvent::BreakpointHit { address, .. } if *address == tick_at)
+            })
+            .count();
+        let steps = events
+            .iter()
+            .filter(|event| matches!(event, DebugEvent::SingleStep { .. }))
+            .count();
+        assert_eq!(exit_code, 200, "both threads made all their calls");
+        assert_eq!(hits, 200, "every call is a hit");
+        assert_eq!(steps, 0, "no step was reported: none was asked for");
+    }
+
     /// A breakpoint in the 32-bit code of a WOW64 process is hit, stepped off,
     /// and the program runs to its end. Its `INT3` raises
     /// `STATUS_WX86_BREAKPOINT`, which was passed on to the target as a
