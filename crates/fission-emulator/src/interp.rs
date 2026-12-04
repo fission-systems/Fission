@@ -590,7 +590,7 @@ impl Emulator {
                 self.metrics.note_unimplemented(opcode);
             }
             if let Some((addr, size)) = smc_write {
-                for page in self.state.page_map.exec_pages_in_range(addr, size as usize) {
+                for page in self.state.exec_pages_written(addr, size as usize) {
                     let page = page & !0xFFF;
                     if self.block_cache.has_page(page) {
                         self.block_cache.invalidate_page(page);
