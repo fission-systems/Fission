@@ -33,7 +33,7 @@ FIXTURES=(
 
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/fission-single-binary.XXXXXX")"
 trap 'rm -rf "${WORK}"' EXIT
-mkdir -p "${WORK}/bin" "${WORK}/home" "${WORK}/run" "${WORK}/tmp" "${WORK}/out"
+mkdir -p "${WORK}/bin" "${WORK}/home" "${WORK}/repo-home" "${WORK}/run" "${WORK}/tmp" "${WORK}/out"
 LONE="${WORK}/bin/fission_cli"
 cp "${CLI_SRC}" "${LONE}"
 chmod +x "${LONE}"
@@ -72,9 +72,17 @@ lone() {
     "${LONE}" "$@")
 }
 
-# The reference: the unmodified binary, run from the checkout.
+# The reference: the unmodified binary, run from the checkout with the
+# caller's environment, but its own fresh HOME so that optional per-user
+# resources (an installed FID bundle, as CI's setup step installs) and caches
+# apply to neither run.
 in_repo() {
-  (cd "${REPO}" && "${CLI_SRC}" "$@")
+  (cd "${REPO}" && env \
+    HOME="${WORK}/repo-home" \
+    XDG_CACHE_HOME="${WORK}/repo-home/.cache" \
+    XDG_DATA_HOME="${WORK}/repo-home/.local/share" \
+    XDG_CONFIG_HOME="${WORK}/repo-home/.config" \
+    "${CLI_SRC}" "$@")
 }
 
 note() { echo "single-binary: $*" >&2; }
