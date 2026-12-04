@@ -633,7 +633,10 @@ fn compile_frontend_for_entry_spec_in(
 /// A fingerprint of everything a cached frontend was compiled from: the
 /// `.sla` (by its content key), the entry spec and each file it includes,
 /// in the order the compile recorded them, and the processor spec (`.pspec`)
-/// the compile reads its default context from. `None` if one cannot be read.
+/// the compile reads its default context from, chosen through the processor's
+/// `.ldefs`. Those are all the files lowering reads (`.cspec` is not one); the
+/// `.ldefs` contributes only that choice, which the `.pspec`'s path records.
+/// `None` if one cannot be read.
 fn frontend_source_key(
     entry_spec: &Path,
     include_manifest: &[String],
@@ -671,8 +674,11 @@ fn frontend_source_key_with(
     }
     match processor_spec {
         Some(pspec) => {
+            // Relative to the entry's directory, as the includes are, so the
+            // same sources in another checkout share the key.
+            let path = pspec.strip_prefix(spec_dir).unwrap_or(pspec);
             parts.push(b"pspec".to_vec());
-            parts.push(pspec.file_name()?.as_encoded_bytes().to_vec());
+            parts.push(path.as_os_str().as_encoded_bytes().to_vec());
             parts.push(fs::read(pspec).ok()?);
         }
         None => parts.push(b"no pspec".to_vec()),
@@ -980,6 +986,76 @@ pub fn write_x86_64_generated_artifacts(output_root: &Path) -> Result<GeneratedA
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Editing only an entry's `.pspec` in a copied spec tree invalidates
+    /// its cached frontend: the next compile from the warm cache has the new
+    /// default context, the same one an empty cache gives. Without the
+    /// `.pspec` in the key the warm cache returned the old one.
+    ///
+    /// Points the process's spec root at the copy (`FISSION_SLEIGH_SPEC_DIR`):
+    /// nextest runs each test in its own process.
+    #[test]
+    fn editing_only_the_pspec_invalidates_a_cached_frontend() {
+        fn copy_tree(from: &Path, to: &Path) {
+            fs::create_dir_all(to).unwrap();
+            for entry in fs::read_dir(from).unwrap() {
+                let entry = entry.unwrap();
+                let target = to.join(entry.file_name());
+                if entry.file_type().unwrap().is_dir() {
+                    copy_tree(&entry.path(), &target);
+                } else {
+                    fs::copy(entry.path(), &target).unwrap();
+                }
+            }
+        }
+        let scratch =
+            std::env::temp_dir().join(format!("fission-pspec-edit-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&scratch);
+        let original = sleigh_specs_root();
+        let copy = scratch.join("specs");
+        for dir in ["languages/AARCH64", "compiled/AARCH64"] {
+            copy_tree(&original.join(dir), &copy.join(dir));
+        }
+        for file in fs::read_dir(&original).unwrap() {
+            let file = file.unwrap();
+            if file.file_type().unwrap().is_file() {
+                fs::copy(file.path(), copy.join(file.file_name())).unwrap();
+            }
+        }
+        std::env::set_var("FISSION_SLEIGH_SPEC_DIR", &copy);
+
+        let spec = spec_root_for_arch("AARCH64").join("AARCH64.slaspec");
+        assert!(spec.starts_with(&copy), "{}", spec.display());
+        let sla = discovery::require_packaged_sla_for_entry_spec(&spec).unwrap();
+        let cache = scratch.join("cache");
+        let compile = |cache: &Path| {
+            compile_frontend_for_entry_spec_in(&spec, &sla, cache)
+                .unwrap()
+                .default_context
+        };
+        let before = compile(&cache);
+
+        let pspec = processor_spec_for_entry_spec(&spec).unwrap().unwrap();
+        assert!(pspec.starts_with(&copy), "{}", pspec.display());
+        let text = fs::read_to_string(&pspec).unwrap();
+        let edited = text.replacen(
+            r#"<set name="ShowPAC" val="0""#,
+            r#"<set name="ShowPAC" val="1""#,
+            1,
+        );
+        assert_ne!(edited, text, "the fixture still sets ShowPAC to 0");
+        fs::write(&pspec, edited).unwrap();
+
+        let warm = compile(&cache);
+        let fresh = compile(&scratch.join("empty-cache"));
+        std::env::remove_var("FISSION_SLEIGH_SPEC_DIR");
+        let _ = fs::remove_dir_all(&scratch);
+        assert_ne!(fresh, before, "the edit changes the default context");
+        assert_eq!(
+            warm, fresh,
+            "a warm cache must not keep the old default context"
+        );
+    }
 
     /// The processor spec is part of a cached frontend's source key: the
     /// compile reads its default context from it, so an edit to it alone
