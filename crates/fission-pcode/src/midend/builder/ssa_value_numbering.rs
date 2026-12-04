@@ -76,8 +76,8 @@
 use std::collections::{BTreeMap, HashMap};
 
 use fission_midend_core::ir::{
-    NirScalarSsa, SsaAccessPiece, SsaOpSite, SsaStorageKey, SsaUseSite, SsaValueDefinition,
-    SsaValueId,
+    NirScalarSsa, SSA_ENTRY_PREDECESSOR, SsaAccessPiece, SsaOpSite, SsaStorageKey, SsaUseSite,
+    SsaValueDefinition, SsaValueId,
 };
 use fission_pcode_ir::block_cfg::is_instruction_local_branch;
 use fission_pcode_ir::pcode::optimizer::passes::function_unique_space_id;
@@ -1048,20 +1048,24 @@ pub(in crate::midend) fn number_ssa_values(
             let mut known = !phi.operands.is_empty();
             for operand in &phi.operands {
                 // What the predecessor's exit actually leaves in the storage.
-                let arriving = held_out
-                    .get(operand.predecessor as usize)
-                    .and_then(Option::as_ref)
-                    .and_then(|out| {
-                        held_class(
-                            &mut table,
-                            &class_of,
-                            &mut versions,
-                            &model,
-                            out,
-                            ssa,
-                            operand.value,
-                        )
-                    });
+                let arriving = if operand.predecessor == SSA_ENTRY_PREDECESSOR {
+                    None
+                } else {
+                    held_out
+                        .get(operand.predecessor as usize)
+                        .and_then(Option::as_ref)
+                        .and_then(|out| {
+                            held_class(
+                                &mut table,
+                                &class_of,
+                                &mut versions,
+                                &model,
+                                out,
+                                ssa,
+                                operand.value,
+                            )
+                        })
+                };
                 match arriving {
                     Some(class) => operands.push((operand.predecessor, class)),
                     None => known = false,
