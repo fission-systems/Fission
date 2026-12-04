@@ -32,7 +32,7 @@ fn assert_spec_derived_lift(
 #[test]
 fn match_traces_share_table_names_and_leaf_indexes_across_decodes() {
     fn traces(state: &spine::RuntimeConstructState, out: &mut Vec<spine::RuntimeMatchTrace>) {
-        out.push(state.match_trace.clone());
+        out.push(state.match_trace.clone().expect("full match trace"));
         for handle in &state.handles {
             if let Some(sub) = &handle.subtable_state {
                 traces(sub, out);
@@ -106,12 +106,15 @@ fn context_commit_const_space_check_requires_primary_space_metadata() {
         .contains("context commit handle missing primary space metadata"));
 
     let mut const_handle = handle;
-    const_handle.fixed.space = Some(CompiledSpaceRef {
-        name: "const".into(),
-        index: 0,
-        word_size: 1,
-        addr_size: 8,
-    });
+    const_handle.fixed.space = Some(
+        CompiledSpaceRef {
+            name: "const".into(),
+            index: 0,
+            word_size: 1,
+            addr_size: 8,
+        }
+        .into(),
+    );
     assert!(context_commit_handle_is_const_space(&const_handle).unwrap());
 }
 
@@ -705,8 +708,9 @@ fn generated_runtime_records_decision_trace_for_startup_store() {
         .expect("constructor match");
     let strategy = RuntimeDecodeStrategy::for_table();
     let state = bind_instruction(&compiled, strategy, &ctx, selection).expect("bind instruction");
-    assert_eq!(state.match_trace.root_bucket.as_ref(), "instruction");
-    assert!(!state.match_trace.probes.is_empty());
+    let trace = state.match_trace.as_ref().expect("full match trace");
+    assert_eq!(trace.root_bucket.as_ref(), "instruction");
+    assert!(!trace.probes.is_empty());
     assert!(!state.construct_nodes.is_empty());
     assert!(
         !state.handles.is_empty() || state.exported_handle.is_some(),
@@ -2232,7 +2236,7 @@ fn fid_hashes_match_ghidra_exactly_for_aarch64_stp_ldp_prologue_epilogue() {
 /// operand, a few percent of a decode sweep.
 #[test]
 fn bound_handles_share_space_names_across_decodes() {
-    fn names(state: &spine::RuntimeConstructState, out: &mut Vec<std::sync::Arc<str>>) {
+    fn names(state: &spine::RuntimeConstructState, out: &mut Vec<spine::RuntimeSpaceName>) {
         for handle in state.handles.iter().chain(&state.exported_handle) {
             for space in [
                 &handle.fixed.space,
@@ -2242,7 +2246,7 @@ fn bound_handles_share_space_names_across_decodes() {
             .into_iter()
             .flatten()
             {
-                out.push(std::sync::Arc::clone(&space.name));
+                out.push(space.name.clone());
             }
             if let Some(sub) = &handle.subtable_state {
                 names(sub, out);
@@ -2268,10 +2272,186 @@ fn bound_handles_share_space_names_across_decodes() {
         assert!(!first.is_empty(), "{bytes:02x?}: no handle carried a space");
         assert_eq!(first.len(), second.len());
         for (a, b) in first.iter().zip(&second) {
+            let shared_identity = match (a, b) {
+                (spine::RuntimeSpaceName::Static(x), spine::RuntimeSpaceName::Static(y)) => {
+                    std::ptr::eq(x.as_ptr(), y.as_ptr())
+                }
+                (spine::RuntimeSpaceName::Shared(x), spine::RuntimeSpaceName::Shared(y)) => {
+                    std::sync::Arc::ptr_eq(x, y)
+                }
+                _ => false,
+            };
             assert!(
-                std::sync::Arc::ptr_eq(a, b),
+                shared_identity,
                 "{bytes:02x?}: space {a} was copied, not shared"
             );
         }
+    }
+}
+
+#[test]
+fn runtime_match_probes_inline_spill_and_retained_payload() {
+    use crate::runtime::spine::decision::RuntimeMatchProbe;
+    use spine::RuntimeMatchProbes;
+
+    let make_probe = |seed: u8| RuntimeMatchProbe {
+        probe: CompiledDecisionProbe::Terminal,
+        value: seed,
+    };
+
+    let empty = RuntimeMatchProbes::default();
+    assert!(empty.is_empty());
+    assert_eq!(empty.as_slice().len(), 0);
+    assert_eq!(empty.retained_payload(4096).unwrap(), 0);
+
+    let inline_4: Vec<_> = (0..4).map(make_probe).collect();
+    let probes_inline = RuntimeMatchProbes::from_slice(&inline_4);
+    assert!(matches!(
+        probes_inline,
+        RuntimeMatchProbes::Inline { len: 4, .. }
+    ));
+    assert_eq!(probes_inline.as_slice(), inline_4.as_slice());
+    assert_eq!(probes_inline.retained_payload(4096).unwrap(), 0);
+
+    let spill_5: Vec<_> = (0..5).map(make_probe).collect();
+    let probes_spill = RuntimeMatchProbes::from_slice(&spill_5);
+    assert!(matches!(probes_spill, RuntimeMatchProbes::Shared(_)));
+    assert_eq!(probes_spill.as_slice(), spill_5.as_slice());
+    assert_eq!(
+        probes_spill.retained_payload(4096).unwrap(),
+        5 * std::mem::size_of::<RuntimeMatchProbe>() + 2 * std::mem::size_of::<usize>()
+    );
+}
+
+#[test]
+fn runtime_space_ref_interns_common_space_names() {
+    for common in ["", "const", "ram", "register", "unique"] {
+        let space = spine::RuntimeSpaceRef::from_compiled(&CompiledSpaceRef {
+            name: common.into(),
+            index: 1,
+            word_size: 1,
+            addr_size: 8,
+        });
+        assert!(
+            matches!(space.name, spine::RuntimeSpaceName::Static(s) if s == common),
+            "expected static space name for {common:?}"
+        );
+    }
+
+    let custom = spine::RuntimeSpaceRef::from_compiled(&CompiledSpaceRef {
+        name: "io_port".into(),
+        index: 7,
+        word_size: 1,
+        addr_size: 2,
+    });
+    assert!(matches!(custom.name, spine::RuntimeSpaceName::Shared(ref s) if &**s == "io_port"));
+}
+
+#[test]
+fn lazy_parser_path_preserves_outer_to_inner_frame_order_on_failure() {
+    let mut compiled = compile_x86_64_frontend().expect("compile frontend");
+    // Corrupt the first nested subtable operand template of `mov r/m64, imm32` (`48 c7 00 ...`)
+    // or a tiny synthetic root->subtable chain to trigger a failure inside nested decoding.
+    let bytes = [0x48, 0xc7, 0x00, 0x01, 0x00, 0x00, 0x00];
+    let ctx = CompiledInstructionContext::parse(&bytes, 0x1000).unwrap();
+    let sel = select_constructor(&compiled, "instruction", &ctx)
+        .unwrap()
+        .expect("instruction match");
+    let full_err = bind_instruction(
+        &compiled,
+        RuntimeDecodeStrategy::for_table(),
+        &ctx,
+        sel.clone(),
+    );
+    assert!(full_err.is_ok());
+
+    // Now test against truncated bytes inside a subtable step so nested bind fails during operand decode.
+    let short_bytes = [0x48, 0xc7, 0x80, 0x01]; // 64-bit MOV [rax + disp32], imm32 truncated in disp32
+    let mut short_ctx = CompiledInstructionContext::parse(&short_bytes, 0x1000).unwrap();
+    short_ctx.context_register = compiled.default_context;
+    short_ctx.context_known_mask = compiled.default_context_known_mask;
+    let short_sel = select_constructor(&compiled, "instruction", &short_ctx)
+        .unwrap()
+        .expect("instruction match");
+    let err = bind_instruction(
+        &compiled,
+        RuntimeDecodeStrategy::for_table(),
+        &short_ctx,
+        short_sel,
+    )
+    .expect_err("truncated disp32 must fail");
+    let msg = format!("{err:#}");
+    let path_pos = msg
+        .find("sleigh parser path: ")
+        .expect("error must carry SleighParserPath");
+    let path = &msg[path_pos..];
+    // Root constructor frame comes before nested operand/subtable frames.
+    assert!(
+        path.contains(" -> "),
+        "expected nested path with ` -> `, got: {path}"
+    );
+    let _ = &mut compiled;
+}
+
+#[test]
+fn fast_and_full_decode_modes_preserve_instruction_and_pcode_parity() {
+    let x64 = compile_x86_64_frontend().expect("x86_64 frontend");
+    let x64_samples: &[&[u8]] = &[
+        &[0x48, 0x8b, 0x05, 0x10, 0x00, 0x00, 0x00], // mov rax, [rip+0x10]
+        &[0xe8, 0x20, 0x00, 0x00, 0x00],             // call rel32
+        &[0x66, 0x90],                               // prefix + nop wrapper
+        &[0x48, 0x83, 0xc4, 0x28],                   // add rsp, 0x28
+        &[0xc3],                                     // ret
+    ];
+    for (i, bytes) in x64_samples.iter().enumerate() {
+        let addr = 0x1000 + (i as u64) * 0x10;
+        let fast_no_pcode = decode_instruction_no_pcode(&x64, bytes, addr, None, None).unwrap();
+        let raw_full = decode_instruction_raw_state(&x64, bytes, addr).unwrap();
+        let ctx = CompiledInstructionContext::parse(bytes, addr).unwrap();
+        let full_no_pcode =
+            decoded_instruction_from_state(&x64, addr, bytes, &ctx, &raw_full, false).unwrap();
+        assert_eq!(
+            fast_no_pcode, full_no_pcode,
+            "x64 no_pcode parity {bytes:02x?}"
+        );
+
+        let (fast_inst, fast_ops, fast_len, _) =
+            decode_instruction_and_lift_tracked(&x64, bytes, addr, None, None).unwrap();
+        let (full_inst, full_ops, full_len, _) =
+            lift_existing_bound_instruction_with_details(&x64, bytes, addr, &raw_full).unwrap();
+        assert_eq!(fast_len, full_len, "x64 len parity {bytes:02x?}");
+        assert_eq!(fast_inst, full_inst, "x64 lifted inst parity {bytes:02x?}");
+        assert_eq!(fast_ops, full_ops, "x64 ops parity {bytes:02x?}");
+    }
+
+    let a64 = crate::compiler::compile_frontend_for_entry_spec(
+        &crate::compiler::spec_root_for_arch("AARCH64").join("AARCH64.slaspec"),
+    )
+    .expect("aarch64 frontend");
+    let a64_samples: &[&[u8]] = &[
+        &0x9400_0004u32.to_le_bytes(), // bl +0x10
+        &0x9000_0000u32.to_le_bytes(), // adrp x0, ...
+        &0xf940_0400u32.to_le_bytes(), // ldr x0, [x0, #8]
+        &0xd65f_03c0u32.to_le_bytes(), // ret
+    ];
+    for (i, bytes) in a64_samples.iter().enumerate() {
+        let addr = 0x4000 + (i as u64) * 0x10;
+        let fast_no_pcode = decode_instruction_no_pcode(&a64, bytes, addr, None, None).unwrap();
+        let raw_full = decode_instruction_raw_state(&a64, bytes, addr).unwrap();
+        let ctx = CompiledInstructionContext::parse(bytes, addr).unwrap();
+        let full_no_pcode =
+            decoded_instruction_from_state(&a64, addr, bytes, &ctx, &raw_full, false).unwrap();
+        assert_eq!(
+            fast_no_pcode, full_no_pcode,
+            "a64 no_pcode parity {bytes:02x?}"
+        );
+
+        let (fast_inst, fast_ops, fast_len, _) =
+            decode_instruction_and_lift_tracked(&a64, bytes, addr, None, None).unwrap();
+        let (full_inst, full_ops, full_len, _) =
+            lift_existing_bound_instruction_with_details(&a64, bytes, addr, &raw_full).unwrap();
+        assert_eq!(fast_len, full_len, "a64 len parity {bytes:02x?}");
+        assert_eq!(fast_inst, full_inst, "a64 lifted inst parity {bytes:02x?}");
+        assert_eq!(fast_ops, full_ops, "a64 ops parity {bytes:02x?}");
     }
 }

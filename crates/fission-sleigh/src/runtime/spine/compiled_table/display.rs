@@ -36,26 +36,9 @@ pub(super) fn display_value_for_exported_handle(
     Ok(exported_value)
 }
 
-fn display_template_operand_indices(state: &RuntimeConstructState) -> Vec<usize> {
-    if let Some(flowthru_index) = state.display_template.flowthru_operand_index {
-        return vec![flowthru_index];
-    }
-    state
-        .display_template
-        .pieces
-        .iter()
-        .filter_map(|piece| match piece {
-            crate::compiler::CompiledDisplayPiece::OperandRef(index) => Some(*index),
-            crate::compiler::CompiledDisplayPiece::Literal(_) => None,
-        })
-        .collect()
-}
-
 fn display_template_rip_relative_memory(state: &RuntimeConstructState) -> Option<&BoundOperand> {
-    display_template_operand_indices(state)
-        .into_iter()
-        .filter_map(|index| state.handles.get(index))
-        .find_map(|handle| {
+    let find_handle = |index: usize| {
+        state.handles.get(index).and_then(|handle| {
             if let Some(
                 operand @ BoundOperand::Memory {
                     rip_relative: true, ..
@@ -69,13 +52,24 @@ fn display_template_rip_relative_memory(state: &RuntimeConstructState) -> Option
                 .as_deref()
                 .and_then(display_template_rip_relative_memory)
         })
+    };
+    if let Some(flowthru_index) = state.display_template.flowthru_operand_index {
+        return find_handle(flowthru_index);
+    }
+    state
+        .display_template
+        .pieces
+        .iter()
+        .filter_map(|piece| match piece {
+            crate::compiler::CompiledDisplayPiece::OperandRef(index) => Some(*index),
+            crate::compiler::CompiledDisplayPiece::Literal(_) => None,
+        })
+        .find_map(find_handle)
 }
 
 fn display_template_relative_target(state: &RuntimeConstructState) -> Option<u64> {
-    display_template_operand_indices(state)
-        .into_iter()
-        .filter_map(|index| state.handles.get(index))
-        .find_map(|handle| {
+    let find_handle = |index: usize| {
+        state.handles.get(index).and_then(|handle| {
             if let Some(BoundOperand::Relative { target }) = handle.debug_value.as_ref() {
                 return Some(*target);
             }
@@ -84,6 +78,19 @@ fn display_template_relative_target(state: &RuntimeConstructState) -> Option<u64
                 .as_deref()
                 .and_then(display_template_relative_target)
         })
+    };
+    if let Some(flowthru_index) = state.display_template.flowthru_operand_index {
+        return find_handle(flowthru_index);
+    }
+    state
+        .display_template
+        .pieces
+        .iter()
+        .filter_map(|piece| match piece {
+            crate::compiler::CompiledDisplayPiece::OperandRef(index) => Some(*index),
+            crate::compiler::CompiledDisplayPiece::Literal(_) => None,
+        })
+        .find_map(find_handle)
 }
 
 fn display_value_from_handle(handle: &RuntimeHandle, role: &str) -> Result<BoundOperand> {
@@ -211,6 +218,9 @@ fn first_rip_relative_flow_target(
 }
 
 pub(super) fn disasm_mnemonic(state: &RuntimeConstructState) -> String {
+    if !state.mnemonic.contains('^') && !state.mnemonic.bytes().any(|b| b.is_ascii_uppercase()) {
+        return state.mnemonic.clone();
+    }
     state.mnemonic.replace('^', "").to_ascii_lowercase()
 }
 
@@ -218,15 +228,23 @@ pub(super) fn render_instruction_display(
     state: &RuntimeConstructState,
 ) -> Result<(String, String)> {
     if state.display_template.pieces.is_empty() {
-        return Ok((
-            disasm_mnemonic(state),
+        let body = if state.operands.is_empty() {
+            state
+                .handles
+                .iter()
+                .filter_map(|handle| handle.debug_value.as_ref())
+                .map(format_operand)
+                .collect::<Vec<_>>()
+                .join(", ")
+        } else {
             state
                 .operands
                 .iter()
                 .map(format_operand)
                 .collect::<Vec<_>>()
-                .join(", "),
-        ));
+                .join(", ")
+        };
+        return Ok((disasm_mnemonic(state), body));
     }
 
     let (mnemonic, body) = render_display_template_parts(state)?;
@@ -779,10 +797,22 @@ fn pattern_expression_uses_instruction_address(expr: &CompiledPatternExpression)
 }
 
 pub(super) fn first_rip_relative_memory(state: &RuntimeConstructState) -> Option<&BoundOperand> {
-    state
-        .operands
-        .iter()
-        .find(|operand| {
+    let found = if state.operands.is_empty() {
+        state
+            .handles
+            .iter()
+            .filter_map(|handle| handle.debug_value.as_ref())
+            .find(|operand| {
+                matches!(
+                    operand,
+                    BoundOperand::Memory {
+                        rip_relative: true,
+                        ..
+                    }
+                )
+            })
+    } else {
+        state.operands.iter().find(|operand| {
             matches!(
                 operand,
                 BoundOperand::Memory {
@@ -791,57 +821,65 @@ pub(super) fn first_rip_relative_memory(state: &RuntimeConstructState) -> Option
                 }
             )
         })
-        .or_else(|| {
-            state.handles.iter().find_map(|handle| {
-                handle
-                    .subtable_state
-                    .as_deref()
-                    .and_then(first_rip_relative_memory)
-            })
+    };
+    found.or_else(|| {
+        state.handles.iter().find_map(|handle| {
+            handle
+                .subtable_state
+                .as_deref()
+                .and_then(first_rip_relative_memory)
         })
+    })
 }
 
 pub(super) fn first_relative_target(state: &RuntimeConstructState) -> Option<u64> {
-    state
-        .operands
-        .iter()
-        .find_map(|operand| match operand {
+    let found = if state.operands.is_empty() {
+        None
+    } else {
+        state.operands.iter().find_map(|operand| match operand {
             BoundOperand::Relative { target } => Some(*target),
             _ => None,
         })
-        .or_else(|| {
-            state.handles.iter().find_map(|handle| {
-                if let Some(BoundOperand::Relative { target }) = handle.debug_value.as_ref() {
-                    return Some(*target);
-                }
-                handle
-                    .subtable_state
-                    .as_deref()
-                    .and_then(first_relative_target)
-            })
+    };
+    found.or_else(|| {
+        state.handles.iter().find_map(|handle| {
+            if let Some(BoundOperand::Relative { target }) = handle.debug_value.as_ref() {
+                return Some(*target);
+            }
+            handle
+                .subtable_state
+                .as_deref()
+                .and_then(first_relative_target)
         })
+    })
 }
 
 fn first_materialized_address_target(state: &RuntimeConstructState, target: u64) -> Option<u64> {
-    state
-        .operands
-        .iter()
-        .find_map(|operand| match operand {
-            BoundOperand::Immediate { value, .. } if *value == target => Some(target),
-            BoundOperand::Memory {
-                absolute: Some(value),
-                ..
-            } if *value == target => Some(target),
-            _ => None,
+    let match_target = |operand: &BoundOperand| match operand {
+        BoundOperand::Immediate { value, .. } if *value == target => Some(target),
+        BoundOperand::Memory {
+            absolute: Some(value),
+            ..
+        } if *value == target => Some(target),
+        _ => None,
+    };
+    let found = if state.operands.is_empty() {
+        state
+            .handles
+            .iter()
+            .filter_map(|handle| handle.debug_value.as_ref())
+            .find_map(match_target)
+    } else {
+        state.operands.iter().find_map(match_target)
+    };
+    found.or_else(|| {
+        state.handles.iter().find_map(|handle| {
+            handle
+                .subtable_state
+                .as_deref()
+                .and_then(|state| first_materialized_address_target(state, target))
         })
-        .or_else(|| {
-            state.handles.iter().find_map(|handle| {
-                handle
-                    .subtable_state
-                    .as_deref()
-                    .and_then(|state| first_materialized_address_target(state, target))
-            })
-        })
+    })
 }
 
 pub(super) fn add_signed(base: u64, delta: i64) -> Option<u64> {
@@ -1318,12 +1356,12 @@ mod tests {
             absolute_offset: 0,
             relative_length: 0,
             length: 0,
-            match_trace: spine::RuntimeMatchTrace {
+            match_trace: Some(spine::RuntimeMatchTrace {
                 root_bucket: "test".into(),
                 probes: spine::RuntimeMatchProbes::default(),
                 leaf_constructor_indexes: Default::default(),
                 matched_leaf_pattern: None,
-            },
+            }),
             replaced_wrapper_patterns: Vec::new(),
         }
     }

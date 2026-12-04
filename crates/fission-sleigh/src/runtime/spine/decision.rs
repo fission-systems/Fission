@@ -29,7 +29,9 @@ pub struct RuntimeSelection<'a> {
     pub subtable_id: u32,
     pub constructor_id: u32,
     pub constructor_slot: usize,
-    pub trace: RuntimeMatchTrace,
+    pub is_instruction_root: bool,
+    pub matched_leaf_pattern: Option<&'a Arc<CompiledDisjointPattern>>,
+    pub trace: Option<RuntimeMatchTrace>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -46,25 +48,67 @@ pub struct RuntimeMatchProbe {
     pub value: u8,
 }
 
-/// The selected probes in root-to-leaf order, shared by clones of the match.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct RuntimeMatchProbes(Option<Arc<[RuntimeMatchProbe]>>);
+const DUMMY_MATCH_PROBE: RuntimeMatchProbe = RuntimeMatchProbe {
+    probe: CompiledDecisionProbe::Terminal,
+    value: 0,
+};
+
+/// The selected probes in root-to-leaf order, stored inline up to 4 probes
+/// and shared via `Arc` only for deeper decision paths.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RuntimeMatchProbes {
+    Empty,
+    Inline {
+        len: u8,
+        buf: [RuntimeMatchProbe; 4],
+    },
+    Shared(Arc<[RuntimeMatchProbe]>),
+}
+
+impl Default for RuntimeMatchProbes {
+    fn default() -> Self {
+        Self::Empty
+    }
+}
 
 impl RuntimeMatchProbes {
+    pub fn from_slice(probes: &[RuntimeMatchProbe]) -> Self {
+        match probes.len() {
+            0 => Self::Empty,
+            n if n <= 4 => {
+                let mut buf = [DUMMY_MATCH_PROBE; 4];
+                buf[..n].copy_from_slice(probes);
+                Self::Inline { len: n as u8, buf }
+            }
+            _ => Self::Shared(Arc::from(probes)),
+        }
+    }
+
+    pub fn as_slice(&self) -> &[RuntimeMatchProbe] {
+        match self {
+            Self::Empty => &[],
+            Self::Inline { len, buf } => &buf[..usize::from(*len)],
+            Self::Shared(probes) => probes.as_ref(),
+        }
+    }
+
     pub fn is_empty(&self) -> bool {
-        self.0.is_none()
+        matches!(self, Self::Empty)
     }
 
     /// Owned payload estimate including the Arc's reference counts.
     pub(in crate::runtime::spine) fn retained_payload(&self, limit: usize) -> Option<usize> {
-        let Some(probes) = self.0.as_deref() else {
-            return Some(0);
-        };
-        if probes.len() > 128 {
-            return None;
+        match self {
+            Self::Empty | Self::Inline { .. } => Some(0),
+            Self::Shared(probes) => {
+                if probes.len() > 128 {
+                    return None;
+                }
+                let bytes =
+                    std::mem::size_of_val(probes.as_ref()) + 2 * std::mem::size_of::<usize>();
+                (bytes <= limit).then_some(bytes)
+            }
         }
-        let bytes = std::mem::size_of_val(probes) + 2 * std::mem::size_of::<usize>();
-        (bytes <= limit).then_some(bytes)
     }
 }
 
@@ -81,7 +125,7 @@ where
     E: DecisionProbeEvaluator,
     M: FnMut(&CompiledExecutableConstructor) -> Result<()>,
 {
-    walk_decision_tree(
+    walk_decision_tree::<true, E, M>(
         subtable,
         table_name,
         subtable.decision_tree.root_node_index,
@@ -91,7 +135,27 @@ where
     )
 }
 
-fn walk_decision_tree<'a, E, M>(
+pub(crate) fn select_constructor_fast<'a, E, M>(
+    subtable: &'a CompiledSubtableDefinition,
+    table_name: &Arc<str>,
+    mut evaluator: E,
+    mut constructor_matches: M,
+) -> Result<Option<RuntimeSelection<'a>>>
+where
+    E: DecisionProbeEvaluator,
+    M: FnMut(&CompiledExecutableConstructor) -> Result<()>,
+{
+    walk_decision_tree::<false, E, M>(
+        subtable,
+        table_name,
+        subtable.decision_tree.root_node_index,
+        &mut evaluator,
+        &mut constructor_matches,
+        &mut ProbePath::new(),
+    )
+}
+
+fn walk_decision_tree<'a, const RECORD_TRACE: bool, E, M>(
     subtable: &'a CompiledSubtableDefinition,
     root_bucket: &Arc<str>,
     node_index: usize,
@@ -112,103 +176,125 @@ where
     match node.probe {
         CompiledDecisionProbe::Terminal => {
             let trace_terminal = crate::runtime::diagnostics::terminal_verify_trace_enabled();
-            // `Cow` rather than an unconditional `.clone()`: this terminal
-            // branch runs on every decision-tree leaf visit (i.e. every
-            // constructor selection at every subtable level of every
-            // instruction decode), and the common case -- `node.leaf_entries`
-            // already populated -- doesn't need an owned copy at all, only
-            // the one-time immutable iteration below. Only the synthesized
-            // (empty-`leaf_entries`) branch genuinely produces new data that
-            // has nowhere to be borrowed from.
-            let leaf_entries: std::borrow::Cow<'_, [CompiledDecisionLeafEntry]> =
-                if node.leaf_entries.is_empty() {
-                    if subtable.sla_subtable_id != 0 || !subtable.constructors_by_sla_id.is_empty()
-                    {
+            let mut selected: Option<(
+                usize,
+                &'a std::sync::Arc<CompiledExecutableConstructor>,
+                u32,
+                u32,
+                &'a Arc<CompiledDisjointPattern>,
+            )> = None;
+
+            if node.leaf_entries.is_empty() {
+                if subtable.sla_subtable_id != 0 || !subtable.constructors_by_sla_id.is_empty() {
+                    return Ok(None);
+                }
+                let always_true = shared_always_true_instruction_pattern();
+                for &constructor_index in &node.leaf_constructor_indexes {
+                    let Ok(constructor_id) = u32::try_from(constructor_index) else {
                         return Ok(None);
+                    };
+                    let Some(constructor) = subtable.constructors.get(constructor_index) else {
+                        continue;
+                    };
+                    let matched = disjoint_pattern_matches(evaluator, always_true);
+                    if !matched || constructor_matches(constructor).is_err() {
+                        continue;
                     }
-                    let mut entries = Vec::new();
-                    for constructor_index in node.leaf_constructor_indexes.iter().copied() {
-                        let Ok(constructor_id) = u32::try_from(constructor_index) else {
-                            return Ok(None);
-                        };
-                        entries.push(CompiledDecisionLeafEntry {
-                            subtable_id: 0,
-                            constructor_id,
-                            constructor_index,
-                            pattern: always_true_instruction_pattern().into(),
-                        });
-                    }
-                    std::borrow::Cow::Owned(entries)
-                } else {
-                    std::borrow::Cow::Borrowed(node.leaf_entries.as_slice())
-                };
-            let mut selected = None;
-            for entry in leaf_entries.as_ref() {
-                let Some((constructor_index, constructor)) =
-                    resolve_leaf_constructor(subtable, entry)
-                else {
-                    continue;
-                };
-                let matched = disjoint_pattern_matches(evaluator, &entry.pattern);
-                if trace_terminal {
-                    eprintln!(
-                        "[terminal-verify] ctor={} sla_subtable={} sla_ctor={} mnemonic={} source={} matched={} pattern={:?}",
+                    let candidate = (
                         constructor_index,
+                        constructor,
+                        0u32,
+                        constructor_id,
+                        always_true,
+                    );
+                    if constructor.runtime_ready {
+                        selected = Some(candidate);
+                        break;
+                    }
+                    selected.get_or_insert(candidate);
+                }
+            } else {
+                for entry in &node.leaf_entries {
+                    let Some((constructor_index, constructor)) =
+                        resolve_leaf_constructor(subtable, entry)
+                    else {
+                        continue;
+                    };
+                    let matched = disjoint_pattern_matches(evaluator, &entry.pattern);
+                    if trace_terminal {
+                        eprintln!(
+                            "[terminal-verify] ctor={} sla_subtable={} sla_ctor={} mnemonic={} source={} matched={} pattern={:?}",
+                            constructor_index,
+                            entry.subtable_id,
+                            entry.constructor_id,
+                            constructor.mnemonic,
+                            constructor.source,
+                            matched,
+                            entry.pattern
+                        );
+                    }
+                    if !matched || constructor_matches(constructor).is_err() {
+                        continue;
+                    }
+                    let candidate = (
+                        constructor_index,
+                        constructor,
                         entry.subtable_id,
                         entry.constructor_id,
-                        constructor.mnemonic,
-                        constructor.source,
-                        matched,
-                        entry.pattern
+                        &entry.pattern,
                     );
+                    if constructor.runtime_ready {
+                        selected = Some(candidate);
+                        break;
+                    }
+                    selected.get_or_insert(candidate);
                 }
-                if !matched || constructor_matches(constructor).is_err() {
-                    continue;
-                }
-                let candidate = (constructor_index, constructor, entry);
-                if constructor.runtime_ready {
-                    selected = Some(candidate);
-                    break;
-                }
-                selected.get_or_insert(candidate);
             }
-            let Some((constructor_index, constructor, entry)) = selected else {
+
+            let Some((constructor_index, constructor, subtable_id, constructor_id, pattern)) =
+                selected
+            else {
                 return Ok(None);
             };
-            let constructor_slot = selection_constructor_slot(
-                subtable,
-                constructor,
-                constructor_index,
-                entry.subtable_id,
-            )
-            .ok_or_else(|| {
-                anyhow::anyhow!(
-                    "selected constructor {} is missing SLA selection identity",
-                    constructor.constructor_id
-                )
-            })?;
-            Ok(Some(RuntimeSelection {
-                constructor,
-                constructor_index,
-                subtable_id: entry.subtable_id,
-                constructor_id: entry.constructor_id,
-                constructor_slot,
-                trace: RuntimeMatchTrace {
-                    root_bucket: Arc::clone(root_bucket),
-                    probes: RuntimeMatchProbes(
-                        (!path.is_empty()).then(|| Arc::from(path.as_slice())),
-                    ),
-                    // The same at every visit to this node: computed once.
-                    leaf_constructor_indexes: Arc::clone(
-                        node.shared_leaf_constructor_indexes.get_or_init(|| {
-                            leaf_entries
+            let constructor_slot =
+                selection_constructor_slot(subtable, constructor, constructor_index, subtable_id)
+                    .ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "selected constructor {} is missing SLA selection identity",
+                        constructor.constructor_id
+                    )
+                })?;
+            let matched_leaf_pattern = constructor.runtime_ready.then_some(pattern);
+            let trace = if RECORD_TRACE {
+                let leaf_constructor_indexes =
+                    Arc::clone(node.shared_leaf_constructor_indexes.get_or_init(|| {
+                        if node.leaf_entries.is_empty() {
+                            node.leaf_constructor_indexes.iter().copied().collect()
+                        } else {
+                            node.leaf_entries
                                 .iter()
                                 .map(|entry| entry.constructor_index)
                                 .collect()
-                        }),
-                    ),
-                    matched_leaf_pattern: constructor.runtime_ready.then(|| entry.pattern.clone()),
-                },
+                        }
+                    }));
+                Some(RuntimeMatchTrace {
+                    root_bucket: Arc::clone(root_bucket),
+                    probes: RuntimeMatchProbes::from_slice(path),
+                    leaf_constructor_indexes,
+                    matched_leaf_pattern: matched_leaf_pattern.map(Arc::clone),
+                })
+            } else {
+                None
+            };
+            Ok(Some(RuntimeSelection {
+                constructor,
+                constructor_index,
+                subtable_id,
+                constructor_id,
+                constructor_slot,
+                is_instruction_root: root_bucket.as_ref() == "instruction",
+                matched_leaf_pattern,
+                trace,
             }))
         }
         probe => {
@@ -241,8 +327,10 @@ where
                         node_index, probe, value, edge.next_node_index,
                     );
                 }
-                path.push(RuntimeMatchProbe { probe, value });
-                let result = walk_decision_tree(
+                if RECORD_TRACE {
+                    path.push(RuntimeMatchProbe { probe, value });
+                }
+                let result = walk_decision_tree::<RECORD_TRACE, E, M>(
                     subtable,
                     root_bucket,
                     edge.next_node_index,
@@ -250,7 +338,9 @@ where
                     constructor_matches,
                     path,
                 );
-                path.pop();
+                if RECORD_TRACE {
+                    path.pop();
+                }
                 if let Some(selection) = result? {
                     return Ok(Some(selection));
                 }
@@ -319,12 +409,15 @@ fn resolve_leaf_constructor<'a>(
         .map(|constructor| (constructor_index, constructor))
 }
 
-fn always_true_instruction_pattern() -> CompiledDisjointPattern {
-    CompiledDisjointPattern::Instruction(CompiledPatternBlock {
-        offset: 0,
-        nonzero_size: 0,
-        mask_words: Vec::new(),
-        value_words: Vec::new(),
+fn shared_always_true_instruction_pattern() -> &'static Arc<CompiledDisjointPattern> {
+    static PATTERN: std::sync::OnceLock<Arc<CompiledDisjointPattern>> = std::sync::OnceLock::new();
+    PATTERN.get_or_init(|| {
+        Arc::new(CompiledDisjointPattern::Instruction(CompiledPatternBlock {
+            offset: 0,
+            nonzero_size: 0,
+            mask_words: Vec::new(),
+            value_words: Vec::new(),
+        }))
     })
 }
 
@@ -549,10 +642,13 @@ mod tests {
         .expect("second branch match");
 
         assert_eq!(
-            selection.trace.probes.0.as_deref(),
-            Some(&[RuntimeMatchProbe { probe, value: 1 }][..])
+            selection.trace.as_ref().unwrap().probes.as_slice(),
+            &[RuntimeMatchProbe { probe, value: 1 }]
         );
-        assert_eq!(*selection.trace.leaf_constructor_indexes, [0]);
+        assert_eq!(
+            *selection.trace.as_ref().unwrap().leaf_constructor_indexes,
+            [0]
+        );
     }
 
     struct FailingProbeEvaluator;

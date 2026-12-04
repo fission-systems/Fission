@@ -105,6 +105,7 @@ pub fn compile_frontend(
         sla_uniqbase: 0,
         sla_uniqmask: 0,
         userops: std::sync::Arc::new(BTreeMap::new()),
+        fast_spaces: Default::default(),
     })
 }
 
@@ -359,6 +360,8 @@ fn executable_constructor_from_sla_template(
         consumes_sequential_operand_bytes: Default::default(),
         handle_references: Default::default(),
         export_handle_spec: Default::default(),
+        replace_current_wrapper: Default::default(),
+        unbound_min_length: Default::default(),
         constructor_id: sla_template.id,
         sla_identity: Some(CompiledSlaConstructorIdentity {
             subtable_id: sla_template.subtable_id,
@@ -820,6 +823,8 @@ impl Collector {
             consumes_sequential_operand_bytes: Default::default(),
             handle_references: Default::default(),
             export_handle_spec: Default::default(),
+            replace_current_wrapper: Default::default(),
+            unbound_min_length: Default::default(),
             constructor_id: u32::MAX,
             sla_identity: None,
             sla_decode_status: CompiledSlaDecodeStatus::Unsupported,
