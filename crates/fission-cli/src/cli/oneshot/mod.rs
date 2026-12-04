@@ -1758,21 +1758,42 @@ fn execute_command(cli: &OneShotArgs) -> Result<()> {
         )?,
         None => {
             let path = cli.binary.to_string_lossy().to_string();
-            let loaded = match cli.language_override.as_deref() {
-                // Formats that name no processor (Intel HEX, S-record) take
-                // the language at load time; every other format ignores it
-                // and is relabelled below.
-                Some(language_id) => LoadedBinary::from_bytes_with_language(
-                    binary_data.clone(),
-                    path,
-                    &fission_loader::loader::pipeline::ExplicitLanguage {
-                        language_id: language_id.to_string(),
-                        architecture: language_descriptor(language_id)?,
-                        source: CLI_LOAD_LANGUAGE_SOURCE.to_string(),
-                    },
-                ),
-                None => LoadedBinary::from_bytes(binary_data.clone(), path),
+            // Formats that name no processor (Intel HEX, S-record) take the
+            // language at load time; every other format ignores it and is
+            // relabelled below.
+            let explicit_language = match cli.language_override.as_deref() {
+                Some(language_id) => Some(fission_loader::loader::pipeline::ExplicitLanguage {
+                    language_id: language_id.to_string(),
+                    architecture: language_descriptor(language_id)?,
+                    source: CLI_LOAD_LANGUAGE_SOURCE.to_string(),
+                }),
+                None => None,
             };
+            // A directory the user named is a request: one that is not there
+            // must fail, not make a name quietly go missing.
+            for dir in &cli.library_paths {
+                if !dir.is_dir() {
+                    return Err(anyhow::Error::from(std::io::Error::new(
+                        if dir.exists() {
+                            std::io::ErrorKind::InvalidInput
+                        } else {
+                            std::io::ErrorKind::NotFound
+                        },
+                        format!(
+                            "library path is not an existing directory: {}",
+                            dir.display()
+                        ),
+                    )));
+                }
+            }
+            let loaded = LoadedBinary::from_bytes_with_options(
+                binary_data.clone(),
+                path,
+                &fission_loader::loader::pipeline::LoadOptions {
+                    language: explicit_language.as_ref(),
+                    library_dirs: &cli.library_paths,
+                },
+            );
             loaded.map_err(|err| {
                 let hint = if cli.language_override.is_some() {
                     " (to read it as a raw image, give --base <ADDR>)"
@@ -2074,6 +2095,7 @@ fn is_plain_disasm_at_address(cli: &OneShotArgs) -> bool {
         json: defaults.json,
         verbose: defaults.verbose,
         language_override: None,
+        library_paths: Vec::new(),
         arch: None,
         member: None,
         raw_base: None,

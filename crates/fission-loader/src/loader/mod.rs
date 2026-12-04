@@ -54,7 +54,26 @@ impl LoadedBinary {
         path: String,
         language: &pipeline::ExplicitLanguage,
     ) -> Result<Self> {
-        Self::auto_detect_and_parse_inner(DataBuffer::Heap(data), path, true, Some(language))
+        Self::auto_detect_and_parse_inner(
+            DataBuffer::Heap(data),
+            path,
+            true,
+            &pipeline::LoadOptions {
+                language: Some(language),
+                ..pipeline::LoadOptions::default()
+            },
+        )
+    }
+
+    /// Parse binary from bytes with every load option: a language for formats
+    /// that name no processor, and library directories searched for the DLLs a
+    /// PE imports from (see [`pipeline::LoadOptions`]).
+    pub fn from_bytes_with_options(
+        data: Vec<u8>,
+        path: String,
+        options: &pipeline::LoadOptions<'_>,
+    ) -> Result<Self> {
+        Self::auto_detect_and_parse_inner(DataBuffer::Heap(data), path, true, options)
     }
 
     /// Parse binary from bytes (alias for compatibility)
@@ -64,7 +83,7 @@ impl LoadedBinary {
 
     /// Auto-detect binary format and parse
     fn auto_detect_and_parse(data: DataBuffer, path: String) -> Result<Self> {
-        Self::auto_detect_and_parse_inner(data, path, true, None)
+        Self::auto_detect_and_parse_inner(data, path, true, &pipeline::LoadOptions::default())
     }
 
     /// `resolve_external_debug: false` skips `.gnu_debuglink`/
@@ -81,9 +100,9 @@ impl LoadedBinary {
         data: DataBuffer,
         path: String,
         resolve_external_debug: bool,
-        language: Option<&pipeline::ExplicitLanguage>,
+        options: &pipeline::LoadOptions<'_>,
     ) -> Result<Self> {
-        let mut binary = pipeline::LoaderPipeline::load_with_language(data, path, language)?;
+        let mut binary = pipeline::LoaderPipeline::load_with_options(data, path, options)?;
         binary.identity_report = Some(identity::analyze(
             &binary,
             identity::IdentityScanLimits::default(),
