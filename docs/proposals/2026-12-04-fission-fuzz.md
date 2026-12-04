@@ -50,7 +50,9 @@ Two harness kinds, both from one loaded image:
 | One function | `--addr HEX` or `--name NAME` | a guest memory buffer; arguments from `--arg ptr\|len\|INT` (default `ptr len`) | the function returns to a sentinel address, faults, or spends its budget |
 
 **Whole program.** The image is loaded the way `sandbox` loads it, with
-`argv` from `--argv`. The Linux HLE runs it from the ELF entry point.
+`argv` from `--argv`. The Linux HLE runs an ELF from its entry point; the
+Windows HLE runs a PE from its entry point, with `--argv` joined into the
+command line.
 The input is bound under HLE, not by patching the guest:
 
 - **stdin:** the HLE's stdin buffer is seeded per execution, and host stdin is
@@ -76,13 +78,20 @@ a read one past the end faults (the guard-page trick). Each execution:
 
 The fuzzer hand-codes no ISA detail. Registers, argument slots, stack
 alignment and the return-address convention come from cspec/SLEIGH-backed
-`ArchInfo`, as in `fission_cli call`. `Harness::build` accepts any ELF whose
-architecture `ArchInfo` supports, and refuses other formats. **x86-64, x86-32
-and AArch64 are the targets tested**, each by a planted-bug fixture built
-from the same source. AArch64 needed no harness code, only a fixture.
-x86-32 needed one fix: the function harness's return sentinel must fit the
-guest's pointer width (§12). Others need
-a fixture of their own before being claimed (§11).
+`ArchInfo`, as in `fission_cli call`. `Harness::build` accepts any ELF
+(Linux HLE) or PE (Windows HLE) whose architecture `ArchInfo` supports, and
+refuses other formats. **Tested targets: ELF on x86-64, x86-32 and AArch64;
+PE on x86-64 and x86-32.** Each is tested by a planted-bug fixture built
+from the same source.
+
+- AArch64 needed no harness code, only a fixture.
+- x86-32 needed one fix: the function harness's return sentinel must fit
+  the guest's pointer width (§12).
+- PE needed the Windows image loader and one crash rule. The Windows HLE
+  delivers no fault signals, so a fault that stops the run is a
+  `memory_fault` crash (§12).
+
+Other targets need a fixture of their own before being claimed (§11).
 
 Typed arguments beyond integers (structs, a second buffer, a length that
 must match a field) are a harness description: future work, and a plugin
@@ -219,7 +228,7 @@ signals:
 
 | `kind` | Emulator evidence |
 |---|---|
-| `memory_fault` | The Linux HLE delivered SIGSEGV/SIGBUS. `last_fault` has the faulting PC, address, access (read/write/execute) and whether the page was mapped. |
+| `memory_fault` | The Linux HLE delivered SIGSEGV/SIGBUS. Under the Windows HLE, which models no SEH dispatch, it is a fault that stopped the run, as an unhandled access violation ends the process. `last_fault` has the faulting PC, address, access (read/write/execute) and whether the page was mapped. |
 | `abort` | SIGABRT: libc `abort`, `assert` failures and stack-protector failures, which raise it through `tkill`/`tgkill`. |
 | `fatal_signal` | Any other signal that killed the guest. |
 | `undecodable_instruction` | The run stopped on bytes SLEIGH cannot decode (`metrics.decode_errors` rose). |
@@ -359,7 +368,11 @@ per-execution hot path:
      `planted_aarch64.elf`, §12);
    - x86-32 ELF behind a planted-bug fixture (done: `planted_x86_32.elf`,
      §12);
-   - PE behind a planted-bug fixture built from source;
+   - PE behind planted-bug fixtures built from source (done:
+     `planted_x64.exe`, `planted_x86_32.exe`, §12);
+   - on PE, a Windows HLE that dispatches faults to SEH handlers, and a
+     `CreateFile`/`ReadFile` model that reads `--file`. Today `ReadFile`
+     reads standard input whatever the handle;
    - argv placeholders;
    - a harder fixture (a checksum-gated or word-compared magic) to evaluate
      mutation apart from cmp-log;
@@ -476,6 +489,41 @@ harness 234,600 – 236,600; whole program 39,100 – 42,700. With `--feedback
 none --no-cmplog` the whole program retires 24 instructions per execution.
 As on x86-64, gcc drops the `checksum` call.
 
+**PE, MEASURED.** `planted_x64.exe` and `planted_x86_32.exe` are the same
+`planted.c`, built by clang 18 and lld-link for `{x86_64,i686}-pc-windows-msvc`
+with no CRT (`build.sh`). Their only imports are `GetStdHandle`, `ReadFile`
+and `ExitProcess` from kernel32, linked through import libraries that
+llvm-dlltool makes from `.def` files in the repo. Both rebuild
+byte-for-byte. There is no symbol table, so `--addr` names `parse`.
+
+Two harness changes:
+
+- `Harness::build` loads a PE with the Windows HLE.
+- A fault that stops the run with `last_fault` set is a `memory_fault`
+  crash. Without that rule the planted fault was an emulator stop, and the
+  guided run found nothing in 20,001 executions (MEASURED: the acceptance
+  test with the rule disabled).
+
+Same command and seeds as the tables above:
+
+| Fixture | Harness | coverage + cmp-log | coverage, `--no-cmplog` | seeds only / random |
+|---|---|---|---|---|
+| `planted_x64.exe` | function (`--addr 0x140001000`) | 20/20, 166 every seed | 3/20 (16,457; 16,994; 18,158) | 0/20 |
+| `planted_x64.exe` | whole program (`--stdin`) | 20/20, 774 every seed | 2/20 (11,703; 17,459) | 0/20 |
+| `planted_x86_32.exe` | function (`--addr 0x401000`) | 20/20, 136 every seed | 3/20 (16,457; 16,994; 18,158) | 0/20 |
+| `planted_x86_32.exe` | whole program (`--stdin`) | 20/20, 774 every seed | 0/20 | 0/20 |
+
+Execs/s, same machine as the AArch64 table, 3 runs each:
+
+| Fixture | function harness | whole program |
+|---|---|---|
+| `planted_x64.exe` | 279,400 – 280,400 | 23,000 – 25,300 |
+| `planted_x86_32.exe` | 265,200 – 271,700 | 18,500 – 29,200 |
+
+The whole-program runs retire 155 (x64) and 176 (x86-32) instructions per
+execution with `--feedback none --no-cmplog`. Like the AArch64 build, clang
+keeps the `checksum` call.
+
 **MEASURED binary size** (`cargo build -p fission-cli --release --locked`,
 with and without `--features fuzz`, same tree):
 
@@ -487,7 +535,8 @@ with and without `--features fuzz`, same tree):
 ## 13. Risks and open questions
 
 - **A crash is an emulator-semantics finding.** The crash comes from the
-  emulator's model of the guest: SLEIGH semantics plus the Linux HLE.
+  emulator's model of the guest: SLEIGH semantics plus the Linux or
+  Windows HLE.
   Fission's emulator is the accepted execution oracle (AGENTS.md;
   ADR 0018/0021), and the host never runs the guest. Upstream SLEIGH specs
   and HLE models can still be wrong. Before calling a finding a bug in the
@@ -499,8 +548,9 @@ with and without `--features fuzz`, same tree):
   spec source (`crates/fission-sleigh/specs/`, embedded in the binary),
   resolved through `PathConfig` (`--resource-root`). It adds no resource
   paths. Its test fixtures `planted_x64.elf` (9 KiB), `planted_x86_32.elf`
-  (8.6 KiB) and `planted_aarch64.elf` (1.4 KiB) are checked-in binaries,
-  rebuilt from `testdata/src/planted.c` by `build.sh`.
+  (8.6 KiB), `planted_aarch64.elf` (1.4 KiB), `planted_x64.exe` (2.5 KiB) and
+  `planted_x86_32.exe` (3 KiB) are checked-in binaries, rebuilt from
+  `testdata/src/planted.c` by `build.sh`.
 
 - **Translation blocks vs CFG edges.** Block boundaries split basic blocks
   every 8 instructions. That adds edges; that it never loses path
