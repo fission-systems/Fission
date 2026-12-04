@@ -241,8 +241,14 @@ fn resolve_source_sla(
     let start = std::time::Instant::now();
     #[cfg(test)]
     SOURCE_COMPILES.with(|n| n.set(n.get() + 1));
-    let image = fission_slacomp::compile_slaspec(entry_spec)
+    let (image, diagnostics) = fission_slacomp::compile_slaspec_with_diagnostics(entry_spec)
         .map_err(|e| anyhow!("compile SLEIGH spec {}: {e}", entry_spec.display()))?;
+    // The compiler's own notes on a spec that compiled (NOP constructors,
+    // unreferenced tables, ...) are for spec authors, not for every user's
+    // first run: debug level only.
+    for line in &diagnostics {
+        tracing::debug!(target: "fission_slacomp", "{arch}/{stem}: {line}");
+    }
     check_sla_stream(&image, digest).map_err(|why| {
         anyhow!(
             "{} (spec root {}) compiles to an image other than the one the compiled-in {} \

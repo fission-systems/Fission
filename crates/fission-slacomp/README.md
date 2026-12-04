@@ -24,6 +24,9 @@ entry points are `compile_slaspec(path)`, which returns the `.sla` image, and
 stream whose SHA-256 `crates/fission-sleigh/specs/compiled.sha256` pins. They open files relative to the spec's
 directory and never reads or changes the process's working directory, so
 the source names recorded in the image match a `sleigh x.slaspec` run from there.
+The library prints nothing: `compile_slaspec_with_diagnostics(path)` also returns the
+compiler's warnings, and a failed compile's error carries its diagnostics. Only the
+`fission_slacomp` command line writes them to stderr, as `sleigh` does.
 
 ## Where the code comes from
 

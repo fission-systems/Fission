@@ -30,8 +30,9 @@ mod sleigh;
 pub use compiler::slacompmain::main as slacomp_main;
 pub use compiler::SleighCompile;
 
-/// A spec that did not compile. The compiler's own diagnostics have already
-/// been printed to stderr, as `sleigh` prints them.
+/// A spec that did not compile. The message ends with the compiler's own
+/// diagnostics; the library never prints them (only the `fission_slacomp`
+/// command line does, as `sleigh` does).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CompileError(pub String);
 
@@ -50,6 +51,15 @@ impl std::error::Error for CompileError {}
 /// names recorded in the image are relative to that directory. The process's
 /// working directory is not consulted or changed.
 pub fn compile_slaspec(slaspec: &Path) -> Result<Vec<u8>, CompileError> {
+    compile_slaspec_with_diagnostics(slaspec).map(|(image, _)| image)
+}
+
+/// [`compile_slaspec`], also returning the compiler's warnings (the lines
+/// `sleigh` prints to stderr, such as `WARN  390 NOP constructors found`),
+/// for the caller to log as it sees fit. Nothing is printed.
+pub fn compile_slaspec_with_diagnostics(
+    slaspec: &Path,
+) -> Result<(Vec<u8>, Vec<String>), CompileError> {
     compile_with(slaspec, |compiler, name| compiler.compile_to_bytes(name))
 }
 
@@ -58,13 +68,13 @@ pub fn compile_slaspec(slaspec: &Path) -> Result<Vec<u8>, CompileError> {
 /// header once inflated. This is what the digest manifest
 /// (`crates/fission-sleigh/specs/compiled.sha256`) pins, independent of compression.
 pub fn compile_slaspec_stream(slaspec: &Path) -> Result<Vec<u8>, CompileError> {
-    compile_with(slaspec, |compiler, name| compiler.compile_to_stream(name))
+    compile_with(slaspec, |compiler, name| compiler.compile_to_stream(name)).map(|(s, _)| s)
 }
 
 fn compile_with(
     slaspec: &Path,
     compile: impl FnOnce(&mut SleighCompile, &str) -> base::error::SlaResult<Option<Vec<u8>>>,
-) -> Result<Vec<u8>, CompileError> {
+) -> Result<(Vec<u8>, Vec<String>), CompileError> {
     let name = slaspec
         .file_name()
         .and_then(|n| n.to_str())
@@ -72,13 +82,23 @@ fn compile_with(
     let dir = slaspec.parent().unwrap_or_else(|| Path::new("."));
     let mut compiler = SleighCompile::new();
     compiler.set_base_dir(dir);
-    match compile(&mut compiler, name) {
-        Ok(Some(bytes)) => Ok(bytes),
-        Ok(None) => Err(CompileError(format!(
+    compiler.collect_diagnostics();
+    let result = compile(&mut compiler, name);
+    let diagnostics = compiler.take_diagnostics();
+    let with_diagnostics = |what: String| {
+        CompileError(if diagnostics.is_empty() {
+            what
+        } else {
+            format!("{what}:\n{}", diagnostics.join("\n"))
+        })
+    };
+    match result {
+        Ok(Some(bytes)) => Ok((bytes, diagnostics)),
+        Ok(None) => Err(with_diagnostics(format!(
             "{} did not compile",
             slaspec.display()
         ))),
-        Err(e) => Err(CompileError(format!(
+        Err(e) => Err(with_diagnostics(format!(
             "{}: {}",
             slaspec.display(),
             e.explain()
