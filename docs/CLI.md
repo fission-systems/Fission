@@ -105,7 +105,7 @@ The installer downloads the pinned archive, refuses it unless its SHA-256 matche
 | **`--resource-root <DIR>`** | Global CLI flag (may appear **before** the subcommand). Stored via `fission_core::resource_roots::set_cli_resource_bundle_root` during canonical parsing. Must be applied **before the first read of `PATHS`** in-process (`PATHS` is lazily initialized once). |
 | **`FISSION_RESOURCE_ROOT`** | Environment variable pointing at a bundle root directory (typically containing a `signatures` subdirectory). |
 | **`--signature-path <DIR>`** | Global, repeatable. Adds a directory of FID databases (`<stem>.fn.fpk` packs or bare `.fidbf`) searched **after** the bundle; the language check still decides which apply to the program. |
-| **`--library-path <DIR>`** | Global, repeatable. Directories searched (after the analysed file's own directory) for the DLLs a PE imports from, to name imports by ordinal; see [PE imports by ordinal](#pe-imports-by-ordinal---library-path). |
+| **`--library-path <DIR>`** | Global, repeatable. Directories searched (after the analysed file's own directory) for the DLLs a PE imports from, to name imports by ordinal; see [PE imports by ordinal](#pe-imports-by-ordinal). |
 | **`FISSION_SIGNATURE_PATH`** | The same, as a platform path list (`:` on Unix, `;` on Windows), after any `--signature-path`. |
 
 A directory named through `--signature-path` or `FISSION_SIGNATURE_PATH` must exist and be a directory; otherwise the command fails (`input_not_found`, exit 3 under `--contract v1`) instead of quietly searching less. `fission_cli resources status` lists each one with the number of FID databases found in it. Only FID databases are read from these paths so far; FLIRT `.sig` files are not supported. `fission_cli fid build` makes such a directory from your own libraries (see [FID Build Command](#fid-build-command)).
@@ -1217,7 +1217,7 @@ fission_cli info app.exe --exports
 
 If none of those flags are provided, `info` falls back to the base metadata view.
 
-### PE imports by ordinal (`--library-path`)
+### PE imports by ordinal
 
 A PE can import a function by number instead of by name (old Inso/Outside In filters import their whole I/O API from `ISGDI32.DLL` this way). The importer holds only the DLL's file name and the number, so without more evidence `info --imports`, `disasm`, `xrefs` and `decomp` show `ISGDI32.DLL!ISGDI32.DLL:Ordinal_102`. The number means something in the exporting DLL's export directory, so that is where Fission looks:
 
