@@ -143,24 +143,30 @@ pub fn signatures_base_from_bundle_root(bundle_root: &Path) -> Option<PathBuf> {
     None
 }
 
-/// Whether `root` is a resource bundle: one with a signatures tree, or a
-/// release bundle, recognised by its manifest. Since ADR 0022 a release
-/// bundle has no `signatures/` (it is compiled into the binary), only
-/// `sleigh-specs/`, `ghidra-data/` and the manifest.
-fn is_bundle_root(root: &Path) -> bool {
-    signatures_base_from_bundle_root(root).is_some()
-        || root
-            .join(crate::core::resource_manifest::RESOURCE_MANIFEST_FILE)
-            .is_file()
+/// Whether `root` is a release resource bundle, the kind a manifest
+/// describes: it has the manifest, or the SLEIGH specs or Ghidra data a
+/// bundle shipped (every release bundle before [ADR 0022] carried both). A
+/// root that holds only a signatures tree is not one: that is where
+/// `install-resources.sh` puts the FID packs, which `resources.lock` pins
+/// and which never came with a manifest. Comparing it would report the
+/// normal single-binary install with FID as a bundle missing its manifest.
+///
+/// [ADR 0022]: https://github.com/fission-systems/Fission/blob/main/docs/adr/0022-one-binary-embedded-resources.md
+fn is_release_bundle_root(root: &Path) -> bool {
+    root.join(crate::core::resource_manifest::RESOURCE_MANIFEST_FILE)
+        .is_file()
+        || root.join("sleigh-specs").is_dir()
+        || root.join("ghidra-data").is_dir()
 }
 
-/// The bundle root the resources resolve from (explicit, then installed
-/// layouts): the root whose manifest describes the installed resources.
+/// The release bundle the resources resolve from (explicit, then installed
+/// layouts): the root whose manifest describes them. `None` when no root is
+/// a release bundle, the normal state since ADR 0022.
 #[must_use]
 pub fn resolved_bundle_root() -> Option<PathBuf> {
     prioritized_bundle_roots()
         .into_iter()
-        .find(|root| root.exists() && is_bundle_root(root))
+        .find(|root| root.exists() && is_release_bundle_root(root))
 }
 
 #[must_use]
@@ -946,28 +952,42 @@ mod resource_bundle_tests {
     }
 
     #[test]
-    fn a_release_bundle_without_signatures_is_found_by_its_manifest() {
+    fn a_release_bundle_is_found_by_its_manifest_or_its_own_trees() {
         let _guard = DETECT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        // The ADR 0022 archive layout: no signatures/, they are compiled in.
-        let bundle = fission_util::tempdir::tempdir().unwrap();
-        fs::create_dir_all(bundle.path().join("sleigh-specs")).unwrap();
-        fs::create_dir_all(bundle.path().join("ghidra-data")).unwrap();
-        set_cli_resource_bundle_root(Some(bundle.path().to_path_buf()));
-        let without_manifest = resolved_bundle_root();
-        fs::write(
-            bundle
-                .path()
-                .join(crate::core::resource_manifest::RESOURCE_MANIFEST_FILE),
-            b"{}",
-        )
-        .unwrap();
-        let with_manifest = resolved_bundle_root();
-        set_cli_resource_bundle_root(None);
-
-        // Negative control: the same directory without a manifest is not a
-        // bundle, so whatever resolved is not it.
-        assert_ne!(without_manifest.as_deref(), Some(bundle.path()));
-        assert_eq!(with_manifest.as_deref(), Some(bundle.path()));
+        let resolved_with = |make: &dyn Fn(&Path)| {
+            let bundle = fission_util::tempdir::tempdir().unwrap();
+            make(bundle.path());
+            set_cli_resource_bundle_root(Some(bundle.path().to_path_buf()));
+            let resolved = resolved_bundle_root();
+            set_cli_resource_bundle_root(None);
+            resolved.as_deref() == Some(bundle.path())
+        };
+        // Where install-resources.sh puts the FID packs: signatures only, no
+        // manifest. It is not a release bundle, so `resources status` has no
+        // manifest to compare and reports `embedded`, not `missing`.
+        assert!(!resolved_with(&|root: &Path| {
+            fs::create_dir_all(root.join("signatures").join("fid")).unwrap();
+        }));
+        // The ADR 0022 archive layout before step 3: no signatures/, found
+        // by its manifest.
+        assert!(resolved_with(&|root: &Path| {
+            fs::write(
+                root.join(crate::core::resource_manifest::RESOURCE_MANIFEST_FILE),
+                b"{}",
+            )
+            .unwrap();
+        }));
+        // A bundle with the SLEIGH specs or the Ghidra data and no manifest
+        // (custom resources): resolved, and reported as missing its manifest.
+        for tree in ["sleigh-specs", "ghidra-data"] {
+            assert!(
+                resolved_with(&|root: &Path| {
+                    fs::create_dir_all(root.join("signatures").join("fid")).unwrap();
+                    fs::create_dir_all(root.join(tree)).unwrap();
+                }),
+                "{tree}"
+            );
+        }
     }
 
     #[test]

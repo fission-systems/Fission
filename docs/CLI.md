@@ -152,7 +152,7 @@ bundle resolved, compares that with its `fission-resources.json`:
 
 | `state` | Meaning |
 |---|---|
-| `embedded` | No bundle resolved: the binary reads the resources compiled into it. The normal state since ADR 0022 |
+| `embedded` | No bundle resolved: the binary reads the resources compiled into it. The normal state since ADR 0022, also with FID packs installed: a directory with only `signatures/` is not a bundle |
 | `match` | The manifest names this version, and the same tag and commit where both sides record them |
 | `mismatch` | The bundle is from another version, tag or commit (`detail` says which) |
 | `missing` | A bundle resolved but it has no manifest (custom resources, an old bundle) |
