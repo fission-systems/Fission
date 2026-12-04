@@ -12,9 +12,9 @@ Copyright (C) National Security Agency
 Licensed under the Apache License, Version 2.0.
 
   The Sleigh specifications and processor definitions under
-  utils/sleigh-specs/ (shipped in the release archive beside fission_cli)
-  are derived from Ghidra releases, and so is this data compiled into
-  fission_cli, all under crates/fission-resources/data/:
+  crates/fission-sleigh/specs/ are derived from Ghidra releases, and so is
+  this data; all of it is compiled into fission_cli. Under
+  crates/fission-resources/data/:
     - the opinion files, no-return tables and DLL hints in ghidra-data/;
     - the function-start patterns in signatures/patterns/ghidra/;
     - the DLL export tables in signatures/ordinals/ghidra_exports.fpk

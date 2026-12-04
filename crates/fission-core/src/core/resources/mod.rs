@@ -851,54 +851,6 @@ mod tests {
         }
     }
 
-    /// While the checkout still carries `utils/ghidra-data`, the embedded
-    /// copy must not drift from it. The tree is found from this crate's own
-    /// manifest directory, so the test never passes by not finding it.
-    #[test]
-    fn the_embedded_ghidra_data_matches_the_checked_in_tree() {
-        let utils = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .ancestors()
-            .nth(2)
-            .expect("the crate sits two levels below the checkout")
-            .join("utils")
-            .join("ghidra-data");
-        assert!(
-            utils.is_dir(),
-            "{} is gone: remove this drift guard with it (ADR 0022 step 5)",
-            utils.display()
-        );
-        let on_disk_root = utils.clone();
-        let on_disk = GhidraData::Dir(utils);
-        for file in GhidraData::Embedded.files_where(|rel| rel != "MANIFEST.sha256.json") {
-            let ResourceFile::Embedded { path, bytes } = file else {
-                unreachable!()
-            };
-            let rel = &path[EMBEDDED_GHIDRA_DATA_DIR.len() + 1..];
-            let disk = on_disk
-                .file(rel)
-                .unwrap_or_else(|| panic!("{rel} not in utils/ghidra-data"));
-            assert_eq!(disk.read().unwrap().as_ref(), bytes, "{rel}");
-        }
-        // Every opinion file the disk tree has is embedded too. Walked
-        // directly: a directory's readers only see what the manifest lists.
-        let mut opinions = 0;
-        let mut stack = vec![on_disk_root.clone()];
-        while let Some(dir) = stack.pop() {
-            for entry in fs::read_dir(&dir).unwrap().flatten() {
-                let path = entry.path();
-                if path.is_dir() {
-                    stack.push(path);
-                } else if path.extension().is_some_and(|ext| ext == "opinion") {
-                    opinions += 1;
-                }
-            }
-        }
-        assert_eq!(
-            opinions,
-            GhidraData::Embedded.files_with_extension("opinion").len()
-        );
-    }
-
     /// An override directory is read for the files the embedded manifest
     /// lists and nothing else: an extra `.opinion` or `.hints` beside a
     /// valid tree is never handed to a parser, and a listed file is served

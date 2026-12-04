@@ -142,6 +142,10 @@ fn dispatch(state: &mut State, request: &Value, data: &[u8]) -> Outcome {
     let op = request["op"].as_str().ok_or("request names no `op`")?;
     match op {
         "load" => {
+            // A new load replaces the old one whether or not it succeeds: a
+            // failed load must not leave `list`/`decomp` answering for the
+            // binary loaded before it, nor its emulator session running.
+            *state = State::default();
             // The CLI checks this before every command that loads a binary;
             // a resource that is missing or fails its digest check (or a
             // no-return list that cannot be loaded) would otherwise change
@@ -152,7 +156,6 @@ fn dispatch(state: &mut State, request: &Value, data: &[u8]) -> Outcome {
             let info = program.info().map_err(|e| e.to_string())?;
             state.program = Some(program);
             state.image = Some((data.to_vec(), name));
-            state.session = None;
             Ok((info, Vec::new()))
         }
         "info" => Ok((

@@ -50,9 +50,9 @@ curl -fsSL https://raw.githubusercontent.com/fission-systems/Fission/main/instal
 **Release archives** for six targets are on the
 [releases page](https://github.com/fission-systems/Fission/releases/latest):
 Linux x86-64 and arm64, Android arm64 (Termux), macOS Apple silicon and Intel,
-Windows x64. Unpack one anywhere and run `bin/fission_cli`; it finds
-`share/fission/` next to itself. On Android it cannot, so pass
-`--resource-root <prefix>/share/fission`.
+Windows x64. Unpack one anywhere and run `bin/fission_cli`. From v0.8.0 the
+binary carries its resources. An older release finds `share/fission/` next to
+itself; on Android it cannot, so pass `--resource-root <prefix>/share/fission`.
 
 **Linux packages**: releases after v0.5.0 attach a `.deb` and an `.rpm` for
 x86-64 and arm64 that install under `/usr` (glibc 2.35 or newer: Debian 12,
@@ -78,26 +78,31 @@ gh attestation verify fission-x86_64-unknown-linux-gnu.tar.gz --repo fission-sys
 
 Other channels and their status: [docs/DISTRIBUTION.md](docs/DISTRIBUTION.md).
 
-**Cargo** builds from source. The processor specifications and signatures
-(about 100 MB) are too large for crates.io and come from the matching release:
+**Cargo** builds from source. From v0.8.0 the resources are compiled in; the
+tag still selects the release:
 
 ```bash
 TAG=$(curl -fsSL https://api.github.com/repos/fission-systems/Fission/releases/latest \
   | sed -n 's/.*"tag_name": *"\([^"]*\)".*/\1/p')
 cargo install --locked --git https://github.com/fission-systems/Fission --tag "$TAG" fission-cli
+```
+
+A tag before v0.8.0 also needs that release's resources:
+
+```bash
 mkdir -p ~/.cargo/share/fission
 curl -fsSL "https://github.com/fission-systems/Fission/releases/download/$TAG/fission-resources.tar.gz" \
   | tar -xz -C ~/.cargo/share/fission
 ```
 
-**cargo binstall** downloads the release archive instead of compiling; the
-resources come from the same `fission-resources.tar.gz` step as above:
+**cargo binstall** downloads the release archive instead of compiling. Before
+v0.8.0 the resources come from the same `fission-resources.tar.gz` step as above:
 
 ```bash
 cargo binstall fission-cli --git https://github.com/fission-systems/Fission --bin fission_cli
 ```
 
-**Nix** (flakes) builds from source and installs the resources with it:
+**Nix** (flakes) builds from source:
 
 ```bash
 nix run github:fission-systems/Fission -- --version

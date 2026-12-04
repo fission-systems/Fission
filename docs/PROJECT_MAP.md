@@ -53,7 +53,7 @@ Declared in root [`Cargo.toml`](https://github.com/fission-systems/Fission/blob/
 | [`packaging/`](https://github.com/fission-systems/Fission/tree/main/packaging) | Container image definition, built from the release archives; the Claude Code plugin (`claude-plugin/`: the `fission-cli` skill and `fission_cli mcp`), listed by `.claude-plugin/marketplace.json` |
 | [`scripts/`](https://github.com/fission-systems/Fission/tree/main/scripts) | Benchmark/test helpers (`scripts/quality`, `scripts/ci`, `scripts/release`, `scripts/test`) |
 | [`skills/`](https://github.com/fission-systems/Fission/tree/main/skills) | Agent usage skill, embedded in and printed by `fission_cli skill` |
-| [`utils/`](https://github.com/fission-systems/Fission/tree/main/utils) | Checked-in data: `ghidra-data/` (see [`utils/MANIFEST.md`](https://github.com/fission-systems/Fission/blob/main/utils/MANIFEST.md)) |
+| [`utils/`](https://github.com/fission-systems/Fission/tree/main/utils) | [`MANIFEST.md`](https://github.com/fission-systems/Fission/blob/main/utils/MANIFEST.md) and the gitignored `source/` (packer inputs). Runtime data is compiled in from `crates/fission-resources/data/` and `crates/fission-sleigh/specs/` (ADR 0022) |
 | `vendor/` (local) | Optional reference trees described in [`THIRD_PARTY.md`](https://github.com/fission-systems/Fission/blob/main/THIRD_PARTY.md); gitignored, never committed |
 | [`xtask/`](https://github.com/fission-systems/Fission/tree/main/xtask) | `cargo xtask preflight` (the CI Fast Gate checks, run locally), `cleanup`, `remote` |
 | [`.github/workflows/`](https://github.com/fission-systems/Fission/tree/main/.github/workflows) | CI/CD: `ci.yml` (L0), `ci-heavy.yml` (L1), `release-e2e.yml` (L2), `release-tag.yml`, `cd.yml` (L3), `reusable-*.yml` |

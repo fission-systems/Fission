@@ -352,7 +352,7 @@ pub enum CallEffectSummarySource {
     PreviewCalleeAnalysis,
     /// `may_exit = true` was derived from Ghidra's no-return fact data
     /// (`noReturnFunctionConstraints.xml`, `*FunctionsThatDoNotReturn`, or
-    /// DLL-specific `.hints` files in `utils/ghidra-data`).
+    /// DLL-specific `.hints` files in the Ghidra data, `crates/fission-resources/data/ghidra-data`).
     GhidraNoReturnData,
     /// `may_exit = true` was proven by the binary's own transitive no-return
     /// fixpoint (`fission_static::analysis::noreturn`) rather than read from

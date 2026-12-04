@@ -187,6 +187,36 @@ fn verify_before_load_is_an_error() {
     .unwrap();
 }
 
+/// A load that fails leaves nothing loaded: the binary and emulator session
+/// from before it are gone, so `list` and `emu.*` say so instead of
+/// answering for the previous binary.
+#[test]
+fn a_failed_load_leaves_nothing_loaded() {
+    let Some(bytes) = fixture() else {
+        return;
+    };
+    std::thread::spawn(move || {
+        ok(json!({"op": "load", "name": "fixture.elf"}), &bytes);
+        ok(json!({"op": "emu.create"}), &[]);
+        let failed = handle(
+            &json!({"op": "load", "name": "not-a-binary"}).to_string(),
+            b"not a binary",
+        );
+        assert_eq!(failed["status"], "error", "{failed}");
+        for op in ["list", "emu.read_regs"] {
+            let answer = handle(&json!({ "op": op }).to_string(), &[]);
+            assert_eq!(answer["status"], "error", "{op} -> {answer}");
+        }
+        let list = handle(r#"{"op": "list"}"#, &[]);
+        assert!(
+            list["error"].as_str().unwrap().contains("no binary loaded"),
+            "{list}"
+        );
+    })
+    .join()
+    .unwrap();
+}
+
 /// `budget` bounds one run: the machine stops after that many instructions
 /// with the stop reason `instruction-budget`, and the limit lapses after the
 /// run. (The fixture's `_start` never exits, so an unbounded `continue` from
