@@ -2549,8 +2549,9 @@ fn is_utf16_text_unit(unit: u16) -> bool {
 
 /// The UTF-16LE string starting at `start`: text code units
 /// ([`is_utf16_text_unit`]) ended by a zero code unit within `max_units`.
-/// One unit is enough here; how many make the bytes alone sufficient
-/// evidence is the caller's [`MIN_UTF16_UNITS_FROM_BYTES`].
+/// At least one unit must be ASCII. One unit is enough here; how many make
+/// the bytes alone sufficient evidence is the caller's
+/// [`MIN_UTF16_UNITS_FROM_BYTES`].
 ///
 /// It must also be a whole string, not the tail of a longer one, and the
 /// byte before it has to be zero either way. A string after a UTF-16 one
@@ -2597,7 +2598,11 @@ fn read_utf16le_string(bytes: &[u8], start: usize, max_units: usize) -> Option<S
         }
         units.push(unit);
     }
-    if units.len() < MIN_UNITS {
+    // Text has an ASCII character somewhere. A run of only Latin-1 and
+    // Latin Extended-A units is what byte data reads as -- `01 01 01 01` is
+    // `U+0101 U+0101` -- and a table of small integers became
+    // `L"\u{101}\u{101}\u{101}\u{101}\u{101}"` without this.
+    if units.len() < MIN_UNITS || !units.iter().any(|&unit| unit < 0x80) {
         return None;
     }
     String::from_utf16(&units).ok()

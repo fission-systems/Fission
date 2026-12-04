@@ -3880,6 +3880,11 @@ fn a_one_character_byte_string_is_not_read_as_utf16() {
     assert!(code.contains("\"p\""), "{code}");
     assert!(!code.contains("L\""), "{code}");
 
+    // Byte data reads as Latin Extended-A: `01 01` is `U+0101`. With no ASCII
+    // unit anywhere it is not text, and the constant stays a number.
+    let code = render_pointer_into_rdata(b"\0\0\x01\x01\x01\x01\x01\x01\0\0", 2, "PE64");
+    assert!(!code.contains("L\""), "{code}");
+
     // A longer byte string is never consulted as UTF-16 at all.
     let code = render_pointer_into_rdata(b"\0\0ol\0\0\0\0", 2, "PE64");
     assert!(code.contains("\"ol\""), "{code}");
