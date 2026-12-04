@@ -62,6 +62,9 @@ pub struct PreparedBlock {
     facts: Vec<OpFacts>,
     /// Per op, its compact form when it has one (see [`CompactOp`]).
     compact: Vec<Option<CompactOp>>,
+    /// The compact ops again, as runs of pre-resolved closures (see
+    /// [`Threaded`]).
+    threaded: Threaded,
     /// One instruction whose only op is an unconditional branch to itself:
     /// x86 `hlt` (which SLEIGH lifts as `goto inst_start`) or `jmp .`. It
     /// changes nothing but the instruction count, so only a budget or an
@@ -209,6 +212,224 @@ struct OpFacts {
     memory_varnode: bool,
 }
 
+/// A compact op resolved for the threaded path: exactly what
+/// [`crate::pcode::state::MachineState::run_compact`] does for it, with the
+/// opcode and the kind of each operand fixed when the block is cached
+/// rather than matched every time the op runs. The value still comes from
+/// [`crate::pcode::eval::int_value_op`], called with the opcode as a
+/// literal.
+type Thread = Box<dyn Fn(&mut crate::pcode::state::MachineState) + Send + Sync>;
+
+/// Operand kinds, as const parameters of [`thread`].
+const KIND_CONST: u8 = 0;
+const KIND_REG: u8 = 1;
+const KIND_UNIQ: u8 = 2;
+
+fn slot_parts(slot: Slot) -> (u8, u64) {
+    match slot {
+        Slot::Const(value) => (KIND_CONST, value),
+        Slot::Reg(offset) => (KIND_REG, u64::from(offset)),
+        Slot::Uniq(offset) => (KIND_UNIQ, u64::from(offset)),
+    }
+}
+
+impl crate::pcode::state::MachineState {
+    /// [`Self::compact_load`] for an operand whose kind is known.
+    #[inline(always)]
+    fn threaded_load<const KIND: u8>(&self, at: u64, size: u8) -> u64 {
+        match KIND {
+            KIND_CONST => at,
+            KIND_REG => crate::pcode::state::le_load(
+                &self.host_reg_file[at as usize..at as usize + usize::from(size)],
+            ),
+            _ => self.unique_file.load(at, usize::from(size)),
+        }
+    }
+
+    /// [`Self::compact_store`] for an output whose kind is known.
+    #[inline(always)]
+    fn threaded_store<const KIND: u8>(&mut self, at: u64, size: u8, value: u64) {
+        match KIND {
+            KIND_REG => crate::pcode::state::le_store(
+                &mut self.host_reg_file[at as usize..at as usize + usize::from(size)],
+                value,
+            ),
+            _ => self.unique_file.store(at, usize::from(size), value),
+        }
+    }
+}
+
+/// The closure for `op` with these operand kinds and this value function.
+fn thread<const A: u8, const B: u8, const OUT: u8, F>(op: &CompactOp, value: F) -> Thread
+where
+    F: Fn(u64, u32, u64, u32) -> u64 + Send + Sync + 'static,
+{
+    let (a, b, out) = (slot_parts(op.a).1, slot_parts(op.b).1, slot_parts(op.out).1);
+    let (a_size, b_size, out_size) = (op.a_size, op.b_size, op.out_size);
+    Box::new(move |state| {
+        let x = state.threaded_load::<A>(a, a_size);
+        let y = state.threaded_load::<B>(b, b_size);
+        let result = value(x, u32::from(a_size), y, u32::from(b_size));
+        state.threaded_store::<OUT>(out, out_size, result);
+    })
+}
+
+/// [`thread`], picking the instance for `op`'s operand kinds.
+fn thread_for_kinds<F>(op: &CompactOp, value: F) -> Thread
+where
+    F: Fn(u64, u32, u64, u32) -> u64 + Send + Sync + 'static,
+{
+    macro_rules! by_kinds {
+        ($(($a:ident, $b:ident, $out:ident)),* $(,)?) => {
+            match (slot_parts(op.a).0, slot_parts(op.b).0, slot_parts(op.out).0) {
+                $(($a, $b, $out) => thread::<$a, $b, $out, F>(op, value),)*
+                _ => unreachable!("`CompactOp::of` rejects a constant output"),
+            }
+        };
+    }
+    by_kinds!(
+        (KIND_CONST, KIND_CONST, KIND_REG),
+        (KIND_CONST, KIND_CONST, KIND_UNIQ),
+        (KIND_CONST, KIND_REG, KIND_REG),
+        (KIND_CONST, KIND_REG, KIND_UNIQ),
+        (KIND_CONST, KIND_UNIQ, KIND_REG),
+        (KIND_CONST, KIND_UNIQ, KIND_UNIQ),
+        (KIND_REG, KIND_CONST, KIND_REG),
+        (KIND_REG, KIND_CONST, KIND_UNIQ),
+        (KIND_REG, KIND_REG, KIND_REG),
+        (KIND_REG, KIND_REG, KIND_UNIQ),
+        (KIND_REG, KIND_UNIQ, KIND_REG),
+        (KIND_REG, KIND_UNIQ, KIND_UNIQ),
+        (KIND_UNIQ, KIND_CONST, KIND_REG),
+        (KIND_UNIQ, KIND_CONST, KIND_UNIQ),
+        (KIND_UNIQ, KIND_REG, KIND_REG),
+        (KIND_UNIQ, KIND_REG, KIND_UNIQ),
+        (KIND_UNIQ, KIND_UNIQ, KIND_REG),
+        (KIND_UNIQ, KIND_UNIQ, KIND_UNIQ),
+    )
+}
+
+/// The threaded form of a compact op.
+fn thread_of(op: &CompactOp) -> Thread {
+    macro_rules! by_opcode {
+        ($($name:ident),* $(,)?) => {
+            match op.opcode {
+                PcodeOpcode::Copy | PcodeOpcode::Cast => thread_for_kinds(op, |a, _, _, _| a),
+                $(PcodeOpcode::$name => thread_for_kinds(op, |a, a_size, b, b_size| {
+                    crate::pcode::eval::int_value_op(PcodeOpcode::$name, a, a_size, b, b_size)
+                        .expect("CompactOp::of admits only value ops")
+                }),)*
+                other => unreachable!("{other:?} is not a compact op"),
+            }
+        };
+    }
+    by_opcode!(
+        IntAdd,
+        IntSub,
+        IntMult,
+        IntAnd,
+        IntOr,
+        IntXor,
+        IntLeft,
+        IntRight,
+        IntSRight,
+        IntNegate,
+        Int2Comp,
+        IntEqual,
+        IntNotEqual,
+        IntLess,
+        IntLessEqual,
+        IntSLess,
+        IntSLessEqual,
+        IntCarry,
+        IntSCarry,
+        IntSBorrow,
+        IntZExt,
+        IntSExt,
+        SubPiece,
+        Piece,
+        PopCount,
+        LzCount,
+        BoolNegate,
+        BoolAnd,
+        BoolOr,
+        BoolXor,
+    )
+}
+
+/// A block's compact ops as runs of closures: closure-threaded execution.
+///
+/// A *run* is a stretch of ops that are each compact or dead, with no
+/// instruction starting inside it (one may start at its first op). From any
+/// op of a run, the interpreter can run the rest of it in one go instead of
+/// op by op:
+///
+/// - every op in it would take the compact path or be skipped;
+/// - none can branch, fault or stop;
+/// - no instruction boundary falls inside, with its count, budget check,
+///   observers and fault checkpoint.
+///
+/// Counting the ops in bulk is exact for the same reasons, so long as the
+/// p-code fuse cannot trip inside the run. When it could, the run is left
+/// to the op-by-op path.
+#[derive(Default)]
+struct Threaded {
+    /// Per op index, plus one past the last: the index one past the end of
+    /// the run the op is in, or 0 when it is in none.
+    run_end: Vec<u32>,
+    /// The non-dead ops of every run, in op order.
+    steps: Vec<Thread>,
+    /// Per op index, plus one past the last: how many of `steps` come
+    /// before it.
+    steps_at: Vec<u32>,
+}
+
+impl Threaded {
+    fn of(dead: &[bool], compact: &[Option<CompactOp>], starts_at: &[Vec<(u64, u32)>]) -> Self {
+        let n = compact.len();
+        let in_run = |i: usize| dead[i] || compact[i].is_some();
+        let mut run_end = vec![0u32; n + 1];
+        for i in (0..n).rev() {
+            if !in_run(i) {
+                continue;
+            }
+            let continues = i + 1 < n && in_run(i + 1) && starts_at[i + 1].is_empty();
+            run_end[i] = if continues {
+                run_end[i + 1]
+            } else {
+                (i + 1) as u32
+            };
+        }
+        let mut steps = Vec::new();
+        let mut steps_at = Vec::with_capacity(n + 1);
+        for i in 0..n {
+            steps_at.push(steps.len() as u32);
+            if !dead[i]
+                && let Some(op) = &compact[i]
+            {
+                steps.push(thread_of(op));
+            }
+        }
+        steps_at.push(steps.len() as u32);
+        Self {
+            run_end,
+            steps,
+            steps_at,
+        }
+    }
+
+    /// The ops of the run from `idx` to its end, if `idx` is in one: the
+    /// index after it, how many ops it spans, and its steps.
+    #[inline]
+    fn run_from(&self, idx: usize) -> Option<(usize, u64, &[Thread])> {
+        let end = self.run_end[idx] as usize;
+        (end != 0).then(|| {
+            let steps = &self.steps[self.steps_at[idx] as usize..self.steps_at[end] as usize];
+            (end, (end - idx) as u64, steps)
+        })
+    }
+}
+
 impl PreparedBlock {
     pub fn new(insns: Vec<GuestInsn>, register: u64, unique: u64) -> Result<Self> {
         if insns.is_empty() {
@@ -255,10 +476,11 @@ impl PreparedBlock {
         let memory = |vn: &Varnode| {
             !vn.is_constant && vn.space_id != 0 && vn.space_id != register && vn.space_id != unique
         };
-        let compact = flat
+        let compact: Vec<Option<CompactOp>> = flat
             .iter()
             .map(|op| CompactOp::of(op, register, unique))
             .collect();
+        let threaded = Threaded::of(&dead, &compact, &starts_at);
         let self_loop = insns.len() == 1
             && flat.len() == 1
             && flat[0].opcode == PcodeOpcode::Branch
@@ -287,6 +509,7 @@ impl PreparedBlock {
             dead,
             facts,
             compact,
+            threaded,
             self_loop,
         })
     }
@@ -449,6 +672,25 @@ impl Emulator {
                 if enforce_page_faults && let Some(writes) = block.checkpoints.get(&pc) {
                     self.checkpoint_instruction(writes);
                 }
+            }
+
+            // A run of compact ops, all at once (see `Threaded`): what the
+            // op-by-op path below would do for each, with the counting done
+            // in bulk. Not where the p-code fuse could trip inside it.
+            if self.thread_blocks
+                && shadow_off
+                && !self.state.register_shadowed
+                && !self.state.unique_shadowed
+                && let Some((end, len, steps)) = block.threaded.run_from(idx)
+                && ops_run.saturating_add(len) < op_ceiling
+            {
+                ops_run += len;
+                self.pcode_ops = self.pcode_ops.saturating_add(len);
+                for step in steps {
+                    step(&mut self.state);
+                }
+                idx = end;
+                continue;
             }
 
             ops_run = ops_run.saturating_add(1);
@@ -1493,7 +1735,7 @@ mod tests {
     /// operand reads and result stores (widths, constant masking, the unique
     /// table across a page edge) against the evaluator's.
     #[test]
-    fn compact_ops_agree_with_the_evaluator() {
+    fn compact_and_threaded_ops_agree_with_the_evaluator() {
         use crate::pcode::eval::Evaluator;
         use PcodeOpcode as Op;
         let opcodes = [
@@ -1607,11 +1849,13 @@ mod tests {
                         .unwrap();
                 }
                 let mut by_compact = by_evaluator.clone();
+                let mut by_thread = by_evaluator.clone();
                 let mut solver = fission_solver::Solver::new();
                 Evaluator::concrete(&mut by_evaluator, &mut solver)
                     .step(&op)
                     .expect("evaluator step");
                 by_compact.run_compact(&compact);
+                thread_of(&compact)(&mut by_thread);
 
                 let want = by_evaluator
                     .read_space(out.space_id, out.offset, out.size as usize)
@@ -1621,6 +1865,20 @@ mod tests {
                     .unwrap();
                 assert_eq!(got, want, "{opcode:?} out={out:?} inputs={inputs:?}");
                 assert_eq!(by_compact.host_reg_file, by_evaluator.host_reg_file);
+                // The threaded closure, the same as the compact op, unique
+                // table included.
+                let threaded = by_thread
+                    .read_space(out.space_id, out.offset, out.size as usize)
+                    .unwrap();
+                assert_eq!(
+                    threaded, want,
+                    "threaded {opcode:?} out={out:?} inputs={inputs:?}"
+                );
+                assert_eq!(by_thread.host_reg_file, by_compact.host_reg_file);
+                assert_eq!(
+                    by_thread.read_space_readonly(uniq, 0, 0x3000).unwrap(),
+                    by_compact.read_space_readonly(uniq, 0, 0x3000).unwrap(),
+                );
             }
         }
     }

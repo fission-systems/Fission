@@ -188,6 +188,11 @@ pub struct Emulator {
     /// off only to compare the two.
     pub chain_blocks: bool,
 
+    /// Whether the interpreter runs a cached block's compact ops as
+    /// threaded runs of pre-resolved closures (`interp::Threaded`) rather
+    /// than op by op. On by default; off only to compare the two.
+    pub thread_blocks: bool,
+
     /// The guest's exit code, once it has asked to terminate.
     pub exit_code: Option<u32>,
 
@@ -533,6 +538,7 @@ impl Emulator {
             block_cache: crate::block_cache::BlockCache::new(),
             single_step: false,
             chain_blocks: true,
+            thread_blocks: true,
             exit_code: None,
             scratch: None,
             watchpoints: Vec::new(),
