@@ -2370,7 +2370,7 @@
 </tr>
 <tr>
 <td>Automate and inspect the installation</td>
-<td><code>inventory</code>, <code>script</code>, <code>resources</code>, <code>languages</code>, <code>schema</code>, <code>skill</code></td>
+<td><code>inventory</code>, <code>script</code>, <code>resources</code>, <code>languages</code>, <code>schema</code>, <code>skill</code>, <code>mcp</code></td>
 </tr>
 </tbody>
 </table>
@@ -4018,15 +4018,73 @@ guide that matches the version it is about to drive. A unit test checks every
 <code>fission_cli ...</code> line in the guide against the real command tree (subcommands,
 nested subcommands, flags) and every error code it names against the registry,
 so a renamed flag fails CI instead of an agent's session.</p>
+<h2 id="mcp-server-mcp">MCP server (<code>mcp</code>)<a class="headerlink" href="#mcp-server-mcp" title="Permanent link">&para;</a></h2>
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-84-1"><a id="__codelineno-84-1" name="__codelineno-84-1" href="#__codelineno-84-1"></a>fission_cli<span class="w"> </span>mcp
+</span><span id="__span-84-2"><a id="__codelineno-84-2" name="__codelineno-84-2" href="#__codelineno-84-2"></a>fission_cli<span class="w"> </span>--resource-root<span class="w"> </span>/opt/fission/share/fission<span class="w"> </span>--no-db<span class="w"> </span>mcp
+</span></code></pre></div>
+<p>Serves five commands to AI agents as a Model Context Protocol server: one
+JSON-RPC 2.0 message per line on stdin and stdout, protocol revisions
+2024-11-05 to 2025-11-25. It exits when stdin closes.</p>
+<table>
+<thead>
+<tr>
+<th>Tool</th>
+<th>Arguments</th>
+<th>Runs</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>info</code></td>
+<td><code>binary</code></td>
+<td><code>info &lt;binary&gt; --json</code></td>
+</tr>
+<tr>
+<td><code>list_functions</code></td>
+<td><code>binary</code></td>
+<td><code>list &lt;binary&gt; --json</code></td>
+</tr>
+<tr>
+<td><code>decompile</code></td>
+<td><code>binary</code>, one of <code>address</code> / <code>name</code>, optional <code>timeout_ms</code></td>
+<td><code>decomp &lt;binary&gt; --addr/--name ... --json</code></td>
+</tr>
+<tr>
+<td><code>xrefs</code></td>
+<td><code>binary</code>, <code>to</code> and/or <code>function</code></td>
+<td><code>xrefs &lt;binary&gt; --to/--function ... --json</code></td>
+</tr>
+<tr>
+<td><code>verify</code></td>
+<td><code>binary</code>, <code>address</code>, optional <code>tier</code>, <code>runs</code>, <code>seed</code></td>
+<td><code>verify &lt;binary&gt; --addr ... --json</code></td>
+</tr>
+</tbody>
+</table>
+<p>Each call runs <code>fission_cli --contract v1 &lt;command&gt; ... --json</code> as a child
+process and returns its envelope as the tool's text result, with <code>isError</code> set
+when <code>ok</code> is not <code>true</code>. <code>decompile</code> drops each item's <code>preview_build_stats</code> and
+<code>preview_hint_stats</code>, which are optional untyped telemetry; nothing else is
+changed. Global flags given to <code>mcp</code> are passed to every call, except
+<code>--contract</code> and <code>--fail-on-partial</code>. Unknown or missing arguments come back as a
+tool error the agent can correct. Calls run in parallel, one thread each. The
+<code>initialize</code> reply's <code>instructions</code> point the agent at <code>fission_cli skill</code>.</p>
+<p>The Claude Code plugin in <code>packaging/claude-plugin/</code> (listed by
+<code>.claude-plugin/marketplace.json</code>) starts this server and ships the <code>skill</code>
+guide as its <code>fission-cli</code> skill; after editing <code>skills/fission/SKILL.md</code>, run
+<code>scripts/release/sync_claude_plugin_skill.sh &lt;fission_cli&gt;</code> (a test fails until
+the copy matches). Design:
+<a href="../proposals/2026-12-04-agent-plugin-and-mcp/"><code>proposals/2026-12-04-agent-plugin-and-mcp.md</code></a>.</p>
 <h2 id="machine-contract-contract-v1">Machine contract (<code>--contract v1</code>)<a class="headerlink" href="#machine-contract-contract-v1" title="Permanent link">&para;</a></h2>
 <p>For AI agents and scripts that must branch on the result without parsing human
 text. Combine <code>--contract v1</code> (or <code>FISSION_CONTRACT=v1</code>) with the
 command's <code>--json</code> flag. <code>debug session --interactive</code> has a separate JSON
-Lines protocol, and <code>schema</code> and <code>skill</code> return their own documents. Design: <a href="../proposals/2026-10-26-agent-first-cli-contract/"><code>proposals/2026-10-26-agent-first-cli-contract.md</code></a>.</p>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-84-1"><a id="__codelineno-84-1" name="__codelineno-84-1" href="#__codelineno-84-1"></a>fission_cli<span class="w"> </span>--contract<span class="w"> </span>v1<span class="w"> </span>list<span class="w"> </span>app.exe<span class="w"> </span>--json
-</span><span id="__span-84-2"><a id="__codelineno-84-2" name="__codelineno-84-2" href="#__codelineno-84-2"></a>fission_cli<span class="w"> </span>--contract<span class="w"> </span>v1<span class="w"> </span>--fail-on-partial<span class="w"> </span>decomp<span class="w"> </span>app.exe<span class="w"> </span>--all<span class="w"> </span>--json
-</span><span id="__span-84-3"><a id="__codelineno-84-3" name="__codelineno-84-3" href="#__codelineno-84-3"></a>fission_cli<span class="w"> </span>schema<span class="w">                 </span><span class="c1"># JSON Schema of the response envelope</span>
-</span><span id="__span-84-4"><a id="__codelineno-84-4" name="__codelineno-84-4" href="#__codelineno-84-4"></a>fission_cli<span class="w"> </span>schema<span class="w"> </span>--error-codes<span class="w">   </span><span class="c1"># stable error codes, kinds, exit codes</span>
+Lines protocol, <code>schema</code> and <code>skill</code> return their own documents, and <code>mcp</code>
+is a JSON-RPC server that sets the contract on each call it makes. Design: <a href="../proposals/2026-10-26-agent-first-cli-contract/"><code>proposals/2026-10-26-agent-first-cli-contract.md</code></a>.</p>
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-85-1"><a id="__codelineno-85-1" name="__codelineno-85-1" href="#__codelineno-85-1"></a>fission_cli<span class="w"> </span>--contract<span class="w"> </span>v1<span class="w"> </span>list<span class="w"> </span>app.exe<span class="w"> </span>--json
+</span><span id="__span-85-2"><a id="__codelineno-85-2" name="__codelineno-85-2" href="#__codelineno-85-2"></a>fission_cli<span class="w"> </span>--contract<span class="w"> </span>v1<span class="w"> </span>--fail-on-partial<span class="w"> </span>decomp<span class="w"> </span>app.exe<span class="w"> </span>--all<span class="w"> </span>--json
+</span><span id="__span-85-3"><a id="__codelineno-85-3" name="__codelineno-85-3" href="#__codelineno-85-3"></a>fission_cli<span class="w"> </span>schema<span class="w">                 </span><span class="c1"># JSON Schema of the response envelope</span>
+</span><span id="__span-85-4"><a id="__codelineno-85-4" name="__codelineno-85-4" href="#__codelineno-85-4"></a>fission_cli<span class="w"> </span>schema<span class="w"> </span>--error-codes<span class="w">   </span><span class="c1"># stable error codes, kinds, exit codes</span>
 </span></code></pre></div>
 <ul>
 <li>stdout is exactly one JSON document, success or failure; logs stay on stderr.</li>

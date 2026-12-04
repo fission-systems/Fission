@@ -2413,6 +2413,97 @@ byte-for-byte. There is no symbol table, so <code>--addr</code> names <code>pars
 <p>The whole-program runs retire 155 (x64) and 176 (x86-32) instructions per
 execution with <code>--feedback none --no-cmplog</code>. Like the AArch64 build, clang
 keeps the <code>checksum</code> call.</p>
+<p><strong>Word compares and a checksum, MEASURED.</strong> <code>planted.c</code> checks its magic
+one byte at a time, so coverage alone can climb it by havoc (the
+<code>--no-cmplog</code> rows above). <code>gated.c</code> removes that ladder. It builds into
+<code>gated_x64.elf</code> (gcc) and <code>gated_aarch64.elf</code> (clang), and <code>parse</code> has three
+gates:</p>
+<ol>
+<li>a 32-bit magic at bytes 0..4, one compare;</li>
+<li>a second 32-bit magic at bytes 8..12, one compare;</li>
+<li>at bytes 4..8, a checksum of bytes 8 to the end of the input (<code>sum * 31 +
+   byte</code>), also one compare.</li>
+</ol>
+<p>The disassembly shows each gate as a single word compare: <code>cmpl $imm,(%rdi)</code>,
+<code>cmpl $imm,8(%rdi)</code> and <code>cmp 4(%rdi),%eax</code> on x86-64; <code>ldr w8</code> then <code>cmp</code> on
+AArch64. No partial match opens an edge. The checksum's expected value is
+computed, not a constant, and any change to the body breaks it again.</p>
+<p>Same command as the tables above (<code>--execs N --max-inst 10000 --max-len 64
+--stop-on-crash --json</code>, seeds 0–19), on the function harness (<code>--name
+parse</code>) and the whole program (<code>--stdin</code>):</p>
+<table>
+<thead>
+<tr>
+<th>Fixture</th>
+<th>Mode</th>
+<th>Budget</th>
+<th>Function harness</th>
+<th>Whole program</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>gated_x64.elf</code></td>
+<td>coverage + cmp-log</td>
+<td>20,000</td>
+<td>20/20, 243 every seed</td>
+<td>20/20, 277 every seed</td>
+</tr>
+<tr>
+<td><code>gated_aarch64.elf</code></td>
+<td>coverage + cmp-log</td>
+<td>20,000</td>
+<td>20/20, 94 every seed</td>
+<td>20/20, 120 every seed</td>
+</tr>
+<tr>
+<td>both</td>
+<td>coverage, <code>--no-cmplog</code></td>
+<td>20,000</td>
+<td>0/20 (4 edges)</td>
+<td>0/20 (8 edges)</td>
+</tr>
+<tr>
+<td>both</td>
+<td>coverage, <code>--no-cmplog</code></td>
+<td>200,000</td>
+<td>0/20 (4 edges)</td>
+<td>not run</td>
+</tr>
+<tr>
+<td>both</td>
+<td>seeds only (<code>--feedback none</code>), cmp-log on</td>
+<td>200,000</td>
+<td>0/20 (6 edges)</td>
+<td>not run</td>
+</tr>
+<tr>
+<td>both</td>
+<td>uniform random</td>
+<td>200,000</td>
+<td>0/20 (4 edges)</td>
+<td>not run</td>
+</tr>
+</tbody>
+</table>
+<p>So:</p>
+<ul>
+<li>On word-wide compares, havoc with coverage feedback made no progress at
+  all: 200,000 executions never got past the first gate.</li>
+<li>The input-to-state stage reads all three values off the recorded
+  comparisons, the computed checksum included.</li>
+<li>The stage needs coverage feedback to chain: with feedback off, it runs on
+  the seeds only, and the input that passes the first word is never admitted
+  for it to read the second off.</li>
+<li>With the stage limited to one-byte operands, the fuzzer no longer gets
+  through; this was the acceptance test's negative control.</li>
+</ul>
+<p>Minimization does not reach the 12-byte minimum here. The checksum ties
+bytes 4..8 to the body's length, so no single deletion keeps the input
+crashing. Minimization stopped at 16 bytes: <code>BUG!</code> followed by four zero
+bytes, with the checksum of that body. The acceptance tests
+(<code>tests/gated.rs</code>) therefore check the minimized input against all three
+gates rather than against one byte string.</p>
 <p><strong>MEASURED binary size</strong> (<code>cargo build -p fission-cli --release --locked</code>,
 with and without <code>--features fuzz</code>, same tree):</p>
 <table>
@@ -2451,7 +2542,9 @@ with and without <code>--features fuzz</code>, same tree):</p>
   (<code>--resource-root</code>). It adds no resource paths. Its test fixtures
   <code>planted_x64.elf</code> (9 KiB), <code>planted_x86_32.elf</code> (8.6 KiB),
   <code>planted_aarch64.elf</code> (1.4 KiB), <code>planted_x64.exe</code> (2.5 KiB) and
-  <code>planted_x86_32.exe</code> (3 KiB) are checked-in binaries, rebuilt from <code>testdata/src/planted.c</code> by <code>build.sh</code>.</p>
+  <code>planted_x86_32.exe</code> (3 KiB), <code>gated_x64.elf</code> (9 KiB) and
+  <code>gated_aarch64.elf</code> (1.4 KiB) are checked-in binaries, rebuilt from
+  <code>testdata/src/planted.c</code> and <code>gated.c</code> (with <code>sys.h</code>) by <code>build.sh</code>.</p>
 </li>
 <li>
 <p><strong>Translation blocks vs CFG edges.</strong> Block boundaries split basic blocks
