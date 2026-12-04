@@ -14,6 +14,7 @@ mod debug_decomp;
 #[cfg(feature = "debugger")]
 mod debug_session;
 mod disasm;
+pub mod embed;
 mod evidence;
 mod fid;
 mod function_select;
@@ -31,6 +32,7 @@ mod pcode_topology;
 mod quotient;
 mod raw_pcode;
 mod rust_decomp;
+#[cfg(feature = "script")]
 mod script;
 mod search;
 mod similar;
@@ -70,6 +72,7 @@ use crate::cli::args::{
 use anyhow::{Context, Result};
 use fission_loader::loader::LoadedBinary;
 use fission_static::analysis::discover_functions_with_runtime;
+#[cfg(feature = "script")]
 use script::execute_script;
 use std::fs;
 use std::io;
@@ -353,6 +356,15 @@ fn run() -> Result<()> {
             }
             Ok(())
         }
+        #[cfg(not(feature = "script"))]
+        ParsedInvocation::Script(invocation) => {
+            let _ = invocation;
+            anyhow::bail!(
+                "Script support is not compiled into this build. \
+                 Rebuild with --features script."
+            );
+        }
+        #[cfg(feature = "script")]
         ParsedInvocation::Script(invocation) => {
             let mut logging_options =
                 fission_core::logging::LoggingOptions::from_config(&fission_core::CONFIG.logging);

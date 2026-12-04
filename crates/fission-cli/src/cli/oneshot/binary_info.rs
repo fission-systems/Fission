@@ -9,16 +9,14 @@ use fission_static::analysis::build_xref_index;
 use serde_json::Value;
 use std::io::{self, Write};
 
-pub(super) fn print_binary_info(
+/// The `info --json` payload for a loaded binary (or one archive member).
+pub(crate) fn binary_info_value(
     binary: &LoadedBinary,
-    universal: &[fission_loader::loader::macho::UniversalSlice],
     archive_member: Option<&ArchiveMember>,
-    json: bool,
     include_detections: bool,
     include_identity: bool,
     include_xrefs: bool,
-) -> io::Result<()> {
-    let mut stdout = io::stdout().lock();
+) -> io::Result<Value> {
     let (arch_json, bits) = binary
         .architecture
         .as_ref()
@@ -36,88 +34,108 @@ pub(super) fn print_binary_info(
         })
         .unwrap_or_else(|| ("unknown".to_string(), if binary.is_64bit { 64 } else { 32 }));
 
-    if json {
-        let counts = canonical_view_counts(binary);
-        let mut payload = serde_json::json!({
-            "path": binary.path,
-            "format": binary.format,
-            "arch": arch_json,
-            "bits": bits,
-            "entry": format!("0x{:x}", binary.entry_point),
-            "image_base": format!("0x{:x}", binary.image_base),
-            "sections": binary.sections.len(),
-            "functions": counts.functions,
-            "imports": counts.imports,
-            "exports": counts.exports,
-        });
-        // Everything above describes this one member, not the archive.
-        if let Some(member) = archive_member {
-            payload["archive_member"] = serde_json::json!(member.name);
-        }
-        // `entry` stays a string under contract v1; this says it is not one.
-        if binary.declared_entry_point().is_none() {
-            payload["entry_declared"] = serde_json::json!(false);
-        }
-        // Present only when there is something to say, so a plain binary's
-        // shape is unchanged: the packing fact when a packer was detected or
-        // suspected, and the origin when these bytes were unpacked from the
-        // file rather than read from it.
-        if let Some(report) = binary
-            .packing
-            .as_ref()
-            .filter(|r| r.verdict != fission_loader::loader::packers::PackingVerdict::NotPacked)
-        {
-            payload["packing"] = serde_json::to_value(report).map_err(|e| {
-                io::Error::new(io::ErrorKind::Other, format!("packing JSON failed: {e}"))
-            })?;
-        }
-        if let Some(origin) = &binary.unpacked_from {
-            payload["unpacked_from"] = serde_json::to_value(origin).map_err(|e| {
-                io::Error::new(io::ErrorKind::Other, format!("unpack JSON failed: {e}"))
-            })?;
-        }
-        if include_detections {
-            let dr = detector::detect(binary);
-            let detections: Vec<Value> = dr
-                .detections
-                .iter()
-                .map(|d| {
-                    serde_json::json!({
-                        "detection_type": d.detection_type.to_string(),
-                        "name": &d.name,
-                        "version": &d.version,
-                        "details": &d.details,
-                        "confidence": d.confidence.to_string(),
-                    })
+    let counts = canonical_view_counts(binary);
+    let mut payload = serde_json::json!({
+        "path": binary.path,
+        "format": binary.format,
+        "arch": arch_json,
+        "bits": bits,
+        "entry": format!("0x{:x}", binary.entry_point),
+        "image_base": format!("0x{:x}", binary.image_base),
+        "sections": binary.sections.len(),
+        "functions": counts.functions,
+        "imports": counts.imports,
+        "exports": counts.exports,
+    });
+    // Everything above describes this one member, not the archive.
+    if let Some(member) = archive_member {
+        payload["archive_member"] = serde_json::json!(member.name);
+    }
+    // `entry` stays a string under contract v1; this says it is not one.
+    if binary.declared_entry_point().is_none() {
+        payload["entry_declared"] = serde_json::json!(false);
+    }
+    // Present only when there is something to say, so a plain binary's
+    // shape is unchanged: the packing fact when a packer was detected or
+    // suspected, and the origin when these bytes were unpacked from the
+    // file rather than read from it.
+    if let Some(report) = binary
+        .packing
+        .as_ref()
+        .filter(|r| r.verdict != fission_loader::loader::packers::PackingVerdict::NotPacked)
+    {
+        payload["packing"] = serde_json::to_value(report).map_err(|e| {
+            io::Error::new(io::ErrorKind::Other, format!("packing JSON failed: {e}"))
+        })?;
+    }
+    if let Some(origin) = &binary.unpacked_from {
+        payload["unpacked_from"] = serde_json::to_value(origin).map_err(|e| {
+            io::Error::new(io::ErrorKind::Other, format!("unpack JSON failed: {e}"))
+        })?;
+    }
+    if include_detections {
+        let dr = detector::detect(binary);
+        let detections: Vec<Value> = dr
+            .detections
+            .iter()
+            .map(|d| {
+                serde_json::json!({
+                    "detection_type": d.detection_type.to_string(),
+                    "name": &d.name,
+                    "version": &d.version,
+                    "details": &d.details,
+                    "confidence": d.confidence.to_string(),
                 })
-                .collect();
+            })
+            .collect();
+        if let Value::Object(ref mut map) = payload {
+            map.insert("detections".to_string(), Value::Array(detections));
+        }
+    }
+    if include_identity {
+        if let Some(ref rep) = binary.identity_report {
+            let id_json = serde_json::to_value(rep).map_err(|e| {
+                io::Error::new(
+                    io::ErrorKind::Other,
+                    format!("identity JSON serialization failed: {e}"),
+                )
+            })?;
             if let Value::Object(ref mut map) = payload {
-                map.insert("detections".to_string(), Value::Array(detections));
+                map.insert("identity".to_string(), id_json);
             }
         }
-        if include_identity {
-            if let Some(ref rep) = binary.identity_report {
-                let id_json = serde_json::to_value(rep).map_err(|e| {
-                    io::Error::new(
-                        io::ErrorKind::Other,
-                        format!("identity JSON serialization failed: {e}"),
-                    )
-                })?;
-                if let Value::Object(ref mut map) = payload {
-                    map.insert("identity".to_string(), id_json);
-                }
-            }
+    }
+    if include_xrefs {
+        let idx = build_xref_index(binary, true);
+        let summary = idx.summary();
+        if let Value::Object(ref mut map) = payload {
+            map.insert(
+                "xrefs".to_string(),
+                serde_json::json!({ "summary": summary, "analysis": idx.analysis }),
+            );
         }
-        if include_xrefs {
-            let idx = build_xref_index(binary, true);
-            let summary = idx.summary();
-            if let Value::Object(ref mut map) = payload {
-                map.insert(
-                    "xrefs".to_string(),
-                    serde_json::json!({ "summary": summary, "analysis": idx.analysis }),
-                );
-            }
-        }
+    }
+    Ok(payload)
+}
+
+pub(super) fn print_binary_info(
+    binary: &LoadedBinary,
+    universal: &[fission_loader::loader::macho::UniversalSlice],
+    archive_member: Option<&ArchiveMember>,
+    json: bool,
+    include_detections: bool,
+    include_identity: bool,
+    include_xrefs: bool,
+) -> io::Result<()> {
+    let mut stdout = io::stdout().lock();
+    if json {
+        let payload = binary_info_value(
+            binary,
+            archive_member,
+            include_detections,
+            include_identity,
+            include_xrefs,
+        )?;
         writeln!(
             stdout,
             "{}",
