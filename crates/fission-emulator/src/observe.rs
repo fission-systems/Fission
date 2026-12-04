@@ -297,6 +297,13 @@ pub trait Observer: Send {
     fn on_hle_complete(&mut self, _event_id: u64, _task_id: u64, _outcome: &CallOutcome) {}
 
     fn as_any(&self) -> &dyn std::any::Any;
+
+    /// The observer as `Any`, mutably, for an owner that keeps its state in
+    /// the observer and reads it back through
+    /// [`crate::core::Emulator::observers_mut`]. `None` unless implemented.
+    fn as_any_mut(&mut self) -> Option<&mut dyn std::any::Any> {
+        None
+    }
 }
 
 /// Observation of translated, entered-block, attempted, faulted, and retired code.

@@ -219,7 +219,9 @@ pub struct Emulator {
     /// Optional allowlist of decoded guest PCs for bounded single-function calls.
     /// When set and non-empty, jumping or returning to a PC outside this set
     /// stops execution before decoding/executing unmodeled memory.
-    allowed_code_pcs: Option<Arc<std::collections::BTreeSet<u64>>>,
+    /// [`Self::set_allowed_code_pcs`], hashed: it is tested once per block.
+    /// `None` when unset or empty, which allows everything.
+    allowed_code_pcs: Option<crate::block_cache::PcHashSet>,
     /// A Linux HLE requested a task switch, taken at the next block
     /// boundary so the block does not run on with the outgoing task's
     /// register values.
@@ -806,6 +808,10 @@ impl Emulator {
     /// Deliver at most one pending unblocked signal. May rewrite PC or halt.
     pub fn process_pending_signals(&mut self) -> Result<bool> {
         use crate::os::linux::signal::DeliverResult;
+        // Checked between every two blocks; nearly always nothing is pending.
+        if self.signals.pending == 0 {
+            return Ok(true);
+        }
         match self.signals.take_delivery(self.pc) {
             DeliverResult::None => Ok(true),
             DeliverResult::Ignored { signo } => {
@@ -919,6 +925,14 @@ impl Emulator {
     /// The registered observers, in registration order, without removing them.
     pub fn observers(&self) -> &[Box<dyn crate::observe::Observer>] {
         &self.observers
+    }
+
+    /// The registered observers, mutably: for an owner that keeps state in
+    /// its observer rather than behind a lock it shares with it. What each
+    /// observer is interested in was read when it was added
+    /// ([`Self::add_observer`]); changing that here has no effect.
+    pub fn observers_mut(&mut self) -> &mut [Box<dyn crate::observe::Observer>] {
+        &mut self.observers
     }
 
     pub fn observe_mask(&self) -> crate::observe::ObserveMask {
@@ -1550,7 +1564,9 @@ impl Emulator {
 
     /// Set or clear the optional allowlist of guest code addresses permitted during a run.
     pub fn set_allowed_code_pcs(&mut self, allowed: Option<Arc<std::collections::BTreeSet<u64>>>) {
-        self.allowed_code_pcs = allowed;
+        self.allowed_code_pcs = allowed
+            .filter(|allowed| !allowed.is_empty())
+            .map(|allowed| allowed.iter().copied().collect());
     }
 
     pub(crate) fn notify_block(&mut self, pc: u64) {
@@ -1559,9 +1575,9 @@ impl Emulator {
             self.settle_pending_instruction(faulted);
         }
         let rev = self
-            .latest_block_revisions
-            .get(&pc)
-            .copied()
+            .active_block_revision
+            .filter(|rev| rev.entry_pc == pc)
+            .or_else(|| self.latest_block_revisions.get(&pc).copied())
             .or_else(|| self.block_cache.block_revision(pc))
             .unwrap_or_else(|| {
                 crate::observe::CodeRevisionId::untracked(pc, self.block_cache.epoch())
@@ -1571,7 +1587,6 @@ impl Emulator {
             o.on_block_revision(rev);
         }
         if let Some(allowed) = &self.allowed_code_pcs
-            && !allowed.is_empty()
             && !allowed.contains(&pc)
         {
             self.halt_requested = true;
@@ -2999,8 +3014,6 @@ impl Emulator {
             self.snapshot_triggers.retain(|&addr| addr != self.pc);
         }
 
-        tracing::debug!("Executing PC=0x{:X}", self.pc);
-
         // A debugger's step is one instruction. Both paths below run a whole
         // translation block -- that is the point of them -- so a step takes
         // the collected block and interprets only its first instruction.
@@ -3041,11 +3054,12 @@ impl Emulator {
 
         if let Some(block) = self.block_cache.lookup(self.pc) {
             self.metrics.tbs_cache_hits += 1;
-            let rev = self.block_cache.block_revision(self.pc);
-            if let Some(rev) = rev {
-                self.latest_block_revisions.insert(self.pc, rev);
-            }
-            self.active_block_revision = rev;
+            // The cached block's revision is the one this execution reports;
+            // `notify_block` takes it from here. Not written back into
+            // `latest_block_revisions` on every hit: that insert cost 7% of an
+            // emulation-bound run, and the map only answers for blocks run
+            // without a cached revision.
+            self.active_block_revision = self.block_cache.block_revision(self.pc);
             return self.run_prepared_interpreted(&block);
         }
 
@@ -3213,7 +3227,6 @@ impl Emulator {
                 }
             }
             if let Some(allowed) = &self.allowed_code_pcs
-                && !allowed.is_empty()
                 && !allowed.contains(&self.pc)
             {
                 self.halt_requested = true;
