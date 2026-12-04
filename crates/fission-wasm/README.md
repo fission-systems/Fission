@@ -24,8 +24,7 @@ node crates/fission-wasm/tests/node/smoke.mjs \
 ```
 
 `FISSION_WASM_PROCESSORS` (comma separated, default `x86`) chooses which
-processors' language files are mounted. The build reads
-`FISSION_GHIDRA_DATA_DIR` the same way the CLI does.
+processors' language files are mounted.
 
 ## ABI
 
@@ -141,14 +140,15 @@ in memory and mounts, read-only at `/fission/sleigh-specs`:
 - every `.ldefs`
 - each embedded processor's language directory
 
-`build.rs` compiles in the Ghidra data a run reads, which `init()` mounts at
-`/fission/ghidra-data`:
+The Ghidra data (`.opinion` files, no-return lists, import hints) needs no
+mount: `fission-core` compiles it in and reads it in place, checked against
+its digest manifest once, as the CLI does.
 
-- every `.opinion`
-- the no-return lists
-- the import hint files
-
-Both go through `fission_core::resource_fs`. `init()` also mounts
+The spec mount goes through `fission_core::resource_fs`. Before analysing,
+`load` runs the CLI's resource check: if the specs are incomplete, the Ghidra
+data fails its digest check or the no-return lists cannot be loaded, it
+answers `{"status": "error", "error": "required resources are missing: ..."}`
+instead of an analysis that lacks them. `init()` also mounts
 `/fission/cache` writable in memory, where the SLEIGH frontend and runtime
 artifact caches go, and the compiled `.sla` images: each language is compiled
 from source on its first use in an instance, as the CLI compiles it on its

@@ -6,9 +6,14 @@
 //! with the payload the matching `fission_cli ... --json` command prints. The
 //! `emu.*` ops drive an emulator debug session and answer with the objects a
 //! `fission_cli debug --emulator session` prints. Nothing is read from or
-//! written to a filesystem: the resources a run needs are compiled in (see
-//! `build.rs`) and served from memory, and so is the SLEIGH runtime cache the
-//! CLI keeps on disk. The host needs to provide no preopened directory.
+//! written to a filesystem: the resources a run needs are compiled in and
+//! served from memory, and so is the SLEIGH runtime cache the CLI keeps on
+//! disk. The host needs to provide no preopened directory.
+//!
+//! `load` first runs the CLI's resource check
+//! ([`fission_core::resource_roots::require_runtime_resources`]): a missing or
+//! damaged resource is an error answer, not an analysis that silently lacks
+//! it.
 //!
 //! The ABI is five C functions over linear memory (see README.md):
 //! `fission_alloc`, `fission_free`, `fission_call`, `fission_response_ptr`,
@@ -36,8 +41,6 @@ pub use embedded::PROCESSORS;
 
 /// Where the embedded SLEIGH specs are mounted.
 pub const SLEIGH_SPEC_ROOT: &str = "/fission/sleigh-specs";
-/// Where the embedded Ghidra data is mounted.
-pub const GHIDRA_DATA_ROOT: &str = "/fission/ghidra-data";
 /// The writable in-memory directory every cache is kept under.
 pub const CACHE_ROOT: &str = "/fission/cache";
 
@@ -45,27 +48,22 @@ pub const CACHE_ROOT: &str = "/fission/cache";
 /// say: the CLI's `--record-interval` default.
 const DEFAULT_RECORD_INTERVAL: u64 = 64;
 
-/// Mount the embedded resources and point every resource lookup at them.
+/// Mount the embedded SLEIGH specs and the caches, and point the spec and
+/// cache lookups at them.
+///
+/// The Ghidra data needs no mount: `fission-core` compiles it in and reads
+/// it in place (`GhidraData::Embedded`), as the CLI does when nothing names
+/// another copy.
 ///
 /// Runs once, before anything reads a resource root: the roots are resolved
 /// from these variables and cached on first use.
 pub fn init() {
     static INIT: Once = Once::new();
     INIT.call_once(|| {
-        let mount = |root: &str, files: &'static [(&'static str, &'static [u8])]| {
-            fission_core::resource_fs::mount_files(
-                root,
-                files
-                    .iter()
-                    .map(|(name, bytes)| (*name, Arc::<[u8]>::from(*bytes))),
-            );
-        };
         fission_core::resource_fs::mount_files(SLEIGH_SPEC_ROOT, sleigh_spec_files());
-        mount(GHIDRA_DATA_ROOT, embedded::GHIDRA_DATA);
         fission_core::resource_fs::mount_writable(CACHE_ROOT);
         let vars = [
             ("FISSION_SLEIGH_SPEC_DIR", SLEIGH_SPEC_ROOT.to_string()),
-            ("FISSION_GHIDRA_DATA_DIR", GHIDRA_DATA_ROOT.to_string()),
             ("FISSION_SLEIGH_CACHE_DIR", format!("{CACHE_ROOT}/sleigh")),
             ("XDG_CACHE_HOME", format!("{CACHE_ROOT}/xdg")),
         ];
@@ -144,6 +142,11 @@ fn dispatch(state: &mut State, request: &Value, data: &[u8]) -> Outcome {
     let op = request["op"].as_str().ok_or("request names no `op`")?;
     match op {
         "load" => {
+            // The CLI checks this before every command that loads a binary;
+            // a resource that is missing or fails its digest check (or a
+            // no-return list that cannot be loaded) would otherwise change
+            // the analysis with nothing but a log line.
+            fission_core::resource_roots::require_runtime_resources().map_err(|e| e.to_string())?;
             let name = request["name"].as_str().unwrap_or("input").to_string();
             let program = Program::load(data.to_vec(), &name).map_err(|e| format!("{e:#}"))?;
             let info = program.info().map_err(|e| e.to_string())?;

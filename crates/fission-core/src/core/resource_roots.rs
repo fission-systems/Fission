@@ -383,11 +383,14 @@ fn ghidra_data_status(
 /// Spec source (`languages/`) and the compiled form the lifter executes must
 /// both be there: the digests the `.sla` compiled from the source is checked
 /// against (`compiled.sha256`, ADR 0022), or, in a bundle built before that,
-/// the checked-in `.sla` (`compiled/`).
+/// the checked-in `.sla` (`compiled/`). Checked through
+/// [`crate::core::resource_fs`], so a tree a WebAssembly host mounts in
+/// memory counts the same as one on disk.
 fn sleigh_specs_complete(root: &Path) -> bool {
-    root.join("languages").is_dir()
-        && (root.join(fission_sleigh_specs::DIGEST_MANIFEST).is_file()
-            || root.join("compiled").is_dir())
+    use crate::core::resource_fs::{is_dir, is_file};
+    is_dir(root.join("languages"))
+        && (is_file(root.join(fission_sleigh_specs::DIGEST_MANIFEST))
+            || is_dir(root.join("compiled")))
 }
 
 /// Analysis was asked for, but a [`RequiredResourceStatus`] is not present.
@@ -1215,6 +1218,30 @@ mod resource_bundle_tests {
         assert!(!sleigh_specs_complete(root), "source alone");
         fs::create_dir_all(root.join("compiled")).unwrap();
         assert!(sleigh_specs_complete(root), "source + checked-in .sla");
+    }
+
+    /// The same rule holds for a tree mounted in memory, as the WebAssembly
+    /// module mounts the embedded specs: nothing of it exists on disk.
+    #[test]
+    fn a_spec_root_mounted_in_memory_is_checked_like_one_on_disk() {
+        use std::sync::Arc;
+        let root = Path::new("/fission-test-mount/sleigh-specs");
+        assert!(!root.exists(), "the mount point must not exist on disk");
+        assert!(!sleigh_specs_complete(root), "nothing mounted");
+        let file = |name: &str| (name.to_string(), Arc::<[u8]>::from(&b"x"[..]));
+        crate::core::resource_fs::mount_files(root, [file("languages/x86/x86.ldefs")]);
+        assert!(!sleigh_specs_complete(root), "source alone");
+        crate::core::resource_fs::unmount(root);
+        crate::core::resource_fs::mount_files(
+            root,
+            [
+                file("languages/x86/x86.ldefs"),
+                file(fission_sleigh_specs::DIGEST_MANIFEST),
+            ],
+        );
+        let complete = sleigh_specs_complete(root);
+        crate::core::resource_fs::unmount(root);
+        assert!(complete, "source + digest manifest, in memory");
     }
 
     /// A `sleigh-specs/` in an auto-discovered bundle (here the user data
