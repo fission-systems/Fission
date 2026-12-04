@@ -251,6 +251,9 @@ jobs:
           chmod +x scripts/check/owner_boundaries.sh
           ./scripts/check/owner_boundaries.sh
 
+      - name: Resource path literal guard (ADR 0022)
+        run: bash scripts/test/check_resource_path_literals.sh
+
       # CI-only PRs also exercise this shallow-checkout comparison.
       - name: Collect PR changes for scoped gates
         id: pr_changes

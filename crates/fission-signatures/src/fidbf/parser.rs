@@ -242,13 +242,13 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "needs a raw Ghidra .fidbf, which is not committed (only its .fpk pack is); run with --ignored"]
+    #[ignore = "needs a raw Ghidra .fidbf in the configured FID resource directory; run with --ignored"]
     fn parses_packed_gcc_fidbf() {
         let fid_dir = ResourceProvider::global()
             .paths()
             .fid_dir
-            .clone()
-            .expect("the committed utils/signatures/fid directory resolves");
+            .as_deref()
+            .expect("configure the raw FID database bundle with FISSION_RESOURCE_ROOT");
         let path = fid_dir.join("gcc-x86.LE.64.default.fidbf");
         assert!(path.exists(), "raw database absent: {}", path.display());
         let parsed = parse_fidbf(&path).expect("parse Java-packed gcc fidbf");
