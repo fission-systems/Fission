@@ -1077,9 +1077,15 @@ impl Emulator {
             {
                 continue;
             }
+            // Until a shadow has been put on register space there is none
+            // to save (see `register_shadowed`), and looking each byte up
+            // was a page-map walk per byte of every register written by
+            // every instruction that touches memory.
             let mut shadow = [None; 8];
-            for (i, slot) in shadow.iter_mut().enumerate().take(size as usize) {
-                *slot = self.state.get_shadow_memory(reg, offset + i as u64);
+            if self.state.register_shadowed {
+                for (i, slot) in shadow.iter_mut().enumerate().take(size as usize) {
+                    *slot = self.state.get_shadow_memory(reg, offset + i as u64);
+                }
             }
             self.insn_checkpoint.push((offset, size, bytes, shadow));
         }

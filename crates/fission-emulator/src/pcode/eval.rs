@@ -842,7 +842,18 @@ impl<'a> Evaluator<'a> {
                 // is concolic execution, and a symbolic pointer still has a
                 // concrete value. It used to load zero instead.
                 let addr = self.read_varnode_u64(&op.inputs[1])?;
-                let raw = self.state.read_space(space_id, addr, out.size as usize)?;
+                // Eight bytes or less into a stack buffer: `read_space`
+                // allocates, and this is every guest load.
+                let mut small = [0u8; 8];
+                let wide;
+                let raw: &[u8] = if out.size as usize <= small.len() {
+                    let raw = &mut small[..out.size as usize];
+                    self.state.read_into(space_id, addr, raw)?;
+                    raw
+                } else {
+                    wide = self.state.read_space(space_id, addr, out.size as usize)?;
+                    &wide
+                };
                 let node = if !self.track_shadow {
                     None
                 } else if let Some(ptr_node) = addr_node {
@@ -859,7 +870,7 @@ impl<'a> Evaluator<'a> {
                 } else {
                     self.state.get_shadow_memory(space_id, addr)
                 };
-                self.state.write_space(out.space_id, out.offset, &raw)?;
+                self.state.write_space(out.space_id, out.offset, raw)?;
                 // After the concrete bytes, which clear the shadow they cover.
                 if let Some(id) = node {
                     self.write_varnode_shadow(out, id);
@@ -876,8 +887,19 @@ impl<'a> Evaluator<'a> {
                 // the store left the destination holding its old bytes.
                 // Before the shadow, since a concrete write clears it.
                 let addr = self.read_varnode_u64(&op.inputs[1])?;
-                let bytes = self.read_varnode_bytes(&op.inputs[2])?;
-                self.state.write_space(space_id, addr, &bytes)?;
+                // The same bytes `read_varnode_bytes` gives, without its
+                // allocation when there are eight or fewer.
+                let value = &op.inputs[2];
+                let small;
+                let wide;
+                let bytes: &[u8] = if value.size as usize <= 8 {
+                    small = self.read_varnode_u64(value)?.to_le_bytes();
+                    &small[..value.size as usize]
+                } else {
+                    wide = self.read_varnode_bytes(value)?;
+                    &wide
+                };
+                self.state.write_space(space_id, addr, bytes)?;
 
                 if let (Some(p_node), Some(v_node)) = (ptr_node, val_node) {
                     // Symbolic pointer AND symbolic value
