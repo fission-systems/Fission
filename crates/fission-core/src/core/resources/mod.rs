@@ -3,7 +3,7 @@
 //! Resolution is delegated to [`crate::core::path_config::PathConfig`] (bundle roots, workspace, CWD fallbacks).
 
 use std::borrow::Cow;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use super::path_config::{PATHS, PathConfig};
 
@@ -106,15 +106,26 @@ impl GhidraData {
         }
     }
 
-    /// Whether the data is usable: a directory when it has the `Ghidra/`
-    /// tree the readers walk; the embedded copy when every file matches its
-    /// digest manifest ([`verify_embedded_ghidra_data`], checked once per
-    /// process).
+    /// Whether the data is usable: [`Self::verify`] passes.
     #[must_use]
     pub fn is_complete(&self) -> bool {
+        self.verify().is_ok()
+    }
+
+    /// Check the data against the digest manifest compiled into the binary
+    /// and return how many files were checked.
+    ///
+    /// The embedded copy must match it exactly: the same set of files, each
+    /// with the recorded size and SHA-256 ([`verify_embedded_ghidra_data`],
+    /// checked once per process). A directory (an explicit override) needs
+    /// the `Ghidra/` tree and every file the manifest lists, with the same
+    /// size and SHA-256; files it has beyond those are allowed. Either way a
+    /// truncated, damaged or partial tree is refused instead of quietly
+    /// mapping fewer formats.
+    pub fn verify(&self) -> Result<usize, String> {
         match self {
-            Self::Dir(dir) => dir.join("Ghidra").is_dir(),
-            Self::Embedded => embedded_ghidra_data_verified().is_ok(),
+            Self::Dir(dir) => verify_ghidra_data_dir(dir),
+            Self::Embedded => embedded_ghidra_data_verified(),
         }
     }
 
@@ -222,12 +233,96 @@ const GHIDRA_DATA_MANIFEST: &str = "ghidra-data/MANIFEST.sha256.json";
 /// parse into fewer opinions or no-return names without any error. Returns
 /// the number of files checked.
 pub fn verify_embedded_ghidra_data() -> Result<usize, String> {
+    verify_embedded_ghidra_data_in(fission_resources::files_under(EMBEDDED_GHIDRA_DATA_DIR))
+}
+
+/// [`verify_embedded_ghidra_data`] over a given `(path, bytes)` table, the
+/// shape `fission_resources` embeds: its `ghidra-data/MANIFEST.sha256.json`
+/// against every other `ghidra-data/` entry.
+fn verify_embedded_ghidra_data_in<'a>(
+    table: impl IntoIterator<Item = (&'a str, &'a [u8])>,
+) -> Result<usize, String> {
+    let mut manifest = None;
+    let mut embedded = Vec::new();
+    for (path, bytes) in table {
+        if path == GHIDRA_DATA_MANIFEST {
+            manifest = Some(bytes);
+        } else if path.starts_with(EMBEDDED_GHIDRA_DATA_DIR)
+            && path.as_bytes().get(EMBEDDED_GHIDRA_DATA_DIR.len()) == Some(&b'/')
+        {
+            embedded.push((path, bytes));
+        }
+    }
+    let manifest = manifest.ok_or_else(|| format!("embedded {GHIDRA_DATA_MANIFEST} is missing"))?;
+    verify_digest_manifest(manifest, EMBEDDED_GHIDRA_DATA_DIR, &embedded)
+}
+
+/// Write the embedded Ghidra data into `dir` as an on-disk tree (tests).
+#[cfg(test)]
+pub(crate) fn write_embedded_ghidra_data(dir: &Path) {
+    let skip = EMBEDDED_GHIDRA_DATA_DIR.len() + 1;
+    for (path, bytes) in fission_resources::files_under(EMBEDDED_GHIDRA_DATA_DIR) {
+        let out = dir.join(&path[skip..]);
+        std::fs::create_dir_all(out.parent().expect("a file has a parent")).unwrap();
+        std::fs::write(out, bytes).unwrap();
+    }
+}
+
+/// A Ghidra data directory against the embedded digest manifest: the
+/// `Ghidra/` tree, and every listed file present with the recorded size and
+/// SHA-256. Extra files are allowed.
+fn verify_ghidra_data_dir(dir: &Path) -> Result<usize, String> {
+    if !dir.join("Ghidra").is_dir() {
+        return Err(format!("{} has no Ghidra/ tree", dir.display()));
+    }
     let manifest = fission_resources::get(GHIDRA_DATA_MANIFEST)
         .ok_or_else(|| format!("embedded {GHIDRA_DATA_MANIFEST} is missing"))?;
-    let embedded: Vec<(&str, &[u8])> = fission_resources::files_under(EMBEDDED_GHIDRA_DATA_DIR)
-        .filter(|(path, _)| *path != GHIDRA_DATA_MANIFEST)
+    let entries = parse_digest_manifest(manifest, EMBEDDED_GHIDRA_DATA_DIR)?;
+    for entry in &entries {
+        let path = dir.join(&entry.path);
+        let bytes = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        check_digest_entry(&path.display().to_string(), &bytes, entry)?;
+    }
+    Ok(entries.len())
+}
+
+#[derive(serde::Deserialize)]
+struct DigestEntry {
+    path: String,
+    sha256: String,
+    size: usize,
+}
+
+fn parse_digest_manifest(manifest: &[u8], dir: &str) -> Result<Vec<DigestEntry>, String> {
+    #[derive(serde::Deserialize)]
+    struct Manifest {
+        files: Vec<DigestEntry>,
+    }
+    serde_json::from_slice::<Manifest>(manifest)
+        .map(|m| m.files)
+        .map_err(|e| format!("{dir} manifest: {e}"))
+}
+
+/// `bytes` (reported as `name`) against one manifest entry.
+fn check_digest_entry(name: &str, bytes: &[u8], entry: &DigestEntry) -> Result<(), String> {
+    if bytes.len() != entry.size {
+        return Err(format!(
+            "{name}: {} bytes, manifest records {}",
+            bytes.len(),
+            entry.size
+        ));
+    }
+    let digest: String = fission_util::sha256::sha256(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
         .collect();
-    verify_digest_manifest(manifest, EMBEDDED_GHIDRA_DATA_DIR, &embedded)
+    if !digest.eq_ignore_ascii_case(&entry.sha256) {
+        return Err(format!(
+            "{name}: sha256 {digest}, manifest records {}",
+            entry.sha256
+        ));
+    }
+    Ok(())
 }
 
 /// `manifest` (`{"files": [{"path", "sha256", "size"}]}`, paths relative to
@@ -238,41 +333,13 @@ fn verify_digest_manifest(
     dir: &str,
     files: &[(&str, &[u8])],
 ) -> Result<usize, String> {
-    #[derive(serde::Deserialize)]
-    struct Entry {
-        path: String,
-        sha256: String,
-        size: usize,
-    }
-    #[derive(serde::Deserialize)]
-    struct Manifest {
-        files: Vec<Entry>,
-    }
-    let manifest: Manifest =
-        serde_json::from_slice(manifest).map_err(|e| format!("{dir} manifest: {e}"))?;
     let mut listed = std::collections::BTreeSet::new();
-    for entry in &manifest.files {
+    for entry in &parse_digest_manifest(manifest, dir)? {
         let path = format!("{dir}/{}", entry.path);
         let Some((_, bytes)) = files.iter().find(|(name, _)| *name == path) else {
             return Err(format!("{path} is in the manifest but not embedded"));
         };
-        if bytes.len() != entry.size {
-            return Err(format!(
-                "{path}: {} bytes, manifest records {}",
-                bytes.len(),
-                entry.size
-            ));
-        }
-        let digest: String = fission_util::sha256::sha256(bytes)
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect();
-        if !digest.eq_ignore_ascii_case(&entry.sha256) {
-            return Err(format!(
-                "{path}: sha256 {digest}, manifest records {}",
-                entry.sha256
-            ));
-        }
+        check_digest_entry(&path, bytes, entry)?;
         listed.insert(path);
     }
     if let Some((extra, _)) = files.iter().find(|(name, _)| !listed.contains(*name)) {
@@ -575,6 +642,82 @@ mod tests {
         assert!(extra.unwrap_err().contains("not in the manifest"));
     }
 
+    /// The table check behind [`embedded_ghidra_data_verified`]: the real
+    /// table passes; the same table with one byte of one file flipped, or
+    /// one file left out, fails and names the file.
+    #[test]
+    fn a_damaged_embedded_table_fails_the_digest_check() {
+        let table: Vec<(&str, &[u8])> = fission_resources::all().to_vec();
+        let checked =
+            verify_embedded_ghidra_data_in(table.iter().copied()).expect("the real table passes");
+        assert!(checked >= 40, "{checked} files checked");
+
+        let target = "ghidra-data/Ghidra/Processors/x86/data/languages/x86.opinion";
+        let mut flipped = fission_resources::get(target)
+            .expect("x86.opinion")
+            .to_vec();
+        flipped[0] ^= 1;
+        let damaged = table
+            .iter()
+            .map(|&(path, bytes)| (path, if path == target { &flipped[..] } else { bytes }));
+        let err = verify_embedded_ghidra_data_in(damaged).unwrap_err();
+        assert!(
+            err.contains("x86.opinion") && err.contains("sha256"),
+            "{err}"
+        );
+
+        let without = table.iter().copied().filter(|(path, _)| *path != target);
+        let err = verify_embedded_ghidra_data_in(without).unwrap_err();
+        assert!(
+            err.contains("x86.opinion") && err.contains("not embedded"),
+            "{err}"
+        );
+
+        let no_manifest = table
+            .iter()
+            .copied()
+            .filter(|(path, _)| *path != GHIDRA_DATA_MANIFEST);
+        assert!(verify_embedded_ghidra_data_in(no_manifest).is_err());
+    }
+
+    /// An override directory is held to the embedded manifest: a faithful
+    /// copy (with extra files) passes; a changed, missing or `Ghidra/`-less
+    /// tree does not.
+    #[test]
+    fn a_ghidra_data_directory_is_checked_against_the_embedded_manifest() {
+        let dir = fission_util::tempdir::tempdir().unwrap();
+        write_embedded_ghidra_data(dir.path());
+        fs::write(dir.path().join("Ghidra").join("extra.txt"), b"not read").unwrap();
+        let data = GhidraData::Dir(dir.path().to_path_buf());
+        assert_eq!(data.verify(), verify_embedded_ghidra_data());
+        assert!(data.is_complete());
+
+        let opinion = dir
+            .path()
+            .join("Ghidra/Processors/x86/data/languages/x86.opinion");
+        let original = fs::read(&opinion).unwrap();
+        let mut changed = original.clone();
+        changed[0] ^= 1;
+        fs::write(&opinion, &changed).unwrap();
+        let err = data.verify().unwrap_err();
+        assert!(
+            err.contains("x86.opinion") && err.contains("sha256"),
+            "{err}"
+        );
+        assert!(!data.is_complete());
+
+        fs::remove_file(&opinion).unwrap();
+        assert!(data.verify().unwrap_err().contains("x86.opinion"));
+        fs::write(&opinion, &original).unwrap();
+        assert!(data.is_complete());
+
+        let empty = fission_util::tempdir::tempdir().unwrap();
+        let err = GhidraData::Dir(empty.path().to_path_buf())
+            .verify()
+            .unwrap_err();
+        assert!(err.contains("no Ghidra/ tree"), "{err}");
+    }
+
     #[test]
     fn the_embedded_ghidra_data_has_what_the_readers_look_for() {
         let data = GhidraData::Embedded;
@@ -601,15 +744,21 @@ mod tests {
     }
 
     /// While the checkout still carries `utils/ghidra-data`, the embedded
-    /// copy must not drift from it.
+    /// copy must not drift from it. The tree is found from this crate's own
+    /// manifest directory, so the test never passes by not finding it.
     #[test]
     fn the_embedded_ghidra_data_matches_the_checked_in_tree() {
-        let Some(utils) = crate::core::utils::find_workspace_root("FISSION_ROOT")
-            .map(|root| root.join("utils").join("ghidra-data"))
-            .filter(|dir| dir.is_dir())
-        else {
-            return;
-        };
+        let utils = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .ancestors()
+            .nth(2)
+            .expect("the crate sits two levels below the checkout")
+            .join("utils")
+            .join("ghidra-data");
+        assert!(
+            utils.is_dir(),
+            "{} is gone: remove this drift guard with it (ADR 0022 step 5)",
+            utils.display()
+        );
         let on_disk = GhidraData::Dir(utils);
         for file in GhidraData::Embedded.files_where(|rel| rel != "MANIFEST.sha256.json") {
             let ResourceFile::Embedded { path, bytes } = file else {

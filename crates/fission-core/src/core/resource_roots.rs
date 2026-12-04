@@ -283,20 +283,24 @@ pub fn required_resource_statuses() -> Vec<RequiredResourceStatus> {
             present: sleigh_specs_complete(&specs),
             path: path_display(&specs),
         },
-        RequiredResourceStatus {
-            name: "ghidra_data",
-            present: ghidra.is_complete(),
-            path: match (
-                &ghidra,
-                crate::core::resources::embedded_ghidra_data_verified(),
-            ) {
-                (crate::core::resources::GhidraData::Embedded, Err(e)) => {
-                    format!("{} (digest check failed: {e})", ghidra.describe())
-                }
-                _ => ghidra.describe(),
-            },
-        },
+        ghidra_data_status(&ghidra, ghidra.verify()),
     ]
+}
+
+/// The `ghidra_data` entry for `data`, given how its digest check went: a
+/// copy that fails it is missing, and the report says why.
+fn ghidra_data_status(
+    data: &crate::core::resources::GhidraData,
+    verified: Result<usize, String>,
+) -> RequiredResourceStatus {
+    RequiredResourceStatus {
+        name: "ghidra_data",
+        present: verified.is_ok(),
+        path: match verified {
+            Ok(_) => data.describe(),
+            Err(e) => format!("{} (digest check failed: {e})", data.describe()),
+        },
+    }
 }
 
 /// Spec source (`languages/`) and the compiled `.sla` the lifter executes
@@ -888,7 +892,7 @@ mod resource_bundle_tests {
         let reported =
             resource_status_snapshot(BuildIdentity::new("0.0.0", None, None)).required_resources;
         fs::create_dir_all(specs.join("compiled")).unwrap();
-        fs::create_dir_all(ghidra.join("Ghidra")).unwrap();
+        crate::core::resources::write_embedded_ghidra_data(&ghidra);
         let complete = require_runtime_resources();
         unsafe {
             std::env::remove_var("FISSION_SLEIGH_SPEC_DIR");
@@ -914,6 +918,28 @@ mod resource_bundle_tests {
         );
         // Negative control: the same directories, completed, pass.
         assert!(complete.is_ok(), "{complete:?}");
+    }
+
+    /// A copy that fails its digest check is reported missing, with the
+    /// reason; one that passes is present.
+    #[test]
+    fn a_ghidra_data_copy_that_fails_its_digest_check_is_missing() {
+        use crate::core::resources::GhidraData;
+        let bad = ghidra_data_status(&GhidraData::Embedded, Err("x.opinion: sha256 0".into()));
+        assert!(!bad.present);
+        assert_eq!(
+            bad.path,
+            "embedded:ghidra-data (digest check failed: x.opinion: sha256 0)"
+        );
+        let good = ghidra_data_status(&GhidraData::Embedded, Ok(43));
+        assert!(good.present);
+        assert_eq!(good.path, "embedded:ghidra-data");
+        let err = RequiredResourcesMissing {
+            missing: vec![bad],
+            searched: Vec::new(),
+        }
+        .to_string();
+        assert!(err.contains("digest check failed"), "{err}");
     }
 
     #[test]
