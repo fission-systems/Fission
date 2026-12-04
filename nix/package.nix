@@ -35,7 +35,6 @@ rustPlatform.buildRustPackage {
       ../.cargo/config.toml
       ../crates
       ../xtask
-      ../utils/sleigh-specs
       ../utils/ghidra-data
       ../scripts/release/resource_manifest.py
       ../skills
@@ -73,7 +72,7 @@ rustPlatform.buildRustPackage {
 
   postInstall = ''
     mkdir -p $out/share/fission
-    cp -R utils/sleigh-specs utils/ghidra-data $out/share/fission/
+    cp -R utils/ghidra-data $out/share/fission/
     python3 scripts/release/resource_manifest.py $out/share/fission --root .
     install -Dm644 -t $out/share/doc/fission-cli LICENSE NOTICE README.md
   '';

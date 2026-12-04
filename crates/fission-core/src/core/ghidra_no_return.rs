@@ -16,8 +16,9 @@
 //!   looked up by (normalised DLL name, exact symbol name).
 
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
 use std::sync::OnceLock;
+
+use crate::core::resources::GhidraData;
 
 /// Canonical Ghidra format name for PE binaries.
 pub const GHIDRA_FORMAT_PE: &str = "Portable Executable (PE)";
@@ -32,14 +33,14 @@ pub const GHIDRA_FORMAT_DYLD: &str = "DYLD Cache";
 static INDEX: OnceLock<GhidraNoReturnIndex> = OnceLock::new();
 
 /// Return the process-global `GhidraNoReturnIndex`, loaded once on first
-/// call from the compiled-in `ghidra_data_root()` path.
+/// call from the resolved [`GhidraData`] (a bundle's copy, else the one
+/// compiled in).
 pub fn ghidra_no_return_index() -> &'static GhidraNoReturnIndex {
-    INDEX.get_or_init(|| GhidraNoReturnIndex::load(&ghidra_data_root()))
+    INDEX.get_or_init(|| GhidraNoReturnIndex::load(&GhidraData::resolve()))
 }
 
-fn ghidra_data_root() -> std::path::PathBuf {
-    crate::core::resource_roots::find_ghidra_data_root()
-}
+/// Where the lists live, relative to the `ghidra-data` root.
+const BASE_DATA: &str = "Ghidra/Features/Base/data";
 
 /// Maps `LoadedBinary.format` (as returned by the loader) to the matching
 /// Ghidra `executable_format name` attribute.
@@ -68,7 +69,7 @@ pub fn binary_format_to_ghidra_format(loader_format: &str) -> Option<&'static st
 
 // ─────────────────────────────────────────────────────────────────────────────
 
-/// Loaded and indexed no-return facts from `utils/ghidra-data`.
+/// Loaded and indexed no-return facts from the Ghidra data.
 pub struct GhidraNoReturnIndex {
     /// `(ghidra_format_name, compiler_key)` → set of canonical symbol names.
     ///
@@ -83,19 +84,17 @@ pub struct GhidraNoReturnIndex {
 }
 
 impl GhidraNoReturnIndex {
-    /// Load the index from `ghidra_data_root`.  On any I/O or parse error the
+    /// Load the index from `data`.  On any I/O or parse error the
     /// affected list is silently skipped so that a missing file never prevents
     /// decompilation.
-    pub fn load(ghidra_data_root: &Path) -> Self {
-        let base = ghidra_data_root
-            .join("Ghidra")
-            .join("Features")
-            .join("Base")
-            .join("data");
+    pub fn load(data: &GhidraData) -> Self {
+        let read = |rel: &str| {
+            data.file(&format!("{BASE_DATA}/{rel}"))
+                .and_then(|file| file.read_to_string().ok())
+        };
 
         // ── 1. Parse constraint manifest ────────────────────────────────────
-        let constraints_path = base.join("noReturnFunctionConstraints.xml");
-        let constraint_entries = std::fs::read_to_string(&constraints_path)
+        let constraint_entries = read("noReturnFunctionConstraints.xml")
             .map(|text| parse_constraints_xml(&text))
             .unwrap_or_default();
 
@@ -103,8 +102,7 @@ impl GhidraNoReturnIndex {
         let mut format_lists: HashMap<(String, Option<String>), HashSet<String>> = HashMap::new();
 
         for (format_name, compiler_key, file_name) in &constraint_entries {
-            let list_path = base.join(file_name);
-            let Ok(text) = std::fs::read_to_string(&list_path) else {
+            let Some(text) = read(file_name) else {
                 continue;
             };
             let names = parse_no_return_names(&text);
@@ -118,16 +116,11 @@ impl GhidraNoReturnIndex {
         let mut hint_lists: HashMap<String, HashSet<String>> = HashMap::new();
 
         for subdir in &["symbols/win32", "symbols/win64"] {
-            let hints_dir = base.join(subdir);
-            let Ok(entries) = std::fs::read_dir(&hints_dir) else {
-                continue;
-            };
-            for entry in entries.flatten() {
-                let path = entry.path();
-                if path.extension().and_then(|e| e.to_str()) != Some("hints") {
+            for file in data.files_in(&format!("{BASE_DATA}/{subdir}")) {
+                if !file.file_name().ends_with(".hints") {
                     continue;
                 }
-                let Ok(text) = std::fs::read_to_string(&path) else {
+                let Ok(text) = file.read_to_string() else {
                     continue;
                 };
                 let (dll_name, names) = parse_hints_xml(&text);
@@ -466,18 +459,15 @@ mod tests {
         assert!(!names.contains(&"SomeOtherHint".to_string()));
     }
 
-    fn shipped_index() -> Option<GhidraNoReturnIndex> {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../utils/ghidra-data");
-        root.join("Ghidra/Features/Base/data/noReturnFunctionConstraints.xml")
-            .is_file()
-            .then(|| GhidraNoReturnIndex::load(&root))
+    fn shipped_index() -> GhidraNoReturnIndex {
+        GhidraNoReturnIndex::load(&GhidraData::Embedded)
     }
 
     #[test]
     fn a_pe_import_named_dll_bang_function_is_matched_by_its_function() {
         // The PE loader names an import `<DLL>!<Function>`; the lists hold the
         // bare function names, so the whole name never matched anything.
-        let Some(index) = shipped_index() else { return };
+        let index = shipped_index();
         for name in [
             "ExitProcess",
             "KERNEL32.dll!ExitProcess",
@@ -541,16 +531,10 @@ mod tests {
         assert_eq!(binary_format_to_ghidra_format("RAW"), None);
     }
 
-    /// Integration test against the committed `utils/ghidra-data` tree.
+    /// Integration test against the Ghidra data compiled into the binary.
     #[test]
     fn test_is_no_return_pe_exit_process_real_data() {
-        let root = crate::core::resource_roots::find_ghidra_data_root();
-        assert!(
-            root.exists(),
-            "{} is committed under utils/; a missing copy is a broken checkout",
-            root.display()
-        );
-        let idx = GhidraNoReturnIndex::load(&root);
+        let idx = GhidraNoReturnIndex::load(&GhidraData::Embedded);
         assert!(
             idx.is_no_return(GHIDRA_FORMAT_PE, None, None, "ExitProcess"),
             "ExitProcess must be no-return for PE"

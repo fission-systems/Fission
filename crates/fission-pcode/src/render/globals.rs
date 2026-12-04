@@ -154,6 +154,7 @@ fn recover_global_symbol_accesses_in_stmts(
                 recover_global_symbol_accesses_in_stmts(body, globals, aliases);
             }
             HirStmt::While { cond, body, .. } => {
+                forget_aliases_if_entered_by_label(body, aliases);
                 let mut loop_aliases = if aliases.is_empty() {
                     FxHashMap::default()
                 } else {
@@ -168,6 +169,7 @@ fn recover_global_symbol_accesses_in_stmts(
                 recover_global_symbol_accesses_in_stmts(body, globals, &mut loop_aliases);
             }
             HirStmt::DoWhile { body, cond, .. } => {
+                forget_aliases_if_entered_by_label(body, aliases);
                 let mut loop_aliases = if aliases.is_empty() {
                     FxHashMap::default()
                 } else {
@@ -188,6 +190,11 @@ fn recover_global_symbol_accesses_in_stmts(
                 ..
             } => {
                 recover_global_symbol_accesses_in_expr(expr, globals, aliases);
+                if cases.iter().any(|case| stmts_contain_label(&case.body))
+                    || stmts_contain_label(default)
+                {
+                    aliases.clear();
+                }
                 if aliases.is_empty() {
                     let mut case_aliases = FxHashMap::default();
                     for case in cases {
@@ -269,6 +276,10 @@ fn recover_global_symbol_accesses_in_stmts(
                         aliases,
                     );
                 }
+                if update.as_deref().is_some_and(stmt_contains_label) {
+                    aliases.clear();
+                }
+                forget_aliases_if_entered_by_label(body, aliases);
                 if aliases.is_empty() {
                     let mut loop_aliases = FxHashMap::default();
                     if let Some(cond) = cond {
@@ -306,12 +317,56 @@ fn recover_global_symbol_accesses_in_stmts(
                     aliases.retain(|name, _| !assigned.contains(name.as_str()));
                 }
             }
-            HirStmt::Return(None, _)
-            | HirStmt::Label(_)
-            | HirStmt::Goto(_)
-            | HirStmt::Break
-            | HirStmt::Continue => {}
+            // A goto can reach a label with any binding, so no alias made
+            // before the label holds after it.
+            HirStmt::Label(_) => aliases.clear(),
+            HirStmt::Return(None, _) | HirStmt::Goto(_) | HirStmt::Break | HirStmt::Continue => {}
         }
+    }
+}
+
+/// A goto into a loop or `switch` body skips the entry those constructs
+/// assume: it reaches the label with whatever bindings the goto had, the loop
+/// back edge carries them to the top of the body, and the exit carries them to
+/// the statements after the construct. Forget every alias before such a body.
+fn forget_aliases_if_entered_by_label(body: &[HirStmt], aliases: &mut FxHashMap<String, String>) {
+    if stmts_contain_label(body) {
+        aliases.clear();
+    }
+}
+
+fn stmts_contain_label(stmts: &[HirStmt]) -> bool {
+    stmts.iter().any(stmt_contains_label)
+}
+
+fn stmt_contains_label(stmt: &HirStmt) -> bool {
+    match stmt {
+        HirStmt::Label(_) => true,
+        HirStmt::Block(body) | HirStmt::While { body, .. } | HirStmt::DoWhile { body, .. } => {
+            stmts_contain_label(body)
+        }
+        HirStmt::If {
+            then_body,
+            else_body,
+            ..
+        } => stmts_contain_label(then_body) || stmts_contain_label(else_body),
+        HirStmt::For {
+            init, update, body, ..
+        } => {
+            init.as_deref().is_some_and(stmt_contains_label)
+                || update.as_deref().is_some_and(stmt_contains_label)
+                || stmts_contain_label(body)
+        }
+        HirStmt::Switch { cases, default, .. } => {
+            cases.iter().any(|case| stmts_contain_label(&case.body)) || stmts_contain_label(default)
+        }
+        HirStmt::Assign { .. }
+        | HirStmt::Expr(_, _)
+        | HirStmt::Return(_, _)
+        | HirStmt::VaStart { .. }
+        | HirStmt::Goto(_)
+        | HirStmt::Break
+        | HirStmt::Continue => false,
     }
 }
 

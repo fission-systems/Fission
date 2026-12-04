@@ -1624,7 +1624,7 @@ impl<'a> PreviewBuilder<'a> {
     /// vs `WindowsX64`. Confirmed via a real `x86_64-w64-mingw32-gcc`
     /// build (`movq %gs:0x60, %rax`) that SLEIGH lifts this exactly as
     /// `IntAdd(GS_OFFSET, const(0x60))` -- `FS_OFFSET`/`GS_OFFSET` are
-    /// real named registers in `utils/sleigh-specs/languages/x86/
+    /// real named registers in `crates/fission-sleigh/specs/languages/x86/
     /// ia.sinc`, both at register-space offset `0x110` (the applicable
     /// one selected by bitness at assemble time, so no separate 32-
     /// vs-64-bit branch is needed here).

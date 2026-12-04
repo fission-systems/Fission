@@ -1,7 +1,7 @@
 //! fission-fuzz is on the dynamic side of the workspace
 //! (docs/proposals/2026-12-04-fission-fuzz.md, "Boundaries"): it depends
 //! directly only on the emulator and the crates under it, and reaches no
-//! decompiler crate at all. The static side reaches it only through
+//! decompiler or static-analysis crate at all. The static side reaches it only through
 //! artifacts (a corpus directory, a report, a dictionary file).
 //!
 //! Read from the manifests, not from `cargo`: path dependencies in each
@@ -20,28 +20,23 @@ const DIRECT_ALLOWED: &[&str] = &[
     "fission-ttd",
 ];
 
-/// Static-side crates reached today only because fission-emulator depends on
-/// fission-static, for one function (`decode_context_for_address`, the
-/// ARM/Thumb decode context of an address). A ratchet: entries may be
-/// removed, never added.
-const KNOWN_STATIC_LEAK: &[&str] = &[
-    "fission-analysis-db",
-    "fission-cspec",
-    "fission-midend-core",
-    "fission-static",
-];
-
-/// The decompiler side. None of these may be reachable by any path.
+/// The decompiler and static-analysis side. None of these may be reachable
+/// by any path. (`fission-static`, `fission-midend-core` and
+/// `fission-analysis-db` were reached through fission-emulator until its
+/// decode-context rule moved into fission-loader.)
 const FORBIDDEN: &[&str] = &[
+    "fission-analysis-db",
     "fission-causal",
     "fission-cli",
     "fission-decompiler",
     "fission-dir",
+    "fission-midend-core",
     "fission-midend-normalize",
     "fission-midend-prehir",
     "fission-midend-structuring",
     "fission-pcode",
     "fission-quotient",
+    "fission-static",
 ];
 
 fn workspace_root() -> PathBuf {
@@ -116,7 +111,7 @@ fn fission_fuzz_names_only_dynamic_side_crates() {
 }
 
 #[test]
-fn fission_fuzz_reaches_no_decompiler_crate() {
+fn fission_fuzz_reaches_no_decompiler_or_static_crate() {
     let graph = workspace_graph();
     let reached = reachable(&graph, "fission-fuzz");
     let forbidden: Vec<_> = reached
@@ -124,31 +119,6 @@ fn fission_fuzz_reaches_no_decompiler_crate() {
         .filter(|d| FORBIDDEN.contains(&d.as_str()))
         .collect();
     assert!(forbidden.is_empty(), "fission-fuzz reaches {forbidden:?}");
-}
-
-/// The static-side crates it reaches all come through fission-emulator's
-/// dependency on fission-static, and are no more than the known list. When
-/// that dependency goes, this list empties and the test says to shrink it.
-#[test]
-fn the_static_side_crates_reached_are_only_the_known_leak() {
-    let graph = workspace_graph();
-    let reached = reachable(&graph, "fission-fuzz");
-    let mut without_static = graph.clone();
-    for deps in without_static.values_mut() {
-        deps.remove("fission-static");
-    }
-    let without = reachable(&without_static, "fission-fuzz");
-    let leak: BTreeSet<_> = reached.difference(&without).cloned().collect();
-    let known: BTreeSet<_> = KNOWN_STATIC_LEAK.iter().map(|s| s.to_string()).collect();
-    assert_eq!(
-        leak, known,
-        "the crates reached only through fission-static changed; \
-         update KNOWN_STATIC_LEAK only by removing entries"
-    );
-    assert!(
-        KNOWN_STATIC_LEAK.iter().all(|c| !without.contains(*c)),
-        "a known-leak crate is now reached another way"
-    );
 }
 
 #[test]

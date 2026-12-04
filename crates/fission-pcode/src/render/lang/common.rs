@@ -19,9 +19,8 @@ pub(crate) const OPAQUE_INDIRECT_CALL: &str = "__fission_callind_opaque";
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Callee {
     pub params: Vec<Scalar>,
-    /// The parameter types came from the checked-in API signature data
-    /// (`utils/signatures`, through `SIGNATURE_RESOURCES`), not from a call
-    /// site.
+    /// The parameter types came from API signature tables loaded through
+    /// `SIGNATURE_RESOURCES` from a resource bundle or embedded data.
     pub from_signature_data: bool,
     pub ret: Scalar,
     /// Called with a variable argument list: a known variadic runtime

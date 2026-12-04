@@ -1,0 +1,125 @@
+name: Try page
+
+# Builds the in-browser demo (web/try/ plus the fission-wasm module and the
+# sample binary) and, when another repository calls it, deploys it to that
+# repository's GitHub Pages site.
+#
+# This repository's own Pages site is docs.fission-systems.dev (gh-pages.yml),
+# and a repository has one site and one custom domain. try.fission-systems.dev
+# is therefore served by a separate repository whose workflow calls this one
+# (web/try/README.md has the caller and the setup), passing `deploy: true`.
+# On a pull request or a manual run the site is only built and smoke-tested.
+
+on:
+  workflow_call:
+    inputs:
+      ref:
+        description: Fission ref to build (branch, tag or SHA)
+        type: string
+        default: main
+      processors:
+        description: Processors whose SLEIGH files the module embeds (FISSION_WASM_PROCESSORS)
+        type: string
+        default: x86
+      deploy:
+        description: Deploy the site to the calling repository's Pages
+        type: boolean
+        default: false
+  workflow_dispatch:
+    inputs:
+      processors:
+        description: Processors whose SLEIGH files the module embeds (FISSION_WASM_PROCESSORS)
+        type: string
+        default: x86
+  pull_request:
+    paths:
+      - "web/try/**"
+      - ".github/workflows/try-pages.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build the try site
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    env:
+      CARGO_INCREMENTAL: "0"
+      WASI_SYSROOT_VERSION: "25.0"
+      WASI_SYSROOT_SHA256: d09c62c18efcddffe4b2fdd8c5830109cc8e36130cdbc9acdc0bd1b204c942bb
+      FISSION_WASM_PROCESSORS: ${{ inputs.processors || 'x86' }}
+      # A pull request checks the page against a quick build; the deployed
+      # module is the release build, which is smaller.
+      PROFILE: ${{ github.event_name == 'pull_request' && 'quick-release' || 'release' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          # Called from another repository, the default would be that one.
+          repository: fission-systems/Fission
+          ref: ${{ inputs.ref || github.ref }}
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+          targets: wasm32-wasip1
+      # zstd-sys compiles C for the target; the runner's clang has the wasm
+      # backend but no libc for it. Same pinned sysroot as ci.yml's wasm job.
+      - name: Install the WASI sysroot
+        shell: bash
+        run: |
+          set -euo pipefail
+          major="${WASI_SYSROOT_VERSION%%.*}"
+          archive="$RUNNER_TEMP/wasi-sysroot.tar.gz"
+          curl -sSfL -o "$archive" \
+            "https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-${major}/wasi-sysroot-${WASI_SYSROOT_VERSION}.tar.gz"
+          echo "${WASI_SYSROOT_SHA256}  ${archive}" | sha256sum -c -
+          tar -xzf "$archive" -C "$RUNNER_TEMP"
+          echo "CFLAGS_wasm32_wasip1=--sysroot=$RUNNER_TEMP/wasi-sysroot-${WASI_SYSROOT_VERSION}" >> "$GITHUB_ENV"
+      - name: Build fission-wasm
+        run: cargo build --locked --profile "$PROFILE" -p fission-wasm --target wasm32-wasip1
+      - name: Node smoke (no filesystem)
+        run: |
+          set -euo pipefail
+          node --version
+          node crates/fission-wasm/tests/node/smoke.mjs \
+            "target/wasm32-wasip1/$PROFILE/fission_wasm.wasm" \
+            crates/fission-dir/testdata/ground_truth_fixture.elf
+      - name: Assemble the site
+        run: |
+          set -euo pipefail
+          mkdir -p _site
+          node --test web/try/verdict.test.mjs
+          cp web/try/index.html web/try/app.js web/try/verdict.js web/try/worker.js web/try/wasi.js _site/
+          cp "target/wasm32-wasip1/$PROFILE/fission_wasm.wasm" _site/
+          cp crates/fission-dir/testdata/ground_truth_fixture.elf _site/sample.elf
+          touch _site/.nojekyll
+          {
+            echo "### Try site"
+            echo
+            echo "| File | Bytes |"
+            echo "|---|---|"
+            for f in _site/*; do echo "| $(basename "$f") | $(stat -c %s "$f") |"; done
+            echo
+            echo "fission_wasm.wasm gzip -9: $(gzip -9c _site/fission_wasm.wasm | wc -c) bytes"
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-pages-artifact@56afc609e74202658d3ffba0e8f6dda462b719fa # v3.0.1
+        with:
+          path: _site
+
+  # Only when a caller asks for it with `deploy: true` (the repository serving
+  # try.fission-systems.dev): Pages deploys to the calling repository's site.
+  # A pull request or a manual run here, or in a fork, has no `deploy` input
+  # and never deploys.
+  deploy:
+    name: Deploy to the calling repository's Pages
+    needs: build
+    if: inputs.deploy == true
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment: { name: github-pages, url: "${{ steps.d.outputs.page_url }}" }
+    steps:
+      - id: d
+        uses: actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e # v4.0.5

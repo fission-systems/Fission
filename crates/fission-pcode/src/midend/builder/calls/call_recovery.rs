@@ -1,3 +1,4 @@
+use super::state::CallArgumentMergePlan;
 use super::*;
 use fission_midend_core::ir::sanitize_c_identifier;
 
@@ -234,12 +235,16 @@ impl<'a> PreviewBuilder<'a> {
         true
     }
 
-    fn collect_unclobbered_reaching_defs(
+    /// The writes of `vn` that reach the call with no call clobbering it on
+    /// the way, and whether some path reaches the function's entry with no
+    /// write at all (the register's entry value reaches the call too). None
+    /// when a call clobbers it on some path, or the search gives up.
+    fn collect_reaching_writes(
         &self,
         vn: &Varnode,
         call_block_idx: usize,
         call_idx: usize,
-    ) -> Option<Vec<LoweringSite>> {
+    ) -> Option<(Vec<LoweringSite>, bool)> {
         const MAX_PREDECESSOR_BLOCKS: usize = 64;
         let call_block = self.pcode.blocks.get(call_block_idx)?;
         for (op_idx, op) in call_block
@@ -257,10 +262,13 @@ impl<'a> PreviewBuilder<'a> {
                 .as_ref()
                 .is_some_and(|out| Self::varnode_covers_or_aliases_register(out, vn))
             {
-                return Some(vec![LoweringSite {
-                    block_idx: call_block_idx,
-                    op_idx,
-                }]);
+                return Some((
+                    vec![LoweringSite {
+                        block_idx: call_block_idx,
+                        op_idx,
+                    }],
+                    false,
+                ));
             }
             if self.call_clobbers_register_varnode(vn, op) {
                 return None;
@@ -269,8 +277,9 @@ impl<'a> PreviewBuilder<'a> {
 
         let initial_preds = self.predecessors.get(call_block_idx)?;
         if initial_preds.is_empty() {
-            return None;
+            return Some((Vec::new(), true));
         }
+        let mut reaches_entry = false;
         let mut queue: std::collections::VecDeque<usize> = initial_preds.iter().copied().collect();
         let mut visited = HashSet::default();
         let mut reached_defs: Vec<LoweringSite> = Vec::new();
@@ -301,6 +310,16 @@ impl<'a> PreviewBuilder<'a> {
                         block_idx: pred_pcode_idx,
                         op_idx,
                     });
+                    // A write a same-block forward branch can skip (`cmovz
+                    // rdi, rax`) is not the last write on the path that
+                    // skips it: that path carries the write before it.
+                    // Stopping here lost `mov edi, msg` ahead of the cmov,
+                    // and a merge variable assigned only by the cmov and the
+                    // other paths was read unassigned when the cmov did not
+                    // fire.
+                    if self.op_is_inside_same_block_forward_cmov_body(pred_block, op_idx) {
+                        continue;
+                    }
                     defined = true;
                     break;
                 }
@@ -308,18 +327,62 @@ impl<'a> PreviewBuilder<'a> {
             if !defined {
                 let preds = self.predecessors.get(pred_idx)?;
                 if preds.is_empty() {
-                    return None;
+                    reaches_entry = true;
                 }
                 queue.extend(preds.iter().copied());
             }
         }
 
-        if reached_defs.is_empty() {
-            return None;
-        }
         reached_defs.sort_by_key(|site| (site.block_idx, site.op_idx));
         reached_defs.dedup_by_key(|site| (site.block_idx, site.op_idx));
-        Some(reached_defs)
+        Some((reached_defs, reaches_entry))
+    }
+
+    /// The writes of `vn` that reach the call, when every path to it ends at
+    /// one with no call clobbering the register on the way.
+    fn collect_unclobbered_reaching_defs(
+        &self,
+        vn: &Varnode,
+        call_block_idx: usize,
+        call_idx: usize,
+    ) -> Option<Vec<LoweringSite>> {
+        let (writes, reaches_entry) = self.collect_reaching_writes(vn, call_block_idx, call_idx)?;
+        (!reaches_entry && !writes.is_empty()).then_some(writes)
+    }
+
+    /// The parameter variable that holds `vn` at the call when its entry
+    /// value merges there with writes, every one of which was emitted under
+    /// that variable: `if (c) param_1 = 0;` ahead of `f(param_1)` (Thumb
+    /// `ittt lt; mov.lt r0, #0` before a tail call). The variable holds the
+    /// entry value until one of those writes, so it is the merge.
+    fn entry_merge_parameter_arg(
+        &self,
+        vn: &Varnode,
+        call_block_idx: usize,
+        call_idx: usize,
+    ) -> Option<PreHirExpr> {
+        let (writes, true) = self.collect_reaching_writes(vn, call_block_idx, call_idx)? else {
+            return None;
+        };
+        if writes.is_empty() {
+            return None;
+        }
+        let slot = self.abi_state().param_slot_for_varnode(vn)?;
+        let name = self.params.get(&slot)?.name.clone();
+        writes
+            .iter()
+            .all(|site| {
+                self.pcode
+                    .blocks
+                    .get(site.block_idx)
+                    .and_then(|block| block.ops.get(site.op_idx))
+                    .and_then(|op| {
+                        self.materialized_vns
+                            .get(&MaterializedVarnodeKey::new(op.output.as_ref()?, op))
+                    })
+                    == Some(&name)
+            })
+            .then_some(PreHirExpr::Var(name))
     }
 
     pub(in crate::midend::builder) fn recover_unclobbered_predecessor_arg(
@@ -328,9 +391,15 @@ impl<'a> PreviewBuilder<'a> {
         call_block_idx: usize,
         call_idx: usize,
     ) -> Option<PreHirExpr> {
+        if let Some(expr) = self.entry_merge_parameter_arg(vn, call_block_idx, call_idx) {
+            return Some(expr);
+        }
         let reached_defs = self.collect_unclobbered_reaching_defs(vn, call_block_idx, call_idx)?;
         if let Some(expr) = self.ssa_emitted_read(vn) {
             return Some(self.normalize_recovered_call_arg(expr));
+        }
+        if let Some(name) = self.promise_call_argument_merge(&reached_defs) {
+            return Some(PreHirExpr::Var(name));
         }
 
         let mut shared_name: Option<String> = None;
@@ -441,6 +510,13 @@ impl<'a> PreviewBuilder<'a> {
             // (`target3(17, ...)` for a three-way merge whose only named
             // write is 17). A name no reaching write owns -- a stack slot or
             // join variable the merge itself is stored in -- is the merge.
+            //
+            // A write is looked up by the varnode it writes: `vn` is the slot
+            // in the canonical register space, the lifted write is in the
+            // lifter's (and may be a narrower view), and a name filed under
+            // one is not found under the other -- every write then looked
+            // unnamed, and a variable only the first path assigns was taken
+            // for the merge (`release(5)` for writes of 5 and 7).
             let owners = reached_defs
                 .iter()
                 .map(|&site| {
@@ -448,14 +524,33 @@ impl<'a> PreviewBuilder<'a> {
                         .blocks
                         .get(site.block_idx)
                         .and_then(|block| block.ops.get(site.op_idx))
-                        .and_then(|op| self.name_emitted_for_definition(vn, site, op))
+                        .and_then(|op| {
+                            self.name_emitted_for_definition(
+                                op.output.as_ref().unwrap_or(vn),
+                                site,
+                                op,
+                            )
+                        })
                 })
                 .collect::<Vec<_>>();
             let named_by_some_paths_only = matches!(bare, PreHirExpr::Var(var)
                 if owners.iter().any(|owner| matches!(owner, Some(PreHirExpr::Var(name)) if name == var))
                     && owners.iter().any(|owner| !matches!(owner, Some(PreHirExpr::Var(name)) if name == var)));
-            let rejected =
-                reads_entry_value || path_values.contains(&expr) || named_by_some_paths_only;
+            // A read rebuilt from the CFG's shape (a select over the arms of
+            // a diamond) takes each arm's last write for that arm's value,
+            // which a write a same-block forward branch can skip (a cmov) is
+            // not; only a variable every reaching write is emitted under
+            // spells such a merge.
+            let conditional_write = !matches!(bare, PreHirExpr::Var(_))
+                && reached_defs.iter().any(|site| {
+                    self.pcode.blocks.get(site.block_idx).is_some_and(|block| {
+                        self.op_is_inside_same_block_forward_cmov_body(block, site.op_idx)
+                    })
+                });
+            let rejected = reads_entry_value
+                || path_values.contains(&expr)
+                || named_by_some_paths_only
+                || conditional_write;
             self.debug_call_recovery(&format!(
                 "join_arg named_by_some_paths_only={named_by_some_paths_only}"
             ));
@@ -482,6 +577,351 @@ impl<'a> PreviewBuilder<'a> {
             .map(|expr| self.normalize_recovered_call_arg(expr))
     }
 
+    /// Group the writes that reach an exact call's argument register
+    /// together with other writes, so that each group is emitted under one
+    /// variable (see [`CallArgumentMergePlan`]).
+    ///
+    /// Invariant: a call whose callee is proven to read a register slot reads
+    /// it however many writes reach it. One write is that write's value. For
+    /// several, the register's value at the call is whichever ran last, and
+    /// no single write's expression is it; dropping the slot instead printed
+    /// `__gconv_release_shlib()` for a callee that reads `rdi`, after
+    /// `mov rdi, [rdi]` on one path and `call *rax; mov rdi, [rbx]` on the
+    /// other.
+    ///
+    /// One variable written at every member of a group is the register at
+    /// the call: the writes that reach the call are the last writes of the
+    /// register on their paths (no call or other write of it in between,
+    /// which `collect_unclobbered_reaching_defs` proves), so the last write
+    /// of the variable before the call is the last write of the register.
+    /// Groups that share a write share a variable, which keeps that true at
+    /// each of their calls.
+    ///
+    /// Left out: writes of a different width than the slot (a partial write
+    /// leaves the rest of the register, which the variable would not hold),
+    /// writes that are one value on every path (a constant the existing
+    /// recovery prints as itself), and the conditional overwrite the existing
+    /// recovery prints as a select.
+    pub(in crate::midend::builder) fn plan_exact_call_argument_merges(&mut self) {
+        self.call_argument_merges = CallArgumentMergePlan::default();
+        if !self.virtual_block_map.is_empty() {
+            if super::super::debug::preview_builder_diag_enabled() {
+                eprintln!("[DIAG] call-arg merge plan: skipped, virtual blocks");
+            }
+            return;
+        }
+        let pcode = self.pcode;
+        let param_slots = self.abi_state().effective_param_reg_slots();
+        let mut groups: Vec<Vec<LoweringSite>> = Vec::new();
+        for (block_idx, block) in pcode.blocks.iter().enumerate() {
+            if block.index as usize != block_idx {
+                continue;
+            }
+            for (call_idx, op) in block.ops.iter().enumerate() {
+                if !matches!(
+                    op.opcode,
+                    PcodeOpcode::Call | PcodeOpcode::CallInd | PcodeOpcode::Branch
+                ) {
+                    continue;
+                }
+                let Some(exact) =
+                    self.exact_call_integer_register_slots(block, call_idx, param_slots.len())
+                else {
+                    continue;
+                };
+                for &slot in &exact.slots {
+                    let (offset, size) = param_slots[slot];
+                    let vn = Varnode {
+                        space_id: REGISTER_SPACE_ID,
+                        offset,
+                        size,
+                        is_constant: false,
+                        constant_val: 0,
+                    };
+                    let defs = self.collect_unclobbered_reaching_defs(&vn, block_idx, call_idx);
+                    let planned = defs.as_ref().is_some_and(|defs| {
+                        defs.len() >= 2
+                            && self.reaching_writes_need_a_merge_variable(&vn, defs, block_idx)
+                    });
+                    if super::super::debug::preview_builder_diag_enabled() {
+                        eprintln!(
+                            "[DIAG] call-arg merge plan: call=0x{:x} slot={} defs={:?} planned={}",
+                            op.address,
+                            slot,
+                            defs.as_ref().map(|defs| defs
+                                .iter()
+                                .map(|site| (site.block_idx, site.op_idx))
+                                .collect::<Vec<_>>()),
+                            planned
+                        );
+                    }
+                    if let Some(defs) = defs.filter(|_| planned) {
+                        groups.push(defs);
+                    }
+                }
+            }
+        }
+        // Groups sharing a write become one group.
+        let mut group_of: HashMap<(usize, usize), usize> = HashMap::default();
+        for (id, defs) in groups.iter().enumerate() {
+            let joined: Vec<usize> = defs
+                .iter()
+                .filter_map(|site| group_of.get(&(site.block_idx, site.op_idx)).copied())
+                .collect();
+            let target = joined.iter().copied().min().unwrap_or(id);
+            for site in defs {
+                group_of.insert((site.block_idx, site.op_idx), target);
+            }
+            if !joined.is_empty() {
+                for group in group_of.values_mut() {
+                    if joined.contains(group) {
+                        *group = target;
+                    }
+                }
+            }
+        }
+        self.call_argument_merges.groups = group_of;
+    }
+
+    /// Whether the writes reaching a call in `vn` carry a value no single
+    /// one of them spells, and none of the existing spellings applies.
+    fn reaching_writes_need_a_merge_variable(
+        &self,
+        vn: &Varnode,
+        defs: &[LoweringSite],
+        call_block_idx: usize,
+    ) -> bool {
+        let mut constant: Option<Option<i64>> = None;
+        for site in defs {
+            let Some(op) = self
+                .pcode
+                .blocks
+                .get(site.block_idx)
+                .and_then(|block| block.ops.get(site.op_idx))
+            else {
+                return false;
+            };
+            let Some(output) = op.output.as_ref() else {
+                return false;
+            };
+            // Compare the register, not the space: the slot is named in the
+            // canonical register space and the lifted write in the lifter's.
+            // A storage the SSA emission plan names already carries every
+            // write reaching a merge under one name.
+            if !is_register_varnode(output)
+                || output.offset != vn.offset
+                || output.size != vn.size
+                || self.ssa_emission_owns(output)
+                || matches!(
+                    op.opcode,
+                    PcodeOpcode::Call | PcodeOpcode::CallInd | PcodeOpcode::CallOther
+                )
+            {
+                return false;
+            }
+            let value = (op.opcode == PcodeOpcode::Copy)
+                .then(|| op.inputs.first())
+                .flatten()
+                .filter(|input| input.is_constant)
+                .map(|input| input.constant_val);
+            constant = match constant {
+                None => Some(value),
+                Some(previous) if previous == value => Some(previous),
+                Some(_) => Some(None),
+            };
+        }
+        !matches!(constant, Some(Some(_)))
+            && self
+                .conditional_overwrite_shapes(defs, call_block_idx)
+                .is_empty()
+    }
+
+    /// The variable the write at `(block_idx, op_idx)` is emitted under, when
+    /// it is planned into a call argument merge; whichever of the group's
+    /// writes or calls asks first names it.
+    pub(in crate::midend::builder) fn call_argument_merge_name(
+        &mut self,
+        block_idx: usize,
+        op_idx: usize,
+        output: &Varnode,
+    ) -> Option<String> {
+        let group = *self.call_argument_merges.groups.get(&(block_idx, op_idx))?;
+        if let Some(name) = self.call_argument_merges.names.get(&group) {
+            return Some(name.clone());
+        }
+        let ty = type_from_size(output.size, false);
+        let name = self.next_unused_temp_binding_name(&ty);
+        if is_register_space_id(output.space_id) {
+            record_register_origin(&name, output.offset, output.size);
+        }
+        self.temps.insert(
+            name.clone(),
+            PreHirBinding {
+                name: name.clone(),
+                ty,
+                surface_type_name: None,
+                origin: Some(NirBindingOrigin::TempPreserved),
+                initializer: None,
+            },
+        );
+        self.call_argument_merges.names.insert(group, name.clone());
+        Some(name)
+    }
+
+    /// The copy into its merge group's variable that a planned write needs
+    /// when it is emitted under another name -- a loop-carried update or a
+    /// select half keeps the name its own rule gives it, and the group's
+    /// variable is assigned its value right after, where the register is.
+    pub(in crate::midend::builder) fn call_argument_merge_copy(
+        &mut self,
+        block_idx: usize,
+        op_idx: usize,
+        output: &Varnode,
+        emitted_as: &str,
+    ) -> Option<PreHirStmt> {
+        let name = self.call_argument_merge_name(block_idx, op_idx, output)?;
+        if name == emitted_as {
+            return None;
+        }
+        self.call_argument_merges.copied.insert((block_idx, op_idx));
+        Some(PreHirStmt::Assign {
+            origin: Default::default(),
+            lhs: PreHirLValue::Var(name),
+            rhs: PreHirExpr::Var(emitted_as.to_string()),
+        })
+    }
+
+    /// The variable of the merge group every one of `reached_defs` belongs
+    /// to, promised to the call that reads it: each write of the group must
+    /// be emitted under it, which is checked once the body is lowered.
+    fn promise_call_argument_merge(&mut self, reached_defs: &[LoweringSite]) -> Option<String> {
+        if !self.call_argument_merges.promises_allowed || reached_defs.len() < 2 {
+            return None;
+        }
+        let mut groups = reached_defs.iter().map(|site| {
+            self.call_argument_merges
+                .groups
+                .get(&(site.block_idx, site.op_idx))
+                .copied()
+        });
+        let group = groups.next()??;
+        if !groups.all(|other| other == Some(group)) {
+            return None;
+        }
+        let first = reached_defs[0];
+        let output = self
+            .pcode
+            .blocks
+            .get(first.block_idx)?
+            .ops
+            .get(first.op_idx)?
+            .output
+            .clone()?;
+        let name = self.call_argument_merge_name(first.block_idx, first.op_idx, &output)?;
+        self.call_argument_merges.promised.insert(group);
+        Some(name)
+    }
+
+    /// Promised groups with a write that was not emitted under the group's
+    /// variable: a call reads that variable on a path where it was never
+    /// assigned the register's value.
+    fn broken_call_argument_promises(&self) -> std::collections::BTreeSet<usize> {
+        let plan = &self.call_argument_merges;
+        plan.promised
+            .iter()
+            .copied()
+            .filter(|group| {
+                let name = plan.names.get(group);
+                plan.groups
+                    .iter()
+                    .filter(|(_, member)| *member == group)
+                    .any(|(&(block_idx, op_idx), _)| {
+                        let Some(op) = self
+                            .pcode
+                            .blocks
+                            .get(block_idx)
+                            .and_then(|block| block.ops.get(op_idx))
+                        else {
+                            return true;
+                        };
+                        let Some(output) = op.output.as_ref() else {
+                            return true;
+                        };
+                        self.materialized_vns
+                            .get(&MaterializedVarnodeKey::new(output, op))
+                            != name
+                            && !plan.copied.contains(&(block_idx, op_idx))
+                    })
+            })
+            .collect()
+    }
+
+    /// Lower the function body so that every call reading a merge group's
+    /// variable sees it assigned on every path.
+    ///
+    /// Each attempt lowers from the state before lowering. A promise one
+    /// attempt breaks -- a write of the group emitted under another name, or
+    /// not at all -- drops that group from the plan for the next, whose calls
+    /// then take the recovery's other answers. After a few attempts the body
+    /// is lowered once more with no promises at all, which has none to break.
+    pub(in crate::midend::builder) fn lower_body_keeping_call_argument_promises(
+        &mut self,
+    ) -> Result<Vec<PreHirStmt>, MlilPreviewError> {
+        const PROMISING_ATTEMPTS: usize = 3;
+        if self.call_argument_merges.groups.is_empty() {
+            return self.lower_function_body();
+        }
+        let checkpoint = self.clone();
+        let mut dropped = std::collections::BTreeSet::new();
+        for attempt in 0..PROMISING_ATTEMPTS {
+            if attempt > 0 {
+                *self = checkpoint.clone();
+                self.call_argument_merges
+                    .groups
+                    .retain(|_, group| !dropped.contains(group));
+            }
+            let lowered = super::super::with_isolated_register_origins(|| {
+                let body = self.lower_function_body()?;
+                let broken = self.broken_call_argument_promises();
+                if broken.is_empty() {
+                    return Ok(Some(body));
+                }
+                if super::super::debug::preview_builder_diag_enabled() {
+                    let plan = &self.call_argument_merges;
+                    let named = |site: &(usize, usize)| {
+                        let op = &self.pcode.blocks[site.0].ops[site.1];
+                        op.output.as_ref().and_then(|output| {
+                            self.materialized_vns
+                                .get(&MaterializedVarnodeKey::new(output, op))
+                                .cloned()
+                        })
+                    };
+                    let members = plan
+                        .groups
+                        .iter()
+                        .filter(|(_, group)| broken.contains(group))
+                        .map(|(site, group)| (*group, *site, plan.names.get(group), named(site)))
+                        .collect::<Vec<_>>();
+                    eprintln!(
+                        "[DIAG] call-arg merge plan: attempt={attempt} broken (group, site, \
+                         variable, emitted as)={members:?}"
+                    );
+                }
+                dropped.extend(broken);
+                Ok(None)
+            })?;
+            if let Some(body) = lowered {
+                return Ok(body);
+            }
+        }
+        *self = checkpoint;
+        self.call_argument_merges
+            .groups
+            .retain(|_, group| !dropped.contains(group));
+        self.call_argument_merges.promises_allowed = false;
+        self.lower_function_body()
+    }
+
     /// Whether more than one write reaches the call with `vn` intact: the
     /// argument is then a merge, and any single write's value is the value on
     /// its own paths only.
@@ -493,6 +933,55 @@ impl<'a> PreviewBuilder<'a> {
     ) -> bool {
         self.collect_unclobbered_reaching_defs(vn, call_block_idx, call_idx)
             .is_some_and(|defs| defs.len() > 1)
+    }
+
+    /// The `(branch write, arm write)` pairs for which two writes reaching a
+    /// call have the shape of a conditional overwrite: one write in the
+    /// branch block before its conditional branch, the other in the arm that
+    /// branch enters, the arm entered only from the branch and leaving only
+    /// to the call's block, which the branch's other edge also reaches.
+    fn conditional_overwrite_shapes(
+        &self,
+        reached_defs: &[LoweringSite],
+        call_block_idx: usize,
+    ) -> Vec<(LoweringSite, LoweringSite)> {
+        let [first, second] = reached_defs else {
+            return Vec::new();
+        };
+        let original_count = self.pcode.blocks.len();
+        if first.block_idx >= original_count
+            || second.block_idx >= original_count
+            || call_block_idx >= original_count
+            || !self.virtual_block_map.is_empty()
+        {
+            return Vec::new();
+        }
+        [(*first, *second), (*second, *first)]
+            .into_iter()
+            .filter(|&(branch_def, arm_def)| {
+                let branch_idx = branch_def.block_idx;
+                let arm_idx = arm_def.block_idx;
+                let Some(branch_succs) = self.successors.get(branch_idx) else {
+                    return false;
+                };
+                if branch_succs.len() != 2
+                    || !branch_succs.contains(&arm_idx)
+                    || !branch_succs.contains(&call_block_idx)
+                    || self.predecessors.get(arm_idx).map(Vec::as_slice) != Some(&[branch_idx])
+                    || self.successors.get(arm_idx).map(Vec::as_slice) != Some(&[call_block_idx])
+                {
+                    return false;
+                }
+                let branch_block = &self.pcode.blocks[branch_idx];
+                self.block_terminator_index(branch_block)
+                    .and_then(|term_idx| Some((term_idx, branch_block.ops.get(term_idx)?)))
+                    .is_some_and(|(term_idx, term_op)| {
+                        term_op.opcode == PcodeOpcode::CBranch
+                            && term_op.inputs.len() >= 2
+                            && branch_def.op_idx < term_idx
+                    })
+            })
+            .collect()
     }
 
     /// The merged argument of a conditional overwrite -- `x = a; if (c)
@@ -509,38 +998,10 @@ impl<'a> PreviewBuilder<'a> {
         reached_defs: &[LoweringSite],
         call_block_idx: usize,
     ) -> Option<PreHirExpr> {
-        let [first, second] = reached_defs else {
-            return None;
-        };
-        let original_count = self.pcode.blocks.len();
-        if first.block_idx >= original_count
-            || second.block_idx >= original_count
-            || call_block_idx >= original_count
-            || !self.virtual_block_map.is_empty()
+        for (branch_def, arm_def) in self.conditional_overwrite_shapes(reached_defs, call_block_idx)
         {
-            return None;
-        }
-        for (branch_def, arm_def) in [(*first, *second), (*second, *first)] {
             let branch_idx = branch_def.block_idx;
             let arm_idx = arm_def.block_idx;
-            let branch_succs = self.successors.get(branch_idx)?;
-            if branch_succs.len() != 2
-                || !branch_succs.contains(&arm_idx)
-                || !branch_succs.contains(&call_block_idx)
-                || self.predecessors.get(arm_idx).map(Vec::as_slice) != Some(&[branch_idx])
-                || self.successors.get(arm_idx).map(Vec::as_slice) != Some(&[call_block_idx])
-            {
-                continue;
-            }
-            let branch_block = self.pcode.blocks.get(branch_idx)?.clone();
-            let term_idx = self.block_terminator_index(&branch_block)?;
-            let term_op = branch_block.ops.get(term_idx)?.clone();
-            if term_op.opcode != PcodeOpcode::CBranch
-                || term_op.inputs.len() < 2
-                || branch_def.op_idx >= term_idx
-            {
-                continue;
-            }
             // The branch's own recovered condition, as the printed `if` uses
             // it: lowering the raw flag operand instead made every flag the
             // condition reads a live variable (`cf = ...; zf = ...;`).
@@ -737,7 +1198,17 @@ impl<'a> PreviewBuilder<'a> {
         // args at [esp]/[esp+4] then pushes retaddr. Push-style reverse scan
         // would see only the [esp] store and stop before [esp+4].
         let mut out = self.recover_x86_32_esp_staged_args_from_block(block, call_idx)?;
+        // A declared arity says how many slots the call reads. Where the
+        // scans here come up short of them, read the slots by their place
+        // relative to the stack pointer at the call instead.
+        let declared = self.x86_32_declared_stack_arg_stores(block, call_idx);
         if !out.is_empty() {
+            if let Some(stores) = declared.filter(|stores| stores.len() > out.len()) {
+                let lowered = self.lower_x86_32_stack_arg_stores(block, &stores, call_idx)?;
+                if lowered.len() > out.len() {
+                    out = lowered;
+                }
+            }
             self.debug_call_recovery(&format!("x86_32_stack_args={}", out.len()));
             return Ok(out);
         }
@@ -769,6 +1240,17 @@ impl<'a> PreviewBuilder<'a> {
             if self.x86_32_stack_push_update(prev) {
                 continue;
             }
+            // Any other move of `esp` (`sub esp, 0x20`, `and esp, -16`, a
+            // `pop`, a caller's `add esp, k`) means a push before it is not at
+            // the slot this scan would give it. `push ebx; and esp, -16; sub
+            // esp, 0x20; call __main` printed `__main(ebx)`.
+            if prev
+                .output
+                .as_ref()
+                .is_some_and(|output| self.is_x86_32_esp(output))
+            {
+                break;
+            }
             if current_push_address.is_some_and(|address| address == prev.address) {
                 continue;
             }
@@ -797,9 +1279,502 @@ impl<'a> PreviewBuilder<'a> {
             // (gcc-m32 -O2 apply_binop) rewrite the frame's param slots in place.
             out = self.recover_x86_32_frame_restaged_args_from_block(block, call_idx)?;
         }
+        if let Some(stores) = declared.filter(|stores| stores.len() > out.len()) {
+            let lowered = self.lower_x86_32_stack_arg_stores(block, &stores, call_idx)?;
+            if lowered.len() > out.len() {
+                out = lowered;
+            }
+        }
 
         self.debug_call_recovery(&format!("x86_32_stack_args={}", out.len()));
         Ok(out)
+    }
+
+    /// The stack arguments of a call whose argument area has a known size,
+    /// each read from the slot the call actually sees.
+    ///
+    /// The scans above place a store by its displacement from the stack
+    /// pointer *at the store*. Every `push` writes `[esp]` after moving
+    /// `esp`, so two pushes land on the same apparent slot: `push name; mov
+    /// ecx, [h]; push ecx; call [GetProcAddress]` kept only `ecx`, and the
+    /// procedure name -- which the machine does pass -- vanished from
+    /// `GetProcAddress(h)`. Here the walk back from the call keeps the
+    /// distance between the stack pointer at each op and at the call, so a
+    /// store to `[esp + k]` fills argument slot `(depth + k) / 4`, whatever
+    /// mix of pushes, staged `mov [esp + k]` stores and unrelated
+    /// instructions sits between.
+    ///
+    /// The walk stops at an earlier call. Crossing one needs the stack that
+    /// call consumed: a callee that pops its own arguments (`ret n`) moves the
+    /// stack pointer by an amount no op here shows, and an `add esp, k` after
+    /// it may release less than that call read (`add esp, 0xc` after five
+    /// pushes) or belong to an earlier call (a deferred cleanup). Either way
+    /// the slots past the walk would be that call's own arguments -- which
+    /// it may have overwritten -- read as this call's. Nothing typed says how
+    /// much a 32-bit call consumes (the frame-offset table fails closed there
+    /// for the same reason), so arguments pushed before an earlier call are
+    /// left out rather than guessed.
+    ///
+    /// The size of the area comes from the callee's declared exact arity or,
+    /// without one, from the caller's own cleanup: `push b; push a; call f;
+    /// add esp, 8` releases the two slots `f` read. That count is taken only
+    /// when pushes in this walk wrote every one of those slots, and it is an
+    /// upper bound: the cleanup may include alignment padding, trimmed as far
+    /// as the callee's summary and a pushed entry value show it. A frame that
+    /// stages arguments with `mov [esp + k]` and releases itself with one
+    /// `add esp, 0x1c` after its last call also adds to `esp` there, and its
+    /// locals are no arguments.
+    ///
+    /// Returns the stores that write the leading argument slots, in argument
+    /// order, or `None` when the area has no known size or its slots cannot
+    /// be read as one pointer-sized value each (a wider or narrower store
+    /// into it). Nothing is lowered here, so a caller that keeps another
+    /// recovery pays no binding side effects for this one.
+    fn x86_32_declared_stack_arg_stores(
+        &mut self,
+        block: &crate::pcode::PcodeBasicBlock,
+        call_idx: usize,
+    ) -> Option<Vec<usize>> {
+        let call = block.ops.get(call_idx)?;
+        if !matches!(call.opcode, PcodeOpcode::Call | PcodeOpcode::CallInd) {
+            return None;
+        }
+        const MAX_STACK_ARGS: usize = 32;
+        let ptr_size = i64::from(self.options.pointer_size);
+        if ptr_size <= 0 {
+            return None;
+        }
+        let summary = self.exact_call_prototype_summary(call);
+        // A parameter wider than one slot (`__int64`, `double`, a by-value
+        // struct) moves every later parameter past slot `i`, and its own
+        // value spans two stores: neither fits a one-slot-per-parameter read.
+        if summary.is_some_and(|summary| summary.param_exceeds_stack_slot.contains(&true)) {
+            return None;
+        }
+        let declared = summary
+            .and_then(|summary| summary.locked_exact_arity)
+            .filter(|&arity| arity > 0);
+        let (arity, pushes_only) = match declared {
+            Some(arity) => (arity, false),
+            None => {
+                let released = self.x86_32_caller_cleanup_after(block, call_idx)?;
+                if released % ptr_size != 0 {
+                    return None;
+                }
+                (usize::try_from(released / ptr_size).ok()?, true)
+            }
+        };
+        if arity == 0 || arity > MAX_STACK_ARGS {
+            return None;
+        }
+        let area = ptr_size.saturating_mul(arity as i64);
+        // Argument slot -> (store op, whether a push wrote it).
+        let mut recovered = std::collections::BTreeMap::<usize, (usize, bool)>::new();
+        // Ops of a call instruction itself (its return-address push) do not
+        // move the stack pointer the callee's arguments are measured from.
+        let skipped_instruction = call.address;
+        // Stack pointer at the op being visited minus stack pointer at the call.
+        let mut depth: i64 = 0;
+        for prev_idx in (0..call_idx.min(block.ops.len())).rev() {
+            if recovered.len() >= arity {
+                break;
+            }
+            let prev = &block.ops[prev_idx];
+            if prev.address == skipped_instruction {
+                continue;
+            }
+            if prev.opcode.is_control_flow() {
+                break;
+            }
+            if prev
+                .output
+                .as_ref()
+                .is_some_and(|output| self.is_x86_32_esp(output))
+            {
+                let Some(delta) = self.x86_32_esp_constant_adjustment(prev) else {
+                    break;
+                };
+                // Walking backwards: before `esp -= c` the stack pointer was
+                // `c` higher.
+                depth = depth.saturating_sub(delta);
+                continue;
+            }
+            if prev.opcode != PcodeOpcode::Store || prev.inputs.len() < 3 {
+                continue;
+            }
+            let Some(displacement) = self.x86_32_esp_relative_store_displacement(block, prev_idx)
+            else {
+                continue;
+            };
+            let slot_offset = depth.saturating_add(displacement);
+            let value = prev.inputs.last().expect("store rhs");
+            let width = i64::from(value.size);
+            if slot_offset >= area || slot_offset.saturating_add(width) <= 0 {
+                continue;
+            }
+            if width != ptr_size || slot_offset % ptr_size != 0 {
+                return None;
+            }
+            // Walking backwards, the first store seen for a slot is the last
+            // one executed: the value the call reads.
+            let is_push = self.x86_32_store_is_push(block, prev_idx);
+            recovered
+                .entry((slot_offset / ptr_size) as usize)
+                .or_insert((prev_idx, is_push));
+        }
+        if pushes_only && !(0..arity).all(|index| recovered.get(&index).is_some_and(|slot| slot.1))
+        {
+            return None;
+        }
+        let mut stores = (0..arity)
+            .map_while(|index| recovered.get(&index).map(|slot| slot.0))
+            .collect::<Vec<_>>();
+        if pushes_only {
+            // The cleanup also releases alignment padding, which a compiler may
+            // write with a push (`push esi` in place of `sub esp, 4`). A
+            // trailing push of a callee-saved register the function never
+            // writes stores the caller's own value, which no C argument can
+            // name. (A summary's `max_arity` is no ceiling here: a summary
+            // that is not locked is a lower bound or a hint.)
+            while let Some(&last) = stores.last() {
+                let store = &block.ops[last];
+                let site = LoweringSite {
+                    block_idx: block.index as usize,
+                    op_idx: last,
+                };
+                // Every slot here is a proven push, so only the value is in
+                // question: a callee-saved register still holding the
+                // caller's value is not one C source can pass.
+                let padding = self.with_lowering_site(site, |this| {
+                    store
+                        .inputs
+                        .last()
+                        .and_then(|saved| this.entry_register_origin(saved))
+                        .is_some_and(|origin| {
+                            this.is_callee_saved_register_varnode(&origin)
+                                && !this.register_written_in_function(&origin)
+                        })
+                });
+                if !padding {
+                    break;
+                }
+                stores.pop();
+            }
+        }
+        Some(stores)
+    }
+
+    /// The names of the registers the value stored at `store_idx` is read
+    /// from -- directly, or by the instruction that computed it -- that an
+    /// op before `call_idx` writes again.
+    fn x86_32_store_registers_rewritten_before(
+        &self,
+        block: &crate::pcode::PcodeBasicBlock,
+        store_idx: usize,
+        call_idx: usize,
+    ) -> Vec<String> {
+        let Some(store) = block.ops.get(store_idx) else {
+            return Vec::new();
+        };
+        let Some(value) = store.inputs.last() else {
+            return Vec::new();
+        };
+        let instruction = &block.ops[..store_idx];
+        let mut pending = vec![value.clone()];
+        let mut registers = Vec::new();
+        while let Some(vn) = pending.pop() {
+            if is_register_varnode(&vn) {
+                if !self.is_x86_32_esp(&vn) {
+                    registers.push(vn);
+                }
+                continue;
+            }
+            if vn.is_constant {
+                continue;
+            }
+            // Temporaries this instruction computed: follow their inputs.
+            if let Some(def) = instruction
+                .iter()
+                .rev()
+                .take_while(|op| op.address == store.address)
+                .find(|op| op.output.as_ref() == Some(&vn))
+            {
+                pending.extend(
+                    def.inputs
+                        .iter()
+                        .filter(|input| !input.is_constant)
+                        .cloned(),
+                );
+            }
+        }
+        let rewritten = |register: &Varnode| {
+            block
+                .ops
+                .iter()
+                .take(call_idx)
+                .skip(store_idx + 1)
+                .filter_map(|op| op.output.as_ref())
+                .any(|output| {
+                    output.space_id == register.space_id
+                        && output.offset < register.offset + u64::from(register.size)
+                        && register.offset < output.offset + u64::from(output.size)
+                })
+        };
+        registers
+            .iter()
+            .filter(|register| rewritten(register))
+            .filter_map(|register| {
+                self.register_namer()
+                    .hw_name_at(register.offset, register.size)
+            })
+            .collect()
+    }
+
+    /// Whether the value stored at `store_idx` was computed, within this
+    /// block, from `esp` -- an address off it, or a load through one -- at a
+    /// point where `esp` differs from its value at the call at `call_idx`.
+    /// The call instruction's own return-address push does not count.
+    ///
+    /// Stack accesses are named as if `esp` stood still within a block, so
+    /// after a push `[esp+0x30]` names the slot four bytes off: `push
+    /// [esp+0x30]; mov ebx, [esp+0x30]; push ebx` printed one parameter for
+    /// two different slots. Such values are left to the scans that do not
+    /// pass over pushes.
+    fn x86_32_value_reads_esp_moved_before(
+        &self,
+        block: &crate::pcode::PcodeBasicBlock,
+        store_idx: usize,
+        call_idx: usize,
+    ) -> bool {
+        const MAX_DEFS: usize = 16;
+        let call_address = block.ops.get(call_idx).map(|call| call.address);
+        let esp_moves_after = |reader_idx: usize| {
+            block
+                .ops
+                .iter()
+                .take(call_idx)
+                .skip(reader_idx + 1)
+                .filter(|op| Some(op.address) != call_address)
+                .filter_map(|op| op.output.as_ref())
+                .any(|output| self.is_x86_32_esp(output))
+        };
+        let Some(value) = block.ops.get(store_idx).and_then(|op| op.inputs.last()) else {
+            return false;
+        };
+        // (varnode, index of the op that reads it)
+        let mut pending = vec![(value.clone(), store_idx)];
+        let mut visited = 0;
+        while let Some((vn, reader_idx)) = pending.pop() {
+            if vn.is_constant {
+                continue;
+            }
+            if self.is_x86_32_esp(&vn) {
+                if esp_moves_after(reader_idx) {
+                    return true;
+                }
+                continue;
+            }
+            // The frame pointer is set once from `esp` (`mov ebp, esp`) and
+            // stays put; what is computed from it is a frame address the
+            // builder names (`&local_14`), whatever `esp` does later.
+            if self.is_x86_32_frame_pointer(&vn) {
+                continue;
+            }
+            visited += 1;
+            if visited > MAX_DEFS {
+                return false;
+            }
+            // A call in between defines the result registers without saying
+            // so in p-code: what an earlier op wrote there is gone.
+            let Some((def_idx, def)) = block.ops[..reader_idx]
+                .iter()
+                .enumerate()
+                .rev()
+                .take_while(|(_, op)| {
+                    !matches!(op.opcode, PcodeOpcode::Call | PcodeOpcode::CallInd)
+                })
+                .find(|(_, op)| op.output.as_ref() == Some(&vn))
+            else {
+                continue;
+            };
+            pending.extend(def.inputs.iter().cloned().map(|input| (input, def_idx)));
+        }
+        false
+    }
+
+    /// Lower the stores [`Self::x86_32_declared_stack_arg_stores`] chose,
+    /// as far as their values still read right at the call.
+    ///
+    /// A value is lowered at its store, and a register it reads can come
+    /// out as that register's name. The walk passed over instructions
+    /// between the store and the call, and when one of them rewrites the
+    /// register, the name reads the newer value: `lea eax, [ebp-8]; push
+    /// eax; mov eax, [ebp+8]; mov eax, [eax]; push eax; call f` printed
+    /// `f(eax, eax)` in a loop that keeps `eax` as a variable. The arguments
+    /// stop before such a value; one lowered to the register's definition
+    /// (`&local_8`) reads right and is kept.
+    fn lower_x86_32_stack_arg_stores(
+        &mut self,
+        block: &crate::pcode::PcodeBasicBlock,
+        stores: &[usize],
+        call_idx: usize,
+    ) -> Result<Vec<PreHirExpr>, MlilPreviewError> {
+        let mut out = Vec::with_capacity(stores.len());
+        for &op_idx in stores {
+            let rhs = block.ops[op_idx].inputs.last().expect("store rhs").clone();
+            let site = LoweringSite {
+                block_idx: block.index as usize,
+                op_idx,
+            };
+            // Each kind of store is lowered the way its own scan lowers it,
+            // so a call keeps the argument values it had whichever scan
+            // found them.
+            let is_push = self.x86_32_store_is_push(block, op_idx);
+            let value = self.with_lowering_site(site, |this| {
+                if is_push {
+                    this.lower_varnode(&rhs, &mut HashSet::default())
+                } else {
+                    this.lower_x86_32_staged_store_value(&rhs)
+                }
+            })?;
+            let rewritten = self.x86_32_store_registers_rewritten_before(block, op_idx, call_idx);
+            // A value computed from `esp` (`lea eax, [esp+0x1c]`, `mov eax,
+            // [esp+0x30]`) is relative to the stack pointer at that point, and
+            // the output does not model the pushes that move it before the
+            // call: `lea eax,[esp+0x1c]; push eax; lea eax,[esp+0x1c]; push
+            // eax` printed one address for two that are four bytes apart.
+            if self.x86_32_value_reads_esp_moved_before(block, op_idx, call_idx) {
+                break;
+            }
+            if rewritten.iter().any(|name| {
+                fission_midend_structuring::guarded_tail_pure::expr_contains_var(&value, name)
+            }) {
+                break;
+            }
+            out.push(self.normalize_recovered_call_arg(value));
+        }
+        self.debug_call_recovery(&format!("x86_32_declared_stack_args={}", out.len()));
+        Ok(out)
+    }
+
+    /// Whether the store at `store_idx` is a `push`: a store through the bare
+    /// stack pointer after the same instruction moved it down.
+    fn x86_32_store_is_push(
+        &self,
+        block: &crate::pcode::PcodeBasicBlock,
+        store_idx: usize,
+    ) -> bool {
+        let Some(store) = block.ops.get(store_idx) else {
+            return false;
+        };
+        if store.opcode != PcodeOpcode::Store
+            || !store
+                .inputs
+                .get(1)
+                .is_some_and(|pointer| self.is_x86_32_esp(pointer))
+        {
+            return false;
+        }
+        block.ops[..store_idx]
+            .iter()
+            .rev()
+            .take_while(|op| op.address == store.address)
+            .any(|op| {
+                op.output
+                    .as_ref()
+                    .is_some_and(|output| self.is_x86_32_esp(output))
+                    && self
+                        .x86_32_esp_constant_adjustment(op)
+                        .is_some_and(|delta| delta < 0)
+            })
+    }
+
+    /// `esp = esp ± c`: the signed change to the stack pointer, if `op` is one.
+    fn x86_32_esp_constant_adjustment(&self, op: &PcodeOp) -> Option<i64> {
+        if op.inputs.len() < 2 || !self.is_x86_32_esp(&op.inputs[0]) {
+            return None;
+        }
+        let constant = &op.inputs[1];
+        if !constant.is_constant {
+            return None;
+        }
+        let bits = u32::from(constant.size).saturating_mul(8);
+        let raw = constant.constant_val;
+        let value = if (1..64).contains(&bits) {
+            let shift = 64 - bits;
+            (raw << shift) >> shift
+        } else {
+            raw
+        };
+        match op.opcode {
+            PcodeOpcode::IntAdd => Some(value),
+            PcodeOpcode::IntSub => value.checked_neg(),
+            _ => None,
+        }
+    }
+
+    /// The displacement `k` of a store to `[esp + k]`, read from the stack
+    /// pointer register itself or from an address the same instruction
+    /// computed from it.
+    fn x86_32_esp_relative_store_displacement(
+        &self,
+        block: &crate::pcode::PcodeBasicBlock,
+        store_idx: usize,
+    ) -> Option<i64> {
+        let store = block.ops.get(store_idx)?;
+        let pointer = store.inputs.get(1)?;
+        if self.is_x86_32_esp(pointer) {
+            return Some(0);
+        }
+        for prev in block.ops[..store_idx].iter().rev() {
+            if prev.address != store.address {
+                return None;
+            }
+            if prev.output.as_ref() == Some(pointer) {
+                return self.x86_32_esp_constant_adjustment(prev);
+            }
+            if prev
+                .output
+                .as_ref()
+                .is_some_and(|output| self.is_x86_32_esp(output))
+            {
+                return None;
+            }
+        }
+        None
+    }
+
+    /// The bytes the caller releases right after the call at `call_idx`:
+    /// `k` when the first stack-pointer write past that call instruction is
+    /// `add esp, k` with `k > 0`, the caller cleaning up the arguments it
+    /// pushed. A `pop` also raises `esp`, but it restores a register as often
+    /// as it discards an argument, so it is not counted.
+    fn x86_32_caller_cleanup_after(
+        &self,
+        block: &crate::pcode::PcodeBasicBlock,
+        call_idx: usize,
+    ) -> Option<i64> {
+        let call = block.ops.get(call_idx)?;
+        let release = block
+            .ops
+            .iter()
+            .skip(call_idx + 1)
+            .filter(|op| op.address != call.address)
+            .take_while(|op| !op.opcode.is_control_flow())
+            .find(|op| {
+                op.output
+                    .as_ref()
+                    .is_some_and(|output| self.is_x86_32_esp(output))
+            })?;
+        let released = self
+            .x86_32_esp_constant_adjustment(release)
+            .filter(|&released| released > 0)?;
+        let is_pop = block
+            .ops
+            .iter()
+            .filter(|op| op.address == release.address)
+            .any(|op| op.opcode == PcodeOpcode::Load);
+        (!is_pop).then_some(released)
     }
 
     /// Lower a staged store RHS to a frozen value for cdecl CallInd args.
@@ -905,6 +1880,13 @@ impl<'a> PreviewBuilder<'a> {
                 break;
             }
             if prev.opcode != PcodeOpcode::Store || prev.inputs.len() < 3 {
+                continue;
+            }
+            // A push moves `esp` before it stores, so its `[esp]` is not the
+            // slot a staged `mov [esp], v` names: read as one, every push of
+            // `push 2; push 1; call f` was argument 0 and `f(1)` lost the 2.
+            // The push scan places pushes.
+            if self.x86_32_store_is_push(block, prev_idx) {
                 continue;
             }
             let site = LoweringSite {
@@ -1224,33 +2206,67 @@ impl<'a> PreviewBuilder<'a> {
         })
     }
 
+    fn is_x86_32_frame_pointer(&self, vn: &Varnode) -> bool {
+        self.options.calling_convention == CallingConvention::X86_32
+            && is_register_space_id(vn.space_id)
+            && self
+                .register_namer()
+                .hw_name_at(vn.offset, vn.size)
+                .is_some_and(|name| name == "ebp")
+    }
+
     fn is_x86_32_esp(&self, vn: &Varnode) -> bool {
         self.options.calling_convention == CallingConvention::X86_32
             && is_register_space_id(vn.space_id)
-            && vn.offset == 0x10
-            && vn.size == 4
+            && self
+                .register_namer()
+                .hw_name_at(vn.offset, vn.size)
+                .is_some_and(|name| name == "esp")
     }
 
     /// Whether `value`, through copies, is a register nothing in this
     /// function has written yet: the value it held on entry.
     fn stores_an_entry_register_value(&self, value: &Varnode) -> bool {
+        self.entry_register_origin(value).is_some()
+    }
+
+    /// Whether any op of this function writes a byte of `register` (`esi`,
+    /// `si` and `sil` alias one another). A use with no single reaching
+    /// definition is not an entry value when definitions exist: an `if/else`
+    /// or a loop can write it on every path.
+    fn register_written_in_function(&self, register: &Varnode) -> bool {
+        let end = register.offset.saturating_add(u64::from(register.size));
+        self.pcode
+            .blocks
+            .iter()
+            .flat_map(|block| &block.ops)
+            .any(|op| {
+                op.output.as_ref().is_some_and(|output| {
+                    output.space_id == register.space_id
+                        && output.offset < end
+                        && register.offset < output.offset.saturating_add(u64::from(output.size))
+                })
+            })
+    }
+
+    /// The register whose entry value `value` is, through copies: a register
+    /// with no definition reaching this use alone. Callers that need a proven
+    /// entry value also check [`Self::register_written_in_function`].
+    fn entry_register_origin(&self, value: &Varnode) -> Option<Varnode> {
         let mut cursor = value.clone();
         for _ in 0..6 {
             let Some((_, def)) = self.lookup_def_site(&cursor) else {
-                return is_register_varnode(&cursor);
+                return is_register_varnode(&cursor).then_some(cursor);
             };
             if !matches!(
                 def.opcode,
                 PcodeOpcode::Copy | PcodeOpcode::Cast | PcodeOpcode::IntZExt | PcodeOpcode::IntSExt
             ) {
-                return false;
+                return None;
             }
-            let Some(input) = def.inputs.first() else {
-                return false;
-            };
-            cursor = input.clone();
+            cursor = def.inputs.first()?.clone();
         }
-        false
+        None
     }
 
     pub(in crate::midend::builder) fn recover_call_args_from_block(
@@ -1323,7 +2339,62 @@ impl<'a> PreviewBuilder<'a> {
         call_idx: usize,
         param_count: usize,
     ) -> Option<ExactRegisterSlots> {
-        let op = block.ops.get(call_idx)?;
+        let summary = self.exact_call_prototype_summary(block.ops.get(call_idx)?)?;
+        // The named parameters of a variadic declaration are as certain as an
+        // exact arity: `open(const char *, int, ...)` reads `rdi` and `esi` at
+        // every call, whatever follows in the variadic tail.
+        // So are the slots a callee is proven to consume even when its exact
+        // count is not known (its body hands further registers to a receiver
+        // nobody could count): those are read, further ones observed.
+        let arity = summary
+            .locked_exact_arity
+            .or(summary.variadic_fixed_arity)
+            .or(summary.proven_min_arity)?;
+        let is_float = |index: usize| {
+            summary
+                .param_surface_type_names
+                .get(index)
+                .and_then(|name| name.as_deref())
+                .is_some_and(is_floating_point_surface_type)
+        };
+        let slots: Vec<usize> = match self.options.calling_convention {
+            CallingConvention::WindowsX64 => (0..arity).filter(|&index| !is_float(index)).collect(),
+            CallingConvention::SystemVAmd64 | CallingConvention::AArch64 => {
+                (0..(0..arity).filter(|&index| !is_float(index)).count()).collect()
+            }
+            // Conventions that may pass floating point in integer registers
+            // (soft-float ARM, for one) keep the declared arity.
+            _ => (0..arity).collect(),
+        };
+        // Every declared parameter travels in a register: a locked (not
+        // variadic) declaration whose integer parameters all have a slot,
+        // under a convention that passes floating point in its own registers.
+        // Such a call takes nothing from the stack.
+        let register_only = summary.locked_exact_arity.is_some()
+            && slots.iter().all(|&slot| slot < param_count)
+            && matches!(
+                self.options.calling_convention,
+                CallingConvention::SystemVAmd64
+                    | CallingConvention::AArch64
+                    | CallingConvention::WindowsX64
+            )
+            && (self.options.calling_convention != CallingConvention::WindowsX64
+                || arity <= param_count);
+        Some(ExactRegisterSlots {
+            slots: slots
+                .into_iter()
+                .filter(|&slot| slot < param_count)
+                .collect(),
+            register_only,
+        })
+    }
+
+    /// The declared prototype of the callee of call `op`, when its target
+    /// resolves to a name the type context summarises.
+    fn exact_call_prototype_summary(
+        &mut self,
+        op: &PcodeOp,
+    ) -> Option<&'a fission_midend_core::ir::NirCallPrototypeSummary> {
         let target = match op.opcode {
             // A direct call to a function with no symbol (every internal
             // callee of a stripped binary) resolves to no name here, but its
@@ -1362,50 +2433,7 @@ impl<'a> PreviewBuilder<'a> {
             }
             _ => return None,
         };
-        // The named parameters of a variadic declaration are as certain as an
-        // exact arity: `open(const char *, int, ...)` reads `rdi` and `esi` at
-        // every call, whatever follows in the variadic tail.
-        let summary = self.type_context?.call_prototype_summaries.get(&target)?;
-        let arity = summary
-            .locked_exact_arity
-            .or(summary.variadic_fixed_arity)?;
-        let is_float = |index: usize| {
-            summary
-                .param_surface_type_names
-                .get(index)
-                .and_then(|name| name.as_deref())
-                .is_some_and(is_floating_point_surface_type)
-        };
-        let slots: Vec<usize> = match self.options.calling_convention {
-            CallingConvention::WindowsX64 => (0..arity).filter(|&index| !is_float(index)).collect(),
-            CallingConvention::SystemVAmd64 | CallingConvention::AArch64 => {
-                (0..(0..arity).filter(|&index| !is_float(index)).count()).collect()
-            }
-            // Conventions that may pass floating point in integer registers
-            // (soft-float ARM, for one) keep the declared arity.
-            _ => (0..arity).collect(),
-        };
-        // Every declared parameter travels in a register: a locked (not
-        // variadic) declaration whose integer parameters all have a slot,
-        // under a convention that passes floating point in its own registers.
-        // Such a call takes nothing from the stack.
-        let register_only = summary.locked_exact_arity.is_some()
-            && slots.iter().all(|&slot| slot < param_count)
-            && matches!(
-                self.options.calling_convention,
-                CallingConvention::SystemVAmd64
-                    | CallingConvention::AArch64
-                    | CallingConvention::WindowsX64
-            )
-            && (self.options.calling_convention != CallingConvention::WindowsX64
-                || arity <= param_count);
-        Some(ExactRegisterSlots {
-            slots: slots
-                .into_iter()
-                .filter(|&slot| slot < param_count)
-                .collect(),
-            register_only,
-        })
+        self.type_context?.call_prototype_summaries.get(&target)
     }
 
     /// An exact callee declaration can prove that an ABI register is read by
@@ -1847,21 +2875,60 @@ impl<'a> PreviewBuilder<'a> {
             }
         }
 
-        // A declared parameter the recovery could not name still precedes
-        // the ones it did: `__fwritex(s, len, f)` with `s` a merge of several
-        // writes the builder has no variable for dropped `len` and `f` with
-        // it, and printed a spill to `[rsp]` as a stack argument instead.
-        // Mark the hole explicitly instead of dropping what follows it (or
-        // guessing the register's entry value).
-        if let Some(exact) = exact_slots.as_ref()
-            && let Some(&last) = exact
+        // A declared parameter is read by the call whether or not the
+        // recovery could name its value. `__fwritex(s, len, f)` with `s` a
+        // merge of several writes the builder has no variable for dropped
+        // `len` and `f` with it, and printed a spill to `[rsp]` as a stack
+        // argument instead. Mark such a slot explicitly instead of dropping
+        // it and what follows it (or guessing the register's entry value).
+        //
+        // A slot below a recovered one is an argument by contiguity. Past the
+        // last recovered slot the declaration is the only evidence, and a
+        // body-derived arity counts every argument register the callee reads
+        // -- a variadic callee's prologue saves them all -- so a trailing
+        // slot is marked only when the register carries this function's own
+        // value to the call on every path, written on at least one (a merge
+        // the recovery could not name: `__gconv_release_shlib` with rdi
+        // loaded on two paths printed `()`, and a Thumb tail call after
+        // `ittt lt; mov.lt r0, #0` its entry values). Otherwise it stays out:
+        // a register a call clobbered holds no value of this function, and
+        // `printf(fmt, x)` is not `printf(fmt, x, ?, ?, ?, ?)`.
+        if let Some(exact) = exact_slots.as_ref() {
+            let unnamed_merges: Vec<usize> = exact
                 .slots
                 .iter()
-                .rev()
-                .find(|&&slot| recovered.get(slot).is_some_and(Option::is_some))
-        {
-            for &slot in exact.slots.iter().filter(|&&slot| slot < last) {
-                if recovered[slot].is_none() && skip_param != Some(slot) {
+                .copied()
+                .filter(|&slot| recovered[slot].is_none() && skip_param != Some(slot))
+                .filter(|&slot| {
+                    let (offset, size) = param_slots[slot];
+                    let vn = Varnode {
+                        space_id: REGISTER_SPACE_ID,
+                        offset,
+                        size,
+                        is_constant: false,
+                        constant_val: 0,
+                    };
+                    // The register carries this function's own value to the
+                    // call on every path -- a write, or the value it entered
+                    // with -- and a write on at least one. A register some
+                    // call clobbered on the way holds a leftover, what a
+                    // variadic callee's prologue saves without reading.
+                    self.collect_reaching_writes(&vn, block.index as usize, call_idx)
+                        .is_some_and(|(writes, _)| !writes.is_empty())
+                })
+                .collect();
+            let last = exact
+                .slots
+                .iter()
+                .copied()
+                .filter(|&slot| recovered[slot].is_some())
+                .chain(unnamed_merges.iter().copied())
+                .max();
+            for &slot in &exact.slots {
+                let marked = last.is_some_and(|last| {
+                    slot < last || (slot == last && unnamed_merges.contains(&slot))
+                });
+                if marked && recovered[slot].is_none() && skip_param != Some(slot) {
                     let size = param_slots[slot].1;
                     recovered[slot] = Some(PreHirExpr::Call {
                         origin: None,
@@ -1971,11 +3038,7 @@ struct ExactRegisterSlots {
     register_only: bool,
 }
 
-/// Printed for a declared argument whose value the recovery could not name --
-/// typically a merge of several writes the builder has no variable for:
-/// visibly unrecovered, never a guess such as the register's entry value, and
-/// never dropped together with the declared arguments after it.
-pub(crate) const UNRECOVERED_ARGUMENT: &str = "__fission_unrecovered_arg";
+pub(crate) use fission_midend_core::labels::UNRECOVERED_ARGUMENT;
 
 /// Whether the writes reaching a call carry more than one value, given how
 /// many writes reach it and their distinct printed expressions.
