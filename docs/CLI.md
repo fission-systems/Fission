@@ -1410,7 +1410,12 @@ JSON (`schema: "fission.leads.v1"`, addresses as hex strings):
 - `sites[]`: `sink`, `sink_address`, `call_site`, `function`, `call_kind`
   (`call` / `tail_jump`), `arguments[]` (`slot`, `storage`, `origins[]`),
   `flows[]` (`steps[]` then `end`), `flows_truncated`, `source_reached`, and
-  `unanalyzed` when the containing function could not be lifted.
+  `unanalyzed` with a reason when the site could not be analyzed:
+  `lift_incomplete`, `call_not_lifted` (inside a known function extent, but
+  the lift from its entry does not reach it, e.g. behind an unresolved jump
+  table) or `outside_discovered_function` (past the nearest preceding entry
+  and not reached by its lift; `function` is then `null`, because the code
+  belongs to a function discovery did not find).
 - Origins: `string_literal`, `constant`, `data_address`, `code_address`,
   `frame_address` (a local buffer), `parameter`, `call_return`, `global`,
   `memory` (loaded through a pointer, with its `base`), `unknown` (with a
