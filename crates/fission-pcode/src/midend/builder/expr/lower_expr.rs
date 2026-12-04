@@ -114,16 +114,24 @@ impl<'a> PreviewBuilder<'a> {
         &self,
         vn: &Varnode,
     ) -> Option<String> {
+        self.live_call_result_for_return_register(vn)
+            .map(|(_, name)| name)
+    }
+
+    /// The call whose result the return register `vn` still holds at the
+    /// current lowering site, and that result's binding.
+    pub(in crate::midend::builder) fn live_call_result_for_return_register(
+        &self,
+        vn: &Varnode,
+    ) -> Option<(LoweringSite, String)> {
         if !self.register_namer().is_primary_return_register(vn) {
             return None;
         }
         let site = self.current_lowering_site?;
-        if let Some(name) = self.live_call_result_binding_in_block_for_return_register(
-            vn,
-            site.block_idx,
-            site.op_idx,
-        ) {
-            return Some(name);
+        if let Some(found) =
+            self.live_call_result_site_in_block_for_return_register(vn, site.block_idx, site.op_idx)
+        {
+            return Some(found);
         }
         let mut memo = HashMap::default();
         let (call_site, name) = self
@@ -137,7 +145,50 @@ impl<'a> PreviewBuilder<'a> {
             .or_else(|| self.lookup_dominating_def_site(vn))
             .map(|(site, _)| site);
         self.call_result_site_outranks_def_site(call_site, def_site)
-            .then_some(name)
+            .then_some((call_site, name))
+    }
+
+    /// A read of the return register while it holds `call_site`'s result.
+    ///
+    /// The result binding is as wide as the widest read of it
+    /// (`observed_call_result_use_width`), so a narrower read -- `eax` of a
+    /// result also read as `rax` -- is the binding's low part, exactly as the
+    /// p-code's narrower varnode is the register's low bytes. Without the
+    /// truncation, `test eax, eax` would compare the bytes the machine
+    /// ignores too.
+    ///
+    /// Only a read of the carrier's least-significant bytes is its low part:
+    /// in register space, the same offset on a little-endian target and the
+    /// same end on a big-endian one. Outside register space the read already
+    /// passed `is_primary_return_register`, which admits only `rax`/`eax`
+    /// there -- both low parts. Any other read keeps the binding as before.
+    fn call_result_read(&self, call_site: LoweringSite, name: String, vn: &Varnode) -> PreHirExpr {
+        let read = PreHirExpr::Var(name);
+        let is_low_part = self
+            .call_result_carriers
+            .get(&call_site)
+            .is_some_and(|carrier| {
+                if !(is_register_space_id(carrier.space_id) && is_register_space_id(vn.space_id)) {
+                    return true;
+                }
+                if self.options.is_big_endian {
+                    vn.offset.checked_add(u64::from(vn.size))
+                        == carrier.offset.checked_add(u64::from(carrier.size))
+                } else {
+                    vn.offset == carrier.offset
+                }
+            });
+        match self.call_result_types.get(&call_site) {
+            Some(NirType::Int { bits, .. })
+                if is_low_part && u64::from(vn.size) * 8 < u64::from(*bits) =>
+            {
+                PreHirExpr::Cast {
+                    ty: type_from_size(vn.size, false),
+                    expr: Box::new(read),
+                }
+            }
+            _ => read,
+        }
     }
 
     pub(super) fn live_call_result_binding_in_block_for_return_register(
@@ -863,8 +914,8 @@ impl<'a> PreviewBuilder<'a> {
         // Its expression is the value on one path only.
         let naming_def_site = def_site.or_else(|| self.lookup_dominating_def_site(vn));
         let merged_read = def_site.is_none() && naming_def_site.is_some();
-        if let Some(name) = self.live_call_result_binding_for_return_register(vn) {
-            return Ok(PreHirExpr::Var(name));
+        if let Some((call_site, name)) = self.live_call_result_for_return_register(vn) {
+            return Ok(self.call_result_read(call_site, name, vn));
         }
         // The definition reaching this use was settled as explicit before any
         // lowering began, so it ships as its own statement and this use is a
