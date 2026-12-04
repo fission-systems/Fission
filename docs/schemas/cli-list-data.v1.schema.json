@@ -24,7 +24,9 @@
         "pattern": "^0x[0-9a-f]+$"
       },
       "name": {
-        "type": "string"
+        "type": "string",
+        "minLength": 1,
+        "description": "The function's symbol, or `sub_<hex address>` when it has none (for example a function known only from `.eh_frame`); `disasm`, `decomp` and `--name` use the same name."
       },
       "origin": {
         "type": "string"

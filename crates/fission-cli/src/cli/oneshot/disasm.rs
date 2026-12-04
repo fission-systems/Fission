@@ -15,9 +15,11 @@ fn collect_function_instructions(
     addr: u64,
 ) -> io::Result<(String, u64, bool, Vec<(u64, String, String, String)>)> {
     let func = binary.function_at(addr).ok_or_else(|| {
+        // A typed error, so the contract reports `function_not_found`: an
+        // `ErrorKind::NotFound` alone read as a missing input path.
         io::Error::new(
-            io::ErrorKind::NotFound,
-            format!("No function found at address 0x{addr:x}"),
+            io::ErrorKind::InvalidInput,
+            crate::cli::contract::FunctionNotFoundAt(addr),
         )
     })?;
     let func_start = func.address;
@@ -38,7 +40,7 @@ fn collect_function_instructions(
         .collect();
 
     Ok((
-        func.name.clone(),
+        func.display_name().into_owned(),
         func_start,
         needs_boundary_detection,
         instructions,
@@ -229,16 +231,13 @@ pub(super) fn disassemble_function(
         collect_function_instructions(binary, data, addr)?;
 
     if json {
+        let size_bytes = if needs_boundary_detection {
+            None
+        } else {
+            binary.function_at(addr).map(|f| f.size)
+        };
         let result = serde_json::json!({
-            "function": {
-                "name": &name,
-                "address": format!("0x{:x}", func_start),
-                "size": if needs_boundary_detection {
-                    "unknown (stopped at RET)".to_string()
-                } else {
-                    binary.function_at(addr).map(|f| f.size).unwrap_or_default().to_string()
-                },
-            },
+            "function": function_json(&name, func_start, size_bytes),
             "instructions": instructions
                 .iter()
                 .map(|(ip, bytes, mnemonic, note)| {
@@ -274,6 +273,29 @@ pub(super) fn disassemble_function(
     Ok(())
 }
 
+/// The `function` object of `disasm --function --json`.
+///
+/// `size_bytes` is the recorded extent, or `null` when the loader recorded
+/// none; `size_unknown_reason` says why it is `null` and is `null` itself
+/// otherwise. `size` is the v1 field, kept as it was for existing readers: the
+/// same number as a decimal string, or prose when there is no number.
+fn function_json(name: &str, address: u64, size_bytes: Option<u64>) -> serde_json::Value {
+    serde_json::json!({
+        "name": name,
+        "address": format!("0x{address:x}"),
+        "size": match size_bytes {
+            Some(size) => size.to_string(),
+            None => "unknown (stopped at RET)".to_string(),
+        },
+        "size_bytes": size_bytes,
+        "size_unknown_reason": size_bytes.is_none().then_some(SIZE_NOT_RECORDED),
+    })
+}
+
+/// `size_unknown_reason` of a function whose extent no loader or discovery
+/// pass recorded; its disassembly runs to the first return instead.
+const SIZE_NOT_RECORDED: &str = "not_recorded";
+
 /// Convert disassembled instruction tuples into canonical `DisasmResponse`.
 pub fn to_disasm_response(
     instructions: &[(u64, String, String, String)],
@@ -301,6 +323,19 @@ pub fn to_disasm_response(
 mod tests {
     use super::*;
     use fission_loader::loader::{BinaryLoadSpec, DataBuffer, LoadedBinaryBuilder, SectionInfo};
+
+    #[test]
+    fn function_size_is_a_number_or_null_with_a_reason() {
+        let known = function_json("sel_zero", 0x103dc, Some(12));
+        assert_eq!(known["size_bytes"], 12);
+        assert!(known["size_unknown_reason"].is_null());
+        assert_eq!(known["size"], "12");
+
+        let unknown = function_json("_start", 0x1001514, None);
+        assert!(unknown["size_bytes"].is_null());
+        assert_eq!(unknown["size_unknown_reason"], SIZE_NOT_RECORDED);
+        assert_eq!(unknown["size"], "unknown (stopped at RET)");
+    }
 
     #[test]
     fn disassemble_unmapped_address_returns_error_without_exit() {

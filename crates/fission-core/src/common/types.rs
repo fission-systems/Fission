@@ -40,6 +40,54 @@ impl FunctionInfo {
     pub fn is_scan_inferred(&self) -> bool {
         self.origin.as_deref() == Some(Self::SCAN_INFERRED_ORIGIN)
     }
+
+    /// The generic name of a function at `address` that has no symbol.
+    #[must_use]
+    pub fn generic_name(address: u64) -> String {
+        format!("sub_{address:x}")
+    }
+
+    /// The name every output surface gives this function: its symbol, or
+    /// [`Self::generic_name`] when none was recorded (an `.eh_frame` FDE or a
+    /// Mach-O function start carries an address and no name).
+    ///
+    /// `name` itself stays empty in that case so analysis can still tell "no
+    /// symbol" from a symbol; only what is shown, listed and looked up by
+    /// name goes through here, so `list`, `disasm` and `decomp` agree.
+    #[must_use]
+    pub fn display_name(&self) -> std::borrow::Cow<'_, str> {
+        if self.name.trim().is_empty() {
+            std::borrow::Cow::Owned(Self::generic_name(self.address))
+        } else {
+            std::borrow::Cow::Borrowed(self.name.as_str())
+        }
+    }
+}
+
+#[cfg(test)]
+mod function_info_tests {
+    use super::FunctionInfo;
+
+    #[test]
+    fn an_unnamed_function_displays_its_generic_name() {
+        let unnamed = FunctionInfo {
+            address: 0x1001550,
+            ..FunctionInfo::default()
+        };
+        assert_eq!(unnamed.display_name(), "sub_1001550");
+        let blank = FunctionInfo {
+            name: "  ".into(),
+            address: 0x10,
+            ..FunctionInfo::default()
+        };
+        assert_eq!(blank.display_name(), "sub_10");
+        let named = FunctionInfo {
+            name: "main".into(),
+            address: 0x10,
+            ..FunctionInfo::default()
+        };
+        assert_eq!(named.display_name(), "main");
+    }
 }
 
 /// Information about a section in the binary

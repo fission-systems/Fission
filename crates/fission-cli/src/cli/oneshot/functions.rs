@@ -9,7 +9,7 @@ use std::io::{self, Write};
 pub fn function_info_to_fn_entry(f: &FunctionInfo) -> FnEntry {
     FnEntry {
         addr: f.address,
-        name: f.name.clone(),
+        name: f.display_name().into_owned(),
         is_import: f.is_import,
         is_export: f.is_export,
         is_thunk: f.is_thunk_like,
@@ -65,7 +65,7 @@ pub(super) fn print_function_list(
             .map(|f| {
                 let mut entry = serde_json::json!({
                     "address": format!("0x{:x}", f.address),
-                    "name": f.name,
+                    "name": f.display_name(),
                     "size": f.size,
                     "is_import": f.is_import,
                     "is_export": f.is_export,
@@ -109,7 +109,10 @@ pub(super) fn print_function_list(
             writeln!(
                 stdout,
                 "  0x{:012x}  {:>6}  {}{}",
-                func.address, func.size, func.name, marker
+                func.address,
+                func.size,
+                func.display_name(),
+                marker
             )?;
         }
     }

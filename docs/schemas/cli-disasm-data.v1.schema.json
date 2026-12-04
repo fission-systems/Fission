@@ -11,11 +11,27 @@
       "properties": {
         "function": {
           "type": "object",
-          "required": ["address", "name", "size"],
+          "required": ["address", "name", "size", "size_bytes", "size_unknown_reason"],
           "properties": {
             "address": { "type": "string" },
-            "name": { "type": "string" },
-            "size": { "type": "string" }
+            "name": {
+              "type": "string",
+              "description": "The function's symbol, or `sub_<hex address>` when it has none; the same name `list` and `decomp` give it."
+            },
+            "size": {
+              "type": "string",
+              "description": "Kept for v1 readers: `size_bytes` as a decimal string, or prose when it is null. Read `size_bytes` instead."
+            },
+            "size_bytes": {
+              "type": ["integer", "null"],
+              "minimum": 1,
+              "description": "The function's recorded extent in bytes, or null when none was recorded (the disassembly then runs to the first return)."
+            },
+            "size_unknown_reason": {
+              "type": ["string", "null"],
+              "enum": ["not_recorded", null],
+              "description": "Why `size_bytes` is null; null when it is a number."
+            }
           },
           "additionalProperties": true
         },
