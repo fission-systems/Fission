@@ -739,6 +739,7 @@ mod tests {
                 name: "KnownName".to_string(),
                 return_type: Some("BOOL".to_string()),
                 params: vec![DwarfParamInfo {
+                    byte_size: None,
                     name: "hwnd".to_string(),
                     type_name: "HWND".to_string(),
                     location: DwarfLocation::Register("RCX".to_string()),

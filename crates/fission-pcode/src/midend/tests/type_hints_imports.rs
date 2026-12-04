@@ -2136,7 +2136,7 @@ fn x86_32_declared_call_with_a_wide_parameter_is_not_read_slot_per_parameter() {
         .lines()
         .find(|line| line.contains("wide(") && !line.contains("extern"))
         .unwrap_or_else(|| panic!("no call in:\n{rendered}"));
-    assert!(!call.contains(", 2)"), "{rendered}");
+    assert!(call.contains("wide(local_4);"), "{rendered}");
 }
 
 /// `push eax; mov eax, [ebp-8]; push eax; call [two]`: the first push saved
@@ -2160,7 +2160,7 @@ fn x86_32_pushed_register_rewritten_before_the_call_is_not_printed_by_its_name()
         .lines()
         .find(|line| line.contains("two_params(") && !line.contains("extern"))
         .unwrap_or_else(|| panic!("no call in:\n{rendered}"));
-    assert!(!call.contains(", eax)"), "{rendered}");
+    assert!(call.contains("two_params(local_8);"), "{rendered}");
 }
 
 /// Control: without the `add esp, 4` the earlier callee pops its own argument
@@ -2227,6 +2227,58 @@ fn x86_32_caller_cleanup_sizes_an_undeclared_call_with_interleaved_pushes() {
         .find(|line| line.contains("sub_401100(") && !line.contains("extern"))
         .unwrap_or_else(|| panic!("no call in:\n{rendered}"));
     assert!(call.contains(", 2)"), "{rendered}");
+}
+
+/// `push 2; mov eax, [ebp-4]; push eax; call f; add esp, 8` where `f`'s
+/// summary says it takes at most one argument: the cleanup also released a
+/// slot of alignment padding, so the call reads one, not `f(local_4, 2)`.
+#[test]
+fn x86_32_cleanup_sized_arity_is_capped_by_the_callee_summary() {
+    let func = x86_32_import_caller(vec![
+        x86_32_push(0x401000, cst(2, 4), 0x88900),
+        x86_32_load_frame(0x401002, reg(0x0, 4), -4),
+        x86_32_push(0x401005, reg(0x0, 4), 0x41600),
+        x86_32_call(0x401006, 5, Some(0x401100), None),
+        x86_32_release_stack(0x40100b, 8),
+    ]);
+    let mut context = PreviewTypeContext::default();
+    context.call_prototype_summaries.insert(
+        "sub_401100".to_string(),
+        NirCallPrototypeSummary {
+            min_arity: 1,
+            max_arity: 1,
+            ..NirCallPrototypeSummary::default()
+        },
+    );
+
+    let rendered = render_x86_32_import_caller(&func, &context);
+    let call = rendered
+        .lines()
+        .find(|line| line.contains("sub_401100(") && !line.contains("extern"))
+        .unwrap_or_else(|| panic!("no call in:\n{rendered}"));
+    assert!(call.contains("sub_401100(local_4);"), "{rendered}");
+}
+
+/// `push esi; mov eax, [ebp-4]; push eax; call f; add esp, 8` with `esi`
+/// never written in the function: GCC pads the outgoing area to 16 bytes
+/// with a push of any register, here the caller's own `esi`, which no C
+/// argument can name. The cleanup counts the pad; the call does not read it.
+#[test]
+fn x86_32_trailing_push_of_a_callee_saved_entry_value_is_padding() {
+    let func = x86_32_import_caller(vec![
+        x86_32_push(0x401000, reg(0x18, 4), 0x88900),
+        x86_32_load_frame(0x401001, reg(0x0, 4), -4),
+        x86_32_push(0x401004, reg(0x0, 4), 0x41600),
+        x86_32_call(0x401005, 5, Some(0x401100), None),
+        x86_32_release_stack(0x40100a, 8),
+    ]);
+
+    let rendered = render_x86_32_import_caller(&func, &PreviewTypeContext::default());
+    let call = rendered
+        .lines()
+        .find(|line| line.contains("sub_401100(") && !line.contains("extern"))
+        .unwrap_or_else(|| panic!("no call in:\n{rendered}"));
+    assert!(call.contains("sub_401100(local_4);"), "{rendered}");
 }
 
 /// `push ebx; and esp, -16; sub esp, 0x20; call f`: the realignment and the

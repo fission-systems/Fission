@@ -857,7 +857,9 @@ impl<'a> PreviewBuilder<'a> {
     /// The size of the area comes from the callee's declared exact arity or,
     /// without one, from the caller's own cleanup: `push b; push a; call f;
     /// add esp, 8` releases the two slots `f` read. That count is taken only
-    /// when pushes in this walk wrote every one of those slots. A frame that
+    /// when pushes in this walk wrote every one of those slots, and it is an
+    /// upper bound: the cleanup may include alignment padding, trimmed as far
+    /// as the callee's summary and a pushed entry value show it. A frame that
     /// stages arguments with `mov [esp + k]` and releases itself with one
     /// `add esp, 0x1c` after its last call also adds to `esp` there, and its
     /// locals are no arguments.
@@ -963,11 +965,44 @@ impl<'a> PreviewBuilder<'a> {
         {
             return None;
         }
-        Some(
-            (0..arity)
-                .map_while(|index| recovered.get(&index).map(|slot| slot.0))
-                .collect(),
-        )
+        let mut stores = (0..arity)
+            .map_while(|index| recovered.get(&index).map(|slot| slot.0))
+            .collect::<Vec<_>>();
+        if pushes_only {
+            // The cleanup also releases alignment padding, which a compiler may
+            // write with a push (`push esi` in place of `sub esp, 4`). Two
+            // facts bound the count: a non-variadic callee summary's largest
+            // arity, and a trailing push of a callee-saved register's entry
+            // value -- the caller's own register, which no C argument can
+            // name.
+            if let Some(summary) = summary
+                .filter(|summary| summary.variadic_fixed_arity.is_none() && summary.max_arity > 0)
+            {
+                stores.truncate(summary.max_arity);
+            }
+            while let Some(&last) = stores.last() {
+                let store = &block.ops[last];
+                let site = LoweringSite {
+                    block_idx: block.index as usize,
+                    op_idx: last,
+                };
+                // Every slot here is a proven push, so only the value is in
+                // question: a callee-saved register still holding the
+                // caller's value is not one C source can pass.
+                let padding = self.with_lowering_site(site, |this| {
+                    store
+                        .inputs
+                        .last()
+                        .and_then(|saved| this.entry_register_origin(saved))
+                        .is_some_and(|origin| this.is_callee_saved_register_varnode(&origin))
+                });
+                if !padding {
+                    break;
+                }
+                stores.pop();
+            }
+        }
+        Some(stores)
     }
 
     /// The names of the registers the value stored at `store_idx` is read
@@ -1724,30 +1759,35 @@ impl<'a> PreviewBuilder<'a> {
     fn is_x86_32_esp(&self, vn: &Varnode) -> bool {
         self.options.calling_convention == CallingConvention::X86_32
             && is_register_space_id(vn.space_id)
-            && vn.offset == 0x10
-            && vn.size == 4
+            && self
+                .register_namer()
+                .hw_name_at(vn.offset, vn.size)
+                .is_some_and(|name| name == "esp")
     }
 
     /// Whether `value`, through copies, is a register nothing in this
     /// function has written yet: the value it held on entry.
     fn stores_an_entry_register_value(&self, value: &Varnode) -> bool {
+        self.entry_register_origin(value).is_some()
+    }
+
+    /// The register whose entry value `value` is, through copies: a register
+    /// nothing in this function has written yet.
+    fn entry_register_origin(&self, value: &Varnode) -> Option<Varnode> {
         let mut cursor = value.clone();
         for _ in 0..6 {
             let Some((_, def)) = self.lookup_def_site(&cursor) else {
-                return is_register_varnode(&cursor);
+                return is_register_varnode(&cursor).then_some(cursor);
             };
             if !matches!(
                 def.opcode,
                 PcodeOpcode::Copy | PcodeOpcode::Cast | PcodeOpcode::IntZExt | PcodeOpcode::IntSExt
             ) {
-                return false;
+                return None;
             }
-            let Some(input) = def.inputs.first() else {
-                return false;
-            };
-            cursor = input.clone();
+            cursor = def.inputs.first()?.clone();
         }
-        false
+        None
     }
 
     pub(in crate::midend::builder) fn recover_call_args_from_block(
