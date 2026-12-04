@@ -74,7 +74,7 @@ class FissionCli < Formula
   test do
     assert_match version.to_s, shell_output("#{{bin}}/fission_cli --version")
     status = shell_output("#{{bin}}/fission_cli resources status --json")
-    assert_match "share/fission/signatures", status
+    assert_match "share/fission/fission-resources.json", status
   end
 end
 '''

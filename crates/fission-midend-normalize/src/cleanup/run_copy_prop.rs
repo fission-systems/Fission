@@ -211,11 +211,6 @@ pub fn propagate_copies_in_runs(func: &mut PreHirFunction) -> bool {
 fn count_reads(stmts: &[PreHirStmt]) -> HashMap<String, usize> {
     let mut out = HashMap::default();
     fn expr(e: &PreHirExpr, out: &mut HashMap<String, usize>) {
-        let mut names = HashSet::default();
-        collect_expr_vars(e, &mut names);
-        // collect_expr_vars dedupes per expression; count occurrences instead
-        // so `x + x` keeps `x` out of the single-read class.
-        let _ = &names;
         count_occurrences(e, out);
     }
     fn walk(stmts: &[PreHirStmt], out: &mut HashMap<String, usize>) {
@@ -292,16 +287,95 @@ fn count_reads(stmts: &[PreHirStmt]) -> HashMap<String, usize> {
 /// Read counts contributed by one statement, used to decide whether a value is
 /// observed before it is overwritten.
 fn walk_one(s: &PreHirStmt, out: &mut HashMap<String, usize>) {
-    let slice = std::slice::from_ref(s);
-    for (k, v) in count_reads(slice) {
-        *out.entry(k).or_insert(0) += v;
+    match s {
+        PreHirStmt::Assign { lhs, rhs, .. } => {
+            match lhs {
+                PreHirLValue::Var(_) => {}
+                PreHirLValue::Deref { ptr, .. } => count_occurrences(ptr, out),
+                PreHirLValue::Index { base, index, .. } => {
+                    count_occurrences(base, out);
+                    count_occurrences(index, out);
+                }
+                PreHirLValue::FieldAccess { base, .. } => count_occurrences(base, out),
+            }
+            count_occurrences(rhs, out);
+        }
+        PreHirStmt::Expr(e, _) | PreHirStmt::Return(Some(e), _) => count_occurrences(e, out),
+        PreHirStmt::VaStart { va_list, .. } => count_occurrences(va_list, out),
+        PreHirStmt::If {
+            cond,
+            then_body,
+            else_body,
+            ..
+        } => {
+            count_occurrences(cond, out);
+            for stmt in then_body.iter() {
+                walk_one(stmt, out);
+            }
+            for stmt in else_body.iter() {
+                walk_one(stmt, out);
+            }
+        }
+        PreHirStmt::While { cond, body, .. } | PreHirStmt::DoWhile { body, cond, .. } => {
+            count_occurrences(cond, out);
+            for stmt in body.iter() {
+                walk_one(stmt, out);
+            }
+        }
+        PreHirStmt::For {
+            init,
+            cond,
+            update,
+            body,
+            ..
+        } => {
+            for h in [init, update].into_iter().flatten() {
+                walk_one(h, out);
+            }
+            if let Some(c) = cond {
+                count_occurrences(c, out);
+            }
+            for stmt in body.iter() {
+                walk_one(stmt, out);
+            }
+        }
+        PreHirStmt::Switch {
+            expr: d,
+            cases,
+            default,
+            ..
+        } => {
+            count_occurrences(d, out);
+            for c in cases {
+                for stmt in c.body.iter() {
+                    walk_one(stmt, out);
+                }
+            }
+            for stmt in default.iter() {
+                walk_one(stmt, out);
+            }
+        }
+        PreHirStmt::Block(body) => {
+            for stmt in body.iter() {
+                walk_one(stmt, out);
+            }
+        }
+        PreHirStmt::Return(None, _)
+        | PreHirStmt::Label(_)
+        | PreHirStmt::Goto(_)
+        | PreHirStmt::Break
+        | PreHirStmt::Continue => {}
     }
 }
 
 fn count_occurrences(e: &PreHirExpr, out: &mut HashMap<String, usize>) {
     match e {
         PreHirExpr::Var(n) | PreHirExpr::AddressOfLocal(n) => {
-            *out.entry(n.clone()).or_insert(0) += 1
+            if let Some(cnt) = out.get_mut(n.as_str()) {
+                *cnt += 1;
+            } else {
+                out.insert(n.clone(), 1);
+            }
         }
         PreHirExpr::AddressOfGlobal(_) | PreHirExpr::Const(..) => {}
         PreHirExpr::Cast { expr, .. }

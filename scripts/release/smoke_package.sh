@@ -37,7 +37,7 @@ root=$(find "$work/unpack" -mindepth 1 -maxdepth 1 -type d | head -1)
 cli="$root/bin/fission_cli"
 [ -f "$cli.exe" ] && cli="$cli.exe"
 [ -x "$cli" ] || { echo "smoke: no bin/fission_cli in $archive" >&2; exit 1; }
-for d in sleigh-specs signatures ghidra-data; do
+for d in sleigh-specs ghidra-data; do
   [ -d "$root/share/fission/$d" ] || { echo "smoke: share/fission/$d missing" >&2; exit 1; }
 done
 cp "$fixture" "$work/cwd/"
@@ -58,9 +58,16 @@ if [ -n "${FISSION_BUILD_SHA:-}" ]; then
   echo "$status" | "$py" "$(dirname "$0")/check_identity.py" status \
     --tag "${FISSION_BUILD_TAG:-}" --sha "$FISSION_BUILD_SHA"
 fi
+# The bundle is the archive's own share/fission: its manifest is the one read.
 # JSON escapes Windows separators as `\\`, hence `+`.
-echo "$status" | grep -Eq '"signatures_base": *"[^"]*share[/\\]+fission[/\\]+signatures"' || {
-  echo "smoke: signatures did not resolve to the archive's share/fission" >&2
+echo "$status" | grep -Eq '"path": *"[^"]*share[/\\]+fission[/\\]+fission-resources\.json"' || {
+  echo "smoke: resources did not resolve to the archive's share/fission" >&2
+  echo "$status" >&2
+  exit 1
+}
+# Function-start patterns ship inside the binary (ADR 0022), not beside it.
+echo "$status" | grep -Eq '"patterns_dir": *"embedded:signatures/patterns"' || {
+  echo "smoke: function-start patterns are not the embedded copy" >&2
   echo "$status" >&2
   exit 1
 }

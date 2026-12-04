@@ -20,7 +20,7 @@ That split is what makes this tree committable at all — 156M tracked instead o
 
 ## Moved into the binary
 
-Type libraries (`typeinfo/`, 8.6M), ordinal tables (`ordinals/`, 5.4M) and the packed Detect It Easy corpus (`die/`, 0.13M) live in [`crates/fission-resources/data/signatures/`](../crates/fission-resources/data/signatures/) and are compiled into `fission_cli` ([ADR 0022](../docs/adr/0022-one-binary-embedded-resources.md)). A bundle on disk (`--resource-root`, an installed bundle) that carries one of these files still takes precedence; otherwise the embedded copy is used.
+Type libraries (`typeinfo/`, 8.6M), ordinal tables (`ordinals/`, 5.4M), the packed Detect It Easy corpus (`die/`, 0.13M) and the function-start patterns (`patterns/`, 0.2M: Ghidra's per-processor pattern XML and the MSVC x64 CRT table) live in [`crates/fission-resources/data/signatures/`](../crates/fission-resources/data/signatures/) and are compiled into `fission_cli` ([ADR 0022](../docs/adr/0022-one-binary-embedded-resources.md)). A bundle on disk (`--resource-root`, an installed bundle) that carries one of these files still takes precedence; otherwise the embedded copy is used.
 
 ## Installed, not committed
 
@@ -31,7 +31,6 @@ The 228 FID packs (65M) are not in this repository. They live in [`fission-syste
 | Path | Size | Role |
 |------|------|------|
 | [`sleigh-specs/`](./sleigh-specs/) | 26M | Sleigh processor specs (146 `.slaspec`) consumed by [`crates/fission-sleigh`](../crates/fission-sleigh). Not packed — the compiler reads them as text. |
-| [`signatures/patterns/`](./signatures/patterns/) | 212K | MSVC/CRT byte-pattern corpora for [`SignatureDatabase`](../crates/fission-signatures/src/database.rs). |
 | [`ghidra-data/`](./ghidra-data/) | 1.2M | Ghidra-derived opinion files and `.exports` lists (see [`NOTICE`](./ghidra-data/NOTICE)). Provenance: [`THIRD_PARTY.md`](../THIRD_PARTY.md). |
 | `source/` | 491M | **Gitignored.** Raw upstream inputs (FIDB Java dumps, GDT archives, Ghidra exports) kept only to rebuild the packed artifacts above. |
 

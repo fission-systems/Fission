@@ -12,7 +12,9 @@ Copyright (C) National Security Agency
 Licensed under the Apache License, Version 2.0.
 
   Sleigh specifications, processor definitions, and the opinion/data tables
-  under utils/ghidra-data/ are derived from Ghidra releases. Algorithms in
+  under utils/ghidra-data/, and the function-start patterns under
+  crates/fission-resources/data/signatures/patterns/ghidra/ (compiled into
+  fission_cli), are derived from Ghidra releases. Algorithms in
   crates/fission-sleigh/ and crates/fission-pcode/ follow Ghidra's published
   semantics. crates/fission-slacomp/ is a port of Ghidra's C++ SLEIGH
   compiler, made through kuna (below). See utils/ghidra-data/NOTICE for the
@@ -60,9 +62,10 @@ Detect It Easy
 Copyright (c) hors<horsicq@gmail.com>
 Licensed under the MIT License.
 
-  Signature databases and rules under utils/signatures/die/detect-it-easy/
-  are redistributed as versioned corpus data. See the bundled LICENSE in
-  that directory.
+  Signature databases and rules under
+  crates/fission-resources/data/signatures/die/detect-it-easy/ are
+  redistributed as versioned corpus data, compiled into fission_cli. See the
+  bundled LICENSE in that directory.
 
 ------------------------------------------------------------------------------
 Reference-only trees

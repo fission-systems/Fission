@@ -107,7 +107,7 @@ pub fn explicit_bundle_roots() -> Vec<PathBuf> {
 
 /// Auto-discovered install/user bundle roots. Use after workspace resources to
 /// keep repo-local development deterministic and avoid slow user/system probes
-/// when `utils/signatures` is available.
+/// when a checkout has its own signatures tree.
 #[must_use]
 pub fn ambient_bundle_roots() -> Vec<PathBuf> {
     let mut seen = Vec::new();
@@ -143,13 +143,24 @@ pub fn signatures_base_from_bundle_root(bundle_root: &Path) -> Option<PathBuf> {
     None
 }
 
-/// The bundle root the signatures resolve from (explicit, then installed
+/// Whether `root` is a resource bundle: one with a signatures tree, or a
+/// release bundle, recognised by its manifest. Since ADR 0022 a release
+/// bundle has no `signatures/` (it is compiled into the binary), only
+/// `sleigh-specs/`, `ghidra-data/` and the manifest.
+fn is_bundle_root(root: &Path) -> bool {
+    signatures_base_from_bundle_root(root).is_some()
+        || root
+            .join(crate::core::resource_manifest::RESOURCE_MANIFEST_FILE)
+            .is_file()
+}
+
+/// The bundle root the resources resolve from (explicit, then installed
 /// layouts): the root whose manifest describes the installed resources.
 #[must_use]
 pub fn resolved_bundle_root() -> Option<PathBuf> {
     prioritized_bundle_roots()
         .into_iter()
-        .find(|root| root.exists() && signatures_base_from_bundle_root(root).is_some())
+        .find(|root| root.exists() && is_bundle_root(root))
 }
 
 #[must_use]
@@ -234,6 +245,105 @@ pub fn find_sleigh_specs_root() -> PathBuf {
         .join("sleigh-specs")
 }
 
+/// One resource that analysis cannot run without, as it resolved.
+///
+/// Until [ADR 0022] step 2 compiles them in, the SLEIGH specs and the Ghidra
+/// data are read from disk. Without the specs every lift fails, so function
+/// discovery keeps only entry points and exports. Without the Ghidra data the
+/// loader cannot map a machine type to a language. Neither failure names the
+/// missing directory, so it is checked here, before analysis starts.
+///
+/// [ADR 0022]: https://github.com/fission-systems/Fission/blob/main/docs/adr/0022-one-binary-embedded-resources.md
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct RequiredResourceStatus {
+    /// `sleigh_specs` or `ghidra_data`.
+    pub name: &'static str,
+    /// The directory it resolved to. When no candidate matched, this is the
+    /// last fallback that was tried.
+    pub path: String,
+    pub present: bool,
+}
+
+/// The SLEIGH specs and Ghidra data, each with the directory it resolved to.
+#[must_use]
+pub fn required_resource_statuses() -> Vec<RequiredResourceStatus> {
+    let specs = find_sleigh_specs_root();
+    let ghidra = find_ghidra_data_root();
+    vec![
+        RequiredResourceStatus {
+            name: "sleigh_specs",
+            present: sleigh_specs_complete(&specs),
+            path: path_display(&specs),
+        },
+        RequiredResourceStatus {
+            name: "ghidra_data",
+            present: ghidra_data_complete(&ghidra),
+            path: path_display(&ghidra),
+        },
+    ]
+}
+
+/// Spec source (`languages/`) and the compiled `.sla` the lifter executes
+/// (`compiled/`) must both be there.
+fn sleigh_specs_complete(root: &Path) -> bool {
+    root.join("languages").is_dir() && root.join("compiled").is_dir()
+}
+
+/// The opinion files and no-return lists live under `Ghidra/`.
+fn ghidra_data_complete(root: &Path) -> bool {
+    root.join("Ghidra").is_dir()
+}
+
+/// Analysis was asked for, but a [`RequiredResourceStatus`] is not present.
+#[derive(Debug, Clone)]
+pub struct RequiredResourcesMissing {
+    pub missing: Vec<RequiredResourceStatus>,
+    /// Every bundle root that was probed, in order.
+    pub searched: Vec<ResourceRootProbe>,
+}
+
+impl std::fmt::Display for RequiredResourcesMissing {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let names: Vec<String> = self
+            .missing
+            .iter()
+            .map(|r| format!("{} (resolved to {})", r.name, r.path))
+            .collect();
+        write!(
+            f,
+            "required resources are missing: {}. Without them functions cannot be lifted, \
+             so the results would be incomplete. Keep bin/fission_cli beside share/fission/ \
+             as the release archive lays them out, unpack fission-resources.tar.gz into \
+             <directory of fission_cli>/../share/fission, or name a bundle with \
+             --resource-root <dir> or FISSION_RESOURCE_ROOT. Bundle roots searched:",
+            names.join(", ")
+        )?;
+        for probe in &self.searched {
+            let state = if probe.exists { "exists" } else { "missing" };
+            write!(f, " [{}] {} ({state});", probe.kind, probe.path)?;
+        }
+        Ok(())
+    }
+}
+
+impl std::error::Error for RequiredResourcesMissing {}
+
+/// Fail before analysis when a required resource is missing, naming it and
+/// every place that was searched, instead of returning partial results.
+pub fn require_runtime_resources() -> Result<(), RequiredResourcesMissing> {
+    let missing: Vec<_> = required_resource_statuses()
+        .into_iter()
+        .filter(|r| !r.present)
+        .collect();
+    if missing.is_empty() {
+        return Ok(());
+    }
+    Err(RequiredResourcesMissing {
+        missing,
+        searched: probe_resource_root_candidates(),
+    })
+}
+
 #[must_use]
 pub fn resolve_signatures_base_from_roots(
     roots: impl IntoIterator<Item = PathBuf>,
@@ -284,6 +394,9 @@ pub struct ResourceStatusSnapshot {
     pub build: BuildIdentity,
     /// The resolved bundle's manifest, compared with [`Self::build`].
     pub resource_manifest: ResourceManifestStatus,
+    /// Resources analysis cannot run without; `decomp`, `list` and every
+    /// other command that loads a binary refuse to start when one is absent.
+    pub required_resources: Vec<RequiredResourceStatus>,
     pub resource_roots: Vec<ResourceRootProbe>,
     pub resources: ResourceAvailability,
     /// Directories named by `--signature-path` / `FISSION_SIGNATURE_PATH`.
@@ -372,6 +485,7 @@ pub fn resource_status_snapshot(build: BuildIdentity) -> ResourceStatusSnapshot 
             .as_ref()
             .map(|_| "embedded:signatures/typeinfo/win32".to_owned())
     });
+    let patterns_dir = provider.patterns_source();
     let resources = ResourceAvailability {
         signatures_base: cfg.signatures_base.as_ref().map(path_display),
         workspace_root: cfg.workspace_root.as_ref().map(path_display),
@@ -384,8 +498,8 @@ pub fn resource_status_snapshot(build: BuildIdentity) -> ResourceStatusSnapshot 
         fidb_java_present: cfg.fidb_java_dir.as_ref().is_some_and(|p| p.exists()),
         die_dir: cfg.die_dir.as_ref().map(path_display),
         die_corpus_present,
-        patterns_dir: cfg.patterns_dir.as_ref().map(path_display),
-        patterns_present: cfg.patterns_dir.as_ref().is_some_and(|p| p.exists()),
+        patterns_present: patterns_dir.is_some(),
+        patterns_dir,
         die_pe_json_present: die_pe.is_some(),
         die_pe_signatures_json: die_pe,
         win_api_pipe_text_present: win_api.is_some(),
@@ -409,6 +523,7 @@ pub fn resource_status_snapshot(build: BuildIdentity) -> ResourceStatusSnapshot 
     ResourceStatusSnapshot {
         build,
         resource_manifest,
+        required_resources: required_resource_statuses(),
         resource_roots: roots,
         resources,
         signature_paths,
@@ -644,6 +759,15 @@ mod resource_bundle_tests {
             fs::create_dir_all(&dir).unwrap();
         }
         fs::create_dir_all(cwd.path().join("signatures/fid")).unwrap();
+        // Pattern files planted where the old search lists looked.
+        for dir in [
+            "utils/signatures/patterns/ghidra",
+            "signatures/patterns/ghidra",
+        ] {
+            let dir = cwd.path().join(dir);
+            fs::create_dir_all(&dir).unwrap();
+            touch(&dir, &["ARM_LE_patterns.xml"]);
+        }
         touch(
             &cwd.path().join("utils/signatures/fid"),
             &[
@@ -665,6 +789,9 @@ mod resource_bundle_tests {
         set_cli_resource_bundle_root(Some(bundle.path().to_path_buf()));
         std::env::set_current_dir(cwd.path()).unwrap();
         let cfg = PathConfig::detect();
+        // Resolved while the planted directory is still the working directory.
+        let pattern = crate::resources::ResourceProvider::from_paths(cfg.clone())
+            .pattern_file("ghidra/ARM_LE_patterns.xml");
         std::env::set_current_dir(previous).unwrap();
         set_cli_resource_bundle_root(None);
 
@@ -672,6 +799,13 @@ mod resource_bundle_tests {
             cfg.signatures_base,
             Some(bundle.path().join("signatures")),
             "the explicit bundle resolves"
+        );
+        assert!(
+            matches!(
+                pattern,
+                Some(crate::resources::ResourceFile::Embedded { .. })
+            ),
+            "a bundle without patterns falls back to the binary, not the cwd: {pattern:?}"
         );
         // FID may legitimately come from an installed per-user bundle on the
         // machine running this test (scripts/install-resources.sh); what must
@@ -696,6 +830,79 @@ mod resource_bundle_tests {
             "{:?}",
             cfg.all_fid_database_paths()
         );
+    }
+
+    #[test]
+    fn a_release_bundle_without_signatures_is_found_by_its_manifest() {
+        let _guard = DETECT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        // The ADR 0022 archive layout: no signatures/, they are compiled in.
+        let bundle = fission_util::tempdir::tempdir().unwrap();
+        fs::create_dir_all(bundle.path().join("sleigh-specs")).unwrap();
+        fs::create_dir_all(bundle.path().join("ghidra-data")).unwrap();
+        set_cli_resource_bundle_root(Some(bundle.path().to_path_buf()));
+        let without_manifest = resolved_bundle_root();
+        fs::write(
+            bundle
+                .path()
+                .join(crate::core::resource_manifest::RESOURCE_MANIFEST_FILE),
+            b"{}",
+        )
+        .unwrap();
+        let with_manifest = resolved_bundle_root();
+        set_cli_resource_bundle_root(None);
+
+        // Negative control: the same directory without a manifest is not a
+        // bundle, so whatever resolved is not it.
+        assert_ne!(without_manifest.as_deref(), Some(bundle.path()));
+        assert_eq!(with_manifest.as_deref(), Some(bundle.path()));
+    }
+
+    #[test]
+    fn missing_sleigh_specs_or_ghidra_data_is_an_error_naming_each() {
+        let _guard = DETECT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        // A copied binary sees spec and Ghidra-data directories that are
+        // absent or incomplete. The env overrides win over every bundle root
+        // and the checkout, so this stands for that case on any machine.
+        let dir = fission_util::tempdir::tempdir().unwrap();
+        let specs = dir.path().join("sleigh-specs");
+        let ghidra = dir.path().join("ghidra-data");
+        fs::create_dir_all(specs.join("languages")).unwrap();
+        fs::create_dir_all(&ghidra).unwrap();
+        // SAFETY: serialized by `DETECT_LOCK`; no concurrent readers of these env vars in tests.
+        unsafe {
+            std::env::set_var("FISSION_SLEIGH_SPEC_DIR", &specs);
+            std::env::set_var("FISSION_GHIDRA_DATA_DIR", &ghidra);
+        }
+        let incomplete = require_runtime_resources();
+        let reported =
+            resource_status_snapshot(BuildIdentity::new("0.0.0", None, None)).required_resources;
+        fs::create_dir_all(specs.join("compiled")).unwrap();
+        fs::create_dir_all(ghidra.join("Ghidra")).unwrap();
+        let complete = require_runtime_resources();
+        unsafe {
+            std::env::remove_var("FISSION_SLEIGH_SPEC_DIR");
+            std::env::remove_var("FISSION_GHIDRA_DATA_DIR");
+        }
+
+        let err = incomplete.expect_err("specs without compiled/ and empty ghidra-data");
+        let names: Vec<_> = err.missing.iter().map(|r| r.name).collect();
+        assert_eq!(names, ["sleigh_specs", "ghidra_data"]);
+        let message = err.to_string();
+        for needle in [
+            "sleigh_specs",
+            "ghidra_data",
+            &path_display(&specs),
+            "--resource-root",
+            "share/fission",
+        ] {
+            assert!(message.contains(needle), "{needle:?} not in {message}");
+        }
+        assert!(
+            reported.iter().all(|r| !r.present),
+            "resources status reports both absent: {reported:?}"
+        );
+        // Negative control: the same directories, completed, pass.
+        assert!(complete.is_ok(), "{complete:?}");
     }
 
     #[test]

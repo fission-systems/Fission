@@ -2,7 +2,8 @@
 //!
 //! The default pipeline needs these on every run, so they travel inside
 //! `fission_cli` instead of beside it. Paths are relative to the bundle's
-//! root and use `/`, e.g. `signatures/ordinals/ordinals.fpk`. A bundle on disk
+//! root and use `/`, e.g. `signatures/ordinals/ordinals.fpk` or
+//! `signatures/patterns/ghidra/ARM_LE_patterns.xml`. A bundle on disk
 //! (`--resource-root`, an installed bundle) still takes precedence; callers
 //! resolve that first and come here for what it does not have.
 //!
@@ -54,6 +55,25 @@ mod tests {
             assert_eq!(get(name), Some(*bytes), "{name}");
         }
         assert_eq!(get("signatures/nope.fpk"), None);
+    }
+
+    #[test]
+    fn function_start_patterns_are_embedded() {
+        // Function discovery reads these (fission-signatures'
+        // `load_ghidra_patterns`, `load_msvc_signatures`); without them a
+        // stripped binary loses entry points.
+        let ghidra = files_under("signatures/patterns/ghidra")
+            .filter(|(name, _)| name.ends_with(".xml"))
+            .count();
+        assert!(ghidra > 20, "only {ghidra} Ghidra pattern files embedded");
+        for name in [
+            "signatures/patterns/ghidra/x86-64gcc_patterns.xml",
+            "signatures/patterns/ghidra/ARM_LE_patterns.xml",
+            "signatures/patterns/ghidra/AARCH64_LE_patterns.xml",
+            "signatures/patterns/msvc_x64_crt.json",
+        ] {
+            assert!(get(name).is_some_and(|b| !b.is_empty()), "{name}");
+        }
     }
 
     #[test]

@@ -1,7 +1,9 @@
 //! Fission's SLEIGH compiler: a `.slaspec` and its includes to a `.sla` image.
 //!
-//! A build-time tool (#1199, phase 1). The runtime still reads the checked-in
-//! `.sla` files under `utils/sleigh-specs/compiled/`; this crate exists so a
+//! A build-time tool (#1199). The runtime still reads the checked-in `.sla`
+//! files under `utils/sleigh-specs/compiled/`; `fission-sleigh` can also build
+//! a frontend from [`compile_slaspec_stream`] (not yet the production path).
+//! This crate exists so a
 //! spec fix can be recompiled without Ghidra's Java `support/sleigh`, and its
 //! parity test checks that it reproduces every checked-in file.
 //!
@@ -47,6 +49,21 @@ impl std::error::Error for CompileError {}
 /// names recorded in the image are relative to that directory. The process's
 /// working directory is not consulted or changed.
 pub fn compile_slaspec(slaspec: &Path) -> Result<Vec<u8>, CompileError> {
+    compile_with(slaspec, |compiler, name| compiler.compile_to_bytes(name))
+}
+
+/// Compile `slaspec` as [`compile_slaspec`] does and return the packed element
+/// stream, uncompressed: the bytes a `.sla` image holds after its `sla\x04`
+/// header once inflated. This is what the digest manifest
+/// (`utils/sleigh-specs/compiled.sha256`) pins, independent of compression.
+pub fn compile_slaspec_stream(slaspec: &Path) -> Result<Vec<u8>, CompileError> {
+    compile_with(slaspec, |compiler, name| compiler.compile_to_stream(name))
+}
+
+fn compile_with(
+    slaspec: &Path,
+    compile: impl FnOnce(&mut SleighCompile, &str) -> base::error::SlaResult<Option<Vec<u8>>>,
+) -> Result<Vec<u8>, CompileError> {
     let name = slaspec
         .file_name()
         .and_then(|n| n.to_str())
@@ -54,7 +71,7 @@ pub fn compile_slaspec(slaspec: &Path) -> Result<Vec<u8>, CompileError> {
     let dir = slaspec.parent().unwrap_or_else(|| Path::new("."));
     let mut compiler = SleighCompile::new();
     compiler.set_base_dir(dir);
-    match compiler.compile_to_bytes(name) {
+    match compile(&mut compiler, name) {
         Ok(Some(bytes)) => Ok(bytes),
         Ok(None) => Err(CompileError(format!(
             "{} did not compile",

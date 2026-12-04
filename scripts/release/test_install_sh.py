@@ -20,7 +20,7 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 INSTALL_SH = REPO_ROOT / "install.sh"
-RESOURCE_DIRS = ("sleigh-specs", "signatures", "ghidra-data")
+RESOURCE_DIRS = ("sleigh-specs", "ghidra-data")
 
 
 def _digest_tree(path: Path) -> dict:
@@ -93,7 +93,9 @@ if sys.argv[1:4] == ["resources", "status", "--json"]:
     payload = {{
         "build": {{"version": VERSION, "tag": f"v{{VERSION}}", "sha": None}},
         "resource_manifest": {{
-            "path": str(manifest_file) if manifest_file.is_file() else None,
+            # The real binary recognises a bundle by its manifest (or, before
+            # ADR 0022, by its signatures/ directory).
+            "path": str(manifest_file) if manifest_file.is_file() or (bundle / "signatures").is_dir() else None,
             "state": state,
             "version": man_ver,
         }},
@@ -124,6 +126,7 @@ def build_release_archive(
     *,
     filename: str | None = None,
     missing_dirs: set[str] | None = None,
+    extra_dirs: tuple[str, ...] = (),
     manifest_version: str | None = None,
     include_manifest: bool = True,
     fail_pre_health: bool = False,
@@ -150,7 +153,7 @@ def build_release_archive(
         )
         cli_path.chmod(0o755)
 
-        present_dirs = [d for d in RESOURCE_DIRS if d not in missing]
+        present_dirs = [d for d in (*RESOURCE_DIRS, *extra_dirs) if d not in missing]
         for d in present_dirs:
             d_path = share / d
             d_path.mkdir(parents=True, exist_ok=True)
@@ -285,6 +288,26 @@ class InstallShTests(unittest.TestCase):
         # Rolling back again flips back to 0.4.0.
         self.run_install("--rollback")
         self.assert_active_pair("0.4.0")
+
+    def test_a_pre_adr_0022_signatures_dir_is_kept_then_retired(self) -> None:
+        # Archives before ADR 0022 shipped share/fission/signatures; installing
+        # one still stages it, and upgrading to an archive without it leaves no
+        # dangling link behind.
+        old = build_release_archive(self.fixtures, "0.3.0", extra_dirs=("signatures",))
+        new = build_release_archive(self.fixtures, "0.4.0")
+        share = self.prefix / "share" / "fission"
+
+        self.run_install("--archive", str(old))
+        self.assert_active_pair("0.3.0")
+        self.assertEqual((share / "signatures" / "version.txt").read_text(encoding="utf-8").strip(), "0.3.0")
+
+        self.run_install("--archive", str(new))
+        self.assert_active_pair("0.4.0")
+        self.assertFalse((share / "signatures").exists() or (share / "signatures").is_symlink())
+
+        self.run_install("--rollback")
+        self.assert_active_pair("0.3.0")
+        self.assertTrue((share / "signatures" / "version.txt").is_file())
 
     def test_downgrade_blocked_by_default_and_allowed_explicitly(self) -> None:
         v3 = build_release_archive(self.fixtures, "0.3.0")
@@ -445,7 +468,8 @@ class InstallShTests(unittest.TestCase):
         legacy_bin.chmod(0o755)
 
         share = self.prefix / "share" / "fission"
-        for d in RESOURCE_DIRS:
+        # A flat install predates ADR 0022, so it still has signatures/.
+        for d in (*RESOURCE_DIRS, "signatures"):
             d_path = share / d
             d_path.mkdir(parents=True, exist_ok=True)
             (d_path / "version.txt").write_text("0.3.0\n", encoding="utf-8")
