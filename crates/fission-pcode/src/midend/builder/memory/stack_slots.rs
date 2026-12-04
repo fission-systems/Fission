@@ -641,7 +641,8 @@ impl<'a> PreviewBuilder<'a> {
         let offset_in_section = address.checked_sub(section.virtual_address)?;
         let file_offset = section.file_offset.checked_add(offset_in_section)? as usize;
         let section_end = (section.file_offset + section.file_size) as usize;
-        let bytes = inner.data.get(..section_end.min(inner.data.len()))?;
+        let data = inner.data.as_slice();
+        let bytes = data.get(..section_end.min(data.len()))?;
         let narrow = read_narrow_string(bytes, file_offset, MAX_INLINE_STRING_LEN);
         if narrow.as_ref().is_some_and(|text| text.len() >= 2) {
             return narrow.map(|text| narrow_string_literal(&text));
