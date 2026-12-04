@@ -172,6 +172,40 @@ fission_cli --contract v1 decomp hello --name sum_to --json
 [`docs/CLI.md`](docs/CLI.md#machine-contract---contract-v1), 스키마는
 [`docs/schemas/`](docs/schemas/)에 있습니다.
 
+### Claude Code, Codex 및 기타 MCP 클라이언트
+
+`fission_cli`가 PATH에 있으면, 이 저장소의 Claude Code 플러그인이
+`fission-cli` 스킬과 MCP 서버를 추가합니다:
+
+```text
+/plugin marketplace add fission-systems/Fission
+/plugin install fission@fission
+```
+
+MCP 서버는 `fission_cli mcp`입니다. 도구는 `info`, `list_functions`,
+`decompile`, `xrefs`, `verify` 다섯 개이며, 각각 이름에 해당하는 명령을
+`--contract v1`으로 실행해 그 envelope을 돌려주므로 에이전트는 명령줄과 같은
+답을 받습니다. 서버만 추가하려면:
+
+```bash
+claude mcp add fission -- fission_cli mcp
+```
+
+```bash
+codex mcp add fission -- fission_cli mcp
+```
+
+다른 클라이언트에는 `{"mcpServers": {"fission": {"command": "fission_cli",
+"args": ["mcp"]}}}`를 넣습니다. `SKILL.md` 파일을 읽는 에이전트에는
+바이너리에서 가이드를 설치하면 설치된 버전과 항상 일치합니다:
+
+```bash
+mkdir -p ~/.codex/skills/fission-cli && fission_cli skill > ~/.codex/skills/fission-cli/SKILL.md
+```
+
+그 밖의 에이전트에는 `AGENTS.md`에 "fission_cli를 쓰기 전에 `fission_cli skill`을
+실행하라"를 추가하세요.
+
 ## 지원 형식
 
 ELF, PE, Mach-O, 그리고 `--language`와 `--base`로 읽는 raw 이미지(펌웨어,
