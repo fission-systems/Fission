@@ -902,8 +902,12 @@ fission_cli fuzz app.elf --file input.bin --argv input.bin --dict tokens.txt --j
   `--arg ptr --arg len`.
 - Without them the program runs from its entry point and reads the input from
   stdin (`--stdin`, the default) or from the guest file `--file` names;
-  `--argv` adds arguments after `argv[0]`. ELF only; x86-64, x86-32 and
-  AArch64 are the tested targets.
+  `--argv` adds arguments after `argv[0]`.
+- ELF runs under the Linux HLE and PE under the Windows HLE. Tested
+  targets: ELF on x86-64, x86-32 and AArch64; PE on x86-64 and x86-32.
+- On PE, `--file` reaches only a program that opens the file through the
+  CRT (`fopen`). The Windows HLE's `ReadFile` reads standard input whatever
+  the handle. A PE without a symbol table needs `--addr`, not `--name`.
 - Every execution restores one checkpoint of the loaded state (or of the
   state at `--snapshot-at`), so executions do not see each other.
 - A crash is a guest fault: an access to unmapped or protected memory

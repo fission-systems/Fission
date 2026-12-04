@@ -1,8 +1,9 @@
 //! The acceptance tests, on fixtures built from one source in this crate
 //! (`testdata/src/planted.c`, rebuilt by `testdata/src/build.sh`) for each
-//! ISA the fuzzer claims: x86-64 and x86-32 (gcc) and AArch64 (clang). Every
-//! test runs on each; the harness has no per-ISA code, so what differs is
-//! only the fixture's addresses.
+//! target the fuzzer claims: ELF on x86-64 and x86-32 (gcc) and AArch64
+//! (clang), PE on x86-64 and x86-32 (clang, lld-link). Every test runs on
+//! each; the harness has no per-ISA code, so what differs is only the
+//! fixture's addresses.
 //!
 //! The fixture hides a write to an unmapped address behind a four-byte
 //! magic checked one byte at a time. Every number below is an execution or
@@ -43,7 +44,25 @@ const AARCH64: Fixture = Fixture {
     planted_store: 0x2101a8,
 };
 
-const FIXTURES: [Fixture; 3] = [X86_64, X86_32, AARCH64];
+/// The Windows build: PE, the Microsoft x64 convention (arguments in rcx,
+/// rdx), input through `ReadFile` on standard input. Without a symbol
+/// table, `parse` is found from the disassembly.
+const PE_X86_64: Fixture = Fixture {
+    file: "planted_x64.exe",
+    parse: 0x1_4000_1000,
+    // movl $0xdead,(%rax)
+    planted_store: 0x1_4000_103a,
+};
+
+/// 32-bit PE: cdecl `parse`, stdcall kernel32 imports.
+const PE_X86_32: Fixture = Fixture {
+    file: "planted_x86_32.exe",
+    parse: 0x40_1000,
+    // movl $0xdead,(%eax)
+    planted_store: 0x40_103d,
+};
+
+const FIXTURES: [Fixture; 5] = [X86_64, X86_32, AARCH64, PE_X86_64, PE_X86_32];
 /// Search executions both harnesses get. The coverage-guided runs below
 /// find the bug in a small fraction of this; a random input matches the
 /// magic with probability 2^-32 per try.
