@@ -294,7 +294,7 @@ fn verify_ghidra_data_dir(dir: &Path) -> Result<usize, String> {
 /// The files a Ghidra data directory is read for: the embedded manifest's
 /// entries, provided `dir` has the `Ghidra/` tree.
 fn ghidra_data_dir_entries(dir: &Path) -> Result<Vec<DigestEntry>, String> {
-    if !dir.join("Ghidra").is_dir() {
+    if !crate::core::resource_fs::is_dir(dir.join("Ghidra")) {
         return Err(format!("{} has no Ghidra/ tree", dir.display()));
     }
     let manifest = fission_resources::get(GHIDRA_DATA_MANIFEST)
@@ -305,7 +305,10 @@ fn ghidra_data_dir_entries(dir: &Path) -> Result<Vec<DigestEntry>, String> {
 /// `entry` read from `dir` once and checked against its size and digest.
 fn read_verified(dir: &Path, entry: &DigestEntry) -> Result<ResourceFile, String> {
     let path = dir.join(&entry.path);
-    let bytes = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    // Through the resource seam, so a host that mounts the tree in memory
+    // (WebAssembly) is checked the same way.
+    let bytes =
+        crate::core::resource_fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
     check_digest_entry(&path.display().to_string(), &bytes, entry)?;
     Ok(ResourceFile::Verified {
         path,

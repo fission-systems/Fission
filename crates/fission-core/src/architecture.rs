@@ -10,11 +10,11 @@ use crate::constants::binary_format::{
     MACHO_CPU_TYPE_MC88000, MACHO_CPU_TYPE_POWERPC, MACHO_CPU_TYPE_POWERPC64, MACHO_CPU_TYPE_SPARC,
     MACHO_CPU_TYPE_X86, MACHO_CPU_TYPE_X86_64,
 };
+use crate::core::resource_fs as fs;
 use crate::core::resources::{GhidraData, ResourceFile};
 use crate::core_constants::{ELFCLASS32, ELFCLASS64, ELFDATA2LSB, ELFDATA2MSB};
 use rkyv::{Archive, Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
-use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use thiserror::Error;
@@ -269,10 +269,9 @@ impl OpinionSources {
             .iter()
             .map(|file| match file {
                 ResourceFile::File(path) => {
-                    let meta = fs::metadata(path).ok();
-                    let len = meta.as_ref().map_or(0, fs::Metadata::len);
-                    let modified = meta
-                        .and_then(|m| m.modified().ok())
+                    let len = fs::file_len(path).unwrap_or(0);
+                    let modified = fs::modified(path)
+                        .ok()
                         .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
                         .map_or(0, |d| d.as_nanos());
                     (path.display().to_string(), len, modified)
@@ -1129,10 +1128,11 @@ pub fn known_language_ids() -> Result<HashSet<String>, String> {
         .into_iter()
         .filter(|e| e.runtime_status == "executable_candidate")
         .filter(|e| {
-            compiled_root
-                .join(&e.processor)
-                .join(format!("{}.sla", e.entry_id))
-                .is_file()
+            fs::is_file(
+                compiled_root
+                    .join(&e.processor)
+                    .join(format!("{}.sla", e.entry_id)),
+            )
         })
         .flat_map(|e| e.language_ids)
         .collect())
@@ -1145,12 +1145,11 @@ fn collect_files_with_extension(root: &Path, extension: &str) -> Vec<PathBuf> {
         let Ok(entries) = fs::read_dir(&path) else {
             continue;
         };
-        for entry in entries.flatten() {
-            let path = entry.path();
+        for path in entries {
             if is_hidden_or_appledouble_file(&path) {
                 continue;
             }
-            if path.is_dir() {
+            if fs::is_dir(&path) {
                 stack.push(path);
             } else if path
                 .extension()

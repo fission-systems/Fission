@@ -75,10 +75,10 @@ pub(super) fn is_executable_candidate_entry(_entry_id: &str) -> Result<bool> {
 
 pub(super) fn language_aliases_for(processor: &str) -> Vec<String> {
     let manifest_path = ghidra_language_manifest_path();
-    if !manifest_path.exists() {
+    if !fission_core::resource_fs::exists(&manifest_path) {
         return Vec::new();
     }
-    let Ok(contents) = fs::read_to_string(&manifest_path) else {
+    let Ok(contents) = fission_core::resource_fs::read_to_string(&manifest_path) else {
         return Vec::new();
     };
     let Ok(manifest) = serde_json::from_str::<GhidraLanguageManifest>(&contents) else {
@@ -97,7 +97,7 @@ pub(super) fn language_aliases_for(processor: &str) -> Vec<String> {
 
 pub(super) fn canonical_processor_name(name: &str) -> Option<String> {
     let manifest_path = ghidra_language_manifest_path();
-    let contents = fs::read_to_string(manifest_path).ok()?;
+    let contents = fission_core::resource_fs::read_to_string(manifest_path).ok()?;
     let manifest = serde_json::from_str::<GhidraLanguageManifest>(&contents).ok()?;
     canonical_processor_in(&manifest.entries, name)
 }
