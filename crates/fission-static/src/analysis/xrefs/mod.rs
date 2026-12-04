@@ -56,7 +56,7 @@ pub mod pointer_sweep;
 
 pub(super) use code::{visit_code_flow_xrefs, visit_code_flow_xrefs_reusing};
 
-use code::{scan_executable_code, visit_instruction_xrefs};
+use code::{scan_executable_code, visit_instruction_xrefs, visit_instruction_xrefs_sorted};
 
 /// Database of all cross-references in a binary.
 #[derive(Debug, Clone, Default)]
@@ -162,10 +162,9 @@ impl XrefDatabase {
     ) -> (Self, XrefLayerCoverage) {
         let mut db = Self::new();
 
-        // Every address the image maps, so a data reference can be judged by
-        // whether it lands *in the binary* rather than by whether it lands in
-        // the code section being decoded.
-        let mapped: Vec<(u64, u64)> = binary
+        // Every address the image maps, sorted and merged so data-reference
+        // containment checks run in O(log |sections|) per reference.
+        let mut mapped_raw: Vec<(u64, u64)> = binary
             .sections
             .iter()
             .filter(|section| section.is_addressable())
@@ -175,9 +174,20 @@ impl XrefDatabase {
                 (size > 0).then_some((section.virtual_address, end))
             })
             .collect();
+        mapped_raw.sort_unstable_by_key(|&(start, _)| start);
+        let mut mapped: Vec<(u64, u64)> = Vec::with_capacity(mapped_raw.len());
+        for (start, end) in mapped_raw {
+            if let Some(last) = mapped.last_mut()
+                && start <= last.1
+            {
+                last.1 = last.1.max(end);
+            } else {
+                mapped.push((start, end));
+            }
+        }
 
         let (completed, omitted) = scan_executable_code(binary, frontend, |instruction| {
-            visit_instruction_xrefs(&instruction, Some(&mapped), |xref| db.add_xref(xref));
+            visit_instruction_xrefs_sorted(&instruction, &mapped, |xref| db.add_xref(xref));
         });
         coverage.completed_units += completed;
         for reason in omitted {
