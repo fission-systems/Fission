@@ -524,6 +524,15 @@ The whole-program runs retire 155 (x64) and 176 (x86-32) instructions per
 execution with `--feedback none --no-cmplog`. Like the AArch64 build, clang
 keeps the `checksum` call.
 
+**PE file input, MEASURED.** `planted_file_x64.exe` is `planted.c` built
+with `FISSION_FUZZ_INPUT_FILE` set to `input.bin`: it opens that file with
+`CreateFileA` and reads it with `ReadFile`, and the planted store is at the
+same address as in `planted_x64.exe`. With `--file input.bin` and the same
+command and seeds it finds the planted store on 20/20 seeds at exec 774,
+the same as `planted_x64.exe` on `--stdin`, with no emulator stops.
+`tests/pe_file.rs` checks that, and that the same budget on stdin or another
+file name finds nothing.
+
 **Word compares and a checksum, MEASURED.** `planted.c` checks its magic
 one byte at a time, so coverage alone can climb it by havoc (the
 `--no-cmplog` rows above). `gated.c` removes that ladder. It builds into
