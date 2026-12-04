@@ -348,10 +348,35 @@ impl SleighCompile {
     /// when that option is set). `None` means the spec failed to compile; the
     /// diagnostics have been printed to stderr, as `sleigh` prints them.
     pub fn compile_to_bytes(&mut self, filein: &str) -> SlaResult<Option<Vec<u8>>> {
+        if !self.compile_source(filein)? {
+            return Ok(None);
+        }
+        let bytes = if self.debugoutput {
+            crate::compiler::encode::encode_to_xml_bytes(&self.base)?
+        } else {
+            crate::compiler::encode::encode_to_sla_bytes(&self.base)?
+        };
+        Ok(Some(bytes))
+    }
+
+    /// [`Self::compile_to_bytes`], returning the uncompressed packed element
+    /// stream instead of the `.sla` image (debug output is not consulted).
+    pub fn compile_to_stream(&mut self, filein: &str) -> SlaResult<Option<Vec<u8>>> {
+        if !self.compile_source(filein)? {
+            return Ok(None);
+        }
+        Ok(Some(crate::compiler::encode::encode_to_stream_bytes(
+            &self.base,
+        )?))
+    }
+
+    /// Scan, parse and process `filein`. `false` when it did not compile; the
+    /// diagnostics have been printed.
+    fn compile_source(&mut self, filein: &str) -> SlaResult<bool> {
         self.parse_from_new_file(filein.as_bytes());
         let Some(src) = self.read_source(filein) else {
             eprintln!("Unable to open specfile: {filein}");
-            return Ok(None);
+            return Ok(false);
         };
         let mut scanner = crate::compiler::slghscan::SleighScanner::new();
         scanner.open(src);
@@ -360,22 +385,17 @@ impl SleighCompile {
             Ok(code) => code,
             Err(e) => {
                 eprintln!("Unrecoverable error: {}", e.explain());
-                return Ok(None);
+                return Ok(false);
             }
         };
         if parseres == 0 {
             self.process()?;
         }
         if parseres == 0 && self.num_errors() == 0 {
-            let bytes = if self.debugoutput {
-                crate::compiler::encode::encode_to_xml_bytes(&self.base)?
-            } else {
-                crate::compiler::encode::encode_to_sla_bytes(&self.base)?
-            };
-            Ok(Some(bytes))
+            Ok(true)
         } else {
             eprintln!("No output produced");
-            Ok(None)
+            Ok(false)
         }
     }
 

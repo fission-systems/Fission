@@ -62,36 +62,86 @@ impl TruthTable {
 
     /// True under every assignment.
     pub fn is_tautology(&self) -> bool {
-        (0..self.rows).all(|r| self.get(r))
+        let word_count = self.words.len();
+        for (word_idx, &w) in self.words.iter().enumerate() {
+            let valid = valid_mask_for_word(self.rows, word_idx, word_count);
+            if (w & valid) != valid {
+                return false;
+            }
+        }
+        true
     }
 
     /// False under every assignment.
     pub fn is_contradiction(&self) -> bool {
-        (0..self.rows).all(|r| !self.get(r))
+        let word_count = self.words.len();
+        for (word_idx, &w) in self.words.iter().enumerate() {
+            let valid = valid_mask_for_word(self.rows, word_idx, word_count);
+            if (w & valid) != 0 {
+                return false;
+            }
+        }
+        true
     }
 
     /// True exactly where `other` is false.
     pub fn is_complement_of(&self, other: &Self) -> bool {
-        self.rows == other.rows && (0..self.rows).all(|r| self.get(r) != other.get(r))
+        if self.rows != other.rows {
+            return false;
+        }
+        let word_count = self.words.len();
+        self.words
+            .iter()
+            .zip(&other.words)
+            .enumerate()
+            .all(|(word_idx, (&a, &b))| {
+                let valid = valid_mask_for_word(self.rows, word_idx, word_count);
+                ((a ^ b) & valid) == valid
+            })
     }
 
     /// True everywhere `self` is true -- `self` implies `other`.
     pub fn implies(&self, other: &Self) -> bool {
-        self.rows == other.rows && (0..self.rows).all(|r| !self.get(r) || other.get(r))
+        if self.rows != other.rows {
+            return false;
+        }
+        let word_count = self.words.len();
+        self.words
+            .iter()
+            .zip(&other.words)
+            .enumerate()
+            .all(|(word_idx, (&a, &b))| {
+                let valid = valid_mask_for_word(self.rows, word_idx, word_count);
+                ((a & !b) & valid) == 0
+            })
+    }
+}
+
+#[inline]
+fn valid_mask_for_word(rows: usize, word_idx: usize, word_count: usize) -> u64 {
+    if word_idx + 1 < word_count {
+        u64::MAX
+    } else {
+        let rem = rows - word_idx * 64;
+        if rem >= 64 {
+            u64::MAX
+        } else {
+            (1u64 << rem) - 1
+        }
     }
 }
 
 /// Collect the atoms of `exprs`, in first-seen order. `None` past
 /// [`MAX_ATOMS`].
-fn atoms_of(exprs: &[&PreHirExpr]) -> Option<Vec<PreHirExpr>> {
-    let mut atoms: Vec<PreHirExpr> = Vec::new();
+fn atoms_of<'a>(exprs: &[&'a PreHirExpr]) -> Option<Vec<&'a PreHirExpr>> {
+    let mut atoms: Vec<&'a PreHirExpr> = Vec::new();
     for e in exprs {
         collect(e, &mut atoms)?;
     }
     Some(atoms)
 }
 
-fn collect(e: &PreHirExpr, out: &mut Vec<PreHirExpr>) -> Option<()> {
+fn collect<'a>(e: &'a PreHirExpr, out: &mut Vec<&'a PreHirExpr>) -> Option<()> {
     match e {
         PreHirExpr::Binary {
             op: PreHirBinaryOp::LogicalAnd | PreHirBinaryOp::LogicalOr,
@@ -110,62 +160,79 @@ fn collect(e: &PreHirExpr, out: &mut Vec<PreHirExpr>) -> Option<()> {
         // A constant is decided without an atom.
         PreHirExpr::Const(..) => Some(()),
         atom => {
-            if !out.iter().any(|a| a == atom) {
+            if !out.iter().any(|&a| a == atom) {
                 if out.len() >= MAX_ATOMS {
                     return None;
                 }
-                out.push(atom.clone());
+                out.push(atom);
             }
             Some(())
         }
     }
 }
 
-/// A formula with each atom resolved to its column once.
+/// Flat post-order instruction for stack evaluation over 64-row words.
 ///
-/// Evaluating the `PreHirExpr` directly looked every atom up by structural
-/// equality against the atom list on every row -- up to 4,096 rows times
-/// every leaf, each a deep comparison -- which made truth tables a fifth of
-/// structuring's time on the full benchmark dataset. Resolved, a table is a
-/// few word operations per node.
-enum Formula {
+/// Eliminates per-node heap `Box` allocation and deep structural atom checks.
+#[derive(Debug, Clone, Copy)]
+enum FormulaOp {
     Const(bool),
     Atom(usize),
-    Not(Box<Formula>),
-    And(Box<Formula>, Box<Formula>),
-    Or(Box<Formula>, Box<Formula>),
+    Not,
+    And,
+    Or,
 }
 
-fn compile(e: &PreHirExpr, atoms: &[PreHirExpr]) -> Formula {
+fn compile_into(e: &PreHirExpr, atoms: &[&PreHirExpr], out: &mut Vec<FormulaOp>) {
     match e {
         PreHirExpr::Binary {
             op: PreHirBinaryOp::LogicalAnd,
             lhs,
             rhs,
             ..
-        } => Formula::And(Box::new(compile(lhs, atoms)), Box::new(compile(rhs, atoms))),
+        } => {
+            compile_into(lhs, atoms, out);
+            compile_into(rhs, atoms, out);
+            out.push(FormulaOp::And);
+        }
         PreHirExpr::Binary {
             op: PreHirBinaryOp::LogicalOr,
             lhs,
             rhs,
             ..
-        } => Formula::Or(Box::new(compile(lhs, atoms)), Box::new(compile(rhs, atoms))),
+        } => {
+            compile_into(lhs, atoms, out);
+            compile_into(rhs, atoms, out);
+            out.push(FormulaOp::Or);
+        }
         PreHirExpr::Unary {
             op: PreHirUnaryOp::Not,
             expr,
             ..
-        } => Formula::Not(Box::new(compile(expr, atoms))),
-        PreHirExpr::Const(v, _) => Formula::Const(*v != 0),
+        } => {
+            compile_into(expr, atoms, out);
+            out.push(FormulaOp::Not);
+        }
+        PreHirExpr::Const(v, _) => out.push(FormulaOp::Const(*v != 0)),
         // An atom missing from the list reads as false, as it always has.
-        atom => atoms
-            .iter()
-            .position(|a| a == atom)
-            .map_or(Formula::Const(false), Formula::Atom),
+        atom => out.push(
+            atoms
+                .iter()
+                .position(|&a| a == atom)
+                .map_or(FormulaOp::Const(false), FormulaOp::Atom),
+        ),
     }
+}
+
+fn compile(e: &PreHirExpr, atoms: &[&PreHirExpr]) -> Vec<FormulaOp> {
+    let mut ops = Vec::new();
+    compile_into(e, atoms, &mut ops);
+    ops
 }
 
 /// Rows `64 * word ..` of atom `index`'s column: row `r` holds bit `index`
 /// of `r`.
+#[inline]
 fn atom_column(index: usize, word: usize) -> u64 {
     const LOW: [u64; 6] = [
         0xAAAA_AAAA_AAAA_AAAA,
@@ -184,14 +251,78 @@ fn atom_column(index: usize, word: usize) -> u64 {
     }
 }
 
-fn eval_word(f: &Formula, word: usize) -> u64 {
-    match f {
-        Formula::Const(true) => u64::MAX,
-        Formula::Const(false) => 0,
-        Formula::Atom(index) => atom_column(*index, word),
-        Formula::Not(inner) => !eval_word(inner, word),
-        Formula::And(lhs, rhs) => eval_word(lhs, word) & eval_word(rhs, word),
-        Formula::Or(lhs, rhs) => eval_word(lhs, word) | eval_word(rhs, word),
+#[inline]
+fn eval_word(ops: &[FormulaOp], word: usize) -> u64 {
+    let mut stack = [0u64; 64];
+    let mut sp = 0usize;
+    let mut overflow: Option<Vec<u64>> = None;
+    for &op in ops {
+        match op {
+            FormulaOp::Const(b) => {
+                let v = if b { u64::MAX } else { 0 };
+                if let Some(vec) = overflow.as_mut() {
+                    vec.push(v);
+                } else if sp < stack.len() {
+                    stack[sp] = v;
+                    sp += 1;
+                } else {
+                    let mut v_buf = Vec::with_capacity(stack.len() * 2);
+                    v_buf.extend_from_slice(&stack);
+                    v_buf.push(v);
+                    overflow = Some(v_buf);
+                }
+            }
+            FormulaOp::Atom(index) => {
+                let v = atom_column(index, word);
+                if let Some(vec) = overflow.as_mut() {
+                    vec.push(v);
+                } else if sp < stack.len() {
+                    stack[sp] = v;
+                    sp += 1;
+                } else {
+                    let mut v_buf = Vec::with_capacity(stack.len() * 2);
+                    v_buf.extend_from_slice(&stack);
+                    v_buf.push(v);
+                    overflow = Some(v_buf);
+                }
+            }
+            FormulaOp::Not => {
+                if let Some(vec) = overflow.as_mut() {
+                    if let Some(top) = vec.last_mut() {
+                        *top = !*top;
+                    }
+                } else {
+                    stack[sp - 1] = !stack[sp - 1];
+                }
+            }
+            FormulaOp::And => {
+                if let Some(vec) = overflow.as_mut() {
+                    let rhs = vec.pop().unwrap_or(0);
+                    if let Some(lhs) = vec.last_mut() {
+                        *lhs &= rhs;
+                    }
+                } else {
+                    sp -= 1;
+                    stack[sp - 1] &= stack[sp];
+                }
+            }
+            FormulaOp::Or => {
+                if let Some(vec) = overflow.as_mut() {
+                    let rhs = vec.pop().unwrap_or(0);
+                    if let Some(lhs) = vec.last_mut() {
+                        *lhs |= rhs;
+                    }
+                } else {
+                    sp -= 1;
+                    stack[sp - 1] |= stack[sp];
+                }
+            }
+        }
+    }
+    if let Some(vec) = overflow {
+        vec.last().copied().unwrap_or(0)
+    } else {
+        stack[sp - 1]
     }
 }
 
@@ -201,31 +332,15 @@ pub fn tabulate(expr: &PreHirExpr) -> Option<TruthTable> {
     Some(tabulate_over(expr, &atoms))
 }
 
-fn tabulate_over(expr: &PreHirExpr, atoms: &[PreHirExpr]) -> TruthTable {
+fn tabulate_over(expr: &PreHirExpr, atoms: &[&PreHirExpr]) -> TruthTable {
     let rows = 1usize << atoms.len();
     let mut table = TruthTable::zeros(rows);
     let formula = compile(expr, atoms);
-    let valid = if rows < 64 {
-        (1u64 << rows) - 1
-    } else {
-        u64::MAX
-    };
+    let word_count = table.words.len();
     for (word, slot) in table.words.iter_mut().enumerate() {
-        *slot = eval_word(&formula, word) & valid;
+        *slot = eval_word(&formula, word) & valid_mask_for_word(rows, word, word_count);
     }
     table
-}
-
-/// Tabulate two formulas over one shared atom ordering.
-///
-/// Two tables only mean anything against each other when their rows stand for
-/// the same assignments, which means one atom list built from both formulas.
-/// Building it per formula silently indexes them differently: `a` and `NOT b`
-/// came out as complements, because each was tabulated with its own variable
-/// in position zero.
-fn tabulate_pair(a: &PreHirExpr, b: &PreHirExpr) -> Option<(TruthTable, TruthTable)> {
-    let atoms = atoms_of(&[a, b])?;
-    Some((tabulate_over(a, &atoms), tabulate_over(b, &atoms)))
 }
 
 /// Whether `expr` holds under every assignment of its atoms.
@@ -233,30 +348,62 @@ fn tabulate_pair(a: &PreHirExpr, b: &PreHirExpr) -> Option<(TruthTable, TruthTab
 /// `false` also covers "could not decide" -- a caller must never read this as
 /// a proof that the formula is *not* a tautology.
 pub fn is_tautology(expr: &PreHirExpr) -> bool {
-    tabulate(expr).is_some_and(|t| t.is_tautology())
+    let Some(atoms) = atoms_of(&[expr]) else {
+        return false;
+    };
+    let rows = 1usize << atoms.len();
+    let word_count = rows.div_ceil(64);
+    let formula = compile(expr, &atoms);
+    (0..word_count).all(|word| {
+        let valid = valid_mask_for_word(rows, word, word_count);
+        (eval_word(&formula, word) & valid) == valid
+    })
 }
 
 /// Whether `expr` is false under every assignment. Same caveat as
 /// [`is_tautology`].
 pub fn is_contradiction(expr: &PreHirExpr) -> bool {
-    tabulate(expr).is_some_and(|t| t.is_contradiction())
+    let Some(atoms) = atoms_of(&[expr]) else {
+        return false;
+    };
+    let rows = 1usize << atoms.len();
+    let word_count = rows.div_ceil(64);
+    let formula = compile(expr, &atoms);
+    (0..word_count).all(|word| {
+        let valid = valid_mask_for_word(rows, word, word_count);
+        (eval_word(&formula, word) & valid) == 0
+    })
 }
 
 /// Whether `a` and `b` are exact complements -- one holds precisely when the
 /// other does not, so what they guard are the two arms of one decision.
 pub fn are_complementary(a: &PreHirExpr, b: &PreHirExpr) -> bool {
-    let Some((ta, tb)) = tabulate_pair(a, b) else {
+    let Some(atoms) = atoms_of(&[a, b]) else {
         return false;
     };
-    ta.is_complement_of(&tb)
+    let rows = 1usize << atoms.len();
+    let word_count = rows.div_ceil(64);
+    let fa = compile(a, &atoms);
+    let fb = compile(b, &atoms);
+    (0..word_count).all(|word| {
+        let valid = valid_mask_for_word(rows, word, word_count);
+        ((eval_word(&fa, word) ^ eval_word(&fb, word)) & valid) == valid
+    })
 }
 
 /// Whether `a` holding forces `b` to hold.
 pub fn implies(a: &PreHirExpr, b: &PreHirExpr) -> bool {
-    let Some((ta, tb)) = tabulate_pair(a, b) else {
+    let Some(atoms) = atoms_of(&[a, b]) else {
         return false;
     };
-    ta.implies(&tb)
+    let rows = 1usize << atoms.len();
+    let word_count = rows.div_ceil(64);
+    let fa = compile(a, &atoms);
+    let fb = compile(b, &atoms);
+    (0..word_count).all(|word| {
+        let valid = valid_mask_for_word(rows, word, word_count);
+        ((eval_word(&fa, word) & !eval_word(&fb, word)) & valid) == 0
+    })
 }
 
 /// Whether `a` and `b` agree wherever `care` holds; what they do elsewhere
@@ -270,24 +417,33 @@ pub fn agree_where(a: &PreHirExpr, b: &PreHirExpr, care: &PreHirExpr) -> bool {
     let Some(atoms) = atoms_of(&[a, b, care]) else {
         return false;
     };
-    let (ta, tb, tc) = (
-        tabulate_over(a, &atoms),
-        tabulate_over(b, &atoms),
-        tabulate_over(care, &atoms),
-    );
-    ta.words
-        .iter()
-        .zip(&tb.words)
-        .zip(&tc.words)
-        .all(|((x, y), c)| (x ^ y) & c == 0)
+    let rows = 1usize << atoms.len();
+    let word_count = rows.div_ceil(64);
+    let fa = compile(a, &atoms);
+    let fb = compile(b, &atoms);
+    let fc = compile(care, &atoms);
+    (0..word_count).all(|word| {
+        let valid = valid_mask_for_word(rows, word, word_count);
+        let x = eval_word(&fa, word);
+        let y = eval_word(&fb, word);
+        let c = eval_word(&fc, word);
+        ((x ^ y) & c & valid) == 0
+    })
 }
 
 /// Whether `a` and `b` mean the same thing, however they are written.
 pub fn are_equivalent(a: &PreHirExpr, b: &PreHirExpr) -> bool {
-    let Some((ta, tb)) = tabulate_pair(a, b) else {
+    let Some(atoms) = atoms_of(&[a, b]) else {
         return false;
     };
-    ta == tb
+    let rows = 1usize << atoms.len();
+    let word_count = rows.div_ceil(64);
+    let fa = compile(a, &atoms);
+    let fb = compile(b, &atoms);
+    (0..word_count).all(|word| {
+        let valid = valid_mask_for_word(rows, word, word_count);
+        ((eval_word(&fa, word) ^ eval_word(&fb, word)) & valid) == 0
+    })
 }
 
 #[cfg(test)]
@@ -380,7 +536,7 @@ mod tests {
 
     /// The row-at-a-time evaluation the word-parallel one replaced, kept as
     /// the oracle it must agree with.
-    fn eval_row(e: &PreHirExpr, atoms: &[PreHirExpr], row: usize) -> bool {
+    fn eval_row(e: &PreHirExpr, atoms: &[&PreHirExpr], row: usize) -> bool {
         match e {
             PreHirExpr::Binary {
                 op: PreHirBinaryOp::LogicalAnd,
@@ -402,7 +558,7 @@ mod tests {
             PreHirExpr::Const(v, _) => *v != 0,
             atom => atoms
                 .iter()
-                .position(|a| a == atom)
+                .position(|&a| a == atom)
                 .is_some_and(|i| row >> i & 1 == 1),
         }
     }
@@ -455,5 +611,28 @@ mod tests {
         }
         assert!(!is_tautology(&e), "undecided reads as no simplification");
         assert!(tabulate(&e).is_none());
+    }
+
+    #[test]
+    fn multi_word_short_circuit_predicates_match_truth_tables() {
+        // 8 atoms => 256 rows => 4 words, exercising multi-word boundary masks.
+        let atoms: Vec<PreHirExpr> = (0..8).map(|i| var(&format!("x{i}"))).collect();
+        let chain = atoms[0..7]
+            .iter()
+            .cloned()
+            .fold(atoms[7].clone(), |acc, x| and(acc, x));
+        let negated_chain = negate_expr(chain.clone());
+
+        assert!(is_tautology(&or(chain.clone(), negated_chain.clone())));
+        assert!(is_contradiction(&and(chain.clone(), negated_chain.clone())));
+        assert!(are_complementary(&chain, &negated_chain));
+        assert!(implies(&chain, &atoms[7]));
+        assert!(!implies(&atoms[7], &chain));
+        assert!(are_equivalent(&chain, &chain));
+        assert!(agree_where(
+            &atoms[0],
+            &atoms[1],
+            &and(atoms[0].clone(), atoms[1].clone())
+        ));
     }
 }

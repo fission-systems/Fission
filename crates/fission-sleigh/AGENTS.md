@@ -16,7 +16,7 @@ Current ownership:
 - typed fail-closed runtime errors while generated p-code execution is incomplete
 - p-code CFG block reconstruction consumed by NIR rendering
 
-Execution model: **SpecDerived-only ConstructTpl**. Slaspec lowering collects metadata, layout, and codegen inventory; executable subtables, decision trees, and ConstructTpl templates come exclusively from the checked-in `.sla` overlay. There is no native decode DLL path and no slaspec-derived decision-tree fallback on the success path.
+Execution model: **SpecDerived-only ConstructTpl**. Slaspec lowering collects metadata, layout, and codegen inventory; executable subtables, decision trees, and ConstructTpl templates come exclusively from the checked-in `.sla` overlay on the production path. `compile_frontend_for_entry_spec_from_source` lowers the same tables from `fission-slacomp`'s in-memory compile of the `.slaspec` instead; a test requires its frontend to equal the `.sla` one for every entry, and it replaces the `.sla` only in a later #1199 stage. The runtime does not read the compiler's bincode cache: `runtime::frontend_artifact` keeps its own per-entry artifact (own format version, `.sla` key and source fingerprint), checks a digest of the whole file and every constructor range when reading it, and decodes each executable constructor on first use (`ExecutableConstructors`); a constructor that then fails to decode is `RuntimeSleighError::CorruptRuntimeArtifact`, never skipped. There is no native decode DLL path and no slaspec-derived decision-tree fallback on the success path.
 
 ## Structure
 
@@ -49,6 +49,7 @@ crates/fission-sleigh/
 │   └── runtime/
 │       ├── mod.rs             # Public runtime facade, decode contracts, shared types
 │       ├── frontend.rs        # Frontend construction and registry selection
+│       ├── frontend_artifact.rs # Runtime frontend artifact: lazily decoded constructors, digest + range checks (#1199)
 │       ├── decode.rs          # Instruction/window decode contract handling
 │       ├── lift.rs            # Instruction-to-function lifting orchestration
 │       ├── diagnostics.rs     # Runtime trace/debug env ownership

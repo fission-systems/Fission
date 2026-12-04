@@ -54,10 +54,13 @@ pub(super) fn summarize_identity_resources_for(paths: &PathConfig) -> IdentityRe
     let die_sg_file_count =
         die_sg_file_count_bounded(paths).or_else(|| die_corpus_present.then_some(0));
 
-    let patterns_present = paths.patterns_dir.as_ref().is_some_and(|p| p.exists());
-    let pattern_json_count = paths.patterns_dir.as_ref().map(|_| {
-        let n = paths.get_all_pattern_files().len();
-        n.min(MAX_PATTERN_JSON_REPORTED)
+    // The bundle's `patterns/`, else the copy compiled into the binary.
+    let patterns_present = resources.patterns_source().is_some();
+    let pattern_json_count = patterns_present.then(|| {
+        resources
+            .pattern_json_files()
+            .len()
+            .min(MAX_PATTERN_JSON_REPORTED)
     });
 
     let win_typeinfo_present = win_api_signatures_path(paths).is_some()

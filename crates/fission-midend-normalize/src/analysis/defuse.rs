@@ -141,7 +141,11 @@ impl DefUseMap {
             // The defined name is a write site — not an rvalue use, so it
             // belongs in `def_count` rather than `use_count`.
             PreHirLValue::Var(name) => {
-                *self.def_count.entry(name.clone()).or_insert(0) += 1;
+                if let Some(count) = self.def_count.get_mut(name.as_str()) {
+                    *count += 1;
+                } else {
+                    self.def_count.insert(name.clone(), 1);
+                }
             }
             PreHirLValue::Deref { ptr, .. } => self.count_expr(ptr),
             PreHirLValue::Index { base, index, .. } => {
@@ -157,7 +161,11 @@ impl DefUseMap {
             PreHirExpr::Var(name)
             | PreHirExpr::AddressOfGlobal(name)
             | PreHirExpr::AddressOfLocal(name) => {
-                *self.use_count.entry(name.clone()).or_default() += 1;
+                if let Some(count) = self.use_count.get_mut(name.as_str()) {
+                    *count += 1;
+                } else {
+                    self.use_count.insert(name.clone(), 1);
+                }
             }
             PreHirExpr::Const(_, _) => {}
             PreHirExpr::Cast { expr, .. }

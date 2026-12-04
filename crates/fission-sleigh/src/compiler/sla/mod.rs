@@ -46,6 +46,25 @@ pub fn load_construct_templates_from_sla_bytes(
     decode_construct_templates(&artifact)
 }
 
+/// Decode the construct templates from an uncompressed packed element stream:
+/// the bytes a `.sla` image holds after its `sla\x04` header, inflated, as
+/// `fission_slacomp::compile_slaspec_stream` produces them. `path` only names
+/// the source in diagnostics.
+pub fn load_construct_templates_from_sla_stream(
+    path: impl AsRef<Path>,
+    stream: Vec<u8>,
+) -> Result<CompiledSlaTemplateLibrary> {
+    let path = path.as_ref().to_path_buf();
+    if stream.is_empty() {
+        return Err(anyhow!("compiled SLEIGH stream is empty: {path:?}"));
+    }
+    decode_construct_templates(&CompiledSlaArtifact {
+        path,
+        version: GHIDRA_SLA_FORMAT_VERSION,
+        payload: stream,
+    })
+}
+
 pub fn load_native_language_from_sla(path: impl AsRef<Path>) -> Result<SlaLanguage> {
     Ok(load_construct_templates_from_sla(path)?.native)
 }

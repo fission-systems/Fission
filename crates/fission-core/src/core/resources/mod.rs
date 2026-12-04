@@ -7,6 +7,9 @@ use std::path::PathBuf;
 
 use super::path_config::{PATHS, PathConfig};
 
+/// Bundle-relative directory of the embedded function-start patterns.
+const EMBEDDED_PATTERNS_DIR: &str = "signatures/patterns";
+
 /// A resource file: one in a bundle on disk, or the copy compiled into the
 /// binary ([ADR 0022](https://github.com/fission-systems/Fission/blob/main/docs/adr/0022-one-binary-embedded-resources.md)).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -200,6 +203,43 @@ impl ResourceProvider {
         )
     }
 
+    /// `patterns/<rel>`: function-start patterns (`ghidra/*.xml`) and the
+    /// MSVC CRT table. A bundle's copy wins, then the one compiled in; there
+    /// is no working-directory search ([ADR 0022] §6).
+    ///
+    /// [ADR 0022]: https://github.com/fission-systems/Fission/blob/main/docs/adr/0022-one-binary-embedded-resources.md
+    #[must_use]
+    pub fn pattern_file(&self, rel: &str) -> Option<ResourceFile> {
+        self.path_or_signature_file(self.paths.get_pattern_file(rel), &format!("patterns/{rel}"))
+    }
+
+    /// Where the patterns come from, for reports: the bundle's `patterns/`
+    /// directory, else `embedded:signatures/patterns` when the binary carries
+    /// them.
+    #[must_use]
+    pub fn patterns_source(&self) -> Option<String> {
+        self.paths
+            .patterns_dir
+            .as_ref()
+            .filter(|dir| dir.is_dir())
+            .map(|dir| dir.display().to_string())
+            .or_else(|| {
+                fission_resources::files_under(EMBEDDED_PATTERNS_DIR)
+                    .next()
+                    .map(|_| format!("embedded:{EMBEDDED_PATTERNS_DIR}"))
+            })
+    }
+
+    /// The `*.json` pattern tables directly in `patterns/`, from the same
+    /// source as [`Self::patterns_source`].
+    #[must_use]
+    pub fn pattern_json_files(&self) -> Vec<ResourceFile> {
+        self.signature_files_under("patterns")
+            .into_iter()
+            .filter(|file| file.file_name().ends_with(".json"))
+            .collect()
+    }
+
     /// `ordinals/<filename>`.
     #[must_use]
     pub fn ordinals_file(&self, filename: &str) -> Option<ResourceFile> {
@@ -272,5 +312,96 @@ impl ResourceProvider {
     #[must_use]
     pub fn ordinals_json_path(&self, filename: &str) -> Option<PathBuf> {
         self.paths.get_ordinals_json_path(filename)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    /// A configuration that found no bundle anywhere: what a lone binary sees.
+    fn no_bundle() -> PathConfig {
+        PathConfig {
+            utils_root: None,
+            signatures_base: None,
+            fid_dir: None,
+            fidb_java_dir: None,
+            gdt_dir: None,
+            die_dir: None,
+            patterns_dir: None,
+            workspace_root: None,
+        }
+    }
+
+    fn embedded_path(file: Option<ResourceFile>) -> Option<&'static str> {
+        match file {
+            Some(ResourceFile::Embedded { path, .. }) => Some(path),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn with_no_bundle_the_patterns_come_from_the_binary() {
+        let provider = ResourceProvider::from_paths(no_bundle());
+        assert_eq!(
+            embedded_path(provider.pattern_file("ghidra/ARM_LE_patterns.xml")),
+            Some("signatures/patterns/ghidra/ARM_LE_patterns.xml")
+        );
+        assert_eq!(
+            embedded_path(provider.pattern_file("msvc_x64_crt.json")),
+            Some("signatures/patterns/msvc_x64_crt.json")
+        );
+        assert_eq!(provider.pattern_file("ghidra/nope.xml"), None);
+        assert_eq!(
+            provider.patterns_source().as_deref(),
+            Some("embedded:signatures/patterns")
+        );
+        let tables: Vec<_> = provider
+            .pattern_json_files()
+            .iter()
+            .map(|f| f.file_name().to_owned())
+            .collect();
+        assert_eq!(tables, ["msvc_x64_crt.json"]);
+        // Every embedded pattern file is text the parsers can read in place.
+        let xml = provider
+            .pattern_file("ghidra/x86-64gcc_patterns.xml")
+            .unwrap()
+            .read_to_string()
+            .unwrap();
+        assert!(
+            xml.contains("<patternlist>"),
+            "{}",
+            &xml[..xml.len().min(200)]
+        );
+    }
+
+    #[test]
+    fn a_bundle_pattern_file_wins_over_the_embedded_one() {
+        let bundle = fission_util::tempdir::tempdir().unwrap();
+        let sig = bundle.path().join("signatures");
+        let ghidra = sig.join("patterns/ghidra");
+        fs::create_dir_all(&ghidra).unwrap();
+        fs::write(ghidra.join("ARM_LE_patterns.xml"), b"<patternlist/>").unwrap();
+        let paths = PathConfig {
+            signatures_base: Some(sig.clone()),
+            patterns_dir: Some(sig.join("patterns")),
+            ..no_bundle()
+        };
+        let provider = ResourceProvider::from_paths(paths);
+
+        assert_eq!(
+            provider.pattern_file("ghidra/ARM_LE_patterns.xml"),
+            Some(ResourceFile::File(ghidra.join("ARM_LE_patterns.xml")))
+        );
+        // A file the bundle lacks still comes from the binary.
+        assert_eq!(
+            embedded_path(provider.pattern_file("ghidra/x86gcc_patterns.xml")),
+            Some("signatures/patterns/ghidra/x86gcc_patterns.xml")
+        );
+        assert_eq!(
+            provider.patterns_source(),
+            Some(sig.join("patterns").display().to_string())
+        );
     }
 }

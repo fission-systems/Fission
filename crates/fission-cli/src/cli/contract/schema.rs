@@ -44,6 +44,7 @@ fn payload_schema_text(command: &str) -> Option<&'static str> {
         "db" => include_str!("../../../../../docs/schemas/cli-db-data.v1.schema.json"),
         "verify" => include_str!("../../../../../docs/schemas/cli-verify-data.v1.schema.json"),
         "debug" => include_str!("../../../../../docs/schemas/cli-debug-data.v1.schema.json"),
+        "hex" => include_str!("../../../../../docs/schemas/cli-hex-data.v1.schema.json"),
         _ => return None,
     };
     Some(text)

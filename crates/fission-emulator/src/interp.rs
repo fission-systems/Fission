@@ -51,12 +51,162 @@ pub struct PreparedBlock {
     /// the next one. Taking just the first, or just the last, loses a real
     /// instruction from the count and from anything watching.
     starts_at: Vec<Vec<(u64, u32)>>,
-    instruction_fallthroughs: std::collections::HashMap<u64, u64>,
+    instruction_fallthroughs: crate::block_cache::PcHashMap<u64, u64>,
     /// The registers each instruction that can fault writes, by its PC.
-    checkpoints: std::collections::HashMap<u64, Vec<(u64, u32)>>,
+    checkpoints: crate::block_cache::PcHashMap<u64, Vec<(u64, u32)>>,
     /// Ops whose result is overwritten before anything can read it
     /// ([`dead_value_ops`]); skipped, not removed, so branch indices hold.
     dead: Vec<bool>,
+    /// Per op of `flat`, what the run loop would otherwise work out again
+    /// every time the op runs.
+    facts: Vec<OpFacts>,
+    /// Per op, its compact form when it has one (see [`CompactOp`]).
+    compact: Vec<Option<CompactOp>>,
+    /// One instruction whose only op is an unconditional branch to itself:
+    /// x86 `hlt` (which SLEIGH lifts as `goto inst_start`) or `jmp .`. It
+    /// changes nothing but the instruction count, so only a budget or an
+    /// outside event ends it. See `Emulator::skip_self_loop`.
+    pub(crate) self_loop: bool,
+}
+
+/// Where a compact op's operand lives, resolved when the block is cached.
+#[derive(Clone, Copy, Debug)]
+enum Slot {
+    /// A constant, already cut to its size.
+    Const(u64),
+    /// Bytes of the host register file.
+    Reg(u32),
+    /// Bytes of the unique-space table.
+    Uniq(u32),
+}
+
+/// An integer, boolean or copy op whose operands are all constants,
+/// registers or temporaries of at most eight bytes.
+///
+/// Run without the evaluator: the operands are read straight from the
+/// register file and the temporaries' table, and the value comes from
+/// [`crate::pcode::eval::int_value_op`], the same definition the evaluator
+/// uses. Only while nothing shadows those spaces (no taint, no symbolic
+/// values), since this path neither reads nor clears a shadow.
+#[derive(Clone, Copy, Debug)]
+struct CompactOp {
+    opcode: PcodeOpcode,
+    out: Slot,
+    out_size: u8,
+    a: Slot,
+    a_size: u8,
+    b: Slot,
+    b_size: u8,
+}
+
+impl CompactOp {
+    fn of(op: &PcodeOp, register: u64, unique: u64) -> Option<Self> {
+        use crate::pcode::eval::is_int_value_op;
+        use crate::pcode::state::{HOST_REG_FILE_SIZE, UNIQUE_FILE_LIMIT};
+        let copy = matches!(op.opcode, PcodeOpcode::Copy | PcodeOpcode::Cast);
+        if !(copy || is_int_value_op(op.opcode)) {
+            return None;
+        }
+        let slot = |vn: &Varnode| -> Option<(Slot, u8)> {
+            if vn.size == 0 || vn.size > 8 {
+                return None;
+            }
+            let end = vn.offset.checked_add(u64::from(vn.size))?;
+            if vn.is_constant {
+                let raw = vn.constant_val as u64;
+                let value = if vn.size >= 8 {
+                    raw
+                } else {
+                    raw & ((1u64 << (vn.size * 8)) - 1)
+                };
+                Some((Slot::Const(value), vn.size as u8))
+            } else if vn.space_id == register && end <= HOST_REG_FILE_SIZE as u64 {
+                Some((Slot::Reg(vn.offset as u32), vn.size as u8))
+            } else if vn.space_id == unique && end <= UNIQUE_FILE_LIMIT {
+                Some((Slot::Uniq(vn.offset as u32), vn.size as u8))
+            } else {
+                None
+            }
+        };
+        let out = op.output.as_ref()?;
+        let (out, out_size) = slot(out)?;
+        if matches!(out, Slot::Const(_)) {
+            return None;
+        }
+        let (a, a_size) = slot(op.inputs.first()?)?;
+        let (b, b_size) = match op.inputs.len() {
+            1 => (Slot::Const(0), 0),
+            2 if !copy => slot(&op.inputs[1])?,
+            _ => return None,
+        };
+        Some(Self {
+            opcode: op.opcode,
+            out,
+            out_size,
+            a,
+            a_size,
+            b,
+            b_size,
+        })
+    }
+}
+
+impl crate::pcode::state::MachineState {
+    #[inline(always)]
+    fn compact_load(&self, slot: Slot, size: u8) -> u64 {
+        match slot {
+            Slot::Const(value) => value,
+            Slot::Reg(off) => crate::pcode::state::le_load(
+                &self.host_reg_file[off as usize..off as usize + usize::from(size)],
+            ),
+            Slot::Uniq(off) => self.unique_file.load(u64::from(off), usize::from(size)),
+        }
+    }
+
+    #[inline(always)]
+    fn compact_store(&mut self, slot: Slot, size: u8, value: u64) {
+        match slot {
+            Slot::Reg(off) => crate::pcode::state::le_store(
+                &mut self.host_reg_file[off as usize..off as usize + usize::from(size)],
+                value,
+            ),
+            Slot::Uniq(off) => self
+                .unique_file
+                .store(u64::from(off), usize::from(size), value),
+            Slot::Const(_) => unreachable!("CompactOp::of rejects a constant output"),
+        }
+    }
+
+    /// Run a compact op. The caller checked nothing shadows the operands.
+    #[inline]
+    fn run_compact(&mut self, op: &CompactOp) {
+        let a = self.compact_load(op.a, op.a_size);
+        let value = if matches!(op.opcode, PcodeOpcode::Copy | PcodeOpcode::Cast) {
+            a
+        } else {
+            let b = self.compact_load(op.b, op.b_size);
+            crate::pcode::eval::int_value_op(
+                op.opcode,
+                a,
+                u32::from(op.a_size),
+                b,
+                u32::from(op.b_size),
+            )
+            .expect("CompactOp::of admits only value ops")
+        };
+        self.compact_store(op.out, op.out_size, value);
+    }
+}
+
+/// Facts about one cached op that do not change between executions.
+#[derive(Clone, Copy, Default)]
+struct OpFacts {
+    /// [`Evaluator::may_step_wide`]: the wide path has to be offered it.
+    wide: bool,
+    /// Some varnode of the op names memory directly (not a register, a
+    /// temporary or a constant). Only such an op can be a direct memory
+    /// access to report or a write into code.
+    memory_varnode: bool,
 }
 
 impl PreparedBlock {
@@ -73,7 +223,7 @@ impl PreparedBlock {
             let last = &insns[insns.len() - 1];
             last.pc.wrapping_add(u64::from(last.len))
         };
-        let mut checkpoints = std::collections::HashMap::new();
+        let mut checkpoints = crate::block_cache::PcHashMap::default();
         for insn in &insns {
             if crate::block::insn_may_fault(&insn.ops, register, unique) {
                 checkpoints.insert(
@@ -102,6 +252,30 @@ impl PreparedBlock {
             starts_at.push(Vec::new());
         }
         let dead = dead_value_ops(&flat, register, unique);
+        let memory = |vn: &Varnode| {
+            !vn.is_constant && vn.space_id != 0 && vn.space_id != register && vn.space_id != unique
+        };
+        let compact = flat
+            .iter()
+            .map(|op| CompactOp::of(op, register, unique))
+            .collect();
+        let self_loop = insns.len() == 1
+            && flat.len() == 1
+            && flat[0].opcode == PcodeOpcode::Branch
+            && flat[0].inputs.first().is_some_and(|target| {
+                !target.is_constant
+                    && target.space_id != 0
+                    && target.space_id != register
+                    && target.space_id != unique
+                    && target.offset == entry_pc
+            });
+        let facts = flat
+            .iter()
+            .map(|op| OpFacts {
+                wide: Evaluator::may_step_wide(op),
+                memory_varnode: op.output.iter().any(memory) || op.inputs.iter().any(memory),
+            })
+            .collect();
         Ok(Self {
             insns,
             entry_pc,
@@ -111,6 +285,9 @@ impl PreparedBlock {
             instruction_fallthroughs,
             checkpoints,
             dead,
+            facts,
+            compact,
+            self_loop,
         })
     }
 }
@@ -236,6 +413,9 @@ impl Emulator {
         let starts_at = &block.starts_at;
         let instruction_fallthroughs = &block.instruction_fallthroughs;
         let enforce_page_faults = self.state.enforce_page_faults;
+        // Only `set_shadow_mode` changes this, from outside a run, and it
+        // flushes the block cache.
+        let shadow_off = matches!(self.shadow_mode, crate::observe::ShadowMode::Off);
 
         if self.observe.block {
             self.notify_block(entry_pc);
@@ -284,12 +464,56 @@ impl Emulator {
                 );
             }
 
+            if self.observe.cmp
+                && let op = &flat[idx]
+                && matches!(
+                    op.opcode,
+                    PcodeOpcode::IntEqual
+                        | PcodeOpcode::IntNotEqual
+                        | PcodeOpcode::IntLess
+                        | PcodeOpcode::IntSLess
+                        | PcodeOpcode::IntLessEqual
+                        | PcodeOpcode::IntSLessEqual
+                        | PcodeOpcode::IntSBorrow
+                )
+                && op.inputs.len() == 2
+                && op.inputs[0].size <= 8
+            {
+                // Before the dead-op and compact-op shortcuts below: on x86
+                // the `INT_LESS` that carries a `CMP`'s own operands (it sets
+                // `CF`) is dead whenever only `ZF` is branched on, and it is
+                // exactly the comparison a fuzzer wants. Its inputs are
+                // computed by live ops (they also feed the subtraction); an
+                // input only dead ops computed would read stale, which costs
+                // the observer a useless operand, never the guest anything.
+                let a = self.varnode_value(&op.inputs[0]);
+                let b = self.varnode_value(&op.inputs[1]);
+                let (pc, size) = (self.current_instruction_pc(), op.inputs[0].size);
+                for o in &mut self.observers {
+                    o.on_cmp(pc, size, a, b);
+                }
+            }
+
             if block.dead[idx] {
                 idx += 1;
                 continue;
             }
 
+            // Nothing shadows registers or temporaries: a compact op needs
+            // none of the bookkeeping below (it touches no memory, can fault
+            // nowhere and carries no taint).
+            if let Some(compact) = &block.compact[idx]
+                && shadow_off
+                && !self.state.register_shadowed
+                && !self.state.unique_shadowed
+            {
+                self.state.run_compact(compact);
+                idx += 1;
+                continue;
+            }
+
             let op = &flat[idx];
+            let facts = block.facts[idx];
 
             // A memory access, for anything watching. The JIT reported these
             // from its read/write callbacks; the interpreter has to read the
@@ -328,6 +552,7 @@ impl Emulator {
             // untouched. Reads are reported now, with the values the op is
             // about to read; the write after the op.
             let direct_mem = if self.observe.mem
+                && facts.memory_varnode
                 && !matches!(op.opcode, PcodeOpcode::Load | PcodeOpcode::Store)
             {
                 let ram = self.state.ram_space();
@@ -372,17 +597,23 @@ impl Emulator {
                     .spaces_layout
                     .is_ram(op.inputs[0].constant_val as u64)
                     .then(|| (self.varnode_value(&op.inputs[1]), op.inputs[2].size))
-            } else {
+            } else if facts.memory_varnode {
                 op.output
                     .as_ref()
                     .filter(|out| self.state.spaces_layout.is_ram(out.space_id))
                     .map(|out| (out.offset, out.size))
+            } else {
+                None
             };
 
             let (step, unimplemented) = {
                 let mut evaluator = Evaluator::concrete(&mut self.state, &mut self.solver)
                     .with_nan_policy(self.arch.nan_policy);
-                let step = evaluator.step(op)?;
+                let step = if facts.wide {
+                    evaluator.step(op)?
+                } else {
+                    evaluator.step_narrow(op)?
+                };
                 (step, evaluator.unimplemented)
             };
             if let Some(opcode) = unimplemented {
@@ -391,9 +622,7 @@ impl Emulator {
             if let Some((addr, size)) = smc_write {
                 for page in self.state.page_map.exec_pages_in_range(addr, size as usize) {
                     let page = page & !0xFFF;
-                    if self.block_cache.has_page(page) {
-                        self.block_cache.invalidate_page(page);
-                    }
+                    self.block_cache.note_exec_write(page);
                 }
             }
 
@@ -1284,5 +1513,172 @@ mod tests {
                 emu.state.clear_shadow_memory(reg, out + i);
             }
         }
+    }
+
+    /// The compact path and the evaluator give every value op the same
+    /// result, over random operand sizes, slots and values. Both compute the
+    /// value with `int_value_op`; what this checks is the compact path's
+    /// operand reads and result stores (widths, constant masking, the unique
+    /// table across a page edge) against the evaluator's.
+    #[test]
+    fn compact_ops_agree_with_the_evaluator() {
+        use crate::pcode::eval::Evaluator;
+        use PcodeOpcode as Op;
+        let opcodes = [
+            Op::Copy,
+            Op::IntAdd,
+            Op::IntSub,
+            Op::IntMult,
+            Op::IntAnd,
+            Op::IntOr,
+            Op::IntXor,
+            Op::IntLeft,
+            Op::IntRight,
+            Op::IntSRight,
+            Op::IntNegate,
+            Op::Int2Comp,
+            Op::IntEqual,
+            Op::IntNotEqual,
+            Op::IntLess,
+            Op::IntLessEqual,
+            Op::IntSLess,
+            Op::IntSLessEqual,
+            Op::IntCarry,
+            Op::IntSCarry,
+            Op::IntSBorrow,
+            Op::IntZExt,
+            Op::IntSExt,
+            Op::SubPiece,
+            Op::Piece,
+            Op::PopCount,
+            Op::LzCount,
+            Op::BoolNegate,
+            Op::BoolAnd,
+            Op::BoolOr,
+            Op::BoolXor,
+        ];
+        let unary = |op: Op| {
+            matches!(
+                op,
+                Op::Copy
+                    | Op::IntNegate
+                    | Op::Int2Comp
+                    | Op::IntZExt
+                    | Op::IntSExt
+                    | Op::PopCount
+                    | Op::LzCount
+                    | Op::BoolNegate
+            )
+        };
+        let layout = MachineState::new();
+        let (reg, uniq) = (layout.register_space(), layout.unique_space());
+        let mut seed = 0x9E37_79B9_7F4A_7C15u64;
+        let mut next = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        let sizes = [1u32, 2, 3, 4, 8];
+        for opcode in opcodes {
+            for _ in 0..300 {
+                let varnode = |allow_const: bool, next: &mut dyn FnMut() -> u64| {
+                    let size = sizes[(next() % sizes.len() as u64) as usize];
+                    match next() % if allow_const { 3 } else { 2 } {
+                        0 => Varnode {
+                            space_id: reg,
+                            offset: next() % 0x400,
+                            size,
+                            is_constant: false,
+                            constant_val: 0,
+                        },
+                        // Near a page edge of the unique table, now and then.
+                        1 => Varnode {
+                            space_id: uniq,
+                            offset: if next() % 4 == 0 {
+                                0x1000 - u64::from(size) + next() % u64::from(size)
+                            } else {
+                                0x2000 + next() % 0x800
+                            },
+                            size,
+                            is_constant: false,
+                            constant_val: 0,
+                        },
+                        _ => {
+                            // Small values half the time: shift amounts and
+                            // SUBPIECE offsets that land inside the width.
+                            let value = if next() % 2 == 0 { next() % 70 } else { next() };
+                            constant(value as i64, size)
+                        }
+                    }
+                };
+                let out = varnode(false, &mut next);
+                let mut inputs = vec![varnode(true, &mut next)];
+                if !unary(opcode) {
+                    inputs.push(varnode(true, &mut next));
+                }
+                let op = PcodeOp {
+                    seq_num: 0,
+                    opcode,
+                    address: 0,
+                    output: Some(out.clone()),
+                    inputs: inputs.clone(),
+                    asm_mnemonic: None,
+                };
+                let compact = CompactOp::of(&op, reg, uniq).expect("all operands are compact");
+
+                let mut by_evaluator = MachineState::new();
+                for vn in inputs.iter().filter(|vn| !vn.is_constant) {
+                    let bytes: Vec<u8> = (0..vn.size).map(|_| next() as u8).collect();
+                    by_evaluator
+                        .write_space(vn.space_id, vn.offset, &bytes)
+                        .unwrap();
+                }
+                let mut by_compact = by_evaluator.clone();
+                let mut solver = fission_solver::Solver::new();
+                Evaluator::concrete(&mut by_evaluator, &mut solver)
+                    .step(&op)
+                    .expect("evaluator step");
+                by_compact.run_compact(&compact);
+
+                let want = by_evaluator
+                    .read_space(out.space_id, out.offset, out.size as usize)
+                    .unwrap();
+                let got = by_compact
+                    .read_space(out.space_id, out.offset, out.size as usize)
+                    .unwrap();
+                assert_eq!(got, want, "{opcode:?} out={out:?} inputs={inputs:?}");
+                assert_eq!(by_compact.host_reg_file, by_evaluator.host_reg_file);
+            }
+        }
+    }
+
+    /// Temporaries written before a shadow first lands on unique space are
+    /// still there after it, and register writes are visible through every
+    /// read path whether or not they also reached the space's pages.
+    #[test]
+    fn unique_table_moves_to_the_space_map_when_shadowed() {
+        let mut state = MachineState::new();
+        let (reg, uniq) = (state.register_space(), state.unique_space());
+        state.write_space(uniq, 0xFFE, &[1, 2, 3, 4]).unwrap();
+        state.write_space(reg, 0x10, &[9, 8]).unwrap();
+        assert_eq!(
+            state.read_space_readonly(uniq, 0xFFE, 4).unwrap(),
+            [1, 2, 3, 4]
+        );
+        assert_eq!(state.read_space_readonly(reg, 0x10, 2).unwrap(), [9, 8]);
+
+        state.set_shadow_memory(uniq, 0x2000, 7);
+        state.set_shadow_memory(reg, 0x40, 7);
+        assert!(state.unique_shadowed && state.register_shadowed);
+        assert_eq!(state.read_space(uniq, 0xFFE, 4).unwrap(), [1, 2, 3, 4]);
+        assert_eq!(state.get_shadow_memory(uniq, 0x2000), Some(7));
+        // A concrete write clears the shadow it covers, in both spaces.
+        state.write_space(uniq, 0x2000, &[5]).unwrap();
+        state.write_space(reg, 0x40, &[5]).unwrap();
+        assert_eq!(state.get_shadow_memory(uniq, 0x2000), None);
+        assert_eq!(state.get_shadow_memory(reg, 0x40), None);
+        assert_eq!(state.read_space(reg, 0x40, 1).unwrap(), [5]);
+        assert_eq!(state.read_space(reg, 0x10, 2).unwrap(), [9, 8]);
     }
 }

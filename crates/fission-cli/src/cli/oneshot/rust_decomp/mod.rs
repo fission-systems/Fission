@@ -421,11 +421,11 @@ pub(crate) fn make_internal_error_result(
     )
 }
 
-/// Give unnamed functions a valid identifier before decompiling their HIR.
+/// Use the same identifier as list and disasm before decompiling HIR.
 pub(super) fn with_render_name(func: &FunctionInfo) -> Cow<'_, FunctionInfo> {
     if func.name.trim().is_empty() {
         Cow::Owned(FunctionInfo {
-            name: format!("sub_{:x}", func.address),
+            name: func.display_name().into_owned(),
             ..func.clone()
         })
     } else {
@@ -651,7 +651,7 @@ pub(crate) fn run_decompilation_rust_sleigh(
     if functions.is_empty() && cli.address.is_some() {
         let addr = cli.address.unwrap_or_default();
         let synthetic = vec![FunctionInfo {
-            name: format!("sub_{:x}", addr),
+            name: FunctionInfo::generic_name(addr),
             address: addr,
             size: 0,
             is_export: false,
