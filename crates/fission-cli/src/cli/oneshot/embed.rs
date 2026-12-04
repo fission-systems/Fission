@@ -9,6 +9,7 @@
 //! member selection, no `--base` raw image, and no analysis-database
 //! sidecar (it is read from beside the binary's path).
 
+use std::cell::RefCell;
 use std::io;
 use std::path::Path;
 
@@ -24,6 +25,26 @@ pub struct Program {
     /// binary again without function discovery, as the CLI's `verify` does.
     original: Vec<u8>,
     name: String,
+    /// What `verify` builds before it checks a function, kept for the next
+    /// call. Empty until the first `verify`.
+    verify_cache: RefCell<Option<VerifyCache>>,
+}
+
+/// The parts of a `verify` call that depend on the bytes, not the function.
+///
+/// The command builds them once per binary and checks every function of a
+/// batch against them (`run_verify`); a page that checks one function at a
+/// time would otherwise pay for them on each call. The harness also depends
+/// on `--max-inst`, so it is kept with the limit it was built for. Each of
+/// its calls restores the baseline it was built with, so one check cannot
+/// see another.
+struct VerifyCache {
+    binary: LoadedBinary,
+    facts: fission_static::analysis::decomp::facts::FactStore,
+    harness: Option<(
+        u64,
+        std::result::Result<fission_dir::EmulatorHarness, String>,
+    )>,
 }
 
 /// `verify`'s arguments, parsed by the CLI's own parser so every default is
@@ -63,6 +84,7 @@ impl Program {
             data,
             original,
             name: name.to_string(),
+            verify_cache: RefCell::new(None),
         })
     }
 
@@ -108,30 +130,56 @@ impl Program {
             .args;
         args.binary = self.name.clone().into();
 
-        let (binary, _) = parse(self.original.clone(), &self.name)?;
-        let facts = fission_static::analysis::decomp::facts::FactStore::from_binary_without_signature_matches(
-            &binary,
-        );
+        let mut slot = self.verify_cache.borrow_mut();
+        if slot.is_none() {
+            let (binary, _) = parse(self.original.clone(), &self.name)?;
+            let facts = fission_static::analysis::decomp::facts::FactStore::from_binary_without_signature_matches(
+                &binary,
+            );
+            *slot = Some(VerifyCache {
+                binary,
+                facts,
+                harness: None,
+            });
+        }
+        let cache = slot.as_mut().expect("filled above");
         let function = fission_loader::loader::FunctionInfo {
             name: args.name.clone(),
             address,
             ..Default::default()
         };
-        let mut harness = super::verify_harness(&args, || {
-            LoadedBinary::from_bytes(self.original.clone(), self.name.clone())
-                .map_err(anyhow::Error::from)
-                .with_context(|| format!("failed to read binary at {}", self.name))
-        });
+        // The harness built for this `--max-inst`, else a new one; a call
+        // that needs none leaves the kept one alone.
+        let needs_harness = super::verify_needs_harness(&args);
+        let mut harness = match cache.harness.take() {
+            Some((max_inst, harness)) if needs_harness && max_inst == args.max_inst => {
+                Some(harness)
+            }
+            kept => {
+                cache.harness = kept;
+                super::verify_harness(&args, || {
+                    LoadedBinary::from_bytes(self.original.clone(), self.name.clone())
+                        .map_err(anyhow::Error::from)
+                        .with_context(|| format!("failed to read binary at {}", self.name))
+                })
+            }
+        };
         let out = super::verify_function_value(
             &args,
-            &binary,
-            &facts,
+            &cache.binary,
+            &cache.facts,
             &function,
             false,
             &mut harness,
             &mut super::VerifyTotals::default(),
-        )?;
-        Ok(Value::Object(out))
+        );
+        // A check that failed part way keeps nothing it ran on.
+        if out.is_ok()
+            && let Some(harness) = harness
+        {
+            cache.harness = Some((args.max_inst, harness));
+        }
+        Ok(Value::Object(out?))
     }
 }
 

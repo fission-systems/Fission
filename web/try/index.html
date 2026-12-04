@@ -83,6 +83,7 @@
   #file { position: absolute; width: 1px; height: 1px; opacity: 0; }
   #status { color: var(--muted); margin: 10px 0 16px; min-height: 1.5em; }
   #status.error { color: var(--bad); }
+  .status-line { display: flex; gap: 12px; align-items: baseline; }
   .grid {
     display: grid;
     grid-template-columns: minmax(220px, 300px) minmax(0, 1fr);
@@ -241,7 +242,10 @@
       the test program <code>verify</code> is checked against, built for x86-64.
     </p>
   </div>
-  <p id="status" role="status" aria-live="polite">Loading the Fission module…</p>
+  <div class="status-line">
+    <p id="status" role="status" aria-live="polite">Loading the Fission module…</p>
+    <button id="cancel" type="button" hidden>Cancel</button>
+  </div>
 
   <div class="grid" id="workspace" hidden>
     <section class="panel" aria-labelledby="functions-heading">

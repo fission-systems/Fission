@@ -84,13 +84,14 @@ jobs:
           node --version
           node crates/fission-wasm/tests/node/smoke.mjs \
             "target/wasm32-wasip1/$PROFILE/fission_wasm.wasm" \
-            crates/fission-dir/testdata/ground_truth_fixture.elf
+            crates/fission-dir/testdata/ground_truth_fixture.elf \
+            crates/fission-loader/testdata/go_hello_linux_amd64.elf
       - name: Assemble the site
         run: |
           set -euo pipefail
           mkdir -p _site
-          node --test web/try/verdict.test.mjs
-          cp web/try/index.html web/try/app.js web/try/verdict.js web/try/worker.js web/try/wasi.js _site/
+          node --test web/try/verdict.test.mjs web/try/functions.test.mjs
+          cp web/try/index.html web/try/app.js web/try/verdict.js web/try/functions.js web/try/worker.js web/try/wasi.js _site/
           cp "target/wasm32-wasip1/$PROFILE/fission_wasm.wasm" _site/
           cp crates/fission-dir/testdata/ground_truth_fixture.elf _site/sample.elf
           touch _site/.nojekyll

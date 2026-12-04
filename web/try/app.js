@@ -3,32 +3,90 @@
 // payload `fission_cli <command> --json` prints for the same request.
 
 import { headline, TIER_NAMES } from "./verdict.js";
+import { decompilable } from "./functions.js";
 
 const $ = (id) => document.getElementById(id);
 const status = $("status");
-const worker = new Worker(new URL("./worker.js", import.meta.url), { type: "module" });
 
 let nextId = 1;
 const waiting = new Map();
 let moduleReady = false;
+let worker = null;
+let onModuleReady = () => {};
+// The binary as dropped, kept so Cancel can load it into a fresh module.
+let lastFile = null;
+let loadingFile = false; // open() is between its `load` and its list
+let restarting = false; // Cancel is replacing the worker and reloading the file
 let fileName = "";
 let pointerBytes = 8; // from `info`'s bits, for the return address the emulator pane pushes
 let selection = 0; // bumped on every pick, so a late answer for an old pick is dropped
 
-worker.onmessage = ({ data }) => {
-  if (data.log !== undefined) {
-    $("log").textContent += data.log + "\n";
-  } else if (data.ready) {
-    moduleReady = true;
-    $("sample").disabled = false;
-    setStatus(`Fission module loaded (${(data.bytes / 1e6).toFixed(1)} MB). Drop a binary to start.`);
-  } else if (data.fatal) {
-    setStatus(`The module stopped: ${data.fatal}. Reload the page to start again.`, true);
-  } else {
-    waiting.get(data.id)?.(data);
-    waiting.delete(data.id);
+function startWorker() {
+  worker = new Worker(new URL("./worker.js", import.meta.url), { type: "module" });
+  const ready = new Promise((resolve) => (onModuleReady = resolve));
+  worker.onmessage = ({ data }) => {
+    if (data.log !== undefined) {
+      $("log").textContent += data.log + "\n";
+    } else if (data.ready) {
+      moduleReady = true;
+      $("sample").disabled = false;
+      onModuleReady(data);
+    } else if (data.fatal) {
+      setStatus(`The module stopped: ${data.fatal}. Reload the page to start again.`, true);
+    } else {
+      waiting.get(data.id)?.(data);
+      waiting.delete(data.id);
+      $("cancel").hidden = restarting || waiting.size === 0;
+    }
+  };
+  return ready;
+}
+
+startWorker().then((data) =>
+  setStatus(`Fission module loaded (${(data.bytes / 1e6).toFixed(1)} MB). Drop a binary to start.`),
+);
+
+// Cancel: the module runs one request at a time on the worker's only thread,
+// so the way to stop a long verify or emulator run is to end the worker. A
+// fresh one then loads the same file again and lists it, as a drop does.
+// Cancelling the load itself stops there instead: loading it again would be
+// the same wait. Until the fresh module has the file, the workspace takes no
+// clicks (a pick would reach the module before the file), no file can be
+// opened, and Cancel is hidden.
+$("cancel").addEventListener("click", async () => {
+  if (restarting) return;
+  restarting = true;
+  const stoppedLoad = loadingFile;
+  loadingFile = false;
+  worker.terminate();
+  moduleReady = false;
+  selection++; // every pending caller drops its answer
+  for (const resolve of waiting.values()) {
+    resolve({ response: { status: "error", error: "cancelled" }, raw: "", ms: 0 });
   }
-};
+  waiting.clear();
+  $("cancel").hidden = true;
+  $("sample").disabled = true;
+  $("file").disabled = true;
+  $("workspace").inert = true;
+  if (emu.fn) resetEmulator(emu.fn);
+  setStatus("Cancelled. Restarting the Fission module…");
+  try {
+    await startWorker();
+    if (stoppedLoad || !lastFile) {
+      const what = stoppedLoad ? `Stopped loading ${lastFile.name}.` : "Cancelled.";
+      lastFile = null;
+      $("workspace").hidden = true;
+      setStatus(`${what} Drop a binary to start.`);
+      return;
+    }
+    await open(lastFile.name, lastFile.bytes.slice(0), { reload: true });
+  } finally {
+    restarting = false;
+    $("workspace").inert = false;
+    $("file").disabled = false;
+  }
+});
 
 // One request; resolves with { response, raw, ms }. `data` is transferred.
 // Integers past 2^53 arrive as exact decimal strings (see worker.js).
@@ -36,6 +94,7 @@ function call(request, data) {
   const id = nextId++;
   return new Promise((resolve) => {
     waiting.set(id, resolve);
+    $("cancel").hidden = restarting;
     worker.postMessage({ id, request, data }, data ? [data] : []);
   });
 }
@@ -51,8 +110,9 @@ const ms = (t) => (t >= 1000 ? `${(t / 1000).toFixed(1)} s` : `${Math.round(t)} 
 
 const MAX_BYTES = 64 * 1024 * 1024;
 
-async function open(name, buffer) {
-  if (!moduleReady) {
+// `reload`: Cancel is loading the file it had into a fresh module.
+async function open(name, buffer, { reload = false } = {}) {
+  if (!moduleReady || (restarting && !reload)) {
     setStatus("The Fission module is still loading; try again in a moment.");
     return;
   }
@@ -60,29 +120,41 @@ async function open(name, buffer) {
     setStatus(`${name} is ${(buffer.byteLength / 1e6).toFixed(0)} MB. This demo takes files up to 64 MB.`, true);
     return;
   }
-  selection++;
+  const mine = ++selection;
+  const note = reload ? "Cancelled; loaded again. " : "";
   fileName = name;
   $("workspace").hidden = true;
-  setStatus(`Loading ${name} and finding its functions…`);
-  const loaded = await call({ op: "load", name }, buffer);
-  if (loaded.response.status !== "ok") {
-    setStatus(`Fission could not load ${name}: ${loaded.response.error}`, true);
-    return;
+  setStatus(`${reload ? "Cancelled. Loading" : "Loading"} ${name} and finding its functions…`);
+  lastFile = { name, bytes: buffer.slice(0) };
+  loadingFile = !reload; // a reload is not cancellable
+  try {
+    const loaded = await call({ op: "load", name }, buffer);
+    if (mine !== selection) return;
+    if (loaded.response.status !== "ok") {
+      setStatus(`${note}Fission could not load ${name}: ${loaded.response.error}`, true);
+      return;
+    }
+    const info = loaded.response.result;
+    pointerBytes = info.bits === 32 ? 4 : 8;
+    const listed = await call({ op: "list" });
+    if (mine !== selection) return;
+    if (listed.response.status !== "ok") {
+      setStatus(`${note}Fission could not list the functions of ${name}: ${listed.response.error}`, true);
+      return;
+    }
+    const functions = listed.response.result.filter(decompilable);
+    showFunctions(functions);
+    const shape = [info.format, info.arch, info.bits && `${info.bits}-bit`].filter(Boolean).join(", ");
+    setStatus(`${note}${name}: ${shape}. ${functions.length} functions, found in ${ms(loaded.ms)}. Pick one.`);
+    $("workspace").hidden = false;
+    $("function-heading").textContent = "Pick a function";
+    $("code").hidden = true;
+    $("verify").hidden = true;
+    $("emu").hidden = true;
+    $("decomp-time").textContent = "";
+  } finally {
+    if (mine === selection) loadingFile = false;
   }
-  const info = loaded.response.result;
-  pointerBytes = info.bits === 32 ? 4 : 8;
-  const listed = await call({ op: "list" });
-  const functions = (listed.response.result ?? []).filter(
-    (f) => f.kind === "code" && !f.is_import && !f.external_library,
-  );
-  showFunctions(functions);
-  const shape = [info.format, info.arch, info.bits && `${info.bits}-bit`].filter(Boolean).join(", ");
-  setStatus(`${name}: ${shape}. ${functions.length} functions, found in ${ms(loaded.ms)}. Pick one.`);
-  $("workspace").hidden = false;
-  $("function-heading").textContent = "Pick a function";
-  $("code").hidden = true;
-  $("verify").hidden = true;
-  $("decomp-time").textContent = "";
 }
 
 $("file").addEventListener("change", async (event) => {
@@ -152,6 +224,7 @@ $("filter").addEventListener("input", (event) => {
 // ── decomp and verify for one function ───────────────────────────────────────
 
 async function pick(f, button) {
+  if (restarting) return; // the fresh module has no file yet
   const mine = ++selection;
   for (const other of $("functions").querySelectorAll("button[aria-current]")) {
     other.removeAttribute("aria-current");
@@ -334,6 +407,7 @@ async function emuCall(request) {
 }
 
 $("emu-start").addEventListener("click", async () => {
+  if (restarting) return;
   setBusy(true);
   try {
     await start();
@@ -390,6 +464,7 @@ for (const button of document.querySelectorAll("[data-emu]")) {
 }
 
 async function run(action) {
+  if (restarting) return;
   const mine = selection;
   setBusy(true);
   setStop("Running…");
@@ -407,7 +482,7 @@ async function run(action) {
 
 $("bp-add").addEventListener("click", async () => {
   const address = $("bp-address").value.trim();
-  if (!address) return;
+  if (!address || restarting) return;
   setBusy(true);
   const answer = await emuCall({ op: "emu.set_breakpoint", address }).finally(() => setBusy(false));
   setStop(

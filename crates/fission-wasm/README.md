@@ -71,7 +71,10 @@ binary as `fission_cli verify` does, without function discovery, and builds
 the object with the function the command prints
 (`fission-cli/tests/integration/verify_embed_parity_cli.rs` compares the two).
 The ground-truth tier runs the function in Fission's emulator, in the module;
-nothing runs natively.
+nothing runs natively. The parsed binary, its facts and the emulator harness
+are built on the first `verify` after a `load` and kept for the next, as the
+command keeps them across the functions of a batch (the harness per
+`max_inst`). Each call still answers what a fresh `fission_cli verify` prints.
 
 ### Emulator session ops
 
@@ -220,4 +223,8 @@ Linear memory after the smoke run: 407,764,992 bytes. The module reserves a
 `node:wasi` on an Apple-silicon Mac, two single runs. `sum_bytes` with every
 tier and 256 ground-truth runs took 700 and 741 ms. On all 21 functions of
 the fixture, the module's `verify` answer equals the native
-`fission_cli verify --json` output field for field.
+`fission_cli verify --json` output field for field. On a 1 MB Go binary
+(`crates/fission-loader/testdata/go_hello_linux_amd64.elf`) the first
+`verify` of `main.main` (ground truth, 16 runs) took 866 ms and the second
+12 ms, the part that is not kept; the answers on 17 of its functions, asked
+in turn of one loaded program, equal the native command's.
