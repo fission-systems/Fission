@@ -89,8 +89,15 @@ pub(crate) fn decode_rust_sleigh_pcode_with_completion(
     function_size: u64,
     continue_past_indirect_branch: bool,
     retry_on_decode_error: bool,
-) -> Result<(crate::PcodeFunction, bool), String> {
-    let (pcode, diag, _) = decode::decode_rust_sleigh_pcode(
+) -> Result<
+    (
+        crate::PcodeFunction,
+        bool,
+        std::collections::HashMap<u32, String>,
+    ),
+    String,
+> {
+    let (pcode, diag, userops) = decode::decode_rust_sleigh_pcode(
         binary,
         name,
         entry_address,
@@ -115,5 +122,9 @@ pub(crate) fn decode_rust_sleigh_pcode_with_completion(
         .stop_reason
         .starts_with("success_after_sibling_language_retry:");
 
-    Ok((pcode, exact_byte_window && completed_without_recovery))
+    Ok((
+        pcode,
+        exact_byte_window && completed_without_recovery,
+        userops,
+    ))
 }

@@ -62,7 +62,8 @@ pub use function::{
     build_instruction_cfg_snapshot,
 };
 pub use intrinsics::{
-    build_default_intrinsic_registry, AARCH64_CRC32C_POLY, AARCH64_CRC32_POLY, X86_CRC32_POLY,
+    build_default_intrinsic_registry, is_supervisor_call_userop, AARCH64_CRC32C_POLY,
+    AARCH64_CRC32_POLY, X86_CRC32_POLY,
 };
 pub use registry::{
     CompiledRuntimeRegistry, ExecutionEngineKey, ProcessorDescriptor, RuntimeEntrySelection,

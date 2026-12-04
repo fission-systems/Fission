@@ -2,11 +2,11 @@ use crate::decode_rust_sleigh_pcode;
 use crate::pipeline::rust_sleigh::apply_spec_overrides;
 use crate::pipeline::rust_sleigh::decode_rust_sleigh_pcode_with_completion;
 use crate::{
-    CallEdgeKind, CallEffectSummarySource, CallTargetProvenance, CallTargetRef,
-    NirCallEffectSummary, NirCallParamRule, NirCallPointerPointee, NirCallPrototypeSummary,
-    NirFunctionHints, NirFunctionType, NirPointerTypeAlias, NirRenderOptions, NirStackOffsetBase,
-    NirStructFieldHint, NirStructTypeHint, NirType, NirTypeContext, PcodeFunction, PcodeOpcode,
-    RegisterNamer, infer_entry_register_param_arity,
+    ArgumentTransfer, CallEdgeKind, CallEffectSummarySource, CallTargetProvenance, CallTargetRef,
+    EntryRegisterParamUse, NirCallEffectSummary, NirCallParamRule, NirCallPointerPointee,
+    NirCallPrototypeSummary, NirFunctionHints, NirFunctionType, NirPointerTypeAlias,
+    NirRenderOptions, NirStackOffsetBase, NirStructFieldHint, NirStructTypeHint, NirType,
+    NirTypeContext, PcodeFunction, PcodeOpcode, RegisterNamer, infer_entry_register_param_use,
 };
 use fission_analysis_db::SymbolKind;
 
@@ -1328,6 +1328,9 @@ type CalleeSummary = Option<(NirCallEffectSummary, Option<NirCallPrototypeSummar
 struct CachedCalleePcode {
     pcode: Arc<PcodeFunction>,
     complete_decode: bool,
+    /// The language's `CALLOTHER` names, to tell a supervisor call from the
+    /// rest.
+    userops: Arc<std::collections::HashMap<u32, String>>,
 }
 
 /// Callee summaries already computed, keyed by what they can actually depend
@@ -1427,6 +1430,335 @@ fn callee_context_key(callee_pcode: &PcodeFunction, type_context: &NirTypeContex
     hasher.finish()
 }
 
+/// Decode a direct callee's whole body, through the process-wide p-code cache.
+fn decode_direct_callee_cached(
+    binary: &LoadedBinary,
+    target_addr: u64,
+    target_name: &str,
+) -> Option<CachedCalleePcode> {
+    let function = binary.function_at_exact(target_addr)?;
+    if function.is_import {
+        return None;
+    }
+    let max_bytes = direct_callee_max_bytes(binary, target_addr)?;
+    let instruction_limit = direct_callee_instruction_limit(max_bytes);
+    let pcode_key = (binary.hash.clone(), target_addr);
+    if let Some(hit) = lock_disposable_pcode_cache().get(&pcode_key).cloned() {
+        return Some(hit);
+    }
+    // Decoded outside the lock: two callers racing on the same callee each
+    // decode it and one copy is dropped, which is cheaper than serialising
+    // every callee decode in the binary behind one mutex.
+    let (pcode, complete_decode, userops) = decode_rust_sleigh_pcode_with_completion(
+        binary,
+        target_name,
+        target_addr,
+        max_bytes,
+        instruction_limit,
+        function.size,
+        true,
+        true,
+    )
+    .ok()?;
+    let decoded = CachedCalleePcode {
+        pcode: Arc::new(pcode),
+        complete_decode,
+        userops: Arc::new(userops),
+    };
+    lock_disposable_pcode_cache().put(pcode_key, decoded.clone());
+    Some(decoded)
+}
+
+/// How many integer argument registers a function is proven to consume.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ConsumedArgumentArity {
+    /// Exactly this many: every slot below it is read by the body or by a
+    /// receiver the body hands it to, and no slot above it can be.
+    Exact(usize),
+    /// At least `min`: a slot at or above it reaches a receiver whose own
+    /// count is unknown, so it may be consumed there.
+    AtLeast { min: usize },
+}
+
+impl ConsumedArgumentArity {
+    const UNKNOWN: Self = Self::AtLeast { min: 0 };
+
+    /// Slots below this are consumed for certain.
+    fn proven(self) -> usize {
+        match self {
+            Self::Exact(n) | Self::AtLeast { min: n } => n,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct ArityResolution {
+    arity: ConsumedArgumentArity,
+    /// Callee bodies the answer read, counting the deepest chain: this body
+    /// plus the tallest receiver below it.
+    height: usize,
+    /// The answer met a cycle or the depth limit, so it depends on where it
+    /// was asked from and is not a fact about the callee alone.
+    path_dependent: bool,
+}
+
+/// Bodies a forwarding chain is followed through before its receivers count
+/// as unknown.
+const FORWARDED_ARITY_DEPTH_LIMIT: usize = 8;
+const FORWARDED_ARITY_CACHE_CAPACITY: usize = 8192;
+
+/// Body-derived arities that are facts about the callee alone (see
+/// [`ArityResolution::path_dependent`]), with the height their answer used:
+/// an entry answers a query `depth` deep when `depth + height` stays within
+/// [`FORWARDED_ARITY_DEPTH_LIMIT`], which is exactly when computing it afresh
+/// would have read the same bodies.
+static FORWARDED_ARITY_CACHE: LazyLock<
+    Mutex<fission_util::lru::LruCache<(String, u64), (ConsumedArgumentArity, usize)>>,
+> = LazyLock::new(|| {
+    Mutex::new(fission_util::lru::LruCache::new(
+        std::num::NonZeroUsize::new(FORWARDED_ARITY_CACHE_CAPACITY).expect("non-zero capacity"),
+    ))
+});
+
+fn lock_forwarded_arity_cache() -> std::sync::MutexGuard<
+    'static,
+    fission_util::lru::LruCache<(String, u64), (ConsumedArgumentArity, usize)>,
+> {
+    FORWARDED_ARITY_CACHE.lock().unwrap_or_else(|poisoned| {
+        let mut guard = poisoned.into_inner();
+        guard.clear();
+        FORWARDED_ARITY_CACHE.clear_poison();
+        guard
+    })
+}
+
+/// Whether a `CALLOTHER` reads the argument registers without naming them:
+/// a supervisor call. A userop the language table does not name could be
+/// one, so it counts.
+fn callother_reads_argument_registers(
+    op: &fission_pcode::PcodeOp,
+    userops: &std::collections::HashMap<u32, String>,
+) -> bool {
+    let Some(index) = op.inputs.first().and_then(|input| {
+        if !input.is_constant {
+            None
+        } else if input.offset != 0 {
+            Some(input.offset)
+        } else {
+            u64::try_from(input.constant_val).ok()
+        }
+    }) else {
+        return true;
+    };
+    u32::try_from(index)
+        .ok()
+        .and_then(|index| userops.get(&index))
+        .is_none_or(|name| fission_sleigh::runtime::is_supervisor_call_userop(name))
+}
+
+/// Callee parameter counts, bottom-up over the call graph.
+///
+/// A body's own reads prove a lower bound. An argument register it hands on
+/// untouched -- to a call, a tail jump, or the kernel -- is a parameter
+/// exactly when the receiver consumes that slot, so the receiver is asked in
+/// turn: by its declaration when it has one (user signature, DWARF, an
+/// import's library prototype), otherwise by the same analysis of its own
+/// body. Ghidra's parameter ID answers the same question in the same
+/// bottom-up order. A receiver nobody can name (an indirect call, an
+/// unresolved indirect jump, a supervisor call, a cycle, the depth limit)
+/// leaves the slot possibly consumed, and the count only a lower bound.
+struct ForwardedArityResolver<'a> {
+    receivers: &'a dyn ReceiverFacts,
+    /// Bodies being resolved, outermost first.
+    stack: Vec<u64>,
+}
+
+/// What the resolver may ask about a receiver.
+trait ReceiverFacts {
+    /// Names the program the addresses belong to, for the cache.
+    fn program_key(&self) -> &str;
+    /// The receiver's arity from its declaration, or `None` to read its body.
+    fn declared_arity(&self, target: u64) -> Option<ConsumedArgumentArity>;
+    /// The receiver body's register use: `Ok(None)` when the decode stopped
+    /// short of the whole body, `Err(())` when it failed.
+    fn body_use(&self, target: u64) -> Result<Option<EntryRegisterParamUse>, ()>;
+}
+
+struct BinaryReceiverFacts<'a> {
+    binary: &'a LoadedBinary,
+    call_target_refs: &'a HashMap<u64, CallTargetRef>,
+    register_namer: &'a RegisterNamer,
+}
+
+impl ForwardedArityResolver<'_> {
+    /// The arity of a body whose register use is `body_use`; the body itself
+    /// must already be on [`Self::stack`].
+    fn body_arity(&mut self, body_use: &EntryRegisterParamUse) -> ArityResolution {
+        let read = body_use.read_arity.unwrap_or(0);
+        let mut proven = read;
+        let mut unknown_highest: Option<usize> = None;
+        let mut height = 0;
+        let mut path_dependent = false;
+        // Every receiver of a slot the body does not read is asked, whatever
+        // the others answer, so what is asked -- and so what is cached --
+        // does not depend on the order of the answers.
+        for site in &body_use.forwarded {
+            let Some(&highest) = site.slots.last() else {
+                continue;
+            };
+            if highest < read {
+                continue;
+            }
+            let receiver = match site.transfer {
+                ArgumentTransfer::Direct(target) => {
+                    let resolution = self.transfer_arity(target);
+                    height = height.max(resolution.height);
+                    path_dependent |= resolution.path_dependent;
+                    resolution.arity
+                }
+                ArgumentTransfer::Opaque => ConsumedArgumentArity::UNKNOWN,
+            };
+            let consumed = receiver.proven();
+            if let Some(&slot) = site.slots.iter().rev().find(|&&slot| slot < consumed) {
+                proven = proven.max(slot + 1);
+            }
+            if matches!(receiver, ConsumedArgumentArity::AtLeast { .. }) && highest >= consumed {
+                unknown_highest = Some(unknown_highest.map_or(highest, |h| h.max(highest)));
+            }
+        }
+        let arity = match unknown_highest {
+            Some(highest) if highest >= proven => ConsumedArgumentArity::AtLeast { min: proven },
+            _ => ConsumedArgumentArity::Exact(proven),
+        };
+        ArityResolution {
+            arity,
+            height,
+            path_dependent,
+        }
+    }
+
+    /// The arity of whatever a transfer to `target` reaches.
+    fn transfer_arity(&mut self, target: u64) -> ArityResolution {
+        let leaf = |arity, path_dependent| ArityResolution {
+            arity,
+            height: 0,
+            path_dependent,
+        };
+        // A declaration answers wherever it is asked from, a recursive call
+        // included; only a body has to be read, and only a body can recur.
+        if let Some(arity) = self.receivers.declared_arity(target) {
+            return leaf(arity, false);
+        }
+        if self.stack.contains(&target) {
+            return leaf(ConsumedArgumentArity::UNKNOWN, true);
+        }
+        let depth = self.stack.len();
+        let key = (self.receivers.program_key().to_string(), target);
+        if let Some(&(arity, height)) = lock_forwarded_arity_cache().get(&key)
+            && depth + height <= FORWARDED_ARITY_DEPTH_LIMIT
+        {
+            return ArityResolution {
+                arity,
+                height,
+                path_dependent: false,
+            };
+        }
+        if depth >= FORWARDED_ARITY_DEPTH_LIMIT {
+            return leaf(ConsumedArgumentArity::UNKNOWN, true);
+        }
+        let mut resolution = match self.receivers.body_use(target) {
+            // A failed decode may be a spent work budget, not a property of
+            // the callee.
+            Err(()) => return leaf(ConsumedArgumentArity::UNKNOWN, true),
+            // A truncated body may read any slot past where it stops.
+            Ok(None) => leaf(ConsumedArgumentArity::UNKNOWN, false),
+            Ok(Some(body_use)) => {
+                self.stack.push(target);
+                let resolution = self.body_arity(&body_use);
+                self.stack.pop();
+                resolution
+            }
+        };
+        resolution.height += 1;
+        if !resolution.path_dependent {
+            lock_forwarded_arity_cache().put(key, (resolution.arity, resolution.height));
+        }
+        resolution
+    }
+}
+
+impl ReceiverFacts for BinaryReceiverFacts<'_> {
+    fn program_key(&self) -> &str {
+        &self.binary.hash
+    }
+
+    fn body_use(&self, target: u64) -> Result<Option<EntryRegisterParamUse>, ()> {
+        let decoded = decode_direct_callee_cached(self.binary, target, &format!("sub_{target:x}"))
+            .ok_or(())?;
+        Ok(decoded.complete_decode.then(|| {
+            infer_entry_register_param_use(&decoded.pcode, self.register_namer, &|op| {
+                callother_reads_argument_registers(op, &decoded.userops)
+            })
+        }))
+    }
+
+    fn declared_arity(&self, target: u64) -> Option<ConsumedArgumentArity> {
+        let binary = self.binary;
+        if let Some(signature) = binary.user_signatures.get(&target) {
+            return Some(ConsumedArgumentArity::Exact(signature.param_types.len()));
+        }
+        if let Some(debug) = binary.dwarf_functions.get(&target) {
+            let arity = debug.params.len();
+            if debug.variadic {
+                return Some(ConsumedArgumentArity::AtLeast { min: arity });
+            }
+            // A non-void function with no formals may be an unprototyped
+            // declaration; `build_nir_call_prototype_summaries` skips it too.
+            let returns_void = debug
+                .return_type
+                .as_deref()
+                .is_some_and(|name| name.trim().eq_ignore_ascii_case("void"));
+            if returns_void || arity > 0 {
+                return Some(ConsumedArgumentArity::Exact(arity));
+            }
+        }
+        let function = binary.function_at_exact(target);
+        let import_symbol = self
+            .call_target_refs
+            .get(&target)
+            .filter(|target_ref| target_ref.provenance == CallTargetProvenance::Import)
+            .map(|target_ref| target_ref.symbol.as_str())
+            .or_else(|| {
+                function
+                    .filter(|function| function.is_import)
+                    .map(|function| function.name.as_str())
+            });
+        if let Some(symbol) = import_symbol {
+            let signature = SIGNATURE_RESOURCES
+                .api_signature_for_bitness(symbol, binary.is_64bit)
+                .or_else(|| {
+                    symbol_for_win_api_database_lookup(symbol).and_then(|name| {
+                        SIGNATURE_RESOURCES.api_signature_for_bitness(name, binary.is_64bit)
+                    })
+                });
+            return Some(match signature {
+                Some(signature)
+                    if !signature.is_variadic && !is_known_variadic_runtime_symbol(symbol) =>
+                {
+                    ConsumedArgumentArity::Exact(signature.params.len())
+                }
+                Some(signature) => ConsumedArgumentArity::AtLeast {
+                    min: signature.params.len(),
+                },
+                None => ConsumedArgumentArity::UNKNOWN,
+            });
+        }
+        // Not a function this binary has a body for: a jump into the middle
+        // of one, or into a split-off cold block.
+        function.is_none().then_some(ConsumedArgumentArity::UNKNOWN)
+    }
+}
+
 fn build_preview_callee_summaries(
     binary: &LoadedBinary,
     target_addr: u64,
@@ -1440,33 +1772,7 @@ fn build_preview_callee_summaries(
     let max_bytes = direct_callee_max_bytes(binary, target_addr)?;
     let instruction_limit = direct_callee_instruction_limit(max_bytes);
     let next_function = binary.function_after(target_addr).map(|func| func.address);
-    let pcode_key = (binary.hash.clone(), target_addr);
-    let cached_pcode = lock_disposable_pcode_cache().get(&pcode_key).cloned();
-    let decoded = match cached_pcode {
-        Some(hit) => hit,
-        None => {
-            // Decoded outside the lock: two callers racing on the same callee
-            // each decode it and one copy is dropped, which is cheaper than
-            // serialising every callee decode in the binary behind one mutex.
-            let (pcode, complete_decode) = decode_rust_sleigh_pcode_with_completion(
-                binary,
-                target_name,
-                target_addr,
-                max_bytes,
-                instruction_limit,
-                function.size,
-                true,
-                true,
-            )
-            .ok()?;
-            let decoded = CachedCalleePcode {
-                pcode: Arc::new(pcode),
-                complete_decode,
-            };
-            lock_disposable_pcode_cache().put(pcode_key, decoded.clone());
-            decoded
-        }
-    };
+    let decoded = decode_direct_callee_cached(binary, target_addr, target_name)?;
     // The decode above is a pure function of the binary and the address, so it
     // is repeated work too -- but it is also what tells us which inner callees
     // the key needs, so it happens before the lookup rather than after it.
@@ -1503,6 +1809,7 @@ fn build_preview_callee_summaries(
                 next_function,
                 &decoded.pcode,
                 decoded.complete_decode,
+                &decoded.userops,
             )
         });
         summary.filter(|_| meter.exhausted().is_none())
@@ -1538,6 +1845,7 @@ fn build_preview_callee_summaries_uncached(
     next_function: Option<u64>,
     pcode: &PcodeFunction,
     complete_decode: bool,
+    userops: &std::collections::HashMap<u32, String>,
 ) -> Option<(NirCallEffectSummary, Option<NirCallPrototypeSummary>)> {
     let mut options = crate::seed_nir_render_options(binary);
     apply_spec_overrides(binary, &mut options);
@@ -1571,9 +1879,32 @@ fn build_preview_callee_summaries_uncached(
             .iter()
             .map(|block| block.ops.len())
             .sum::<usize>();
-        (op_count <= MAX_TYPED_PREVIEW_PCODE_OPS)
-            .then(|| infer_entry_register_param_arity(candidate_pcode, &register_namer))
-            .flatten()
+        if op_count > MAX_TYPED_PREVIEW_PCODE_OPS {
+            return None;
+        }
+        // The body's own reads, plus every slot it hands on untouched to a
+        // receiver that consumes it. A slot handed to a receiver whose count
+        // is unknown leaves only a lower bound, which must not be locked:
+        // a lock deletes a call's further arguments, and those may be the
+        // ones the receiver reads.
+        let body_use = infer_entry_register_param_use(candidate_pcode, &register_namer, &|op| {
+            callother_reads_argument_registers(op, userops)
+        });
+        let receivers = BinaryReceiverFacts {
+            binary,
+            call_target_refs: &type_context.call_target_refs,
+            register_namer: &register_namer,
+        };
+        let mut resolver = ForwardedArityResolver {
+            receivers: &receivers,
+            stack: vec![target_addr],
+        };
+        let (arity, proven_exact) = match resolver.body_arity(&body_use).arity {
+            ConsumedArgumentArity::Exact(arity) => (arity, true),
+            ConsumedArgumentArity::AtLeast { min } => (min, false),
+        };
+        (arity > 0)
+            .then_some(arity)
             .map(|arity| {
             let variadic_fixed_arity = binary
                 .dwarf_functions
@@ -1661,9 +1992,16 @@ fn build_preview_callee_summaries_uncached(
             }
 
             NirCallPrototypeSummary {
-                min_arity: variadic_fixed_arity.unwrap_or(arity),
+                // A lower bound is the same state a truncated decode leaves
+                // (see below): no lock, no minimum.
+                min_arity: if proven_exact {
+                    variadic_fixed_arity.unwrap_or(arity)
+                } else {
+                    0
+                },
                 max_arity: arity.max(variadic_fixed_arity.unwrap_or(0)),
-                locked_exact_arity: variadic_fixed_arity.is_none().then_some(arity),
+                locked_exact_arity: (proven_exact && variadic_fixed_arity.is_none())
+                    .then_some(arity),
                 variadic_fixed_arity,
                 returns_void: false,
                 param_pointer_pointees,
@@ -4087,6 +4425,206 @@ mod tests {
             summarize_modified_argument_register_slots(&pcode, &register_namer, true),
             Some(vec![0]),
             "intra-instruction space-0 constant relative branch must not fail slot summary"
+        );
+    }
+
+    /// A call graph for the arity resolver, given as each receiver's
+    /// declaration or body register use.
+    struct FakeReceivers {
+        key: String,
+        declared: HashMap<u64, ConsumedArgumentArity>,
+        bodies: HashMap<u64, EntryRegisterParamUse>,
+    }
+
+    impl ReceiverFacts for FakeReceivers {
+        fn program_key(&self) -> &str {
+            &self.key
+        }
+        fn declared_arity(&self, target: u64) -> Option<ConsumedArgumentArity> {
+            self.declared.get(&target).copied()
+        }
+        fn body_use(&self, target: u64) -> Result<Option<EntryRegisterParamUse>, ()> {
+            self.bodies.get(&target).cloned().map(Some).ok_or(())
+        }
+    }
+
+    fn body(
+        read_arity: usize,
+        forwarded: &[(ArgumentTransfer, &[usize])],
+    ) -> EntryRegisterParamUse {
+        EntryRegisterParamUse {
+            read_arity: (read_arity > 0).then_some(read_arity),
+            forwarded: forwarded
+                .iter()
+                .map(|(transfer, slots)| crate::ForwardedArgumentSlots {
+                    transfer: *transfer,
+                    slots: slots.to_vec(),
+                })
+                .collect(),
+        }
+    }
+
+    fn resolve(receivers: &FakeReceivers, root: u64) -> ConsumedArgumentArity {
+        let mut resolver = ForwardedArityResolver {
+            receivers,
+            stack: vec![root],
+        };
+        resolver.body_arity(&receivers.bodies[&root]).arity
+    }
+
+    fn receivers(
+        key: &str,
+        bodies: Vec<(u64, EntryRegisterParamUse)>,
+        declared: Vec<(u64, ConsumedArgumentArity)>,
+    ) -> FakeReceivers {
+        FakeReceivers {
+            key: key.to_string(),
+            declared: declared.into_iter().collect(),
+            bodies: bodies.into_iter().collect(),
+        }
+    }
+
+    use super::{
+        ConsumedArgumentArity, FORWARDED_ARITY_DEPTH_LIMIT, ForwardedArityResolver, ReceiverFacts,
+    };
+    use crate::{ArgumentTransfer, EntryRegisterParamUse};
+    use ArgumentTransfer::{Direct, Opaque};
+    use ConsumedArgumentArity::{AtLeast, Exact};
+
+    #[test]
+    fn a_slot_handed_to_a_receiver_that_reads_it_is_a_parameter() {
+        // `strndup(s, n)` reads `rdi` and hands `rsi` untouched to
+        // `strnlen(s, n)`, which reads both: the count is 2, not the 1 its
+        // own reads show.
+        let graph = receivers(
+            "forwarded-consumed",
+            vec![
+                (0x1000, body(1, &[(Direct(0x2000), &[0, 1, 2, 3, 4, 5])])),
+                (0x2000, body(2, &[])),
+            ],
+            vec![],
+        );
+        assert_eq!(resolve(&graph, 0x1000), Exact(2));
+    }
+
+    #[test]
+    fn a_slot_handed_to_a_receiver_that_ignores_it_is_not_a_parameter() {
+        // `f(a) { g(a); }` leaves the caller's `rsi` in place at the call.
+        // `g` reads one register, so `f` takes one argument -- the case the
+        // lock is for, and the one unlocking at every live slot would lose.
+        let graph = receivers(
+            "forwarded-ignored",
+            vec![
+                (0x1000, body(1, &[(Direct(0x2000), &[0, 1, 2, 3, 4, 5])])),
+                (0x2000, body(1, &[])),
+            ],
+            vec![],
+        );
+        assert_eq!(resolve(&graph, 0x1000), Exact(1));
+    }
+
+    #[test]
+    fn a_forwarding_chain_is_followed_to_the_body_that_reads() {
+        // `__tunable_set_val(id, valp, minp, maxp)` is `jmp` to a helper that
+        // reads `rdi` then tail-jumps on with the other three untouched.
+        let graph = receivers(
+            "forwarded-chain",
+            vec![
+                (0x1000, body(0, &[(Direct(0x2000), &[0, 1, 2, 3, 4, 5])])),
+                (0x2000, body(1, &[(Direct(0x3000), &[1, 2, 3, 4, 5])])),
+                (0x3000, body(4, &[])),
+            ],
+            vec![],
+        );
+        assert_eq!(resolve(&graph, 0x1000), Exact(4));
+    }
+
+    #[test]
+    fn a_declared_receiver_answers_without_its_body() {
+        let graph = receivers(
+            "forwarded-declared",
+            vec![(0x1000, body(1, &[(Direct(0x2000), &[1, 2, 3])]))],
+            vec![(0x2000, Exact(3))],
+        );
+        assert_eq!(resolve(&graph, 0x1000), Exact(3));
+    }
+
+    #[test]
+    fn a_slot_handed_to_an_unknown_receiver_leaves_a_lower_bound() {
+        // An indirect call, a cycle back into the body, a receiver whose
+        // decode failed, and a variadic receiver past its fixed parameters
+        // may each read the slot.
+        for (label, graph) in [
+            (
+                "opaque",
+                receivers(
+                    "forwarded-opaque",
+                    vec![(0x1000, body(1, &[(Opaque, &[0, 1])]))],
+                    vec![],
+                ),
+            ),
+            (
+                "cycle",
+                receivers(
+                    "forwarded-cycle",
+                    vec![
+                        (0x1000, body(1, &[(Direct(0x2000), &[1])])),
+                        (0x2000, body(0, &[(Direct(0x1000), &[0, 1])])),
+                    ],
+                    vec![],
+                ),
+            ),
+            (
+                "undecodable",
+                receivers(
+                    "forwarded-undecodable",
+                    vec![(0x1000, body(1, &[(Direct(0x2000), &[1])]))],
+                    vec![],
+                ),
+            ),
+            (
+                "variadic",
+                receivers(
+                    "forwarded-variadic",
+                    vec![(0x1000, body(1, &[(Direct(0x2000), &[1, 2])]))],
+                    vec![(0x2000, AtLeast { min: 2 })],
+                ),
+            ),
+        ] {
+            let expected = if label == "variadic" {
+                // Slot 1 is within the fixed parameters; slot 2 may be read.
+                AtLeast { min: 2 }
+            } else {
+                AtLeast { min: 1 }
+            };
+            assert_eq!(resolve(&graph, 0x1000), expected, "{label}");
+        }
+    }
+
+    #[test]
+    fn a_cached_answer_is_used_only_where_a_fresh_one_would_agree() {
+        // FORWARDED_ARITY_DEPTH_LIMIT bodies each tail-jumping to the next,
+        // ending in a body that reads two registers. From the top the limit
+        // cuts the chain off; from one step down it does not. Asking the
+        // shorter chain first caches its answers, and the longer chain must
+        // still be cut off at the same place, or the answer would depend on
+        // query order.
+        let limit = FORWARDED_ARITY_DEPTH_LIMIT as u64;
+        let mut bodies = Vec::new();
+        for level in 0..limit {
+            let address = 0x1000 * (level + 1);
+            bodies.push((address, body(1, &[(Direct(address + 0x1000), &[1])])));
+        }
+        bodies.push((0x1000 * (limit + 1), body(2, &[])));
+        let graph = receivers("forwarded-depth", bodies, vec![]);
+        let top = 0x1000;
+        let cold = resolve(&graph, top);
+        assert_eq!(cold, AtLeast { min: 1 });
+        assert_eq!(resolve(&graph, 0x2000), Exact(2), "one step down fits");
+        assert_eq!(
+            resolve(&graph, top),
+            cold,
+            "a warm cache must not change the answer"
         );
     }
 }
