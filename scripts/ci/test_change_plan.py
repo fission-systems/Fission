@@ -45,6 +45,10 @@ class ChangePlanTests(unittest.TestCase):
         for path in ("crates/fission-resources/data/ghidra-data/MANIFEST.sha256.json",
                      "crates/fission-core/src/core/resource_roots.rs",
                      "crates/fission-core/src/core/resources/mod.rs",
+                     "crates/fission-core/src/architecture.rs",
+                     "crates/fission-core/src/core/ghidra_no_return.rs",
+                     "crates/fission-loader/src/loader/mod.rs",
+                     "crates/fission-sleigh/specs/compiled.sha256",
                      "scripts/release/smoke_single_binary.sh"):
             _, jobs = plan([path], "pull_request")
             self.assertTrue(jobs["run_single_binary"], path)
