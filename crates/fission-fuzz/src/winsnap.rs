@@ -34,18 +34,18 @@
 //! No guest byte runs on the host: the interpreter executes the lifted P-code.
 
 use crate::coverage::EdgeObserver;
-use crate::harness::{CrashKind, CrashSignature, ExecStatus};
+use crate::harness::{CrashKind, CrashSignature, ExecStatus, FuzzTarget};
 use anyhow::{Context, Result, bail};
 use fission_emulator::pcode::page_map::{AccessKind, prot};
 use fission_emulator::sym::ConcolicPathState;
-use fission_emulator::{
-    ArchInfo, Emulator, HleResult, MachineState, OsEnvironment, RunOutcome, WindowsEnv,
-};
+use fission_emulator::{Emulator, HleResult, MachineState, OsEnvironment, RunOutcome, WindowsEnv};
 use fission_loader::loader::LoadedBinary;
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
+/// The language every snapshot runs in: `snapimg.c` captures 32-bit x86.
+const SNAPSHOT_LANGUAGE: &str = "x86:LE:32:default";
 const PAGE: u64 = 0x1000;
 const HEADER_BYTES: usize = 1 << 16;
 const MODULE_TABLE: usize = 0x400;
@@ -211,6 +211,189 @@ impl SnapImage {
     }
 }
 
+/// Writes an `FSNP` v1 file: the inverse of [`SnapImage::parse`].
+///
+/// For a snapshot that was not captured from a live process, such as the
+/// test fixture's: [`SnapBuilder::from_pe32`] lays a PE32 file out the way
+/// the Windows loader would at its preferred base. A capture of a process
+/// that has run (`tools/winsnap/snapimg.c`) is what finds bugs behind the
+/// state the application builds; this is for a harness test, or for a DLL
+/// whose entry needs nothing but its own image.
+#[derive(Debug, Clone, Default)]
+pub struct SnapBuilder {
+    pub fs_base: u32,
+    pub entry: u32,
+    pub args: Vec<u32>,
+    pub filespec_path: u32,
+    pub modules: Vec<SnapModule>,
+    pub aliases: Vec<(u32, u32, u32)>,
+    /// `(base, Win32 PAGE_* protection, bytes)`; the length is a whole
+    /// number of pages.
+    pub regions: Vec<(u32, u32, Vec<u8>)>,
+}
+
+/// Where [`SnapBuilder::from_pe32`] puts the thread environment block, and
+/// the ANSI path of the input file.
+pub const COLD_TEB: u32 = 0x7FFD_E000;
+pub const COLD_INPUT_PATH_AT: u32 = 0x0020_0000;
+
+impl SnapBuilder {
+    /// A PE32 file mapped at its preferred base, a one-page TEB with an empty
+    /// SEH chain, and a call of `entry_rva` with one stdcall argument: the
+    /// address of `input_path`, an ANSI string. `install_dir` and the file
+    /// name are what `GetModuleFileName` answers, `C:\dir`-style.
+    pub fn from_pe32(
+        pe: &[u8],
+        file_name: &str,
+        install_dir: &str,
+        entry_rva: u32,
+        input_path: &str,
+    ) -> Result<Self> {
+        let u16_at = |at: usize| -> Result<u32> {
+            let b = pe.get(at..at + 2).context("PE file is truncated")?;
+            Ok(u32::from(u16::from_le_bytes([b[0], b[1]])))
+        };
+        let u32_at = |at: usize| -> Result<u32> { le32(pe, at) };
+        if pe.get(..2) != Some(b"MZ") {
+            bail!("not a PE file (no MZ header)");
+        }
+        let nt = u32_at(0x3C)? as usize;
+        if pe.get(nt..nt + 4) != Some(b"PE\0\0") {
+            bail!("not a PE file (no PE signature)");
+        }
+        let nsections = u16_at(nt + 6)? as usize;
+        let opt_size = u16_at(nt + 20)? as usize;
+        let opt = nt + 24;
+        if u16_at(opt)? != 0x10B {
+            bail!("not a PE32 image (the optional header is not PE32)");
+        }
+        let base = u32_at(opt + 28)?;
+        let section_alignment = u32_at(opt + 32)?;
+        let size_of_image = u32_at(opt + 56)?;
+        let size_of_headers = u32_at(opt + 60)?;
+        if section_alignment < PAGE as u32 {
+            bail!("section alignment {section_alignment:#x} is below a page");
+        }
+        let page_up = |n: u32| n.div_ceil(PAGE as u32) * PAGE as u32;
+        let mut regions = Vec::new();
+        let mut headers = pe
+            .get(..size_of_headers as usize)
+            .context("headers are truncated")?
+            .to_vec();
+        headers.resize(page_up(size_of_headers) as usize, 0);
+        regions.push((base, 0x02, headers));
+        for i in 0..nsections {
+            let at = opt + opt_size + i * 40;
+            let vsize = u32_at(at + 8)?;
+            let va = u32_at(at + 12)?;
+            let raw_size = u32_at(at + 16)?;
+            let raw_at = u32_at(at + 20)? as usize;
+            let flags = u32_at(at + 36)?;
+            let len = page_up(vsize.max(raw_size));
+            if va % PAGE as u32 != 0 || va.saturating_add(len) > size_of_image {
+                bail!("section {i} does not fit the image");
+            }
+            let mut bytes = vec![0u8; len as usize];
+            let copy = raw_size.min(vsize) as usize;
+            if copy != 0 {
+                bytes[..copy].copy_from_slice(
+                    pe.get(raw_at..raw_at + copy)
+                        .context("section data is truncated")?,
+                );
+            }
+            let protect = match (flags & 0x2000_0000 != 0, flags & 0x8000_0000 != 0) {
+                (true, true) => 0x40,
+                (true, false) => 0x20,
+                (false, true) => 0x04,
+                (false, false) => 0x02,
+            };
+            regions.push((base + va, protect, bytes));
+        }
+        // The thread block: an empty SEH chain, a stack range, a self pointer.
+        let mut teb = vec![0u8; PAGE as usize];
+        teb[0..4].copy_from_slice(&0xFFFF_FFFFu32.to_le_bytes());
+        teb[4..8].copy_from_slice(&0x0013_0000u32.to_le_bytes());
+        teb[8..12].copy_from_slice(&0x0012_0000u32.to_le_bytes());
+        teb[0x18..0x1C].copy_from_slice(&COLD_TEB.to_le_bytes());
+        regions.push((COLD_TEB, 0x04, teb));
+        let mut path = vec![0u8; PAGE as usize];
+        let text = input_path.as_bytes();
+        if text.len() >= path.len() {
+            bail!("input path is longer than a page");
+        }
+        path[..text.len()].copy_from_slice(text);
+        regions.push((COLD_INPUT_PATH_AT, 0x04, path));
+        Ok(Self {
+            fs_base: COLD_TEB,
+            entry: base + entry_rva,
+            args: vec![COLD_INPUT_PATH_AT],
+            filespec_path: COLD_INPUT_PATH_AT,
+            modules: vec![SnapModule {
+                name: file_name.to_string(),
+                path: format!("{install_dir}\\{file_name}"),
+                base,
+                size: size_of_image,
+            }],
+            aliases: Vec::new(),
+            regions,
+        })
+    }
+
+    /// The `FSNP` v1 bytes.
+    pub fn encode(&self) -> Result<Vec<u8>> {
+        if self.args.len() > 4 || self.aliases.len() > 16 || self.modules.len() > 120 {
+            bail!("more arguments, aliases or modules than the format records");
+        }
+        let table = MODULE_TABLE + self.modules.len() * MODULE_ENTRY;
+        if table + 4 + self.regions.len() * 12 > 0x8000 {
+            bail!("the region table does not fit its header block");
+        }
+        let mut out = vec![0u8; HEADER_BYTES];
+        let mut put = |at: usize, v: u32| out[at..at + 4].copy_from_slice(&v.to_le_bytes());
+        put(0, 0x504E_5346);
+        put(4, 1);
+        put(8, self.fs_base);
+        put(12, self.entry);
+        put(16, self.args.len() as u32);
+        for (i, a) in self.args.iter().enumerate() {
+            put(20 + 4 * i, *a);
+        }
+        put(36, self.filespec_path);
+        put(40, self.modules.len() as u32);
+        put(44, self.aliases.len() as u32);
+        for (i, (h, p, n)) in self.aliases.iter().enumerate() {
+            put(48 + 12 * i, *h);
+            put(52 + 12 * i, *p);
+            put(56 + 12 * i, *n);
+        }
+        for (i, m) in self.modules.iter().enumerate() {
+            let at = MODULE_TABLE + i * MODULE_ENTRY;
+            if m.name.len() >= 32 || m.path.len() >= 264 {
+                bail!("module name or path of {} is too long", m.name);
+            }
+            out[at..at + m.name.len()].copy_from_slice(m.name.as_bytes());
+            out[at + 32..at + 36].copy_from_slice(&m.base.to_le_bytes());
+            out[at + 36..at + 40].copy_from_slice(&m.size.to_le_bytes());
+            let p = 0x8000 + i * 264;
+            out[p..p + m.path.len()].copy_from_slice(m.path.as_bytes());
+        }
+        out[table..table + 4].copy_from_slice(&(self.regions.len() as u32).to_le_bytes());
+        for (i, (base, protect, bytes)) in self.regions.iter().enumerate() {
+            if bytes.len() % PAGE as usize != 0 {
+                bail!("region at {base:#x} is not a whole number of pages");
+            }
+            let at = table + 4 + i * 12;
+            out[at..at + 4].copy_from_slice(&base.to_le_bytes());
+            out[at + 4..at + 8].copy_from_slice(&(bytes.len() as u32).to_le_bytes());
+            out[at + 8..at + 12].copy_from_slice(&protect.to_le_bytes());
+        }
+        for (_, _, bytes) in &self.regions {
+            out.extend_from_slice(bytes);
+        }
+        Ok(out)
+    }
+}
+
 /// The emulator protection for a Win32 `PAGE_*` value.
 fn emu_prot(protect: u32) -> u8 {
     let mut p = prot::VALID;
@@ -298,7 +481,7 @@ struct Shared {
     input_path: Mutex<String>,
     /// Files the process could see besides its input, read-only:
     /// `(lower-case full path, bytes)`. They live in the directory the
-    /// anchor module was loaded from.
+    /// target module (the first target) was loaded from.
     static_files: Vec<(String, Vec<u8>)>,
     /// The snapshot's module list, for `GetModuleHandleA`.
     modules: Mutex<Vec<SnapModule>>,
@@ -1238,7 +1421,11 @@ fn patch_module_imports(
                 cstr(emu, b + u64::from(entry) + 2, 128)?
             };
             let stub = os.inner.import_stub(&api);
-            wr32(emu, b + first + 4 * i, stub as u32)?;
+            // The harness is the loader here, not the guest: a captured
+            // import table can sit on a read-only page (a loader that
+            // protects it after binding), and the guest never writes it.
+            emu.state
+                .write_ram_unprotected(b + first + 4 * i, &(stub as u32).to_le_bytes())?;
             patched += 1;
         }
     }
@@ -1282,6 +1469,8 @@ pub struct WinSnapHarness {
     base_inst: u64,
     max_inst_per_exec: u64,
     sentinel: u64,
+    /// The modules whose own code runs, entry module first.
+    targets: Vec<String>,
     /// Instructions retired by the last execution.
     pub last_instructions: u64,
     /// The last execution's `eax` at the sentinel (the parser's return value).
@@ -1293,23 +1482,33 @@ pub struct WinSnapHarness {
 }
 
 impl WinSnapHarness {
-    /// `anchor` is the target module's file: it tells the emulator the
-    /// language (x86, 32-bit, Windows) and supplies the import table to
-    /// reset. Nothing of it is executed that the snapshot did not hold.
-    pub fn build(snapshot: &SnapImage, anchor: &Path, opts: &WinSnapOptions) -> Result<Self> {
-        let binary = LoadedBinary::from_file(anchor)
-            .with_context(|| format!("failed to read {}", anchor.display()))?;
-        if binary.inner().is_64bit {
-            bail!("the Windows snapshot harness is 32-bit only");
+    /// Restore `snapshot` into an emulator.
+    ///
+    /// The snapshot is the whole machine: the language is the one a 32-bit
+    /// Windows process runs in, and every byte of memory, import slots
+    /// included, is what the captured process had. Only the slots that name
+    /// a system DLL are then pointed at the OS model.
+    pub fn build(snapshot: &SnapImage, opts: &WinSnapOptions) -> Result<Self> {
+        // The module whose code the snapshot is about to run is a target
+        // even when the caller names none.
+        let entry_module = snapshot
+            .modules
+            .iter()
+            .find(|m| snapshot.entry >= m.base && snapshot.entry - m.base < m.size)
+            .map(|m| m.name.clone());
+        let mut targets = opts.target_modules.clone();
+        if let Some(name) = entry_module {
+            if !targets.iter().any(|t| t.eq_ignore_ascii_case(&name)) {
+                targets.insert(0, name);
+            }
         }
-        let anchor_name = anchor
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or_default()
-            .to_string();
-        let anchor_mod = snapshot
-            .module(&anchor_name)
-            .with_context(|| format!("{anchor_name} is not in the snapshot's module list"))?
+        let main_name = targets
+            .first()
+            .context("the snapshot's entry is in no listed module and no target module was named")?
+            .clone();
+        let main_mod = snapshot
+            .module(&main_name)
+            .with_context(|| format!("{main_name} is not in the snapshot's module list"))?
             .clone();
 
         // 1. The captured pages are the machine.
@@ -1326,22 +1525,6 @@ impl WinSnapHarness {
         }
 
         // 2. The emulator, with the OS model.
-        let load_spec = binary
-            .load_spec()
-            .context("binary has no load spec (cannot choose a Sleigh language)")?;
-        let sleigh =
-            fission_sleigh::runtime::RuntimeSleighFrontend::new_candidate_frontends_for_load_spec(
-                load_spec,
-            )
-            .context("failed to create a Sleigh frontend")?
-            .into_iter()
-            .next()
-            .context("no Sleigh frontend for this binary")?;
-        let lang_id = load_spec.pair.language_id.as_str().to_string();
-        let arch = ArchInfo::from_language_id(&lang_id, Some(&binary))
-            .with_context(|| format!("unsupported architecture: {lang_id}"))?;
-        let iat_slots: Vec<u64> = binary.inner().iat_symbols.keys().copied().collect();
-        let image_base = binary.inner().image_base;
         let os = Arc::new(SnapOs {
             inner: WindowsEnv::new(),
             shared: Arc::new(Shared {
@@ -1351,7 +1534,7 @@ impl WinSnapHarness {
                 modules: Mutex::new(snapshot.modules.clone()),
                 aliases: snapshot.aliases.clone(),
                 static_files: {
-                    let dir = anchor_mod
+                    let dir = main_mod
                         .path
                         .rsplit_once('\\')
                         .map_or(String::new(), |(d, _)| d.to_string());
@@ -1362,29 +1545,16 @@ impl WinSnapHarness {
                 },
             }),
         });
-        let mut emu = Emulator::new(
+        let mut emu = Emulator::from_image(
             state,
-            binary,
-            sleigh,
-            arch,
+            SNAPSHOT_LANGUAGE,
+            "PE",
             Box::new(OsHandle(Arc::clone(&os))),
         )?
         .with_host_stdin(false);
         emu.set_host_stdout_echo(false);
 
-        // 3. `Emulator::new` patched the anchor's whole import table. Put the
-        // process's own values back, then patch only what is a system DLL.
-        let delta = u64::from(anchor_mod.base).wrapping_sub(image_base);
-        for slot in iat_slots {
-            let at = slot.wrapping_add(delta) as u32;
-            if let Some(orig) = snapshot.read(at, 4) {
-                wr(&mut emu, u64::from(at), orig)?;
-            }
-        }
-        let mut targets = opts.target_modules.clone();
-        if !targets.iter().any(|t| t.eq_ignore_ascii_case(&anchor_name)) {
-            targets.push(anchor_name.clone());
-        }
+        // 3. Patch only what is a system DLL.
         let keep: Vec<String> = targets.iter().map(|t| t.to_ascii_lowercase()).collect();
         for t in &targets {
             let m = snapshot
@@ -1440,6 +1610,7 @@ impl WinSnapHarness {
             base_inst,
             max_inst_per_exec: opts.max_inst_per_exec,
             sentinel,
+            targets,
             last_instructions: 0,
             last_return: None,
             last_error: None,
@@ -1447,16 +1618,9 @@ impl WinSnapHarness {
         })
     }
 
-    fn observer<T: 'static>(&mut self) -> Option<&mut T> {
-        self.emu
-            .observers_mut()
-            .iter_mut()
-            .find_map(|obs| obs.as_any_mut().and_then(|any| any.downcast_mut::<T>()))
-    }
-
-    pub fn edges(&mut self) -> &mut EdgeObserver {
-        self.observer::<EdgeObserver>()
-            .expect("the harness was built with edge coverage")
+    /// The modules whose own code runs, entry module first.
+    pub fn target_modules(&self) -> &[String] {
+        &self.targets
     }
 
     /// APIs the last execution called, in order of first call.
@@ -1478,8 +1642,35 @@ impl WinSnapHarness {
         Ok(())
     }
 
+    /// `"read"`/`"write"`/`"execute"` and the address of the last fault.
+    pub fn fault_summary(&self) -> Option<String> {
+        self.last_fault.map(|f| {
+            format!(
+                "{} of 0x{:x} at pc 0x{:x} ({})",
+                match f.access {
+                    AccessKind::Read => "read",
+                    AccessKind::Write => "write",
+                    AccessKind::Execute => "execute",
+                },
+                f.addr,
+                f.pc,
+                if f.mapped { "protection" } else { "unmapped" }
+            )
+        })
+    }
+}
+
+impl FuzzTarget for WinSnapHarness {
+    fn emulator(&mut self) -> &mut Emulator {
+        &mut self.emu
+    }
+
+    fn last_instructions(&self) -> u64 {
+        self.last_instructions
+    }
+
     /// Run the parser once on `input`.
-    pub fn exec(&mut self, input: &[u8]) -> Result<ExecStatus> {
+    fn exec(&mut self, input: &[u8]) -> Result<ExecStatus> {
         self.checkpoint
             .restore_keeping_translations(&mut self.emu)?;
         if let Some(edges) = self.observer::<EdgeObserver>() {
@@ -1532,23 +1723,6 @@ impl WinSnapHarness {
                     ExecStatus::EmulatorStop(format!("{error:#}"))
                 }
             }
-        })
-    }
-
-    /// `"read"`/`"write"`/`"execute"` and the address of the last fault.
-    pub fn fault_summary(&self) -> Option<String> {
-        self.last_fault.map(|f| {
-            format!(
-                "{} of 0x{:x} at pc 0x{:x} ({})",
-                match f.access {
-                    AccessKind::Read => "read",
-                    AccessKind::Write => "write",
-                    AccessKind::Execute => "execute",
-                },
-                f.addr,
-                f.pc,
-                if f.mapped { "protection" } else { "unmapped" }
-            )
         })
     }
 }

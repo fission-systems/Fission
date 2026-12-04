@@ -1,16 +1,15 @@
 //! Drive a Windows process snapshot (`tools/winsnap/snapimg.c`) in the emulator.
 //!
 //! ```text
-//! winsnap replay --snapshot S --anchor DLL --input FILE
-//! winsnap bench  --snapshot S --anchor DLL --input FILE [--execs N]
-//! winsnap fuzz   --snapshot S --anchor DLL --seeds DIR --out DIR [--execs N] [--seed N]
+//! winsnap replay --snapshot S --input FILE
+//! winsnap bench  --snapshot S --input FILE [--execs N]
+//! winsnap fuzz   --snapshot S --seeds DIR --out DIR [--execs N] [--seed N]
 //! ```
-//! `--anchor` is the target module's file (the snapshot lists it by name).
-//! `--module NAME` (repeatable) adds more target modules whose mutual
-//! imports stay native; the anchor is always one. All numbers are printed as
+//! The module the snapshot enters is the target. `--module NAME` (repeatable)
+//! adds more target modules whose mutual imports stay native. All numbers are printed as
 //! JSON on stdout so a run can be compared with another.
 use fission_fuzz::coverage::GlobalCoverage;
-use fission_fuzz::harness::ExecStatus;
+use fission_fuzz::harness::{ExecStatus, FuzzTarget};
 use fission_fuzz::mutate::havoc;
 use fission_fuzz::rng::Rng;
 use fission_fuzz::winsnap::{SnapImage, WinSnapHarness, WinSnapOptions};
@@ -38,7 +37,6 @@ fn main() -> anyhow::Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mode = args.first().map(String::as_str).unwrap_or("");
     let snap = PathBuf::from(opt(&args, "--snapshot").expect("--snapshot"));
-    let anchor = PathBuf::from(opt(&args, "--anchor").expect("--anchor"));
     let modules: Vec<String> = args
         .windows(2)
         .filter(|w| w[0] == "--module")
@@ -62,7 +60,6 @@ fn main() -> anyhow::Result<()> {
     let t1 = Instant::now();
     let mut h = WinSnapHarness::build(
         &image,
-        &anchor,
         &WinSnapOptions {
             max_inst_per_exec: max_inst,
             target_modules: modules,

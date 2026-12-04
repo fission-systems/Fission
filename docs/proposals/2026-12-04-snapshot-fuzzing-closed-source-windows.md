@@ -1,7 +1,8 @@
 # Snapshot fuzzing a closed-source Windows parser
 
-- **Status:** prototype (this note + `crates/fission-fuzz/src/winsnap.rs`,
-  `tools/winsnap/snapimg.c`). Not on the CLI yet.
+- **Status:** prototype, now reachable from `fission_cli fuzz --snapshot`
+  (this note + `crates/fission-fuzz/src/winsnap.rs`, `tools/winsnap/snapimg.c`).
+  Gaps 3, 4 and 6 of §5 are closed or measured; 1, 2 and 5 are other changes.
 - **Date:** 2026-12-04
 - **Question:** how do we fuzz a parser that is reachable only through a GUI
   application, without the GUI and without its initialisation on every run?
@@ -182,20 +183,85 @@ the exact native fault. Both can start from the same capture moment.
    the 80 inputs stop there. Needs a PE mapper (sections, relocations, import
    patching, export lookup by name and ordinal) inside the harness.
 3. **`Emulator::new` needs a `LoadedBinary` and patches that binary's import
-   table** even when the memory comes from a snapshot; `winsnap` has to put
-   the original slot values back afterwards. A constructor that takes a
-   language and a memory image would remove the workaround.
+   table** even when the memory comes from a snapshot; `winsnap` had to put
+   the original slot values back afterwards. **Closed:**
+   `Emulator::from_image(state, language_id, format, os)` takes a language
+   and a memory image and writes nothing into the image
+   (`crates/fission-emulator/tests/from_image.rs`); `winsnap` no longer needs
+   the anchor file, nor the restore loop. The harness patches the import
+   slots with unprotected writes, since a captured import table may sit on a
+   read-only page.
 4. **`fission-fuzz` is ELF/Linux only** (`Harness::build` refuses PE).
-   `winsnap` is a parallel harness, not a mode of `fission_cli fuzz`.
+   **Closed for snapshots:** the engine runs any `FuzzTarget`
+   (`Harness` for an ELF, `WinSnapHarness` for a snapshot) and
+   `fission_cli fuzz --snapshot FILE` prints the same `fission.fuzz.v1`
+   report with a `snapshot` harness (`docs/CLI.md`). A PE *file* is still
+   refused: a PE has no process state to restore, and running it from its
+   entry point needs the Windows loader model (gap 2), not this harness.
 5. **No minidump reader.** The capture tool is in-process and its format is
    private. A user-mode minidump (`cdb`/`procdump`/`MiniDumpWriteDump`) would
    let the same harness start from the real application without a Windows
    build step, subject to a hardware-breakpoint capture under the anti-exploit
    module.
-6. **Windows faults are not delivered to the guest** (`delivers_fault_signals`
-   is false outside Linux), so SEH `__try/__except` never runs in the
-   emulator. Right for fuzzing (first-chance), wrong for a guest that relies
-   on it.
+6. **Windows faults are not delivered to the guest**
+   (`delivers_fault_signals` is false outside Linux), so SEH
+   `__try/__except` never runs in the emulator. Right for fuzzing
+   (first-chance), wrong for a guest that relies on it. **Measured, not
+   changed** (§5.1 below).
+
+### 5.1 How far SEH delivery would have to go (gap 6)
+
+All **MEASURED** unless marked.
+
+- **The behaviour today.** `testdata/src/winsnap_fixture.c`'s `guarded`
+  registers an x86 SEH frame by hand and stores through null inside it; the
+  handler edits the CONTEXT (`Eip`, `Esp`) and returns
+  `ExceptionContinueExecution`, which is how a Windows `__except` resumes.
+  On Windows `guarded` should return 7 (by the SEH contract; **not run
+  natively here**, this session had no Windows machine). In the emulator the
+  run ends at the store (`MemoryFault` at the `movl $1,(%eax)`, `last_return`
+  `None`), pinned by
+  `a_fault_under_an_seh_handler_is_first_chance_not_delivered` in
+  `crates/fission-fuzz/tests/winsnap.rs`. The test says it is a measurement:
+  the day delivery lands it changes on purpose.
+- **Does the evaluation target need it?** No evidence that it does. The
+  differential in §3 has no row where the native run returned and the
+  emulator faulted, which is what a handler swallowing a fault natively
+  would look like: 45 native access violations met 45 emulated faults at the
+  same PC. One target, 80 inputs of one format.
+- **Who else is exposed?** Of the 11 unpacked PE files in this repository
+  (emulator, loader and fuzz fixtures, `llvm-objdump -p`): 6 import
+  `SetUnhandledExceptionFilter` (the CRT, which the emulator stubs),
+  3 import `__C_specific_handler` (x64 table-based SEH), none imports
+  `RaiseException`, `RtlUnwind` or a vectored-handler API. The emulator's
+  Windows HLE has no handler for any of those three (**by `grep`**:
+  `SetUnhandledExceptionFilter` only).
+- **What delivery needs, x86-32** (**ESTIMATED**, by reading the Linux path:
+  `deliver_memory_fault` plus `signal.rs`, 543 lines): walk the `FS:[0]`
+  chain; build an `EXCEPTION_RECORD` and an x86 `CONTEXT` (0x2CC bytes) on the
+  guest stack; call each handler as `cdecl(record, frame, context,
+  dispatcher)`; honour `ExceptionContinueExecution` (reload the context),
+  `ExceptionContinueSearch` (next frame) and an unwind, which is `RtlUnwind`
+  calling the frames' handlers again with the unwinding flag; end the run
+  second-chance when nobody handles it. Plus `RaiseException` and the
+  vectored-handler APIs, and the non-memory exceptions (divide error, `int3`,
+  an undecodable instruction) which are not `memory_fault` today.
+- **What it needs, x64** (**ESTIMATED**): table-based. `.pdata`
+  `RUNTIME_FUNCTION` lookup, `UNWIND_INFO` interpretation (`RtlVirtualUnwind`)
+  and the language-specific handler's scope table (`__C_specific_handler`).
+  `fission-loader`'s `pe/seh.rs` (289 lines) parses `.pdata`/`.xdata` for the
+  mingw `g++` LSDA, which is a start, not the unwinder. A snapshot guest is
+  32-bit, so x64 is not in the way of this harness.
+- **Fuzzing keeps first-chance by default.** A handler that swallows an
+  access violation hides the bug the fuzzer is looking for. If delivery
+  lands it is a mode (`FaultDelivery::{FirstChance, Guest}`), the fuzzer's
+  default stays first-chance, and a fault no handler takes is a second-chance
+  crash at the same PC, so a finding keeps one signature in both modes.
+
+**Decision:** separate change, x86-32 first, behind that mode, when a target
+needs it. Not in this one: nothing measured here depends on it, and it is a
+feature of the OS model (several hundred lines and its own tests), not a
+cleanup of the harness.
 
 ## 6. Limits of this prototype
 
@@ -203,9 +269,11 @@ the exact native fault. Both can start from the same capture moment.
   (the capture tool is re-run to get another).
 - The fidelity table covers 80 inputs of one file format; "agree" is outcome
   class + return code, not memory state.
-- A test that fails without its fix exists for none of the model handlers
-  (the format parser has three mechanical tests); the evidence for the model
-  is the differential above, not unit tests.
+- The model handlers (`SnapOs`) are exercised through the fixture's six
+  imports (`CreateFileA`, `ReadFile`, `CloseHandle`, `GetProcessHeap`,
+  `HeapAlloc`, `HeapFree`), not one test each; the evidence for the rest of the model is the differential above, not
+  unit tests. The fixture's snapshot is a cold image laid out from a PE
+  (`SnapBuilder::from_pe32`), not a captured process.
 - No external tool in §2 was installed or run.
 - The throughput numbers were taken on a loaded shared machine.
 
@@ -217,12 +285,17 @@ cl /nologo /O1 tools\winsnap\snapimg.c /link /out:snapimg.exe psapi.lib
 cd <dir with the filter and its runtime DLL>
 snapimg.exe FILTER.FLT C:\any\path.ext out.snap
 
-# Fission (the filter file is only needed to tell the emulator the language)
+# Fission: the CLI (the snapshot names the language, no other file is needed)
+cargo build --profile quick-release -p fission-cli --features fuzz
+fission_cli fuzz --snapshot out.snap --corpus seeds --sibling-dir siblings --out fuzz-out --json
+
+# or the prototype's replay and bench modes
 cargo build --profile quick-release -p fission-fuzz --examples
-target/quick-release/examples/winsnap replay --snapshot out.snap --anchor FILTER.FLT \
-  --module RUNTIME.DLL --files siblings/ --input sample.ext
-target/quick-release/examples/winsnap bench  ... --execs 10000
-target/quick-release/examples/winsnap fuzz   ... --seeds seeds/ --out out/ --execs 30000
+target/quick-release/examples/winsnap replay --snapshot out.snap --files siblings/ --input sample.ext
+target/quick-release/examples/winsnap bench  --snapshot out.snap --files siblings/ --input sample.ext --execs 10000
+
+# the test fixture: built from source, no Windows machine
+crates/fission-fuzz/testdata/src/build_winsnap.sh
 ```
 
 `FISSION_WINSNAP_TRACE=1` prints every modelled API call with its first six
