@@ -645,12 +645,12 @@ fn load_baseline() -> Vec<BaselineEntry> {
 }
 
 /// The MTE instructions that write an allocation tag into a register (bits
-/// 59:56): `ADDG`, `SUBG` and `LDG`. Fission lifts them tag-preserving (the
-/// spec's `ShowMemTag=0` form); the CPU recomputes the tag, or writes 0 where
-/// the process has not enabled tag access, which is system state no test input
-/// sets (#1474).
+/// 59:56): `ADDG`, `SUBG`, `LDG` and `IRG`. Fission lifts them tag-preserving
+/// (the spec's `ShowMemTag=0` form); the CPU recomputes the tag (IRG draws a
+/// random one), or writes 0 where the process has not enabled tag access,
+/// which is system state no test input sets (#1474).
 fn is_mte_tag_instruction(mnemonic: &str) -> bool {
-    matches!(mnemonic, "ADDG" | "SUBG" | "LDG")
+    matches!(mnemonic, "ADDG" | "SUBG" | "LDG" | "IRG")
 }
 
 /// Whether a register difference is confined to the allocation-tag nibble.

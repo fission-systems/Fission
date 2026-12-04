@@ -60,6 +60,9 @@ aarch64 FMLS * #1072 not fused @nightly
 aarch64 ADDG ~mtetag #1474 allocation tag not modelled @host
 aarch64 SUBG ~mtetag #1474 allocation tag not modelled @host
 aarch64 LDG ~mtetag #1474 allocation tag not modelled @host
+aarch64 IRG ~mtetag #1474 random allocation tag not modelled @host
+# MTE runs only where the CPU has it (the arm runner; the M4 Pro SIGILLs).
+aarch64 GMI * #1817 address-tag bit dropped @host
 # Found by the constructor-directed cases (directed.rs); every run has them.
 # 64-bit (8B) vector forms: MOVI writes one byte instead of the replicated
 # immediate; BIF/BIT/BSL leave bits 127:64 instead of clearing them.

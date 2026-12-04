@@ -597,6 +597,13 @@ fn skip(_bytes: &[u8], lifted: &Lifted, fission: &FissionMachine) -> Option<Stri
         return Some("sve".into());
     }
     let mn = lifted.mnemonic.as_str();
+    // Pointer authentication: PAC*/AUT* and LDRAA/LDRAB compute with the
+    // process's APxxKey registers, which EL0 cannot read and the kernel
+    // chooses (zero on a host that leaves PAC off, so those agree by
+    // accident). XPAC* strips without a key and stays compared.
+    if mn.starts_with("PAC") || mn.starts_with("AUT") || mn.starts_with("LDRA") {
+        return Some("pac key".into());
+    }
     // Exclusive monitors can fail spuriously on hardware (Arm ARM B2.9).
     if ["LDX", "STX", "LDAX", "STLX"]
         .iter()
