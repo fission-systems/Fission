@@ -145,22 +145,12 @@ pub(super) fn print_binary_info(
             ))?
         )?;
     } else {
-        writeln!(
-            stdout,
-            "\x1b[1;36m╔══════════════════════════════════════════════════════════╗\x1b[0m"
-        )?;
-        writeln!(
-            stdout,
-            "\x1b[1;36m║\x1b[0m          \x1b[1;35m📊 BINARY INFORMATION\x1b[0m                    \x1b[1;36m║\x1b[0m"
-        )?;
-        writeln!(
-            stdout,
-            "\x1b[1;36m╠══════════════════════════════════════════════════════════╣\x1b[0m"
-        )?;
-        writeln!(stdout, "║ Path:       {} ║", fit(&binary.path, 46))?;
-        writeln!(stdout, "║ Format:     {} ║", fit(&binary.format, 46))?;
+        let mut rows: Vec<(&str, String)> = vec![
+            ("Path", binary.path.clone()),
+            ("Format", binary.format.clone()),
+        ];
         if let Some(member) = archive_member {
-            writeln!(stdout, "║ Member:     {} ║", fit(&member.name, 46))?;
+            rows.push(("Member", member.name.clone()));
         }
 
         let arch_display = binary
@@ -168,23 +158,18 @@ pub(super) fn print_binary_info(
             .as_ref()
             .map(|arch| format!("{} {}-bit ({})", arch.processor, arch.bitness, arch.variant))
             .unwrap_or_else(|| "unknown".to_string());
-
-        writeln!(stdout, "║ Arch:       {} ║", fit(&arch_display, 46))?;
+        rows.push(("Arch", arch_display));
 
         // Which bytes everything below describes: the file, or the program
         // Fission unpacked from it.
         if let Some(origin) = &binary.unpacked_from {
-            writeln!(
-                stdout,
-                "║ Image:      {} ║",
-                fit(
-                    &format!(
-                        "unpacked from {} {} ({} -> {} bytes)",
-                        origin.packer, origin.method, origin.packed_size, origin.derived_size
-                    ),
-                    46
-                )
-            )?;
+            rows.push((
+                "Image",
+                format!(
+                    "unpacked from {} {} ({} -> {} bytes)",
+                    origin.packer, origin.method, origin.packed_size, origin.derived_size
+                ),
+            ));
         } else if let Some(report) = binary
             .packing
             .as_ref()
@@ -197,11 +182,10 @@ pub(super) fn print_binary_info(
                     None => p.name.clone(),
                 },
             );
-            writeln!(
-                stdout,
-                "║ Packed:     {} ║",
-                fit(&format!("{:?}: {what} (packed bytes)", report.verdict), 46)
-            )?;
+            rows.push((
+                "Packed",
+                format!("{:?}: {what} (packed bytes)", report.verdict),
+            ));
         }
 
         // Which architectures the file carries, and which one everything
@@ -220,11 +204,7 @@ pub(super) fn print_binary_info(
                 })
                 .collect::<Vec<_>>()
                 .join(", ");
-            writeln!(
-                stdout,
-                "║ Universal:  {} ║",
-                fit(&format!("{carried}  (* = analysed)"), 46)
-            )?;
+            rows.push(("Universal", format!("{carried}  (* = analysed)")));
         }
 
         // What every later command actually decodes and decompiles with.
@@ -242,44 +222,23 @@ pub(super) fn print_binary_info(
             (None, Some(compiler)) => format!("(no language)  /  {compiler}"),
             (None, None) => "unresolved".to_string(),
         };
-        writeln!(
-            stdout,
-            "║ Language:   {:<46} ║",
-            truncate(&language_display, 46)
-        )?;
-        writeln!(
-            stdout,
-            "║ Entry:      {:<46} ║",
+        rows.push(("Language", language_display));
+        rows.push((
+            "Entry",
             binary
                 .declared_entry_point()
-                .map_or_else(|| "none".to_string(), |entry| format!("0x{entry:x}"))
-        )?;
-        writeln!(
-            stdout,
-            "║ Image Base: {:<46} ║",
-            format!("0x{:x}", binary.image_base)
-        )?;
-        writeln!(
-            stdout,
-            "╠══════════════════════════════════════════════════════════╣"
-        )?;
-        writeln!(
-            stdout,
-            "║ Sections:   {:<10} Functions: {:<10} IAT: {:<7} ║",
-            binary.sections.len(),
-            canonical_view_counts(binary).functions,
-            binary.iat_symbols.len()
-        )?;
-        writeln!(
-            stdout,
-            "║ Imports:    {:<10} Exports:   {:<24} ║",
-            canonical_view_counts(binary).imports,
-            canonical_view_counts(binary).exports
-        )?;
-        writeln!(
-            stdout,
-            "\x1b[1;36m╚══════════════════════════════════════════════════════════╝\x1b[0m"
-        )?;
+                .map_or_else(|| "none".to_string(), |entry| format!("0x{entry:x}")),
+        ));
+        rows.push(("Image Base", format!("0x{:x}", binary.image_base)));
+
+        let counts = canonical_view_counts(binary);
+        rows.push(("Sections", binary.sections.len().to_string()));
+        rows.push(("Functions", counts.functions.to_string()));
+        rows.push(("IAT", binary.iat_symbols.len().to_string()));
+        rows.push(("Imports", counts.imports.to_string()));
+        rows.push(("Exports", counts.exports.to_string()));
+
+        write_info_rows(&mut stdout, &rows)?;
 
         if include_detections {
             let dr = detector::detect(binary);
@@ -399,16 +358,35 @@ pub(super) fn print_binary_info(
     Ok(())
 }
 
+/// The `info` panel: a heading, then one field per line with the labels
+/// padded to one column.
+///
+/// There is no drawn border. A border needs every value cut to a fixed number
+/// of terminal columns, and that kept breaking: an emoji in the title or a
+/// wide glyph in a path pushed the right edge out of line, and long paths
+/// lost their head. Values are printed whole instead.
+fn write_info_rows(out: &mut impl Write, rows: &[(&str, String)]) -> io::Result<()> {
+    writeln!(out, "\x1b[1;35mBinary information\x1b[0m")?;
+    let width = rows
+        .iter()
+        .map(|(label, _)| label.len() + 1)
+        .max()
+        .unwrap_or(0);
+    for (label, value) in rows {
+        let label = format!("{label}:");
+        writeln!(out, "  {label:<width$}  {value}")?;
+    }
+    Ok(())
+}
+
 /// Fit `text` into exactly `width` terminal columns, keeping its tail.
 ///
 /// The previous version indexed by *bytes* into a `&str`, so a path with any
 /// multi-byte character long enough to need truncating panicked outright:
-/// `start byte index 12 is not a char boundary`. `fission_cli info` crashed on
-/// its own `Path:` line for any non-ASCII path past about fifty bytes.
+/// `start byte index 12 is not a char boundary`.
 ///
-/// Columns rather than characters because the panel is a drawn box: a Hangul
-/// or CJK glyph occupies two, so counting characters left the right border
-/// short by one column per wide glyph.
+/// Columns rather than characters because the result goes into fixed-width
+/// table cells (`sections`): a Hangul or CJK glyph occupies two columns.
 fn fit(text: &str, width: usize) -> String {
     use unicode_width::UnicodeWidthChar;
 
@@ -736,10 +714,10 @@ fn function_label(binary: &LoadedBinary, address: u64) -> String {
 mod fit_tests {
     use super::fit;
 
-    /// The panel is a drawn box, so every field must occupy the same columns.
+    /// Table cells are fixed-width, so a fitted field must occupy exactly its columns.
     #[test]
     fn a_wide_glyph_costs_two_columns() {
-        // Hangul renders double-width; counting characters left the border a
+        // Hangul renders double-width; counting characters left a cell a
         // column short for each one.
         assert_eq!(fit("가나", 6), "가나  ");
         assert_eq!(fit("ab", 6), "ab    ");
@@ -747,7 +725,7 @@ mod fit_tests {
 
     /// Byte indexing panicked here: `start byte index 12 is not a char
     /// boundary`. `fission_cli info` crashed on its own `Path:` line for any
-    /// non-ASCII path long enough to need truncating.
+    /// non-ASCII path long enough to need truncating, back when it truncated.
     #[test]
     fn truncating_a_multi_byte_string_keeps_its_tail_and_does_not_panic() {
         let path = format!("/tmp/{}/x.exe", "가".repeat(13));
@@ -759,6 +737,53 @@ mod fit_tests {
             .map(|c| unicode_width::UnicodeWidthChar::width(c).unwrap_or(0))
             .sum();
         assert_eq!(width, 20, "{fitted}");
+    }
+}
+
+#[cfg(test)]
+mod info_rows_tests {
+    use super::write_info_rows;
+
+    fn render(rows: &[(&str, String)]) -> String {
+        let mut out = Vec::new();
+        write_info_rows(&mut out, rows).unwrap();
+        String::from_utf8(out).unwrap()
+    }
+
+    /// The panel used to be a drawn box. Its title carried an emoji and every
+    /// value was cut to 46 columns, so the right border came out ragged and
+    /// long paths lost their head. Now no line has a border and values are
+    /// printed whole.
+    #[test]
+    fn values_print_whole_with_no_border() {
+        let path = format!("/tmp/{}/x.exe", "가".repeat(30));
+        let text = render(&[
+            ("Path", path.clone()),
+            ("Image Base", "0x140000000".to_string()),
+        ]);
+        assert!(!text.contains('║') && !text.contains('╔'), "{text}");
+        assert!(!text.contains("..."), "{text}");
+        assert!(text.contains(&path), "{text}");
+    }
+
+    /// Every value starts in the same column, whatever its label.
+    #[test]
+    fn values_start_in_one_column() {
+        let text = render(&[
+            ("Path", "/bin/ls".to_string()),
+            ("Image Base", "0x0".to_string()),
+            ("IAT", "3".to_string()),
+        ]);
+        let starts: Vec<usize> = text
+            .lines()
+            .skip(1)
+            .map(|line| {
+                let after_label = line.find(':').unwrap() + 1;
+                after_label + line[after_label..].find(|c: char| c != ' ').unwrap()
+            })
+            .collect();
+        assert_eq!(starts, vec![starts[0]; 3], "{text}");
+        assert_eq!(text.lines().nth(1), Some("  Path:        /bin/ls"));
     }
 }
 
