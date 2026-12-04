@@ -66,6 +66,7 @@ mod translation_coverage;
 mod ttd_sym_unit;
 mod ttd_travel;
 mod unimplemented_opcode_is_reported;
+mod unmodelled_data_import;
 mod userop_dispatch;
 mod vector_userops;
 mod watchpoints;

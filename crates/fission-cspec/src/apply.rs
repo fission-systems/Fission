@@ -93,7 +93,7 @@ pub fn apply_cspec_for_pair(
     reg_map: &SlaRegisterMap,
 ) -> bool {
     let languages_root = sleigh_languages_root();
-    if !languages_root.is_dir() {
+    if !fission_core::resource_fs::is_dir(&languages_root) {
         return false;
     }
     let Some(resolved) =

@@ -69,11 +69,8 @@ pub fn generated_root_for_arch(arch: &str) -> PathBuf {
 #[must_use]
 pub fn checked_in_compiled_sla_available() -> bool {
     let root = sleigh_compiled_root();
-    root.is_dir()
-        && root
-            .read_dir()
-            .ok()
-            .is_some_and(|mut entries| entries.flatten().next().is_some())
+    fission_core::resource_fs::is_dir(&root)
+        && fission_core::resource_fs::read_dir(&root).is_ok_and(|entries| !entries.is_empty())
 }
 
 /// Resolve the checked-in packaged `.sla` for an entry spec stem under `compiled/<arch>/`.
@@ -83,7 +80,7 @@ pub fn packaged_sla_for_entry_spec(entry_spec: &Path) -> Result<Option<PathBuf>>
     let path = sleigh_compiled_root()
         .join(&arch)
         .join(format!("{stem}.sla"));
-    Ok(path.is_file().then_some(path))
+    Ok(fission_core::resource_fs::is_file(&path).then_some(path))
 }
 
 /// Same as [`packaged_sla_for_entry_spec`], but required for production lift frontends.
@@ -93,7 +90,7 @@ pub fn require_packaged_sla_for_entry_spec(entry_spec: &Path) -> Result<PathBuf>
     let path = sleigh_compiled_root()
         .join(&arch)
         .join(format!("{stem}.sla"));
-    if path.is_file() {
+    if fission_core::resource_fs::is_file(&path) {
         Ok(path)
     } else {
         Err(anyhow!(

@@ -1,4 +1,5 @@
 mod address_state;
+mod constructor_coverage;
 mod decode;
 #[cfg(test)]
 mod decode_depth_tests;
@@ -37,6 +38,9 @@ use crate::compiler::{
     compile_frontend_for_entry_spec, discover_all_entry_specs, CompiledFrontend, EntrySpec,
 };
 pub use crate::packed_context::PackedContextOverride;
+pub use constructor_coverage::{
+    all_constructors, ConstructorKey, ConstructorTracer, DirectedSearch, ROOT_TABLE,
+};
 
 static RUNTIME_ARTIFACT_FAILURE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 
@@ -137,11 +141,10 @@ fn sla_runtime_maps_for_language(language_id: &str) -> Option<std::sync::Arc<Sla
         .iter()
         .find(|e| frontend::entry_matches_language_name(e, language_id))?;
     let path = packaged_sla_for_entry_spec(&entry.path).ok()??;
-    let metadata = std::fs::metadata(&path).ok()?;
     let identity = SlaIdentity {
+        len: fission_core::resource_fs::file_len(&path).ok()?,
+        modified: fission_core::resource_fs::modified(&path).ok(),
         path,
-        len: metadata.len(),
-        modified: metadata.modified().ok(),
     };
 
     let cache = SLA_RUNTIME_MAPS.get_or_init(Default::default);
@@ -154,7 +157,7 @@ fn sla_runtime_maps_for_language(language_id: &str) -> Option<std::sync::Arc<Sla
     }
 
     // One read feeds both the version fingerprint and the table decode.
-    let sla_bytes = std::fs::read(&identity.path).ok()?;
+    let sla_bytes = fission_core::resource_fs::read(&identity.path).ok()?;
     let spec_version = compute_sla_spec_version(&sla_bytes);
     let library = load_construct_templates_from_sla_bytes(&identity.path, &sla_bytes).ok()?;
     drop(sla_bytes);

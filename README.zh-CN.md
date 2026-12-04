@@ -22,11 +22,12 @@ Fission 自己的 Rust 代码完成。它唯一的界面是 `fission_cli` 命令
 脚本提供带版本的 JSON 契约;刻意不提供 GUI。
 
 <p align="center">
-  <img src="docs/assets/demo/fission-demo.gif" alt="fission_cli 处理一个小型 x86-64 Linux 示例:info、list,反编译 switch、结构体访问和循环,再以 JSON 输出同一调用" width="900" />
+  <img src="docs/assets/demo/fission-demo.gif" alt="fission_cli 处理一个小型 x86-64 Linux 示例:列出函数,与源码并排反编译一个 switch,以 JSON 契约输出同一调用,再用 verify 在模拟器中检查结果" width="900" />
 </p>
 
-当前 CLI 的真实运行画面,未经剪辑。示例的源码、构建脚本和录制脚本位于
-[`docs/assets/demo/`](docs/assets/demo/)。
+其中每条命令和每行输出都来自当前 CLI 的真实运行,由脚本捕获后用 Remotion
+制作动画,没有重新输入或编辑。示例、捕获脚本和视频源码在
+[`docs/assets/demo/`](docs/assets/demo/)(另有 [MP4](docs/assets/demo/fission-demo.mp4) 版本)。
 
 ## 安装
 
