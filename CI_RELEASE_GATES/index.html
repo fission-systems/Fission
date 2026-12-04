@@ -2523,14 +2523,9 @@ without anyone being able to see it.</p>
 </thead>
 <tbody>
 <tr>
-<td><strong>Inside platform archives</strong> (<code>fission-&lt;target&gt;.tar.gz</code> / <code>.zip</code>)</td>
-<td><code>cd.yml</code> copies a verified <code>utils/</code> into each archive as <code>share/fission/</code>, beside <code>bin/fission_cli</code></td>
-<td>Homebrew, <code>install.sh</code>, anyone unpacking a release</td>
-</tr>
-<tr>
-<td><strong><code>fission-resources.tar.gz</code></strong></td>
-<td>The same <code>share/fission/</code> contents on their own</td>
-<td><code>cargo install</code> users, who unpack it into <code>~/.cargo/share/fission</code></td>
+<td><strong>Compiled into <code>fission_cli</code></strong></td>
+<td><code>crates/fission-resources/data/</code> (Ghidra data, patterns, typeinfo, ordinals, DIE) and the SLEIGH spec source, each with checked digests; platform archives hold only the binary and its licence files (ADR 0022)</td>
+<td>Every channel; no <code>share/fission</code>, no separate resource bundle</td>
 </tr>
 <tr>
 <td><strong>The <code>utils/</code> tree itself</strong></td>
@@ -2541,11 +2536,11 @@ without anyone being able to see it.</p>
 </table>
 <p>Rules:</p>
 <ol>
-<li>Platform packages <strong>fail the release</strong> if <code>utils/ghidra-data</code> is missing. The SLEIGH spec source is compiled into the binary from <code>crates/fission-sleigh/specs</code> (ADR 0022), whose build fails with fewer than 100 <code>.slaspec</code>.</li>
-<li><code>utils/</code> reaches consumers through the clone, the platform archive, or <code>fission-resources.tar.gz</code>; all three are cut from the same tagged checkout.</li>
+<li>Every candidate archive must run alone: <code>cd.yml</code> copies its binary into an empty directory with a fresh HOME and requires the same <code>decomp</code> output as a run from the checkout, and that a copy with one embedded file removed is refused (<a href="https://github.com/fission-systems/Fission/blob/main/scripts/release/smoke_single_binary.sh"><code>smoke_single_binary.sh</code></a>; <code>ci.yml</code> runs it on resource changes). The SLEIGH spec source is compiled into the binary from <code>crates/fission-sleigh/specs</code> (ADR 0022), whose build fails with fewer than 100 <code>.slaspec</code>.</li>
+<li><code>utils/</code> reaches consumers only through the clone; what a release needs is compiled in from the same tagged checkout.</li>
 <li>Regenerate packed artifacts (<code>.fpk</code>) with the scripts in <a href="https://github.com/fission-systems/Fission/tree/main/scripts"><code>scripts/</code></a> and commit them; there is no separate publish step for CI to pick them up.</li>
-<li>Every bundle carries <code>fission-resources.json</code>: the Fission version, tag and commit it was cut from, and a digest of each directory. A release binary embeds the same tag and commit. The package smokes and the publish job refuse a release whose tag, binary identity (<code>resources status --json</code>) and manifests disagree, and the tag must equal the CLI's Cargo version before anything builds (<a href="https://github.com/fission-systems/Fission/blob/main/scripts/release/check_identity.py"><code>check_identity.py</code></a>).</li>
-<li>Every archive is smoke-tested the way a user runs it -- unpacked outside the checkout and invoked from an unrelated directory -- by <a href="https://github.com/fission-systems/Fission/blob/main/scripts/release/smoke_package.sh"><code>scripts/release/smoke_package.sh</code></a>. The v0.2.x archives put <code>utils/</code> beside the binary, a place the binary never looks, and only worked from inside a source tree.</li>
+<li>A release binary embeds its tag and commit, and with no bundle resolved reports the resource manifest state <code>embedded</code>. The package smokes and the publish job refuse a release whose tag and binary identity (<code>resources status --json</code>) disagree or that resolves a bundle, and the tag must equal the CLI's Cargo version before anything builds (<a href="https://github.com/fission-systems/Fission/blob/main/scripts/release/check_identity.py"><code>check_identity.py</code></a>).</li>
+<li>Every archive is smoke-tested the way a user runs it -- unpacked outside the checkout and invoked from an unrelated directory -- by <a href="https://github.com/fission-systems/Fission/blob/main/scripts/release/smoke_package.sh"><code>scripts/release/smoke_package.sh</code></a>. The v0.2.x archives put <code>utils/</code> beside the binary, a place the binary never looks, and only worked from inside a source tree; v0.3 to v0.7 shipped <code>share/fission/</code> beside it, which a copied binary lost.</li>
 </ol>
 <h2 id="related-files">Related files<a class="headerlink" href="#related-files" title="Permanent link">&para;</a></h2>
 <ul>

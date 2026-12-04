@@ -1727,13 +1727,15 @@ verified bytes from its own candidate run.</p>
 <h2 id="3-verify-the-release-attachments">3. Verify the release attachments<a class="headerlink" href="#3-verify-the-release-attachments" title="Permanent link">&para;</a></h2>
 <ul>
 <li>Six <code>fission-&lt;target&gt;.tar.gz</code> archives (<code>.zip</code> on Windows), each with
-  <code>bin/fission_cli</code> (<code>fission_cli.exe</code> on Windows) and <code>share/fission/</code>.</li>
+  <code>bin/fission_cli</code> (<code>fission_cli.exe</code> on Windows), the optional FID
+  installer <code>bin/fission-install-resources</code> with <code>resources.lock</code>, and
+  <code>LICENSE</code>, <code>NOTICE</code>, <code>README.md</code>, <code>THIRD_PARTY.md</code>. No <code>share/</code>: the binary
+  carries its resources (ADR 0022).</li>
 <li><code>fission-cli_{amd64,arm64}.deb</code>, <code>fission-cli.{x86_64,aarch64}.rpm</code> and the
   AUR <code>fission-cli-bin.PKGBUILD</code> / <code>.SRCINFO</code>, the Scoop manifest
   <code>fission-cli.scoop.json</code> and the three <code>FissionSystems.FissionCli*.yaml</code>
   winget manifests; see
   <a href="../DISTRIBUTION/">Distribution channels</a>.</li>
-<li><code>fission-resources.tar.gz</code> for installs that need a separate resource bundle.</li>
 <li><code>fission-cli.rb</code> for the
   <a href="https://github.com/fission-systems/homebrew-tap">Homebrew tap</a>.</li>
 <li><code>fission_cli-x86_64-unknown-linux-gnu</code>, the standalone Linux x64 benchmark binary.</li>

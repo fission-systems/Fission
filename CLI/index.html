@@ -632,15 +632,15 @@
 </li>
       
         <li class="md-nav__item">
-  <a href="#runtime-resource-bundle" class="md-nav__link">
+  <a href="#runtime-resources" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Runtime resource bundle
+        Runtime resources
       
     </span>
   </a>
   
-    <nav class="md-nav" aria-label="Runtime resource bundle">
+    <nav class="md-nav" aria-label="Runtime resources">
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
@@ -1995,15 +1995,15 @@
 </li>
       
         <li class="md-nav__item">
-  <a href="#runtime-resource-bundle" class="md-nav__link">
+  <a href="#runtime-resources" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Runtime resource bundle
+        Runtime resources
       
     </span>
   </a>
   
-    <nav class="md-nav" aria-label="Runtime resource bundle">
+    <nav class="md-nav" aria-label="Runtime resources">
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
@@ -2429,7 +2429,7 @@
 </span></code></pre></div>
 <p><code>inventory</code> is intentionally separated from the normal <code>decomp</code> path so the human-facing surface does not keep growing with batch-only flags.</p>
 <hr />
-<h2 id="runtime-resource-bundle">Runtime resource bundle<a class="headerlink" href="#runtime-resource-bundle" title="Permanent link">&para;</a></h2>
+<h2 id="runtime-resources">Runtime resources<a class="headerlink" href="#runtime-resources" title="Permanent link">&para;</a></h2>
 <p>FID databases, Detect It Easy corpora, Win32 typeinfo JSON, pattern signatures, and related assets resolve through <strong><code>fission_core::PATHS</code></strong> (<code>PathConfig::detect</code> in <a href="https://github.com/fission-systems/Fission/blob/main/crates/fission-core/src/core/path_config.rs"><code>crates/fission-core/src/core/path_config.rs</code></a>, with bundle-root probing in <a href="https://github.com/fission-systems/Fission/blob/main/crates/fission-core/src/core/resource_roots.rs"><code>resource_roots.rs</code></a>). Function-start patterns, type libraries, ordinals and DIE are compiled into the binary (<code>resources status</code> reports them as <code>embedded:signatures/...</code>), and FID databases are installed (below). A bundle root such as <strong><code>{bundle}/signatures/</code></strong> (<code>--resource-root</code>, an installed per-user bundle) that carries one of these files still takes precedence over the embedded copy.</p>
 <p>The SLEIGH specs are compiled into the binary as well, together with the SHA-256 that <code>compiled.sha256</code> pins for each language's compiled <code>.sla</code> (its decode tables and p-code semantics).</p>
 <ul>
@@ -2439,8 +2439,9 @@
 <li><strong>Unwritable cache.</strong> Fission warns once and uses a private per-user temporary directory (mode 0700, checked to be owned by the user), or failing that a fresh one for the current process only, so every process then pays the first-use cost again.</li>
 <li><strong>Overrides.</strong> Only an explicit override replaces the embedded specs: <code>FISSION_SLEIGH_SPEC_DIR</code>, or a <code>sleigh-specs/</code> directory under <code>--resource-root</code> / <code>FISSION_RESOURCE_ROOT</code>. A <code>sleigh-specs/</code> in an installed bundle (beside the binary or in the user data directory) is ignored. An override's <code>.sla</code> must still compile to the digest compiled into the binary, or the lift fails, so it cannot change how instructions decode or what p-code they lift to. Its other files are used as given: <code>.pspec</code> (context and register defaults), <code>.cspec</code> (calling conventions), <code>.ldefs</code> and <code>.opinion</code> (which language a binary gets) and the manifest.</li>
 </ul>
-<p>Every install channel uses one layout, <code>&lt;prefix&gt;/bin/fission_cli</code> beside <code>&lt;prefix&gt;/share/fission/{ghidra-data,fission-resources.json}</code>, which the binary finds as <code>exe_parent/../share/fission</code> with no configuration: Homebrew (<code>&lt;cellar&gt;/share/fission</code>), <code>install.sh</code> (<code>~/.local</code>), an unpacked release archive, and <code>cargo install</code> plus <code>fission-resources.tar.gz</code> unpacked into <code>~/.cargo/share/fission</code>.</p>
-<p>On Unix, <code>install.sh</code> stores immutable versioned generations under <code>&lt;prefix&gt;/lib/fission/releases/&lt;generation&gt;/</code> and flips <code>&lt;prefix&gt;/lib/fission/current</code> atomically after staging, archive safety checks, checksum/manifest checks, silent-downgrade guards (<code>--allow-downgrade</code> to override), and pre/post-activation health checks; already-running processes stay pinned to their generation while new invocations see <code>current</code>. Use <code>--rollback</code> to restore both the previous binary and resources, <code>--prune</code> to remove old generations beyond <code>--keep</code>, <code>--uninstall</code> to remove Fission-managed files while preserving custom files under <code>&lt;prefix&gt;/share/fission</code>, or <code>FISSION_ARCHIVE=&lt;path&gt;</code> (<code>--require-checksum</code> to fail without <code>.sha256</code>) for offline installation. Windows remains documented as manual extraction of the release <code>.zip</code> archive.</p>
+<p>The Ghidra data the pipeline reads (the <code>.opinion</code> files that map a format to a language, the no-return lists and DLL hints, with Ghidra's licence and notices) is compiled in too, under <code>embedded:ghidra-data</code>, and read in place. A <code>MANIFEST.sha256.json</code> beside it records each file's size and SHA-256; the first command that needs the data checks every embedded file against it, and a copy that fails counts as missing (below). <code>FISSION_GHIDRA_DATA_DIR</code>, or a bundle named with <code>--resource-root</code> / <code>FISSION_RESOURCE_ROOT</code> (its <code>ghidra-data/</code> or <code>utils/ghidra-data/</code> directory, or the root itself when it holds <code>Ghidra/</code>), still takes precedence. An override that exists is used even when it is incomplete, and is then reported missing rather than passed over. An installed or per-user bundle found by probing does not take precedence, since it may be left over from an older release.</p>
+<p>So <code>fission_cli</code> runs on its own (<a href="../adr/0022-one-binary-embedded-resources/">ADR 0022</a>): copied anywhere, with no resource directory beside it and nothing in the environment, it decompiles exactly as it does in a checkout (CI checks this with <code>scripts/release/smoke_single_binary.sh</code>). Every install channel installs the binary and its licence files only: Homebrew, <code>install.sh</code>, an unpacked release archive, deb/rpm, AUR, Scoop, winget, the container image, Nix, <code>cargo install</code> and <code>cargo binstall</code>. Releases before 0.8.0 shipped <code>share/fission/</code> beside the binary and a separate <code>fission-resources.tar.gz</code>; neither exists any more. A bundle left over from one no longer supplies the SLEIGH specs or the Ghidra data unless it is named explicitly; <code>resource_manifest</code> below still reports it.</p>
+<p>On Unix, <code>install.sh</code> stores immutable versioned generations under <code>&lt;prefix&gt;/lib/fission/releases/&lt;generation&gt;/</code> and flips <code>&lt;prefix&gt;/lib/fission/current</code> atomically after staging, archive safety checks, checksum/manifest checks, silent-downgrade guards (<code>--allow-downgrade</code> to override), and pre/post-activation health checks; already-running processes stay pinned to their generation while new invocations see <code>current</code>. Use <code>--rollback</code> to restore the previous generation, <code>--prune</code> to remove old generations beyond <code>--keep</code>, <code>--uninstall</code> to remove Fission-managed files (custom files a user kept under an older release's <code>&lt;prefix&gt;/share/fission</code> are preserved), or <code>FISSION_ARCHIVE=&lt;path&gt;</code> (<code>--require-checksum</code> to fail without <code>.sha256</code>) for offline installation. Windows remains documented as manual extraction of the release <code>.zip</code> archive.</p>
 <h3 id="installing-fid-databases">Installing FID databases<a class="headerlink" href="#installing-fid-databases" title="Permanent link">&para;</a></h3>
 <p>FID databases are not part of every bundle and are not compiled in (<a href="../adr/0022-one-binary-embedded-resources/">ADR 0022</a>). They come from <a href="https://github.com/fission-systems/fission-data"><code>fission-systems/fission-data</code></a> releases, pinned by version and SHA-256 in <a href="https://github.com/fission-systems/Fission/blob/main/resources.lock"><code>resources.lock</code></a>:</p>
 <div class="language-sh highlight"><pre><span></span><code><span id="__span-5-1"><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a>scripts/install-resources.sh<span class="w">                 </span><span class="c1"># checkout; archives ship it as bin/fission-install-resources</span>
@@ -2481,7 +2482,7 @@
 </table>
 <p>A directory named through <code>--signature-path</code> or <code>FISSION_SIGNATURE_PATH</code> must exist and be a directory; otherwise the command fails (<code>input_not_found</code>, exit 3 under <code>--contract v1</code>) instead of quietly searching less. <code>fission_cli resources status</code> lists each one with the number of FID databases found in it. Only FID databases are read from these paths so far; FLIRT <code>.sig</code> files are not supported. <code>fission_cli fid build</code> makes such a directory from your own libraries (see <a href="#fid-build-command">FID Build Command</a>).</p>
 <p>After those, detection considers executable-adjacent paths (<code>fission-data</code>, <code>share/fission</code>, common Unix prefixes), user data directories (<code>XDG_DATA_HOME</code>, platform data dirs), then existing workspace discovery (<code>FISSION_ROOT</code>, or a checkout found upward from the working directory), then legacy CWD-relative search paths. Missing optional corpora keep prior <strong>degraded</strong> behavior (optional <code>None</code> paths); pipelines must not fail closed solely because DiE or type corpora are absent.</p>
-<p>Two resources are <strong>required</strong>: the SLEIGH specs (a <code>sleigh-specs/</code> tree with <code>languages/</code> and either <code>compiled.sha256</code> or, in a bundle built before <a href="../adr/0022-one-binary-embedded-resources/">ADR 0022</a> step 2, <code>compiled/</code>; only the source is used, and the digests come from the binary) and the Ghidra data (<code>ghidra-data/</code>, with <code>Ghidra/</code>). The specs are compiled in, so they are missing only when an explicit override names an incomplete tree; the Ghidra data is not compiled in yet. Without them the loader cannot pick a language and no function can be lifted, so discovery would keep only entry points and exports. Every command that loads a binary therefore checks for both first and fails with <code>resource_root_missing</code> (exit 6 under <code>--contract v1</code>, 1 otherwise), naming each missing resource and every bundle root it searched. A <code>fission_cli</code> copied out of its archive, or the standalone <code>fission_cli-x86_64-unknown-linux-gnu</code> asset, needs <code>fission-resources.tar.gz</code> unpacked into <code>&lt;directory of fission_cli&gt;/../share/fission</code>, or <code>--resource-root</code>.</p>
+<p>Two resources are <strong>required</strong>: the SLEIGH specs (a <code>sleigh-specs/</code> tree with <code>languages/</code> and either <code>compiled.sha256</code> or, in a bundle built before <a href="../adr/0022-one-binary-embedded-resources/">ADR 0022</a> step 2, <code>compiled/</code>; only the source is used, and the digests come from the binary) and the Ghidra data (<code>ghidra-data/</code>, with <code>Ghidra/</code>). Both are compiled in, so one is missing only when an explicit override names an incomplete tree or the embedded Ghidra data fails its digest check. Without them the loader cannot pick a language and no function can be lifted, so discovery would keep only entry points and exports. Every command that loads a binary therefore checks for both first and fails with <code>resource_root_missing</code> (exit 6 under <code>--contract v1</code>, 1 otherwise), naming each missing resource and every bundle root it searched.</p>
 <h3 id="inspect-resolution">Inspect resolution<a class="headerlink" href="#inspect-resolution" title="Permanent link">&para;</a></h3>
 <div class="language-bash highlight"><pre><span></span><code><span id="__span-7-1"><a id="__codelineno-7-1" name="__codelineno-7-1" href="#__codelineno-7-1"></a>fission_cli<span class="w"> </span>resources<span class="w"> </span>status
 </span><span id="__span-7-2"><a id="__codelineno-7-2" name="__codelineno-7-2" href="#__codelineno-7-2"></a>fission_cli<span class="w"> </span>resources<span class="w"> </span>status<span class="w"> </span>--json
@@ -2496,8 +2497,8 @@
 <p>Prints Fission's <code>LICENSE</code> and <code>NOTICE</code>, then the licence, notice and disclaimer files of every third-party data set compiled into the binary (Ghidra's for <code>ghidra-data/</code>; RetDec's, angr's, phnt's and win32metadata's under <code>licenses/</code> for the ordinal and type data taken from them; Detect It Easy's for <code>signatures/die/</code>), each headed by its source (<code>embedded:&lt;path&gt;</code>). A <code>fission_cli</code> distributed on its own carries its attribution with it. <code>--json</code> emits <code>{"notices": [{"source", "text"}]}</code>.</p>
 <p><code>build</code> is the release this binary was built from: <code>version</code>, and <code>tag</code> and
 <code>sha</code> for a release build (<code>null</code> otherwise; <code>fission_cli --version</code> prints
-the same). <code>resource_manifest</code> compares that with <code>fission-resources.json</code> in
-the bundle the resources resolved from:</p>
+the same). <code>resource_manifest</code> says where the resources came from and, when a
+bundle resolved, compares that with its <code>fission-resources.json</code>:</p>
 <table>
 <thead>
 <tr>
@@ -2506,6 +2507,10 @@ the bundle the resources resolved from:</p>
 </tr>
 </thead>
 <tbody>
+<tr>
+<td><code>embedded</code></td>
+<td>No bundle resolved: the binary reads the resources compiled into it. The normal state since ADR 0022, also with FID packs installed: a directory with only <code>signatures/</code> is not a bundle</td>
+</tr>
 <tr>
 <td><code>match</code></td>
 <td>The manifest names this version, and the same tag and commit where both sides record them</td>
@@ -2516,7 +2521,7 @@ the bundle the resources resolved from:</p>
 </tr>
 <tr>
 <td><code>missing</code></td>
-<td>No installed bundle resolved (a source checkout, custom resources) or it has no manifest</td>
+<td>A bundle resolved but it has no manifest (custom resources, an old bundle)</td>
 </tr>
 <tr>
 <td><code>invalid</code></td>
@@ -2524,8 +2529,9 @@ the bundle the resources resolved from:</p>
 </tr>
 </tbody>
 </table>
-<p>The manifest also digests each resource directory; nothing hashes the bundle
-at run time.</p>
+<p>A bundle manifest also digests each resource directory; nothing hashes a
+bundle at run time. The embedded Ghidra data is checked against its own
+digests, once per process.</p>
 <hr />
 <h2 id="common-patterns">Common Patterns<a class="headerlink" href="#common-patterns" title="Permanent link">&para;</a></h2>
 <h3 id="show-binary-metadata">Show binary metadata<a class="headerlink" href="#show-binary-metadata" title="Permanent link">&para;</a></h3>

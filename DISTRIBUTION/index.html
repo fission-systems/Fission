@@ -1800,13 +1800,22 @@
 that <code>cd.yml</code> builds, smokes and records in <code>SHA256SUMS</code>. A channel either
 attaches a derived file to the release (a package, a manifest) or pulls one
 from it. None of them rebuilds <code>fission_cli</code>.</p>
-<p>Every channel installs the prefix layout the binary resolves on its own,
-<code>&lt;prefix&gt;/bin/fission_cli</code> next to <code>&lt;prefix&gt;/share/fission</code>
-(<code>crates/fission-core/src/core/resource_roots.rs</code>). The v0.2.x archives broke
-exactly this outside a checkout, so each channel has an install smoke that
-runs from an unrelated directory with no <code>FISSION_*</code> environment
-(<code>scripts/release/smoke_installed.sh</code>): <code>--version</code>, <code>resources status</code>
-resolving the channel's own <code>share/fission</code>, and <code>decomp</code>.</p>
+<p><code>fission_cli</code> carries every resource its default pipeline reads
+(<a href="../adr/0022-one-binary-embedded-resources/">ADR 0022</a>), so every channel
+installs the binary and its licence files, nothing else. There is no
+<code>share/fission</code> and no separate resource bundle; FID databases stay an
+optional per-user install (<code>fission-install-resources</code>, <code>resources.lock</code>).
+Each channel has an install smoke that runs from an unrelated directory with
+no <code>FISSION_*</code> environment (<code>scripts/release/smoke_installed.sh</code>):
+<code>--version</code>, <code>resources status</code> reporting the embedded resources, and
+<code>decomp</code>; it fails if a <code>share/fission</code> tree was installed. CI also copies the
+release binary alone into an empty directory with a fresh HOME and requires
+the same output as a run from the checkout
+(<code>scripts/release/smoke_single_binary.sh</code>, with a negative control that
+removes one embedded file).</p>
+<p>The third-party licences and notices of the compiled-in data ship in
+<code>NOTICE</code> / <code>THIRD_PARTY.md</code> in every archive and package, and
+<code>fission_cli resources notices</code> prints them from the binary itself.</p>
 <h2 id="publishing-model">Publishing model<a class="headerlink" href="#publishing-model" title="Permanent link">&para;</a></h2>
 <p>Fission's workflows hold no credential for another repository or registry.
 A downstream repository pulls the derived file from the latest release with
@@ -1845,20 +1854,20 @@ change, and only <code>release-tag.yml</code> attaches the results to a release.
 <tr>
 <td>Homebrew</td>
 <td><code>fission-cli.rb</code></td>
-<td><code>cd.yml</code> resources-and-formula (<code>ruby -c</code>)</td>
+<td><code>cd.yml</code> formula-and-digests (<code>ruby -c</code>)</td>
 <td><code>fission-systems/homebrew-tap</code></td>
 <td>tap pulls hourly</td>
 </tr>
 <tr>
 <td>Cargo</td>
-<td><code>fission-resources.tar.gz</code></td>
-<td><code>cd.yml</code> resource bundle smoke</td>
+<td>none (source build)</td>
+<td><code>cd.yml</code> formula-and-digests (bare Linux asset smoke)</td>
 <td><code>cargo install --git</code></td>
-<td><code>release-tag.yml</code></td>
+<td>the crate on <code>main</code></td>
 </tr>
 <tr>
 <td>cargo binstall</td>
-<td>archives + <code>fission-resources.tar.gz</code></td>
+<td>archives</td>
 <td><code>distribution-smoke.yml</code> binstall (against the published release)</td>
 <td><code>cargo binstall --git</code></td>
 <td><code>release-tag.yml</code></td>
@@ -1922,18 +1931,18 @@ dependencies are path dependencies), so users name the repository with
 <code>cargo install --git</code> makes) and downloads the archive of the version that
 branch names, instead of compiling. The archives ship only <code>fission_cli</code>, so
 <code>--bin fission_cli</code> is required; the NIR worker binary is optional at run
-time. Resources are not a binstall concept: unpack <code>fission-resources.tar.gz</code>
-into <code>~/.cargo/share/fission</code> as for <code>cargo install</code>.</p>
+time. Nothing else is needed: the resources are compiled in.</p>
 <p><code>distribution-smoke.yml</code> installs with this checkout's metadata against the
 release whose tag equals the manifest's version (and with <code>--git</code> outside
-pull requests), adds the resources and runs the install smoke. Between a
+pull requests) and runs the install smoke. For a published release from
+before ADR 0022 it also adds that release's <code>fission-resources.tar.gz</code>, as its
+users did. Between a
 Release PR's merge and its tag that release does not exist yet, and the job
 says so instead of failing.</p>
 <h3 id="nix">Nix<a class="headerlink" href="#nix" title="Permanent link">&para;</a></h3>
 <p><code>flake.nix</code> builds <code>nix/package.nix</code> from source with
 <code>rustPlatform.buildRustPackage</code> (dependencies from <code>Cargo.lock</code>) and installs
-<code>utils/</code> resources into <code>$out/share/fission</code> with their manifest, so there is
-no hash to bump per release. <code>nix/package.nix</code> is nixpkgs-style
+the binary with its licence files, so there is no hash to bump per release. <code>nix/package.nix</code> is nixpkgs-style
 (<code>callPackage</code>); upstreaming it to nixpkgs would need its source pinned to a
 release tag with <code>fetchFromGitHub</code>. <code>distribution-smoke.yml</code> runs
 <code>nix flake check --no-build</code>, <code>nix build</code> and the install smoke on
@@ -1941,7 +1950,8 @@ x86_64-linux when Nix files change, on release and weekly, because a
 <code>Cargo.lock</code> change alone can break the vendored build.</p>
 <h3 id="debian-ubuntu-fedora-opensuse">Debian, Ubuntu, Fedora, openSUSE<a class="headerlink" href="#debian-ubuntu-fedora-opensuse" title="Permanent link">&para;</a></h3>
 <p><code>scripts/release/build_linux_packages.sh</code> repackages the Linux archive under
-<code>/usr</code>. The <code>.deb</code> declares <code>libc6 (&gt;= 2.35)</code> and <code>libgcc-s1</code>, derived from
+<code>/usr</code>: <code>/usr/bin/fission_cli</code> and its licence and notices under
+<code>/usr/share/doc</code>, nothing else. The <code>.deb</code> declares <code>libc6 (&gt;= 2.35)</code> and <code>libgcc-s1</code>, derived from
 the binary's <code>DT_NEEDED</code> (an unknown library fails the build); the <code>.rpm</code>'s
 requirements come from rpmbuild's ELF scan. glibc 2.35 is the Ubuntu 22.04
 build host's, so RHEL 9 and its rebuilds (glibc 2.34) are not supported.</p>
@@ -1957,8 +1967,7 @@ credential this model avoids, so the PKGBUILD and <code>.SRCINFO</code> (generat
 <p><code>scripts/release/render_windows_manifests.py</code> writes <code>fission-cli.scoop.json</code>
 (the Windows zip, <code>extract_dir</code> the archive's top directory, <code>bin</code>
 <code>bin\fission_cli.exe</code>, plus <code>checkver</code>/<code>autoupdate</code>). Scoop's shim starts
-the real executable inside <code>apps\fission-cli\current</code>, which finds
-<code>share\fission</code> next to it. A bucket repository (<code>fission-systems/scoop-bucket</code>)
+the real executable inside <code>apps\fission-cli\current</code>. A bucket repository (<code>fission-systems/scoop-bucket</code>)
 would pull the manifest from the latest release on a schedule with its own
 token, exactly like the Homebrew tap's <code>update-formula.yml</code>:</p>
 <div class="language-bash highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a>scoop<span class="w"> </span>bucket<span class="w"> </span>add<span class="w"> </span>fission<span class="w"> </span>https://github.com/fission-systems/scoop-bucket
@@ -1971,15 +1980,14 @@ uninstalls.</p>
 <p>The same script writes the three winget manifests (schema 1.6.0): a zip
 installer with a portable nested installer, so winget unpacks the whole
 archive into its package directory and links <code>fission_cli.exe</code> into its
-Links directory. The binary resolves the link before looking for
-<code>share\fission</code>. winget-pkgs accepts only pull requests from a fork; the
+Links directory. winget-pkgs accepts only pull requests from a fork; the
 first submission is reviewed by hand, and an automated update would need a
 token with access to that fork, which Fission does not hold. The rehearsal
 runs <code>winget validate</code> when the runner image has winget and smokes the
 portable layout through a symlink.</p>
 <h3 id="container-image">Container image<a class="headerlink" href="#container-image" title="Permanent link">&para;</a></h3>
-<p><code>packaging/container/Dockerfile</code> copies an archive's prefix into
-<code>/usr/local</code> on <code>debian:trixie-slim</code> (pinned by digest), runs as uid 65532
+<p><code>packaging/container/Dockerfile</code> copies an archive's binary (and its
+licence and notices, under <code>share/doc</code>) into <code>/usr/local</code> on <code>debian:trixie-slim</code> (pinned by digest), runs as uid 65532
 with <code>HOME=/tmp</code> and <code>/work</code> as the working directory:</p>
 <div class="language-bash highlight"><pre><span></span><code><span id="__span-1-1"><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a>docker<span class="w"> </span>run<span class="w"> </span>--rm<span class="w"> </span>-v<span class="w"> </span><span class="s2">"</span><span class="nv">$PWD</span><span class="s2">:/work:ro"</span><span class="w"> </span>ghcr.io/fission-systems/fission<span class="w"> </span>decomp<span class="w"> </span>./a.out<span class="w"> </span>--all
 </span></code></pre></div>
