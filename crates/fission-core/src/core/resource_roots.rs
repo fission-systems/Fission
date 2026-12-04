@@ -182,11 +182,17 @@ pub fn fission_cache_dir() -> Option<PathBuf> {
 /// Order of evaluation ([ADR 0022] §6):
 /// 1. `FISSION_GHIDRA_DATA_DIR`, taken as given: a directory the user named
 ///    that turns out incomplete is reported, not silently replaced.
-/// 2. Explicit and ambient bundle roots (`prioritized_bundle_roots()`), checking for
+/// 2. A bundle root the operator named (`--resource-root`,
+///    `FISSION_RESOURCE_ROOT`: `explicit_bundle_roots()`), checking for
 ///    `ghidra-data/`, `utils/ghidra-data/`, or a direct Ghidra structure. A
 ///    root supplies the data only when it has the `Ghidra/` tree; one without
-///    it falls through to the next root. The working directory and the
-///    checkout are never searched (#1676).
+///    it falls through to the next root.
+///
+/// An installed or per-user bundle found on its own (`ambient_bundle_roots()`)
+/// is not used: it may be left over from an older release, and the binary's
+/// own copy is the one it was built and tested with. The SLEIGH specs resolve
+/// the same way. The working directory and the checkout are never searched
+/// (#1676).
 ///
 /// [ADR 0022]: https://github.com/fission-systems/Fission/blob/main/docs/adr/0022-one-binary-embedded-resources.md
 #[must_use]
@@ -194,7 +200,7 @@ pub fn find_ghidra_data_dir() -> Option<PathBuf> {
     if let Some(path) = std::env::var_os("FISSION_GHIDRA_DATA_DIR") {
         return Some(PathBuf::from(path));
     }
-    prioritized_bundle_roots().into_iter().find_map(|root| {
+    explicit_bundle_roots().into_iter().find_map(|root| {
         [
             root.join("ghidra-data"),
             root.join("utils").join("ghidra-data"),
@@ -908,6 +914,44 @@ mod resource_bundle_tests {
         );
         // Negative control: the same directories, completed, pass.
         assert!(complete.is_ok(), "{complete:?}");
+    }
+
+    #[test]
+    fn an_ambient_bundle_does_not_override_the_embedded_ghidra_data() {
+        let _guard = DETECT_LOCK.lock().expect("detect lock poisoned");
+        set_cli_resource_bundle_root(None);
+
+        // A per-user bundle with a complete Ghidra tree, as a release before
+        // ADR 0022 could leave behind.
+        let dir = fission_util::tempdir::tempdir().unwrap();
+        let stale = dir.path().join("fission").join("resources");
+        fs::create_dir_all(stale.join("ghidra-data").join("Ghidra").join("Features")).unwrap();
+        let previous = std::env::var_os("XDG_DATA_HOME");
+        // SAFETY: serialized by `DETECT_LOCK`; no concurrent readers of this env var in tests.
+        unsafe {
+            std::env::set_var("XDG_DATA_HOME", dir.path());
+            std::env::remove_var("FISSION_GHIDRA_DATA_DIR");
+            std::env::remove_var("FISSION_RESOURCE_ROOT");
+        }
+        let ambient_is_a_candidate = ambient_bundle_roots().contains(&stale);
+        let resolved = crate::core::resources::GhidraData::resolve();
+        // Named explicitly, the same tree is used.
+        set_cli_resource_bundle_root(Some(stale.clone()));
+        let explicit = find_ghidra_data_dir();
+        set_cli_resource_bundle_root(None);
+        unsafe {
+            match previous {
+                Some(v) => std::env::set_var("XDG_DATA_HOME", v),
+                None => std::env::remove_var("XDG_DATA_HOME"),
+            }
+        }
+
+        assert!(
+            ambient_is_a_candidate,
+            "the test bundle must be one the probe finds"
+        );
+        assert_eq!(resolved, crate::core::resources::GhidraData::Embedded);
+        assert_eq!(explicit, Some(stale.join("ghidra-data")));
     }
 
     #[test]
