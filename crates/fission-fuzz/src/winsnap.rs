@@ -237,6 +237,12 @@ fn wr(emu: &mut Emulator, addr: u64, data: &[u8]) -> Result<()> {
     emu.state.write_space(ram, addr, data)
 }
 
+/// A write the *loader* makes: it ignores page protection, as the Windows
+/// loader does when it fills an import table that ends up read-only.
+fn wr_loader(emu: &mut Emulator, addr: u64, data: &[u8]) -> Result<()> {
+    emu.state.write_ram_unprotected(addr, data)
+}
+
 fn rd32(emu: &mut Emulator, addr: u64) -> Result<u32> {
     let b = rd(emu, addr, 4)?;
     Ok(u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
@@ -289,6 +295,8 @@ struct SnapState {
     next_handle: u32,
     /// APIs called, in order of first call.
     seen: Vec<String>,
+    /// DLLs this execution mapped with `LoadLibrary`, in load order.
+    loaded: Vec<SnapModule>,
 }
 
 struct Shared {
@@ -1238,7 +1246,7 @@ fn patch_module_imports(
                 cstr(emu, b + u64::from(entry) + 2, 128)?
             };
             let stub = os.inner.import_stub(&api);
-            wr32(emu, b + first + 4 * i, stub as u32)?;
+            wr_loader(emu, b + first + 4 * i, &(stub as u32).to_le_bytes())?;
             patched += 1;
         }
     }
@@ -1378,7 +1386,7 @@ impl WinSnapHarness {
         for slot in iat_slots {
             let at = slot.wrapping_add(delta) as u32;
             if let Some(orig) = snapshot.read(at, 4) {
-                wr(&mut emu, u64::from(at), orig)?;
+                wr_loader(&mut emu, u64::from(at), orig)?;
             }
         }
         let mut targets = opts.target_modules.clone();
@@ -1467,6 +1475,18 @@ impl WinSnapHarness {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .seen
+            .clone()
+    }
+
+    /// DLLs the last execution mapped at run time with `LoadLibrary`, in load
+    /// order (the snapshot's own modules are in [`SnapImage::modules`]).
+    pub fn loaded_modules(&self) -> Vec<SnapModule> {
+        self.os
+            .shared
+            .state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .loaded
             .clone()
     }
 

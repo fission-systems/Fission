@@ -1,0 +1,4 @@
+LIBRARY winsnap_plug.dll
+EXPORTS
+    Filter @1
+    Second @2
