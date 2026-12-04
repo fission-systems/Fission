@@ -10,11 +10,11 @@ use crate::constants::binary_format::{
     MACHO_CPU_TYPE_MC88000, MACHO_CPU_TYPE_POWERPC, MACHO_CPU_TYPE_POWERPC64, MACHO_CPU_TYPE_SPARC,
     MACHO_CPU_TYPE_X86, MACHO_CPU_TYPE_X86_64,
 };
+use crate::core::resource_fs as fs;
 use crate::core::resources::{GhidraData, ResourceFile};
 use crate::core_constants::{ELFCLASS32, ELFCLASS64, ELFDATA2LSB, ELFDATA2MSB};
 use rkyv::{Archive, Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
-use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use thiserror::Error;
@@ -252,31 +252,32 @@ struct OpinionSources(Vec<(String, u64, u128)>);
 
 impl OpinionSources {
     /// A file on disk is identified by its size and modification time; an
-    /// embedded one by its size and a digest of its bytes, since another
-    /// binary can embed a different file under the same name.
+    /// embedded or verified one by its size and a digest of its bytes, since
+    /// another binary can embed a different file under the same name.
     fn of(files: &[ResourceFile]) -> Self {
+        fn by_content(file: &ResourceFile, bytes: &[u8]) -> (String, u64, u128) {
+            let digest = fission_util::sha256::sha256(bytes);
+            let mut head = [0u8; 16];
+            head.copy_from_slice(&digest[..16]);
+            (
+                file.describe(),
+                bytes.len() as u64,
+                u128::from_be_bytes(head),
+            )
+        }
         let mut entries: Vec<(String, u64, u128)> = files
             .iter()
             .map(|file| match file {
                 ResourceFile::File(path) => {
-                    let meta = fs::metadata(path).ok();
-                    let len = meta.as_ref().map_or(0, fs::Metadata::len);
-                    let modified = meta
-                        .and_then(|m| m.modified().ok())
+                    let len = fs::file_len(path).unwrap_or(0);
+                    let modified = fs::modified(path)
+                        .ok()
                         .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
                         .map_or(0, |d| d.as_nanos());
                     (path.display().to_string(), len, modified)
                 }
-                ResourceFile::Embedded { bytes, .. } => {
-                    let digest = fission_util::sha256::sha256(bytes);
-                    let mut head = [0u8; 16];
-                    head.copy_from_slice(&digest[..16]);
-                    (
-                        file.describe(),
-                        bytes.len() as u64,
-                        u128::from_be_bytes(head),
-                    )
-                }
+                ResourceFile::Embedded { bytes, .. } => by_content(file, bytes),
+                ResourceFile::Verified { bytes, .. } => by_content(file, bytes),
             })
             .collect();
         entries.sort();
@@ -1102,9 +1103,9 @@ struct LanguageManifest {
 /// Ghidra's `Toy` architecture (its internal test/example ISA, never a real
 /// decompilation target) is marked `executable_candidate` there too, despite
 /// having no release build. So this also requires the entry to have a
-/// compiled form: a digest pinned in the spec root's `compiled.sha256` (the
-/// languages `fission-sleigh` compiles from source and checks against it),
-/// or, in a bundle built before ADR 0022, a `compiled/<processor>/<entry_id>.sla`.
+/// compiled form: a digest pinned in the `compiled.sha256` compiled into the
+/// binary ([`fission_sleigh_specs::pinned_digests`]), the languages
+/// `fission-sleigh` compiles from source and checks against it.
 pub fn known_language_ids() -> Result<HashSet<String>, String> {
     let path = sleigh_specs_root().join("ghidra_language_manifest.json");
     let content = fs::read_to_string(&path).map_err(|e| {
@@ -1119,24 +1120,12 @@ pub fn known_language_ids() -> Result<HashSet<String>, String> {
             path.display()
         )
     })?;
-    let compiled_root = sleigh_specs_root().join("compiled");
-    let digest_path = sleigh_specs_root().join(fission_sleigh_specs::DIGEST_MANIFEST);
-    let pinned = match fs::read_to_string(&digest_path) {
-        Ok(text) => fission_sleigh_specs::parse_digest_manifest(&text)
-            .map_err(|e| format!("{}: {e}", digest_path.display()))?,
-        Err(_) => Default::default(),
-    };
+    let pinned = fission_sleigh_specs::pinned_digests();
     Ok(manifest
         .entries
         .into_iter()
         .filter(|e| e.runtime_status == "executable_candidate")
-        .filter(|e| {
-            pinned.contains_key(&format!("{}/{}", e.processor, e.entry_id))
-                || compiled_root
-                    .join(&e.processor)
-                    .join(format!("{}.sla", e.entry_id))
-                    .is_file()
-        })
+        .filter(|e| pinned.contains_key(&format!("{}/{}", e.processor, e.entry_id)))
         .flat_map(|e| e.language_ids)
         .collect())
 }
@@ -1148,12 +1137,11 @@ fn collect_files_with_extension(root: &Path, extension: &str) -> Vec<PathBuf> {
         let Ok(entries) = fs::read_dir(&path) else {
             continue;
         };
-        for entry in entries.flatten() {
-            let path = entry.path();
+        for path in entries {
             if is_hidden_or_appledouble_file(&path) {
                 continue;
             }
-            if path.is_dir() {
+            if fs::is_dir(&path) {
                 stack.push(path);
             } else if path
                 .extension()
@@ -1267,8 +1255,14 @@ mod tests {
     /// every later run then trusts.
     #[test]
     fn the_opinion_cache_is_used_only_for_the_files_it_was_built_from() {
+        // The spec source of this checkout, not `sleigh_specs_root()`: that
+        // would unpack the embedded tree into the user's cache.
+        let checkout = crate::core::utils::find_workspace_root("FISSION_ROOT").expect("checkout");
         let opinions = GhidraData::Embedded.files_with_extension("opinion");
-        let ldefs = collect_files_with_extension(&sleigh_specs_root().join("languages"), "ldefs");
+        let ldefs = collect_files_with_extension(
+            &checkout.join("crates/fission-sleigh/specs/languages"),
+            "ldefs",
+        );
         assert!(!opinions.is_empty() && !ldefs.is_empty());
         let scratch = fission_util::tempdir::tempdir().expect("tempdir");
         let embedded = GhidraData::Embedded.describe();

@@ -603,3 +603,76 @@ fn binding_sort_check_sees_expressions_added_after_a_cached_query() {
         Some(UnknownReason::OracleIdentityMismatch(_))
     ));
 }
+
+/// `last_oracle_scope` reports the scope of the latest query: the one the
+/// published model carries after a `Sat`, and none before any query.
+#[test]
+fn last_oracle_scope_is_the_latest_query_scope() {
+    let snap = MemorySnapshotId::new(7);
+    let binding = MemoryBinding::new("ram_view", 0, snap, 64, 8);
+    let oracle = SnapshotOracle::new(Some(snap)).with_byte(0, 0x40, 0x5a);
+    let sel = select_space_byte_at("ram_view", 64, 8, 0x40);
+
+    let mut solver = Solver::new();
+    assert!(solver.last_oracle_scope().is_none());
+    assert_eq!(
+        solver
+            .check_sat_with_memory_bindings(
+                Some(&oracle),
+                std::slice::from_ref(&binding),
+                &[eq_const(sel, 0x5a, 8)],
+            )
+            .unwrap(),
+        SatResult::Sat
+    );
+    let scope = solver.last_oracle_scope().expect("a scope after the query");
+    assert_eq!(scope.snapshot_id, Some(snap));
+    assert_eq!(scope.bindings, vec![binding]);
+    assert_eq!(scope.observed_reads.len(), 1);
+    assert_eq!(
+        Some(scope),
+        solver.published_model().map(|model| &model.oracle_scope)
+    );
+}
+
+/// Naming the same binding twice is one binding; two different bindings for
+/// one array name contradict each other and the query is refused.
+#[test]
+fn duplicate_bindings_must_agree() {
+    let snap = MemorySnapshotId::new(8);
+    let binding = MemoryBinding::new("ram_view", 0, snap, 64, 8);
+    let other_space = MemoryBinding::new("ram_view", 1, snap, 64, 8);
+    let oracle = SnapshotOracle::new(Some(snap)).with_byte(0, 0x40, 0x5a);
+    let sel = select_space_byte_at("ram_view", 64, 8, 0x40);
+
+    let mut solver = Solver::new();
+    assert_eq!(
+        solver
+            .check_sat_with_memory_bindings(
+                Some(&oracle),
+                &[binding.clone(), binding.clone()],
+                &[eq_const(sel.clone(), 0x5a, 8)],
+            )
+            .unwrap(),
+        SatResult::Sat
+    );
+    assert_eq!(
+        solver.last_oracle_scope().map(|scope| scope.bindings.len()),
+        Some(1)
+    );
+
+    assert_eq!(
+        solver
+            .check_sat_with_memory_bindings(
+                Some(&oracle),
+                &[binding, other_space],
+                &[eq_const(sel, 0x5a, 8)],
+            )
+            .unwrap(),
+        SatResult::Unknown
+    );
+    assert!(matches!(
+        solver.last_unknown(),
+        Some(UnknownReason::OracleIdentityMismatch(msg)) if msg.contains("conflicting")
+    ));
+}

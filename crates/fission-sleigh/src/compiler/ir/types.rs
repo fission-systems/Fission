@@ -106,6 +106,10 @@ pub struct CompiledFrontend {
     /// Ghidra unique allocation mask (`ATTR_UNIQMASK`); used with instruction PC for temp bases.
     #[serde(default = "default_sla_uniqmask")]
     pub sla_uniqmask: u64,
+    /// Instruction alignment in bytes (`define alignment=N;` in the spec,
+    /// `align` on the `.sla` root). A resyncing sweep never steps by less.
+    #[serde(default = "default_sla_alignment")]
+    pub sla_alignment: u64,
     /// User-defined p-code operations (`<userop_head>` index -> name).
     /// `Arc`, not a bare map: this is the whole SLA spec's userop table
     /// (unchanged for the lifetime of a compiled frontend), cloned into
@@ -120,6 +124,10 @@ pub struct CompiledFrontend {
 
 fn default_sla_uniqmask() -> u64 {
     0
+}
+
+fn default_sla_alignment() -> u64 {
+    1
 }
 
 impl CompiledFrontend {
@@ -1151,6 +1159,7 @@ mod tests {
             sla_register_space_index: 0,
             sla_uniqbase: 0,
             sla_uniqmask: default_sla_uniqmask(),
+            sla_alignment: default_sla_alignment(),
             userops: std::sync::Arc::new(BTreeMap::new()),
         }
     }

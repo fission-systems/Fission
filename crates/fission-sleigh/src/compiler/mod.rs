@@ -10,6 +10,7 @@ mod preprocessor;
 pub mod sla;
 mod token;
 
+use fission_core::resource_fs as rfs;
 use std::collections::{BTreeMap, BTreeSet};
 use std::env;
 use std::fs;
@@ -31,8 +32,10 @@ pub use discovery::{
     compiled_language_entries, compiled_sla_from_source, entry_id_from_path, entry_spec_from_path,
     generated_root, generated_root_for_arch, generated_root_for_entry_spec,
     ghidra_language_manifest_path, infer_arch_from_entry_spec, packaged_sla_for_entry_spec,
-    require_packaged_sla_for_entry_spec, sla_for_language, sleigh_build_cache_root,
-    sleigh_compiled_root, sleigh_languages_root, sleigh_specs_root, spec_root_for_arch,
+    packaged_sla_image_for_entry_spec, require_packaged_sla_for_entry_spec,
+    require_packaged_sla_image_for_entry_spec, sla_for_language, sla_image_for_language,
+    sleigh_build_cache_root, sleigh_languages_root, sleigh_specs_root, spec_root_for_arch,
+    VerifiedSla,
 };
 pub use equivalence::{
     build_runtime_fixture_report, EquivalenceMismatchKind, RuntimeParityFixture,
@@ -224,16 +227,9 @@ fn ldefs_metadata_for_processor(
     processor_root: &Path,
 ) -> Result<BTreeMap<String, LdefsLanguageMetadata>> {
     let mut metadata: BTreeMap<String, LdefsLanguageMetadata> = BTreeMap::new();
-    for entry in fs::read_dir(processor_root)
+    for path in rfs::read_dir(processor_root)
         .with_context(|| format!("read processor root {}", processor_root.display()))?
     {
-        let entry = entry.with_context(|| {
-            format!(
-                "read processor file entry under {}",
-                processor_root.display()
-            )
-        })?;
-        let path = entry.path();
         if is_hidden_or_appledouble_path(&path) {
             continue;
         }
@@ -244,7 +240,7 @@ fn ldefs_metadata_for_processor(
         if !is_ldefs {
             continue;
         }
-        let contents = fs::read_to_string(&path)
+        let contents = rfs::read_to_string(&path)
             .with_context(|| format!("read ldefs file {}", path.display()))?;
         for attrs in parse_ldefs_language_attrs(&contents, "language") {
             let Some(slafile) = attrs.get("slafile") else {
@@ -436,11 +432,11 @@ pub fn write_ghidra_language_manifest() -> Result<GhidraLanguageManifest> {
 
 fn discover_all_entry_specs_from_manifest() -> Result<Option<Vec<EntrySpec>>> {
     let manifest_path = ghidra_language_manifest_path();
-    if !manifest_path.exists() {
+    if !rfs::exists(&manifest_path) {
         return Ok(None);
     }
     let manifest: GhidraLanguageManifest = serde_json::from_str(
-        &fs::read_to_string(&manifest_path)
+        &rfs::read_to_string(&manifest_path)
             .with_context(|| format!("read manifest {}", manifest_path.display()))?,
     )
     .with_context(|| format!("parse manifest {}", manifest_path.display()))?;
@@ -483,12 +479,9 @@ pub fn discover_entry_specs_for_arch(arch: &str) -> Result<Vec<EntrySpec>> {
     let arch_root = spec_root_for_arch(arch);
     let metadata = ldefs_metadata_for_processor(&arch_root).unwrap_or_default();
     let mut entries = Vec::new();
-    for entry in fs::read_dir(&arch_root)
+    for path in rfs::read_dir(&arch_root)
         .with_context(|| format!("read spec arch root {}", arch_root.display()))?
     {
-        let entry =
-            entry.with_context(|| format!("read spec dir entry under {}", arch_root.display()))?;
-        let path = entry.path();
         let is_slaspec = path
             .extension()
             .and_then(|extension| extension.to_str())
@@ -551,13 +544,14 @@ fn discover_all_entry_specs_uncached() -> Result<Vec<EntrySpec>> {
 ///
 /// The runtime's frontend artifact (`runtime::frontend_artifact`) holds the
 /// same bincode data and keys itself by this constant too.
-pub const FRONTEND_CACHE_LAYOUT: u32 = 5;
+pub const FRONTEND_CACHE_LAYOUT: u32 = 6;
 
 pub fn compile_frontend_for_entry_spec(entry_spec: &Path) -> Result<CompiledFrontend> {
-    let sla_path = discovery::require_packaged_sla_for_entry_spec(entry_spec)?;
-    compile_frontend_for_entry_spec_in(
+    let sla = discovery::require_packaged_sla_image_for_entry_spec(entry_spec)?;
+    compile_frontend_with_image(
         entry_spec,
-        &sla_path,
+        &sla.path,
+        &sla.image,
         &sleigh_build_cache_root().join("cache"),
     )
 }
@@ -575,15 +569,28 @@ pub fn compile_frontend_for_entry_spec(entry_spec: &Path) -> Result<CompiledFron
 /// a cache written from one root's `.sla` was served for another root whose
 /// `.sla` differed but was older (a checkout made earlier, an archive that
 /// keeps its build time), so the lift of the other specification ran.
+#[cfg(test)]
 fn compile_frontend_for_entry_spec_in(
     entry_spec: &Path,
     sla_path: &Path,
     cache_dir: &Path,
 ) -> Result<CompiledFrontend> {
-    let entry_id = entry_id_from_path(entry_spec)?;
-    let sla_bytes = fs::read(sla_path)
+    let sla_bytes = rfs::read(sla_path)
         .with_context(|| format!("read compiled SLEIGH artifact {}", sla_path.display()))?;
-    let sla_key = content_fingerprint(&[&sla_bytes]);
+    compile_frontend_with_image(entry_spec, sla_path, &sla_bytes, cache_dir)
+}
+
+/// The body of [`compile_frontend_for_entry_spec`]: the frontend for
+/// `entry_spec` from the `.sla` image `sla_bytes` (already checked; cached at
+/// `sla_path`, which only names it), cached in `cache_dir`.
+fn compile_frontend_with_image(
+    entry_spec: &Path,
+    sla_path: &Path,
+    sla_bytes: &[u8],
+    cache_dir: &Path,
+) -> Result<CompiledFrontend> {
+    let entry_id = entry_id_from_path(entry_spec)?;
+    let sla_key = content_fingerprint(&[sla_bytes]);
     let cache_path = cache_dir.join(format!(
         "{entry_id}.v{FRONTEND_CACHE_LAYOUT}.{sla_key:016x}.bin"
     ));
@@ -609,7 +616,7 @@ fn compile_frontend_for_entry_spec_in(
         entry_id
     );
     let mut compiled = compile_frontend_uncached(entry_spec, |compiled| {
-        apply_sla_overlay(compiled, sla_path, &sla_bytes)
+        apply_sla_overlay(compiled, sla_path, sla_bytes)
     })?;
 
     // Save to cache. Sources that changed while this compile ran give a key
@@ -622,7 +629,7 @@ fn compile_frontend_for_entry_spec_in(
         );
         return Ok(compiled);
     };
-    if let Err(e) = fs::create_dir_all(cache_dir) {
+    if let Err(e) = rfs::create_dir_all(cache_dir) {
         tracing::warn!("Failed to create Sleigh cache directory: {}", e);
     } else {
         match frontend_cache::write(&cache_path, source_key, &mut compiled) {
@@ -638,19 +645,17 @@ fn compile_frontend_for_entry_spec_in(
 /// own artifact of it (the runtime's lazily decoded one): the entry id, a key
 /// for its `.sla` image, and the image itself, read only when asked for.
 ///
-/// The key needs no image. For an entry pinned in the spec root's
-/// `compiled.sha256` it is derived from the pinned element-stream digest: the
-/// image is compiled from source and refused unless its stream has that
-/// digest, so the digest fixes the tables exactly. For a root built before
-/// ADR 0022 with a checked-in `.sla`, it is the content key of that file. The
-/// two are fingerprinted under different domain tags so they cannot coincide.
-/// A caller whose artifact is still valid never compiles or reads the image.
+/// The key needs no image: it is derived from the entry's pinned
+/// element-stream digest (compiled into the binary). The image is compiled
+/// from source and refused unless its stream has that digest, so the digest
+/// fixes the tables exactly. A caller whose artifact is still valid never
+/// compiles or reads the image.
 #[derive(Clone)]
 pub struct FrontendSources {
     pub entry_id: String,
     pub sla_key: u64,
     entry_spec: PathBuf,
-    image: std::sync::Arc<OnceLock<std::result::Result<(PathBuf, Vec<u8>), String>>>,
+    image: std::sync::Arc<OnceLock<std::result::Result<discovery::VerifiedSla, String>>>,
 }
 
 /// Shows the image by path and length: the bytes are megabytes.
@@ -658,7 +663,7 @@ impl std::fmt::Debug for FrontendSources {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let image = match self.image.get() {
             None => "unresolved".to_string(),
-            Some(Ok((path, bytes))) => format!("{} ({} bytes)", path.display(), bytes.len()),
+            Some(Ok(sla)) => format!("{} ({} bytes)", sla.path.display(), sla.image.len()),
             Some(Err(e)) => format!("error: {e}"),
         };
         f.debug_struct("FrontendSources")
@@ -671,26 +676,21 @@ impl std::fmt::Debug for FrontendSources {
 }
 
 impl FrontendSources {
-    /// Whether [`Self::sla`] has been resolved (or the key had to read a
-    /// checked-in image).
+    /// Whether [`Self::sla`] has been resolved.
     pub fn image_resolved(&self) -> bool {
         self.image.get().is_some()
     }
 
-    /// The `.sla` image (path, bytes): read, or compiled from source and
-    /// checked against its pinned digest, on the first call.
+    /// The `.sla` image (path, bytes): read, or compiled from source, and
+    /// checked against its pinned digest, on the first call. The bytes are
+    /// the ones checked; the path only names them.
     pub fn sla(&self) -> Result<(&Path, &[u8])> {
         let image = self.image.get_or_init(|| {
-            (|| -> Result<(PathBuf, Vec<u8>)> {
-                let path = discovery::require_packaged_sla_for_entry_spec(&self.entry_spec)?;
-                let bytes = fs::read(&path)
-                    .with_context(|| format!("read compiled SLEIGH artifact {}", path.display()))?;
-                Ok((path, bytes))
-            })()
-            .map_err(|e| format!("{e:#}"))
+            discovery::require_packaged_sla_image_for_entry_spec(&self.entry_spec)
+                .map_err(|e| format!("{e:#}"))
         });
         match image {
-            Ok((path, bytes)) => Ok((path.as_path(), bytes.as_slice())),
+            Ok(sla) => Ok((sla.path.as_path(), &sla.image[..])),
             Err(e) => Err(anyhow!("{e}")),
         }
     }
@@ -702,37 +702,18 @@ pub fn frontend_sources(entry_spec: &Path) -> Result<FrontendSources> {
     let entry_id = entry_id_from_path(entry_spec)?;
     let identity = discovery::sla_identity_for_entry_spec(entry_spec)?
         .ok_or_else(|| discovery::missing_compiled_sla(entry_spec))?;
-    let (sla_key, read) = sla_key_for_identity(identity)?;
-    let image = std::sync::Arc::new(OnceLock::new());
-    if let Some(read) = read {
-        let _ = image.set(Ok(read));
-    }
     Ok(FrontendSources {
         entry_id,
-        sla_key,
+        sla_key: sla_key_for_identity(&identity),
         entry_spec: entry_spec.to_path_buf(),
-        image,
+        image: std::sync::Arc::new(OnceLock::new()),
     })
 }
 
-/// The artifact key for an image identity, and the image when computing the
-/// key had to read it (a checked-in `.sla`). A pinned identity is keyed on its
-/// digest and reads nothing.
-fn sla_key_for_identity(
-    identity: discovery::SlaIdentity,
-) -> Result<(u64, Option<(PathBuf, Vec<u8>)>)> {
-    match identity {
-        discovery::SlaIdentity::Pinned { digest } => Ok((
-            content_fingerprint(&[b"pinned-stream", digest.as_bytes()]),
-            None,
-        )),
-        discovery::SlaIdentity::CheckedIn(path) => {
-            let bytes = fs::read(&path)
-                .with_context(|| format!("read compiled SLEIGH artifact {}", path.display()))?;
-            let key = content_fingerprint(&[b"sla-image", &bytes]);
-            Ok((key, Some((path, bytes))))
-        }
-    }
+/// The artifact key for an image identity: a fingerprint of its pinned
+/// digest. Reads nothing.
+fn sla_key_for_identity(identity: &discovery::SlaIdentity) -> u64 {
+    content_fingerprint(&[b"pinned-stream", identity.digest.as_bytes()])
 }
 
 /// The frontend [`compile_frontend_for_entry_spec`] returns for `entry_spec`,
@@ -790,14 +771,14 @@ fn frontend_source_key_with(
     let spec_dir = entry_spec.parent()?;
     let mut parts: Vec<Vec<u8>> = Vec::with_capacity(include_manifest.len() + 4);
     parts.push(sla_key.to_le_bytes().to_vec());
-    parts.push(fs::read(entry_spec).ok()?);
+    parts.push(rfs::read(entry_spec).ok()?);
     for include_file in include_manifest {
         let path_part = match include_file.rsplit_once('@') {
             Some((path, _depth)) => path,
             None => include_file.as_str(),
         };
         parts.push(include_file.as_bytes().to_vec());
-        parts.push(fs::read(spec_dir.join(path_part)).ok()?);
+        parts.push(rfs::read(spec_dir.join(path_part)).ok()?);
     }
     match processor_spec {
         Some(pspec) => {
@@ -806,7 +787,7 @@ fn frontend_source_key_with(
             let path = pspec.strip_prefix(spec_dir).unwrap_or(pspec);
             parts.push(b"pspec".to_vec());
             parts.push(path.as_os_str().as_encoded_bytes().to_vec());
-            parts.push(fs::read(pspec).ok()?);
+            parts.push(rfs::read(pspec).ok()?);
         }
         None => parts.push(b"no pspec".to_vec()),
     }
@@ -871,22 +852,29 @@ pub fn processor_spec_for_entry_spec(entry_spec: &Path) -> Result<Option<PathBuf
         .map(|name| arch_root.join(name));
     Ok(processor_spec.or_else(|| {
         let sibling = entry_spec.with_extension("pspec");
-        sibling.exists().then_some(sibling)
+        rfs::exists(&sibling).then_some(sibling)
     }))
 }
 
-/// Build `entry_spec`'s frontend from its `.slaspec` alone: Fission's SLEIGH
-/// compiler (`fission-slacomp`) compiles the spec to its packed element stream
-/// in memory, and that stream is lowered as a checked-in `.sla` would be. No
-/// `.sla` file is read and the per-user cache is neither read nor written.
+/// Build `entry_spec`'s frontend from its `.slaspec` alone, for tests: Fission's
+/// SLEIGH compiler (`fission-slacomp`) compiles the spec to its packed element
+/// stream in memory, and that stream is lowered as a `.sla` image would be. No
+/// `.sla` is read or checked against `compiled.sha256`, and the per-user cache
+/// is neither read nor written.
 ///
-/// The checked-in `.sla` stays authoritative for
-/// [`compile_frontend_for_entry_spec`]; this path is what replaces it once the
-/// compiler is shown to produce the same frontend for every entry (#1199).
-pub fn compile_frontend_for_entry_spec_from_source(entry_spec: &Path) -> Result<CompiledFrontend> {
+/// The independent side of the frontend-equality tests: production goes
+/// through [`compile_frontend_for_entry_spec`], whose image is compiled from
+/// the same source and checked against the pinned digest (ADR 0022).
+#[cfg(test)]
+pub(crate) fn compile_frontend_for_entry_spec_from_source(
+    entry_spec: &Path,
+) -> Result<CompiledFrontend> {
     compile_frontend_uncached(entry_spec, |compiled| {
-        let stream = fission_slacomp::compile_slaspec_stream(entry_spec)
-            .map_err(|e| anyhow::anyhow!("compile SLEIGH spec: {e}"))?;
+        let stream = fission_slacomp::compile_slaspec_stream_with_reader(
+            entry_spec,
+            Some(|path| rfs::read(path)),
+        )
+        .map_err(|e| anyhow::anyhow!("compile SLEIGH spec: {e}"))?;
         let library = sla::load_construct_templates_from_sla_stream(entry_spec, stream)
             .with_context(|| {
                 format!("decode compiled SLEIGH stream of {}", entry_spec.display())
@@ -1256,10 +1244,9 @@ mod tests {
                         .join(arch)
                         .join(format!("{id}.slaspec"));
                     let outcome = (|| -> Result<Option<String>> {
-                        let sla = sla_for_language(arch, id)?;
-                        let bytes = fs::read(&sla)?;
+                        let sla = sla_image_for_language(arch, id)?;
                         let from_sla = compile_frontend_uncached(&slaspec, |compiled| {
-                            apply_sla_overlay(compiled, &sla, &bytes)
+                            apply_sla_overlay(compiled, &sla.path, &sla.image)
                         })?;
                         let from_source = compile_frontend_for_entry_spec_from_source(&slaspec)?;
                         Ok((from_sla != from_source).then(|| {
@@ -1573,12 +1560,6 @@ mod tests {
             sources.sla_key,
             content_fingerprint(&[b"pinned-stream", digest.as_bytes()])
         );
-        // The domain tag keeps it apart from a checked-in image with the
-        // same bytes as the digest text.
-        assert_ne!(
-            sources.sla_key,
-            content_fingerprint(&[b"sla-image", digest.as_bytes()])
-        );
         // Asking for the image compiles (or reuses) the verified one.
         let (path, bytes) = sources.sla().expect("image");
         assert!(path.is_file());
@@ -1595,42 +1576,23 @@ mod tests {
         );
     }
 
-    /// A root built before ADR 0022 keys on its checked-in image's bytes,
-    /// under a tag that keeps it apart from a pinned digest's key, and the
-    /// image read for the key is handed on instead of read again.
+    /// An entry is keyed by its pinned digest alone: the key reads no image,
+    /// and another digest is another key.
     #[test]
-    fn a_checked_in_sla_is_keyed_by_its_bytes_and_a_pin_by_its_digest() {
-        let image = fs::read(sla_for_language("6502", "6502").unwrap()).unwrap();
-        let dir = fission_util::tempdir::tempdir().unwrap();
-        let path = dir.path().join("6502.sla");
-        fs::write(&path, &image).unwrap();
-
-        let (key, read) =
-            sla_key_for_identity(discovery::SlaIdentity::CheckedIn(path.clone())).unwrap();
-        assert_eq!(key, content_fingerprint(&[b"sla-image", &image]));
-        assert_eq!(read, Some((path.clone(), image.clone())));
-
-        // Another image, another key.
-        let mut other = image.clone();
-        *other.last_mut().unwrap() ^= 1;
-        fs::write(&path, &other).unwrap();
-        let (other_key, _) = sla_key_for_identity(discovery::SlaIdentity::CheckedIn(path)).unwrap();
-        assert_ne!(other_key, key);
-
+    fn a_pin_is_keyed_by_its_digest() {
         let digest = "ab".repeat(32);
-        let (pinned, read) = sla_key_for_identity(discovery::SlaIdentity::Pinned {
+        let key = sla_key_for_identity(&discovery::SlaIdentity {
             digest: digest.clone(),
-        })
-        .unwrap();
-        assert_eq!(read, None, "a pinned key reads nothing");
+        });
         assert_eq!(
-            pinned,
+            key,
             content_fingerprint(&[b"pinned-stream", digest.as_bytes()])
         );
         assert_ne!(
-            pinned,
-            content_fingerprint(&[b"sla-image", digest.as_bytes()]),
-            "the domain tags keep the two kinds of key apart"
+            key,
+            sla_key_for_identity(&discovery::SlaIdentity {
+                digest: "cd".repeat(32)
+            })
         );
     }
 

@@ -188,6 +188,8 @@ impl WindowsDebugger {
             }
         }
         self.step_off = None;
+        self.queued_step_offs.clear();
+        self.release_threads_held_for_step_off();
         if let Some(err) = first_err {
             return Err(err);
         }

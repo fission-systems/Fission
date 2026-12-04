@@ -780,3 +780,80 @@ fn a_step_that_lands_on_a_breakpoint_is_a_step() {
         other => panic!("expected exit, got {other:?}"),
     }
 }
+
+/// The late step traps behind the test above arrive in about one run in
+/// twenty on Apple silicon, so one run rarely shows them: repeat it. Without
+/// the exception-state check, 15 of 300 runs failed on CI's macOS runner.
+#[test]
+#[ignore = "needs a signed test binary and Developer Tools access; run scripts/macos/run-live-debugger-tests.sh"]
+fn a_breakpoint_is_put_back_when_a_signal_ends_the_step_off_it_every_time() {
+    for run in 0..100 {
+        let result =
+            std::panic::catch_unwind(a_breakpoint_is_put_back_when_a_signal_ends_the_step_off_it);
+        if let Err(error) = result {
+            let message = error
+                .downcast_ref::<String>()
+                .cloned()
+                .or_else(|| error.downcast_ref::<&str>().map(|s| s.to_string()))
+                .unwrap_or_default();
+            panic!("run {run} of 100 failed: {message}");
+        }
+    }
+}
+
+/// Raises `SIGUSR1` after its setup stop and reports whether its handler ran
+/// to the file named by its second argument.
+const DETACH_SIGNAL_TARGET: &str = r#"
+#include <signal.h>
+#include <stdio.h>
+static volatile sig_atomic_t handled;
+static void on_signal(int signal) { (void)signal; handled = 1; }
+int main(int argc, char **argv) {
+    (void)argc;
+    FILE *f = fopen(argv[1], "w");
+    fprintf(f, "%lx\n%lx\n", 0UL, 0UL);
+    fclose(f);
+    signal(SIGUSR1, on_signal);
+    raise(SIGSTOP);
+    raise(SIGUSR1);
+    f = fopen(argv[2], "w");
+    fprintf(f, "%d\n", handled ? 42 : 0);
+    fclose(f);
+    return handled ? 42 : 0;
+}
+"#;
+
+/// Detaching at a signal stop gives the target its signal: let go of, it
+/// would have received it. Unlike Linux (#1516), `PT_DETACH` with no signal
+/// does not discard it on macOS; this pins that the backend keeps it so.
+#[test]
+#[ignore = "needs a signed test binary and Developer Tools access; run scripts/macos/run-live-debugger-tests.sh"]
+fn detach_at_a_signal_stop_delivers_the_signal() {
+    let (target, report) = build_c_target("detach-signal", DETACH_SIGNAL_TARGET);
+    let result = report.with_file_name("result.txt");
+    let _ = std::fs::remove_file(&result);
+    let (mut debugger, _pid, _) = launch_to_self_stop(&target, &report, Some(&result));
+
+    debugger.continue_execution().unwrap();
+    match next_event(&mut debugger) {
+        // SIGUSR1 is 30 on macOS.
+        DebugEvent::Exception { code, .. } => assert_eq!(code, 30, "the SIGUSR1 stop"),
+        other => panic!("expected the SIGUSR1 stop, got {other:?}"),
+    }
+    debugger.detach().expect("detach");
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let outcome = loop {
+        if let Ok(text) = std::fs::read_to_string(&result) {
+            if text.ends_with('\n') {
+                break text;
+            }
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the detached target never finished"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    };
+    assert_eq!(outcome.trim(), "42", "the handler ran after detach");
+}

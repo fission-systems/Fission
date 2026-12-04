@@ -285,6 +285,7 @@ pub fn normalize_legacy(cli: LegacyCliArgs) -> ParsedOneShotArgs {
         similar_index: None,
         similar_update_index: None,
         language_override: None,
+        library_paths: Vec::new(),
         raw_base: None,
         raw_entry: None,
     };

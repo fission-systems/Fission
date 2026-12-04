@@ -175,7 +175,12 @@ fn entry_names(dir: &Path, extension: &str) -> BTreeSet<String> {
                     .strip_prefix(base)
                     .expect("under base")
                     .with_extension("");
-                out.insert(relative.display().to_string());
+                // `/`-separated like the manifest, whatever the host's separator.
+                let name: Vec<String> = relative
+                    .components()
+                    .map(|c| c.as_os_str().to_string_lossy().into_owned())
+                    .collect();
+                out.insert(name.join("/"));
             }
         }
     }
@@ -295,5 +300,25 @@ fn the_stream_api_returns_the_inflated_image() {
         hex(&fission_util::sha256::sha256(&stream)),
         pinned,
         "{entry}"
+    );
+}
+
+/// The library collects the compiler's warnings instead of printing them to
+/// its host's stderr: x86-64 has some (NOP constructors, unreferenced tables),
+/// and they come back to the caller, where printing would have lost them.
+#[test]
+fn the_library_returns_warnings_instead_of_printing_them() {
+    let slaspec = spec_root().join("languages/x86/x86-64.slaspec");
+    let (_, warnings) =
+        fission_slacomp::compile_slaspec_with_diagnostics(&slaspec).expect("x86-64 compiles");
+    assert!(
+        warnings
+            .iter()
+            .any(|w| w.contains("NOP constructors found")),
+        "{warnings:?}"
+    );
+    assert!(
+        warnings.iter().all(|w| w.starts_with("WARN  ")),
+        "{warnings:?}"
     );
 }

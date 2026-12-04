@@ -17,16 +17,24 @@ element-stream digests are pinned in `compiled.sha256`.
 
 How the runtime gets a language:
 
-1. The spec root is `FISSION_SLEIGH_SPEC_DIR`, else a `sleigh-specs/` in an explicit or
-   installed bundle (`--resource-root`, `FISSION_RESOURCE_ROOT`, an install's
-   `share/fission`), else this tree as embedded in the binary: `build.rs` packs `languages/`,
-   `ghidra_language_manifest.json` and `compiled.sha256` into one zstd archive (about
-   1.2 MB), and the first run unpacks it to `<cache>/sleigh-specs/<id>`.
-2. A root with `compiled/<arch>/<entry>.sla` (a bundle built before ADR 0022) uses it.
-   Otherwise `fission-sleigh` compiles `languages/<arch>/<entry>.slaspec` with
-   `fission-slacomp` on first use, checks the element stream against `compiled.sha256`,
-   refuses it on a mismatch, and caches the image under `<cache>/sla/<source key>/`.
-   An entry with no digest (`Toy/`) has no compiled form.
+1. The spec root is `FISSION_SLEIGH_SPEC_DIR`, else a `sleigh-specs/` under an explicit
+   `--resource-root` / `FISSION_RESOURCE_ROOT`, else this tree as embedded in the binary:
+   `build.rs` packs `languages/`, `ghidra_language_manifest.json` and `compiled.sha256` into
+   one zstd archive (about 1.2 MB), and the first run unpacks it to
+   `<cache>/sleigh-specs/<id>`; each process checks the unpacked files against the archive
+   before using them and unpacks again if they differ. An installed bundle's `sleigh-specs/`
+   is not used.
+2. `fission-sleigh` compiles `languages/<arch>/<entry>.slaspec` with `fission-slacomp` on
+   first use, checks the element stream against `compiled.sha256` as compiled into the binary
+   (`include_str!`, not the spec root's copy), refuses it on a mismatch, and caches the image
+   under `<cache>/sla/<source key>/`. A cached image is checked when it is resolved (once
+   per process) and recompiled if it differs; the checked bytes are what is parsed, and the
+   file is not read again. A root's `compiled/` directory (a bundle built before ADR 0022)
+   is ignored. An entry with no digest (`Toy/`) has no compiled form. Only the `.sla` is
+   pinned: an explicit override root's `.pspec`, `.cspec`, `.ldefs` and `.opinion` are used
+   as given.
+3. Files under `languages/` and the two top-level manifests are `-text` in `.gitattributes`,
+   so a Windows checkout keeps them byte for byte.
 
 Production lift uses those `.sla` images' ConstructTpl overlay; slaspec-only lift is not
 supported. Vendor Ghidra installs are not required at runtime.

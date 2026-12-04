@@ -38,6 +38,10 @@ const fn local(flag: &'static str, reason: &'static str) -> IgnoredFlag {
     }
 }
 
+const LIBRARY_PATH: IgnoredFlag = global(
+    "--library-path",
+    "only one-shot analysis commands name PE ordinal imports from library directories",
+);
 const BASE: IgnoredFlag = global("--base", RAW_BASE);
 const ENTRY: IgnoredFlag = global("--entry", RAW_ENTRY);
 
@@ -66,6 +70,7 @@ const NON_ONESHOT_WITH_DB: &[IgnoredFlag] = &[
     global("--member", GLOBAL_ACCEPTED),
     global("--db", GLOBAL_ACCEPTED),
     global("--no-db", GLOBAL_ACCEPTED),
+    LIBRARY_PATH,
     BASE,
     ENTRY,
 ];
@@ -76,6 +81,7 @@ const DB: &[IgnoredFlag] = &[
     global("--arch", GLOBAL_ACCEPTED),
     global("--member", GLOBAL_ACCEPTED),
     global("--no-db", GLOBAL_ACCEPTED),
+    LIBRARY_PATH,
     BASE,
     ENTRY,
 ];
@@ -83,11 +89,12 @@ const DB: &[IgnoredFlag] = &[
 const DEBUG: &[IgnoredFlag] = &[
     global("--db", DEBUG_DB),
     global("--no-db", DEBUG_DB),
+    LIBRARY_PATH,
     BASE,
     ENTRY,
 ];
 
-const RAW_LOAD_ONLY: &[IgnoredFlag] = &[BASE, ENTRY];
+const RAW_LOAD_ONLY: &[IgnoredFlag] = &[LIBRARY_PATH, BASE, ENTRY];
 
 /// The flags `command` ignores. `debug session` is the one nested command that
 /// honors the database flags, so it has its own entry; every command not named

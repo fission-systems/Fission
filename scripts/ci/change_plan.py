@@ -216,6 +216,9 @@ def plan(paths: list[str], event: str) -> tuple[str, dict[str, bool]]:
         "run_tests": rust or workflows,
         "run_debugger_tests": native,
         "run_cli_smoke": workflows,
+        # Any crate in the module's graph can reach for a process, a thread
+        # or a file path the wasm target does not have.
+        "run_wasm": rust or workflows,
         "run_macos_test": rust and not before_merge,
         "run_platform_debugger": native and before_merge,
         "run_solver_diff": lanes or before_merge and (full or any(path.startswith("crates/fission-solver/") for path in paths)),
