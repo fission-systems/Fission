@@ -392,13 +392,14 @@ impl Emulator {
 
         // Before the frontend is shared: the mode is a fact about this image
         // and this language, and it does not change during a run.
-        let decode_context =
-            fission_static::analysis::function_discovery::decode_context_for_address(
-                &binary,
-                &sleigh,
-                binary.entry_point,
-                None,
-            );
+        // The loader's rule, as static analysis applies it
+        // (`decode_context_for_address`): a stripped Cortex-M image is all
+        // Thumb and all even-addressed.
+        let decode_context = if binary.decodes_in_low_bit_mode(binary.entry_point) {
+            sleigh.low_bit_code_mode_override()
+        } else {
+            None
+        };
 
         let sleigh_arc = Arc::new(sleigh);
 

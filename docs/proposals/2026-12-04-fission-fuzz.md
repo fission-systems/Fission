@@ -300,7 +300,8 @@ A crash id is `crash-<n>-<kind>-<pc>`.
   - any decompiler-side crate is reachable: `fission-pcode`,
     `fission-decompiler`, `fission-midend-{prehir,normalize,structuring}`,
     `fission-dir`, `fission-cli`, `fission-causal` or `fission-quotient`;
-  - the set of static-side crates reached grows.
+    since the leak below was removed, also `fission-static`,
+    `fission-midend-core` or `fission-analysis-db`.
 
   It runs in the normal test lane whenever fission-fuzz or any of its
   dependencies change (CI selects reverse dependencies).
@@ -309,10 +310,14 @@ A crash id is `crash-<n>-<kind>-<pc>`.
   ARM/Thumb decode context of an address, `core.rs`, `Emulator::new`). That
   dependency pulls `fission-static`, `fission-cspec`, `fission-midend-core`
   and `fission-analysis-db` into everything that depends on the emulator,
-  `fission-fuzz` included. The boundary test records these four as a
-  ratchet: entries may be removed, never added. Moving that one function
-  into the emulator (or into `fission-cspec` behind a narrower crate) is
-  separate follow-up work.
+  `fission-fuzz` included. The boundary test recorded these four as a
+  ratchet. **Removed after the MVP:** the image facts the rule reads (Thumb
+  image, Cortex-M vector table, known Thumb functions) moved to
+  `fission-loader` (`LoadedBinary::decodes_in_low_bit_mode`), which the
+  emulator applies directly. `fission-static` keeps
+  `decode_context_for_address` as the static side's composition of that fact
+  with the frontend's context override. The emulator no longer depends on
+  `fission-static`.
 - **Feature gate.** `fission_cli fuzz` is behind the non-default cargo
   feature `fuzz`, and the subcommand always parses. A build without the
   feature answers "Fuzzing support is not compiled into this build", as the
@@ -359,7 +364,6 @@ per-execution hot path:
    - a harder fixture (a checksum-gated or word-compared magic) to evaluate
      mutation apart from cmp-log;
    - the bounded solver stage;
-   - removing the `fission-static` edge;
    - deciding whether `fuzz` joins the default features.
 
 ## 12. Measurement plan and Phase 2 measurements
