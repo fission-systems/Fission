@@ -337,7 +337,7 @@ impl UniqueFile {
 
     /// `size` (1..=8) bytes at `addr`, little-endian, zero-extended. The
     /// interpreter's compact path; `addr + size` is within the table.
-    #[inline]
+    #[inline(always)]
     pub(crate) fn load(&self, addr: u64, size: usize) -> u64 {
         let at = addr as usize;
         let (page, offset) = (at / UNIQUE_PAGE, at % UNIQUE_PAGE);
@@ -353,7 +353,7 @@ impl UniqueFile {
     }
 
     /// Store the low `size` (1..=8) bytes of `value` at `addr`.
-    #[inline]
+    #[inline(always)]
     pub(crate) fn store(&mut self, addr: u64, size: usize, value: u64) {
         let at = addr as usize;
         let (page, offset) = (at / UNIQUE_PAGE, at % UNIQUE_PAGE);
@@ -382,7 +382,7 @@ fn yes() -> bool {
 
 /// A little-endian value of 1 to 8 bytes, without a `memcpy` call for the
 /// common widths.
-#[inline]
+#[inline(always)]
 pub(crate) fn le_load(bytes: &[u8]) -> u64 {
     match bytes.len() {
         8 => u64::from_le_bytes(bytes.try_into().expect("8 bytes")),
@@ -398,7 +398,7 @@ pub(crate) fn le_load(bytes: &[u8]) -> u64 {
 }
 
 /// Store the low `bytes.len()` (1..=8) bytes of `value`.
-#[inline]
+#[inline(always)]
 pub(crate) fn le_store(bytes: &mut [u8], value: u64) {
     match bytes.len() {
         8 => bytes.copy_from_slice(&value.to_le_bytes()),
@@ -536,6 +536,59 @@ impl MachineState {
         }
     }
 
+    /// Become a copy of `src`, the way a caller that restores one saved
+    /// state over and over wants it: `self`'s buffers are reused instead of
+    /// reallocated, and what is not part of a saved state stays.
+    ///
+    /// - the register file is copied into this state's own buffer (the same
+    ///   length after [`Self::normalize_host_reg_file`]), not reallocated;
+    /// - the unique (temporary) file is kept: temporaries do not outlive an
+    ///   instruction, and a state is restored between instructions, so what
+    ///   it holds is never read before it is written -- while reallocating
+    ///   its pages cost a zeroed 4 KiB allocation per page per restore;
+    /// - host hooks are kept, and the memory trace buffers emptied.
+    ///
+    /// Destructures `src` in full, so a field added to `MachineState` does
+    /// not compile here until it says how it is restored.
+    pub fn restore_from(&mut self, src: &MachineState) {
+        let MachineState {
+            spaces,
+            page_map,
+            spaces_layout,
+            enforce_page_faults,
+            hooks: _,
+            lazy_memory,
+            tracing_memory,
+            trace_mem_reads: _,
+            trace_mem_writes: _,
+            trace_shadow_writes: _,
+            reg_cache_hits,
+            reg_cache_misses,
+            host_reg_file,
+            unique_file: _,
+            register_shadowed,
+            unique_shadowed,
+        } = src;
+        self.spaces = spaces.clone();
+        self.page_map.clone_from(page_map);
+        self.spaces_layout.clone_from(spaces_layout);
+        self.enforce_page_faults = *enforce_page_faults;
+        self.lazy_memory.clone_from(lazy_memory);
+        self.tracing_memory = *tracing_memory;
+        self.trace_mem_reads.clear();
+        self.trace_mem_writes.clear();
+        self.trace_shadow_writes.clear();
+        self.reg_cache_hits = *reg_cache_hits;
+        self.reg_cache_misses = *reg_cache_misses;
+        if self.host_reg_file.len() == host_reg_file.len() {
+            self.host_reg_file.copy_from_slice(host_reg_file);
+        } else {
+            self.host_reg_file = host_reg_file.clone();
+        }
+        self.register_shadowed = *register_shadowed;
+        self.unique_shadowed = *unique_shadowed;
+    }
+
     /// Clear the host register file (TTD restore / snapshot).
     pub fn invalidate_reg_cache(&mut self) {
         self.host_reg_file.fill(0);
@@ -629,13 +682,17 @@ impl MachineState {
             size,
             crate::pcode::page_map::AccessKind::Read,
         )?;
-        // One lookup, not `contains_key` then `get_mut`: `spaces` is a HAMT
-        // too, so the pair hashed the space id twice on every access.
-        let space = self
-            .spaces
-            .entry(space_id)
-            .or_insert_with(|| AddressSpace::new(format!("space_{space_id}")));
-        space.read_into(addr, buf);
+        // A read needs no `entry`: that takes the map's nodes for writing
+        // (a copy-on-write check on each), and memory reads come through
+        // here. A space read before it exists is still created, as before.
+        match self.spaces.get(&space_id) {
+            Some(space) => space.read_into(addr, buf),
+            None => self
+                .spaces
+                .entry(space_id)
+                .or_insert_with(|| AddressSpace::new(format!("space_{space_id}")))
+                .read_into(addr, buf),
+        }
 
         if self.tracing_memory && space_id == self.spaces_layout.ram {
             self.trace_mem_reads.push((addr, buf.to_vec()));

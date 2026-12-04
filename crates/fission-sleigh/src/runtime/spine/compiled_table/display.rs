@@ -122,29 +122,74 @@ enum TemplateFlow {
     Return,
 }
 
+/// The flow ops of a whole constructor tree, before they are combined.
+#[derive(Clone, Copy)]
+struct TemplateFlowFacts {
+    /// The strongest flow op that leaves the instruction.
+    flow: TemplateFlow,
+    /// Some branch targets `inst_next`: the instruction can skip the rest of
+    /// its own semantics and fall through.
+    branches_to_fall_through: bool,
+}
+
 fn template_flow(state: &RuntimeConstructState) -> TemplateFlow {
-    let mut flow = TemplateFlow::None;
+    let facts = template_flow_facts(state);
+    match facts.flow {
+        // A jump that a skip-to-`inst_next` guard can bypass also falls
+        // through: ARM `addls pc, pc, r0, lsl #2` / `ldrls pc, [...]` switch
+        // dispatch, a predicated `b`, x86 `rep movs` re-running itself.
+        TemplateFlow::Jump if facts.branches_to_fall_through => TemplateFlow::ConditionalJump,
+        flow => flow,
+    }
+}
+
+/// Whether `op` branches to the address of the next instruction.
+///
+/// `inst_next` is the instruction's own fall-through, so such a branch never
+/// leaves the instruction's straight-line flow: it only skips the rest of the
+/// instruction's semantics. That is how SLEIGH spells predication -- ARM's
+/// `COND` and Thumb's `ItCond` are `if (!cc) goto inst_next;`, as is x86
+/// `CMOVcc`'s guard -- so it says nothing about where control goes next.
+fn branches_to_fall_through(op: &CompiledOpTpl) -> bool {
+    matches!(
+        op.opcode,
+        CompiledOpTplOpcode::Branch | CompiledOpTplOpcode::CBranch
+    ) && matches!(
+        op.inputs.first(),
+        Some(CompiledVarnodeTpl::Varnode { offset, .. })
+            if matches!(**offset, CompiledConstTpl::InstNext)
+    )
+}
+
+fn template_flow_facts(state: &RuntimeConstructState) -> TemplateFlowFacts {
+    let mut facts = TemplateFlowFacts {
+        flow: TemplateFlow::None,
+        branches_to_fall_through: false,
+    };
     for op in &state.constructor_template.ops {
+        if branches_to_fall_through(op) {
+            facts.branches_to_fall_through = true;
+            continue;
+        }
         let candidate = match op.opcode {
-            CompiledOpTplOpcode::Return => return TemplateFlow::Return,
+            CompiledOpTplOpcode::Return => TemplateFlow::Return,
             CompiledOpTplOpcode::Call | CompiledOpTplOpcode::CallInd => TemplateFlow::Call,
             CompiledOpTplOpcode::CBranch => TemplateFlow::ConditionalJump,
             CompiledOpTplOpcode::Branch | CompiledOpTplOpcode::BranchInd => TemplateFlow::Jump,
             _ => continue,
         };
-        flow = flow.max(candidate);
+        facts.flow = facts.flow.max(candidate);
     }
     for child in state
         .handles
         .iter()
         .filter_map(|handle| handle.subtable_state.as_deref())
     {
-        flow = flow.max(template_flow(child));
-        if flow == TemplateFlow::Return {
-            break;
-        }
+        let child = template_flow_facts(child);
+        facts.flow = facts.flow.max(child.flow);
+        facts.branches_to_fall_through |= child.branches_to_fall_through;
     }
-    flow
+    facts
 }
 
 fn flow_reference_kind(flow_kind: DecodedFlowKind) -> Option<DecodedReferenceKind> {

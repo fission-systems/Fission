@@ -190,7 +190,7 @@ pub struct Emulator {
     /// A page the emulator owns inside the guest, for userops that have to
     /// return a *pointer* to something rather than a value. Mapped on first
     /// use so a run that never needs one never pays for it.
-    scratch: Option<(u64, u64)>,
+    pub(crate) scratch: Option<(u64, u64)>,
 
     /// Memory ranges the run loop stops on. See [`Self::set_watchpoint`].
     watchpoints: Vec<Watchpoint>,
@@ -392,13 +392,14 @@ impl Emulator {
 
         // Before the frontend is shared: the mode is a fact about this image
         // and this language, and it does not change during a run.
-        let decode_context =
-            fission_static::analysis::function_discovery::decode_context_for_address(
-                &binary,
-                &sleigh,
-                binary.entry_point,
-                None,
-            );
+        // The loader's rule, as static analysis applies it
+        // (`decode_context_for_address`): a stripped Cortex-M image is all
+        // Thumb and all even-addressed.
+        let decode_context = if binary.decodes_in_low_bit_mode(binary.entry_point) {
+            sleigh.low_bit_code_mode_override()
+        } else {
+            None
+        };
 
         let sleigh_arc = Arc::new(sleigh);
 
@@ -906,9 +907,31 @@ impl Emulator {
             mask.insn = true;
         }
         if mask != self.observe {
+            // The compare hook is read by the interpreter as it runs, not
+            // when a block is decoded, so turning it on or off leaves every
+            // decoded block valid. A fuzzer turns it on for one run in many.
+            let decoded_with =
+                |m: crate::observe::ObserveMask| crate::observe::ObserveMask { cmp: false, ..m };
+            let flush = decoded_with(mask) != decoded_with(self.observe);
             self.observe = mask;
-            self.block_cache.flush_all();
+            if flush {
+                self.block_cache.flush_all();
+            }
         }
+    }
+
+    /// Remove the observers `remove` picks and hand them back, in
+    /// registration order; the rest stay registered.
+    pub fn remove_observers(
+        &mut self,
+        mut remove: impl FnMut(&dyn crate::observe::Observer) -> bool,
+    ) -> Vec<Box<dyn crate::observe::Observer>> {
+        let (removed, kept) = std::mem::take(&mut self.observers)
+            .into_iter()
+            .partition(|o| remove(o.as_ref()));
+        self.observers = kept;
+        self.recompute_observe_mask();
+        removed
     }
 
     /// Hand back everything registered, in registration order.
@@ -1126,6 +1149,23 @@ impl Emulator {
         self.inst_count = self.inst_count.saturating_sub(1);
         self.pc = fault.pc;
         self.metrics.stop_pc = fault.pc;
+        // A load or store at an HLE import stub. A stub is a code trampoline
+        // the emulator dispatches calls on, never memory, so the program was
+        // reaching an imported *data* object (`optind`, `stdout`,
+        // `program_invocation_name`) whose GOT/IAT slot the HLE filled with a
+        // stub. That is a gap in the model, not a fault in the program: stop
+        // and name it, and deliver no signal the program would never get.
+        if fault.access != crate::pcode::page_map::AccessKind::Execute
+            && let Some(import) = self.os.resolve_stub(&self.binary, fault.addr)
+        {
+            self.metrics.exit_reason = Some("unmodelled_import_data".into());
+            self.last_fault = None;
+            return Err(anyhow::anyhow!(
+                "{message}: 0x{:x} is the HLE stub for the import `{import}`; the program \
+                 accessed it as data, and imported data objects are not modelled",
+                fault.addr
+            ));
+        }
         self.last_fault = Some(fault);
         if !self.os.delivers_fault_signals() {
             self.metrics.exit_reason = Some("memory_fault".into());
@@ -2286,6 +2326,11 @@ impl Emulator {
         had
     }
 
+    /// Whether the run loop stops at `address`.
+    pub fn has_breakpoint(&self, address: u64) -> bool {
+        self.breakpoints.contains(&address)
+    }
+
     pub fn clear_all_breakpoints(&mut self) {
         if !self.breakpoints.is_empty() {
             self.breakpoints.clear();
@@ -2315,12 +2360,7 @@ impl Emulator {
         let names = std::mem::take(&mut self.snapshot_registers);
         let mut state = RegisterState::at(self.pc);
         for name in &names {
-            let Some(&(space, offset, size)) = self
-                .register_map
-                .iter()
-                .find(|(known, _)| known.eq_ignore_ascii_case(name))
-                .map(|(_, v)| v)
-            else {
+            let Ok((space, offset, size)) = self.register_location(name) else {
                 continue;
             };
             let Ok(bytes) = self.state.read_space(space, offset, size as usize) else {
@@ -2613,13 +2653,28 @@ impl Emulator {
         }
         self.ttd_last_snapshot_inst = self.inst_count;
         let regs = self.register_state();
-        let deltas: Vec<fission_ttd::MemoryDelta> = self
+        let (deltas, shadow_deltas) = self.take_traced_writes();
+        self.ttd
+            .record_step_with_memory(self.inst_count, regs, 0, deltas, shadow_deltas);
+        tracing::trace!(
+            "TTD: recorded step {} at PC=0x{:X}",
+            self.inst_count,
+            self.pc
+        );
+    }
+
+    /// The memory and shadow writes traced since the last snapshot, as the
+    /// deltas a snapshot records; the trace is emptied.
+    fn take_traced_writes(
+        &mut self,
+    ) -> (Vec<fission_ttd::MemoryDelta>, Vec<fission_ttd::ShadowDelta>) {
+        let deltas = self
             .state
             .trace_mem_writes
             .iter()
             .map(|(addr, old, new)| fission_ttd::MemoryDelta::new(*addr, old.clone(), new.clone()))
             .collect();
-        let shadow_deltas: Vec<fission_ttd::ShadowDelta> = self
+        let shadow_deltas = self
             .state
             .trace_shadow_writes
             .iter()
@@ -2632,16 +2687,32 @@ impl Emulator {
                 },
             )
             .collect();
-        self.ttd
-            .record_step_with_memory(self.inst_count, regs, 0, deltas, shadow_deltas);
         self.state.trace_mem_writes.clear();
         self.state.trace_mem_reads.clear();
         self.state.trace_shadow_writes.clear();
-        tracing::trace!(
-            "TTD: recorded step {} at PC=0x{:X}",
-            self.inst_count,
-            self.pc
-        );
+        (deltas, shadow_deltas)
+    }
+
+    /// Commit a change made to the machine by hand -- a debugger writing a
+    /// register or memory -- to the recorded timeline.
+    ///
+    /// [`Self::ttd_discard_future`] alone is not enough: a seek back restores
+    /// the nearest snapshot at or before the target and re-executes from it,
+    /// and that snapshot was taken before the change. A debugger that set
+    /// up a call (arguments, stack, program counter) and stepped once found
+    /// `back-step` replaying from the unchanged launch state -- another
+    /// program counter, another stack. This records the changed machine at
+    /// the current step (see `TTDRecorder::record_change_at`), so the replay
+    /// starts from what actually ran. Does nothing when not recording.
+    pub fn ttd_commit_hand_change(&mut self) {
+        if !self.ttd.is_recording() {
+            return;
+        }
+        let regs = self.register_state();
+        let (deltas, shadow_deltas) = self.take_traced_writes();
+        self.ttd
+            .record_change_at(self.inst_count, regs, 0, deltas, shadow_deltas);
+        self.ttd_last_snapshot_inst = self.inst_count;
     }
 
     /// Seek the TTD timeline to a given instruction step index.
@@ -2749,13 +2820,39 @@ impl Emulator {
 
     // ── Register I/O ─────────────────────────────────────────────────────────
 
-    pub fn read_register_u64(&mut self, name: &str) -> Result<u64> {
-        let (space_id, offset, size) = self
-            .register_map
+    /// Where the register called `name` lives, ignoring ASCII case.
+    ///
+    /// The map holds every register the language names -- hundreds on
+    /// x86-64 -- and a case-insensitive scan of all of them cost ~10k host
+    /// instructions per access, more than interpreting a guest instruction.
+    /// Callers name registers in the map's own case or in its upper case
+    /// (`arch` tables say `rsp`, Sleigh says `RSP`), so both are looked up
+    /// directly first; the scan stays for anything else.
+    fn register_location(&self, name: &str) -> Result<(u64, u64, u32)> {
+        if let Some(v) = self.register_map.get(name) {
+            return Ok(*v);
+        }
+        let mut upper = [0u8; 32];
+        if name.len() <= upper.len() {
+            let upper = &mut upper[..name.len()];
+            upper.copy_from_slice(name.as_bytes());
+            upper.make_ascii_uppercase();
+            if let Some(v) = std::str::from_utf8(upper)
+                .ok()
+                .and_then(|u| self.register_map.get(u))
+            {
+                return Ok(*v);
+            }
+        }
+        self.register_map
             .iter()
             .find(|(k, _)| k.eq_ignore_ascii_case(name))
             .map(|(_, v)| *v)
-            .ok_or_else(|| anyhow::anyhow!("Register {} not found in register_map", name))?;
+            .ok_or_else(|| anyhow::anyhow!("Register {} not found in register_map", name))
+    }
+
+    pub fn read_register_u64(&mut self, name: &str) -> Result<u64> {
+        let (space_id, offset, size) = self.register_location(name)?;
 
         if size > 8 {
             anyhow::bail!(
@@ -2774,12 +2871,7 @@ impl Emulator {
     }
 
     pub fn write_register_u64(&mut self, name: &str, mut val: u64) -> Result<()> {
-        let (space_id, offset, size) = self
-            .register_map
-            .iter()
-            .find(|(k, _)| k.eq_ignore_ascii_case(name))
-            .map(|(_, v)| *v)
-            .ok_or_else(|| anyhow::anyhow!("Register {} not found in register_map", name))?;
+        let (space_id, offset, size) = self.register_location(name)?;
 
         if size > 8 {
             anyhow::bail!(
@@ -2827,8 +2919,16 @@ impl Emulator {
     /// stack-return architecture the stack pointer is at the return-address
     /// slot, with stack arguments above it, and on a link-register one the
     /// address goes in that register.
+    ///
+    /// `return_to` must fit this guest's pointer: written truncated, the
+    /// callee would return somewhere else than the caller is waiting at.
     pub fn set_call_frame(&mut self, args: &[u64], return_to: u64) -> Result<()> {
         let width = usize::from(self.arch.pointer_size).min(8);
+        if width < 8 && return_to >> (width * 8) != 0 {
+            anyhow::bail!(
+                "return address 0x{return_to:x} does not fit this guest's {width}-byte pointer"
+            );
+        }
         // Register names are `'static`, so they outlive this borrow of `arch`.
         let regs: Vec<&'static str> = self.arch.cc.arg_regs().to_vec();
         let sp = self.read_register_u64(self.arch.sp_reg)?;
@@ -3053,6 +3153,9 @@ impl Emulator {
         //   2. Cache miss → decode the block, cache it, interpret it.
 
         if let Some(block) = self.block_cache.lookup(self.pc) {
+            if block.self_loop && self.skip_self_loop() {
+                return Ok(!self.halt_requested);
+            }
             self.metrics.tbs_cache_hits += 1;
             // The cached block's revision is the one this execution reports;
             // `notify_block` takes it from here. Not written back into
@@ -3093,6 +3196,43 @@ impl Emulator {
             self.block_cache.set_block_revision(start_pc, rev);
         }
         self.run_prepared_interpreted(&block)
+    }
+
+    /// Spend the instruction budget on a block that branches to itself and
+    /// does nothing else, at once instead of one iteration per pass of the
+    /// run loop.
+    ///
+    /// Each iteration leaves the machine as it found it except for the
+    /// instruction, p-code-op and block-cache-hit counts, so adding those up
+    /// front is the same run. It stops short of the budget by what the run
+    /// loop's budget tail takes (`MAX_TB_INSNS - 1` instructions), which
+    /// then runs as it always did. Declined whenever anything could see or
+    /// end an iteration in between: no budget, a deadline, a breakpoint at
+    /// the block, block or instruction observers, a TTD recording, or a
+    /// pending signal. Returns whether it skipped anything.
+    fn skip_self_loop(&mut self) -> bool {
+        let Some(limit) = self.max_inst else {
+            return false;
+        };
+        let tail = MAX_TB_INSNS as u64 - 1;
+        let remaining = limit.saturating_sub(self.inst_count);
+        if remaining <= tail
+            || self.deadline.is_some()
+            || self.observe.block
+            || self.observe.insn
+            || self.is_breakpoint(self.pc)
+            || (self.ttd_snapshot_interval > 0 && self.ttd.is_recording())
+            || self.signals.pending != 0
+            || self.pc_override.is_some()
+            || self.sym_stop_requested
+        {
+            return false;
+        }
+        let skipped = remaining - tail;
+        self.inst_count += skipped;
+        self.pcode_ops = self.pcode_ops.saturating_add(skipped);
+        self.metrics.tbs_cache_hits = self.metrics.tbs_cache_hits.saturating_add(skipped);
+        true
     }
 
     /// A block stopped on a memory fault a callback recorded.

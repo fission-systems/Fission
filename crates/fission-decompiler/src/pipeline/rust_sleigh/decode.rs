@@ -2,13 +2,22 @@ use crate::{PcodeFunction, Varnode};
 use fission_loader::loader::LoadedBinary;
 use fission_sleigh::runtime::{DecodeContract, DecodeMemoryContext, RuntimeSleighFrontend};
 use fission_static::analysis::control_flow_facts::decode_memory_context_for;
-use fission_static::analysis::function_discovery::decode_context_for_address;
+use fission_static::analysis::function_discovery::{
+    decided_low_bit_mode, decode_context_for_address,
+};
 
 #[derive(Debug, Clone)]
 pub(crate) struct DecodeDiag {
     pub attempts: usize,
     pub stop_reason: String,
     pub template_source_counts: std::collections::BTreeMap<String, usize>,
+    /// Exact lifted instruction count when a single-pass decode finished
+    /// without indirect-edge fixpoint iterations or error retries.
+    pub single_pass_instructions: Option<usize>,
+    /// Why the lift stopped, when the result is the lift as is: whether every
+    /// path reached its end, or the instruction limit or an indirect branch
+    /// cut it short.
+    pub lift_stop: Option<fission_sleigh::runtime::DecodeStopReason>,
 }
 
 #[derive(Debug)]
@@ -26,6 +35,8 @@ fn check_decode_cancellation(attempts: usize) -> Result<(), DecodeFailure> {
                 attempts,
                 stop_reason: "timed_out".into(),
                 template_source_counts: Default::default(),
+                single_pass_instructions: None,
+                lift_stop: None,
             },
         }),
         Err(fission_core::cancellation::CancellationReason::Cancelled) => Err(DecodeFailure {
@@ -34,6 +45,8 @@ fn check_decode_cancellation(attempts: usize) -> Result<(), DecodeFailure> {
                 attempts,
                 stop_reason: "cancelled".into(),
                 template_source_counts: Default::default(),
+                single_pass_instructions: None,
+                lift_stop: None,
             },
         }),
     }
@@ -84,6 +97,47 @@ pub(crate) fn entry_context_override(
     )
 }
 
+/// The `CALLOTHER` names of the language a binary lifts with, computed once
+/// per binary. A callee decode leaves them out because copying the table per
+/// decode costs more than the decode on small functions; the few readers that
+/// need a name ask here instead.
+pub(crate) fn language_userops(
+    binary: &LoadedBinary,
+) -> std::sync::Arc<std::collections::HashMap<u32, String>> {
+    type Table = std::sync::Arc<std::collections::HashMap<u32, String>>;
+    static CACHE: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<String, Table>>> =
+        std::sync::LazyLock::new(Default::default);
+    if let Some(table) = CACHE
+        .lock()
+        .ok()
+        .and_then(|cache| cache.get(&binary.hash).cloned())
+    {
+        return table;
+    }
+    let table: Table = std::sync::Arc::new(
+        binary
+            .load_spec()
+            .and_then(|spec| {
+                RuntimeSleighFrontend::new_candidate_frontends_for_load_spec(spec).ok()
+            })
+            .and_then(|lifters| {
+                lifters.first().and_then(|lifter| {
+                    lifter.compiled_frontend().map(|c| {
+                        c.userops
+                            .iter()
+                            .map(|(&k, v)| (k, v.clone()))
+                            .collect::<std::collections::HashMap<u32, String>>()
+                    })
+                })
+            })
+            .unwrap_or_default(),
+    );
+    if let Ok(mut cache) = CACHE.lock() {
+        cache.insert(binary.hash.clone(), table.clone());
+    }
+    table
+}
+
 pub(crate) fn pcode_op_count(pcode: &PcodeFunction) -> usize {
     pcode.blocks.iter().map(|b| b.ops.len()).sum()
 }
@@ -113,6 +167,63 @@ pub(crate) fn decode_rust_sleigh_pcode(
     ),
     DecodeFailure,
 > {
+    decode_rust_sleigh_pcode_with_userops_flag(
+        binary,
+        name,
+        entry_address,
+        max_bytes,
+        instruction_limit,
+        continue_past_indirect_branch,
+        retry_on_decode_error,
+        cached_decoded,
+        true,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn decode_rust_sleigh_pcode_without_userops(
+    binary: &LoadedBinary,
+    name: &str,
+    entry_address: u64,
+    max_bytes: usize,
+    instruction_limit: usize,
+    continue_past_indirect_branch: bool,
+    retry_on_decode_error: bool,
+    cached_decoded: Option<std::sync::Arc<fission_sleigh::runtime::DecodedPcodeFunction>>,
+) -> Result<(PcodeFunction, DecodeDiag), DecodeFailure> {
+    let (pcode, diag, _) = decode_rust_sleigh_pcode_with_userops_flag(
+        binary,
+        name,
+        entry_address,
+        max_bytes,
+        instruction_limit,
+        continue_past_indirect_branch,
+        retry_on_decode_error,
+        cached_decoded,
+        false,
+    )?;
+    Ok((pcode, diag))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn decode_rust_sleigh_pcode_with_userops_flag(
+    binary: &LoadedBinary,
+    name: &str,
+    entry_address: u64,
+    max_bytes: usize,
+    instruction_limit: usize,
+    continue_past_indirect_branch: bool,
+    retry_on_decode_error: bool,
+    cached_decoded: Option<std::sync::Arc<fission_sleigh::runtime::DecodedPcodeFunction>>,
+    collect_userops: bool,
+) -> Result<
+    (
+        PcodeFunction,
+        DecodeDiag,
+        std::collections::HashMap<u32, String>,
+    ),
+    DecodeFailure,
+> {
     check_decode_cancellation(0)?;
     let load_spec = binary.load_spec().ok_or_else(|| DecodeFailure {
         message: format!(
@@ -123,6 +234,8 @@ pub(crate) fn decode_rust_sleigh_pcode(
             attempts: 0,
             stop_reason: "missing_load_spec".into(),
             template_source_counts: Default::default(),
+            single_pass_instructions: None,
+            lift_stop: None,
         },
     })?;
 
@@ -134,6 +247,8 @@ pub(crate) fn decode_rust_sleigh_pcode(
                     attempts: 0,
                     stop_reason: "lifter_init_failed".into(),
                     template_source_counts: Default::default(),
+                    single_pass_instructions: None,
+                    lift_stop: None,
                 },
             }
         })?;
@@ -146,17 +261,24 @@ pub(crate) fn decode_rust_sleigh_pcode(
             attempts: 0,
             stop_reason: "lifter_init_failed".into(),
             template_source_counts: Default::default(),
+            single_pass_instructions: None,
+            lift_stop: None,
         },
     })?;
-    let userops = lifter
-        .compiled_frontend()
-        .map(|c| {
-            c.userops
-                .iter()
-                .map(|(&k, v)| (k, v.clone()))
-                .collect::<std::collections::HashMap<u32, String>>()
-        })
-        .unwrap_or_default();
+    let build_userops = || {
+        if !collect_userops {
+            return std::collections::HashMap::new();
+        }
+        lifter
+            .compiled_frontend()
+            .map(|c| {
+                c.userops
+                    .iter()
+                    .map(|(&k, v)| (k, v.clone()))
+                    .collect::<std::collections::HashMap<u32, String>>()
+            })
+            .unwrap_or_default()
+    };
     let address_state = lifter.normalize_low_bit_code_address(entry_address);
     let decode_entry_address = address_state.address;
     // A Thumb-only image (Cortex-M/ARMv7-M) is a *fact*, not a guess: it has
@@ -175,6 +297,18 @@ pub(crate) fn decode_rust_sleigh_pcode(
         entry_address,
         address_state.context_override,
     );
+    // The mode a fact pins this address to, which no guess or retry below may
+    // change. `Some(false)` -- an aligned address in an image with no Thumb
+    // evidence -- is the case that matters: a failed ARM lift used to be
+    // "rescued" by a sibling language whose default mode is Thumb, or by
+    // forcing Thumb, and printed a clean Thumb decode of code that does not
+    // exist while `disasm` showed the real ARM function.
+    let decided_mode = decided_low_bit_mode(
+        binary,
+        lifter,
+        entry_address,
+        address_state.context_override,
+    );
     let bytes = binary
         .view_bytes(decode_entry_address, max_bytes)
         .ok_or_else(|| DecodeFailure {
@@ -185,6 +319,8 @@ pub(crate) fn decode_rust_sleigh_pcode(
                 attempts: 0,
                 stop_reason: "view_bytes_unavailable".into(),
                 template_source_counts: Default::default(),
+                single_pass_instructions: None,
+                lift_stop: None,
             },
         })?;
 
@@ -230,8 +366,10 @@ pub(crate) fn decode_rust_sleigh_pcode(
                 attempts: 0,
                 stop_reason: "success_cached_fid_decode".into(),
                 template_source_counts,
+                single_pass_instructions: None,
+                lift_stop: Some(cached.stop_reason),
             },
-            userops,
+            build_userops(),
         ));
     }
     // Thumb-only targets (Cortex-M/ARMv7-M) can NEVER execute ARM-mode
@@ -267,6 +405,7 @@ pub(crate) fn decode_rust_sleigh_pcode(
     let mut initial_override_lifted = None;
     if thumb_preferred
         && initial_context_override.is_none()
+        && decided_mode.is_none()
         && let Some(forced_override) = lifter.low_bit_code_mode_override()
         && let Ok(thumb_first) = lifter.lift_raw_pcode_function_with_context_and_memory_context(
             bytes,
@@ -297,6 +436,9 @@ pub(crate) fn decode_rust_sleigh_pcode(
     match result {
         Ok(lifted) => {
             let template_source_counts = lifted.template_source_counts.clone();
+            let single_pass_instructions = discovered_edges
+                .is_empty()
+                .then_some(lifted.instructions.len());
             try_record_direct_call_targets(
                 &binary.hash,
                 active_context_override.is_some(),
@@ -309,8 +451,10 @@ pub(crate) fn decode_rust_sleigh_pcode(
                     attempts: 1,
                     stop_reason: first_lift_stop_reason.into(),
                     template_source_counts,
+                    single_pass_instructions,
+                    lift_stop: Some(lifted.stop_reason),
                 },
-                userops.clone(),
+                build_userops(),
             ))
         }
         Err(first_err) => {
@@ -329,13 +473,21 @@ pub(crate) fn decode_rust_sleigh_pcode(
                         };
                         let variant_memory_context =
                             decode_memory_context(binary, variant_decode_entry_address, max_bytes);
+                        // A sibling may default to the other mode (`v8T`,
+                        // the Thumb-only `v8-m`): pin the decided one, so the
+                        // retry changes the language and not the mode.
+                        let variant_context =
+                            variant_address_state.context_override.or_else(|| {
+                                decided_mode
+                                    .and_then(|low_bit| variant_lifter.isa_mode_override(low_bit))
+                            });
                         if let Ok(mut retry) = variant_lifter
                             .lift_raw_pcode_function_with_context_and_memory_context(
                                 variant_bytes,
                                 variant_decode_entry_address,
                                 lift_contract,
                                 &variant_memory_context,
-                                variant_address_state.context_override,
+                                variant_context,
                             )
                         {
                             if !discovered_edges.is_empty() {
@@ -354,8 +506,10 @@ pub(crate) fn decode_rust_sleigh_pcode(
                                         variant_lifter.entry().entry_id
                                     ),
                                     template_source_counts,
+                                    single_pass_instructions: None,
+                                    lift_stop: None,
                                 },
-                                userops.clone(),
+                                build_userops(),
                             ));
                         }
                     }
@@ -383,8 +537,10 @@ pub(crate) fn decode_rust_sleigh_pcode(
                                     attempts: 2,
                                     stop_reason: "success_after_strict_indirect_retry".into(),
                                     template_source_counts,
+                                    single_pass_instructions: None,
+                                    lift_stop: None,
                                 },
-                                userops.clone(),
+                                build_userops(),
                             ));
                         }
                     }
@@ -423,8 +579,10 @@ pub(crate) fn decode_rust_sleigh_pcode(
                                     attempts: 2,
                                     stop_reason: "success_after_truncated_retry".into(),
                                     template_source_counts,
+                                    single_pass_instructions: None,
+                                    lift_stop: None,
                                 },
-                                userops.clone(),
+                                build_userops(),
                             ));
                         }
                         truncated_retry_failed = true;
@@ -451,8 +609,10 @@ pub(crate) fn decode_rust_sleigh_pcode(
                             attempts: 2,
                             stop_reason: "success_from_decode_fixpoint_fallback".into(),
                             template_source_counts,
+                            single_pass_instructions: None,
+                            lift_stop: None,
                         },
-                        userops.clone(),
+                        build_userops(),
                     ));
                 }
 
@@ -466,6 +626,7 @@ pub(crate) fn decode_rust_sleigh_pcode(
                 // once every other retry has failed, and only when we didn't
                 // already decode in forced low-bit-code mode.
                 if active_context_override.is_none()
+                    && decided_mode.is_none()
                     && let Some(forced_override) = lifter.low_bit_code_mode_override()
                 {
                     let mut forced_memory_context = base_memory_context.clone();
@@ -489,8 +650,10 @@ pub(crate) fn decode_rust_sleigh_pcode(
                                 attempts: 2,
                                 stop_reason: "success_after_forced_low_bit_code_mode_retry".into(),
                                 template_source_counts,
+                                single_pass_instructions: None,
+                                lift_stop: None,
                             },
-                            userops.clone(),
+                            build_userops(),
                         ));
                     }
                 }
@@ -514,8 +677,10 @@ pub(crate) fn decode_rust_sleigh_pcode(
                         attempts: 2,
                         stop_reason: "success_from_decode_fixpoint_fallback".into(),
                         template_source_counts,
+                        single_pass_instructions: None,
+                        lift_stop: None,
                     },
-                    userops.clone(),
+                    build_userops(),
                 ));
             }
             // Every retry failed. If the decode fixed point had a round that
@@ -537,8 +702,10 @@ pub(crate) fn decode_rust_sleigh_pcode(
                         attempts: 2,
                         stop_reason: "success_from_decode_fixpoint_fallback".into(),
                         template_source_counts,
+                        single_pass_instructions: None,
+                        lift_stop: None,
                     },
-                    userops.clone(),
+                    build_userops(),
                 ));
             }
             Err(DecodeFailure {
@@ -554,6 +721,8 @@ pub(crate) fn decode_rust_sleigh_pcode(
                     }
                     .into(),
                     template_source_counts: Default::default(),
+                    single_pass_instructions: None,
+                    lift_stop: None,
                 },
             })
         }
@@ -700,6 +869,23 @@ mod tests {
             .join(name);
         LoadedBinary::from_file(&path)
             .unwrap_or_else(|e| panic!("load committed fixture {}: {e}", path.display()))
+    }
+
+    /// Callee decodes leave the userop names out, so the decompiler's
+    /// supervisor-call check reads them from here: they must be the
+    /// language's real table, not an empty one.
+    #[test]
+    fn language_userops_name_the_supervisor_call_and_the_lock_prefix() {
+        let binary = arm_switch_fixture("fid_program_stripped.elf");
+        let userops = language_userops(&binary);
+        let names: std::collections::BTreeSet<&str> =
+            userops.values().map(String::as_str).collect();
+        assert!(names.contains("syscall"), "{names:?}");
+        assert!(names.contains("LOCK"), "{names:?}");
+        assert!(
+            std::sync::Arc::ptr_eq(&userops, &language_userops(&binary)),
+            "cached per binary"
+        );
     }
 
     /// The inline table words at 0x100024..0x100034 follow `ldr pc, [...]`.
@@ -926,6 +1112,155 @@ mod thumb_only_image_tests {
             addresses,
             vec![0x0800_0020, 0x0800_0022, 0x0800_0024, 0x0800_0026],
             "expected a Thumb instruction grid (stop={})",
+            diag.stop_reason
+        );
+    }
+
+    /// An ARM-mode image with no Thumb evidence: even entry, no vector table,
+    /// no Thumb-marked symbol or discovered Thumb start.
+    ///
+    /// `.text` (0x1000) holds one ARM function that calls out and then runs
+    /// into a literal-pool word the decoder cannot read, the shape every
+    /// stack-protected function takes when the call to the protector's
+    /// failure handler is not known not to return:
+    ///
+    /// ```text
+    /// 0x1000  e92d000e  stmdb sp!,{r1,r2,r3}
+    /// 0x1004  e59f306c  ldr r3,[pc,#0x6c]
+    /// 0x1008  e3500000  cmp r0,#0
+    /// 0x100c  0a000001  beq 0x1018
+    /// 0x1010  e28dd00c  add sp,sp,#0xc
+    /// 0x1014  e12fff1e  bx lr
+    /// 0x1018  eb00003a  bl 0x1108
+    /// 0x101c  000006d8  (no ARM encoding: DecodeNoMatch in addrmode3)
+    /// ```
+    ///
+    /// The same bytes read as Thumb are `movs r6,r1`, `stmdb sp!,{...}` and a
+    /// branch out -- a clean, terminating, wrong program.
+    fn arm_only_image() -> LoadedBinary {
+        const WORDS: [u32; 8] = [
+            0xe92d_000e,
+            0xe59f_306c,
+            0xe350_0000,
+            0x0a00_0001,
+            0xe28d_d00c,
+            0xe12f_ff1e,
+            0xeb00_003a,
+            0x0000_06d8,
+        ];
+        let mut data = vec![0u8; 0x80];
+        for (slot, word) in data.chunks_exact_mut(4).zip(WORDS) {
+            slot.copy_from_slice(&word.to_le_bytes());
+        }
+        let load_spec = fission_core::architecture::BinaryLoadSpec {
+            format: "ELF".to_string(),
+            image_base: 0x1000,
+            pair: fission_core::architecture::LanguageCompilerSpecPair {
+                language_id: fission_core::architecture::GhidraLanguageId(
+                    "ARM:LE:32:v8".to_string(),
+                ),
+                compiler_spec_id: fission_core::architecture::CompilerSpecId("default".to_string()),
+            },
+            preferred: true,
+            source: "test".to_string(),
+        };
+        fission_loader::loader::LoadedBinaryBuilder::new(
+            "arm_only_stack_protected.elf".to_string(),
+            fission_loader::loader::DataBuffer::Heap(data),
+        )
+        .format("ELF")
+        .entry_point(0x1000)
+        .load_spec(load_spec)
+        .architecture(fission_core::architecture::ArchitectureDescriptor {
+            processor: "ARM".to_string(),
+            endian: "little".to_string(),
+            bitness: 32,
+            variant: "v8".to_string(),
+            abi: None,
+            raw_machine: "EM_ARM".to_string(),
+        })
+        .add_section(fission_loader::loader::SectionInfo {
+            name: ".text".to_string(),
+            virtual_address: 0x1000,
+            virtual_size: 0x80,
+            file_offset: 0,
+            file_size: 0x80,
+            is_executable: true,
+            is_readable: true,
+            is_writable: false,
+        })
+        .build()
+        .expect("build ARM-only fixture")
+    }
+
+    /// Without Thumb evidence, a failed ARM lift must not be "rescued" by
+    /// decoding Thumb: neither by forcing the Thumb context nor by retrying
+    /// with a sibling language whose default mode is Thumb (`ARM:LE:32:v8T`).
+    /// Either way the decomp printed code that does not exist while `disasm`
+    /// of the same address showed the real ARM function.
+    #[test]
+    fn an_arm_only_image_never_falls_back_to_thumb() {
+        let binary = arm_only_image();
+        assert!(!binary.executes_thumb());
+        assert!(binary.low_bit_mode_starts.is_empty());
+
+        // Preconditions, so the test cannot pass without reaching the path:
+        // the whole-window ARM lift fails, and the same bytes lift cleanly as
+        // Thumb -- which is the wrong answer the fallback used to return.
+        let lifter = RuntimeSleighFrontend::new_for_load_spec(binary.load_spec().expect("spec"))
+            .expect("lifter");
+        let bytes = binary.view_bytes(0x1000, 0x20).expect("bytes");
+        let memory_context = decode_memory_context(&binary, 0x1000, 0x20);
+        assert!(
+            lifter
+                .lift_raw_pcode_function_with_context_and_memory_context(
+                    bytes,
+                    0x1000,
+                    DecodeContract::decomp_function(64),
+                    &memory_context,
+                    None,
+                )
+                .is_err(),
+            "the ARM lift must fail on the literal-pool word"
+        );
+        assert!(
+            lifter
+                .lift_raw_pcode_function_with_context_and_memory_context(
+                    bytes,
+                    0x1000,
+                    DecodeContract::decomp_function(64),
+                    &memory_context,
+                    lifter.low_bit_code_mode_override(),
+                )
+                .is_ok(),
+            "the Thumb reading must lift, or the fallback has nothing to return"
+        );
+
+        let (pcode, diag, _) =
+            decode_rust_sleigh_pcode(&binary, "protected", 0x1000, 0x20, 64, true, true, None)
+                .expect("the ARM function decodes up to the undecodable word");
+
+        let mut addresses: Vec<u64> = pcode
+            .blocks
+            .iter()
+            .flat_map(|b| b.ops.iter())
+            .map(|op| op.address)
+            .collect();
+        addresses.sort_unstable();
+        addresses.dedup();
+        assert_eq!(
+            addresses,
+            (0x1000..0x101c).step_by(4).collect::<Vec<u64>>(),
+            "expected the ARM instruction grid up to the bad word (stop={})",
+            diag.stop_reason
+        );
+        assert!(
+            pcode
+                .blocks
+                .iter()
+                .flat_map(|b| b.ops.iter())
+                .any(|op| op.address == 0x1018 && op.opcode == fission_pcode::PcodeOpcode::Call),
+            "the `bl` at 0x1018 is the function's call (stop={})",
             diag.stop_reason
         );
     }

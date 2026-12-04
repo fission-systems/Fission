@@ -18,7 +18,8 @@ Scope: `crates/fission-solver`
 | `AigManager` | `src/aig.rs` | Bit-blasting to an and-inverter graph: adders, comparisons, multiply, unsigned and signed divide/remainder/modulus, if-then-else, and shifts by constant or symbolic amounts (a barrel shifter) |
 | `CnfBuilder` | `src/cnf.rs` | Tseitin encoding of the AIG |
 | `SatSolver` | `src/sat.rs` | CDCL: watched literals, VSIDS heap, phase saving, LBD-scored collection of learned clauses, Luby restarts (unit 100 conflicts), an optional conflict budget |
-| `smtlib` | `src/smtlib.rs` | SMT-LIB 2 printer (QF_BV, and QF_ABV once an array is read), so answers can be compared with another solver |
+| `smtlib` | `src/smtlib.rs`, `src/smtlib/read.rs` | SMT-LIB 2 printer (QF_BV, and QF_ABV once an array is read), so answers can be compared with another solver; `parse_script` reads the printer's fragment back (anything else is a `ReadError` naming it) |
+| `record` | `src/record.rs` | `FISSION_SOLVER_RECORD=<dir>` writes every query a process asks as SMT-LIB with a header (verdict, time, conflicts, AIG size); `examples/solve_smt2.rs` and `scripts/quality/solver_corpus.py` solve such a corpus again with this solver and z3. Recording never changes an answer; a write failure is reported once and ignored. See `docs/proposals/2026-12-03-solver-query-corpus.md` |
 | theories | `src/theory/` | Bitvector (eager bit-blasting) and array (select/store) |
 
 ## Key Invariants
@@ -72,7 +73,7 @@ Scope: `crates/fission-solver`
 Bit-blasting and CDCL exist; constant folding exists for the common constructors. What is missing, roughly in order of what a benchmark would need first:
 
 1. **Sign extension and rotation nodes** — callers build sign extension from `Ite` today, which is correct but larger than a direct circuit (Z3 reference: `mk_sign_extend`, `mk_ext_rotate_left_right` in `src/ast/rewriter/bit_blaster/bit_blaster_tpl_def.h`). Symbolic float arithmetic and comparisons that do not model all IEEE cases return `Unknown`.
-2. **An SMT-LIB QF_BV reader** — to run standard benchmarks, whose `:status` is the answer key. The other direction exists: `smtlib::script` prints a problem, and `tests/differential_z3.rs` (ignored; needs a `z3` binary) compares answers on random formulas. Its first run found the four defects in invariants 9 and 11-13; a disagreement is a bug in one of the two solvers. See *The z3 differential* below.
+2. **An SMT-LIB QF_BV reader for standard benchmarks** — whose `:status` is the answer key. `smtlib::parse_script` reads the fragment the printer writes (`tests/integration/smtlib_round_trip.rs` holds it to being the printer's inverse), so a printed query can be solved again from its file; standard benchmarks also need `let`, the Bool connectives, `bvneg`, `sign_extend`, `rotate` and the remaining comparisons, none of which it reads yet. The other direction exists: `smtlib::script` prints a problem, and `tests/differential_z3.rs` (ignored; needs a `z3` binary) compares answers on random formulas. Its first run found the four defects in invariants 9 and 11-13; a disagreement is a bug in one of the two solvers. See *The z3 differential* below.
 3. **Word-level simplification before blasting** — Z3's `bv_rewriter.cpp` is the reference; add rules only where Fission's own queries show a cost.
 4. **Model extraction** — After `Sat`, extract concrete variable assignments from the learned model.
 

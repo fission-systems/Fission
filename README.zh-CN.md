@@ -22,11 +22,12 @@ Fission 自己的 Rust 代码完成。它唯一的界面是 `fission_cli` 命令
 脚本提供带版本的 JSON 契约;刻意不提供 GUI。
 
 <p align="center">
-  <img src="docs/assets/demo/fission-demo.gif" alt="fission_cli 处理一个小型 x86-64 Linux 示例:info、list,反编译 switch、结构体访问和循环,再以 JSON 输出同一调用" width="900" />
+  <img src="docs/assets/demo/fission-demo.gif" alt="fission_cli 处理一个小型 x86-64 Linux 示例:列出函数,与源码并排反编译一个 switch,以 JSON 契约输出同一调用,再用 verify 在模拟器中检查结果" width="900" />
 </p>
 
-当前 CLI 的真实运行画面,未经剪辑。示例的源码、构建脚本和录制脚本位于
-[`docs/assets/demo/`](docs/assets/demo/)。
+其中每条命令和每行输出都来自当前 CLI 的真实运行,由脚本捕获后用 Remotion
+制作动画,没有重新输入或编辑。示例、捕获脚本和视频源码在
+[`docs/assets/demo/`](docs/assets/demo/)(另有 [MP4](docs/assets/demo/fission-demo.mp4) 版本)。
 
 ## 安装
 
@@ -165,6 +166,48 @@ fission_cli --contract v1 decomp hello --name sum_to --json
 输出稳定的错误码列表,`fission_cli skill` 输出编译进二进制的使用指南。契约文档见
 [`docs/CLI.md`](docs/CLI.md#machine-contract---contract-v1),Schema 文件见
 [`docs/schemas/`](docs/schemas/)。
+
+### Claude Code、Codex 及其他 MCP 客户端
+
+<p align="center">
+  <img src="docs/assets/demo/fission-agent-demo.gif" alt="Claude Code 通过 fission_cli mcp 破解一个小型 x86-64 Linux crackme:列出函数,反编译 check_key,用 python3 反推校验得到密钥,再运行二进制,输出 Access granted" width="900" />
+</p>
+
+上面是一次真实的 Claude Code 会话，它只拿到二进制和这个 MCP 服务器：反编译密钥
+校验，反推出密钥，再用该密钥运行程序。回放中的提示、工具调用和结果都是捕获的
+原文；crackme 源码、会话记录和捕获脚本都在
+[`docs/assets/demo/`](docs/assets/demo/)(另有 [MP4](docs/assets/demo/fission-agent-demo.mp4) 版本)。
+
+只要 `fission_cli` 在 PATH 中，本仓库的 Claude Code 插件就会添加
+`fission-cli` 技能和一个 MCP 服务器：
+
+```text
+/plugin marketplace add fission-systems/Fission
+/plugin install fission@fission
+```
+
+MCP 服务器是 `fission_cli mcp`。它提供 `info`、`list_functions`、`decompile`、
+`xrefs` 和 `verify` 五个工具，每个工具以 `--contract v1` 运行同名命令并返回其
+envelope，因此智能体得到的答案与命令行相同。只添加服务器：
+
+```bash
+claude mcp add fission -- fission_cli mcp
+```
+
+```bash
+codex mcp add fission -- fission_cli mcp
+```
+
+其他客户端使用 `{"mcpServers": {"fission": {"command": "fission_cli",
+"args": ["mcp"]}}}`。读取 `SKILL.md` 的智能体可以从二进制安装指南，
+使其与已安装的版本一致：
+
+```bash
+mkdir -p ~/.codex/skills/fission-cli && fission_cli skill > ~/.codex/skills/fission-cli/SKILL.md
+```
+
+对其他智能体，在其 `AGENTS.md` 中写上"使用 fission_cli 之前先运行
+`fission_cli skill`"。
 
 ## 支持的格式
 

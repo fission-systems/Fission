@@ -313,10 +313,6 @@ struct ActiveRunObservers {
     first_undefined_read: Option<u64>,
     writes: Vec<(u64, u32)>,
     read_pages: BTreeMap<u64, u64>,
-    /// The function's instruction addresses, hashed: `on_block` tests one
-    /// per block.
-    instructions: fission_emulator::block_cache::PcHashSet,
-    stray: Option<u64>,
 }
 
 /// Persistent single observer installed once on [`EmulatorHarness::build`].
@@ -335,8 +331,10 @@ struct HarnessObserver {
 impl fission_emulator::observe::Observer for HarnessObserver {
     fn interest(&self) -> fission_emulator::observe::ObserveMask {
         fission_emulator::observe::ObserveMask {
+            // Not `block`: the stray-PC check it fed duplicated the
+            // emulator's own allowlist (see `run_prepared`), and a call per
+            // block cost 12% of an emulation-bound `verify`.
             mem: true,
-            block: true,
             ..fission_emulator::observe::ObserveMask::NONE
         }
     }
@@ -380,15 +378,6 @@ impl fission_emulator::observe::Observer for HarnessObserver {
                     }
                 }
             }
-        }
-    }
-
-    fn on_block(&mut self, pc: u64) {
-        let Some(run) = self.run.as_mut() else {
-            return;
-        };
-        if pc != SENTINEL_RET && !run.instructions.is_empty() && !run.instructions.contains(&pc) {
-            run.stray.get_or_insert(pc);
         }
     }
 
@@ -735,7 +724,13 @@ impl EmulatorHarness {
     pub fn build(binary_path: &Path, max_inst: Option<u64>) -> Result<Self> {
         let binary = LoadedBinary::from_file(binary_path)
             .with_context(|| format!("failed to read binary at {}", binary_path.display()))?;
+        Self::from_binary(binary, max_inst)
+    }
 
+    /// [`EmulatorHarness::build`] for a binary already in memory: an
+    /// embedder with no file path (the wasm module) loads the same image the
+    /// same way.
+    pub fn from_binary(binary: LoadedBinary, max_inst: Option<u64>) -> Result<Self> {
         let mut state = MachineState::new();
         let mut linux_image = None;
         let mut pe_image = None;
@@ -1240,8 +1235,6 @@ impl EmulatorHarness {
                 first_undefined_read: None,
                 writes: Vec::new(),
                 read_pages: BTreeMap::new(),
-                instructions: instructions_arc.iter().copied().collect(),
-                stray: None,
             });
         }
         self.emu.set_allowed_code_pcs(
@@ -1328,24 +1321,14 @@ impl EmulatorHarness {
                     return Err(err);
                 }
             };
-            // Stray-PC defence has three layers: the emulator's allowlist
-            // (`set_allowed_code_pcs`: run-loop check, covered by
-            // `allowed_code_pcs_halts_before_executing_stray_pc`, and
-            // `notify_block`, covered by
-            // `allowed_code_pcs_stops_a_chained_run_at_the_first_stray_block`),
-            // then the two checks below. The allowlist is armed by this very
-            // function from the same `instructions` set, so the two checks
-            // below can only fire if the emulator-side layers are bypassed;
-            // no test can reach them independently. They are kept as
-            // defensive redundancy, not as the primary mechanism.
-            let stray = self
-                .harness_observer()
-                .run
-                .as_ref()
-                .and_then(|run| run.stray);
-            if let Some(pc) = stray {
-                break StubbedEnd::LeftDecodedCode(pc);
-            }
+            // Stray-PC defence: the emulator's allowlist
+            // (`set_allowed_code_pcs`, checked by the run loop before every
+            // block, covered by `allowed_code_pcs_halts_before_executing_stray_pc`)
+            // halts at the first address outside the function, and the check
+            // below names it. The allowlist is armed by this very function
+            // from the same `instructions` set. (A per-block observer check
+            // used to repeat the allowlist's test; every block goes through
+            // the run loop since the JIT is gone, so it could not fire first.)
             if !instructions_arc.is_empty()
                 && self.emu.pc != SENTINEL_RET
                 && !instructions_arc.contains(&self.emu.pc)

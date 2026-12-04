@@ -1,0 +1,349 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; worker-src 'self'; connect-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self'; form-action 'none'; base-uri 'none'">
+<title>Try Fission</title>
+<meta name="description" content="Decompile a small binary and check the output against the machine code with Fission's emulator, entirely in your browser.">
+<style>
+  :root {
+    --bg: #fbfaf8;
+    --panel: #ffffff;
+    --ink: #1d1d1b;
+    --muted: #66635c;
+    --line: #dedad2;
+    --accent: #2f5d8a;
+    --code-bg: #f4f2ee;
+    --ok: #1f6b3a;
+    --ok-bg: #e3f2e7;
+    --bad: #a1261b;
+    --bad-bg: #fbe5e2;
+    --unk: #7a5a00;
+    --unk-bg: #fbf1d6;
+    --mono: ui-monospace, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
+    --sans: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #161614;
+      --panel: #1e1e1b;
+      --ink: #e8e6e1;
+      --muted: #a29e95;
+      --line: #36342f;
+      --accent: #8db7e0;
+      --code-bg: #121210;
+      --ok: #8fd6a6;
+      --ok-bg: #1d3325;
+      --bad: #f3a097;
+      --bad-bg: #3b1f1b;
+      --unk: #e6c66d;
+      --unk-bg: #352c13;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--ink);
+    font: 15px/1.5 var(--sans);
+  }
+  main { max-width: 1200px; margin: 0 auto; padding: 24px 16px 48px; }
+  h1 { font-size: 22px; margin: 0 0 4px; }
+  h2 { font-size: 15px; margin: 0 0 8px; }
+  p { margin: 0 0 8px; }
+  a { color: var(--accent); }
+  code, pre, .mono { font-family: var(--mono); font-size: 13px; }
+  .lede { color: var(--muted); max-width: 70ch; }
+  .privacy {
+    border-left: 3px solid var(--accent);
+    padding: 6px 12px;
+    margin: 12px 0 16px;
+    background: var(--panel);
+    max-width: 80ch;
+  }
+  #drop {
+    border: 2px dashed var(--line);
+    border-radius: 8px;
+    padding: 20px;
+    text-align: center;
+    background: var(--panel);
+  }
+  #drop.over { border-color: var(--accent); }
+  #drop button, #drop label.button {
+    font: inherit;
+    padding: 6px 14px;
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    background: var(--bg);
+    color: var(--ink);
+    cursor: pointer;
+  }
+  #drop button:disabled { opacity: .5; cursor: default; }
+  #file { position: absolute; width: 1px; height: 1px; opacity: 0; }
+  #status { color: var(--muted); margin: 10px 0 16px; min-height: 1.5em; }
+  #status.error { color: var(--bad); }
+  .grid {
+    display: grid;
+    grid-template-columns: minmax(220px, 300px) minmax(0, 1fr);
+    gap: 16px;
+  }
+  @media (max-width: 760px) { .grid { grid-template-columns: minmax(0, 1fr); } }
+  .panel {
+    background: var(--panel);
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    padding: 12px;
+    min-width: 0;
+  }
+  #filter {
+    width: 100%;
+    font: inherit;
+    padding: 4px 8px;
+    margin-bottom: 8px;
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    background: var(--bg);
+    color: var(--ink);
+  }
+  #functions { list-style: none; margin: 0; padding: 0; max-height: 70vh; overflow: auto; }
+  #functions li button {
+    display: flex;
+    gap: 8px;
+    width: 100%;
+    text-align: left;
+    border: 0;
+    background: none;
+    color: var(--ink);
+    padding: 3px 6px;
+    border-radius: 4px;
+    cursor: pointer;
+    font: 13px/1.4 var(--mono);
+  }
+  #functions li button:hover { background: var(--code-bg); }
+  #functions li button[aria-current="true"] { background: var(--accent); color: var(--bg); }
+  #functions .addr { color: var(--muted); flex: none; }
+  #functions li button[aria-current="true"] .addr { color: inherit; }
+  #functions .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  pre.code {
+    background: var(--code-bg);
+    border-radius: 6px;
+    padding: 12px;
+    overflow: auto;
+    max-height: 60vh;
+    margin: 0;
+    white-space: pre;
+  }
+  .verdict {
+    border-radius: 6px;
+    padding: 10px 12px;
+    margin: 12px 0 8px;
+    font-weight: 600;
+  }
+  .verdict.equivalent { background: var(--ok-bg); color: var(--ok); }
+  .verdict.diverged { background: var(--bad-bg); color: var(--bad); }
+  .verdict.unknown { background: var(--unk-bg); color: var(--unk); }
+  .verdict .sub { display: block; font-weight: 400; color: var(--ink); margin-top: 2px; }
+  table.tiers { border-collapse: collapse; width: 100%; margin: 8px 0; font-size: 14px; }
+  table.tiers th, table.tiers td {
+    text-align: left;
+    vertical-align: top;
+    border-top: 1px solid var(--line);
+    padding: 6px 8px 6px 0;
+  }
+  table.tiers th { font-weight: 600; white-space: nowrap; }
+  .note { color: var(--muted); font-size: 13px; max-width: 80ch; }
+  .note.centered { margin: 0 auto; }
+  details { margin-top: 8px; }
+  summary { cursor: pointer; color: var(--muted); font-size: 13px; }
+  .row { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; justify-content: space-between; }
+  .muted { color: var(--muted); }
+  h3 { font-size: 13px; margin: 12px 0 6px; font-weight: 600; }
+  #emu { margin-top: 20px; border-top: 1px solid var(--line); padding-top: 12px; }
+  button.action, .controls button, #bp-add {
+    font: inherit;
+    font-size: 13px;
+    padding: 4px 10px;
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    background: var(--bg);
+    color: var(--ink);
+    cursor: pointer;
+  }
+  .controls button:disabled { opacity: .5; cursor: default; }
+  .controls { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 8px 0; }
+  .controls input, #mem-address {
+    font-size: 13px;
+    padding: 3px 6px;
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    background: var(--bg);
+    color: var(--ink);
+    width: 12em;
+  }
+  .stop { font-size: 14px; margin: 6px 0; min-height: 1.5em; }
+  .stop.limit { color: var(--unk); }
+  .stop.error { color: var(--bad); }
+  .emu-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 16px; }
+  @media (max-width: 760px) { .emu-grid { grid-template-columns: minmax(0, 1fr); } }
+  pre.code.small { font-size: 12px; max-height: 16em; }
+  .regs {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));
+    gap: 2px 12px;
+    max-height: 24em;
+    overflow: auto;
+    font: 12px/1.6 var(--mono);
+  }
+  .regs label { display: flex; gap: 6px; align-items: center; }
+  .regs label span { width: 5em; color: var(--muted); text-align: right; flex: none; }
+  .regs input {
+    font: inherit;
+    width: 100%;
+    min-width: 0;
+    border: 1px solid transparent;
+    border-radius: 4px;
+    background: none;
+    color: var(--ink);
+    padding: 0 4px;
+  }
+  .regs input:focus { border-color: var(--line); background: var(--bg); }
+  .regs label.changed span, .regs label.changed input { color: var(--accent); font-weight: 600; }
+  footer { margin-top: 32px; color: var(--muted); font-size: 13px; max-width: 80ch; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Try Fission in your browser</h1>
+  <p class="lede">
+    Fission is a decompiler. Drop a small x86 or x86-64 ELF or PE file here.
+    You get its function list and the decompiled C for the function you pick.
+    You also get <code>fission_cli verify</code>'s verdict for that function: it decompiles
+    the function again, as the command does, runs the original machine code and the
+    decompiled code side by side in Fission's emulator, and compares what they return. You can then step through the function yourself,
+    forwards and backwards, in the same emulator.
+  </p>
+  <p class="privacy">
+    <strong>Your file never leaves this browser tab.</strong> Fission runs here as
+    WebAssembly. The page uploads nothing and has no server behind it. Your file is
+    never executed natively: only Fission's own p-code emulator runs it, inside the module.
+  </p>
+
+  <div id="drop">
+    <p>Drop a binary here, or
+      <label class="button" for="file">choose a file</label>
+      <input id="file" type="file">
+      or <button id="sample" type="button" disabled>use the sample</button>
+    </p>
+    <p class="note centered">
+      The sample is <a href="https://github.com/fission-systems/Fission/blob/main/crates/fission-dir/testdata/ground_truth_fixture.c">ground_truth_fixture.c</a>,
+      the test program <code>verify</code> is checked against, built for x86-64.
+    </p>
+  </div>
+  <p id="status" role="status" aria-live="polite">Loading the Fission module…</p>
+
+  <div class="grid" id="workspace" hidden>
+    <section class="panel" aria-labelledby="functions-heading">
+      <div class="row">
+        <h2 id="functions-heading">Functions</h2>
+        <span class="muted mono" id="function-count"></span>
+      </div>
+      <input id="filter" type="search" placeholder="Filter by name or address" aria-label="Filter functions">
+      <ul id="functions"></ul>
+    </section>
+
+    <section class="panel" aria-labelledby="function-heading">
+      <div class="row">
+        <h2 id="function-heading">Pick a function</h2>
+        <span class="muted mono" id="decomp-time"></span>
+      </div>
+      <pre class="code" id="code" hidden></pre>
+
+      <div id="verify" hidden>
+        <div id="verdict" class="verdict"></div>
+        <table class="tiers">
+          <tbody id="tier-rows"></tbody>
+        </table>
+        <p class="note">
+          <strong>"Equivalent on N runs" is evidence, not proof.</strong>
+          It means that on N inputs, drawn from a fixed seed, the decompiled code and the original
+          machine code returned the same result in the emulator. Runs that hit a limit of the
+          harness are not counted, and the table says how many there were. Only the symbolic tier
+          proves anything, and only under the assumptions it lists. When a tier says
+          <em>diverged</em>, <em>unsupported</em> or <em>inconclusive</em>, that is shown as it is.
+        </p>
+        <p class="note">
+          <code>verify</code> checks its own decompilation of the function, made the way the
+          command makes it (without whole-program function discovery). It is usually the
+          text shown above, but it can differ, for example in the names of callees.
+        </p>
+        <p class="note">Reproduce on your machine: <code id="command"></code></p>
+        <details>
+          <summary>Full <code>verify --json</code> payload</summary>
+          <pre class="code" id="raw"></pre>
+        </details>
+      </div>
+
+      <div id="emu" hidden>
+        <div class="row">
+          <h2>Emulator</h2>
+          <button id="emu-start" type="button" class="action">Run this function in the emulator</button>
+        </div>
+        <p class="note">
+          Fission's p-code emulator loads the binary, then starts at this function with a return
+          address pushed that points back at the program's entry. Arguments are whatever the
+          registers and memory hold when the program starts. Edit a register below to set one.
+          Each run is capped at 1,000,000 instructions.
+        </p>
+        <div id="emu-session" hidden>
+          <div class="controls">
+            <button type="button" data-emu="emu.reverse_step">◀ Step back</button>
+            <button type="button" data-emu="emu.step">Step ▶</button>
+            <button type="button" data-emu="emu.step_over">Step over</button>
+            <button type="button" data-emu="return">Run to return</button>
+            <button type="button" data-emu="emu.continue">Continue</button>
+            <span class="bp">
+              <input id="bp-address" class="mono" placeholder="0x… breakpoint" aria-label="Breakpoint address">
+              <button type="button" id="bp-add">Set</button>
+            </span>
+          </div>
+          <div id="emu-stop" class="stop"></div>
+          <div class="emu-grid">
+            <div>
+              <h3>At the program counter <span class="muted">(static disassembly)</span></h3>
+              <pre class="code small" id="emu-disasm"></pre>
+              <h3>Memory
+                <input id="mem-address" class="mono" aria-label="Memory address" size="18">
+                <span class="muted">64 bytes</span>
+              </h3>
+              <pre class="code small" id="emu-memory"></pre>
+            </div>
+            <div>
+              <h3>Registers <span class="muted">(changed since the last stop are marked)</span></h3>
+              <div id="emu-regs" class="regs"></div>
+            </div>
+          </div>
+          <h3>Events <span class="muted">(as the session raised them)</span></h3>
+          <pre class="code small" id="emu-events"></pre>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <details>
+    <summary>Module log</summary>
+    <pre class="code" id="log"></pre>
+  </details>
+
+  <footer>
+    This page is a demo of the <a href="https://github.com/fission-systems/Fission/tree/main/crates/fission-wasm">fission-wasm</a>
+    library. Fission itself is a command-line tool and has no GUI. Every answer above is
+    the JSON payload that <code>fission_cli … --json</code> prints for the same request,
+    built by the same code. This build contains the x86 processor files only.
+    Source: <a href="https://github.com/fission-systems/Fission">github.com/fission-systems/Fission</a> (Apache-2.0).
+  </footer>
+</main>
+<script type="module" src="app.js"></script>
+</body>
+</html>

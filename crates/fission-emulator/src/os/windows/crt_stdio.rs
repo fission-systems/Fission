@@ -633,9 +633,7 @@ pub fn fopen(emu: &mut Emulator, globals: &CrtGlobals) -> Result<()> {
     let mode = read_c_string(emu, mode_pointer, 16);
 
     let writing = mode.contains(['w', 'a', '+']);
-    let known = emu.vfs.path_seeds.contains_key(&path)
-        || emu.vfs.host_aliases.contains_key(&path)
-        || std::path::Path::new(&path).is_file();
+    let known = emu.vfs.path_known(&path);
     if !known && !writing {
         tracing::debug!("fopen({path}, {mode}) -> no such file");
         set_errno(emu, globals, 2)?; // ENOENT

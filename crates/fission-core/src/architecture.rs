@@ -10,10 +10,11 @@ use crate::constants::binary_format::{
     MACHO_CPU_TYPE_MC88000, MACHO_CPU_TYPE_POWERPC, MACHO_CPU_TYPE_POWERPC64, MACHO_CPU_TYPE_SPARC,
     MACHO_CPU_TYPE_X86, MACHO_CPU_TYPE_X86_64,
 };
+use crate::core::resource_fs as fs;
+use crate::core::resources::{GhidraData, ResourceFile};
 use crate::core_constants::{ELFCLASS32, ELFCLASS64, ELFDATA2LSB, ELFDATA2MSB};
 use rkyv::{Archive, Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
-use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use thiserror::Error;
@@ -239,59 +240,93 @@ fn opinion_cache_path() -> Option<PathBuf> {
             .map(|r| r.join("target").join("fission-core"))
     })?;
     let _ = fs::create_dir_all(&cache_dir);
-    Some(cache_dir.join("opinion_cache.json"))
+    Some(cache_dir.join("opinion_cache.v2.json"))
+}
+
+/// The files an [`OpinionDatabase`] was parsed from, with each one's size and
+/// modification time. A cache is reused only for exactly the same files: a
+/// cache written from another tree, or from an incomplete one, would
+/// otherwise outlive it and decide every later load.
+#[derive(Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+struct OpinionSources(Vec<(String, u64, u128)>);
+
+impl OpinionSources {
+    /// A file on disk is identified by its size and modification time; an
+    /// embedded or verified one by its size and a digest of its bytes, since
+    /// another binary can embed a different file under the same name.
+    fn of(files: &[ResourceFile]) -> Self {
+        fn by_content(file: &ResourceFile, bytes: &[u8]) -> (String, u64, u128) {
+            let digest = fission_util::sha256::sha256(bytes);
+            let mut head = [0u8; 16];
+            head.copy_from_slice(&digest[..16]);
+            (
+                file.describe(),
+                bytes.len() as u64,
+                u128::from_be_bytes(head),
+            )
+        }
+        let mut entries: Vec<(String, u64, u128)> = files
+            .iter()
+            .map(|file| match file {
+                ResourceFile::File(path) => {
+                    let len = fs::file_len(path).unwrap_or(0);
+                    let modified = fs::modified(path)
+                        .ok()
+                        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                        .map_or(0, |d| d.as_nanos());
+                    (path.display().to_string(), len, modified)
+                }
+                ResourceFile::Embedded { bytes, .. } => by_content(file, bytes),
+                ResourceFile::Verified { bytes, .. } => by_content(file, bytes),
+            })
+            .collect();
+        entries.sort();
+        Self(entries)
+    }
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct OpinionCache {
+    sources: OpinionSources,
+    db: OpinionDatabase,
 }
 
 impl OpinionDatabase {
     fn load() -> Result<Self, String> {
-        let cache_path = opinion_cache_path();
-        let opinion_paths = collect_files_with_extension(&ghidra_data_root(), "opinion");
+        let ghidra = GhidraData::resolve();
+        let opinion_files = ghidra.files_with_extension("opinion");
         let ldefs_paths =
             collect_files_with_extension(&sleigh_specs_root().join("languages"), "ldefs");
+        Self::load_from(
+            &ghidra.describe(),
+            opinion_files,
+            ldefs_paths,
+            opinion_cache_path(),
+        )
+    }
 
-        if let Some(ref cache_p) = cache_path {
-            if cache_p.exists() {
-                if let Ok(cache_metadata) = fs::metadata(cache_p) {
-                    if let Ok(cache_time) = cache_metadata.modified() {
-                        let mut cache_valid = true;
+    fn load_from(
+        ghidra_source: &str,
+        opinion_files: Vec<ResourceFile>,
+        ldefs_paths: Vec<PathBuf>,
+        cache_path: Option<PathBuf>,
+    ) -> Result<Self, String> {
+        let sources = OpinionSources::of(
+            &opinion_files
+                .iter()
+                .cloned()
+                .chain(ldefs_paths.iter().cloned().map(ResourceFile::File))
+                .collect::<Vec<_>>(),
+        );
 
-                        // Check if any opinion file is newer than cache
-                        for p in &opinion_paths {
-                            if let Ok(m) = fs::metadata(p) {
-                                if let Ok(t) = m.modified() {
-                                    if t > cache_time {
-                                        cache_valid = false;
-                                        break;
-                                    }
-                                }
-                            }
-                        }
-
-                        // Check if any ldefs file is newer than cache
-                        if cache_valid {
-                            for p in &ldefs_paths {
-                                if let Ok(m) = fs::metadata(p) {
-                                    if let Ok(t) = m.modified() {
-                                        if t > cache_time {
-                                            cache_valid = false;
-                                            break;
-                                        }
-                                    }
-                                }
-                            }
-                        }
-
-                        if cache_valid {
-                            if let Ok(content) = fs::read_to_string(cache_p) {
-                                if let Ok(db) = serde_json::from_str::<Self>(&content) {
-                                    tracing::info!("Loaded OpinionDatabase from cache");
-                                    return Ok(db);
-                                }
-                            }
-                        }
-                    }
-                }
-            }
+        if let Some(cache) = cache_path
+            .as_ref()
+            .and_then(|p| fs::read_to_string(p).ok())
+            .and_then(|content| serde_json::from_str::<OpinionCache>(&content).ok())
+            && cache.sources == sources
+        {
+            tracing::info!("Loaded OpinionDatabase from cache");
+            return Ok(cache.db);
         }
 
         let mut db = Self {
@@ -299,8 +334,8 @@ impl OpinionDatabase {
             languages: Vec::new(),
         };
 
-        for path in opinion_paths {
-            db.parse_opinion_file(&path)?;
+        for file in &opinion_files {
+            db.parse_opinion_file(file)?;
         }
         for path in ldefs_paths {
             db.parse_ldefs_file(&path)?;
@@ -309,14 +344,23 @@ impl OpinionDatabase {
         if db.languages.is_empty() {
             return Err("no Ghidra language definitions were loaded".to_string());
         }
+        // Without opinions no loader format maps to a language, and every
+        // binary would be reported as an unsupported machine.
+        if db.opinions.is_empty() {
+            return Err(format!(
+                "no Ghidra opinion files were loaded from {ghidra_source}"
+            ));
+        }
 
         if let Some(ref cache_p) = cache_path {
-            if let Ok(serialized) = serde_json::to_string(&db) {
+            let cache = OpinionCache { sources, db };
+            if let Ok(serialized) = serde_json::to_string(&cache) {
                 let _ = crate::core::config_store::write_file_atomically(
                     cache_p,
                     serialized.as_bytes(),
                 );
             }
+            return Ok(cache.db);
         }
 
         Ok(db)
@@ -500,9 +544,10 @@ impl OpinionDatabase {
             .collect()
     }
 
-    fn parse_opinion_file(&mut self, path: &Path) -> Result<(), String> {
-        let contents = fs::read_to_string(path)
-            .map_err(|err| format!("read opinion {}: {err}", path.display()))?;
+    fn parse_opinion_file(&mut self, file: &ResourceFile) -> Result<(), String> {
+        let contents = file
+            .read_to_string()
+            .map_err(|err| format!("read opinion {}: {err}", file.describe()))?;
         let mut stack = vec![OpinionQuery::default()];
         for tag in scan_xml_tags(&contents) {
             if tag.name != "constraint" {
@@ -1026,10 +1071,6 @@ fn macho_primary_key(cputype: i32, cpusubtype: i32) -> String {
     }
 }
 
-fn ghidra_data_root() -> PathBuf {
-    crate::core::resource_roots::find_ghidra_data_root()
-}
-
 fn sleigh_specs_root() -> PathBuf {
     crate::core::resource_roots::find_sleigh_specs_root()
 }
@@ -1087,10 +1128,11 @@ pub fn known_language_ids() -> Result<HashSet<String>, String> {
         .into_iter()
         .filter(|e| e.runtime_status == "executable_candidate")
         .filter(|e| {
-            compiled_root
-                .join(&e.processor)
-                .join(format!("{}.sla", e.entry_id))
-                .is_file()
+            fs::is_file(
+                compiled_root
+                    .join(&e.processor)
+                    .join(format!("{}.sla", e.entry_id)),
+            )
         })
         .flat_map(|e| e.language_ids)
         .collect())
@@ -1103,12 +1145,11 @@ fn collect_files_with_extension(root: &Path, extension: &str) -> Vec<PathBuf> {
         let Ok(entries) = fs::read_dir(&path) else {
             continue;
         };
-        for entry in entries.flatten() {
-            let path = entry.path();
+        for path in entries {
             if is_hidden_or_appledouble_file(&path) {
                 continue;
             }
-            if path.is_dir() {
+            if fs::is_dir(&path) {
                 stack.push(path);
             } else if path
                 .extension()
@@ -1214,6 +1255,72 @@ mod tests {
         // checked-in compiled .sla for it -- see gdt_extract_structs.py's
         // sibling investigation this session for the same Toy exclusion)
         assert!(!known.iter().any(|id| id.starts_with("Toy")));
+    }
+
+    /// The opinion cache belongs to the files it was parsed from. A copied
+    /// binary that finds no Ghidra data must not be served a cache another
+    /// tree wrote, and a run over an incomplete tree must not write one that
+    /// every later run then trusts.
+    #[test]
+    fn the_opinion_cache_is_used_only_for_the_files_it_was_built_from() {
+        let opinions = GhidraData::Embedded.files_with_extension("opinion");
+        let ldefs = collect_files_with_extension(&sleigh_specs_root().join("languages"), "ldefs");
+        assert!(!opinions.is_empty() && !ldefs.is_empty());
+        let scratch = fission_util::tempdir::tempdir().expect("tempdir");
+        let embedded = GhidraData::Embedded.describe();
+        let empty = scratch.path().join("no-ghidra-data").display().to_string();
+
+        // A cache from the complete tree is not reused when the opinion files
+        // are gone.
+        let shared = scratch.path().join("shared.json");
+        let complete = OpinionDatabase::load_from(
+            &embedded,
+            opinions.clone(),
+            ldefs.clone(),
+            Some(shared.clone()),
+        )
+        .expect("complete tree");
+        assert!(!complete.opinions.is_empty());
+        assert!(shared.is_file(), "the complete tree is cached");
+        let without = OpinionDatabase::load_from(&empty, Vec::new(), ldefs.clone(), Some(shared));
+        let err = without.expect_err("no opinion files, so no database");
+        assert!(err.contains("no Ghidra opinion files"), "{err}");
+
+        // An incomplete tree writes no cache, so the complete one that follows
+        // parses its own files.
+        let fresh = scratch.path().join("fresh.json");
+        assert!(
+            OpinionDatabase::load_from(&empty, Vec::new(), ldefs.clone(), Some(fresh.clone()))
+                .is_err()
+        );
+        assert!(!fresh.exists(), "an incomplete tree must not be cached");
+        let after = OpinionDatabase::load_from(&embedded, opinions, ldefs, Some(fresh))
+            .expect("complete tree");
+        assert_eq!(after.opinions.len(), complete.opinions.len());
+    }
+
+    /// Embedded opinion files are keyed by their bytes, not only their name:
+    /// a binary that embeds a changed file under the same path must not be
+    /// served the cache an older binary wrote.
+    #[test]
+    fn an_embedded_opinion_file_is_keyed_by_its_contents() {
+        let a = ResourceFile::Embedded {
+            path: "ghidra-data/x.opinion",
+            bytes: b"<opinions/>",
+        };
+        let b = ResourceFile::Embedded {
+            path: "ghidra-data/x.opinion",
+            bytes: b"<opinionz/>",
+        };
+        let same = ResourceFile::Embedded {
+            path: "ghidra-data/x.opinion",
+            bytes: b"<opinions/>",
+        };
+        assert_ne!(
+            OpinionSources::of(std::slice::from_ref(&a)),
+            OpinionSources::of(&[b])
+        );
+        assert_eq!(OpinionSources::of(&[a]), OpinionSources::of(&[same]));
     }
 
     #[test]

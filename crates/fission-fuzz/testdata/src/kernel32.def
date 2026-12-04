@@ -1,0 +1,7 @@
+; The three kernel32 functions planted.c imports on Windows. build.sh makes
+; an import library from this with llvm-dlltool; no Windows SDK is needed.
+LIBRARY kernel32.dll
+EXPORTS
+GetStdHandle
+ReadFile
+ExitProcess

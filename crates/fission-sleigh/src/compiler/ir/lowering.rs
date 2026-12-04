@@ -1,5 +1,4 @@
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs;
 use std::path::Path;
 
 use anyhow::{anyhow, Context, Result};
@@ -116,11 +115,11 @@ fn infer_default_context_from_pspec(
     let pspec_path = processor_spec
         .map(Path::to_path_buf)
         .unwrap_or_else(|| entry_spec.with_extension("pspec"));
-    if !pspec_path.exists() {
+    if !fission_core::resource_fs::exists(&pspec_path) {
         return Ok(PackedContextOverride::default());
     }
 
-    let content = fs::read_to_string(&pspec_path)
+    let content = fission_core::resource_fs::read_to_string(&pspec_path)
         .with_context(|| format!("read pspec {}", pspec_path.display()))?;
     let mut default_context = ContextWords::ZERO;
     let mut default_context_known_mask = ContextWords::ZERO;

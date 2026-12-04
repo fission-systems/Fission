@@ -4134,3 +4134,288 @@ fn preview_unobserved_calls_on_every_path_make_a_void_join() {
     assert!(!code.contains("return rax"), "{code}");
     assert!(!code.contains("rax;"), "{code}");
 }
+
+/// `slot = canary; r = first(); eax = 0; if (r == 0) eax = second();
+/// <guard>; return eax`.
+///
+/// The `xor eax, eax` dominates the return and a call writes `eax` on one
+/// path to it; the canary copied through `rax` earlier in the block offers
+/// the `xor` that copy's name; the join is a guard block, not the return, so the return
+/// cannot be duplicated into each predecessor. With `reset_after_second`
+/// the call's result is overwritten before the join and only plain writes
+/// reach it.
+fn call_result_join_with_dominating_write(reset_after_second: bool) -> String {
+    let base = 0x1400_1000_u64;
+    let eax = reg(0x00, 4);
+    let rax = reg(0x00, 8);
+    let edx = reg(0x10, 4);
+    let rsp = reg(0x20, 8);
+    let zf = reg(0x206, 1);
+    let taken = uniq(0x100, 1);
+    let guard_value = uniq(0x200, 8);
+    let guard_cond = uniq(0x210, 1);
+    let ret_target = uniq(0x300, 8);
+    let ram = |address: u64| Varnode {
+        space_id: 1,
+        offset: address,
+        size: 8,
+        is_constant: false,
+        constant_val: 0,
+    };
+    let op = |seq_num: u32,
+              opcode: PcodeOpcode,
+              address: u64,
+              output: Option<Varnode>,
+              inputs: Vec<Varnode>| PcodeOp {
+        seq_num,
+        opcode,
+        address,
+        output,
+        inputs,
+        asm_mnemonic: None,
+    };
+    let call = |seq_num: u32, address: u64, target: u64| {
+        op(
+            seq_num,
+            PcodeOpcode::Call,
+            address,
+            None,
+            vec![cst(target as i64, 8)],
+        )
+    };
+    let mut second_path = vec![call(7, base + 0x10, 0x1400_7100)];
+    if reset_after_second {
+        second_path.push(op(
+            8,
+            PcodeOpcode::Copy,
+            base + 0x15,
+            Some(eax.clone()),
+            vec![cst(5, 4)],
+        ));
+        second_path.push(op(
+            9,
+            PcodeOpcode::IntZExt,
+            base + 0x15,
+            Some(rax.clone()),
+            vec![eax.clone()],
+        ));
+    }
+    let block =
+        |index: u32, offset: u64, successors: Vec<u32>, ops: Vec<PcodeOp>| PcodeBasicBlock {
+            index,
+            start_address: base + offset,
+            successors,
+            ops,
+        };
+    let func = PcodeFunction {
+        blocks: vec![
+            block(
+                0,
+                0,
+                vec![1, 2],
+                vec![
+                    // `mov rax, [canary]; mov [slot], rax`: an earlier value
+                    // of the same register, written in the same block.
+                    op(
+                        18,
+                        PcodeOpcode::Load,
+                        base,
+                        Some(rax.clone()),
+                        vec![cst(0, 8), cst(0x1400_1808, 8)],
+                    ),
+                    op(
+                        19,
+                        PcodeOpcode::Store,
+                        base,
+                        None,
+                        vec![cst(0, 8), cst(0x1400_1810, 8), rax.clone()],
+                    ),
+                    call(0, base, 0x1400_7000),
+                    op(
+                        1,
+                        PcodeOpcode::Copy,
+                        base + 5,
+                        Some(edx.clone()),
+                        vec![eax.clone()],
+                    ),
+                    op(
+                        2,
+                        PcodeOpcode::IntXor,
+                        base + 7,
+                        Some(eax.clone()),
+                        vec![eax.clone(), eax.clone()],
+                    ),
+                    op(
+                        3,
+                        PcodeOpcode::IntZExt,
+                        base + 7,
+                        Some(rax.clone()),
+                        vec![eax.clone()],
+                    ),
+                    op(
+                        4,
+                        PcodeOpcode::IntEqual,
+                        base + 9,
+                        Some(zf.clone()),
+                        vec![edx.clone(), cst(0, 4)],
+                    ),
+                    op(
+                        5,
+                        PcodeOpcode::BoolNegate,
+                        base + 0xb,
+                        Some(taken.clone()),
+                        vec![zf],
+                    ),
+                    op(
+                        6,
+                        PcodeOpcode::CBranch,
+                        base + 0xb,
+                        None,
+                        vec![ram(base + 0x20), taken],
+                    ),
+                ],
+            ),
+            block(1, 0x10, vec![2], second_path),
+            block(
+                2,
+                0x20,
+                vec![3, 4],
+                vec![
+                    op(
+                        10,
+                        PcodeOpcode::Load,
+                        base + 0x20,
+                        Some(guard_value.clone()),
+                        vec![cst(0, 8), cst(0x1400_1800, 8)],
+                    ),
+                    op(
+                        11,
+                        PcodeOpcode::IntNotEqual,
+                        base + 0x24,
+                        Some(guard_cond.clone()),
+                        vec![guard_value, cst(0, 8)],
+                    ),
+                    op(
+                        12,
+                        PcodeOpcode::CBranch,
+                        base + 0x24,
+                        None,
+                        vec![ram(base + 0x40), guard_cond],
+                    ),
+                ],
+            ),
+            block(
+                3,
+                0x30,
+                vec![],
+                vec![
+                    op(
+                        13,
+                        PcodeOpcode::Load,
+                        base + 0x30,
+                        Some(ret_target.clone()),
+                        vec![cst(0, 8), rsp.clone()],
+                    ),
+                    op(
+                        14,
+                        PcodeOpcode::Return,
+                        base + 0x30,
+                        None,
+                        vec![cst(0, 8), ret_target.clone()],
+                    ),
+                ],
+            ),
+            block(
+                4,
+                0x40,
+                vec![],
+                vec![
+                    call(15, base + 0x40, 0x1400_7200),
+                    op(
+                        16,
+                        PcodeOpcode::Load,
+                        base + 0x45,
+                        Some(ret_target.clone()),
+                        vec![cst(0, 8), rsp],
+                    ),
+                    op(
+                        17,
+                        PcodeOpcode::Return,
+                        base + 0x45,
+                        None,
+                        vec![cst(0, 8), ret_target],
+                    ),
+                ],
+            ),
+        ],
+    };
+    let mut context = PreviewTypeContext::default();
+    for (address, symbol) in [
+        (0x1400_7000, "first"),
+        (0x1400_7100, "second"),
+        (0x1400_7200, "fail"),
+    ] {
+        context.call_target_refs.insert(
+            address,
+            CallTargetRef {
+                address: Some(address),
+                symbol: symbol.to_string(),
+                provenance: CallTargetProvenance::Direct,
+                edge_kind: CallEdgeKind::Direct,
+                confidence: 100,
+            },
+        );
+    }
+    render_mlil_preview_with_context(
+        &func,
+        "call_result_join",
+        base,
+        &preview_options(),
+        Some(&context),
+    )
+    .expect("preview render")
+}
+
+/// The statements that assign `name`, one per line of `code`.
+fn assignments_to<'c>(code: &'c str, name: &str) -> Vec<&'c str> {
+    let prefix = format!("{name} = ");
+    code.lines()
+        .map(str::trim)
+        .filter(|line| line.starts_with(&prefix))
+        .collect()
+}
+
+#[test]
+fn a_call_result_joining_a_dominating_write_reaches_the_return() {
+    let code = call_result_join_with_dominating_write(false);
+    // On the path through `second`, its result is what the function returns.
+    let returned = code
+        .lines()
+        .map(str::trim)
+        .filter_map(|line| line.strip_prefix("return ")?.strip_suffix(';'))
+        .find(|value| !value.is_empty())
+        .unwrap_or_else(|| panic!("no value is returned:\n{code}"));
+    assert!(
+        assignments_to(&code, returned)
+            .iter()
+            .any(|line| line.contains("second(")),
+        "`{returned}` is returned but never takes `second`'s result:\n{code}"
+    );
+}
+
+#[test]
+fn a_call_result_overwritten_before_the_join_does_not_reach_the_return() {
+    let code = call_result_join_with_dominating_write(true);
+    let returned = code
+        .lines()
+        .map(str::trim)
+        .filter_map(|line| line.strip_prefix("return ")?.strip_suffix(';'))
+        .find(|value| !value.is_empty())
+        .unwrap_or_else(|| panic!("no value is returned:\n{code}"));
+    assert!(
+        !assignments_to(&code, returned)
+            .iter()
+            .any(|line| line.contains("second(")),
+        "`second`'s result is overwritten before the join:\n{code}"
+    );
+}
