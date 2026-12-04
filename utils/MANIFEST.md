@@ -1,6 +1,6 @@
 # `utils/` manifest
 
-**Last verified:** 2026-08-19
+**Last verified:** 2026-12-04
 
 The [`utils/`](../utils/) tree holds **checked-in data and specs** used by builds, tests, and tooling. It is not a dumping ground for one-off binaries (see [`docs/MALWARE_SAMPLE_POLICY.md`](../docs/MALWARE_SAMPLE_POLICY.md)).
 
@@ -15,12 +15,14 @@ That split is what makes this tree committable at all — 156M tracked instead o
 ## Release packaging
 
 - **SemVer releases** (`cd.yml`): platform archives embed `utils/`. Nothing is published separately -- the tree reaches consumers through the clone or through the archive.
-- **CI**: [`.github/actions/setup-utils`](../.github/actions/setup-utils) downloads nothing. It verifies the checkout — slaspec, `.fpk`, and DIE `.sg` counts, one per pipeline area, so a partially-missing tree fails loudly instead of degrading one capability in silence.
+- **CI**: [`.github/actions/setup-utils`](../.github/actions/setup-utils) downloads nothing but the pinned FID archive. It verifies the checkout (the `.slaspec` count in `crates/fission-sleigh/specs` and the packed DIE corpus), so a partially-missing tree fails loudly instead of degrading one capability in silence.
 - Policy detail: [`docs/CI_RELEASE_GATES.md`](../docs/CI_RELEASE_GATES.md) § Resource bundle.
 
 ## Moved into the binary
 
 Type libraries (`typeinfo/`, 8.6M), ordinal tables (`ordinals/`, 5.4M), the packed Detect It Easy corpus (`die/`, 0.13M) and the function-start patterns (`patterns/`, 0.2M: Ghidra's per-processor pattern XML and the MSVC x64 CRT table) live in [`crates/fission-resources/data/signatures/`](../crates/fission-resources/data/signatures/) and are compiled into `fission_cli` ([ADR 0022](../docs/adr/0022-one-binary-embedded-resources.md)). A bundle on disk (`--resource-root`, an installed bundle) that carries one of these files still takes precedence; otherwise the embedded copy is used.
+
+The SLEIGH spec source (`sleigh-specs/`, 29M with its compiled `.sla`) moved to [`crates/fission-sleigh/specs/`](../crates/fission-sleigh/specs/) and is compiled in as well, about 1.2M zstd. The 12M of compiled `.sla` left the repository: Fission's own SLEIGH compiler builds each language from the source on first use and checks it against the element-stream digests pinned in [`compiled.sha256`](../crates/fission-sleigh/specs/compiled.sha256), which it reproduced byte for byte first. Release bundles no longer ship `sleigh-specs/`; a bundle that still has one (`--resource-root`, an older install) takes precedence.
 
 ## Installed, not committed
 
@@ -30,7 +32,6 @@ The 228 FID packs (65M) are not in this repository. They live in [`fission-syste
 
 | Path | Size | Role |
 |------|------|------|
-| [`sleigh-specs/`](./sleigh-specs/) | 26M | Sleigh processor specs (146 `.slaspec`) consumed by [`crates/fission-sleigh`](../crates/fission-sleigh). Not packed — the compiler reads them as text. |
 | [`ghidra-data/`](./ghidra-data/) | 1.2M | Ghidra-derived opinion files and `.exports` lists (see [`NOTICE`](./ghidra-data/NOTICE)). Provenance: [`THIRD_PARTY.md`](../THIRD_PARTY.md). |
 | `source/` | 491M | **Gitignored.** Raw upstream inputs (FIDB Java dumps, GDT archives, Ghidra exports) kept only to rebuild the packed artifacts above. |
 

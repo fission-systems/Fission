@@ -48,43 +48,52 @@ fn low_bit_mode_name(binary: &LoadedBinary) -> &'static str {
     }
 }
 
-pub(super) fn print_function_list(
+/// The `list --json` payload: one entry per function, in address order.
+pub(crate) fn function_list_value(
     binary: &LoadedBinary,
-    json: bool,
     include_nonuser_functions: bool,
-) -> io::Result<()> {
+) -> serde_json::Value {
     let functions = if include_nonuser_functions {
         discovered_functions_sorted(binary)
     } else {
         canonical_functions_sorted(binary)
     };
+    let funcs: Vec<serde_json::Value> = functions
+        .iter()
+        .map(|f| {
+            let mut entry = serde_json::json!({
+                "address": format!("0x{:x}", f.address),
+                "name": f.display_name(),
+                "name_is_generic": f.name_is_generic(),
+                "size": f.size,
+                "is_import": f.is_import,
+                "is_export": f.is_export,
+                "origin": f.origin,
+                "kind": f.kind,
+                "source_section": f.source_section,
+                "external_library": f.external_library,
+                "is_thunk_like": f.is_thunk_like,
+                "thunk_target": f.thunk_target.map(|target| format!("0x{target:x}")),
+            });
+            // Only a function in the architecture's alternate code mode
+            // says so, so listings of everything else are unchanged.
+            if binary.runs_in_low_bit_mode(f.address) {
+                entry["isa_mode"] = serde_json::json!(low_bit_mode_name(binary));
+            }
+            entry
+        })
+        .collect();
+    serde_json::Value::Array(funcs)
+}
+
+pub(super) fn print_function_list(
+    binary: &LoadedBinary,
+    json: bool,
+    include_nonuser_functions: bool,
+) -> io::Result<()> {
     let mut stdout = io::stdout().lock();
     if json {
-        let funcs: Vec<serde_json::Value> = functions
-            .iter()
-            .map(|f| {
-                let mut entry = serde_json::json!({
-                    "address": format!("0x{:x}", f.address),
-                    "name": f.display_name(),
-                    "name_is_generic": f.name_is_generic(),
-                    "size": f.size,
-                    "is_import": f.is_import,
-                    "is_export": f.is_export,
-                    "origin": f.origin,
-                    "kind": f.kind,
-                    "source_section": f.source_section,
-                    "external_library": f.external_library,
-                    "is_thunk_like": f.is_thunk_like,
-                    "thunk_target": f.thunk_target.map(|target| format!("0x{target:x}")),
-                });
-                // Only a function in the architecture's alternate code mode
-                // says so, so listings of everything else are unchanged.
-                if binary.runs_in_low_bit_mode(f.address) {
-                    entry["isa_mode"] = serde_json::json!(low_bit_mode_name(binary));
-                }
-                entry
-            })
-            .collect();
+        let funcs = function_list_value(binary, include_nonuser_functions);
         writeln!(
             stdout,
             "{}",
@@ -94,6 +103,11 @@ pub(super) fn print_function_list(
             ))?
         )?;
     } else {
+        let functions = if include_nonuser_functions {
+            discovered_functions_sorted(binary)
+        } else {
+            canonical_functions_sorted(binary)
+        };
         writeln!(stdout, "Functions ({}):", functions.len())?;
         writeln!(stdout, "{:>18}  {:>8}  Name", "Address", "Size")?;
         writeln!(stdout, "{:─<60}", "")?;

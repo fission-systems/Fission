@@ -870,7 +870,7 @@ in the tree. Neither subsumes the other — they operate on different IR shapes.
     against `utils/` for anything not yet mirrored (also confirmed
     `.pspec`/`.cspec`/`.ldefs`/`.opinion`/`.slaspec` counts match
     exactly; `.dwarf` was the only gap). Copied all 19 files (~76K)
-    into `utils/sleigh-specs/languages/<Arch>/`, matching the existing
+    into `crates/fission-sleigh/specs/languages/<Arch>/`, matching the existing
     per-architecture layout; provenance recorded in `THIRD_PARTY.md`.
     **No LoongArch mapping exists in Ghidra 12.0.4** — would need the
     LoongArch psABI spec directly if ever needed. `utils/` is entirely
@@ -907,7 +907,7 @@ in the tree. Neither subsumes the other — they operate on different IR shapes.
     only because this was the first real end-to-end test against actual
     GCC -O1 output, not clang/zig-cc-only fixtures).
     - **`.dwarf` register-mapping data**: `fission-pcode/cspec/dwarf_regs.rs`
-      parses `utils/sleigh-specs/languages/<Arch>/*.dwarf` (DWARF-regnum
+      parses `crates/fission-sleigh/specs/languages/<Arch>/*.dwarf` (DWARF-regnum
       → Ghidra-regname, with `auto_count` expansion). The file isn't
       named by any convention — Ghidra resolves it via `<external_name
       tool="DWARF.register.mapping.file" name="..."/>` nested inside

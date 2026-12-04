@@ -19,3 +19,20 @@
 *.png   binary
 *.jpg   binary
 *.jpeg  binary
+
+# ─── Compiled-in resource data (ADR 0022) ─────────────────────────────────────
+# SLEIGH spec source is embedded byte for byte (fission-sleigh-specs), so a
+# checkout must not rewrite its line endings: on a Windows runner without these
+# rules all 711 files got CRLF and the embedded archive (and every cache key
+# derived from its id) differed from every other platform's.
+crates/fission-sleigh/specs/languages/**                    -text
+crates/fission-sleigh/specs/compiled.sha256                 -text
+crates/fission-sleigh/specs/ghidra_language_manifest.json   -text
+# include_bytes! embeds these byte for byte and their SHA-256 digests are
+# pinned (ghidra-data/MANIFEST.sha256.json), so no checkout may convert line
+# endings: core.autocrlf=true on Windows would otherwise embed CRLF and fail
+# the digest check.
+crates/fission-resources/data/** -text
+# The checked-in tree the embedded copy is compared with (drift guard) until
+# ADR 0022 step 5 removes it.
+utils/ghidra-data/** -text

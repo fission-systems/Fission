@@ -26,6 +26,8 @@ use crate::runtime::{
 mod binding_address_use;
 mod fid_bindings;
 pub(crate) use fid_bindings::FrontendScope as FidBindingScope;
+mod constructor_trace;
+pub(crate) use constructor_trace::{constructor_trace, leaf_patterns, ConstructorIndex};
 mod context;
 mod display;
 mod feature_audit;
