@@ -19,7 +19,7 @@ Current ownership:
 - typed fail-closed runtime errors while generated p-code execution is incomplete
 - p-code CFG block reconstruction consumed by NIR rendering
 
-Execution model: **SpecDerived-only ConstructTpl**. Slaspec lowering collects metadata, layout, and codegen inventory; executable subtables, decision trees, and ConstructTpl templates come exclusively from the `.sla` overlay on the production path (an image compiled from the spec source and verified against its pinned digest). `compile_frontend_for_entry_spec_from_source` lowers the same tables from `fission-slacomp`'s in-memory compile of the `.slaspec`; a test requires its frontend to equal the `.sla`-image one for every entry. There is no native decode DLL path and no slaspec-derived decision-tree fallback on the success path.
+Execution model: **SpecDerived-only ConstructTpl**. Slaspec lowering collects metadata, layout, and codegen inventory; executable subtables, decision trees, and ConstructTpl templates come exclusively from the `.sla` overlay on the production path (an image compiled from the spec source and verified against its pinned digest). `compile_frontend_for_entry_spec_from_source` lowers the same tables from `fission-slacomp`'s in-memory compile of the `.slaspec`; a test requires its frontend to equal the `.sla`-image one for every entry. The runtime does not read the compiler's bincode cache: `runtime::frontend_artifact` keeps its own per-entry artifact (own format version, `.sla` key and source fingerprint), checks a digest of the whole file and every constructor range when reading it, and decodes each executable constructor on first use (`ExecutableConstructors`); a constructor that then fails to decode is `RuntimeSleighError::CorruptRuntimeArtifact`, never skipped. There is no native decode DLL path and no slaspec-derived decision-tree fallback on the success path.
 
 ## Structure
 
@@ -53,6 +53,7 @@ crates/fission-sleigh/
 │   └── runtime/
 │       ├── mod.rs             # Public runtime facade, decode contracts, shared types
 │       ├── frontend.rs        # Frontend construction and registry selection
+│       ├── frontend_artifact.rs # Runtime frontend artifact: lazily decoded constructors, digest + range checks (#1199)
 │       ├── decode.rs          # Instruction/window decode contract handling
 │       ├── lift.rs            # Instruction-to-function lifting orchestration
 │       ├── diagnostics.rs     # Runtime trace/debug env ownership

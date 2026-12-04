@@ -776,7 +776,19 @@ impl<'a> Evaluator<'a> {
         if self.try_step_wide(op)? {
             return Ok(StepResult::Next);
         }
+        self.step_narrow(op)
+    }
 
+    /// Whether [`Self::step`] may hand `op` to the wide path: it has an output
+    /// and a varnode wider than eight bytes. For any other op,
+    /// [`Self::step_narrow`] is the same evaluation.
+    pub fn may_step_wide(op: &PcodeOp) -> bool {
+        op.output.is_some() && Self::max_varnode_size(op) > 8
+    }
+
+    /// [`Self::step`] for an op [`Self::may_step_wide`] rejects. The
+    /// interpreter decides that once per cached op instead of once per run.
+    pub fn step_narrow(&mut self, op: &PcodeOp) -> Result<StepResult> {
         match op.opcode {
             // ── Memory ───────────────────────────────────────────────────────
             PcodeOpcode::Copy | PcodeOpcode::Cast => {

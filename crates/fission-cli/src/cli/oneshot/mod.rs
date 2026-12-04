@@ -305,7 +305,21 @@ fn warn_if_packed_or_protected(binary: &LoadedBinary) {
 
 /// Entry point for one-shot CLI mode
 pub fn run_oneshot() -> Result<()> {
-    run()
+    let result = run();
+    fail_on_runtime_artifact_failure(result)
+}
+
+/// A command that decoded through a SLEIGH runtime artifact whose constructor
+/// did not decode may have treated real code as undecodable, so it fails,
+/// whatever it returned (#1199). The artifact is checked by digest when it is
+/// read, so this signals a writer/reader mismatch, not ordinary bad input.
+fn fail_on_runtime_artifact_failure(result: Result<()>) -> Result<()> {
+    match fission_sleigh::runtime::runtime_artifact_failure() {
+        None => result,
+        Some(reason) => Err(anyhow::anyhow!(
+            "the SLEIGH runtime artifact did not decode ({reason}); results may be missing code. Delete the `runtime` directory of the SLEIGH cache (FISSION_SLEIGH_CACHE_DIR) and rerun"
+        )),
+    }
 }
 
 /// Main entry point (for bin/fission_cli.rs binary)
@@ -1810,17 +1824,27 @@ fn execute_command(cli: &OneShotArgs) -> Result<()> {
     // The one function discovery. Every command that reads the function table
     // reads the table this builds, so `list`, `decomp --all`, `callgraph`,
     // `xrefs` and the rest cannot disagree about which functions exist.
-    let report = discover_functions_with_runtime(&mut binary);
-    if cli.verbose {
-        eprintln!(
-            "[*] SLEIGH function discovery: +{} functions (decoded={}, decodes={}, calls={}, jumps={}, unsupported_runtime={})",
-            report.accepted_function_count,
-            report.decoded_instruction_count,
-            report.decode_count,
-            report.call_target_count,
-            report.jump_target_count,
-            report.unsupported_runtime
-        );
+    // `disasm --addr` reads no function table, so on a language where nothing
+    // else it reads comes from discovery it is not run (#1724).
+    if is_plain_disasm_at_address(cli) && !disasm_needs_function_discovery(&binary) {
+        if cli.verbose {
+            eprintln!(
+                "[*] SLEIGH function discovery: skipped (disasm at an address reads nothing it builds on this language)"
+            );
+        }
+    } else {
+        let report = discover_functions_with_runtime(&mut binary);
+        if cli.verbose {
+            eprintln!(
+                "[*] SLEIGH function discovery: +{} functions (decoded={}, decodes={}, calls={}, jumps={}, unsupported_runtime={})",
+                report.accepted_function_count,
+                report.decoded_instruction_count,
+                report.decode_count,
+                report.call_target_count,
+                report.jump_target_count,
+                report.unsupported_runtime
+            );
+        }
     }
 
     if cli.verbose {
@@ -2030,6 +2054,52 @@ fn execute_command(cli: &OneShotArgs) -> Result<()> {
 
     print_help();
     Ok(())
+}
+
+/// Whether this invocation is a plain `disasm --addr` (not `--function`):
+/// with the disasm fields and the load-only global flags cleared, the
+/// arguments are the defaults, so no other branch of the dispatch can run.
+/// Any other flag keeps function discovery on.
+fn is_plain_disasm_at_address(cli: &OneShotArgs) -> bool {
+    if cli.disasm.is_none() {
+        return false;
+    }
+    let defaults = OneShotArgs {
+        binary: cli.binary.clone(),
+        ..OneShotArgs::default()
+    };
+    let rest = OneShotArgs {
+        disasm: None,
+        count: defaults.count,
+        json: defaults.json,
+        verbose: defaults.verbose,
+        language_override: None,
+        arch: None,
+        member: None,
+        raw_base: None,
+        raw_entry: None,
+        analysis_db: None,
+        no_analysis_db: defaults.no_analysis_db,
+        no_unpack: defaults.no_unpack,
+        ..cli.clone()
+    };
+    rest == defaults
+}
+
+/// Whether `disasm --addr` on `binary` reads anything function discovery
+/// writes. Discovery writes the function table (which `disasm --addr` does
+/// not read) and the low-bit (Thumb) function starts, which
+/// `decode_context_for_address` consults only when the language has a
+/// low-bit code mode. Without one the output cannot depend on discovery.
+/// Unknown (no load spec, no frontend) keeps discovery on.
+fn disasm_needs_function_discovery(binary: &LoadedBinary) -> bool {
+    let Some(load_spec) = binary.load_spec() else {
+        return true;
+    };
+    match fission_sleigh::runtime::RuntimeSleighFrontend::new_for_load_spec(load_spec) {
+        Ok(frontend) => frontend.low_bit_code_mode_override().is_some(),
+        Err(_) => true,
+    }
 }
 
 fn emit_legacy_deprecation_warning(kind: LegacyInvocationKind, cli: &OneShotArgs) {
@@ -2372,5 +2442,62 @@ mod verify_fields_tests {
             fields["samples"]["asymmetric_error_reasons"]["fuel_exhausted"],
             1
         );
+    }
+}
+
+#[cfg(test)]
+mod disasm_discovery_tests {
+    use super::{OneShotArgs, is_plain_disasm_at_address};
+    use crate::cli::args::{ParsedInvocation, parse_oneshot_args_from};
+
+    fn parsed(args: &[&str]) -> OneShotArgs {
+        match parse_oneshot_args_from(std::iter::once("fission_cli").chain(args.iter().copied())) {
+            ParsedInvocation::OneShot(parsed) => parsed.args,
+            _ => panic!("not a one-shot invocation: {args:?}"),
+        }
+    }
+
+    /// `disasm --addr` is plain with its own options and the load-only global
+    /// flags; `--function` and any flag that selects another dispatch branch
+    /// are not, so they keep function discovery.
+    #[test]
+    fn only_a_plain_disasm_at_an_address_skips_discovery() {
+        assert!(is_plain_disasm_at_address(&parsed(&[
+            "disasm", "a.bin", "--addr", "0x10"
+        ])));
+        assert!(is_plain_disasm_at_address(&parsed(&[
+            "disasm",
+            "a.bin",
+            "--addr",
+            "0x10",
+            "-n",
+            "5",
+            "--json",
+            "--verbose",
+        ])));
+        assert!(is_plain_disasm_at_address(&parsed(&[
+            "--language",
+            "x86:LE:64:default",
+            "--no-db",
+            "disasm",
+            "a.bin",
+            "--addr",
+            "0x10",
+        ])));
+        assert!(!is_plain_disasm_at_address(&parsed(&[
+            "disasm",
+            "a.bin",
+            "--addr",
+            "0x10",
+            "--function",
+        ])));
+        assert!(!is_plain_disasm_at_address(&parsed(&["list", "a.bin"])));
+        // A flag that reaches an earlier dispatch branch.
+        let mut with_info = parsed(&["disasm", "a.bin", "--addr", "0x10"]);
+        with_info.info = true;
+        assert!(!is_plain_disasm_at_address(&with_info));
+        let mut with_strings = parsed(&["disasm", "a.bin", "--addr", "0x10"]);
+        with_strings.strings = Some(4);
+        assert!(!is_plain_disasm_at_address(&with_strings));
     }
 }

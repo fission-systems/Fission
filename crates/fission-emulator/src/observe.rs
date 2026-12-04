@@ -297,6 +297,13 @@ pub trait Observer: Send {
     fn on_hle_complete(&mut self, _event_id: u64, _task_id: u64, _outcome: &CallOutcome) {}
 
     fn as_any(&self) -> &dyn std::any::Any;
+
+    /// The observer as `Any`, mutably, for an owner that keeps its state in
+    /// the observer and reads it back through
+    /// [`crate::core::Emulator::observers_mut`]. `None` unless implemented.
+    fn as_any_mut(&mut self) -> Option<&mut dyn std::any::Any> {
+        None
+    }
 }
 
 /// Observation of translated, entered-block, attempted, faulted, and retired code.
@@ -523,7 +530,7 @@ impl Coverage {
         let mut out = self.entered_block_instruction_pcs();
         for (&pc, &entries) in &self.blocks {
             if entries > 0
-                && self.latest_revision_by_pc.get(&pc).is_none()
+                && !self.latest_revision_by_pc.contains_key(&pc)
                 && let Some(insns) = self.block_insns.get(&pc)
             {
                 out.extend(insns.iter().map(|(ipc, _)| *ipc));
@@ -546,7 +553,7 @@ impl Coverage {
         }
         for (&pc, &entries) in &self.blocks {
             if entries > 0
-                && self.latest_revision_by_pc.get(&pc).is_none()
+                && !self.latest_revision_by_pc.contains_key(&pc)
                 && let Some(insns) = self.block_insns.get(&pc)
             {
                 for &(ipc, len) in insns {
