@@ -665,7 +665,7 @@ fn user_data_bundle_roots() -> Vec<PathBuf> {
 #[cfg(test)]
 mod resource_bundle_tests {
     use super::*;
-    use crate::core::path_config::PathConfig;
+    use crate::core::path_config::{PathConfig, legacy_workspace_signatures_dir};
     use std::fs;
     use std::sync::Mutex;
 
@@ -763,42 +763,33 @@ mod resource_bundle_tests {
     #[test]
     fn a_kind_the_bundle_lacks_does_not_come_from_the_working_directory() {
         let _guard = DETECT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        // A bundle with typeinfo only, and a working directory that looks like
-        // a checkout: `utils/signatures/{fid,die,patterns}` and a bare
-        // `signatures/fid/`, as could sit beside a sample being analysed.
+        // Select a bundle with only typeinfo and plant resources in both
+        // legacy checkout layouts in the working directory beside a sample.
         let bundle = fission_util::tempdir::tempdir().unwrap();
         fs::create_dir_all(bundle.path().join("signatures/typeinfo/win32")).unwrap();
         let cwd = fission_util::tempdir::tempdir().unwrap();
+        let legacy = legacy_workspace_signatures_dir(cwd.path());
+        let direct = cwd.path().join("signatures");
         for kind in ["fid", "die", "patterns", "typeinfo/win32"] {
-            let dir = cwd.path().join("utils/signatures").join(kind);
-            fs::create_dir_all(&dir).unwrap();
+            fs::create_dir_all(legacy.join(kind)).unwrap();
         }
-        fs::create_dir_all(cwd.path().join("signatures/fid")).unwrap();
+        fs::create_dir_all(direct.join("fid")).unwrap();
         // Pattern files planted where the old search lists looked.
-        for dir in [
-            "utils/signatures/patterns/ghidra",
-            "signatures/patterns/ghidra",
-        ] {
-            let dir = cwd.path().join(dir);
+        for root in [&legacy, &direct] {
+            let dir = root.join("patterns").join("ghidra");
             fs::create_dir_all(&dir).unwrap();
             touch(&dir, &["ARM_LE_patterns.xml"]);
         }
         touch(
-            &cwd.path().join("utils/signatures/fid"),
+            &legacy.join("fid"),
             &[
                 "planted.fn.fpk",
                 "fid_vs2019_x64.fidbf",
                 "fid_vs2019_x86.fidbf",
             ],
         );
-        touch(
-            &cwd.path().join("utils/signatures/die"),
-            &["pe_signatures.json"],
-        );
-        touch(
-            &cwd.path().join("utils/signatures/typeinfo/win32"),
-            &["windows_vs12_64.gdt"],
-        );
+        touch(&legacy.join("die"), &["pe_signatures.json"]);
+        touch(&legacy.join("typeinfo/win32"), &["windows_vs12_64.gdt"]);
 
         let previous = std::env::current_dir().unwrap();
         set_cli_resource_bundle_root(Some(bundle.path().to_path_buf()));
