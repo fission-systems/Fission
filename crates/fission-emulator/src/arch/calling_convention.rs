@@ -34,6 +34,13 @@ pub trait CallingConvention: Send + Sync {
     fn callee_pop_bytes(&self, _func_name: &str) -> u64 {
         0
     }
+
+    /// Whether [`Self::callee_pop_bytes`] is an answer for `func_name` rather
+    /// than a default. A convention whose callee never pops (everything but
+    /// x86-32 `stdcall`) always knows.
+    fn callee_pop_known(&self, _func_name: &str) -> bool {
+        true
+    }
 }
 
 // --- Concrete implementations ---
@@ -121,11 +128,25 @@ impl CallingConvention for Stdcall32Cc {
     fn callee_pop_bytes(&self, func_name: &str) -> u64 {
         win32_stdcall_pop_bytes(func_name)
     }
+    fn callee_pop_known(&self, func_name: &str) -> bool {
+        win32_stdcall_pop_known(func_name).is_some()
+    }
 }
 
 /// Callee-cleaned stack byte count (`ret N`) for 32-bit Windows `__stdcall` APIs.
-/// Returns `0` for `cdecl` CRT routines (`malloc`, `printf`, `memcpy`, etc.) or zero-arg Win32 APIs.
+/// Returns `0` for `cdecl` CRT routines (`malloc`, `printf`, `memcpy`, etc.) or zero-arg Win32 APIs,
+/// and also for a name the table has never heard of -- see [`win32_stdcall_pop_known`].
 pub fn win32_stdcall_pop_bytes(func_name: &str) -> u64 {
+    win32_stdcall_pop_known(func_name).unwrap_or(0)
+}
+
+/// The same table, but an API it does not list is `None` rather than `0`.
+///
+/// `0` is a real answer (`GetLastError`, every `cdecl` routine), so a caller
+/// that cannot tell "pops nothing" from "no idea" will pop nothing for an
+/// stdcall API that takes arguments and leave the guest's stack that many
+/// bytes short. `None` is what lets the HLE refuse instead.
+pub fn win32_stdcall_pop_known(func_name: &str) -> Option<u64> {
     let base = func_name
         .rsplit_once('!')
         .or_else(|| func_name.rsplit_once('.'))
@@ -133,7 +154,7 @@ pub fn win32_stdcall_pop_bytes(func_name: &str) -> u64 {
         .unwrap_or(func_name);
     if let Some((_, suffix)) = base.rsplit_once('@') {
         if let Ok(bytes) = suffix.parse::<u64>() {
-            return bytes;
+            return Some(bytes);
         }
     }
     let clean = base.strip_prefix('_').unwrap_or(base);
@@ -159,7 +180,9 @@ pub fn win32_stdcall_pop_bytes(func_name: &str) -> u64 {
         | "GetTickCount"
         | "GetTickCount64"
         | "GetConsoleCP"
-        | "GetConsoleOutputCP" => 0,
+        | "GetConsoleOutputCP"
+        // `wsprintf` is the one `cdecl` export of USER32: the caller pops.
+        | "wsprintfA" => Some(0),
 
         // 1 arg (4 bytes)
         "LoadLibraryA"
@@ -222,7 +245,20 @@ pub fn win32_stdcall_pop_bytes(func_name: &str) -> u64 {
         | "SetEvent"
         | "ResetEvent"
         | "ResumeThread"
-        | "SuspendThread" => 4,
+        | "SuspendThread"
+        // The Local*/Global* memory family, and `_lclose` (the leading
+        // underscore is stripped above).
+        | "LocalFree"
+        | "LocalLock"
+        | "LocalUnlock"
+        | "LocalSize"
+        | "LocalHandle"
+        | "GlobalFree"
+        | "GlobalLock"
+        | "GlobalUnlock"
+        | "GlobalSize"
+        | "GlobalHandle"
+        | "lclose" => Some(4),
 
         // 2 args (8 bytes)
         "GetProcAddress"
@@ -254,7 +290,10 @@ pub fn win32_stdcall_pop_bytes(func_name: &str) -> u64 {
         | "GetSystemDirectoryW"
         | "GetWindowsDirectoryA"
         | "GetWindowsDirectoryW"
-        | "GetCPInfo" => 8,
+        | "GetCPInfo"
+        | "LocalAlloc"
+        | "GlobalAlloc"
+        | "lopen" => Some(8),
 
         // 3 args (12 bytes)
         "LoadLibraryExA"
@@ -279,16 +318,23 @@ pub fn win32_stdcall_pop_bytes(func_name: &str) -> u64 {
         | "GetModuleFileNameW"
         | "GetEnvironmentVariableA"
         | "GetEnvironmentVariableW"
-        | "SetFilePointer" => 12,
+        | "SetFilePointer"
+        | "LocalReAlloc"
+        | "GlobalReAlloc"
+        | "OpenFile"
+        | "lread"
+        | "llseek"
+        | "MulDiv" => Some(12),
 
         // 4 args (16 bytes)
         "VirtualAlloc" | "VirtualProtect" | "VirtualFreeEx" | "HeapReAlloc"
-        | "RtlReAllocateHeap" | "MessageBoxA" | "MessageBoxW" => 16,
+        | "RtlReAllocateHeap" | "MessageBoxA" | "MessageBoxW" | "GetPrivateProfileIntA"
+        | "LoadStringA" => Some(16),
 
         // 5 args / 20 bytes
         "VirtualAllocEx" | "WriteConsoleA" | "WriteConsoleW" | "WriteFile" | "ReadConsoleA"
         | "ReadConsoleW" | "ReadFile" | "SetFilePointerEx" | "GetStringTypeW" | "RegOpenKeyExA"
-        | "RegOpenKeyExW" => 20,
+        | "RegOpenKeyExW" => Some(20),
 
         // 6 args (24 bytes)
         "CreateThread"
@@ -296,27 +342,28 @@ pub fn win32_stdcall_pop_bytes(func_name: &str) -> u64 {
         | "LCMapStringA"
         | "LCMapStringW"
         | "RegQueryValueExA"
-        | "RegQueryValueExW" => 24,
+        | "RegQueryValueExW"
+        | "GetPrivateProfileStringA" => Some(24),
 
         // 7 args (28 bytes)
-        "CreateFileA" | "CreateFileW" | "DuplicateHandle" => 28,
+        "CreateFileA" | "CreateFileW" | "DuplicateHandle" => Some(28),
 
         // Thread and event objects.
-        "SleepEx" | "GetExitCodeThread" => 8,
+        "SleepEx" | "GetExitCodeThread" => Some(8),
         "CreateEventA"
         | "CreateEventW"
         | "CreateEventExA"
         | "CreateEventExW"
-        | "WaitForMultipleObjects" => 16,
-        "WaitForMultipleObjectsEx" => 20,
+        | "WaitForMultipleObjects" => Some(16),
+        "WaitForMultipleObjectsEx" => Some(20),
 
         // 8 args (32 bytes)
-        "WideCharToMultiByte" => 32,
+        "WideCharToMultiByte" => Some(32),
 
         // 9 args (36 bytes)
-        "LCMapStringEx" => 36,
+        "LCMapStringEx" => Some(36),
 
-        _ => 0,
+        _ => None,
     }
 }
 
@@ -445,6 +492,43 @@ mod tests {
         assert_eq!(cc.callee_pop_bytes("malloc"), 0);
         assert_eq!(cc.callee_pop_bytes("printf"), 0);
         assert_eq!(cc.callee_pop_bytes("memcpy"), 0);
+    }
+
+    /// `0` ("pops nothing") and "not in the table" are different answers: the
+    /// second is what lets the HLE refuse to guess for an API with arguments.
+    #[test]
+    fn stdcall32_table_tells_zero_bytes_from_unknown() {
+        let cc = Stdcall32Cc;
+        assert_eq!(win32_stdcall_pop_known("GetLastError"), Some(0));
+        assert_eq!(
+            win32_stdcall_pop_known("wsprintfA"),
+            Some(0),
+            "cdecl: the caller pops"
+        );
+        assert_eq!(win32_stdcall_pop_known("LocalAlloc"), Some(8));
+        assert_eq!(
+            win32_stdcall_pop_known("KERNEL32.dll!GlobalReAlloc"),
+            Some(12)
+        );
+        assert_eq!(
+            win32_stdcall_pop_known("_lopen"),
+            Some(8),
+            "the leading underscore is not part of the name"
+        );
+        assert_eq!(
+            win32_stdcall_pop_known("_Custom@12"),
+            Some(12),
+            "a decorated name states its size"
+        );
+        assert_eq!(win32_stdcall_pop_known("GetLogicalDriveStringsA"), None);
+        assert_eq!(win32_stdcall_pop_known("malloc"), None);
+        assert!(cc.callee_pop_known("MulDiv"));
+        assert!(!cc.callee_pop_known("GetLogicalDriveStringsA"));
+        // The byte count itself is unchanged for the unknown: no pop.
+        assert_eq!(cc.callee_pop_bytes("GetLogicalDriveStringsA"), 0);
+        // Conventions whose callee never pops always know.
+        assert!(Cdecl32Cc.callee_pop_known("GetLogicalDriveStringsA"));
+        assert!(Win64Cc.callee_pop_known("GetLogicalDriveStringsA"));
     }
 
     #[test]
