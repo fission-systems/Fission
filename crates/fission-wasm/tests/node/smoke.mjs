@@ -15,8 +15,8 @@
 // carry no `kind`, and a second `verify` of one function must reuse what the
 // first built and answer the same.
 //
-// Prints a sha256 of every list, decomp and verify response, so two builds
-// can be compared for identical output from their logs.
+// Prints a sha256 of every list, decomp and verify response, timing fields
+// left out, so two builds can be compared for identical output from their logs.
 import { createHash } from "node:crypto";
 import { mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -94,7 +94,10 @@ function call(request, data = new Uint8Array()) {
   assert.equal(status, response.status === "ok" ? 0 : 1);
   assert.equal(response.status, "ok", `${JSON.stringify(request)} -> ${JSON.stringify(response)}`);
   if (["list", "decomp", "verify"].includes(request.op)) {
-    const sha = createHash("sha256").update(out).digest("hex");
+    // Timings (`decomp_sec`, ...) differ from run to run; the rest may not.
+    const timing = /_(sec|secs|ms)$/;
+    const text = JSON.stringify(response, (key, value) => (timing.test(key) ? undefined : value));
+    const sha = createHash("sha256").update(text).digest("hex");
     digests.push(`${JSON.stringify(request)} ${sha}`);
   }
   return response;
