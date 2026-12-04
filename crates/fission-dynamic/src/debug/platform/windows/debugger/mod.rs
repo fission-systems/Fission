@@ -1486,6 +1486,37 @@ mod tests {
         assert!(dbg.step_off.is_none());
     }
 
+    /// The target is owed its own exception, by code, until a discard
+    /// resumes it as handled; a breakpoint owes it nothing. No process; the
+    /// name puts it in the pre-merge Windows job.
+    #[test]
+    fn windows_native_backend_the_targets_exception_is_owed_until_discarded() {
+        assert!(
+            WindowsDebugger::new().discard_pending_signal().is_err(),
+            "nothing to discard without a process"
+        );
+
+        let mut dbg = debugger_with_breakpoint();
+        let (_, status) =
+            dbg.process_debug_event(&exception_event(7, EXCEPTION_BREAKPOINT_CODE, 0x401000));
+        dbg.pending_continue_status = Some(status);
+        assert_eq!(dbg.pending_signal(), None, "a breakpoint is the debugger's");
+        assert_eq!(dbg.discard_pending_signal().unwrap(), None);
+        assert_eq!(dbg.pending_continue_status, Some(DBG_CONTINUE));
+
+        let (_, status) = dbg.process_debug_event(&exception_event(7, 0xC000_0005, 0x401234));
+        dbg.pending_continue_status = Some(status);
+        assert_eq!(dbg.pending_signal(), Some(0xC000_0005));
+        assert_eq!(dbg.discard_pending_signal().unwrap(), Some(0xC000_0005));
+        assert_eq!(
+            dbg.pending_continue_status,
+            Some(DBG_CONTINUE),
+            "resumed as handled"
+        );
+        assert_eq!(dbg.pending_signal(), None, "nothing is owed once discarded");
+        assert_eq!(dbg.discard_pending_signal().unwrap(), None);
+    }
+
     /// Run the target to its exit, continuing every event, and return the
     /// events and the exit code. Bounded: a target that faults for ever
     /// fails here instead of hanging the job.
@@ -1562,6 +1593,101 @@ mod tests {
             .collect();
         assert_eq!(chances, [true, false], "one fault, seen at both chances");
         assert_eq!(exit_code, 0xC000_0005, "the process ends with the fault");
+    }
+
+    /// Raises a continuable exception no handler takes, then exits with 7.
+    const RAISE_TARGET: &str = r#"
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn RaiseException(code: u32, flags: u32, count: u32, arguments: *const usize);
+}
+fn main() {
+    unsafe { RaiseException(0xE000_1234, 0, 0, std::ptr::null()) };
+    std::process::exit(7);
+}
+"#;
+
+    /// The target's own exception, discarded at either chance, is resumed as
+    /// handled: `RaiseException` returns and the program runs to its own end.
+    /// Passed on, no handler takes it and the process ends with its code.
+    #[test]
+    fn windows_native_backend_a_discarded_exception_is_resumed_as_handled() {
+        const CODE: u32 = 0xE000_1234;
+        let dir = std::env::temp_dir().join(format!("fission-win-raise-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let source = dir.join("raise.rs");
+        std::fs::write(&source, RAISE_TARGET).unwrap();
+        let binary = dir.join("raise.exe");
+        let status = std::process::Command::new("rustc")
+            .arg("-O")
+            .arg("--edition=2024")
+            .arg("-o")
+            .arg(&binary)
+            .arg(&source)
+            .status()
+            .expect("rustc builds the test target");
+        assert!(status.success(), "the raise target must compile");
+
+        for discard_at_first_chance in [true, false] {
+            let mut debugger: Box<dyn ExecutionBackend> = Box::new(WindowsDebugger::new());
+            let mut discarded = Vec::new();
+            let result = (|| -> FissionResult<(Vec<DebugEvent>, u32)> {
+                debugger.launch(binary.to_str().unwrap(), &[])?;
+                run_to_exit(debugger.as_mut(), |debugger, event| {
+                    match event {
+                        DebugEvent::Exception {
+                            code: CODE,
+                            first_chance,
+                            ..
+                        } => {
+                            assert_eq!(debugger.pending_signal(), Some(CODE));
+                            if *first_chance == discard_at_first_chance {
+                                discarded.push(debugger.discard_pending_signal()?);
+                                assert_eq!(debugger.pending_signal(), None);
+                                discarded.push(debugger.discard_pending_signal()?);
+                            }
+                        }
+                        _ => assert_eq!(
+                            debugger.pending_signal(),
+                            None,
+                            "{event:?} owes the target nothing"
+                        ),
+                    }
+                    Ok(())
+                })
+            })();
+            if result.is_err() {
+                let _ = debugger.terminate();
+            }
+            let (events, exit_code) = result.expect("the target ends");
+            let chances: Vec<bool> = events
+                .iter()
+                .filter_map(|event| match event {
+                    DebugEvent::Exception {
+                        code: CODE,
+                        first_chance,
+                        ..
+                    } => Some(*first_chance),
+                    _ => None,
+                })
+                .collect();
+            let expected: &[bool] = if discard_at_first_chance {
+                &[true]
+            } else {
+                &[true, false]
+            };
+            let at = if discard_at_first_chance {
+                "first"
+            } else {
+                "second"
+            };
+            assert_eq!(chances, expected, "discarded at {at} chance");
+            assert_eq!(discarded, [Some(CODE), None], "discarded at {at} chance");
+            assert_eq!(
+                exit_code, 7,
+                "discarded at {at} chance, `RaiseException` returns"
+            );
+        }
     }
 
     /// A breakpoint in the 32-bit code of a WOW64 process is hit, stepped off,
