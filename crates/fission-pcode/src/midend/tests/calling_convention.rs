@@ -4738,11 +4738,24 @@ fn exact_call_reads_its_argument_register_where_two_loads_of_it_meet() {
 fn exact_call_argument_from_one_load_is_that_load() {
     // Control: without the reloading arm a single load reaches the call, and
     // its value is the argument as before -- no merge variable is needed.
+    // The load may be printed in place or through the variable it is stored
+    // in (SSA emission names it after the register, `rdi`); either way that
+    // variable is assigned the load and nothing else.
     let code = render_release_step(false, true, None);
     let args = release_call_args(&code);
+    let is_the_load = |text: &str| {
+        let bare = text.trim_start_matches("(unsigned long long)");
+        bare == "*param_1" || bare == "*(unsigned long long *)(param_1)"
+    };
+    let assignments: Vec<&str> = code
+        .lines()
+        .map(str::trim)
+        .filter_map(|line| line.strip_prefix(&format!("{args} = ")))
+        .collect();
     assert!(
-        args.contains("param_1") && args.contains('*') || args.starts_with("xVar"),
-        "the one load is the argument: release({args})\n{code}"
+        is_the_load(&args)
+            || matches!(assignments.as_slice(), [rhs] if is_the_load(rhs.trim_end_matches(';'))),
+        "the one load is the argument: release({args}), assigned {assignments:?}\n{code}"
     );
     assert!(
         !args.contains("__fission_unrecovered_arg") && !args.contains(','),
