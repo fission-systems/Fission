@@ -90,7 +90,18 @@ pub(crate) fn load_or_build(entry_spec: &Path) -> Result<CompiledFrontend> {
 
 pub(crate) fn load_or_build_in(entry_spec: &Path, cache_root: &Path) -> Result<CompiledFrontend> {
     let sources = compiler::frontend_sources(entry_spec)?;
-    let path = artifact_path(cache_root, &sources);
+    load_or_build_from(entry_spec, &sources, cache_root)
+}
+
+/// [`load_or_build_in`] with the sources already read. A valid artifact is
+/// used without resolving the `.sla` image (`FrontendSources::sla`); only a
+/// build needs it.
+fn load_or_build_from(
+    entry_spec: &Path,
+    sources: &FrontendSources,
+    cache_root: &Path,
+) -> Result<CompiledFrontend> {
+    let path = artifact_path(cache_root, sources);
     match read(&path) {
         Ok((key, frontend)) => {
             let current = compiler::frontend_source_fingerprint(
@@ -115,7 +126,7 @@ pub(crate) fn load_or_build_in(entry_spec: &Path, cache_root: &Path) -> Result<C
         }
     }
 
-    let mut compiled = compiler::compile_frontend_from_sources(entry_spec, &sources)?;
+    let mut compiled = compiler::compile_frontend_from_sources(entry_spec, sources)?;
     strip_compiler_only(&mut compiled);
     crate::runtime::spine::compiled_table::precompute_walk_facts(&compiled);
     match compiler::frontend_source_fingerprint(
@@ -363,6 +374,30 @@ mod tests {
 
         assert_eq!(lazy, built);
         assert!(built.construct_templates.is_empty());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// A valid artifact is loaded without the `.sla` image: the warm path
+    /// never resolves `FrontendSources::sla`, so a process whose artifact is
+    /// cached neither reads nor compiles the image. Negative control: with no
+    /// artifact, the build does resolve it.
+    #[test]
+    fn a_valid_artifact_loads_without_resolving_the_sla_image() {
+        let dir = scratch_dir("no-image");
+        let spec = x86_64_spec();
+
+        let cold = compiler::frontend_sources(&spec).unwrap();
+        assert!(!cold.image_resolved());
+        let built = load_or_build_from(&spec, &cold, &dir).unwrap();
+        assert!(cold.image_resolved(), "a build must resolve the image");
+
+        let warm = compiler::frontend_sources(&spec).unwrap();
+        let loaded = load_or_build_from(&spec, &warm, &dir).unwrap();
+        assert!(
+            !warm.image_resolved(),
+            "the warm path resolved the .sla image"
+        );
+        assert_eq!(loaded, built);
         let _ = fs::remove_dir_all(&dir);
     }
 

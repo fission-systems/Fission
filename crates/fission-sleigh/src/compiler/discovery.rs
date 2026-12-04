@@ -193,8 +193,12 @@ pub fn compiled_language_entries() -> Result<Vec<(String, String)>> {
 /// `None` when the root has no manifest or the entry is not in it.
 fn pinned_stream_digest(root: &Path, arch: &str, stem: &str) -> Result<Option<String>> {
     type Digests = std::sync::Arc<BTreeMap<String, String>>;
-    // Parsed once per root and process: every frontend and register-map lookup
-    // asks, and the file does not change under a running process.
+    // Parsed once per root and process, a missing file included: every
+    // frontend and register-map lookup asks. A process that creates or edits
+    // `compiled.sha256` under a root it already asked about keeps seeing the
+    // first version. The CLI never does, and nextest runs each test in its
+    // own process, but an in-process test must not rewrite a manifest it has
+    // already resolved; give it a fresh root instead.
     static PARSED: std::sync::Mutex<BTreeMap<PathBuf, Option<Digests>>> =
         std::sync::Mutex::new(BTreeMap::new());
     if let Some(parsed) = PARSED.lock().unwrap_or_else(|e| e.into_inner()).get(root) {

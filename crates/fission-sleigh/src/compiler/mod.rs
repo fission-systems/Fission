@@ -645,7 +645,7 @@ fn compile_frontend_for_entry_spec_in(
 /// ADR 0022 with a checked-in `.sla`, it is the content key of that file. The
 /// two are fingerprinted under different domain tags so they cannot coincide.
 /// A caller whose artifact is still valid never compiles or reads the image.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct FrontendSources {
     pub entry_id: String,
     pub sla_key: u64,
@@ -653,7 +653,30 @@ pub struct FrontendSources {
     image: std::sync::Arc<OnceLock<std::result::Result<(PathBuf, Vec<u8>), String>>>,
 }
 
+/// Shows the image by path and length: the bytes are megabytes.
+impl std::fmt::Debug for FrontendSources {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let image = match self.image.get() {
+            None => "unresolved".to_string(),
+            Some(Ok((path, bytes))) => format!("{} ({} bytes)", path.display(), bytes.len()),
+            Some(Err(e)) => format!("error: {e}"),
+        };
+        f.debug_struct("FrontendSources")
+            .field("entry_id", &self.entry_id)
+            .field("sla_key", &format_args!("{:016x}", self.sla_key))
+            .field("entry_spec", &self.entry_spec)
+            .field("image", &image)
+            .finish()
+    }
+}
+
 impl FrontendSources {
+    /// Whether [`Self::sla`] has been resolved (or the key had to read a
+    /// checked-in image).
+    pub fn image_resolved(&self) -> bool {
+        self.image.get().is_some()
+    }
+
     /// The `.sla` image (path, bytes): read, or compiled from source and
     /// checked against its pinned digest, on the first call.
     pub fn sla(&self) -> Result<(&Path, &[u8])> {
@@ -1403,10 +1426,8 @@ mod tests {
         .unwrap();
         let digest = &digests["x86/x86-64"];
         let sources = frontend_sources(&spec).expect("sources");
-        assert!(
-            sources.image.get().is_none(),
-            "the image was resolved eagerly"
-        );
+        assert!(!sources.image_resolved(), "the image was resolved eagerly");
+        assert!(format!("{sources:?}").contains("unresolved"));
         assert_eq!(
             sources.sla_key,
             content_fingerprint(&[b"pinned-stream", digest.as_bytes()])
@@ -1420,6 +1441,12 @@ mod tests {
         // Asking for the image compiles (or reuses) the verified one.
         let (path, bytes) = sources.sla().expect("image");
         assert!(path.is_file());
+        let shown = format!("{sources:?}");
+        assert!(
+            shown.contains(&format!("({} bytes)", bytes.len())) && shown.len() < 1024,
+            "Debug must name the image, not print it: {} chars",
+            shown.len()
+        );
         let stream = sla::inflate_sla_image(bytes).unwrap();
         assert_eq!(
             fission_util::hex::to_hex(&fission_util::sha256::sha256(&stream)),
