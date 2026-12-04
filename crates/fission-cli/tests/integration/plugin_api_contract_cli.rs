@@ -1,9 +1,9 @@
 //! What `fission-plugin-api` reads from this CLI, pinned from this side.
 //!
 //! <https://github.com/fission-systems/fission-plugin-api> runs IDA / Binary
-//! Ninja / Ghidra / angr scripts over Fission by calling
-//! `fission_cli --contract v1 list|hex ... --json` and reading the fields
-//! below. Its own CI checks them against a pinned Fission release; this test
+//! Ninja / Ghidra / angr / radare2 scripts over Fission by calling
+//! `fission_cli --contract v1 list|hex|info|strings|disasm|decomp|xrefs ...
+//! --json` and reading the fields below. Its own CI checks them against a pinned Fission release; this test
 //! fails first, on the Fission change that would break it. A failure here
 //! means: keep the field, or change fission-plugin-api's host
 //! (`crates/fission-plugin-host/src/main.rs` there) in step and bump its pin.
@@ -13,6 +13,9 @@ use std::path::PathBuf;
 use std::process::Command;
 
 const A64: &str = "crates/fission-sleigh/testdata/a64_csel_select.so";
+/// A dynamic x86-64 executable: imports, unresolved relocations, and a
+/// string in the ELF header outside every section.
+const X64: &str = "crates/fission-emulator/testdata/x64_dyn_printf_malloc.elf";
 
 fn repo_root() -> PathBuf {
     PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
@@ -106,4 +109,172 @@ fn an_unmapped_address_fails_with_a_stable_code() {
     assert_eq!(status, Some(3), "{body}");
     assert_envelope(&body, false);
     assert_eq!(body["error"]["code"], "address_unmapped", "{body}");
+}
+
+fn ok_data(args: &[&str]) -> Value {
+    let (status, body) = contract(args);
+    assert_eq!(status, Some(0), "{body}");
+    assert_envelope(&body, true);
+    body["data"].clone()
+}
+
+fn rows(data: &Value) -> &Vec<Value> {
+    data.as_array()
+        .unwrap_or_else(|| panic!("`data` is an array: {data}"))
+}
+
+/// `binary.info`: an undeclared entry point is `entry_declared: false`, and
+/// the host reports it as absent rather than as address 0.
+#[test]
+fn binary_info_has_format_arch_bits_entry_and_base() {
+    let shared = ok_data(&["info", A64]);
+    for field in ["format", "arch"] {
+        assert!(shared[field].is_string(), "{shared}");
+    }
+    assert_eq!(shared["arch"], "arm64");
+    assert_eq!(shared["bits"], 64);
+    assert_canonical_address(&shared["entry"]);
+    assert_canonical_address(&shared["image_base"]);
+    assert_eq!(shared["entry_declared"], false, "{shared}");
+
+    let executable = ok_data(&["info", X64]);
+    assert_eq!(executable["arch"], "x86_64");
+    assert!(executable.get("entry_declared").is_none(), "{executable}");
+    assert_ne!(assert_canonical_address(&executable["entry"]), 0);
+}
+
+#[test]
+fn section_rows_have_address_sizes_and_permissions() {
+    let data = ok_data(&["info", A64, "--sections"]);
+    let sections = rows(&data);
+    assert!(sections.iter().any(|s| s["name"] == ".text"), "{data}");
+    for section in sections {
+        assert!(section["name"].is_string(), "{section}");
+        assert_canonical_address(&section["virtual_address"]);
+        assert_canonical_address(&section["file_offset"]);
+        assert!(
+            section["virtual_size"].is_u64() && section["file_size"].is_u64(),
+            "{section}"
+        );
+        for flag in ["readable", "writable", "executable"] {
+            assert!(section[flag].is_boolean(), "{section}");
+        }
+    }
+}
+
+#[test]
+fn import_and_export_rows_have_address_name_kind_and_library() {
+    let exports = ok_data(&["info", A64, "--exports"]);
+    let imports = ok_data(&["info", X64, "--imports"]);
+    assert!(!rows(&exports).is_empty() && !rows(&imports).is_empty());
+    for row in rows(&exports).iter().chain(rows(&imports)) {
+        assert_canonical_address(&row["address"]);
+        assert!(row["name"].is_string() && row["kind"].is_string(), "{row}");
+        let library = row.get("external_library").expect("external_library key");
+        assert!(library.is_null() || library.is_string(), "{row}");
+    }
+}
+
+/// The schema requires `section`; a string outside every section (here, in
+/// the ELF header) carries `null`, not a missing key.
+#[test]
+fn every_string_row_names_its_section_or_null() {
+    let data = ok_data(&["strings", X64]);
+    let strings = rows(&data);
+    let mut unsectioned = 0;
+    for row in strings {
+        assert!(row["string"].is_string(), "{row}");
+        assert_canonical_address(&row["file_offset"]);
+        let section = row
+            .get("section")
+            .unwrap_or_else(|| panic!("no section key: {row}"));
+        match section {
+            Value::String(_) => {}
+            Value::Null => unsectioned += 1,
+            other => panic!("section is {other}"),
+        }
+        if let Some(address) = row.get("address").filter(|a| !a.is_null()) {
+            assert_canonical_address(address);
+        }
+    }
+    assert!(unsectioned > 0, "the fixture has a header string: {data}");
+}
+
+/// `disasm --function` resolves the function containing the address; the
+/// host compares `function.address` with its own function list.
+#[test]
+fn function_disassembly_names_its_function_and_spaced_byte_pairs() {
+    let data = ok_data(&["disasm", A64, "--function", "--addr", "0x103e0"]);
+    assert_eq!(data["function"]["address"], "0x103dc", "{data}");
+    assert!(data["function"]["name"].is_string(), "{data}");
+    // A decimal string, not a number.
+    assert_eq!(data["function"]["size"], "12", "{data}");
+    let instructions = rows(&data["instructions"]);
+    assert_eq!(instructions.len(), 3, "{data}");
+    for row in instructions {
+        assert_canonical_address(&row["address"]);
+        assert!(row["instruction"].is_string(), "{row}");
+        let bytes = row["bytes"].as_str().expect("bytes");
+        for pair in bytes.split(' ') {
+            assert!(
+                pair.len() == 2
+                    && pair
+                        .chars()
+                        .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()),
+                "{bytes}"
+            );
+        }
+    }
+
+    let window = ok_data(&["disasm", A64, "--addr", "0x103dc", "-n", "3"]);
+    let window = rows(&window);
+    assert_eq!(window.len(), 3);
+    assert_eq!(window[0]["address"], "0x103dc");
+}
+
+#[test]
+fn decomp_by_address_returns_one_row_with_code() {
+    let data = ok_data(&["decomp", A64, "--addr", "0x103dc"]);
+    let functions = rows(&data);
+    assert_eq!(functions.len(), 1, "{data}");
+    let row = &functions[0];
+    assert_eq!(row["address"], "0x103dc");
+    assert!(row["name"].is_string(), "{row}");
+    assert!(
+        row["code"].as_str().is_some_and(|code| !code.is_empty()),
+        "{row}"
+    );
+    assert!(
+        row.get("code_language").is_none(),
+        "C output names no language: {row}"
+    );
+}
+
+/// Every xref target carries `address`: `null` for a relocation known only by
+/// symbol, which the schema allows but does not let the key go missing.
+/// Unlike every other payload, xref addresses are JSON integers.
+#[test]
+fn every_xref_target_has_an_address_key() {
+    let data = ok_data(&["xrefs", X64]);
+    let refs = data["refs"].as_array().expect("refs");
+    let mut symbol_only = 0;
+    for row in refs {
+        assert!(row["kind"].is_string(), "{row}");
+        assert!(row["source"]["address"].is_u64(), "{row}");
+        if let Some(instruction) = row["source"]["category"].get("instruction") {
+            let enclosing = &instruction["enclosing_function"];
+            assert!(enclosing.is_null() || enclosing.is_u64(), "{row}");
+        }
+        let target = row["target"]
+            .get("address")
+            .unwrap_or_else(|| panic!("no target address key: {row}"));
+        match target {
+            Value::Null => symbol_only += 1,
+            other => assert!(other.is_u64(), "{row}"),
+        }
+    }
+    assert!(
+        symbol_only > 0,
+        "the fixture has symbol-only relocations: {data}"
+    );
 }
