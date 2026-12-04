@@ -183,6 +183,10 @@ pub struct Emulator {
     /// When set, the run loop executes exactly one guest instruction (or one
     /// HLE dispatch) and returns. See [`Self::step_instruction`].
     single_step: bool,
+    /// Run consecutive cached blocks from one loop ([`Self::run_chained`])
+    /// rather than going back through `run_inner` for each. On by default;
+    /// off only to compare the two.
+    pub chain_blocks: bool,
 
     /// The guest's exit code, once it has asked to terminate.
     pub exit_code: Option<u32>,
@@ -528,6 +532,7 @@ impl Emulator {
             solver: fission_solver::Solver::new(),
             block_cache: crate::block_cache::BlockCache::new(),
             single_step: false,
+            chain_blocks: true,
             exit_code: None,
             scratch: None,
             watchpoints: Vec::new(),
@@ -3141,6 +3146,100 @@ impl Emulator {
         true
     }
 
+    /// [`Self::run_instruction`], then the blocks that follow it for as long
+    /// as nothing between two of them would act: block chaining.
+    ///
+    /// Each pass of `run_inner` around a block re-checks every way a run can
+    /// stop, and nearly always none applies. Here a block is followed
+    /// straight by the next cached one only when [`Self::chain_continues`]
+    /// finds that every check `run_inner` makes after a block and before the
+    /// next, and every one `run_instruction` makes before its cache lookup,
+    /// would pass without doing anything -- the same checks, made in the
+    /// same state. The moment one might act (a stop, a signal, a budget
+    /// tail, an HLE address, a block not yet decoded, a self-loop) this
+    /// returns and `run_inner` does what it always did, from the same
+    /// state. So the chained run is the unchained one, without the trips
+    /// through `run_inner`.
+    fn run_chained(&mut self, stop_pc: Option<u64>) -> Result<bool> {
+        if !self.run_instruction()? {
+            return Ok(false);
+        }
+        if !self.chain_blocks {
+            return Ok(true);
+        }
+        loop {
+            if !self.chain_continues(stop_pc) {
+                return Ok(true);
+            }
+            // `run_instruction`'s cache-hit path, minus what a chained
+            // block never needs: a miss, or a self-loop to skip, goes back.
+            let Some(block) = self.block_cache.lookup(self.pc) else {
+                return Ok(true);
+            };
+            if block.self_loop {
+                return Ok(true);
+            }
+            self.metrics.tbs_cache_hits += 1;
+            self.active_block_revision = self.block_cache.block_revision(self.pc);
+            if !self.run_prepared_interpreted(&block)? {
+                return Ok(false);
+            }
+        }
+    }
+
+    /// Whether `run_inner` would go from the block just run straight to a
+    /// cache hit at `self.pc` without acting on anything: every check it
+    /// makes between two blocks, in its order, and `run_instruction`'s
+    /// before its lookup. Conservative -- where a check would do something
+    /// (or the TTD recorder might), this says no and `run_inner` does it.
+    #[inline]
+    fn chain_continues(&self, stop_pc: Option<u64>) -> bool {
+        // `run_inner`, after the block: signals, watchpoint, step, TTD. (Not
+        // a halt: a block that halts returns `false` and ends the chain.)
+        if self.signals.pending != 0
+            || self.watch_hit.is_some()
+            || self.single_step
+            || (self.ttd_snapshot_interval > 0 && self.ttd.is_recording())
+        {
+            return false;
+        }
+        // `run_inner`, top of the loop.
+        if IS_INTERRUPTED.load(std::sync::atomic::Ordering::Relaxed) {
+            return false;
+        }
+        if let Some(deadline) = self.deadline
+            && std::time::Instant::now() >= deadline
+        {
+            return false;
+        }
+        let pc = self.pc;
+        if stop_pc == Some(pc)
+            || self
+                .allowed_code_pcs
+                .as_ref()
+                .is_some_and(|allowed| !allowed.contains(&pc))
+            || self.is_breakpoint(pc)
+            || self.sym_stop_requested
+            || self.pcode_budget_pc.is_some()
+            || !self.blocked_syscall_events.is_empty()
+            || (pc >= self.magic_range.0 && pc < self.magic_range.1)
+        {
+            return false;
+        }
+        // `run_instruction`, before its lookup: the budget (with fewer
+        // than a block left it runs a slice, and at none `run_inner`
+        // stops) and snapshot triggers.
+        if let Some(limit) = self.max_inst
+            && limit.saturating_sub(self.inst_count) < MAX_TB_INSNS as u64
+        {
+            return false;
+        }
+        if !self.snapshot_triggers.is_empty() && self.snapshot_triggers.contains(&pc) {
+            return false;
+        }
+        true
+    }
+
     /// A block stopped on a memory fault a callback recorded.
     fn memory_fault_after_block(&mut self, message: String) -> Result<bool> {
         match self.memory_fault_guest.take() {
@@ -3382,7 +3481,7 @@ impl Emulator {
                 continue;
             }
 
-            if !self.run_instruction()? {
+            if !self.run_chained(stop_pc)? {
                 // `run_instruction` returns `Ok(!self.halt_requested)`
                 // (see its doc), so `Ok(false)` means EITHER a genuine
                 // execution failure OR a clean halt set *during* this call --
