@@ -36,21 +36,23 @@
 //!
 //! # Status
 //!
-//! Analysis-only with no consumer, and **no decompiler-quality claim**:
-//! nothing here was measured on a corpus row. Whether admitting more
-//! registers or coalescing more pieces improves output is exactly what this
-//! does not show. The tests check the facts: liveness against a brute-force
-//! path search, identity transfers and barrier-free values against the
-//! concrete interpreter, and the existing hull covers and guard crossings
-//! against the exact ones.
+//! One consumer: SSA emission admission asks [`values_crossing_barriers`]
+//! whether a call-clobbered register is live across a call, because the
+//! scalar SSA does not model a call's clobbers. Everything else here is
+//! analysis-only, with **no decompiler-quality claim**: nothing was measured
+//! on a corpus row. The tests check the facts: liveness against a
+//! brute-force path search, identity transfers and barrier-free values
+//! against the concrete interpreter, and the existing hull covers and guard
+//! crossings against the exact ones.
 
 use fission_midend_core::ir::{
     NirScalarSsa, SsaCoverBlock, SsaHighVariableId, SsaOpSite, SsaUseSite, SsaValueId,
 };
 use fission_pcode_ir::pcode::optimizer::passes::ByteOrder;
 use fission_pcode_ir::{PcodeFunction, PcodeOp, PcodeOpcode};
+use std::collections::BTreeSet;
 
-use super::scalar_ssa::scalar_ssa_value_covers;
+use super::scalar_ssa::{scalar_ssa_value_covers, scalar_ssa_value_covers_of};
 use super::ssa_value_numbering::SsaAvailability;
 
 #[cfg(test)]
@@ -206,42 +208,10 @@ pub(in crate::midend) fn compute_ssa_live_ranges(
         })
         .collect();
 
-    // Barrier sites by block, in order.
-    let barriers: Vec<Vec<u32>> = pcode
-        .blocks
-        .iter()
-        .map(|block| {
-            block
-                .ops
-                .iter()
-                .enumerate()
-                .filter(|(_, op)| SsaAvailability::is_barrier(op))
-                .map(|(index, _)| index as u32)
-                .collect()
-        })
-        .collect();
+    let barriers = barrier_sites(pcode);
     let crossings = value_covers
         .iter()
-        .map(|cover| {
-            let mut crossed = Vec::new();
-            for interval in cover {
-                for &op in barriers.get(interval.block as usize).into_iter().flatten() {
-                    // Defined before the barrier reads, still needed after it
-                    // has run.
-                    if interval.start <= read_position(op)
-                        && interval.end_exclusive > definition_position(op)
-                    {
-                        crossed.push(SsaOpSite {
-                            block: interval.block,
-                            op,
-                        });
-                    }
-                }
-            }
-            crossed.sort_unstable();
-            crossed.dedup();
-            crossed
-        })
+        .map(|cover| cover_crossings(cover, &barriers))
         .collect();
 
     let mut transfers = Vec::new();
@@ -261,6 +231,69 @@ pub(in crate::midend) fn compute_ssa_live_ranges(
         crossings,
         transfers,
     })
+}
+
+/// Barrier operations (calls and user ops) by block, in program order.
+fn barrier_sites(pcode: &PcodeFunction) -> Vec<Vec<u32>> {
+    pcode
+        .blocks
+        .iter()
+        .map(|block| {
+            block
+                .ops
+                .iter()
+                .enumerate()
+                .filter(|(_, op)| SsaAvailability::is_barrier(op))
+                .map(|(index, _)| index as u32)
+                .collect()
+        })
+        .collect()
+}
+
+/// The barriers inside `cover`, ascending: the value was defined before the
+/// barrier reads and is still needed after it has run. A value used only
+/// *by* the barrier, or defined by it, does not cross it.
+fn cover_crossings(cover: &[SsaCoverBlock], barriers: &[Vec<u32>]) -> Vec<SsaOpSite> {
+    let mut crossed = Vec::new();
+    for interval in cover {
+        for &op in barriers.get(interval.block as usize).into_iter().flatten() {
+            if interval.start <= read_position(op)
+                && interval.end_exclusive > definition_position(op)
+            {
+                crossed.push(SsaOpSite {
+                    block: interval.block,
+                    op,
+                });
+            }
+        }
+    }
+    crossed.sort_unstable();
+    crossed.dedup();
+    crossed
+}
+
+/// The members of `values` that are live across a call or user op, by the
+/// same covers and the same crossing test as [`SsaLiveRanges::crossed_barriers`],
+/// computed for these values only. A phi operand is a use only when
+/// `phi_is_read(phi output)`: heritage places phis by dominance frontier, not
+/// by use, and an operand of a phi nobody reads is not read after a call.
+pub(in crate::midend) fn values_crossing_barriers(
+    pcode: &PcodeFunction,
+    ssa: &NirScalarSsa,
+    successors: &[Vec<usize>],
+    predecessors: &[Vec<usize>],
+    values: &BTreeSet<SsaValueId>,
+    phi_is_read: &dyn Fn(SsaValueId) -> bool,
+) -> BTreeSet<SsaValueId> {
+    let barriers = barrier_sites(pcode);
+    if barriers.iter().all(Vec::is_empty) {
+        return BTreeSet::new();
+    }
+    scalar_ssa_value_covers_of(pcode, ssa, successors, predecessors, values, phi_is_read)
+        .into_iter()
+        .filter(|(_, cover)| !cover_crossings(cover, &barriers).is_empty())
+        .map(|(value, _)| value)
+        .collect()
 }
 
 /// For the operations that move bytes unchanged: the input offset the byte

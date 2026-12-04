@@ -1408,6 +1408,7 @@ pub(crate) fn is_int_value_op(opcode: PcodeOpcode) -> bool {
 /// to be truncated to the output's size by the store. The single definition
 /// of these ops: [`Evaluator::step_narrow`] and the interpreter's compact
 /// path both call it. `None` for an opcode [`is_int_value_op`] rejects.
+#[inline]
 pub(crate) fn int_value_op(
     opcode: PcodeOpcode,
     a: u64,

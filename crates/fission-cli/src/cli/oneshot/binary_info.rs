@@ -492,7 +492,7 @@ pub(super) fn print_imports(binary: &LoadedBinary, with_xrefs: bool, json: bool)
             .map(|f| {
                 serde_json::json!({
                     "address": format!("0x{:x}", f.address),
-                    "name": f.name,
+                    "name": f.display_name(),
                     "origin": f.origin,
                     "kind": f.kind,
                     "source_section": f.source_section,
@@ -543,7 +543,9 @@ pub(super) fn print_imports(binary: &LoadedBinary, with_xrefs: bool, json: bool)
             writeln!(
                 stdout,
                 "  0x{:012x}  {:<46}  {}",
-                func.address, func.name, callers
+                func.address,
+                func.display_name(),
+                callers
             )?;
         }
     } else {
@@ -551,7 +553,7 @@ pub(super) fn print_imports(binary: &LoadedBinary, with_xrefs: bool, json: bool)
         writeln!(stdout, "{:>18}  Name", "Address")?;
         writeln!(stdout, "{:─<60}", "")?;
         for func in imports {
-            writeln!(stdout, "  0x{:012x}  {}", func.address, func.name)?;
+            writeln!(stdout, "  0x{:012x}  {}", func.address, func.display_name())?;
         }
     }
     Ok(())
@@ -570,7 +572,7 @@ pub(super) fn print_exports(binary: &LoadedBinary, json: bool) -> io::Result<()>
             .map(|f| {
                 serde_json::json!({
                     "address": format!("0x{:x}", f.address),
-                    "name": f.name,
+                    "name": f.display_name(),
                     "size": f.size,
                     "origin": f.origin,
                     "kind": f.kind,
@@ -611,7 +613,9 @@ pub(super) fn print_exports(binary: &LoadedBinary, json: bool) -> io::Result<()>
             writeln!(
                 stdout,
                 "  0x{:012x}  {:>6}  {}",
-                func.address, func.size, func.name
+                func.address,
+                func.size,
+                func.display_name()
             )?;
         }
         if !forwarders.is_empty() {

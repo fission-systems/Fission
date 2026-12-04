@@ -1,4 +1,4 @@
-use fission_core::DISASM_READ_WINDOW;
+use fission_core::{DISASM_MAX_INSTRUCTION_BYTES, DISASM_MAX_READ_WINDOW, DISASM_READ_WINDOW};
 use fission_loader::loader::LoadedBinary;
 use fission_sleigh::runtime::{DecodedInstruction, RuntimeSleighFrontend};
 use std::io::{self, Write};
@@ -15,9 +15,11 @@ fn collect_function_instructions(
     addr: u64,
 ) -> io::Result<(String, u64, bool, Vec<(u64, String, String, String)>)> {
     let func = binary.function_at(addr).ok_or_else(|| {
+        // A typed error, so the contract reports `function_not_found`: an
+        // `ErrorKind::NotFound` alone read as a missing input path.
         io::Error::new(
-            io::ErrorKind::NotFound,
-            format!("No function found at address 0x{addr:x}"),
+            io::ErrorKind::InvalidInput,
+            crate::cli::contract::FunctionNotFoundAt(addr),
         )
     })?;
     let func_start = func.address;
@@ -38,7 +40,7 @@ fn collect_function_instructions(
         .collect();
 
     Ok((
-        func.name.clone(),
+        func.display_name().into_owned(),
         func_start,
         needs_boundary_detection,
         instructions,
@@ -97,7 +99,7 @@ pub(super) fn disassemble(
     // Find the section containing this address
     let section = binary.section_containing_for_execution(decode_addr);
 
-    let (bytes, base) = if let Some(sec) = section {
+    let (bytes, base, available) = if let Some(sec) = section {
         let offset_u64 = decode_addr.checked_sub(sec.virtual_address);
         let file_offset = offset_u64
             .and_then(|offset| sec.file_offset.checked_add(offset))
@@ -106,18 +108,18 @@ pub(super) fn disassemble(
             (Some(offset), Some(file_offset)) if file_offset <= data.len() => {
                 let remaining =
                     usize::try_from(sec.virtual_size.saturating_sub(offset)).unwrap_or(usize::MAX);
-                let len = remaining
-                    .min(DISASM_READ_WINDOW)
-                    .min(data.len() - file_offset);
+                let available = remaining.min(data.len() - file_offset);
+                let len = disasm_window_len(available, count);
                 file_offset
                     .checked_add(len)
                     .and_then(|end| data.get(file_offset..end))
+                    .map(|bytes| (bytes, available))
             }
             _ => None,
         };
 
-        if let Some(bytes) = slice {
-            (bytes, decode_addr)
+        if let Some((bytes, available)) = slice {
+            (bytes, decode_addr, available)
         } else {
             let message = format!("Address 0x{decode_addr:x} is outside file bounds");
             if json {
@@ -144,9 +146,22 @@ pub(super) fn disassemble(
         addr,
         address_state.context_override,
     );
-    let instructions = frontend
+    let decoded = frontend
         .decode_window_with_context_override(bytes, base, count, context_override)
-        .map_err(to_io_error)?
+        .map_err(to_io_error)?;
+    // A short result is said on stderr in both modes: the JSON array stays
+    // exactly as it was, so stdout stays a valid payload for existing readers.
+    let next = decoded
+        .last()
+        .map_or(base, |last| last.address.saturating_add(last.length as u64));
+    if let Some((at, why)) = disasm_stop(decoded.len(), next, base, bytes.len(), available, count) {
+        eprintln!(
+            "warning: disasm returned {} of {count} instructions; stopped at 0x{at:x} ({})",
+            decoded.len(),
+            why.describe()
+        );
+    }
+    let instructions = decoded
         .into_iter()
         .map(|instr| {
             (
@@ -190,6 +205,73 @@ pub(super) fn disassemble(
     Ok(())
 }
 
+/// Bytes to read for a window of `count` instructions, given `available`
+/// bytes left in the section. Sized so `count` instructions always fit (the
+/// longest is `DISASM_MAX_INSTRUCTION_BYTES`); the 1 KiB floor keeps small
+/// counts on the window they always had, and the cap bounds huge ones.
+fn disasm_window_len(available: usize, count: usize) -> usize {
+    count
+        .saturating_mul(DISASM_MAX_INSTRUCTION_BYTES)
+        .max(DISASM_READ_WINDOW)
+        .min(DISASM_MAX_READ_WINDOW)
+        .min(available)
+}
+
+/// Why a window returned fewer instructions than `count` asked for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DisasmStop {
+    /// The window covers the rest of the section and decoding ended at its end.
+    EndOfSection,
+    /// The byte window hit `DISASM_MAX_READ_WINDOW` before `count` instructions.
+    WindowCap,
+    /// Decoding stopped before the window's end: the bytes at the reported
+    /// stop address do not decode as an instruction.
+    Undecodable,
+}
+
+impl DisasmStop {
+    fn describe(self) -> &'static str {
+        match self {
+            Self::EndOfSection => "end of section",
+            Self::WindowCap => "byte window cap",
+            Self::Undecodable => "bytes at this address do not decode",
+        }
+    }
+}
+
+/// Where and why a window of `count` instructions ended short, or `None` when
+/// it returned all of them. `returned` instructions were decoded, the next
+/// one would start at `next`, and the window spans `window_len` bytes from
+/// `window_start` out of `available` bytes left in the section.
+fn disasm_stop(
+    returned: usize,
+    next: u64,
+    window_start: u64,
+    window_len: usize,
+    available: usize,
+    count: usize,
+) -> Option<(u64, DisasmStop)> {
+    if returned >= count {
+        return None;
+    }
+    let window_end = window_start.saturating_add(window_len as u64);
+    let stop = if window_len == available {
+        // The window is the whole rest of the section. Decoding that ends
+        // within one longest instruction of its end ran out of section; ending
+        // earlier means the bytes in between do not decode.
+        if next.saturating_add(DISASM_MAX_INSTRUCTION_BYTES as u64) >= window_end {
+            DisasmStop::EndOfSection
+        } else {
+            DisasmStop::Undecodable
+        }
+    } else if next >= window_end {
+        DisasmStop::WindowCap
+    } else {
+        DisasmStop::Undecodable
+    };
+    Some((next, stop))
+}
+
 fn runtime_frontend_for_binary(binary: &LoadedBinary) -> io::Result<RuntimeSleighFrontend> {
     let load_spec = binary.load_spec().ok_or_else(|| {
         io::Error::new(
@@ -229,16 +311,16 @@ pub(super) fn disassemble_function(
         collect_function_instructions(binary, data, addr)?;
 
     if json {
+        let size_bytes = if needs_boundary_detection {
+            None
+        } else {
+            binary.function_at(addr).map(|f| f.size)
+        };
+        let name_is_generic = binary
+            .function_at(addr)
+            .is_some_and(|f| f.name_is_generic());
         let result = serde_json::json!({
-            "function": {
-                "name": &name,
-                "address": format!("0x{:x}", func_start),
-                "size": if needs_boundary_detection {
-                    "unknown (stopped at RET)".to_string()
-                } else {
-                    binary.function_at(addr).map(|f| f.size).unwrap_or_default().to_string()
-                },
-            },
+            "function": function_json(&name, name_is_generic, func_start, size_bytes),
             "instructions": instructions
                 .iter()
                 .map(|(ip, bytes, mnemonic, note)| {
@@ -274,6 +356,38 @@ pub(super) fn disassemble_function(
     Ok(())
 }
 
+/// The `function` object of `disasm --function --json`.
+///
+/// `name_is_generic` says the name was made from the address
+/// (`FunctionInfo::name_is_generic`), not read from a symbol.
+///
+/// `size_bytes` is the recorded extent, or `null` when the loader recorded
+/// none; `size_unknown_reason` says why it is `null` and is `null` itself
+/// otherwise. `size` is the v1 field, kept as it was for existing readers: the
+/// same number as a decimal string, or prose when there is no number.
+fn function_json(
+    name: &str,
+    name_is_generic: bool,
+    address: u64,
+    size_bytes: Option<u64>,
+) -> serde_json::Value {
+    serde_json::json!({
+        "name": name,
+        "name_is_generic": name_is_generic,
+        "address": format!("0x{address:x}"),
+        "size": match size_bytes {
+            Some(size) => size.to_string(),
+            None => "unknown (stopped at RET)".to_string(),
+        },
+        "size_bytes": size_bytes,
+        "size_unknown_reason": size_bytes.is_none().then_some(SIZE_NOT_RECORDED),
+    })
+}
+
+/// `size_unknown_reason` of a function whose extent no loader or discovery
+/// pass recorded; its disassembly runs to the first return instead.
+const SIZE_NOT_RECORDED: &str = "not_recorded";
+
 /// Convert disassembled instruction tuples into canonical `DisasmResponse`.
 pub fn to_disasm_response(
     instructions: &[(u64, String, String, String)],
@@ -301,6 +415,19 @@ pub fn to_disasm_response(
 mod tests {
     use super::*;
     use fission_loader::loader::{BinaryLoadSpec, DataBuffer, LoadedBinaryBuilder, SectionInfo};
+
+    #[test]
+    fn function_size_is_a_number_or_null_with_a_reason() {
+        let known = function_json("sel_zero", false, 0x103dc, Some(12));
+        assert_eq!(known["size_bytes"], 12);
+        assert!(known["size_unknown_reason"].is_null());
+        assert_eq!(known["size"], "12");
+
+        let unknown = function_json("_start", false, 0x1001514, None);
+        assert!(unknown["size_bytes"].is_null());
+        assert_eq!(unknown["size_unknown_reason"], SIZE_NOT_RECORDED);
+        assert_eq!(unknown["size"], "unknown (stopped at RET)");
+    }
 
     #[test]
     fn disassemble_unmapped_address_returns_error_without_exit() {
@@ -360,6 +487,89 @@ mod tests {
         let err = disassemble(&binary, binary.data.as_slice(), 0x1008, 10, false).unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
         assert!(err.to_string().contains("outside file bounds"));
+    }
+}
+
+#[cfg(test)]
+mod window_tests {
+    use super::*;
+
+    #[test]
+    fn the_window_grows_to_fit_the_requested_count() {
+        // 200k x86 instructions of up to 15 bytes need 3 MB; the old 1 KiB
+        // window stopped after about 1k of 1-byte instructions.
+        assert_eq!(
+            disasm_window_len(1 << 22, 200_000),
+            200_000 * DISASM_MAX_INSTRUCTION_BYTES
+        );
+    }
+
+    #[test]
+    fn small_counts_keep_the_one_kib_floor() {
+        assert_eq!(disasm_window_len(1 << 20, 4), DISASM_READ_WINDOW);
+        assert_eq!(disasm_window_len(1 << 20, 20), DISASM_READ_WINDOW);
+    }
+
+    #[test]
+    fn the_window_never_leaves_the_section() {
+        assert_eq!(disasm_window_len(4096, 200_000), 4096);
+    }
+
+    #[test]
+    fn the_window_is_capped_however_large_the_count() {
+        assert_eq!(
+            disasm_window_len(usize::MAX, usize::MAX),
+            DISASM_MAX_READ_WINDOW
+        );
+    }
+
+    #[test]
+    fn a_complete_window_reports_no_stop() {
+        assert_eq!(disasm_stop(20, 0x1050, 0x1000, 320, 4096, 20), None);
+    }
+
+    #[test]
+    fn a_window_that_ran_out_of_section_says_so() {
+        // 4096 bytes of section, 3000 requested, 1 byte per instruction: the
+        // window is the whole section and decoding reached its end.
+        assert_eq!(
+            disasm_stop(4096, 0x2000, 0x1000, 4096, 4096, 10_000),
+            Some((0x2000, DisasmStop::EndOfSection))
+        );
+        // A partial trailing instruction at the section end is still the end.
+        assert_eq!(
+            disasm_stop(100, 0x1000 + 4094, 0x1000, 4096, 4096, 200),
+            Some((0x1000 + 4094, DisasmStop::EndOfSection))
+        );
+    }
+
+    #[test]
+    fn a_window_that_hit_the_byte_cap_says_so() {
+        // The cap (not the section) bounds the window; decoding reached its end.
+        assert_eq!(
+            disasm_stop(
+                1000,
+                0x1000 + DISASM_MAX_READ_WINDOW as u64,
+                0x1000,
+                DISASM_MAX_READ_WINDOW,
+                1 << 30,
+                2_000_000
+            ),
+            Some((
+                0x1000 + DISASM_MAX_READ_WINDOW as u64,
+                DisasmStop::WindowCap
+            ))
+        );
+    }
+
+    #[test]
+    fn decoding_that_stops_inside_the_section_is_undecodable() {
+        // The window reaches well past where decoding stopped, so the stop is
+        // bytes that do not decode, not the window or the section ending.
+        assert_eq!(
+            disasm_stop(5, 0x1005, 0x1000, 4096, 4096, 10),
+            Some((0x1005, DisasmStop::Undecodable))
+        );
     }
 }
 
