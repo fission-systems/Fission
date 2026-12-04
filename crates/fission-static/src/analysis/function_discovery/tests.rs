@@ -1450,6 +1450,8 @@ struct PoolImage {
     fail_import: &'static str,
     /// The address the `.data` word holds.
     pointer: u64,
+    /// `h` loops back to its own entry with a conditional branch.
+    h_loops_to_entry: bool,
 }
 
 const POOL_IMAGE_H: u64 = 0x1_002c;
@@ -1470,8 +1472,9 @@ const POOL_IMAGE_FAIL_BLOCK: u64 = 0x1_0024;
 /// 0x10028       .word 0x440           ; f's literal pool: decodes as `andeq`
 /// 0x1002c h:    push {r4, lr}         ; named only by the .data word
 /// 0x10030       bl g
-/// 0x10034       pop {r4, pc}
-/// 0x10038 g:    mov r0, #0; mov r1, r0; bx lr
+/// 0x10034       bne h                 ; (or nop) a loop back to h's entry
+/// 0x10038       pop {r4, pc}
+/// 0x1003c g:    mov r0, #0; mov r1, r0; bx lr
 /// ```
 fn a32_pool_image(image: PoolImage) -> fission_loader::LoadedBinary {
     use fission_loader::loader::types::ArchitectureDescriptor;
@@ -1488,16 +1491,21 @@ fn a32_pool_image(image: PoolImage) -> fission_loader::LoadedBinary {
         },
         0xe350_0000, // 0x10014 cmp r0, #0
         0x1a00_0001, // 0x10018 bne 0x10024
-        0xeb00_0005, // 0x1001c bl g
+        0xeb00_0006, // 0x1001c bl g
         0xe8bd_8010, // 0x10020 pop {r4, pc}
         0xebff_fff5, // 0x10024 bl stub
         0x0000_0440, // 0x10028 pool word
         0xe92d_4010, // 0x1002c h: push {r4, lr}
-        0xeb00_0000, // 0x10030 bl g
-        0xe8bd_8010, // 0x10034 pop {r4, pc}
-        0xe3a0_0000, // 0x10038 g: mov r0, #0
-        0xe1a0_1000, // 0x1003c mov r1, r0
-        0xe12f_ff1e, // 0x10040 bx lr
+        0xeb00_0001, // 0x10030 bl g
+        if image.h_loops_to_entry {
+            0x1aff_fffc // 0x10034 bne h
+        } else {
+            0xe1a0_0000 // 0x10034 nop (mov r0, r0)
+        },
+        0xe8bd_8010, // 0x10038 pop {r4, pc}
+        0xe3a0_0000, // 0x1003c g: mov r0, #0
+        0xe1a0_1000, // 0x10040 mov r1, r0
+        0xe12f_ff1e, // 0x10044 bx lr
     ]);
     let text = arm_words(&words);
     let text_size = text.len() as u64;
@@ -1557,6 +1565,7 @@ const POOL_IMAGE: PoolImage = PoolImage {
     load_literal: true,
     fail_import: "__stack_chk_fail",
     pointer: POOL_IMAGE_H,
+    h_loops_to_entry: false,
 };
 
 /// A function placed after another's literal pool starts after data, not
@@ -1583,7 +1592,7 @@ fn a_word_no_instruction_loads_is_not_taken_for_a_literal_pool() {
     });
     assert!(!starts.contains(&POOL_IMAGE_H), "{starts:x?}");
     // The image itself decodes: g is still found from its calls.
-    assert!(starts.contains(&0x1_0038), "{starts:x?}");
+    assert!(starts.contains(&0x1_003c), "{starts:x?}");
 }
 
 /// A call to an import that returns falls through, so the pool after it does
@@ -1618,4 +1627,16 @@ fn a_code_pointer_to_a_conditional_branch_target_is_not_a_function_start() {
         ..POOL_IMAGE
     });
     assert!(!starts.contains(&POOL_IMAGE_FAIL_BLOCK), "{starts:x?}");
+}
+
+/// A conditional branch back to a function's own entry (a loop, or a tail
+/// call to itself) goes to a real start: only a forward branch makes its
+/// destination a block of the code before it.
+#[test]
+fn a_code_pointer_to_an_entry_a_loop_branches_back_to_is_a_function_start() {
+    let starts = discovered_starts(PoolImage {
+        h_loops_to_entry: true,
+        ..POOL_IMAGE
+    });
+    assert!(starts.contains(&POOL_IMAGE_H), "h not among {starts:x?}");
 }

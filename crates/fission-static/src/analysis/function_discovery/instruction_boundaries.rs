@@ -298,6 +298,10 @@ const MAX_LITERAL_POOL_SLOTS: usize = 1024;
 /// saw loaded that way is stepped over, and the code before the pool must end
 /// in the same way. When a frontend is unavailable, only the architecture's
 /// alignment is checked.
+///
+/// Limit: the walk steps over whole slots only. A Thumb pool is word-aligned,
+/// so code ending on a halfword boundary is followed by a 2-byte pad no
+/// instruction loads; a start behind such a pad is not proven here.
 fn non_x86_function_boundary(
     binary: &LoadedBinary,
     decoder: Option<(&RuntimeSleighFrontend, &DecodeCache)>,

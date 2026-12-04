@@ -329,8 +329,9 @@ pub(super) struct DecodeCache {
     /// Import thunks whose import does not return, sorted: a call to one ends
     /// its block although the thunk has no name of its own yet.
     no_return_thunks: Vec<u64>,
-    /// Targets of the conditional branches the sweep decoded, sorted.
-    conditional_targets: Vec<u64>,
+    /// The conditional branches the sweep decoded, as
+    /// `(destination, branch address)`, sorted.
+    conditional_branches: Vec<(u64, u64)>,
     decodes: AtomicUsize,
 }
 
@@ -349,7 +350,7 @@ impl DecodeCache {
             runs,
             literal_slots: Vec::new(),
             no_return_thunks: Vec::new(),
-            conditional_targets: Vec::new(),
+            conditional_branches: Vec::new(),
             decodes: AtomicUsize::new(sweep_decodes),
         }
     }
@@ -391,17 +392,26 @@ impl DecodeCache {
         self.no_return_thunks.len()
     }
 
-    /// This cache, knowing the targets of the sweep's conditional branches.
-    pub(super) fn with_conditional_targets(mut self, mut targets: Vec<u64>) -> Self {
-        targets.sort_unstable();
-        targets.dedup();
-        self.conditional_targets = targets;
+    /// This cache, knowing the sweep's conditional branches as
+    /// `(destination, branch address)` (any order, duplicates allowed).
+    pub(super) fn with_conditional_branches(mut self, mut branches: Vec<(u64, u64)>) -> Self {
+        branches.sort_unstable();
+        branches.dedup();
+        self.conditional_branches = branches;
         self
     }
 
-    /// Whether a conditional branch the sweep decoded goes to `address`.
-    pub(super) fn is_conditional_target(&self, address: u64) -> bool {
-        self.conditional_targets.binary_search(&address).is_ok()
+    /// The addresses of the swept conditional branches below `target` that
+    /// go forward to it.
+    pub(super) fn forward_branches_to(&self, target: u64) -> impl Iterator<Item = u64> + '_ {
+        let first = self
+            .conditional_branches
+            .partition_point(|&(destination, _)| destination < target);
+        self.conditional_branches[first..]
+            .iter()
+            .take_while(move |&&(destination, _)| destination == target)
+            .map(|&(_, source)| source)
+            .filter(move |&source| source < target)
     }
 
     pub(super) fn literal_slot_count(&self) -> usize {

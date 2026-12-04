@@ -71,13 +71,13 @@ pub(super) fn scan_data_code_pointers(
     candidates.sort_unstable();
     candidates.dedup();
 
+    let mut known_starts: Vec<u64> = known_functions.iter().copied().collect();
+    known_starts.sort_unstable();
     let alternate_mode = frontend.low_bit_code_mode_override();
     let mut refs: Vec<FunctionStartCandidate> = candidates
         .into_par_iter()
         .filter_map(|(val, low_bit)| {
-            // A conditional branch goes to a block of the function it is in:
-            // a data word holding that address is not what makes it a start.
-            if decodes.is_conditional_target(val) {
+            if is_forward_branch_block(decodes, &known_starts, val) {
                 return None;
             }
             let decode_context = if low_bit {
@@ -115,4 +115,25 @@ pub(super) fn scan_data_code_pointers(
     refs.sort_unstable_by_key(|start| (start.address, !start.low_bit_mode));
     refs.dedup_by_key(|start| start.address);
     refs
+}
+
+/// Whether `target` is a block of the code that branches to it: a swept
+/// conditional branch below it goes forward to it without crossing a known
+/// function start. Code runs forward from its entry, so such a branch and its
+/// destination belong to the function the branch is in, and a data word
+/// holding the destination's address (a small integer, a jump-table entry) is
+/// no evidence of a function there. A backward branch is not counted: a loop
+/// back to its own entry, or a tail call to itself, branches to a real start.
+/// A forward branch over a known start is a branch between functions (a
+/// conditional tail call), and says nothing either.
+///
+/// Limit: a conditional tail call to a following function that nothing else
+/// names yet looks the same as a forward branch inside one function, and such
+/// a function is not found from a data pointer alone.
+fn is_forward_branch_block(decodes: &DecodeCache, known_starts: &[u64], target: u64) -> bool {
+    decodes.forward_branches_to(target).any(|source| {
+        // The first known start after the branch.
+        let next = known_starts.partition_point(|&start| start <= source);
+        known_starts.get(next).is_none_or(|&start| start >= target)
+    })
 }

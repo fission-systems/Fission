@@ -46,55 +46,49 @@ pub(super) struct SweptDataFacts {
     /// Executable-section addresses an instruction reads as data through a
     /// PC-relative operand: literal-pool slots.
     pub(super) literal_slots: Vec<u64>,
-    /// Destinations of conditional branches.
-    pub(super) conditional_targets: Vec<u64>,
+    /// Conditional branches as `(destination, branch address)`.
+    pub(super) conditional_branches: Vec<(u64, u64)>,
 }
 
 impl SweptDataFacts {
     fn append(&mut self, other: &mut Self) {
         self.literal_slots.append(&mut other.literal_slots);
-        self.conditional_targets
-            .append(&mut other.conditional_targets);
+        self.conditional_branches
+            .append(&mut other.conditional_branches);
     }
 
     /// Record what `instruction` says. A conditional branch names its
-    /// destination; a flow-free instruction's PC-relative operand that lands
-    /// in an executable section names a literal slot. A control transfer's
-    /// operand is its destination, not data, so only flow-free instructions
-    /// name slots.
+    /// destination, unless that is the next instruction (a skip over one
+    /// instruction is no edge). A PC-relative operand that lands in an
+    /// executable section names a literal slot, whatever the instruction's
+    /// flow: a branch's destination is a `BranchTarget`, never a
+    /// `RipRelativeAddress`, so a jump through a PC-relative word
+    /// (`ldr pc, [pc, #x]`) names its word, not where it lands.
     pub(super) fn collect(
         &mut self,
         binary: &LoadedBinary,
         instruction: &DecodedInstruction,
         executable_ranges: &[(u64, u64)],
     ) {
-        match instruction.flow_kind {
-            DecodedFlowKind::ConditionalJump => {
-                let target = instruction.direct_target.or_else(|| {
-                    instruction.references.iter().find_map(|reference| {
-                        (reference.kind == DecodedReferenceKind::BranchTarget)
-                            .then_some(reference.target)
-                    })
-                });
-                if let Some(target) = target {
-                    self.conditional_targets
-                        .push(normalize_target(binary, target));
-                }
+        if instruction.flow_kind == DecodedFlowKind::ConditionalJump {
+            let fall_through = instruction.address.wrapping_add(instruction.length as u64);
+            if let Some(target) = instruction.direct_target
+                && target != fall_through
+            {
+                self.conditional_branches
+                    .push((normalize_target(binary, target), instruction.address));
             }
-            DecodedFlowKind::None => {
-                for reference in &instruction.references {
-                    // `MemoryAddress` is also a base-plus-displacement operand
-                    // (`[r1, #0x20]`), whose displacement alone names no address.
-                    if reference.kind != DecodedReferenceKind::RipRelativeAddress {
-                        continue;
-                    }
-                    let target = normalize_target(binary, reference.target);
-                    if is_in_executable_ranges(target, executable_ranges) {
-                        self.literal_slots.push(target);
-                    }
-                }
+        }
+        for reference in &instruction.references {
+            // `MemoryAddress` is also a base-plus-displacement operand
+            // (`[r1, #0x20]`), whose displacement alone names no address.
+            if reference.kind != DecodedReferenceKind::RipRelativeAddress {
+                continue;
             }
-            _ => {}
+            let target = normalize_target(binary, reference.target);
+            if is_in_executable_ranges(target, executable_ranges) {
+                self.literal_slots.push(target);
+            }
         }
     }
 }
@@ -272,7 +266,7 @@ pub(super) fn scan_executable_sections(
 
     let decodes = DecodeCache::new(sweep_context, runs, issued)
         .with_literal_slots(facts.literal_slots)
-        .with_conditional_targets(facts.conditional_targets);
+        .with_conditional_branches(facts.conditional_branches);
     if discovery_diag_enabled() {
         eprintln!(
             "DISCOVERY_DIAG: scan_stage={:?} decoded={} calls={} jumps={}",
