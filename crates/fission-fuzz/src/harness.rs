@@ -96,6 +96,14 @@ pub enum HarnessSpec {
         address: u64,
         args: Vec<ArgSpec>,
     },
+    /// A restored Windows process image
+    /// ([`crate::winsnap::WinSnapHarness`]): the parser entered at `entry`
+    /// reads the input as the file it opens. `target_modules` are the
+    /// modules whose own code runs; every other import is modelled.
+    Snapshot {
+        entry: u64,
+        target_modules: Vec<String>,
+    },
 }
 
 /// How one execution ended.
@@ -222,8 +230,12 @@ impl Harness {
             );
         }
         let mut argv = vec![binary_path.display().to_string()];
-        if let HarnessSpec::Program { args, .. } = &spec {
-            argv.extend(args.iter().cloned());
+        match &spec {
+            HarnessSpec::Program { args, .. } => argv.extend(args.iter().cloned()),
+            HarnessSpec::Function { .. } => {}
+            HarnessSpec::Snapshot { .. } => {
+                bail!("a snapshot is not a binary; it is run by `fuzz_snapshot`")
+            }
         }
         let process_args = fission_emulator::os::linux::ProcessArgs {
             argv,
@@ -316,101 +328,6 @@ impl Harness {
         &self.spec
     }
 
-    /// The largest input this harness can bind (function harness only;
-    /// a program reads whatever it is given).
-    pub fn input_capacity(&self) -> Option<usize> {
-        matches!(self.spec, HarnessSpec::Function { .. }).then_some(self.input_capacity)
-    }
-
-    fn observer<T: 'static>(&mut self) -> Option<&mut T> {
-        self.emu
-            .observers_mut()
-            .iter_mut()
-            .find_map(|obs| obs.as_any_mut().and_then(|any| any.downcast_mut::<T>()))
-    }
-
-    /// The edge map of the last execution.
-    ///
-    /// # Panics
-    /// When the harness was built without edge coverage.
-    pub fn edges(&mut self) -> &mut EdgeObserver {
-        self.observer::<EdgeObserver>()
-            .expect("the harness was built with edge coverage")
-    }
-
-    /// Run `input` and return the comparisons it made.
-    ///
-    /// The comparison observer is registered for this one run: idle, it
-    /// would still make the interpreter read both operands of every
-    /// comparison in every run (measured: +40% on a compare-heavy loop).
-    /// Registering it does not flush decoded blocks.
-    pub fn exec_cmplog(&mut self, input: &[u8]) -> Result<(ExecStatus, Vec<Cmp>)> {
-        let mut cmplog = CmpLogObserver::new();
-        cmplog.active = true;
-        self.emu.add_observer(Box::new(cmplog));
-        let status = self.exec(input);
-        let mut removed = self
-            .emu
-            .remove_observers(|o| o.as_any().is::<CmpLogObserver>());
-        let cmps = removed
-            .iter_mut()
-            .find_map(|o| {
-                o.as_any_mut()
-                    .and_then(|a| a.downcast_mut::<CmpLogObserver>())
-            })
-            .map(CmpLogObserver::take)
-            .unwrap_or_default();
-        Ok((status?, cmps))
-    }
-
-    /// Run the guest once on `input`.
-    pub fn exec(&mut self, input: &[u8]) -> Result<ExecStatus> {
-        self.checkpoint
-            .restore_keeping_translations(&mut self.emu)?;
-        if let Some(edges) = self.observer::<EdgeObserver>() {
-            edges.reset();
-        }
-        self.emu.metrics.exit_reason = None;
-        self.emu.max_inst = Some(self.base_inst.saturating_add(self.max_inst_per_exec));
-        let decode_errors_before = self.emu.metrics.decode_errors;
-
-        let run = match self.spec.clone() {
-            HarnessSpec::Program { input: source, .. } => {
-                match source {
-                    ProgramInput::Stdin => self.emu.seed_stdin(input),
-                    ProgramInput::File(path) => {
-                        self.emu.vfs.path_seeds.insert(path, input.to_vec());
-                    }
-                }
-                self.emu.resume()
-            }
-            HarnessSpec::Function { address, args } => {
-                self.bind_call(address, &args, input)?;
-                self.emu.run_until_pc(self.sentinel)
-            }
-        };
-        self.last_instructions = self.emu.inst_count.saturating_sub(self.base_inst);
-
-        Ok(match run {
-            Ok(RunOutcome::HitBudget) => ExecStatus::Timeout,
-            Ok(RunOutcome::Interrupted) => bail!("interrupted"),
-            Ok(_) => match self.emu.exit_signal {
-                Some(signal) => ExecStatus::Crash(self.signature_for_signal(signal)),
-                None => ExecStatus::Ok,
-            },
-            Err(error) => {
-                if self.emu.metrics.decode_errors > decode_errors_before {
-                    ExecStatus::Crash(CrashSignature {
-                        kind: CrashKind::UndecodableInstruction,
-                        pc: self.emu.pc,
-                    })
-                } else {
-                    ExecStatus::EmulatorStop(format!("{error:#}"))
-                }
-            }
-        })
-    }
-
     fn signature_for_signal(&self, signal: i32) -> CrashSignature {
         use fission_emulator::os::linux::signal::sig;
         let kind = match signal {
@@ -458,81 +375,210 @@ impl Harness {
         self.emu.pc = address;
         Ok(())
     }
+}
+
+/// What the search needs from a loaded target: run one input, read the edge
+/// map it left, and (for a crash report) read the machine afterwards.
+///
+/// [`Harness`] runs an ELF under the Linux HLE and
+/// [`crate::winsnap::WinSnapHarness`] a Windows process image. The engine
+/// knows neither: everything that differs between them is behind `exec`.
+pub trait FuzzTarget: Sized {
+    /// The emulator the target runs in.
+    fn emulator(&mut self) -> &mut Emulator;
+
+    /// Run the guest once on `input`, from the checkpoint.
+    fn exec(&mut self, input: &[u8]) -> Result<ExecStatus>;
+
+    /// Guest instructions the last execution retired.
+    fn last_instructions(&self) -> u64;
+
+    /// The largest input this target can bind, when it has a limit.
+    fn input_capacity(&self) -> Option<usize> {
+        None
+    }
+
+    /// The observer of type `T` registered on the emulator, if any.
+    fn observer<T: 'static>(&mut self) -> Option<&mut T> {
+        self.emulator()
+            .observers_mut()
+            .iter_mut()
+            .find_map(|obs| obs.as_any_mut().and_then(|any| any.downcast_mut::<T>()))
+    }
+
+    /// The edge map of the last execution.
+    ///
+    /// # Panics
+    /// When the target was built without edge coverage.
+    fn edges(&mut self) -> &mut EdgeObserver {
+        self.observer::<EdgeObserver>()
+            .expect("the target was built with edge coverage")
+    }
+
+    /// Run `input` and return the comparisons it made.
+    ///
+    /// The comparison observer is registered for this one run: idle, it
+    /// would still make the interpreter read both operands of every
+    /// comparison in every run (measured: +40% on a compare-heavy loop).
+    /// Registering it does not flush decoded blocks.
+    fn exec_cmplog(&mut self, input: &[u8]) -> Result<(ExecStatus, Vec<Cmp>)> {
+        let mut cmplog = CmpLogObserver::new();
+        cmplog.active = true;
+        self.emulator().add_observer(Box::new(cmplog));
+        let status = self.exec(input);
+        let mut removed = self
+            .emulator()
+            .remove_observers(|o| o.as_any().is::<CmpLogObserver>());
+        let cmps = removed
+            .iter_mut()
+            .find_map(|o| {
+                o.as_any_mut()
+                    .and_then(|a| a.downcast_mut::<CmpLogObserver>())
+            })
+            .map(CmpLogObserver::take)
+            .unwrap_or_default();
+        Ok((status?, cmps))
+    }
 
     /// Run `input` again and read the machine where it crashed.
-    pub fn replay_context(&mut self, input: &[u8]) -> Result<(ExecStatus, CrashContext)> {
+    fn replay_context(&mut self, input: &[u8]) -> Result<(ExecStatus, CrashContext)> {
         let status = self.exec(input)?;
         let trail = self.edges().trail();
-        let signal = self.emu.exit_signal;
-        let fault = match self.emu.last_fault {
-            Some(f) if matches!(&status, ExecStatus::Crash(c) if c.kind == CrashKind::MemoryFault) => {
-                FaultDetail {
-                    signal,
-                    address: Some(f.addr),
-                    access: Some(match f.access {
-                        AccessKind::Read => "read",
-                        AccessKind::Write => "write",
-                        AccessKind::Execute => "execute",
-                    }),
-                    mapped: Some(f.mapped),
+        let context = crash_context(self.emulator(), &status, trail);
+        Ok((status, context))
+    }
+}
+
+impl FuzzTarget for Harness {
+    fn emulator(&mut self) -> &mut Emulator {
+        &mut self.emu
+    }
+
+    fn last_instructions(&self) -> u64 {
+        self.last_instructions
+    }
+
+    /// The largest input this harness can bind (function harness only;
+    /// a program reads whatever it is given).
+    fn input_capacity(&self) -> Option<usize> {
+        matches!(self.spec, HarnessSpec::Function { .. }).then_some(self.input_capacity)
+    }
+
+    /// Run the guest once on `input`.
+    fn exec(&mut self, input: &[u8]) -> Result<ExecStatus> {
+        self.checkpoint
+            .restore_keeping_translations(&mut self.emu)?;
+        if let Some(edges) = self.observer::<EdgeObserver>() {
+            edges.reset();
+        }
+        self.emu.metrics.exit_reason = None;
+        self.emu.max_inst = Some(self.base_inst.saturating_add(self.max_inst_per_exec));
+        let decode_errors_before = self.emu.metrics.decode_errors;
+
+        let run = match self.spec.clone() {
+            HarnessSpec::Program { input: source, .. } => {
+                match source {
+                    ProgramInput::Stdin => self.emu.seed_stdin(input),
+                    ProgramInput::File(path) => {
+                        self.emu.vfs.path_seeds.insert(path, input.to_vec());
+                    }
+                }
+                self.emu.resume()
+            }
+            HarnessSpec::Function { address, args } => {
+                self.bind_call(address, &args, input)?;
+                self.emu.run_until_pc(self.sentinel)
+            }
+            HarnessSpec::Snapshot { .. } => unreachable!("`build` refuses a snapshot spec"),
+        };
+        self.last_instructions = self.emu.inst_count.saturating_sub(self.base_inst);
+
+        Ok(match run {
+            Ok(RunOutcome::HitBudget) => ExecStatus::Timeout,
+            Ok(RunOutcome::Interrupted) => bail!("interrupted"),
+            Ok(_) => match self.emu.exit_signal {
+                Some(signal) => ExecStatus::Crash(self.signature_for_signal(signal)),
+                None => ExecStatus::Ok,
+            },
+            Err(error) => {
+                if self.emu.metrics.decode_errors > decode_errors_before {
+                    ExecStatus::Crash(CrashSignature {
+                        kind: CrashKind::UndecodableInstruction,
+                        pc: self.emu.pc,
+                    })
+                } else {
+                    ExecStatus::EmulatorStop(format!("{error:#}"))
                 }
             }
-            _ => FaultDetail {
+        })
+    }
+}
+
+/// The machine as it is after a run: the fault, the last blocks, the
+/// registers and the top of the stack.
+fn crash_context(emu: &mut Emulator, status: &ExecStatus, trail: Vec<u64>) -> CrashContext {
+    let signal = emu.exit_signal;
+    let fault = match emu.last_fault {
+        Some(f) if matches!(status, ExecStatus::Crash(c) if c.kind == CrashKind::MemoryFault) => {
+            FaultDetail {
                 signal,
-                address: None,
-                access: None,
-                mapped: None,
-            },
+                address: Some(f.addr),
+                access: Some(match f.access {
+                    AccessKind::Read => "read",
+                    AccessKind::Write => "write",
+                    AccessKind::Execute => "execute",
+                }),
+                mapped: Some(f.mapped),
+            }
+        }
+        _ => FaultDetail {
+            signal,
+            address: None,
+            access: None,
+            mapped: None,
+        },
+    };
+    let names: Vec<&'static str> = emu.arch.gp_regs.to_vec();
+    let mut registers = Vec::new();
+    for name in names {
+        if let Ok(v) = emu.read_register_u64(name) {
+            registers.push((name.to_string(), v));
+        }
+    }
+    let pc_reg = emu.arch.pc_reg;
+    registers.push((pc_reg.to_string(), emu.pc));
+    let sp = emu.read_register_u64(emu.arch.sp_reg).unwrap_or_default();
+    let ptr_size = usize::from(emu.arch.pointer_size).clamp(1, 8);
+    let mut stack = Vec::new();
+    let ram = emu.state.ram_space();
+    for i in 0..16u64 {
+        let at = sp.wrapping_add(i * ptr_size as u64);
+        if emu
+            .state
+            .page_map
+            .check_access(at, AccessKind::Read)
+            .is_err()
+        {
+            break;
+        }
+        let Ok(bytes) = emu.state.read_space(ram, at, ptr_size) else {
+            break;
         };
-        let names: Vec<&'static str> = self.emu.arch.gp_regs.to_vec();
-        let mut registers = Vec::new();
-        for name in names {
-            if let Ok(v) = self.emu.read_register_u64(name) {
-                registers.push((name.to_string(), v));
-            }
+        let mut word = [0u8; 8];
+        match emu.arch.endian {
+            fission_emulator::Endianness::Little => word[..ptr_size].copy_from_slice(&bytes),
+            fission_emulator::Endianness::Big => word[8 - ptr_size..].copy_from_slice(&bytes),
         }
-        let pc_reg = self.emu.arch.pc_reg;
-        registers.push((pc_reg.to_string(), self.emu.pc));
-        let sp = self
-            .emu
-            .read_register_u64(self.emu.arch.sp_reg)
-            .unwrap_or_default();
-        let ptr_size = usize::from(self.emu.arch.pointer_size).clamp(1, 8);
-        let mut stack = Vec::new();
-        let ram = self.emu.state.ram_space();
-        for i in 0..16u64 {
-            let at = sp.wrapping_add(i * ptr_size as u64);
-            if self
-                .emu
-                .state
-                .page_map
-                .check_access(at, AccessKind::Read)
-                .is_err()
-            {
-                break;
-            }
-            let Ok(bytes) = self.emu.state.read_space(ram, at, ptr_size) else {
-                break;
-            };
-            let mut word = [0u8; 8];
-            match self.emu.arch.endian {
-                fission_emulator::Endianness::Little => word[..ptr_size].copy_from_slice(&bytes),
-                fission_emulator::Endianness::Big => word[8 - ptr_size..].copy_from_slice(&bytes),
-            }
-            stack.push(match self.emu.arch.endian {
-                fission_emulator::Endianness::Little => u64::from_le_bytes(word),
-                fission_emulator::Endianness::Big => u64::from_be_bytes(word),
-            });
-        }
-        Ok((
-            status,
-            CrashContext {
-                fault,
-                pc_trace: trail,
-                registers,
-                stack_pointer: sp,
-                stack,
-            },
-        ))
+        stack.push(match emu.arch.endian {
+            fission_emulator::Endianness::Little => u64::from_le_bytes(word),
+            fission_emulator::Endianness::Big => u64::from_be_bytes(word),
+        });
+    }
+    CrashContext {
+        fault,
+        pc_trace: trail,
+        registers,
+        stack_pointer: sp,
+        stack,
     }
 }

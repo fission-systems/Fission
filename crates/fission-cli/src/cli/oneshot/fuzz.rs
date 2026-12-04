@@ -17,38 +17,6 @@ pub(crate) fn run(args: &FuzzArgs) -> Result<()> {
     use anyhow::Context;
     use fission_fuzz::{ArgSpec, Feedback, FuzzConfig, HarnessSpec, ProgramInput};
 
-    let spec = if args.is_function() {
-        let address = match (args.addr, args.name.as_deref()) {
-            (Some(address), _) => address,
-            (None, Some(name)) => {
-                let mut binary = crate::cli::unpack::load_analysed(&args.binary)?;
-                fission_static::analysis::discover_functions_with_runtime(&mut binary);
-                super::function_select::select_function_address_by_name(&binary, name)?
-            }
-            (None, None) => unreachable!("is_function"),
-        };
-        let fn_args = if args.args.is_empty() {
-            vec![ArgSpec::InputPtr, ArgSpec::InputLen]
-        } else {
-            args.args
-                .iter()
-                .map(|a| a.parse::<ArgSpec>())
-                .collect::<Result<Vec<_>>>()?
-        };
-        HarnessSpec::Function {
-            address,
-            args: fn_args,
-        }
-    } else {
-        HarnessSpec::Program {
-            input: match &args.file {
-                Some(path) => ProgramInput::File(path.clone()),
-                None => ProgramInput::Stdin,
-            },
-            args: args.argv.clone(),
-        }
-    };
-
     let seeds = match &args.corpus {
         Some(dir) => read_seed_dir(dir)?,
         None => Vec::new(),
@@ -78,14 +46,67 @@ pub(crate) fn run(args: &FuzzArgs) -> Result<()> {
         cmplog: !args.no_cmplog,
         ..FuzzConfig::default()
     };
-    let report = fission_fuzz::fuzz(&args.binary, spec, &config, args.out.as_deref())?;
+
+    // clap requires exactly one of the two.
+    let (label, report) = match (&args.snapshot, &args.binary) {
+        (Some(snapshot), _) => {
+            let files = match &args.sibling_dir {
+                Some(dir) => read_dir_files(dir)?,
+                None => Vec::new(),
+            };
+            let report = fission_fuzz::fuzz_snapshot(
+                snapshot,
+                args.target_modules.clone(),
+                files,
+                &config,
+                args.out.as_deref(),
+            )?;
+            (snapshot, report)
+        }
+        (None, Some(binary)) => {
+            let spec = if args.is_function() {
+                let address = match (args.addr, args.name.as_deref()) {
+                    (Some(address), _) => address,
+                    (None, Some(name)) => {
+                        let mut binary = crate::cli::unpack::load_analysed(binary)?;
+                        fission_static::analysis::discover_functions_with_runtime(&mut binary);
+                        super::function_select::select_function_address_by_name(&binary, name)?
+                    }
+                    (None, None) => unreachable!("is_function"),
+                };
+                let fn_args = if args.args.is_empty() {
+                    vec![ArgSpec::InputPtr, ArgSpec::InputLen]
+                } else {
+                    args.args
+                        .iter()
+                        .map(|a| a.parse::<ArgSpec>())
+                        .collect::<Result<Vec<_>>>()?
+                };
+                HarnessSpec::Function {
+                    address,
+                    args: fn_args,
+                }
+            } else {
+                HarnessSpec::Program {
+                    input: match &args.file {
+                        Some(path) => ProgramInput::File(path.clone()),
+                        None => ProgramInput::Stdin,
+                    },
+                    args: args.argv.clone(),
+                }
+            };
+            let report = fission_fuzz::fuzz(binary, spec, &config, args.out.as_deref())?;
+            (binary, report)
+        }
+        (None, None) => unreachable!("clap requires the binary or --snapshot"),
+    };
 
     if args.json {
         println!("{}", serde_json::to_string_pretty(&report)?);
     } else {
         println!(
             "fuzz {}: {} execs, {} edges, corpus {}, {} crash(es), {} timeout(s)",
-            args.binary.display(),
+            label.display(),
             report.execs,
             report.coverage.edges,
             report.corpus.entries,
@@ -102,6 +123,9 @@ pub(crate) fn run(args: &FuzzArgs) -> Result<()> {
                 crash.minimized.len,
                 crash.minimized.hex,
             );
+        }
+        for (reason, count) in &report.emulator_stops {
+            println!("  emulator stop x{count}: {reason}");
         }
         if let Some(out) = &args.out {
             println!("  report, corpus and crashes in {}", out.display());
@@ -124,6 +148,30 @@ fn read_seed_dir(dir: &std::path::Path) -> Result<Vec<Vec<u8>>> {
         .iter()
         .map(|path| {
             std::fs::read(path).with_context(|| format!("failed to read {}", path.display()))
+        })
+        .collect()
+}
+
+/// Every regular file in `dir` as `(file name, bytes)`, in file-name order.
+#[cfg(feature = "fuzz")]
+fn read_dir_files(dir: &std::path::Path) -> Result<Vec<(String, Vec<u8>)>> {
+    use anyhow::Context;
+    let mut paths: Vec<_> = std::fs::read_dir(dir)
+        .with_context(|| format!("failed to read {}", dir.display()))?
+        .filter_map(|entry| entry.ok().map(|e| e.path()))
+        .filter(|path| path.is_file())
+        .collect();
+    paths.sort();
+    paths
+        .iter()
+        .map(|path| {
+            let name = path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            let bytes = std::fs::read(path)
+                .with_context(|| format!("failed to read {}", path.display()))?;
+            Ok((name, bytes))
         })
         .collect()
 }

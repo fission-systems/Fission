@@ -897,6 +897,8 @@ fission_cli fuzz app.elf --name parse --execs 50000 --out fuzz-out --json
 fission_cli fuzz app.elf --addr 0x401000 --arg ptr --arg len --seed 7 --stop-on-crash --json
 fission_cli fuzz app.elf --stdin --execs 20000 --json
 fission_cli fuzz app.elf --file input.bin --argv input.bin --dict tokens.txt --json
+fission_cli fuzz --snapshot parser.snap --corpus seeds --out fuzz-out --json
+fission_cli fuzz --snapshot parser.snap --target-module HELPER.DLL --sibling-dir beside-the-parser --json
 ```
 
 - With `--addr` or `--name`, one function is called per execution. The input
@@ -908,6 +910,27 @@ fission_cli fuzz app.elf --file input.bin --argv input.bin --dict tokens.txt --j
   stdin (`--stdin`, the default) or from the guest file `--file` names;
   `--argv` adds arguments after `argv[0]`. ELF only; x86-64 and AArch64
   are the tested targets.
+- `--snapshot FILE` (instead of a binary) fuzzes a **Windows process
+  snapshot**: a 32-bit PE process captured just before a parser runs
+  (`tools/winsnap/snapimg.c` writes the `FSNP` v1 file; design and
+  measurements in
+  `docs/proposals/2026-12-04-snapshot-fuzzing-closed-source-windows.md`).
+  Every execution restores the captured pages, binds the input to the file the
+  parser opens, and runs from the captured entry to its return. The target's
+  own code runs as the process had it; an import of a *system* DLL is answered
+  by a model of the Win32 calls a parser uses (heap, files, the INI and string
+  APIs, a few GDI/USER calls), and **an API nobody modelled stops the run**
+  and is counted in `emulator_stops` by name: never a crash and never "returns
+  0". The heap is a page heap, so a write past a block or a use after free
+  faults where it happens (`memory_fault`, `access`, `mapped: false`).
+  `--target-module NAME` (repeatable) adds modules of the snapshot whose
+  mutual imports stay as captured (the module the snapshot enters is always
+  one); `--sibling-dir DIR` makes its files (by name) readable beside the
+  parser, as its configuration files are on the real machine. `--snapshot`
+  excludes the binary and the ELF-only flags (`--addr`, `--name`, `--stdin`,
+  `--file`, `--argv`, `--snapshot-at`). Faults are not delivered to the guest:
+  a fault is the crash (first-chance), so a guest that relies on its own SEH
+  handler to continue is not modelled yet.
 - Every execution restores one checkpoint of the loaded state (or of the
   state at `--snapshot-at`), so executions do not see each other.
 - A crash is a guest fault: an access to unmapped or protected memory
@@ -926,7 +949,11 @@ fission_cli fuzz app.elf --file input.bin --argv input.bin --dict tokens.txt --j
 The JSON (`schema` `fission.fuzz.v1`) has `execs`, `coverage` (`edges`
 reached), `corpus`, `crashes` (each with `kind`, `pc`, `found_at_exec`,
 `input`, `minimized`, `fault`, `pc_trace`, `registers`, `stack`),
-`timeouts`, `budget` and `timing`. With `--out DIR` the corpus, every crash's
+`timeouts`, `emulator_stops`, `budget` and `timing`. `binary` is the path
+given (the snapshot's, with `--snapshot`) and `harness` says what ran:
+`{"kind": "program" | "function" | "snapshot", ...}`; a `snapshot` harness
+carries `entry` (the address entered) and `target_modules` (those whose own
+code runs, entry module first). With `--out DIR` the corpus, every crash's
 input and minimized input, and `report.json` are written there. The emulator
 runs the binary's code, so use this only on binaries you may run.
 
