@@ -45,7 +45,9 @@ mod call_target_surface;
 mod direct_callee_pointer;
 mod format_inference;
 
-pub use super::api_signature::{api_signature, is_known_api_signature, win_type_name_to_nir};
+pub use super::api_signature::{
+    api_param_string_literal_width, api_signature, is_known_api_signature, win_type_name_to_nir,
+};
 use super::api_signature::{api_signature_via_import_aliases, resolve_return_ty};
 use call_arity::{
     drop_unused_call_receivers, drop_void_call_receivers, prune_known_api_call_args_stmts,

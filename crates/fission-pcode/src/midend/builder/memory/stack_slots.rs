@@ -1,7 +1,7 @@
 use super::*;
 use fission_midend_core::ir::{
-    SelectionAxis, Utf16LiteralPrefix, narrow_string_literal, sanitize_c_identifier,
-    utf16_string_literal,
+    SelectionAxis, StringLiteralWidth, Utf16LiteralPrefix, narrow_string_literal,
+    sanitize_c_identifier, utf16_string_literal,
 };
 use fission_midend_core::ir::{
     SsaGuardRangePrecision, SsaMemoryRegion, SsaMemoryValueId, SsaOpSite, SsaValueDefinition,
@@ -614,11 +614,47 @@ impl<'a> PreviewBuilder<'a> {
     /// none. It is taken when it is the run the `strings` extractor reports
     /// as wide: at least two code units from the same printable range, a
     /// zero code unit before and after. A lone `70 00 00 00` stays `"p"`:
-    /// the bytes cannot say which it is.
+    /// the bytes cannot say which it is -- see
+    /// [`Self::read_string_literal_with_width`] for when a prototype can.
     pub(in crate::midend::builder) fn read_string_literal_from_binary(
         &self,
         address: u64,
     ) -> Option<String> {
+        let readings = self.string_literal_readings(address)?;
+        let narrow = readings.narrow.as_ref();
+        if narrow.is_some_and(|text| text.len() >= 2) {
+            return narrow.map(|text| narrow_string_literal(text));
+        }
+        if let Some((text, prefix)) = &readings.utf16
+            && text.chars().count() >= MIN_UTF16_UNITS_FROM_BYTES
+        {
+            return Some(utf16_string_literal(text, *prefix));
+        }
+        narrow.map(|text| narrow_string_literal(text))
+    }
+
+    /// The string literal at `address` read with characters of `width`, when
+    /// the bytes there are one: what a callee whose prototype reads that
+    /// width sees. Unlike [`Self::read_string_literal_from_binary`] a single
+    /// UTF-16 character is accepted, since the evidence for the width comes
+    /// from the prototype rather than from the bytes.
+    pub(in crate::midend::builder) fn read_string_literal_with_width(
+        &self,
+        address: u64,
+        width: StringLiteralWidth,
+    ) -> Option<String> {
+        let readings = self.string_literal_readings(address)?;
+        match width {
+            StringLiteralWidth::Narrow => readings.narrow.map(|text| narrow_string_literal(&text)),
+            StringLiteralWidth::Utf16 => readings
+                .utf16
+                .map(|(text, prefix)| utf16_string_literal(&text, prefix)),
+        }
+    }
+
+    /// Both readings of the bytes at `address`: as a byte string and as
+    /// UTF-16LE (one code unit or more).
+    fn string_literal_readings(&self, address: u64) -> Option<StringLiteralReadings> {
         const MAX_INLINE_STRING_LEN: usize = 512;
         let binary = self.binary?;
         let inner = binary.inner();
@@ -644,21 +680,20 @@ impl<'a> PreviewBuilder<'a> {
         let data = inner.data.as_slice();
         let bytes = data.get(..section_end.min(data.len()))?;
         let narrow = read_narrow_string(bytes, file_offset, MAX_INLINE_STRING_LEN);
-        if narrow.as_ref().is_some_and(|text| text.len() >= 2) {
-            return narrow.map(|text| narrow_string_literal(&text));
-        }
-        if binary.is_little_endian()
-            && let Some(text) = read_utf16le_string(bytes, file_offset, MAX_INLINE_STRING_LEN)
-        {
-            // `wchar_t` is 16 bits only under the Windows ABI.
-            let prefix = if inner.format.starts_with("PE") || inner.format.contains("COFF") {
-                Utf16LiteralPrefix::WideChar
-            } else {
-                Utf16LiteralPrefix::Char16
-            };
-            return Some(utf16_string_literal(&text, prefix));
-        }
-        narrow.map(|text| narrow_string_literal(&text))
+        let utf16 = binary
+            .is_little_endian()
+            .then(|| read_utf16le_string(bytes, file_offset, MAX_INLINE_STRING_LEN))
+            .flatten()
+            .map(|text| {
+                // `wchar_t` is 16 bits only under the Windows ABI.
+                let prefix = if inner.format.starts_with("PE") || inner.format.contains("COFF") {
+                    Utf16LiteralPrefix::WideChar
+                } else {
+                    Utf16LiteralPrefix::Char16
+                };
+                (text, prefix)
+            });
+        Some(StringLiteralReadings { narrow, utf16 })
     }
 
     fn read_pointer_from_binary(&self, address: u64) -> Option<u64> {
@@ -2474,13 +2509,24 @@ fn read_narrow_string(bytes: &[u8], start: usize, max_len: usize) -> Option<Stri
         .map(str::to_string)
 }
 
+/// Code units a UTF-16 reading needs before the bytes alone make it the
+/// literal: the `strings` extractor's minimum for wide text.
+const MIN_UTF16_UNITS_FROM_BYTES: usize = 2;
+
+/// The two ways the bytes at one address can be a string.
+struct StringLiteralReadings {
+    narrow: Option<String>,
+    utf16: Option<(String, Utf16LiteralPrefix)>,
+}
+
 /// The UTF-16LE string starting at `start`, under the rule the `strings`
-/// extractor reports wide text by (`fission_static::analysis::strings`): at
-/// least two code units, each printable ASCII, Latin-1 or Latin Extended-A,
-/// ended by a zero code unit within `max_units`, and preceded by one so it is
-/// not the tail of a longer string.
+/// extractor reports wide text by (`fission_static::analysis::strings`): code
+/// units each printable ASCII, Latin-1 or Latin Extended-A, ended by a zero
+/// code unit within `max_units`, and preceded by one so it is not the tail of
+/// a longer string. One unit is enough here; how many make the bytes alone
+/// sufficient evidence is the caller's [`MIN_UTF16_UNITS_FROM_BYTES`].
 fn read_utf16le_string(bytes: &[u8], start: usize, max_units: usize) -> Option<String> {
-    const MIN_UNITS: usize = 2;
+    const MIN_UNITS: usize = 1;
     let unit_at = |offset: usize| -> Option<u16> {
         let pair = bytes.get(offset..offset.checked_add(2)?)?;
         Some(u16::from_le_bytes([pair[0], pair[1]]))

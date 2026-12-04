@@ -1,4 +1,6 @@
 use super::*;
+use fission_midend_core::ir::{StringLiteralWidth, string_literal_width};
+use fission_midend_normalize::api_param_string_literal_width;
 
 fn callother_index(input: &Varnode) -> Option<u64> {
     if !input.is_constant {
@@ -225,6 +227,7 @@ impl<'a> PreviewBuilder<'a> {
                 }
             }
         }
+        self.spell_string_literal_args_as_the_callee_reads_them(&target, &mut args);
         let ty = self
             .current_lowering_site
             .and_then(|site| self.call_result_types.get(&site).cloned())
@@ -243,6 +246,43 @@ impl<'a> PreviewBuilder<'a> {
             args,
             ty,
         })
+    }
+
+    /// A one-character literal passed where a known API's prototype reads a
+    /// UTF-16 string is that string. `3b 00 00 00` is `";"` and `L";"` alike,
+    /// and the bytes alone keep the narrow reading
+    /// ([`Self::read_string_literal_from_binary`]); a `LPCWSTR`/`wchar_t *`
+    /// parameter says which one the callee reads. The bytes still have to be
+    /// a UTF-16 string at that address -- `"p"` followed by `"abc"` has no
+    /// terminator after its first code unit and stays as it is -- and a
+    /// literal whose text was read from more than one address is left alone,
+    /// since its name no longer says which bytes it means.
+    fn spell_string_literal_args_as_the_callee_reads_them(
+        &mut self,
+        target: &str,
+        args: &mut [PreHirExpr],
+    ) {
+        for (index, arg) in args.iter_mut().enumerate() {
+            let PreHirExpr::AddressOfGlobal(name) = arg else {
+                continue;
+            };
+            if string_literal_width(name) != Some(StringLiteralWidth::Narrow)
+                || api_param_string_literal_width(target, index) != Some(StringLiteralWidth::Utf16)
+            {
+                continue;
+            }
+            let Some(Some(address)) = self.string_literal_addresses.get(name.as_str()).copied()
+            else {
+                continue;
+            };
+            let Some(wide) =
+                self.read_string_literal_with_width(address, StringLiteralWidth::Utf16)
+            else {
+                continue;
+            };
+            self.record_string_literal_address(&wide, address);
+            *arg = PreHirExpr::AddressOfGlobal(wide);
+        }
     }
 
     /// True when a recovered call argument expression is the same surface as

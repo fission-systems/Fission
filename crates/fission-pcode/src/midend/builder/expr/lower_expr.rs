@@ -663,7 +663,11 @@ impl<'a> PreviewBuilder<'a> {
     /// Remember that the printed string literal `literal` stands for the
     /// bytes at `address`. The same text read from a second address makes
     /// it ambiguous: the printed code no longer says which copy it means.
-    fn record_string_literal_address(&mut self, literal: &str, address: u64) {
+    pub(in crate::midend::builder) fn record_string_literal_address(
+        &mut self,
+        literal: &str,
+        address: u64,
+    ) {
         self.string_literal_addresses
             .entry(literal.to_string())
             .and_modify(|known| {
