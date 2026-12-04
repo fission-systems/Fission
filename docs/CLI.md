@@ -942,6 +942,12 @@ fission_cli fuzz app.elf --file input.bin --argv input.bin --dict tokens.txt --j
   signal (`fatal_signal`) or an `undecodable_instruction`. Each is minimized
   (`--minimize-execs`) and replayed; `reproduced` says whether the minimized
   input crashes the same way.
+- An emulator stop is a run the emulator could not carry on faithfully: an
+  unimplemented operation or syscall, or a call to a function the HLE does
+  not model. The emulator answers such a call with a synthetic 0, so a run
+  that made one is a stop naming the calls, whatever it did next; a crash
+  or hang after it is never reported as a finding. `emulator_stops` counts
+  them by reason.
 - A timeout is the instruction budget `--max-inst`, never wall-clock time.
   With one `--seed`, every field but `timing` is the same on every run.
 - `--feedback none` (mutate the seeds only) and `--feedback random` (uniform
@@ -953,7 +959,7 @@ fission_cli fuzz app.elf --file input.bin --argv input.bin --dict tokens.txt --j
 The JSON (`schema` `fission.fuzz.v1`) has `execs`, `coverage` (`edges`
 reached), `corpus`, `crashes` (each with `kind`, `pc`, `found_at_exec`,
 `input`, `minimized`, `fault`, `pc_trace`, `registers`, `stack`),
-`timeouts`, `budget` and `timing`. With `--out DIR` the corpus, every crash's
+`timeouts`, `emulator_stops`, `budget` and `timing`. With `--out DIR` the corpus, every crash's
 input and minimized input, and `report.json` are written there. The emulator
 runs the binary's code, so use this only on binaries you may run.
 

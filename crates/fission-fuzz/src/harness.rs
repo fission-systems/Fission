@@ -449,6 +449,8 @@ impl Harness {
         self.emu.last_fault = None;
         self.emu.max_inst = Some(self.base_inst.saturating_add(self.max_inst_per_exec));
         let decode_errors_before = self.emu.metrics.decode_errors;
+        // Empty for a static target, so cloning it costs nothing there.
+        let hle_misses_before = self.emu.metrics.hle_misses.clone();
 
         let run = match self.spec.clone() {
             HarnessSpec::Program { input: source, .. } => {
@@ -466,6 +468,26 @@ impl Harness {
             }
         };
         self.last_instructions = self.emu.inst_count.saturating_sub(self.base_inst);
+
+        // A call the emulator does not model was answered with a synthetic
+        // 0. Whatever the run did next -- crash, hang or exit -- may be that
+        // answer's doing rather than the target's, so it is not evidence
+        // about the target: the run is an emulator stop naming the calls.
+        let missed: Vec<&str> = self
+            .emu
+            .metrics
+            .hle_misses
+            .iter()
+            .filter(|(name, count)| hle_misses_before.get(*name).copied().unwrap_or(0) < **count)
+            .map(|(name, _)| name.as_str())
+            .collect();
+        if !missed.is_empty() && !matches!(run, Ok(RunOutcome::Interrupted)) {
+            return Ok(ExecStatus::EmulatorStop(format!(
+                "called functions the emulator does not model ({}); each was answered with a \
+                 synthetic 0",
+                missed.join(", ")
+            )));
+        }
 
         Ok(match run {
             Ok(RunOutcome::HitBudget) => ExecStatus::Timeout,
