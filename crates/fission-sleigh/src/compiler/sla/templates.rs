@@ -731,6 +731,7 @@ fn decode_decision_node(
         branches: Vec::new(),
         leaf_constructor_indexes: Vec::new(),
         leaf_entries: Vec::new(),
+        shared_leaf_constructor_indexes: Default::default(),
     });
 
     let is_context = element

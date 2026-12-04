@@ -1,0 +1,26 @@
+{
+  "cmd": [
+    "decomp",
+    "{{BIN}}",
+    "--addr",
+    "0x10017b0"
+  ],
+  "contract": false,
+  "expect": [
+    {
+      "exit": 0
+    },
+    {
+      "stdout_bytes": "ge",
+      "value": 1
+    },
+    {
+      "stdout": "matches",
+      "value": "16792288|0x1003ae0|1003ae0"
+    }
+  ],
+  "repeat": 2,
+  "schema": "fission-repipe/probe/v1",
+  "target": "crc_gate.O0.x86_64",
+  "timeout_s": 120
+}

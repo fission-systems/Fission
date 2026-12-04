@@ -74,7 +74,12 @@ impl LanguageRuntime {
             .subtables
             .values()
             .flat_map(|s| s.constructors.iter())
-            .filter(|constructor| constructor.unsupported_template_kind.is_some())
+            // A constructor that does not decode counts as unsupported.
+            .filter(|constructor| {
+                constructor
+                    .as_ref()
+                    .map_or(true, |c| c.unsupported_template_kind.is_some())
+            })
             .count();
         let executable_candidate =
             self.profile.status == RuntimeFrontendStatus::ExecutableCandidate;

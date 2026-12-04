@@ -4,7 +4,7 @@ use fission_loader::LoadedBinary;
 use fission_sleigh::runtime::{DecodedFlowKind, PackedContextOverride, RuntimeSleighFrontend};
 
 use super::coverage_decode::{
-    COVERAGE_WINDOW_BYTES, CoverageDecodes, CoverageFlow, CoverageInstruction,
+    COVERAGE_WINDOW_BYTES, CoverageFlow, CoverageInstruction, DecodeCache,
 };
 use super::ranges::is_in_executable_ranges;
 use super::targets::{is_target_no_return, normalize_target, same_section};
@@ -42,7 +42,7 @@ impl InstructionCoverage {
         frontend: &RuntimeSleighFrontend,
         known_functions: &HashSet<u64>,
         executable_ranges: &[(u64, u64)],
-        coverage_decodes: &CoverageDecodes,
+        decodes: &DecodeCache,
     ) -> Self {
         use rayon::prelude::*;
         let boundaries: Vec<(u64, u64)> = known_functions
@@ -54,7 +54,7 @@ impl InstructionCoverage {
                     addr,
                     known_functions,
                     executable_ranges,
-                    Some(coverage_decodes),
+                    decodes,
                 )
             })
             .collect();
@@ -75,6 +75,7 @@ impl InstructionCoverage {
         frontend: &RuntimeSleighFrontend,
         addrs: &[u64],
         executable_ranges: &[(u64, u64)],
+        decodes: &DecodeCache,
     ) {
         if addrs.is_empty() {
             return;
@@ -85,7 +86,7 @@ impl InstructionCoverage {
         let new_boundaries: Vec<(u64, u64)> = addrs
             .par_iter()
             .flat_map_iter(|&addr| {
-                walk_function_boundaries(binary, frontend, addr, known, executable_ranges, None)
+                walk_function_boundaries(binary, frontend, addr, known, executable_ranges, decodes)
             })
             .collect();
 
@@ -137,7 +138,7 @@ pub(super) fn walk_function_boundaries(
     addr: u64,
     known_functions: &HashSet<u64>,
     executable_ranges: &[(u64, u64)],
-    coverage_decodes: Option<&CoverageDecodes>,
+    decodes: &DecodeCache,
 ) -> Vec<(u64, u64)> {
     let mut boundaries = Vec::new();
     // The mode the function runs in: the image's, or its own when the loader
@@ -171,22 +172,18 @@ pub(super) fn walk_function_boundaries(
                 let Some(bytes) = binary.view_bytes(ip, COVERAGE_WINDOW_BYTES) else {
                     break;
                 };
-                let swept =
-                    coverage_decodes.and_then(|decodes| decodes.get(ip, bytes, mode_context));
-                let instruction = match swept {
+                let instruction = match decodes.get(ip, bytes, mode_context) {
                     Some(swept) => swept.coverage(),
                     None => (|| {
-                        let decoded = frontend
-                            .decode_single_no_pcode(bytes, ip, mode_context)
+                        let decoded = decodes
+                            .decode_single(frontend, bytes, ip, mode_context)
                             .ok()?;
                         if decoded.length == 0 || decoded.length > bytes.len() {
                             return None;
                         }
                         // The single decoder leaves pending commit validation to its caller.
                         if !decoded.pending_context_commits.is_empty() {
-                            frontend
-                                .decode_window_no_pcode_in_context(bytes, ip, 1, mode_context)
-                                .ok()?;
+                            decodes.decode_one_checked(frontend, bytes, ip, mode_context)?;
                         }
                         CoverageInstruction::from_decoded(&decoded)
                     })(),
@@ -243,7 +240,7 @@ fn is_x86(binary: &LoadedBinary) -> bool {
 /// When a frontend is unavailable, use the architecture's alignment check.
 fn non_x86_function_boundary(
     binary: &LoadedBinary,
-    frontend: Option<&RuntimeSleighFrontend>,
+    decoder: Option<(&RuntimeSleighFrontend, &DecodeCache)>,
     decode_context: Option<PackedContextOverride>,
     addr: u64,
 ) -> bool {
@@ -253,7 +250,7 @@ fn non_x86_function_boundary(
     if addr % alignment != 0 {
         return false;
     }
-    let Some(frontend) = frontend else {
+    let Some((frontend, decodes)) = decoder else {
         return true;
     };
     // Widths an instruction of this architecture can have, smallest first.
@@ -265,10 +262,10 @@ fn non_x86_function_boundary(
         let Some(bytes) = binary.view_bytes(start, *width as usize) else {
             return false;
         };
-        let Ok(instruction) = frontend.decode_single_no_pcode(bytes, start, decode_context) else {
+        let Some(instruction) = decodes.instruction(frontend, start, bytes, decode_context) else {
             return false;
         };
-        instruction.length as u64 == *width
+        u64::from(instruction.length) == *width
             && matches!(
                 instruction.flow_kind,
                 DecodedFlowKind::Return | DecodedFlowKind::Jump
@@ -296,12 +293,12 @@ fn instruction_alignment(binary: &LoadedBinary) -> Option<u64> {
 /// use the architecture's alignment and, when available, its SLEIGH decoder.
 pub(super) fn is_plausible_function_boundary(
     binary: &LoadedBinary,
-    frontend: Option<&RuntimeSleighFrontend>,
+    decoder: Option<(&RuntimeSleighFrontend, &DecodeCache)>,
     addr: u64,
 ) -> bool {
     if !is_x86(binary) {
-        let decode_context = frontend.and_then(|f| image_decode_context(binary, f));
-        return non_x86_function_boundary(binary, frontend, decode_context, addr);
+        let decode_context = decoder.and_then(|(f, _)| image_decode_context(binary, f));
+        return non_x86_function_boundary(binary, decoder, decode_context, addr);
     }
     // Look back up to 16 bytes to find a boundary
     let mut check_addr = addr;

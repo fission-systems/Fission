@@ -4,6 +4,7 @@ use fission_loader::LoadedBinary;
 use fission_sleigh::runtime::RuntimeSleighFrontend;
 
 use super::candidate_validation::validate_subroutine_candidate_in_context;
+use super::coverage_decode::DecodeCache;
 use super::instruction_boundaries::is_plausible_function_boundary;
 use super::ranges::is_in_executable_ranges;
 use super::thumb::decode_context_for_address;
@@ -15,6 +16,7 @@ pub(super) fn scan_data_code_pointers(
     executable_ranges: &[(u64, u64)],
     known_functions: &HashSet<u64>,
     global_references: Option<&HashSet<u64>>,
+    decodes: &DecodeCache,
 ) -> Vec<FunctionStartCandidate> {
     use rayon::prelude::*;
 
@@ -54,7 +56,8 @@ pub(super) fn scan_data_code_pointers(
                     let pointer = frontend.normalize_low_bit_code_address(val);
                     let target = pointer.address;
                     if is_in_executable_ranges(target, executable_ranges) {
-                        if is_plausible_function_boundary(binary, Some(frontend), target) {
+                        if is_plausible_function_boundary(binary, Some((frontend, decodes)), target)
+                        {
                             sec_candidates.push((target, pointer.context_override.is_some()));
                         }
                     }
@@ -89,7 +92,7 @@ pub(super) fn scan_data_code_pointers(
                 &mut local_cache,
                 global_references,
                 decode_context,
-                None,
+                decodes,
             );
             if is_valid && res.has_call_to_valid {
                 Some(FunctionStartCandidate {

@@ -22,11 +22,17 @@ as your only analysis tool. You have two jobs, and the second matters more:
   those arguments and reports `exit_code` and `guest_output.stdout` (bytes);
   `./fission call` runs one function; `./fission verify` checks decompiled
   pseudocode against the machine code.
-- You may write files only under `notes/`.
+- You may write files only under `notes/`, and only with the **Edit** tool.
+  There is no Write tool. To create `notes/obs-1.json`, call Edit with
+  `file_path` set to that path, `old_string` set to the empty string `""` and
+  the whole JSON object as `new_string`. The Bash tool runs `./fission`
+  commands only, so `cat > notes/...`, `mkdir` or `echo` are refused; `notes/`
+  already exists. A file you create there, such as a script for
+  `./fission script`, can be passed to `./fission` by its `notes/...` path.
 {{PRIOR}}
 ## How to file a friction report
 
-Write **one file per report, as soon as you hit it**: `notes/obs-1.json`,
+Create **one file per report, as soon as you hit it**: `notes/obs-1.json`,
 `notes/obs-2.json`, ... (your budget may run out before you finish, and files
 already written survive). Each file is one JSON object:
 

@@ -1,0 +1,22 @@
+{
+  "cmd": [
+    "hex",
+    "{{BIN}}",
+    "--addr",
+    "0x1000473",
+    "-n",
+    "26"
+  ],
+  "contract": false,
+  "expect": [
+    {
+      "exit_in": [
+        2
+      ]
+    }
+  ],
+  "repeat": 2,
+  "schema": "fission-repipe/probe/v1",
+  "target": "vault.O2.aarch64",
+  "timeout_s": 120
+}

@@ -35,6 +35,7 @@ mod json_contract_cli;
 mod landing_pad_registers_cli;
 mod lookup_cli;
 mod pcode_topology_cli;
+mod plugin_api_contract_cli;
 mod quotient_cli;
 mod raw_image_languages_cli;
 mod repeat_prefix_loop_cli;
@@ -48,6 +49,7 @@ mod string_navigation_cli;
 mod switch_selector_cli;
 mod upx_unpack_cli;
 mod verify_assurance_cli;
+mod work_budget_cli;
 
 #[test]
 fn every_file_is_a_module() {
