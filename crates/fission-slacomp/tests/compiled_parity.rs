@@ -175,7 +175,12 @@ fn entry_names(dir: &Path, extension: &str) -> BTreeSet<String> {
                     .strip_prefix(base)
                     .expect("under base")
                     .with_extension("");
-                out.insert(relative.display().to_string());
+                // `/`-separated like the manifest, whatever the host's separator.
+                let name: Vec<String> = relative
+                    .components()
+                    .map(|c| c.as_os_str().to_string_lossy().into_owned())
+                    .collect();
+                out.insert(name.join("/"));
             }
         }
     }
