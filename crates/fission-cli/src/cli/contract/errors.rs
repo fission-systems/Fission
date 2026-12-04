@@ -263,6 +263,13 @@ pub fn classify_error(error: &anyhow::Error) -> &'static str {
     {
         return "quality_budget_exceeded";
     }
+    if error.chain().any(|cause| {
+        cause
+            .downcast_ref::<fission_core::resource_roots::RequiredResourcesMissing>()
+            .is_some()
+    }) {
+        return "resource_root_missing";
+    }
     let by_text = classify_message(&format!("{error:#}"));
     if by_text != "unclassified" {
         return by_text;
@@ -385,6 +392,25 @@ mod tests {
         assert_eq!(classify_error(&error), "quality_budget_exceeded");
         let info = lookup("quality_budget_exceeded").expect("registered");
         assert_eq!(info.kind, ErrorKind::Failed);
+    }
+
+    /// A missing SLEIGH spec or Ghidra-data directory is the environment's
+    /// fault (exit 6), not the input's, whatever its path happens to read.
+    #[test]
+    fn missing_required_resources_are_an_environment_error() {
+        use fission_core::resource_roots::{RequiredResourceStatus, RequiredResourcesMissing};
+        let missing = RequiredResourcesMissing {
+            missing: vec![RequiredResourceStatus {
+                name: "sleigh_specs",
+                path: "/opt/does not exist/sleigh-specs".into(),
+                present: false,
+            }],
+            searched: Vec::new(),
+        };
+        // The text alone reads as a missing input path.
+        assert_eq!(classify_message(&missing.to_string()), "input_not_found");
+        let error = anyhow::Error::new(missing).context("span trace:\n  0: run");
+        assert_eq!(classify_error(&error), "resource_root_missing");
     }
 
     #[test]

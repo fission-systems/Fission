@@ -15,6 +15,15 @@
           "version": "string"
         }
       },
+      "required_resources": {
+        "array": {
+          "object": {
+            "name": "string",
+            "path": "string",
+            "present": "bool"
+          }
+        }
+      },
       "resource_manifest": {
         "object": {
           "detail": "string",

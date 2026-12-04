@@ -28,6 +28,7 @@ members = [
     "crates/fission-sleigh",
     "crates/fission-slacomp",
     "crates/fission-emulator",
+    "crates/fission-fuzz",
     "crates/fission-solver",
     "crates/fission-dir",
     "crates/fission-causal",

@@ -536,6 +536,59 @@ impl MachineState {
         }
     }
 
+    /// Become a copy of `src`, the way a caller that restores one saved
+    /// state over and over wants it: `self`'s buffers are reused instead of
+    /// reallocated, and what is not part of a saved state stays.
+    ///
+    /// - the register file is copied into this state's own buffer (the same
+    ///   length after [`Self::normalize_host_reg_file`]), not reallocated;
+    /// - the unique (temporary) file is kept: temporaries do not outlive an
+    ///   instruction, and a state is restored between instructions, so what
+    ///   it holds is never read before it is written -- while reallocating
+    ///   its pages cost a zeroed 4 KiB allocation per page per restore;
+    /// - host hooks are kept, and the memory trace buffers emptied.
+    ///
+    /// Destructures `src` in full, so a field added to `MachineState` does
+    /// not compile here until it says how it is restored.
+    pub fn restore_from(&mut self, src: &MachineState) {
+        let MachineState {
+            spaces,
+            page_map,
+            spaces_layout,
+            enforce_page_faults,
+            hooks: _,
+            lazy_memory,
+            tracing_memory,
+            trace_mem_reads: _,
+            trace_mem_writes: _,
+            trace_shadow_writes: _,
+            reg_cache_hits,
+            reg_cache_misses,
+            host_reg_file,
+            unique_file: _,
+            register_shadowed,
+            unique_shadowed,
+        } = src;
+        self.spaces = spaces.clone();
+        self.page_map.clone_from(page_map);
+        self.spaces_layout.clone_from(spaces_layout);
+        self.enforce_page_faults = *enforce_page_faults;
+        self.lazy_memory.clone_from(lazy_memory);
+        self.tracing_memory = *tracing_memory;
+        self.trace_mem_reads.clear();
+        self.trace_mem_writes.clear();
+        self.trace_shadow_writes.clear();
+        self.reg_cache_hits = *reg_cache_hits;
+        self.reg_cache_misses = *reg_cache_misses;
+        if self.host_reg_file.len() == host_reg_file.len() {
+            self.host_reg_file.copy_from_slice(host_reg_file);
+        } else {
+            self.host_reg_file = host_reg_file.clone();
+        }
+        self.register_shadowed = *register_shadowed;
+        self.unique_shadowed = *unique_shadowed;
+    }
+
     /// Clear the host register file (TTD restore / snapshot).
     pub fn invalidate_reg_cache(&mut self) {
         self.host_reg_file.fill(0);

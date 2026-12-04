@@ -906,9 +906,31 @@ impl Emulator {
             mask.insn = true;
         }
         if mask != self.observe {
+            // The compare hook is read by the interpreter as it runs, not
+            // when a block is decoded, so turning it on or off leaves every
+            // decoded block valid. A fuzzer turns it on for one run in many.
+            let decoded_with =
+                |m: crate::observe::ObserveMask| crate::observe::ObserveMask { cmp: false, ..m };
+            let flush = decoded_with(mask) != decoded_with(self.observe);
             self.observe = mask;
-            self.block_cache.flush_all();
+            if flush {
+                self.block_cache.flush_all();
+            }
         }
+    }
+
+    /// Remove the observers `remove` picks and hand them back, in
+    /// registration order; the rest stay registered.
+    pub fn remove_observers(
+        &mut self,
+        mut remove: impl FnMut(&dyn crate::observe::Observer) -> bool,
+    ) -> Vec<Box<dyn crate::observe::Observer>> {
+        let (removed, kept) = std::mem::take(&mut self.observers)
+            .into_iter()
+            .partition(|o| remove(o.as_ref()));
+        self.observers = kept;
+        self.recompute_observe_mask();
+        removed
     }
 
     /// Hand back everything registered, in registration order.
@@ -2320,12 +2342,7 @@ impl Emulator {
         let names = std::mem::take(&mut self.snapshot_registers);
         let mut state = RegisterState::at(self.pc);
         for name in &names {
-            let Some(&(space, offset, size)) = self
-                .register_map
-                .iter()
-                .find(|(known, _)| known.eq_ignore_ascii_case(name))
-                .map(|(_, v)| v)
-            else {
+            let Ok((space, offset, size)) = self.register_location(name) else {
                 continue;
             };
             let Ok(bytes) = self.state.read_space(space, offset, size as usize) else {
@@ -2785,13 +2802,39 @@ impl Emulator {
 
     // ── Register I/O ─────────────────────────────────────────────────────────
 
-    pub fn read_register_u64(&mut self, name: &str) -> Result<u64> {
-        let (space_id, offset, size) = self
-            .register_map
+    /// Where the register called `name` lives, ignoring ASCII case.
+    ///
+    /// The map holds every register the language names -- hundreds on
+    /// x86-64 -- and a case-insensitive scan of all of them cost ~10k host
+    /// instructions per access, more than interpreting a guest instruction.
+    /// Callers name registers in the map's own case or in its upper case
+    /// (`arch` tables say `rsp`, Sleigh says `RSP`), so both are looked up
+    /// directly first; the scan stays for anything else.
+    fn register_location(&self, name: &str) -> Result<(u64, u64, u32)> {
+        if let Some(v) = self.register_map.get(name) {
+            return Ok(*v);
+        }
+        let mut upper = [0u8; 32];
+        if name.len() <= upper.len() {
+            let upper = &mut upper[..name.len()];
+            upper.copy_from_slice(name.as_bytes());
+            upper.make_ascii_uppercase();
+            if let Some(v) = std::str::from_utf8(upper)
+                .ok()
+                .and_then(|u| self.register_map.get(u))
+            {
+                return Ok(*v);
+            }
+        }
+        self.register_map
             .iter()
             .find(|(k, _)| k.eq_ignore_ascii_case(name))
             .map(|(_, v)| *v)
-            .ok_or_else(|| anyhow::anyhow!("Register {} not found in register_map", name))?;
+            .ok_or_else(|| anyhow::anyhow!("Register {} not found in register_map", name))
+    }
+
+    pub fn read_register_u64(&mut self, name: &str) -> Result<u64> {
+        let (space_id, offset, size) = self.register_location(name)?;
 
         if size > 8 {
             anyhow::bail!(
@@ -2810,12 +2853,7 @@ impl Emulator {
     }
 
     pub fn write_register_u64(&mut self, name: &str, mut val: u64) -> Result<()> {
-        let (space_id, offset, size) = self
-            .register_map
-            .iter()
-            .find(|(k, _)| k.eq_ignore_ascii_case(name))
-            .map(|(_, v)| *v)
-            .ok_or_else(|| anyhow::anyhow!("Register {} not found in register_map", name))?;
+        let (space_id, offset, size) = self.register_location(name)?;
 
         if size > 8 {
             anyhow::bail!(

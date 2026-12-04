@@ -1,0 +1,172 @@
+//! `fission_cli fuzz`: hand the arguments to `fission_fuzz` and print its
+//! report. Everything the search decides lives in that crate; this file only
+//! turns flags and files into its typed configuration.
+
+use crate::cli::args::FuzzArgs;
+use anyhow::Result;
+
+#[cfg(not(feature = "fuzz"))]
+pub(crate) fn run(args: &FuzzArgs) -> Result<()> {
+    let _ = args;
+    anyhow::bail!("Fuzzing support is not compiled into this build. Rebuild with --features fuzz.");
+}
+
+#[cfg(feature = "fuzz")]
+pub(crate) fn run(args: &FuzzArgs) -> Result<()> {
+    use crate::cli::args::FuzzFeedbackArg;
+    use anyhow::Context;
+    use fission_fuzz::{ArgSpec, Feedback, FuzzConfig, HarnessSpec, ProgramInput};
+
+    let spec = if args.is_function() {
+        let address = match (args.addr, args.name.as_deref()) {
+            (Some(address), _) => address,
+            (None, Some(name)) => {
+                let mut binary = crate::cli::unpack::load_analysed(&args.binary)?;
+                fission_static::analysis::discover_functions_with_runtime(&mut binary);
+                super::function_select::select_function_address_by_name(&binary, name)?
+            }
+            (None, None) => unreachable!("is_function"),
+        };
+        let fn_args = if args.args.is_empty() {
+            vec![ArgSpec::InputPtr, ArgSpec::InputLen]
+        } else {
+            args.args
+                .iter()
+                .map(|a| a.parse::<ArgSpec>())
+                .collect::<Result<Vec<_>>>()?
+        };
+        HarnessSpec::Function {
+            address,
+            args: fn_args,
+        }
+    } else {
+        HarnessSpec::Program {
+            input: match &args.file {
+                Some(path) => ProgramInput::File(path.clone()),
+                None => ProgramInput::Stdin,
+            },
+            args: args.argv.clone(),
+        }
+    };
+
+    let seeds = match &args.corpus {
+        Some(dir) => read_seed_dir(dir)?,
+        None => Vec::new(),
+    };
+    let dictionary = match &args.dict {
+        Some(path) => parse_dictionary(
+            &std::fs::read_to_string(path)
+                .with_context(|| format!("failed to read {}", path.display()))?,
+        )?,
+        None => Vec::new(),
+    };
+    let config = FuzzConfig {
+        seed: args.seed,
+        max_execs: args.execs,
+        max_inst_per_exec: args.max_inst,
+        max_input_len: args.max_len,
+        feedback: match args.feedback {
+            FuzzFeedbackArg::Coverage => Feedback::Coverage,
+            FuzzFeedbackArg::None => Feedback::None,
+            FuzzFeedbackArg::Random => Feedback::Random,
+        },
+        dictionary,
+        seeds,
+        minimize_execs: args.minimize_execs,
+        stop_on_crash: args.stop_on_crash,
+        snapshot_at: args.snapshot_at,
+        cmplog: !args.no_cmplog,
+        ..FuzzConfig::default()
+    };
+    let report = fission_fuzz::fuzz(&args.binary, spec, &config, args.out.as_deref())?;
+
+    if args.json {
+        println!("{}", serde_json::to_string_pretty(&report)?);
+    } else {
+        println!(
+            "fuzz {}: {} execs, {} edges, corpus {}, {} crash(es), {} timeout(s)",
+            args.binary.display(),
+            report.execs,
+            report.coverage.edges,
+            report.corpus.entries,
+            report.crashes.len(),
+            report.timeouts,
+        );
+        for crash in &report.crashes {
+            println!(
+                "  {} {:?} at {} (exec {}), minimized {} bytes: {}",
+                crash.id,
+                crash.kind,
+                crash.pc,
+                crash.found_at_exec,
+                crash.minimized.len,
+                crash.minimized.hex,
+            );
+        }
+        if let Some(out) = &args.out {
+            println!("  report, corpus and crashes in {}", out.display());
+        }
+    }
+    Ok(())
+}
+
+/// Every regular file in `dir`, in file-name order.
+#[cfg(feature = "fuzz")]
+fn read_seed_dir(dir: &std::path::Path) -> Result<Vec<Vec<u8>>> {
+    use anyhow::Context;
+    let mut paths: Vec<_> = std::fs::read_dir(dir)
+        .with_context(|| format!("failed to read {}", dir.display()))?
+        .filter_map(|entry| entry.ok().map(|e| e.path()))
+        .filter(|path| path.is_file())
+        .collect();
+    paths.sort();
+    paths
+        .iter()
+        .map(|path| {
+            std::fs::read(path).with_context(|| format!("failed to read {}", path.display()))
+        })
+        .collect()
+}
+
+/// One token per line: `hex:` and hex digits, or the line's bytes as they
+/// are. Blank lines and lines starting with `#` are skipped.
+#[cfg_attr(not(feature = "fuzz"), allow(dead_code))]
+fn parse_dictionary(text: &str) -> Result<Vec<Vec<u8>>> {
+    let mut tokens = Vec::new();
+    for (n, line) in text.lines().enumerate() {
+        if line.trim().is_empty() || line.trim_start().starts_with('#') {
+            continue;
+        }
+        let token = match line.trim().strip_prefix("hex:") {
+            Some(hex) => decode_hex(hex.trim())
+                .ok_or_else(|| anyhow::anyhow!("dictionary line {}: bad hex", n + 1))?,
+            None => line.as_bytes().to_vec(),
+        };
+        tokens.push(token);
+    }
+    Ok(tokens)
+}
+
+#[cfg_attr(not(feature = "fuzz"), allow(dead_code))]
+fn decode_hex(hex: &str) -> Option<Vec<u8>> {
+    if hex.len() % 2 != 0 {
+        return None;
+    }
+    (0..hex.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(hex.get(i..i + 2)?, 16).ok())
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_dictionary;
+
+    #[test]
+    fn dictionary_lines_are_literal_or_hex() {
+        let tokens = parse_dictionary("# magic\nFZ!\n\nhex:7f00ff\n  \n").expect("parse");
+        assert_eq!(tokens, vec![b"FZ!".to_vec(), vec![0x7f, 0x00, 0xff]]);
+        assert!(parse_dictionary("hex:7").is_err());
+        assert!(parse_dictionary("hex:zz").is_err());
+    }
+}

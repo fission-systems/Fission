@@ -39,6 +39,10 @@ allocator-jemallocator = ["dep:jemallocator"]
 # Opt-in error reporting to Sentry. Nothing is sent unless FISSION_SENTRY=1
 # and SENTRY_DSN are set at run time (see src/telemetry.rs).
 sentry = ["dep:sentry"]
+# `fission_cli fuzz` (docs/proposals/2026-12-04-fission-fuzz.md). Off by
+# default until its binary-size cost is decided; without it the subcommand
+# still parses and says it is not compiled in.
+fuzz = ["dep:fission-fuzz"]
 
 [dependencies]
 unicode-width = "0.2"
@@ -59,6 +63,7 @@ fission-decompiler = { path = "../fission-decompiler" }
 fission-sleigh = { path = "../fission-sleigh" }
 
 fission-emulator = { path = "../fission-emulator" }
+fission-fuzz = { path = "../fission-fuzz", optional = true }
 fission-dir = { path = "../fission-dir" }
 fission-quotient = { path = "../fission-quotient" }
 fission-dynamic = { path = "../fission-dynamic", optional = true, features = ["interactive_runtime"] }

@@ -563,6 +563,7 @@ dependencies = [
  "fission-dynamic",
  "fission-emulator",
  "fission-evidence",
+ "fission-fuzz",
  "fission-loader",
  "fission-project",
  "fission-quotient",
@@ -704,6 +705,18 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror",
+]
+
+[[package]]
+name = "fission-fuzz"
+version = "0.7.0"
+dependencies = [
+ "anyhow",
+ "fission-emulator",
+ "fission-loader",
+ "fission-sleigh",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
