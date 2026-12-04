@@ -1,8 +1,8 @@
 //! The acceptance tests, on fixtures built from one source in this crate
 //! (`testdata/src/planted.c`, rebuilt by `testdata/src/build.sh`) for each
-//! ISA the fuzzer claims: x86-64 (gcc) and AArch64 (clang). Every test runs
-//! on both; the harness has no per-ISA code, so what differs is only the
-//! fixture's addresses.
+//! ISA the fuzzer claims: x86-64 and x86-32 (gcc) and AArch64 (clang). Every
+//! test runs on each; the harness has no per-ISA code, so what differs is
+//! only the fixture's addresses.
 //!
 //! The fixture hides a write to an unmapped address behind a four-byte
 //! magic checked one byte at a time. Every number below is an execution or
@@ -27,6 +27,15 @@ const X86_64: Fixture = Fixture {
     planted_store: 0x401041,
 };
 
+/// cdecl: both arguments are on the stack, so this one also checks that the
+/// function harness places stack arguments.
+const X86_32: Fixture = Fixture {
+    file: "planted_x86_32.elf",
+    parse: 0x8049000,
+    // movl $0xdead,(%eax)
+    planted_store: 0x8049040,
+};
+
 const AARCH64: Fixture = Fixture {
     file: "planted_aarch64.elf",
     parse: 0x210158,
@@ -34,7 +43,7 @@ const AARCH64: Fixture = Fixture {
     planted_store: 0x2101a8,
 };
 
-const FIXTURES: [Fixture; 2] = [X86_64, AARCH64];
+const FIXTURES: [Fixture; 3] = [X86_64, X86_32, AARCH64];
 /// Search executions both harnesses get. The coverage-guided runs below
 /// find the bug in a small fraction of this; a random input matches the
 /// magic with probability 2^-32 per try.
