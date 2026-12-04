@@ -55,6 +55,7 @@ jobs:
       run_loader_fixtures: ${{ steps.filter.outputs.run_loader_fixtures }}
       run_decomp_corpus: ${{ steps.filter.outputs.run_decomp_corpus }}
       run_verify_gate: ${{ steps.filter.outputs.run_verify_gate }}
+      run_single_binary: ${{ steps.filter.outputs.run_single_binary }}
       run_release_cli: ${{ steps.filter.outputs.run_release_cli }}
       run_package_check: ${{ steps.filter.outputs.run_package_check }}
       run_sweep_smoke: ${{ steps.filter.outputs.run_sweep_smoke }}
@@ -524,6 +525,35 @@ jobs:
       suite: verify
       cli_artifact: fission-cli-linux-x64
 
+  # ADR 0022: the CLI copied alone into an empty directory, with a fresh HOME
+  # and no utils/, must resolve every required resource and decompile the
+  # fixtures exactly as from the checkout; the negative control removes one
+  # embedded file and requires the gate to catch it.
+  single-binary:
+    name: Single-binary gate
+    needs: [changes, release-cli]
+    if: >-
+      !cancelled()
+      && needs.changes.outputs.run_single_binary == 'true'
+      && needs.release-cli.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: fission-cli-linux-x64
+          path: ${{ runner.temp }}/cli
+      - name: The CLI runs on its own
+        run: |
+          set -euo pipefail
+          chmod +x "${RUNNER_TEMP}/cli/fission_cli"
+          bash scripts/release/smoke_single_binary.sh "${RUNNER_TEMP}/cli/fission_cli"
+      - name: Negative control (one embedded resource removed)
+        run: bash scripts/release/smoke_single_binary.sh "${RUNNER_TEMP}/cli/fission_cli" --negative-control
+
   package-check:
     name: Package candidate rehearsal
     needs: [changes]
@@ -684,6 +714,7 @@ jobs:
         loader-fixtures-macos,
         decomp-corpus,
         verify-gate,
+        single-binary,
         package-check,
         sweep-smoke,
         sccache-fallback,
@@ -750,6 +781,7 @@ jobs:
           require_if "${{ needs.changes.outputs.run_decomp_corpus }}" "decomp-corpus" "${{ needs.decomp-corpus.result }}" || FAILED=1
           require_if "${{ needs.changes.outputs.run_release_cli }}" "Release CLI (shared)" "${{ needs.release-cli.result }}" || FAILED=1
           require_if "${{ needs.changes.outputs.run_verify_gate }}" "verify-gate" "${{ needs.verify-gate.result }}" || FAILED=1
+          require_if "${{ needs.changes.outputs.run_single_binary }}" "Single-binary gate" "${{ needs.single-binary.result }}" || FAILED=1
           require_if "${{ needs.changes.outputs.run_package_check }}" "Package rehearsal" "${{ needs.package-check.result }}" || FAILED=1
           require_if "${{ needs.changes.outputs.run_sweep_smoke }}" "FreshBench sweep smoke" "${{ needs.sweep-smoke.result }}" || FAILED=1
           require_if "${{ needs.changes.outputs.run_sccache_fallback }}" "sccache outage fallback" "${{ needs.sccache-fallback.result }}" || FAILED=1

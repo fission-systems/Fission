@@ -28,6 +28,15 @@ RELEASE = (
     "scripts/release/", "install.sh", ".github/scripts/check_decomp_output.py", ".github/actions/setup-utils/",
     "packaging/",
 )
+# What decides whether fission_cli runs alone (ADR 0022): the compiled-in
+# resources, how they resolve, and the gate itself.
+SINGLE_BINARY = (
+    # fission-sleigh/ covers the embedded spec source, crates/fission-sleigh/specs.
+    "crates/fission-resources/", "crates/fission-sleigh/", "crates/fission-loader/",
+    "crates/fission-core/src/core/resource", "crates/fission-core/src/core/path_config",
+    "crates/fission-core/src/core/ghidra_no_return.rs", "crates/fission-core/src/architecture.rs",
+    "crates/fission-cli/", "utils/", "scripts/release/smoke_single_binary.sh",
+)
 METADATA = {"deny.toml", "licenserc.yaml", ".github/dependabot.yml", ".github/licenserc.yaml"}
 # Files that change which advisories apply. Anything else leaves the advisory
 # answer to the advisory database, which Heavy checks nightly.
@@ -188,6 +197,7 @@ def plan(paths: list[str], event: str) -> tuple[str, dict[str, bool]]:
     decomp_corpus = lanes or before_merge and (full or any(path.startswith(DECOMPILER) for path in paths))
     loader_fixtures = lanes or before_merge and (full or any(path.startswith("crates/fission-loader/") for path in paths))
     verify_gate = lanes or before_merge and (full or any(path.startswith(VERIFY) for path in paths))
+    single_binary = lanes or before_merge and (full or any(path.startswith(SINGLE_BINARY) for path in paths))
     return lane, {
         "run_doc_checks": event == "workflow_dispatch" or any(
             path in DOC_ROOT or path.startswith(DOC_CHECKS) for path in paths
@@ -217,9 +227,12 @@ def plan(paths: list[str], event: str) -> tuple[str, dict[str, bool]]:
         "run_loader_fixtures": loader_fixtures,
         "run_decomp_corpus": decomp_corpus,
         "run_verify_gate": verify_gate,
-        # The one Linux CLI those three run; on a main push it runs only to
+        "run_single_binary": single_binary,
+        # The one Linux CLI those four run; on a main push it runs only to
         # save the Rust cache pull requests restore (ci.yml release-cli).
-        "run_release_cli": decomp_corpus or loader_fixtures or verify_gate or (event == "push" and rust),
+        "run_release_cli": (
+            decomp_corpus or loader_fixtures or verify_gate or single_binary or (event == "push" and rust)
+        ),
         "run_package_check": before_merge and any(path.startswith(RELEASE) for path in paths),
         "run_sweep_smoke": before_merge and any(path.startswith(SWEEP) for path in paths),
         "run_sccache_fallback": event == "workflow_dispatch" or any(
