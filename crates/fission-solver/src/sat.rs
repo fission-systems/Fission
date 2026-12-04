@@ -832,6 +832,8 @@ pub struct SatSolver {
     clause_meta: Vec<Option<LearnedMeta>>,
     /// Conflict counter since the last GC run.
     conflicts_since_gc: u32,
+    /// Conflicts over this solver's lifetime, every search counted.
+    total_conflicts: u64,
     /// GC fires when conflicts_since_gc >= gc_threshold; threshold grows after each GC.
     gc_threshold: u32,
     /// Conflicts one search may spend before it gives up without a verdict.
@@ -921,6 +923,7 @@ impl SatSolver {
             phase: vec![LBool::False],
             clause_meta: vec![],
             conflicts_since_gc: 0,
+            total_conflicts: 0,
             gc_threshold: 100,
             conflict_budget: None,
             restart_unit: Some(RESTART_UNIT),
@@ -1473,6 +1476,13 @@ impl SatSolver {
             .expect("a search without a budget ends in a verdict")
     }
 
+    /// Conflicts over this solver's lifetime, every search counted. A
+    /// caller measures one query as the difference across it.
+    #[must_use]
+    pub fn total_conflicts(&self) -> u64 {
+        self.total_conflicts
+    }
+
     /// Stop a search after this many conflicts and report no verdict.
     /// `None`, the default, searches until there is one.
     ///
@@ -1575,6 +1585,7 @@ impl SatSolver {
                     return Some(false); // Root or assumption level conflict -> UNSAT
                 }
                 conflicts += 1;
+                self.total_conflicts += 1;
                 if let Some(remaining) = remaining {
                     if *remaining == 0 {
                         self.cancel_until(0);

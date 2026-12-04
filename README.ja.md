@@ -172,6 +172,40 @@ fission_cli --contract v1 decomp hello --name sum_to --json
 [`docs/CLI.md`](docs/CLI.md#machine-contract---contract-v1)、スキーマは
 [`docs/schemas/`](docs/schemas/) にあります。
 
+### Claude Code、Codex などの MCP クライアント
+
+`fission_cli` が PATH にあれば、このリポジトリの Claude Code プラグインが
+`fission-cli` スキルと MCP サーバーを追加します:
+
+```text
+/plugin marketplace add fission-systems/Fission
+/plugin install fission@fission
+```
+
+MCP サーバーは `fission_cli mcp` です。ツールは `info`、`list_functions`、
+`decompile`、`xrefs`、`verify` の 5 つで、それぞれ同名のコマンドを
+`--contract v1` で実行してその envelope を返すため、エージェントはコマンドラインと
+同じ答えを受け取ります。サーバーだけを追加するには:
+
+```bash
+claude mcp add fission -- fission_cli mcp
+```
+
+```bash
+codex mcp add fission -- fission_cli mcp
+```
+
+ほかのクライアントには `{"mcpServers": {"fission": {"command": "fission_cli",
+"args": ["mcp"]}}}` を設定します。`SKILL.md` を読むエージェントには、
+バイナリからガイドを入れるとインストール済みのバージョンと一致します:
+
+```bash
+mkdir -p ~/.codex/skills/fission-cli && fission_cli skill > ~/.codex/skills/fission-cli/SKILL.md
+```
+
+それ以外のエージェントには、`AGENTS.md` に「fission_cli を使う前に
+`fission_cli skill` を実行する」と書いてください。
+
 ## 対応フォーマット
 
 ELF、PE、Mach-O、および `--language` と `--base` で読む raw イメージ

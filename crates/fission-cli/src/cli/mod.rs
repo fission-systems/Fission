@@ -6,6 +6,7 @@
 pub mod build_identity;
 pub mod contract;
 pub mod interrupt;
+pub mod mcp;
 pub mod oneshot;
 pub mod output;
 pub mod resources;

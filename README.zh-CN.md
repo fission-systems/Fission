@@ -167,6 +167,39 @@ fission_cli --contract v1 decomp hello --name sum_to --json
 [`docs/CLI.md`](docs/CLI.md#machine-contract---contract-v1),Schema 文件见
 [`docs/schemas/`](docs/schemas/)。
 
+### Claude Code、Codex 及其他 MCP 客户端
+
+只要 `fission_cli` 在 PATH 中，本仓库的 Claude Code 插件就会添加
+`fission-cli` 技能和一个 MCP 服务器：
+
+```text
+/plugin marketplace add fission-systems/Fission
+/plugin install fission@fission
+```
+
+MCP 服务器是 `fission_cli mcp`。它提供 `info`、`list_functions`、`decompile`、
+`xrefs` 和 `verify` 五个工具，每个工具以 `--contract v1` 运行同名命令并返回其
+envelope，因此智能体得到的答案与命令行相同。只添加服务器：
+
+```bash
+claude mcp add fission -- fission_cli mcp
+```
+
+```bash
+codex mcp add fission -- fission_cli mcp
+```
+
+其他客户端使用 `{"mcpServers": {"fission": {"command": "fission_cli",
+"args": ["mcp"]}}}`。读取 `SKILL.md` 的智能体可以从二进制安装指南，
+使其与已安装的版本一致：
+
+```bash
+mkdir -p ~/.codex/skills/fission-cli && fission_cli skill > ~/.codex/skills/fission-cli/SKILL.md
+```
+
+对其他智能体，在其 `AGENTS.md` 中写上"使用 fission_cli 之前先运行
+`fission_cli skill`"。
+
 ## 支持的格式
 
 ELF、PE、Mach-O,以及通过 `--language` 和 `--base` 读取的原始映像(固件、

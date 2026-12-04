@@ -12,6 +12,8 @@
 # from kernel32.def and kernel32_x86.def via llvm-dlltool, so no Windows SDK
 # is needed. /brepro and /dynamicbase:no make the images reproducible and
 # keep them at their preferred base.
+# gated_x64.elf and gated_aarch64.elf: gated.c, the same way as the
+# planted_*.elf of their ISA.
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 flags="-O1 -static -nostdlib -fno-pie -no-pie -fno-stack-protector \
@@ -25,6 +27,11 @@ clang=${CLANG:-clang}
 # shellcheck disable=SC2086
 $clang --target=aarch64-linux-gnu -fuse-ld=lld -Wno-unused-command-line-argument $flags \
     -o "$here/../planted_aarch64.elf" "$here/planted.c"
+# shellcheck disable=SC2086
+$cc $flags -o "$here/../gated_x64.elf" "$here/gated.c"
+# shellcheck disable=SC2086
+$clang --target=aarch64-linux-gnu -fuse-ld=lld -Wno-unused-command-line-argument $flags \
+    -o "$here/../gated_aarch64.elf" "$here/gated.c"
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 ${DLLTOOL:-llvm-dlltool} -m i386:x86-64 -d "$here/kernel32.def" -l "$tmp/kernel32.lib"
