@@ -12,6 +12,8 @@ use serde_json::json;
 use std::path::{Path, PathBuf};
 
 pub(super) fn run(args: &FidArgs) -> Result<()> {
+    // Hashing lifts every function of every input.
+    crate::cli::unpack::require_runtime_resources()?;
     match &args.command {
         FidCommand::Build {
             inputs,

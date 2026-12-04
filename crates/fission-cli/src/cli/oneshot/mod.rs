@@ -1321,6 +1321,7 @@ fn run_sandbox(args: crate::cli::args::SandboxArgs) -> Result<()> {
     tracing::info!("Starting sandbox for {}", binary_path.display());
 
     // Parse binary using fission-loader
+    crate::cli::unpack::require_runtime_resources()?;
     let binary = fission_loader::loader::LoadedBinary::from_file(binary_path)
         .with_context(|| format!("failed to read binary at {}", binary_path.display()))?;
 
@@ -1750,6 +1751,7 @@ fn execute_command(cli: &OneShotArgs) -> Result<()> {
         } else {
             (binary_data, None)
         };
+    crate::cli::unpack::require_runtime_resources()?;
     let mut binary = match cli.raw_base {
         Some(base) => load_raw_image(
             binary_data.clone(),

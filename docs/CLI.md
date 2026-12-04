@@ -111,6 +111,8 @@ A directory named through `--signature-path` or `FISSION_SIGNATURE_PATH` must ex
 
 After those, detection considers executable-adjacent paths (`fission-data`, `share/fission`, common Unix prefixes), user data directories (`XDG_DATA_HOME`, platform data dirs), then existing workspace discovery (`FISSION_ROOT`, or a checkout found upward from the working directory), then legacy CWD-relative search paths. Missing optional corpora keep prior **degraded** behavior (optional `None` paths); pipelines must not fail closed solely because DiE or type corpora are absent.
 
+Two resources are **required**: the SLEIGH specs (`sleigh-specs/`, with `languages/` and `compiled/`) and the Ghidra data (`ghidra-data/`, with `Ghidra/`). They are not compiled in yet ([ADR 0022](adr/0022-one-binary-embedded-resources.md) step 2). Without them the loader cannot pick a language and no function can be lifted, so discovery would keep only entry points and exports. Every command that loads a binary therefore checks for both first and fails with `resource_root_missing` (exit 6 under `--contract v1`, 1 otherwise), naming each missing resource and every bundle root it searched. A `fission_cli` copied out of its archive, or the standalone `fission_cli-x86_64-unknown-linux-gnu` asset, needs `fission-resources.tar.gz` unpacked into `<directory of fission_cli>/../share/fission`, or `--resource-root`.
+
 ### Inspect resolution
 
 ```bash
@@ -119,7 +121,9 @@ fission_cli resources status --json
 fission_cli --resource-root /path/to/fission-data resources status --json
 ```
 
-Use **`--json`** when automation needs stable fields (`resource_roots`, `resources`).
+Use **`--json`** when automation needs stable fields (`required_resources`, `resource_roots`, `resources`).
+
+`required_resources` lists `sleigh_specs` and `ghidra_data` with the directory each resolved to and whether it is `present`. When one is not, `resources status` still prints the full report and then exits non-zero, so an install or health check that runs it fails.
 
 `build` is the release this binary was built from: `version`, and `tag` and
 `sha` for a release build (`null` otherwise; `fission_cli --version` prints
