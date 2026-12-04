@@ -468,6 +468,13 @@ fission_cli debug session ./target \
   --json
 ```
 
+On Linux, a stop for a signal on its way to the target is reported as an
+`exception` event whose code is the signal number, and the next `continue`,
+`step` or `detach` delivers that signal, so the target's handler or default
+action runs as it would without a debugger. The debugger's own breakpoint and
+step traps, its attach stop, `SIGSTOP`, and job-control group stops are not
+passed on.
+
 For observation-driven control, use `--interactive`. The CLI launches or
 attaches first, then reads one command per stdin line. It emits a `session_started`
 JSON line, flushes one `command_result` line for each command, and ends with a
@@ -916,8 +923,8 @@ fission_cli fuzz app.elf --file input.bin --argv input.bin --dict tokens.txt --j
   `--arg ptr --arg len`.
 - Without them the program runs from its entry point and reads the input from
   stdin (`--stdin`, the default) or from the guest file `--file` names;
-  `--argv` adds arguments after `argv[0]`. ELF only; x86-64 and AArch64
-  are the tested targets.
+  `--argv` adds arguments after `argv[0]`. ELF only; x86-64, x86-32 and
+  AArch64 are the tested targets.
 - Every execution restores one checkpoint of the loaded state (or of the
   state at `--snapshot-at`), so executions do not see each other.
 - A crash is a guest fault: an access to unmapped or protected memory

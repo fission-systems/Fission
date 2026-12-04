@@ -332,6 +332,116 @@ fn sysv_exact_arity_does_not_spend_an_integer_slot_on_a_double() {
     assert_eq!(call.matches(',').count(), 1, "{call}\n{with_long}");
 }
 
+/// Naming a callee must not change how its call sites are typed.
+///
+/// A direct `CALL`'s input is the callee's address in RAM. The render
+/// options name every function entry the loader knows, and an unnamed one
+/// (a stripped binary) as `sub_<address>`; a name learned later -- FID, PDB,
+/// a recovered `main` -- lives only in the address-resolved
+/// `call_target_refs`, and the callee's prototype summary is filed under
+/// that name. The call used to be named from the options, so once the
+/// callee had a learned name its call printed `sub_401200(5, 7, 9)` and
+/// missed the prototype that proves one argument: the same callee took one
+/// argument while unnamed and three once named.
+#[test]
+fn direct_call_takes_the_callee_identity_its_prototype_is_filed_under() {
+    const CALLEE: u64 = 0x401200;
+    fn render(learned_name: Option<&str>) -> String {
+        let base = 0x401000;
+        let callee_address = Varnode {
+            // The RAM space of Rust-Sleigh p-code, as `call 0x401200` lifts.
+            space_id: 3,
+            offset: CALLEE,
+            size: 8,
+            is_constant: false,
+            constant_val: 0,
+        };
+        let op = |seq: u32, opcode, output, inputs| PcodeOp {
+            seq_num: seq,
+            opcode,
+            address: base + u64::from(seq),
+            output,
+            inputs,
+            asm_mnemonic: None,
+        };
+        let func = PcodeFunction {
+            blocks: vec![PcodeBasicBlock {
+                index: 0,
+                start_address: base,
+                successors: vec![],
+                ops: vec![
+                    op(0, PcodeOpcode::Copy, Some(reg(0x38, 8)), vec![cst(5, 8)]),
+                    op(1, PcodeOpcode::Copy, Some(reg(0x30, 8)), vec![cst(7, 8)]),
+                    op(2, PcodeOpcode::Copy, Some(reg(0x10, 8)), vec![cst(9, 8)]),
+                    op(3, PcodeOpcode::Call, None, vec![callee_address]),
+                    op(4, PcodeOpcode::Return, None, vec![cst(0, 8)]),
+                ],
+            }],
+        };
+        let mut options = preview_options_for(CallingConvention::SystemVAmd64);
+        // What the options builder gives an entry the loader has no name for.
+        options
+            .global_names
+            .insert(CALLEE, format!("sub_{CALLEE:x}"));
+        let mut context = PreviewTypeContext::default();
+        // The callee's body proves one parameter; the summary is keyed by the
+        // symbol the facts layer resolves for the address.
+        let summary_key = learned_name.map_or_else(|| format!("sub_{CALLEE:x}"), str::to_string);
+        if let Some(name) = learned_name {
+            context.call_target_refs.insert(
+                CALLEE,
+                CallTargetRef {
+                    address: Some(CALLEE),
+                    symbol: name.to_string(),
+                    provenance: CallTargetProvenance::Fact,
+                    edge_kind: CallEdgeKind::Reference,
+                    confidence: 255,
+                },
+            );
+        }
+        context.call_prototype_summaries.insert(
+            summary_key,
+            NirCallPrototypeSummary {
+                min_arity: 1,
+                max_arity: 1,
+                locked_exact_arity: Some(1),
+                ..Default::default()
+            },
+        );
+        crate::midend::render_mechanical_preview_with_context(
+            &func,
+            "caller",
+            base,
+            &options,
+            Some(&context),
+        )
+        .expect("preview render")
+    }
+    fn call_line<'a>(code: &'a str, callee: &str) -> &'a str {
+        code.lines()
+            .find(|line| {
+                line.contains(&format!("{callee}(")) && !line.trim_start().starts_with("extern")
+            })
+            .unwrap_or_else(|| panic!("no call to {callee}:\n{code}"))
+    }
+
+    let unnamed = render(None);
+    let unnamed_call = call_line(&unnamed, "sub_401200");
+    assert_eq!(unnamed_call.matches(',').count(), 0, "{unnamed}");
+
+    let named = render(Some("learned_name"));
+    assert!(
+        !named.contains("sub_401200"),
+        "the call names the callee as its definition and summary do:\n{named}"
+    );
+    let named_call = call_line(&named, "learned_name");
+    assert_eq!(
+        named_call.matches(',').count(),
+        unnamed_call.matches(',').count(),
+        "a learned name keeps the arity the body proved:\n{named}"
+    );
+}
+
 #[test]
 fn register_namer_maps_only_register_varnodes_to_integer_parameter_slots() {
     let mut namer = register_namer_for_abi(CallingConvention::WindowsX64);

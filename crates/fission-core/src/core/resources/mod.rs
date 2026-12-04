@@ -4,6 +4,7 @@
 
 use std::borrow::Cow;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use super::path_config::{PATHS, PathConfig};
 
@@ -22,6 +23,14 @@ pub enum ResourceFile {
         /// Bundle-relative path, e.g. `signatures/ordinals/ordinals.fpk`.
         path: &'static str,
         bytes: &'static [u8],
+    },
+    /// A file of an override directory, read once and checked against the
+    /// digest manifest compiled into the binary. `bytes` are the bytes that
+    /// were hashed, so a reader parses exactly what passed the check, not
+    /// whatever the path holds by the time it reads.
+    Verified {
+        path: PathBuf,
+        bytes: Arc<[u8]>,
     },
 }
 
@@ -54,6 +63,7 @@ impl ResourceFile {
         match self {
             Self::File(path) => std::fs::read(path).map(Cow::Owned),
             Self::Embedded { bytes, .. } => Ok(Cow::Borrowed(bytes)),
+            Self::Verified { bytes, .. } => Ok(Cow::Owned(bytes.to_vec())),
         }
     }
 
@@ -68,6 +78,14 @@ impl ResourceFile {
                     )
                 })
             }
+            Self::Verified { path, bytes } => std::str::from_utf8(bytes)
+                .map(|text| Cow::Owned(text.to_owned()))
+                .map_err(|e| {
+                    std::io::Error::new(
+                        std::io::ErrorKind::InvalidData,
+                        format!("{}: {e}", path.display()),
+                    )
+                }),
         }
     }
 
@@ -75,7 +93,9 @@ impl ResourceFile {
     #[must_use]
     pub fn file_name(&self) -> &str {
         match self {
-            Self::File(path) => path.file_name().and_then(|n| n.to_str()).unwrap_or(""),
+            Self::File(path) | Self::Verified { path, .. } => {
+                path.file_name().and_then(|n| n.to_str()).unwrap_or("")
+            }
             Self::Embedded { path, .. } => path.rsplit('/').next().unwrap_or(path),
         }
     }
@@ -84,7 +104,7 @@ impl ResourceFile {
     #[must_use]
     pub fn describe(&self) -> String {
         match self {
-            Self::File(path) => path.display().to_string(),
+            Self::File(path) | Self::Verified { path, .. } => path.display().to_string(),
             Self::Embedded { path, .. } => format!("embedded:{path}"),
         }
     }
@@ -134,8 +154,9 @@ impl GhidraData {
     /// with the recorded size and SHA-256 ([`verify_embedded_ghidra_data`],
     /// checked once per process). A directory (an explicit override) needs
     /// the `Ghidra/` tree and every file the manifest lists, with the same
-    /// size and SHA-256; files it has beyond those are allowed. Either way a
-    /// truncated, damaged or partial tree is refused instead of quietly
+    /// size and SHA-256. Files it has beyond those are never read: the
+    /// readers below serve a directory's manifest-listed files only. Either
+    /// way a truncated, damaged or partial tree is refused instead of quietly
     /// mapping fewer formats.
     pub fn verify(&self) -> Result<usize, String> {
         match self {
@@ -149,8 +170,11 @@ impl GhidraData {
     pub fn file(&self, rel: &str) -> Option<ResourceFile> {
         match self {
             Self::Dir(dir) => {
-                let path = dir.join(rel);
-                path.is_file().then_some(ResourceFile::File(path))
+                let entries = ghidra_data_dir_entries(dir).ok()?;
+                let entry = entries.iter().find(|entry| entry.path == rel)?;
+                read_verified(dir, entry)
+                    .inspect_err(|e| tracing::error!("Ghidra data: {e}"))
+                    .ok()
             }
             Self::Embedded => {
                 fission_resources::entry(&format!("{EMBEDDED_GHIDRA_DATA_DIR}/{rel}"))
@@ -185,35 +209,23 @@ impl GhidraData {
             !rel.rsplit('/').next().unwrap_or(rel).starts_with('.')
         }
         match self {
+            // Only what the embedded manifest lists, each file read once and
+            // checked: an unlisted `.opinion` or `.hints` dropped into an
+            // override directory is never parsed, and the bytes handed out
+            // are the bytes that were hashed. One failed file empties the
+            // whole set rather than mapping fewer formats.
             Self::Dir(dir) => {
-                let mut out = Vec::new();
-                let mut stack = vec![dir.clone()];
-                while let Some(current) = stack.pop() {
-                    let Ok(entries) = std::fs::read_dir(&current) else {
-                        continue;
-                    };
-                    for entry in entries.flatten() {
-                        let path = entry.path();
-                        let Some(rel) = path
-                            .strip_prefix(dir)
-                            .ok()
-                            .and_then(|rel| rel.to_str())
-                            .map(|rel| rel.replace(std::path::MAIN_SEPARATOR, "/"))
-                        else {
-                            continue;
-                        };
-                        if !visible(&rel) {
-                            continue;
-                        }
-                        if path.is_dir() {
-                            stack.push(path);
-                        } else if keep(&rel) {
-                            out.push(path);
-                        }
-                    }
-                }
-                out.sort();
-                out.into_iter().map(ResourceFile::File).collect()
+                let Ok(mut entries) = ghidra_data_dir_entries(dir) else {
+                    return Vec::new();
+                };
+                entries.retain(|entry| visible(&entry.path) && keep(&entry.path));
+                entries.sort_by(|a, b| a.path.cmp(&b.path));
+                entries
+                    .iter()
+                    .map(|entry| read_verified(dir, entry))
+                    .collect::<Result<Vec<_>, _>>()
+                    .inspect_err(|e| tracing::error!("Ghidra data: {e}"))
+                    .unwrap_or_default()
             }
             Self::Embedded => {
                 let skip = EMBEDDED_GHIDRA_DATA_DIR.len() + 1;
@@ -285,20 +297,38 @@ pub(crate) fn write_embedded_ghidra_data(dir: &Path) {
 
 /// A Ghidra data directory against the embedded digest manifest: the
 /// `Ghidra/` tree, and every listed file present with the recorded size and
-/// SHA-256. Extra files are allowed.
+/// SHA-256. Extra files are allowed, and never read.
 fn verify_ghidra_data_dir(dir: &Path) -> Result<usize, String> {
-    if !dir.join("Ghidra").is_dir() {
+    let entries = ghidra_data_dir_entries(dir)?;
+    for entry in &entries {
+        read_verified(dir, entry)?;
+    }
+    Ok(entries.len())
+}
+
+/// The files a Ghidra data directory is read for: the embedded manifest's
+/// entries, provided `dir` has the `Ghidra/` tree.
+fn ghidra_data_dir_entries(dir: &Path) -> Result<Vec<DigestEntry>, String> {
+    if !crate::core::resource_fs::is_dir(dir.join("Ghidra")) {
         return Err(format!("{} has no Ghidra/ tree", dir.display()));
     }
     let manifest = fission_resources::get(GHIDRA_DATA_MANIFEST)
         .ok_or_else(|| format!("embedded {GHIDRA_DATA_MANIFEST} is missing"))?;
-    let entries = parse_digest_manifest(manifest, EMBEDDED_GHIDRA_DATA_DIR)?;
-    for entry in &entries {
-        let path = dir.join(&entry.path);
-        let bytes = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-        check_digest_entry(&path.display().to_string(), &bytes, entry)?;
-    }
-    Ok(entries.len())
+    parse_digest_manifest(manifest, EMBEDDED_GHIDRA_DATA_DIR)
+}
+
+/// `entry` read from `dir` once and checked against its size and digest.
+fn read_verified(dir: &Path, entry: &DigestEntry) -> Result<ResourceFile, String> {
+    let path = dir.join(&entry.path);
+    // Through the resource seam, so a host that mounts the tree in memory
+    // (WebAssembly) is checked the same way.
+    let bytes =
+        crate::core::resource_fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    check_digest_entry(&path.display().to_string(), &bytes, entry)?;
+    Ok(ResourceFile::Verified {
+        path,
+        bytes: bytes.into(),
+    })
 }
 
 #[derive(serde::Deserialize)]
@@ -800,6 +830,7 @@ mod tests {
             "{} is gone: remove this drift guard with it (ADR 0022 step 5)",
             utils.display()
         );
+        let on_disk_root = utils.clone();
         let on_disk = GhidraData::Dir(utils);
         for file in GhidraData::Embedded.files_where(|rel| rel != "MANIFEST.sha256.json") {
             let ResourceFile::Embedded { path, bytes } = file else {
@@ -811,11 +842,74 @@ mod tests {
                 .unwrap_or_else(|| panic!("{rel} not in utils/ghidra-data"));
             assert_eq!(disk.read().unwrap().as_ref(), bytes, "{rel}");
         }
-        // Every opinion file the disk tree has is embedded too.
+        // Every opinion file the disk tree has is embedded too. Walked
+        // directly: a directory's readers only see what the manifest lists.
+        let mut opinions = 0;
+        let mut stack = vec![on_disk_root.clone()];
+        while let Some(dir) = stack.pop() {
+            for entry in fs::read_dir(&dir).unwrap().flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    stack.push(path);
+                } else if path.extension().is_some_and(|ext| ext == "opinion") {
+                    opinions += 1;
+                }
+            }
+        }
         assert_eq!(
-            on_disk.files_with_extension("opinion").len(),
+            opinions,
             GhidraData::Embedded.files_with_extension("opinion").len()
         );
+    }
+
+    /// An override directory is read for the files the embedded manifest
+    /// lists and nothing else: an extra `.opinion` or `.hints` beside a
+    /// valid tree is never handed to a parser, and a listed file is served
+    /// as the bytes that passed the digest check.
+    #[test]
+    fn an_override_directory_serves_only_its_verified_manifest_files() {
+        let dir = fission_util::tempdir::tempdir().unwrap();
+        write_embedded_ghidra_data(dir.path());
+        let languages = dir.path().join("Ghidra/Processors/x86/data/languages");
+        fs::write(languages.join("planted.opinion"), b"<opinions/>").unwrap();
+        let win64 = dir.path().join("Ghidra/Features/Base/data/symbols/win64");
+        fs::write(win64.join("planted.hints"), b"<hints/>").unwrap();
+        let data = GhidraData::Dir(dir.path().to_path_buf());
+        assert!(data.is_complete(), "extra files do not fail the check");
+
+        let opinions = data.files_with_extension("opinion");
+        let embedded = GhidraData::Embedded.files_with_extension("opinion");
+        assert_eq!(opinions.len(), embedded.len());
+        assert!(
+            opinions.iter().all(|f| f.file_name() != "planted.opinion"),
+            "{opinions:?}"
+        );
+        let names: Vec<_> = data
+            .files_in("Ghidra/Features/Base/data/symbols/win64")
+            .iter()
+            .map(|f| f.file_name().to_owned())
+            .collect();
+        assert_eq!(names, ["kernel32.hints", "msvcrt.hints"]);
+        assert_eq!(
+            data.file("Ghidra/Processors/x86/data/languages/planted.opinion"),
+            None
+        );
+
+        // The served bytes are the checked ones: changing the file after it
+        // was read does not change what the reader parses.
+        let x86 = data
+            .file("Ghidra/Processors/x86/data/languages/x86.opinion")
+            .expect("listed");
+        assert!(matches!(x86, ResourceFile::Verified { .. }), "{x86:?}");
+        let checked = x86.read().unwrap().into_owned();
+        fs::write(languages.join("x86.opinion"), b"<opinions/>").unwrap();
+        assert_eq!(x86.read().unwrap().as_ref(), checked.as_slice());
+        // A damaged listed file is not served at all.
+        assert_eq!(
+            data.file("Ghidra/Processors/x86/data/languages/x86.opinion"),
+            None
+        );
+        assert!(data.files_with_extension("opinion").is_empty());
     }
 
     #[test]

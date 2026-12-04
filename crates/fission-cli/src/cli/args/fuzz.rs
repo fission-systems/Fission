@@ -26,7 +26,7 @@ pub enum FuzzFeedbackArg {
     after_help = "Examples:\n  fission_cli fuzz app.elf --name parse --execs 50000 --out fuzz-out --json\n  fission_cli fuzz app.elf --addr 0x401000 --arg ptr --arg len --seed 7 --stop-on-crash --json\n  fission_cli fuzz app.elf --stdin --execs 20000 --json\n  fission_cli fuzz app.elf --file input.bin --argv input.bin --dict tokens.txt --json"
 )]
 pub struct FuzzArgs {
-    /// Path to the binary (ELF; x86-64 and AArch64 are the tested targets)
+    /// Path to the binary (ELF; x86-64, x86-32 and AArch64 are the tested targets)
     pub binary: PathBuf,
 
     /// Fuzz the function at this address instead of the whole program
