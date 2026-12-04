@@ -5,8 +5,8 @@ use crate::{
     ArgumentTransfer, CallEdgeKind, CallEffectSummarySource, CallTargetProvenance, CallTargetRef,
     EntryRegisterParamUse, NirCallEffectSummary, NirCallParamRule, NirCallPointerPointee,
     NirCallPrototypeSummary, NirFunctionHints, NirFunctionType, NirPointerTypeAlias,
-    NirRenderOptions, NirStackOffsetBase, NirStructFieldHint, NirStructTypeHint, NirType,
-    NirTypeContext, PcodeFunction, PcodeOpcode, RegisterNamer, infer_entry_register_param_use,
+    NirStackOffsetBase, NirStructFieldHint, NirStructTypeHint, NirType, NirTypeContext,
+    PcodeFunction, PcodeOpcode, RegisterNamer, infer_entry_register_param_use,
 };
 use fission_analysis_db::SymbolKind;
 
@@ -217,7 +217,18 @@ pub(crate) fn build_nir_type_context(
         if function.is_import {
             continue;
         }
-        let class = if function.is_export && function.is_thunk {
+        // A thunk that does nothing but jump through an import slot *is* that
+        // import for its callers, so it takes the import's identity: the type
+        // library's prototype and effect summaries are keyed on it, and an
+        // ELF PLT stub (listed as an import) already reaches them that way.
+        let class = if function.is_thunk
+            && !function.is_export
+            && function
+                .thunk_target
+                .is_some_and(|slot| binary.iat_symbols.contains_key(&slot))
+        {
+            CandidateClass::Import
+        } else if function.is_export && function.is_thunk {
             CandidateClass::ExportThunk
         } else if function.is_export {
             CandidateClass::Export
@@ -1336,9 +1347,42 @@ struct CachedCalleePcode {
     /// window (#832's lock on the callee itself, its register effects) still
     /// ask for `complete_decode`.
     lifted_every_path: bool,
-    /// The language's `CALLOTHER` names, to tell a supervisor call from the
-    /// rest.
-    userops: Arc<std::collections::HashMap<u32, String>>,
+    single_pass_instructions: Option<usize>,
+}
+
+type PreviewRenderOptionsEntry = (
+    std::sync::Weak<fission_loader::loader::types::LoadedBinaryInner>,
+    Arc<crate::NirRenderOptions>,
+);
+
+static PREVIEW_RENDER_OPTIONS: LazyLock<Mutex<Vec<PreviewRenderOptionsEntry>>> =
+    LazyLock::new(|| Mutex::new(Vec::new()));
+
+fn cached_preview_render_options(binary: &LoadedBinary) -> Arc<crate::NirRenderOptions> {
+    let selection_axis = fission_midend_core::ir::SelectionAxis::from_env();
+    if let Ok(cache) = PREVIEW_RENDER_OPTIONS.lock()
+        && let Some(hit) = cache
+            .iter()
+            .find(|(snapshot, opts)| {
+                binary.is_inner_snapshot(snapshot) && opts.selection_axis == selection_axis
+            })
+            .map(|(_, opts)| Arc::clone(opts))
+    {
+        return hit;
+    }
+    let mut options = crate::seed_nir_render_options(binary);
+    apply_spec_overrides(binary, &mut options);
+    options.force_linear_structuring = true;
+    options.selection_axis = selection_axis;
+    let arc = Arc::new(options);
+    if let Ok(mut cache) = PREVIEW_RENDER_OPTIONS.lock() {
+        cache.retain(|(snapshot, _)| snapshot.strong_count() > 0);
+        if cache.len() >= 4 {
+            cache.remove(0);
+        }
+        cache.push((binary.inner_snapshot(), Arc::clone(&arc)));
+    }
+    arc
 }
 
 /// Callee summaries already computed, keyed by what they can actually depend
@@ -1418,23 +1462,103 @@ fn lock_disposable_pcode_cache()
     }
 }
 
-/// Hash of the context entries a callee's summary can depend on.
-fn callee_context_key(callee_pcode: &PcodeFunction, type_context: &NirTypeContext) -> u64 {
-    use std::hash::{Hash, Hasher};
-    let mut entries: Vec<String> = Vec::new();
-    for inner in collect_direct_internal_callee_targets(callee_pcode) {
-        let symbol = type_context
-            .call_target_refs
-            .get(&inner)
-            .map(|reference| reference.symbol.clone())
-            .unwrap_or_else(|| format!("sub_{inner:x}"));
-        if let Some(summary) = type_context.call_prototype_summaries.get(&symbol) {
-            entries.push(format!("{symbol}={summary:?}"));
+struct Fnv64(u64);
+
+impl Default for Fnv64 {
+    #[inline]
+    fn default() -> Self {
+        Self(0xcbf2_9ce4_8422_2325)
+    }
+}
+
+impl std::hash::Hasher for Fnv64 {
+    #[inline]
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    #[inline]
+    fn write(&mut self, bytes: &[u8]) {
+        let mut h = self.0;
+        for &b in bytes {
+            h ^= u64::from(b);
+            h = h.wrapping_mul(0x0100_0000_01b3);
+        }
+        self.0 = h;
+    }
+}
+
+fn hash_prototype_summary<H: std::hash::Hasher>(summary: &NirCallPrototypeSummary, state: &mut H) {
+    use std::hash::Hash;
+    summary.min_arity.hash(state);
+    summary.max_arity.hash(state);
+    summary.locked_exact_arity.hash(state);
+    summary.variadic_fixed_arity.hash(state);
+    summary.returns_void.hash(state);
+    summary.param_pointer_pointees.len().hash(state);
+    for pointee in &summary.param_pointer_pointees {
+        match pointee {
+            None => 0u8.hash(state),
+            Some(fission_midend_core::ir::NirCallPointerPointee::Unknown) => 1u8.hash(state),
+            Some(fission_midend_core::ir::NirCallPointerPointee::Int { bits, signed }) => {
+                2u8.hash(state);
+                bits.hash(state);
+                signed.hash(state);
+            }
         }
     }
-    entries.sort_unstable();
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    entries.hash(&mut hasher);
+    summary.param_surface_type_names.hash(state);
+}
+
+/// Hash of the context entries a callee's summary can depend on.
+fn callee_context_key(callee_pcode: &PcodeFunction, type_context: &NirTypeContext) -> u64 {
+    use std::borrow::Cow;
+    use std::hash::{Hash, Hasher};
+
+    if type_context.call_prototype_summaries.is_empty() {
+        return 0;
+    }
+    let mut targets: Vec<u64> = Vec::new();
+    for block in &callee_pcode.blocks {
+        for op in &block.ops {
+            if op.opcode == PcodeOpcode::Call
+                && let Some(target) = op.inputs.first()
+            {
+                targets.push(target.offset);
+            }
+        }
+    }
+    if targets.is_empty() {
+        return 0;
+    }
+    if targets.len() > 1 {
+        targets.sort_unstable();
+        targets.dedup();
+    }
+
+    let mut entries: Vec<(Cow<'_, str>, &NirCallPrototypeSummary)> =
+        Vec::with_capacity(targets.len());
+    for inner in targets {
+        let symbol: Cow<'_, str> = match type_context.call_target_refs.get(&inner) {
+            Some(reference) => Cow::Borrowed(reference.symbol.as_str()),
+            None => Cow::Owned(format!("sub_{inner:x}")),
+        };
+        if let Some(summary) = type_context.call_prototype_summaries.get(symbol.as_ref()) {
+            entries.push((symbol, summary));
+        }
+    }
+    if entries.is_empty() {
+        return 0;
+    }
+    if entries.len() > 1 {
+        entries.sort_unstable_by(|(a, _), (b, _)| a.as_ref().cmp(b.as_ref()));
+    }
+    let mut hasher = Fnv64::default();
+    entries.len().hash(&mut hasher);
+    for (symbol, summary) in entries {
+        symbol.as_ref().hash(&mut hasher);
+        hash_prototype_summary(summary, &mut hasher);
+    }
     hasher.finish()
 }
 
@@ -1472,7 +1596,7 @@ fn decode_direct_callee_cached(
         pcode: Arc::new(decoded.pcode),
         complete_decode: decoded.complete,
         lifted_every_path: decoded.lifted_every_path,
-        userops: Arc::new(decoded.userops),
+        single_pass_instructions: decoded.single_pass_instructions,
     };
     lock_disposable_pcode_cache().put(pcode_key, decoded.clone());
     Some(decoded)
@@ -1615,6 +1739,9 @@ struct BinaryReceiverFacts<'a> {
     call_target_refs: &'a HashMap<u64, CallTargetRef>,
     register_namer: &'a RegisterNamer,
     incoming_stack_argument_base: Option<i64>,
+    /// The language's `CALLOTHER` names, to tell a supervisor call from the
+    /// rest.
+    userops: Arc<std::collections::HashMap<u32, String>>,
 }
 
 impl ForwardedArityResolver<'_> {
@@ -1771,7 +1898,7 @@ impl ReceiverFacts for BinaryReceiverFacts<'_> {
                 infer_entry_register_param_use(
                     &decoded.pcode,
                     self.register_namer,
-                    &|op| callother_reads_argument_registers(op, &decoded.userops),
+                    &|op| callother_reads_argument_registers(op, &self.userops),
                     self.incoming_stack_argument_base,
                 )
             }),
@@ -1891,7 +2018,7 @@ fn build_preview_callee_summaries(
                 next_function,
                 &decoded.pcode,
                 decoded.complete_decode,
-                &decoded.userops,
+                decoded.single_pass_instructions,
             )
         });
         summary.filter(|_| meter.exhausted().is_none())
@@ -1927,11 +2054,13 @@ fn build_preview_callee_summaries_uncached(
     next_function: Option<u64>,
     pcode: &PcodeFunction,
     complete_decode: bool,
-    userops: &std::collections::HashMap<u32, String>,
+    single_pass_instructions: Option<usize>,
 ) -> Option<(NirCallEffectSummary, Option<NirCallPrototypeSummary>)> {
-    let mut options = crate::seed_nir_render_options(binary);
-    apply_spec_overrides(binary, &mut options);
+    let options = cached_preview_render_options(binary);
     let register_namer = RegisterNamer::from_options(&options);
+    // Callee decodes leave the language's userop names out; the supervisor
+    // calls among them are looked up once per binary.
+    let userops = crate::pipeline::rust_sleigh::language_userops(binary);
     let (mut summary, detail) = summarize_preview_callee_effects(pcode);
     summary.modified_argument_register_slots =
         summarize_modified_argument_register_slots(pcode, &register_namer, complete_decode);
@@ -1953,8 +2082,9 @@ fn build_preview_callee_summaries_uncached(
     // source for an interactive caller decompilation.
     const MAX_TYPED_PREVIEW_PCODE_OPS: usize = 2_000;
     const MAX_TYPED_PREVIEW_EXPR_NODES: usize = 20_000;
-    let infer_prototype = |candidate_pcode: &PcodeFunction,
-                           evidence: DirectCalleePrototypeEvidence|
+    let mut reusable_callee_context: Option<NirTypeContext> = None;
+    let mut infer_prototype = |candidate_pcode: &PcodeFunction,
+                               evidence: DirectCalleePrototypeEvidence|
      -> Option<NirCallPrototypeSummary> {
         let op_count = candidate_pcode
             .blocks
@@ -1972,7 +2102,7 @@ fn build_preview_callee_summaries_uncached(
         let body_use = infer_entry_register_param_use(
             candidate_pcode,
             &register_namer,
-            &|op| callother_reads_argument_registers(op, userops),
+            &|op| callother_reads_argument_registers(op, &userops),
             options.cspec_stack_arg_base,
         );
         let receivers = BinaryReceiverFacts {
@@ -1980,6 +2110,7 @@ fn build_preview_callee_summaries_uncached(
             call_target_refs: &type_context.call_target_refs,
             register_namer: &register_namer,
             incoming_stack_argument_base: options.cspec_stack_arg_base,
+            userops: Arc::clone(&userops),
         };
         let mut resolver = ForwardedArityResolver {
             receivers: &receivers,
@@ -1992,56 +2123,53 @@ fn build_preview_callee_summaries_uncached(
         (arity > 0)
             .then_some(arity)
             .map(|arity| {
-            let variadic_fixed_arity = binary
-                .dwarf_functions
-                .get(&target_addr)
-                .filter(|debug| debug.variadic)
-                .filter(|_| !binary.user_signatures.contains_key(&target_addr))
-                .map(|debug| debug.params.len());
-            let typed_arity = variadic_fixed_arity.unwrap_or(arity);
-            let mut callee_context = type_context.clone();
-            callee_context.function_hints = Some(NirFunctionHints {
-                param_names: (1..=typed_arity)
-                    .map(|index| format!("param_{index}"))
-                    .collect(),
-                variadic_fixed_arity,
-                ..Default::default()
-            });
-            callee_context.call_prototype_summaries.remove(target_name);
+                let variadic_fixed_arity = binary
+                    .dwarf_functions
+                    .get(&target_addr)
+                    .filter(|debug| debug.variadic)
+                    .filter(|_| !binary.user_signatures.contains_key(&target_addr))
+                    .map(|debug| debug.params.len());
+                let typed_arity = variadic_fixed_arity.unwrap_or(arity);
+                let callee_context = reusable_callee_context.get_or_insert_with(|| {
+                    let mut ctx = type_context.clone();
+                    ctx.call_prototype_summaries.remove(target_name);
+                    ctx
+                });
+                callee_context.function_hints = Some(NirFunctionHints {
+                    param_names: (1..=typed_arity)
+                        .map(|index| format!("param_{index}"))
+                        .collect(),
+                    variadic_fixed_arity,
+                    ..Default::default()
+                });
 
-            // Direct-callee previews are a fact-extraction path, not a second
-            // user-visible decompilation. Graph structuring here can synthesize
-            // very deep guard/select trees (especially for a truncated stable
-            // prefix) before we get a chance to inspect the typed bindings.
-            // Keep both evidence sources on the bounded linear path.
-            let preview_options = direct_callee_preview_options(&options);
-
-            let typed_params = fission_pcode::build_raw_hir(
-                candidate_pcode,
-                target_name,
-                target_addr,
-                &preview_options,
-                Some(binary),
-                Some(&callee_context),
-            )
-            .ok()
-            .and_then(|mut callee| {
-                if !pre_hir_function_expr_nodes_fit_budget(&callee, MAX_TYPED_PREVIEW_EXPR_NODES) {
-                    if std::env::var_os("FISSION_PREVIEW_DIAG").is_some() {
-                        eprintln!(
-                            "[CALLEE-TYPE-DIAG] target={} evidence={} skipped=expr-budget limit={}",
-                            target_name,
-                            evidence.label(),
-                            MAX_TYPED_PREVIEW_EXPR_NODES,
-                        );
+                let typed_params = fission_pcode::build_raw_hir(
+                    candidate_pcode,
+                    target_name,
+                    target_addr,
+                    &options,
+                    Some(binary),
+                    Some(callee_context),
+                )
+                .ok()
+                .and_then(|mut callee| {
+                    if !pre_hir_function_expr_nodes_fit_budget(&callee, MAX_TYPED_PREVIEW_EXPR_NODES)
+                    {
+                        if std::env::var_os("FISSION_PREVIEW_DIAG").is_some() {
+                            eprintln!(
+                                "[CALLEE-TYPE-DIAG] target={} evidence={} skipped=expr-budget limit={}",
+                                target_name,
+                                evidence.label(),
+                                MAX_TYPED_PREVIEW_EXPR_NODES,
+                            );
+                        }
+                        return None;
                     }
-                    return None;
-                }
-                fission_midend_normalize::normalize_hir_function(&mut callee);
-                expose_preview_callsite_copy_sources(&mut callee);
-                Some(callee.params)
-            })
-            .unwrap_or_default();
+                    fission_midend_normalize::normalize_hir_function(&mut callee);
+                    expose_preview_callsite_copy_sources(&mut callee);
+                    Some(callee.params)
+                })
+                .unwrap_or_default();
 
             let mut param_pointer_pointees = vec![None; typed_arity];
             let mut param_surface_type_names = vec![None; typed_arity];
@@ -2110,6 +2238,7 @@ fn build_preview_callee_summaries_uncached(
     }
     let stable_prefix_limit = direct_callee_stable_prefix_instruction_limit(max_bytes);
     if stable_prefix_limit < instruction_limit
+        && !single_pass_instructions.is_some_and(|count| count < stable_prefix_limit)
         && let Some(complete) = prototype.as_mut()
         && complete.param_pointer_pointees.iter().any(Option::is_none)
         && let Ok(stable_prefix_pcode) = decode_rust_sleigh_pcode(
@@ -2157,7 +2286,8 @@ impl DirectCalleePrototypeEvidence {
 ///
 /// Every evidence source takes the same bounded linear path, so this does not
 /// vary by `DirectCalleePrototypeEvidence`.
-fn direct_callee_preview_options(base: &NirRenderOptions) -> NirRenderOptions {
+#[cfg(test)]
+fn direct_callee_preview_options(base: &crate::NirRenderOptions) -> crate::NirRenderOptions {
     let mut options = base.clone();
     options.force_linear_structuring = true;
     options
@@ -4688,6 +4818,37 @@ mod tests {
     }
 
     #[test]
+    fn only_a_supervisor_call_userop_reads_the_argument_registers() {
+        let callother = |index: i64| PcodeOp {
+            seq_num: 0,
+            opcode: PcodeOpcode::CallOther,
+            address: 0x1000,
+            output: None,
+            inputs: vec![Varnode::constant(index, 4)],
+            asm_mnemonic: None,
+        };
+        let userops: std::collections::HashMap<u32, String> =
+            [(5, "syscall".to_string()), (6, "LOCK".to_string())].into();
+        assert!(super::callother_reads_argument_registers(
+            &callother(5),
+            &userops
+        ));
+        assert!(!super::callother_reads_argument_registers(
+            &callother(6),
+            &userops
+        ));
+        // A name the table does not have could be a supervisor call.
+        assert!(super::callother_reads_argument_registers(
+            &callother(7),
+            &userops
+        ));
+        assert!(super::callother_reads_argument_registers(
+            &callother(6),
+            &Default::default()
+        ));
+    }
+
+    #[test]
     fn a_register_left_untouched_at_a_pointer_call_is_not_counted() {
         // `__fwritex(s, l, f)` ends in `f->write(f, s, l)` with `rcx`
         // untouched; it takes three arguments, not "at least three".
@@ -4786,5 +4947,73 @@ mod tests {
             cold,
             "a warm cache must not change the answer"
         );
+    }
+
+    #[test]
+    fn callee_context_key_is_deterministic_and_sensitive_to_prototype_fields() {
+        let call_a = PcodeOp {
+            seq_num: 0,
+            opcode: PcodeOpcode::Call,
+            address: 0x401000,
+            output: None,
+            inputs: vec![Varnode {
+                space_id: 0,
+                offset: 0x402000,
+                size: 8,
+                is_constant: true,
+                constant_val: 0x402000,
+            }],
+            asm_mnemonic: None,
+        };
+        let call_b = PcodeOp {
+            seq_num: 1,
+            opcode: PcodeOpcode::Call,
+            address: 0x401008,
+            output: None,
+            inputs: vec![Varnode {
+                space_id: 0,
+                offset: 0x403000,
+                size: 8,
+                is_constant: true,
+                constant_val: 0x403000,
+            }],
+            asm_mnemonic: None,
+        };
+        let pcode_ab = test_pcode(vec![call_a.clone(), call_b.clone()]);
+        let pcode_ba = test_pcode(vec![call_b, call_a]);
+
+        let mut ctx = NirTypeContext::default();
+        ctx.call_target_refs.insert(
+            0x402000,
+            CallTargetRef {
+                address: Some(0x402000),
+                symbol: "callee_a".into(),
+                provenance: CallTargetProvenance::Direct,
+                edge_kind: CallEdgeKind::Direct,
+                confidence: 200,
+            },
+        );
+        ctx.call_prototype_summaries.insert(
+            "callee_a".into(),
+            NirCallPrototypeSummary {
+                min_arity: 1,
+                max_arity: 1,
+                locked_exact_arity: Some(1),
+                returns_void: false,
+                ..Default::default()
+            },
+        );
+
+        let k1 = super::callee_context_key(&pcode_ab, &ctx);
+        let k2 = super::callee_context_key(&pcode_ba, &ctx);
+        assert_eq!(k1, k2);
+        assert_ne!(k1, 0);
+
+        ctx.call_prototype_summaries
+            .get_mut("callee_a")
+            .unwrap()
+            .returns_void = true;
+        let k3 = super::callee_context_key(&pcode_ab, &ctx);
+        assert_ne!(k1, k3);
     }
 }

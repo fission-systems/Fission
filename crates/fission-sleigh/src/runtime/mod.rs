@@ -43,8 +43,10 @@ static RUNTIME_ARTIFACT_FAILURE: std::sync::OnceLock<String> = std::sync::OnceLo
 /// Record that a lazily held constructor of a validated runtime artifact did
 /// not decode. Callers that treat any decode error as "not code" (function
 /// discovery's sweeps do) would otherwise turn it into silently missing code;
-/// [`runtime_artifact_failure`] lets a command fail on it instead.
-pub(crate) fn record_runtime_artifact_failure(reason: String) {
+/// [`runtime_artifact_failure`] lets a command fail on it instead. A
+/// supervisor also records the failure a worker process reports, so it is not
+/// lost with the worker.
+pub fn record_runtime_artifact_failure(reason: String) {
     if RUNTIME_ARTIFACT_FAILURE.set(reason.clone()).is_ok() {
         tracing::error!("SLEIGH runtime artifact constructor did not decode: {reason}");
     }

@@ -40,6 +40,7 @@ mod pipeline;
 mod probe;
 mod render_finish;
 
+pub(crate) use decode::language_userops;
 pub(crate) use pipeline::format_cancellation_error;
 pub use pipeline::{
     LiftedFunction, decompile_with_rust_sleigh, decompile_with_rust_sleigh_with_facts,
@@ -62,7 +63,7 @@ pub(crate) fn decode_rust_sleigh_pcode(
     continue_past_indirect_branch: bool,
     retry_on_decode_error: bool,
 ) -> Result<crate::PcodeFunction, String> {
-    decode::decode_rust_sleigh_pcode(
+    decode::decode_rust_sleigh_pcode_without_userops(
         binary,
         name,
         entry_address,
@@ -72,14 +73,14 @@ pub(crate) fn decode_rust_sleigh_pcode(
         retry_on_decode_error,
         None,
     )
-    .map(|(p, _, _)| p)
+    .map(|(p, _)| p)
     .map_err(|f| f.message)
 }
 
 /// Decode a direct callee and report whether the bounded decode covered a
-/// trustworthy whole-function byte/instruction window. Callers still need to
-/// validate the p-code control-flow shape before treating derived effects as
-/// exact.
+/// trustworthy whole-function byte/instruction window plus exact single-pass
+/// lifted instruction count (when clean). Callers still need to validate the
+/// p-code control-flow shape before treating derived effects as exact.
 pub(crate) fn decode_rust_sleigh_pcode_with_completion(
     binary: &LoadedBinary,
     name: &str,
@@ -90,7 +91,7 @@ pub(crate) fn decode_rust_sleigh_pcode_with_completion(
     continue_past_indirect_branch: bool,
     retry_on_decode_error: bool,
 ) -> Result<DecodedCallee, String> {
-    let (pcode, diag, userops) = decode::decode_rust_sleigh_pcode(
+    let (pcode, diag) = decode::decode_rust_sleigh_pcode_without_userops(
         binary,
         name,
         entry_address,
@@ -133,7 +134,7 @@ pub(crate) fn decode_rust_sleigh_pcode_with_completion(
         pcode,
         complete: exact_byte_window && completed_without_recovery,
         lifted_every_path,
-        userops,
+        single_pass_instructions: diag.single_pass_instructions,
     })
 }
 
@@ -145,5 +146,6 @@ pub(crate) struct DecodedCallee {
     pub complete: bool,
     /// The function has no size, and the lift followed every path to its end.
     pub lifted_every_path: bool,
-    pub userops: std::collections::HashMap<u32, String>,
+    /// Exact lifted instruction count of a clean single-pass decode.
+    pub single_pass_instructions: Option<usize>,
 }
