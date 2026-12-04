@@ -97,6 +97,12 @@ pub fn materialize(cache_base: &Path) -> io::Result<PathBuf> {
         std::fs::write(&dest, contents)?;
     }
     std::fs::write(staging.path().join(COMPLETE_MARKER), ID)?;
+    // These files were just written from the archive: stamp them so the
+    // next process need not hash them (renaming the directory keeps each
+    // file's change time and inode).
+    if let Some(files) = walk_tree(staging.path())? {
+        let _ = write_stamp(staging.path(), &tree_stamp(&files));
+    }
 
     for _ in 0..8 {
         // Another process may have installed a good tree meanwhile.
@@ -159,15 +165,70 @@ pub fn is_embedded_tree(root: &Path) -> bool {
 /// left out), their BLAKE3 digest is the one [`ID`] abbreviates. A missing
 /// `root`, or one without the completion marker, does not match. Anything
 /// but a plain file or directory inside (a symlink, say) is a mismatch.
+///
+/// Hashing the 16 MB tree costs about 0.57G instructions, more than a
+/// cached lift itself, so it is done once: a tree that hashes to [`ID`] gets
+/// a stat stamp ([`STAT_STAMP`]: every file's path, size, change time and
+/// inode), and a later check whose walk finds exactly those stats skips the
+/// hash. Writing a file changes its change time (which, unlike the
+/// modification time, cannot be set back), so any edit, truncation, added
+/// or removed file makes the next check hash the tree again. The stamp does
+/// not stand against someone who can write this user's cache and forge both
+/// a file and the stamp; such a user can already change the binary's
+/// environment.
 pub fn tree_matches_archive(root: &Path) -> io::Result<bool> {
     if std::fs::read(root.join(COMPLETE_MARKER)).map_or(true, |id| id != ID.as_bytes()) {
         return Ok(false);
     }
-    fn walk(root: &Path, dir: &Path, out: &mut Vec<(String, PathBuf)>) -> io::Result<bool> {
+    let Some(files) = walk_tree(root)? else {
+        return Ok(false);
+    };
+    let stamp = tree_stamp(&files);
+    if std::fs::read(root.join(STAT_STAMP)).is_ok_and(|recorded| recorded == stamp.as_bytes()) {
+        return Ok(true);
+    }
+    #[cfg(test)]
+    FULL_HASHES.with(|n| n.set(n.get() + 1));
+    let mut hasher = fission_util::blake3::Hasher::new();
+    hasher.update(archive::MAGIC);
+    for (rel, path, _) in &files {
+        let contents = std::fs::read(path)?;
+        hasher.update(&(rel.len() as u32).to_le_bytes());
+        hasher.update(rel.as_bytes());
+        hasher.update(&(contents.len() as u64).to_le_bytes());
+        hasher.update(&contents);
+    }
+    if !hasher.finalize().to_hex().starts_with(ID) {
+        return Ok(false);
+    }
+    // Best effort: without a stamp the next process hashes again.
+    let _ = write_stamp(root, &stamp);
+    Ok(true)
+}
+
+/// Stat stamp of a tree that hashed to [`ID`]; see [`tree_matches_archive`].
+const STAT_STAMP: &str = ".fission-sleigh-specs-stat";
+
+#[cfg(test)]
+thread_local! {
+    /// Full-tree hashes [`tree_matches_archive`] ran on this thread.
+    static FULL_HASHES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Every regular file under `root` except Fission's own root-level dot files
+/// (marker, stamp), as `(path with '/', path, metadata)` sorted by path;
+/// `None` when the tree holds anything else (a symlink, a non-UTF-8 name).
+#[allow(clippy::type_complexity)]
+fn walk_tree(root: &Path) -> io::Result<Option<Vec<(String, PathBuf, std::fs::Metadata)>>> {
+    fn walk(
+        root: &Path,
+        dir: &Path,
+        out: &mut Vec<(String, PathBuf, std::fs::Metadata)>,
+    ) -> io::Result<bool> {
         for entry in std::fs::read_dir(dir)? {
             let entry = entry?;
             let path = entry.path();
-            let kind = entry.file_type()?;
+            let meta = entry.metadata()?; // not following symlinks
             let rel = path
                 .strip_prefix(root)
                 .map_err(|_| invalid(format!("{} outside the tree", path.display())))?;
@@ -179,13 +240,14 @@ pub fn tree_matches_archive(root: &Path) -> io::Result<bool> {
             else {
                 return Ok(false);
             };
-            if kind.is_dir() {
+            if meta.is_dir() {
                 if !walk(root, &path, out)? {
                     return Ok(false);
                 }
-            } else if kind.is_file() {
-                if rel != COMPLETE_MARKER {
-                    out.push((rel, path));
+            } else if meta.file_type().is_file() {
+                let ours = rel == COMPLETE_MARKER || rel.starts_with(STAT_STAMP);
+                if !ours {
+                    out.push((rel, path, meta));
                 }
             } else {
                 return Ok(false);
@@ -195,19 +257,56 @@ pub fn tree_matches_archive(root: &Path) -> io::Result<bool> {
     }
     let mut files = Vec::new();
     if !walk(root, root, &mut files)? {
-        return Ok(false);
+        return Ok(None);
     }
     files.sort_by(|a, b| a.0.cmp(&b.0));
-    let mut hasher = fission_util::blake3::Hasher::new();
-    hasher.update(archive::MAGIC);
-    for (rel, path) in &files {
-        let contents = std::fs::read(path)?;
-        hasher.update(&(rel.len() as u32).to_le_bytes());
-        hasher.update(rel.as_bytes());
-        hasher.update(&(contents.len() as u64).to_le_bytes());
-        hasher.update(&contents);
+    Ok(Some(files))
+}
+
+fn tree_stamp(files: &[(String, PathBuf, std::fs::Metadata)]) -> String {
+    use std::fmt::Write as _;
+    let mut stamp = format!("{ID}\n");
+    for (rel, _, meta) in files {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let _ = writeln!(
+                stamp,
+                "{rel}\t{}\t{}.{}\t{}:{}",
+                meta.len(),
+                meta.ctime(),
+                meta.ctime_nsec(),
+                meta.dev(),
+                meta.ino()
+            );
+        }
+        #[cfg(not(unix))]
+        {
+            let modified = meta
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map_or(0, |d| d.as_nanos());
+            let _ = writeln!(stamp, "{rel}\t{}\t{modified}", meta.len());
+        }
     }
-    Ok(hasher.finalize().to_hex().starts_with(ID))
+    stamp
+}
+
+/// Write the stamp through a temporary file and a rename, so a reader sees
+/// the old stamp or the new one, never half of one.
+fn write_stamp(root: &Path, stamp: &str) -> io::Result<()> {
+    let staging = root.join(format!(
+        "{STAT_STAMP}.{}.{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.subsec_nanos())
+    ));
+    std::fs::write(&staging, stamp)?;
+    std::fs::rename(&staging, root.join(STAT_STAMP)).inspect_err(|_| {
+        let _ = std::fs::remove_file(&staging);
+    })
 }
 
 /// The digests the spec tree's `compiled.sha256` pins, as compiled into this
@@ -321,10 +420,20 @@ mod tests {
         assert!(is_embedded_tree(&first));
         assert!(!is_embedded_tree(base.path()));
 
-        // A second call checks the tree, finds it intact and does not unpack.
+        // A second call checks the tree, finds it intact and does not unpack;
+        // the stamp written at unpack spares it hashing the files again.
         let unpacks = UNPACKS.with(std::cell::Cell::get);
+        let hashes = FULL_HASHES.with(std::cell::Cell::get);
         assert_eq!(materialize(base.path()).unwrap(), first);
         assert_eq!(UNPACKS.with(std::cell::Cell::get), unpacks);
+        assert_eq!(FULL_HASHES.with(std::cell::Cell::get), hashes);
+
+        // Without the stamp the tree is hashed once, which stamps it again.
+        std::fs::remove_file(first.join(STAT_STAMP)).unwrap();
+        assert!(tree_matches_archive(&first).unwrap());
+        assert_eq!(FULL_HASHES.with(std::cell::Cell::get), hashes + 1);
+        assert!(tree_matches_archive(&first).unwrap());
+        assert_eq!(FULL_HASHES.with(std::cell::Cell::get), hashes + 1);
 
         // No staging directories are left behind.
         let leftovers: Vec<_> = std::fs::read_dir(base.path())
@@ -335,8 +444,9 @@ mod tests {
     }
 
     /// The unpacked tree is checked against the archive, not trusted for its
-    /// marker: an edited, added or removed file is detected and the tree is
-    /// unpacked again. Negative control: the intact tree in the test above
+    /// marker or its stat stamp: an edited (even same-size, with its
+    /// modification time restored), added or removed file is detected and
+    /// the tree is unpacked again. Negative control: the intact tree in the test above
     /// is not.
     #[test]
     fn a_tree_that_differs_from_the_archive_is_unpacked_again() {
@@ -345,11 +455,32 @@ mod tests {
         let slaspec = tree.join("languages/x86/x86-64.slaspec");
         let pspec = tree.join("languages/AARCH64/AARCH64.pspec");
         let original = std::fs::read(&slaspec).unwrap();
-        let tamper: [(&str, Box<dyn Fn()>); 4] = [
-            (
-                "an edited .slaspec",
-                Box::new(|| std::fs::write(&slaspec, b"# edited\n").unwrap()),
-            ),
+        #[allow(unused_mut)]
+        let mut tamper: Vec<(&str, Box<dyn Fn()>)> = vec![(
+            "an edited .slaspec",
+            Box::new(|| std::fs::write(&slaspec, b"# edited\n").unwrap()),
+        )];
+        // Unix only: the stamp holds the change time there. std has no stable
+        // change time on Windows, whose stamp uses the modification time.
+        #[cfg(unix)]
+        tamper.push((
+            // Same size, same modification time: only the content and the
+            // change time differ, so the stamp cannot vouch for it.
+            "a same-size edit with its modification time put back",
+            Box::new(|| {
+                let modified = std::fs::metadata(&slaspec).unwrap().modified().unwrap();
+                let mut bytes = original.clone();
+                bytes[0] ^= 0x20;
+                std::fs::write(&slaspec, bytes).unwrap();
+                std::fs::File::options()
+                    .write(true)
+                    .open(&slaspec)
+                    .unwrap()
+                    .set_modified(modified)
+                    .unwrap();
+            }),
+        ));
+        tamper.extend::<[(&str, Box<dyn Fn()>); 3]>([
             (
                 "an edited .pspec",
                 Box::new(|| std::fs::write(&pspec, b"<processor_spec/>").unwrap()),
@@ -362,7 +493,7 @@ mod tests {
                 "a removed file",
                 Box::new(|| std::fs::remove_file(&slaspec).unwrap()),
             ),
-        ];
+        ]);
         for (what, change) in tamper {
             change();
             assert!(!tree_matches_archive(&tree).unwrap(), "{what} not detected");

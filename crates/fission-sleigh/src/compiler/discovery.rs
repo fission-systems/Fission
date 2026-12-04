@@ -619,7 +619,7 @@ mod source_sla_tests {
             let _ = tx.send(resolved.is_ok());
         });
         assert_eq!(
-            rx.recv_timeout(std::time::Duration::from_secs(120)),
+            rx.recv_timeout(std::time::Duration::from_secs(60)),
             Ok(true),
             "6502 waited on 65c02's lock"
         );
