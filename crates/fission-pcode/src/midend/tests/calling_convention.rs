@@ -5178,3 +5178,184 @@ fn a_variable_one_path_assigns_is_not_the_merged_argument() {
         "the argument is neither one path's write nor the entry value: release({args})\n{code}"
     );
 }
+
+/// `if (c) { [g = 1;] mov edi, 0x1111 } else { mov edi, 0x2222; cmovnz edi,
+/// 0x3333 } join: call release`, `release` declared with one parameter; the
+/// store in the first arm when `store_in_first_arm`. Returns the code and the
+/// call's argument list.
+fn render_cmov_arm_merge(store_in_first_arm: bool) -> (String, String) {
+    let reg = |offset: u64, size: u32| Varnode {
+        space_id: fission_pcode_ir::space::RUST_SLEIGH_REGISTER_SPACE_ID,
+        ..reg(offset, size)
+    };
+    let base = 0x401000;
+    let op = |address: u64, opcode, output, inputs| PcodeOp {
+        seq_num: 0,
+        opcode,
+        address,
+        output,
+        inputs,
+        asm_mnemonic: None,
+    };
+    let rdi = reg(0x38, 8);
+    let blocks = vec![
+        PcodeBasicBlock {
+            index: 0,
+            start_address: base,
+            successors: vec![1, 2],
+            ops: vec![
+                op(
+                    base,
+                    PcodeOpcode::IntEqual,
+                    Some(uniq(0x100, 1)),
+                    vec![reg(0x30, 8), cst(0, 8)],
+                ),
+                op(
+                    base + 3,
+                    PcodeOpcode::CBranch,
+                    None,
+                    vec![cst(0x401020, 8), uniq(0x100, 1)],
+                ),
+            ],
+        },
+        PcodeBasicBlock {
+            index: 1,
+            start_address: 0x401010,
+            successors: vec![3],
+            ops: [
+                store_in_first_arm.then(|| {
+                    op(
+                        0x401010,
+                        PcodeOpcode::Store,
+                        None,
+                        vec![cst(3, 8), cst(0x500000, 8), cst(1, 4)],
+                    )
+                }),
+                Some(op(
+                    0x401012,
+                    PcodeOpcode::Copy,
+                    Some(rdi.clone()),
+                    vec![cst(0x1111, 8)],
+                )),
+                Some(op(
+                    0x401015,
+                    PcodeOpcode::Branch,
+                    None,
+                    vec![cst(0x401040, 8)],
+                )),
+            ]
+            .into_iter()
+            .flatten()
+            .collect(),
+        },
+        PcodeBasicBlock {
+            index: 2,
+            start_address: 0x401020,
+            successors: vec![3],
+            ops: vec![
+                op(
+                    0x401020,
+                    PcodeOpcode::Copy,
+                    Some(rdi.clone()),
+                    vec![cst(0x2222, 8)],
+                ),
+                op(
+                    0x401025,
+                    PcodeOpcode::IntNotEqual,
+                    Some(uniq(0x200, 1)),
+                    vec![reg(0x18, 8), cst(0, 8)],
+                ),
+                op(
+                    0x401025,
+                    PcodeOpcode::CBranch,
+                    None,
+                    vec![cst(0x401029, 8), uniq(0x200, 1)],
+                ),
+                op(
+                    0x401025,
+                    PcodeOpcode::Copy,
+                    Some(rdi.clone()),
+                    vec![cst(0x3333, 8)],
+                ),
+                op(0x401029, PcodeOpcode::Branch, None, vec![cst(0x401040, 8)]),
+            ],
+        },
+        PcodeBasicBlock {
+            index: 3,
+            start_address: 0x401040,
+            successors: vec![],
+            ops: vec![
+                op(0x401040, PcodeOpcode::Call, None, vec![cst(0x401200, 8)]),
+                op(0x401045, PcodeOpcode::Return, None, vec![cst(0, 8)]),
+            ],
+        },
+    ];
+    let func = PcodeFunction { blocks };
+    let mut context = PreviewTypeContext::default();
+    context.call_target_refs.insert(
+        0x401200,
+        CallTargetRef {
+            address: Some(0x401200),
+            symbol: "release".to_string(),
+            provenance: CallTargetProvenance::Direct,
+            edge_kind: CallEdgeKind::Direct,
+            confidence: 100,
+        },
+    );
+    context.call_prototype_summaries.insert(
+        "release".to_string(),
+        NirCallPrototypeSummary {
+            min_arity: 1,
+            max_arity: 1,
+            locked_exact_arity: Some(1),
+            ..Default::default()
+        },
+    );
+    let code = crate::midend::render_mechanical_preview_with_context(
+        &func,
+        "caller",
+        base,
+        &preview_options_for(CallingConvention::SystemVAmd64),
+        Some(&context),
+    )
+    .expect("preview render");
+    let args = release_call_args(&code);
+    (code, args)
+}
+
+/// Every write reaching the call is part of its printed argument, or the
+/// argument is marked unknown -- never a value that leaves one out.
+fn assert_argument_covers_every_write(code: &str, args: &str) {
+    assert!(
+        !args.is_empty() && !args.contains(','),
+        "the declared argument is kept: release({args})\n{code}"
+    );
+    if args != "__fission_unrecovered_arg()" {
+        for value in [0x1111, 0x2222, 0x3333] {
+            assert!(
+                code.contains(&value.to_string()),
+                "every write reaching the call is part of its argument ({value} is missing):\n{code}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_merged_argument_keeps_the_write_a_cmov_may_skip() {
+    // On the path where the cmov does not fire, rdi is 0x2222. Taking the
+    // cmov for the last write of its block lost that write: the merge
+    // variable was assigned 0x1111 and 0x3333 only, and read unassigned when
+    // the cmov did not fire.
+    let (code, args) = render_cmov_arm_merge(true);
+    assert_argument_covers_every_write(&code, &args);
+}
+
+#[test]
+fn a_select_over_arms_is_not_the_merge_of_a_cmov() {
+    // Without the store the first arm's write is folded away and the planned
+    // variable is withdrawn; the merged read rebuilt from the diamond's shape
+    // took each arm's last write, the cmov, for the whole second arm and
+    // printed `release(!c ? 0x3333 : 0x1111)` -- 0x2222 nowhere.
+    let (code, args) = render_cmov_arm_merge(false);
+    assert_argument_covers_every_write(&code, &args);
+}

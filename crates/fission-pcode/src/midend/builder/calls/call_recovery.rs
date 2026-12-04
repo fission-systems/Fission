@@ -302,6 +302,16 @@ impl<'a> PreviewBuilder<'a> {
                         block_idx: pred_pcode_idx,
                         op_idx,
                     });
+                    // A write a same-block forward branch can skip (`cmovz
+                    // rdi, rax`) is not the last write on the path that
+                    // skips it: that path carries the write before it.
+                    // Stopping here lost `mov edi, msg` ahead of the cmov,
+                    // and a merge variable assigned only by the cmov and the
+                    // other paths was read unassigned when the cmov did not
+                    // fire.
+                    if self.op_is_inside_same_block_forward_cmov_body(pred_block, op_idx) {
+                        continue;
+                    }
                     defined = true;
                     break;
                 }
@@ -471,8 +481,21 @@ impl<'a> PreviewBuilder<'a> {
             let named_by_some_paths_only = matches!(bare, PreHirExpr::Var(var)
                 if owners.iter().any(|owner| matches!(owner, Some(PreHirExpr::Var(name)) if name == var))
                     && owners.iter().any(|owner| !matches!(owner, Some(PreHirExpr::Var(name)) if name == var)));
-            let rejected =
-                reads_entry_value || path_values.contains(&expr) || named_by_some_paths_only;
+            // A read rebuilt from the CFG's shape (a select over the arms of
+            // a diamond) takes each arm's last write for that arm's value,
+            // which a write a same-block forward branch can skip (a cmov) is
+            // not; only a variable every reaching write is emitted under
+            // spells such a merge.
+            let conditional_write = !matches!(bare, PreHirExpr::Var(_))
+                && reached_defs.iter().any(|site| {
+                    self.pcode.blocks.get(site.block_idx).is_some_and(|block| {
+                        self.op_is_inside_same_block_forward_cmov_body(block, site.op_idx)
+                    })
+                });
+            let rejected = reads_entry_value
+                || path_values.contains(&expr)
+                || named_by_some_paths_only
+                || conditional_write;
             self.debug_call_recovery(&format!(
                 "join_arg named_by_some_paths_only={named_by_some_paths_only}"
             ));
@@ -785,8 +808,24 @@ impl<'a> PreviewBuilder<'a> {
                     return Ok(Some(body));
                 }
                 if super::super::debug::preview_builder_diag_enabled() {
+                    let plan = &self.call_argument_merges;
+                    let named = |site: &(usize, usize)| {
+                        let op = &self.pcode.blocks[site.0].ops[site.1];
+                        op.output.as_ref().and_then(|output| {
+                            self.materialized_vns
+                                .get(&MaterializedVarnodeKey::new(output, op))
+                                .cloned()
+                        })
+                    };
+                    let members = plan
+                        .groups
+                        .iter()
+                        .filter(|(_, group)| broken.contains(group))
+                        .map(|(site, group)| (*group, *site, plan.names.get(group), named(site)))
+                        .collect::<Vec<_>>();
                     eprintln!(
-                        "[DIAG] call-arg merge plan: attempt={attempt} broken groups={broken:?}"
+                        "[DIAG] call-arg merge plan: attempt={attempt} broken (group, site, \
+                         variable, emitted as)={members:?}"
                     );
                 }
                 dropped.extend(broken);
