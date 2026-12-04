@@ -15,12 +15,15 @@ mod debug_decomp;
 mod debug_session;
 mod disasm;
 mod evidence;
+mod fid;
 mod function_select;
 mod functions;
+mod fuzz;
 mod hex;
 mod identify;
 mod inventory;
 mod languages;
+mod leads;
 mod lookup;
 mod nir_stats;
 mod patch;
@@ -49,6 +52,7 @@ pub use functions::{build_functions_response, function_info_to_fn_entry};
 use hex::print_hex;
 use identify::run_identify;
 use inventory::{emit_function_facts_inventory, emit_program_metadata};
+pub use leads::LeadsOptions;
 pub use lookup::LookupQuery;
 use nir_stats::emit_nir_stats;
 pub use patch::PatchRequest;
@@ -200,8 +204,8 @@ fn load_raw_image(
 }
 
 /// Print a one-time stderr warning when the DIE detection engine
-/// (`fission_loader::detect`, backed by the full `utils/signatures/die/`
-/// mirror) finds a Packer/Protector/SFX on this binary at Medium+
+/// (`fission_loader::detect`, backed by the full DIE corpus compiled in from
+/// `fission-resources`) finds a Packer/Protector/SFX on this binary at Medium+
 /// confidence.
 ///
 /// This data was already being computed for every binary load (`fission_cli
@@ -304,7 +308,21 @@ fn warn_if_packed_or_protected(binary: &LoadedBinary) {
 
 /// Entry point for one-shot CLI mode
 pub fn run_oneshot() -> Result<()> {
-    run()
+    let result = run();
+    fail_on_runtime_artifact_failure(result)
+}
+
+/// A command that decoded through a SLEIGH runtime artifact whose constructor
+/// did not decode may have treated real code as undecodable, so it fails,
+/// whatever it returned (#1199). The artifact is checked by digest when it is
+/// read, so this signals a writer/reader mismatch, not ordinary bad input.
+fn fail_on_runtime_artifact_failure(result: Result<()>) -> Result<()> {
+    match fission_sleigh::runtime::runtime_artifact_failure() {
+        None => result,
+        Some(reason) => Err(anyhow::anyhow!(
+            "the SLEIGH runtime artifact did not decode ({reason}); results may be missing code. Delete the `runtime` directory of the SLEIGH cache (FISSION_SLEIGH_CACHE_DIR) and rerun"
+        )),
+    }
 }
 
 /// Main entry point (for bin/fission_cli.rs binary)
@@ -382,6 +400,8 @@ fn run() -> Result<()> {
         ParsedInvocation::Call(args) => call::run(&args),
         ParsedInvocation::Quotient(args) => quotient::run(&args),
         ParsedInvocation::Evidence(args) => evidence::run(&args),
+        ParsedInvocation::Fid(args) => fid::run(&args),
+        ParsedInvocation::Fuzz(args) => fuzz::run(&args),
         ParsedInvocation::Api(args) => lookup::run_api(&args),
         ParsedInvocation::OneShot(parsed) => run_oneshot_inner(parsed),
     }
@@ -461,7 +481,7 @@ fn run_verify(args: crate::cli::args::VerifyArgs) -> Result<()> {
 
     // One emulator per binary: building it loads the whole image, and every
     // call restores the same baseline, so functions cannot see each other.
-    let mut harness = if run_ground_truth {
+    let mut harness = if run_ground_truth || args.cross_check_oracle {
         Some(
             fission_dir::EmulatorHarness::build(&args.binary, Some(args.max_inst))
                 .map_err(|err| err.to_string()),
@@ -472,6 +492,8 @@ fn run_verify(args: crate::cli::args::VerifyArgs) -> Result<()> {
 
     let mut counts: std::collections::BTreeMap<(String, String), usize> = Default::default();
     let mut reasons: std::collections::BTreeMap<(String, String), usize> = Default::default();
+    let mut kill_total = fission_dir::mutate::KillMatrix::default();
+    let mut oracle_totals = OracleCrossTotals::default();
     for func in &functions {
         let mut out = serde_json::Map::new();
         if batch {
@@ -583,7 +605,48 @@ fn run_verify(args: crate::cli::args::VerifyArgs) -> Result<()> {
                     }
                     tiers.push(("symbolic", category.into(), desc, reason, fields));
                 }
+                if args.mutate {
+                    let matrix = verify_mutation_matrix(
+                        &args,
+                        &binary,
+                        func.address,
+                        &pair,
+                        &tiers,
+                        harness.as_mut(),
+                    );
+                    out.insert("mutation".into(), kill_matrix_fields(&matrix));
+                    kill_total.merge(&matrix);
+                }
             }
+        }
+        if args.cross_check_oracle {
+            let fields = match harness.as_mut() {
+                Some(Ok(harness)) => {
+                    match fission_dir::oracle_cross::cross_check_oracles(
+                        harness,
+                        &binary,
+                        func.address,
+                        &ground_truth_plan(&args),
+                    ) {
+                        Ok(report) => {
+                            oracle_totals.add(&report);
+                            oracle_cross_fields(&report)
+                        }
+                        Err(err) => {
+                            oracle_totals.add_setup_error();
+                            serde_json::json!({ "category": "setup_error", "reason": err })
+                        }
+                    }
+                }
+                Some(Err(err)) => {
+                    serde_json::json!({ "category": "harness", "reason": err.clone() })
+                }
+                None => serde_json::json!({ "category": "harness", "reason": "no emulator" }),
+            };
+            if !batch && !args.json {
+                eprintln!("oracle_cross: {fields}");
+            }
+            out.insert("oracle_cross".into(), fields);
         }
         let mut structured = serde_json::Map::new();
         for (tier, category, desc, reason, fields) in tiers {
@@ -635,7 +698,261 @@ fn run_verify(args: crate::cli::args::VerifyArgs) -> Result<()> {
             eprintln!("  {n:>6}  {tier:<13} {reason}");
         }
     }
+    if args.mutate && (batch || !args.json) {
+        print_kill_table(&kill_total);
+    }
+    if args.cross_check_oracle && batch {
+        oracle_totals.print();
+    }
     Ok(())
+}
+
+/// `--mutate`: run every tier that called this function equivalent again on
+/// deliberately broken copies of the printed tree (`fission_dir::mutate`).
+/// `baselines` are the tier results already computed for the original, so
+/// the original is not checked twice.
+fn verify_mutation_matrix(
+    args: &crate::cli::args::VerifyArgs,
+    binary: &LoadedBinary,
+    address: u64,
+    pair: &fission_dir::PreHirHirPair,
+    baselines: &[(&str, String, String, String, serde_json::Value)],
+    harness: Option<&mut std::result::Result<fission_dir::EmulatorHarness, String>>,
+) -> fission_dir::mutate::KillMatrix {
+    use fission_decompiler::HirFunction;
+    use fission_dir::mutate::{MutationTier, kill_matrix};
+
+    let baseline = |name: &str| {
+        baselines
+            .iter()
+            .find(|tier| tier.0 == name)
+            .map(|tier| tier.1.clone())
+    };
+    let concrete_base = baseline("concrete");
+    let ground_truth_base = baseline("ground_truth");
+    let symbolic_base = baseline("symbolic");
+
+    let samples = fission_dir::default_samples(pair.hir.params.len());
+    let mut concrete = |hir: &HirFunction| {
+        fission_dir::diff_prehir_hir_detailed(&pair.prehir, hir, &samples)
+            .outcome
+            .category()
+            .to_string()
+    };
+
+    let plan = ground_truth_plan(args);
+    let grounding = fission_dir::Grounding::for_function(binary, address, pair);
+    let mut emulator = match harness {
+        Some(Ok(harness)) => Some(harness),
+        _ => None,
+    };
+    let mut ground_truth = |hir: &HirFunction| {
+        let Some(harness) = emulator.as_deref_mut() else {
+            return "harness".to_string();
+        };
+        let report = fission_dir::check_ground_truth_report(
+            harness,
+            address,
+            &pair.prehir,
+            hir,
+            &plan,
+            &grounding,
+        );
+        match report.outcome {
+            // Agreement on no run at all is not a survival.
+            fission_dir::report::VerifyOutcome::Equivalent { checked: 0 } => {
+                "unchecked".to_string()
+            }
+            outcome => outcome.category().to_string(),
+        }
+    };
+
+    let mut symbolic = |hir: &HirFunction| {
+        let report = fission_dir::symbolic::check_symbolic_equivalence_with_options(
+            &pair.prehir,
+            hir,
+            symbolic_options(args),
+        );
+        match report.outcome {
+            fission_dir::symbolic::SymbolicOutcome::Equivalent => "equivalent",
+            fission_dir::symbolic::SymbolicOutcome::Diverged(_) => "diverged",
+            fission_dir::symbolic::SymbolicOutcome::Unsupported(_) => "unsupported",
+            fission_dir::symbolic::SymbolicOutcome::Inconclusive { .. } => "inconclusive",
+        }
+        .to_string()
+    };
+
+    let mut tiers: Vec<MutationTier<'_>> = Vec::new();
+    if let Some(base) = concrete_base.as_deref() {
+        tiers.push(MutationTier {
+            name: "concrete",
+            baseline: Some(base),
+            check: &mut concrete,
+        });
+    }
+    if let Some(base) = ground_truth_base.as_deref() {
+        tiers.push(MutationTier {
+            name: "ground_truth",
+            baseline: Some(base),
+            check: &mut ground_truth,
+        });
+    }
+    if let Some(base) = symbolic_base.as_deref() {
+        tiers.push(MutationTier {
+            name: "symbolic",
+            baseline: Some(base),
+            check: &mut symbolic,
+        });
+    }
+    kill_matrix(&pair.hir, args.mutate_sites, &mut tiers)
+}
+
+/// One function's `mutation` object: per tier, per operator, the counts, and
+/// every mutant that survived.
+fn kill_matrix_fields(matrix: &fission_dir::mutate::KillMatrix) -> serde_json::Value {
+    let mut tiers = serde_json::Map::new();
+    for ((tier, operator), counts) in &matrix.cells {
+        let entry = tiers
+            .entry(tier.clone())
+            .or_insert_with(|| serde_json::Value::Object(serde_json::Map::new()));
+        if let serde_json::Value::Object(ops) = entry {
+            ops.insert(
+                operator.as_str().to_string(),
+                serde_json::json!({
+                    "sites": counts.sites,
+                    "mutants": counts.mutants,
+                    "killed": counts.killed,
+                    "survived": counts.survived,
+                    "inconclusive": counts.inconclusive,
+                }),
+            );
+        }
+    }
+    let survivors: Vec<serde_json::Value> = matrix
+        .survivors
+        .iter()
+        .map(|s| {
+            serde_json::json!({
+                "tier": s.tier,
+                "operator": s.operator.as_str(),
+                "site": s.site,
+                "address": s.address.map(|a| format!("0x{a:x}")),
+            })
+        })
+        .collect();
+    serde_json::json!({ "tiers": tiers, "survivors": survivors })
+}
+
+/// The batch's kill table on stderr: each tier's kill rate overall and per
+/// operator, over the mutants it gave a verdict on.
+fn print_kill_table(matrix: &fission_dir::mutate::KillMatrix) {
+    fn rate(killed: usize, survived: usize) -> String {
+        let decided = killed + survived;
+        if decided == 0 {
+            "-".to_string()
+        } else {
+            format!("{:.1}%", 100.0 * killed as f64 / decided as f64)
+        }
+    }
+    eprintln!("mutation kill rate (killed / (killed + survived)):");
+    eprintln!(
+        "  {:<13} {:<17} {:>7} {:>7} {:>8} {:>12} {:>8}",
+        "tier", "operator", "mutants", "killed", "survived", "inconclusive", "rate"
+    );
+    for (tier, total) in matrix.per_tier() {
+        for ((cell_tier, operator), counts) in &matrix.cells {
+            if *cell_tier != tier {
+                continue;
+            }
+            eprintln!(
+                "  {:<13} {:<17} {:>7} {:>7} {:>8} {:>12} {:>8}",
+                tier,
+                operator.as_str(),
+                counts.mutants,
+                counts.killed,
+                counts.survived,
+                counts.inconclusive,
+                rate(counts.killed, counts.survived)
+            );
+        }
+        eprintln!(
+            "  {:<13} {:<17} {:>7} {:>7} {:>8} {:>12} {:>8}",
+            tier,
+            "(all)",
+            total.mutants,
+            total.killed,
+            total.survived,
+            total.inconclusive,
+            rate(total.killed, total.survived)
+        );
+    }
+}
+
+/// `--cross-check-oracle` counts over a batch.
+#[derive(Default)]
+struct OracleCrossTotals {
+    functions: std::collections::BTreeMap<&'static str, usize>,
+    runs_agreed: usize,
+    runs_disagreed: usize,
+    tiny_refused: std::collections::BTreeMap<String, usize>,
+    emulator_refused: std::collections::BTreeMap<String, usize>,
+}
+
+impl OracleCrossTotals {
+    fn add(&mut self, report: &fission_dir::oracle_cross::OracleCrossReport) {
+        *self.functions.entry(report.category()).or_default() += 1;
+        self.runs_agreed += report.agreed;
+        self.runs_disagreed += report.disagreed;
+        for (reason, n) in &report.tiny_refused {
+            *self.tiny_refused.entry(reason.clone()).or_default() += n;
+        }
+        for (reason, n) in &report.emulator_refused {
+            *self.emulator_refused.entry(reason.clone()).or_default() += n;
+        }
+    }
+
+    fn add_setup_error(&mut self) {
+        *self.functions.entry("setup_error").or_default() += 1;
+    }
+
+    fn print(&self) {
+        eprintln!("oracle cross-check (emulator vs independent p-code interpreter):");
+        for (category, n) in &self.functions {
+            eprintln!("  functions {category:<12} {n}");
+        }
+        eprintln!(
+            "  runs agreed {}, disagreed {}",
+            self.runs_agreed, self.runs_disagreed
+        );
+        for (side, reasons) in [
+            ("tiny model refused", &self.tiny_refused),
+            ("emulator refused", &self.emulator_refused),
+        ] {
+            let mut top: Vec<_> = reasons.iter().collect();
+            top.sort_by(|a, b| b.1.cmp(a.1).then_with(|| a.0.cmp(b.0)));
+            for (reason, n) in top.into_iter().take(10) {
+                eprintln!("  {n:>6}  {side}: {reason}");
+            }
+        }
+    }
+}
+
+/// One function's `oracle_cross` object.
+fn oracle_cross_fields(report: &fission_dir::oracle_cross::OracleCrossReport) -> serde_json::Value {
+    serde_json::json!({
+        "category": report.category(),
+        "planned_runs": report.planned_runs,
+        "agreed_runs": report.agreed,
+        "disagreed_runs": report.disagreed,
+        "disagreements": report
+            .disagreements
+            .iter()
+            .map(|d| serde_json::json!({ "seed": d.seed, "run": d.run, "detail": d.detail }))
+            .collect::<Vec<_>>(),
+        "tiny_model_refused": report.tiny_refused,
+        "emulator_refused": report.emulator_refused,
+        "compared_registers": report.compared_registers,
+    })
 }
 
 /// The ground-truth tier's runs: how many, and the seed their initial
@@ -761,6 +1078,7 @@ fn ground_truth_report_fields(report: &fission_dir::GroundTruthReport) -> serde_
             "unjustified_frame_runs": d.unjustified_frame_runs,
             "abi_violation_runs": d.abi_violation_runs,
             "prehir_skipped_runs": d.prehir_skipped_runs,
+            "budget_stopped_runs": d.budget_stopped_runs,
             // `null` when every run sits in exactly one bucket.
             "consistency_error": d.consistency_error(),
         }),
@@ -1010,6 +1328,7 @@ fn run_sandbox(args: crate::cli::args::SandboxArgs) -> Result<()> {
     tracing::info!("Starting sandbox for {}", binary_path.display());
 
     // Parse binary using fission-loader
+    crate::cli::unpack::require_runtime_resources()?;
     let binary = fission_loader::loader::LoadedBinary::from_file(binary_path)
         .with_context(|| format!("failed to read binary at {}", binary_path.display()))?;
 
@@ -1439,6 +1758,7 @@ fn execute_command(cli: &OneShotArgs) -> Result<()> {
         } else {
             (binary_data, None)
         };
+    crate::cli::unpack::require_runtime_resources()?;
     let mut binary = match cli.raw_base {
         Some(base) => load_raw_image(
             binary_data.clone(),
@@ -1449,21 +1769,42 @@ fn execute_command(cli: &OneShotArgs) -> Result<()> {
         )?,
         None => {
             let path = cli.binary.to_string_lossy().to_string();
-            let loaded = match cli.language_override.as_deref() {
-                // Formats that name no processor (Intel HEX, S-record) take
-                // the language at load time; every other format ignores it
-                // and is relabelled below.
-                Some(language_id) => LoadedBinary::from_bytes_with_language(
-                    binary_data.clone(),
-                    path,
-                    &fission_loader::loader::pipeline::ExplicitLanguage {
-                        language_id: language_id.to_string(),
-                        architecture: language_descriptor(language_id)?,
-                        source: CLI_LOAD_LANGUAGE_SOURCE.to_string(),
-                    },
-                ),
-                None => LoadedBinary::from_bytes(binary_data.clone(), path),
+            // Formats that name no processor (Intel HEX, S-record) take the
+            // language at load time; every other format ignores it and is
+            // relabelled below.
+            let explicit_language = match cli.language_override.as_deref() {
+                Some(language_id) => Some(fission_loader::loader::pipeline::ExplicitLanguage {
+                    language_id: language_id.to_string(),
+                    architecture: language_descriptor(language_id)?,
+                    source: CLI_LOAD_LANGUAGE_SOURCE.to_string(),
+                }),
+                None => None,
             };
+            // A directory the user named is a request: one that is not there
+            // must fail, not make a name quietly go missing.
+            for dir in &cli.library_paths {
+                if !dir.is_dir() {
+                    return Err(anyhow::Error::from(std::io::Error::new(
+                        if dir.exists() {
+                            std::io::ErrorKind::InvalidInput
+                        } else {
+                            std::io::ErrorKind::NotFound
+                        },
+                        format!(
+                            "library path is not an existing directory: {}",
+                            dir.display()
+                        ),
+                    )));
+                }
+            }
+            let loaded = LoadedBinary::from_bytes_with_options(
+                binary_data.clone(),
+                path,
+                &fission_loader::loader::pipeline::LoadOptions {
+                    language: explicit_language.as_ref(),
+                    library_dirs: &cli.library_paths,
+                },
+            );
             loaded.map_err(|err| {
                 let hint = if cli.language_override.is_some() {
                     " (to read it as a raw image, give --base <ADDR>)"
@@ -1515,16 +1856,27 @@ fn execute_command(cli: &OneShotArgs) -> Result<()> {
     // The one function discovery. Every command that reads the function table
     // reads the table this builds, so `list`, `decomp --all`, `callgraph`,
     // `xrefs` and the rest cannot disagree about which functions exist.
-    let report = discover_functions_with_runtime(&mut binary);
-    if cli.verbose {
-        eprintln!(
-            "[*] SLEIGH function discovery: +{} functions (decoded={}, calls={}, jumps={}, unsupported_runtime={})",
-            report.accepted_function_count,
-            report.decoded_instruction_count,
-            report.call_target_count,
-            report.jump_target_count,
-            report.unsupported_runtime
-        );
+    // `disasm --addr` reads no function table, so on a language where nothing
+    // else it reads comes from discovery it is not run (#1724).
+    if is_plain_disasm_at_address(cli) && !disasm_needs_function_discovery(&binary) {
+        if cli.verbose {
+            eprintln!(
+                "[*] SLEIGH function discovery: skipped (disasm at an address reads nothing it builds on this language)"
+            );
+        }
+    } else {
+        let report = discover_functions_with_runtime(&mut binary);
+        if cli.verbose {
+            eprintln!(
+                "[*] SLEIGH function discovery: +{} functions (decoded={}, decodes={}, calls={}, jumps={}, unsupported_runtime={})",
+                report.accepted_function_count,
+                report.decoded_instruction_count,
+                report.decode_count,
+                report.call_target_count,
+                report.jump_target_count,
+                report.unsupported_runtime
+            );
+        }
     }
 
     if cli.verbose {
@@ -1574,6 +1926,10 @@ fn execute_command(cli: &OneShotArgs) -> Result<()> {
 
     if cli.callgraph_cmd {
         return Ok(run_callgraph(cli, &binary)?);
+    }
+
+    if let Some(options) = &cli.leads {
+        return Ok(leads::run_leads(cli, options, &binary)?);
     }
 
     if let Some(query) = &cli.lookup {
@@ -1736,6 +2092,53 @@ fn execute_command(cli: &OneShotArgs) -> Result<()> {
     Ok(())
 }
 
+/// Whether this invocation is a plain `disasm --addr` (not `--function`):
+/// with the disasm fields and the load-only global flags cleared, the
+/// arguments are the defaults, so no other branch of the dispatch can run.
+/// Any other flag keeps function discovery on.
+fn is_plain_disasm_at_address(cli: &OneShotArgs) -> bool {
+    if cli.disasm.is_none() {
+        return false;
+    }
+    let defaults = OneShotArgs {
+        binary: cli.binary.clone(),
+        ..OneShotArgs::default()
+    };
+    let rest = OneShotArgs {
+        disasm: None,
+        count: defaults.count,
+        json: defaults.json,
+        verbose: defaults.verbose,
+        language_override: None,
+        library_paths: Vec::new(),
+        arch: None,
+        member: None,
+        raw_base: None,
+        raw_entry: None,
+        analysis_db: None,
+        no_analysis_db: defaults.no_analysis_db,
+        no_unpack: defaults.no_unpack,
+        ..cli.clone()
+    };
+    rest == defaults
+}
+
+/// Whether `disasm --addr` on `binary` reads anything function discovery
+/// writes. Discovery writes the function table (which `disasm --addr` does
+/// not read) and the low-bit (Thumb) function starts, which
+/// `decode_context_for_address` consults only when the language has a
+/// low-bit code mode. Without one the output cannot depend on discovery.
+/// Unknown (no load spec, no frontend) keeps discovery on.
+fn disasm_needs_function_discovery(binary: &LoadedBinary) -> bool {
+    let Some(load_spec) = binary.load_spec() else {
+        return true;
+    };
+    match fission_sleigh::runtime::RuntimeSleighFrontend::new_for_load_spec(load_spec) {
+        Ok(frontend) => frontend.low_bit_code_mode_override().is_some(),
+        Err(_) => true,
+    }
+}
+
 fn emit_legacy_deprecation_warning(kind: LegacyInvocationKind, cli: &OneShotArgs) {
     let binary = cli.binary.display();
     let replacement = match kind {
@@ -1797,6 +2200,9 @@ fn print_help() {
         "  fission_cli xrefs <binary> [--json] [--no-disassembly] [--pcode] [--function ADDR]"
     );
     println!("  fission_cli callgraph <binary> [--json]");
+    println!(
+        "  fission_cli leads <binary> [--sink NAME[:SLOTS]] [--source NAME[:ret|:outN]] [--json]"
+    );
     println!("  fission_cli inventory <SUBCOMMAND> <binary> [OPTIONS]");
     println!("  fission_cli script check --script <FILE>");
     println!("  fission_cli script run <binary> --script <FILE> [--json]");
@@ -1845,6 +2251,7 @@ fn print_help() {
     println!("  strings    Extract strings");
     println!("  xrefs      Canonical xref index (loader + optional disassembly/p-code)");
     println!("  callgraph  Call graph from xref analysis");
+    println!("  leads      Source-to-sink call leads with argument provenance");
     println!("  inventory  Operator-oriented inventory and batch emitters");
     println!("  script     Rhai automation against read-only binary inventory");
     println!(
@@ -2075,6 +2482,120 @@ mod verify_fields_tests {
         assert_eq!(
             fields["samples"]["asymmetric_error_reasons"]["fuel_exhausted"],
             1
+        );
+    }
+}
+
+#[cfg(test)]
+mod disasm_discovery_tests {
+    use super::{OneShotArgs, is_plain_disasm_at_address};
+    use crate::cli::args::{ParsedInvocation, parse_oneshot_args_from};
+
+    fn parsed(args: &[&str]) -> OneShotArgs {
+        match parse_oneshot_args_from(std::iter::once("fission_cli").chain(args.iter().copied())) {
+            ParsedInvocation::OneShot(parsed) => parsed.args,
+            _ => panic!("not a one-shot invocation: {args:?}"),
+        }
+    }
+
+    /// `disasm --addr` is plain with its own options and the load-only global
+    /// flags; `--function` and any flag that selects another dispatch branch
+    /// are not, so they keep function discovery.
+    #[test]
+    fn only_a_plain_disasm_at_an_address_skips_discovery() {
+        assert!(is_plain_disasm_at_address(&parsed(&[
+            "disasm", "a.bin", "--addr", "0x10"
+        ])));
+        assert!(is_plain_disasm_at_address(&parsed(&[
+            "disasm",
+            "a.bin",
+            "--addr",
+            "0x10",
+            "-n",
+            "5",
+            "--json",
+            "--verbose",
+        ])));
+        assert!(is_plain_disasm_at_address(&parsed(&[
+            "--language",
+            "x86:LE:64:default",
+            "--no-db",
+            "disasm",
+            "a.bin",
+            "--addr",
+            "0x10",
+        ])));
+        assert!(!is_plain_disasm_at_address(&parsed(&[
+            "disasm",
+            "a.bin",
+            "--addr",
+            "0x10",
+            "--function",
+        ])));
+        assert!(!is_plain_disasm_at_address(&parsed(&["list", "a.bin"])));
+        // A flag that reaches an earlier dispatch branch.
+        let mut with_info = parsed(&["disasm", "a.bin", "--addr", "0x10"]);
+        with_info.info = true;
+        assert!(!is_plain_disasm_at_address(&with_info));
+        let mut with_strings = parsed(&["disasm", "a.bin", "--addr", "0x10"]);
+        with_strings.strings = Some(4);
+        assert!(!is_plain_disasm_at_address(&with_strings));
+    }
+
+    fn fixture(relative: &str) -> fission_loader::loader::LoadedBinary {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join(relative);
+        fission_loader::loader::LoadedBinary::from_file(path.to_str().unwrap())
+            .unwrap_or_else(|e| panic!("load {relative}: {e}"))
+    }
+
+    /// Which languages keep discovery for `disasm --addr`, pinned on real
+    /// fixtures: ARM with Thumb interworking does, x86-64 and AArch64 do not.
+    #[test]
+    fn only_a_language_with_a_low_bit_code_mode_needs_discovery_for_disasm() {
+        use super::disasm_needs_function_discovery;
+        assert!(disasm_needs_function_discovery(&fixture(
+            "fission-loader/testdata/arm_mixed_mode_stripped.elf"
+        )));
+        assert!(!disasm_needs_function_discovery(&fixture(
+            "fission-causal/testdata/x64_password.elf"
+        )));
+        assert!(!disasm_needs_function_discovery(&fixture(
+            "fission-causal/testdata/a64_password.elf"
+        )));
+    }
+
+    /// Why ARM keeps it: in a stripped interworking image, the decode context
+    /// of a Thumb function at an even address comes from discovery. Without
+    /// discovery `disasm` would decode it as ARM.
+    #[test]
+    fn discovery_decides_the_thumb_context_of_a_stripped_interworking_function() {
+        let mut binary = fixture("fission-loader/testdata/arm_mixed_mode_stripped.elf");
+        let frontend = fission_sleigh::runtime::RuntimeSleighFrontend::new_for_load_spec(
+            binary.load_spec().expect("load spec"),
+        )
+        .expect("frontend");
+        // `thumb_c` in the unstripped `arm_mixed_mode.elf`.
+        let thumb_function = 0x201f4;
+        let before = fission_static::analysis::decode_context_for_address(
+            &binary,
+            &frontend,
+            thumb_function,
+            None,
+        );
+        fission_static::analysis::discover_functions_with_runtime(&mut binary);
+        let after = fission_static::analysis::decode_context_for_address(
+            &binary,
+            &frontend,
+            thumb_function,
+            None,
+        );
+        assert_eq!(after, frontend.low_bit_code_mode_override());
+        assert!(after.is_some());
+        assert_ne!(
+            before, after,
+            "discovery must change the decode context here"
         );
     }
 }

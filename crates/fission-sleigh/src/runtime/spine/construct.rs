@@ -159,6 +159,8 @@ pub(super) fn test_constructor_metadata(
 ) -> std::sync::Arc<CompiledExecutableConstructor> {
     CompiledExecutableConstructor {
         consumes_sequential_operand_bytes: Default::default(),
+        handle_references: Default::default(),
+        export_handle_spec: Default::default(),
         constructor_id: 0,
         sla_identity: None,
         sla_decode_status: crate::compiler::CompiledSlaDecodeStatus::Decoded,
@@ -200,7 +202,7 @@ mod constructor_ownership_tests {
         let selected = compiled
             .subtables
             .values()
-            .flat_map(|table| &table.constructors)
+            .flat_map(|table| table.constructors.expect_built())
             .find(|constructor| Arc::ptr_eq(constructor, &state.constructor))
             .expect("bound metadata must be an existing selected constructor");
         let identity = selected.sla_identity.as_ref().unwrap();

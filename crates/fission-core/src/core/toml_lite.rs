@@ -1091,6 +1091,6 @@ raw \n'''
     fn repository_config_parses() {
         let text = include_str!("../../../../fission.toml");
         let config: crate::core::toml_config::TomlConfig = from_str(text).expect("fission.toml");
-        assert_eq!(config.decompiler.timeout_ms, 30000);
+        assert_eq!(config.decompiler.timeout_ms, 300000);
     }
 }

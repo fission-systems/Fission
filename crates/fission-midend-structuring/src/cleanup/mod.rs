@@ -159,6 +159,9 @@ pub fn eliminate_nonfallthrough_label_aliases(
 ) -> (Vec<PreHirStmt>, usize) {
     let mut definition_counts = HashMap::default();
     collect_defined_label_counts_in(&body, &mut definition_counts);
+    if definition_counts.is_empty() {
+        return (body, 0);
+    }
 
     let mut aliases = HashMap::default();
     collect_nonfallthrough_label_aliases(&body, protected, &definition_counts, &mut aliases);
@@ -280,9 +283,9 @@ fn is_total_transfer(stmt: &PreHirStmt) -> bool {
 
 fn alias_chain_is_cyclic(start: &str, aliases: &HashMap<String, String>) -> bool {
     let mut current = start;
-    let mut seen = HashSet::default();
+    let mut seen: HashSet<&str> = HashSet::default();
     while let Some(next) = aliases.get(current) {
-        if !seen.insert(current.to_string()) {
+        if !seen.insert(current) {
             return true;
         }
         current = next;
@@ -309,35 +312,47 @@ fn remove_nonfallthrough_alias_segments_in_place(
             PreHirStmt::Block(body)
             | PreHirStmt::While { body, .. }
             | PreHirStmt::DoWhile { body, .. }
-            | PreHirStmt::For { body, .. } => remove_nonfallthrough_alias_segments_in_place(
-                std::rc::Rc::<Vec<PreHirStmt>>::make_mut(body),
-                aliases,
-            ),
+            | PreHirStmt::For { body, .. }
+                if !body.is_empty() =>
+            {
+                remove_nonfallthrough_alias_segments_in_place(
+                    std::rc::Rc::<Vec<PreHirStmt>>::make_mut(body),
+                    aliases,
+                );
+            }
             PreHirStmt::If {
                 then_body,
                 else_body,
                 ..
             } => {
-                remove_nonfallthrough_alias_segments_in_place(
-                    std::rc::Rc::<Vec<PreHirStmt>>::make_mut(then_body),
-                    aliases,
-                );
-                remove_nonfallthrough_alias_segments_in_place(
-                    std::rc::Rc::<Vec<PreHirStmt>>::make_mut(else_body),
-                    aliases,
-                );
-            }
-            PreHirStmt::Switch { cases, default, .. } => {
-                for case in cases.iter_mut() {
+                if !then_body.is_empty() {
                     remove_nonfallthrough_alias_segments_in_place(
-                        std::rc::Rc::<Vec<PreHirStmt>>::make_mut(&mut case.body),
+                        std::rc::Rc::<Vec<PreHirStmt>>::make_mut(then_body),
                         aliases,
                     );
                 }
-                remove_nonfallthrough_alias_segments_in_place(
-                    std::rc::Rc::<Vec<PreHirStmt>>::make_mut(default),
-                    aliases,
-                );
+                if !else_body.is_empty() {
+                    remove_nonfallthrough_alias_segments_in_place(
+                        std::rc::Rc::<Vec<PreHirStmt>>::make_mut(else_body),
+                        aliases,
+                    );
+                }
+            }
+            PreHirStmt::Switch { cases, default, .. } => {
+                for case in cases.iter_mut() {
+                    if !case.body.is_empty() {
+                        remove_nonfallthrough_alias_segments_in_place(
+                            std::rc::Rc::<Vec<PreHirStmt>>::make_mut(&mut case.body),
+                            aliases,
+                        );
+                    }
+                }
+                if !default.is_empty() {
+                    remove_nonfallthrough_alias_segments_in_place(
+                        std::rc::Rc::<Vec<PreHirStmt>>::make_mut(default),
+                        aliases,
+                    );
+                }
             }
             _ => {}
         }
@@ -366,27 +381,35 @@ fn strip_duplicate_label_definitions_in_place(
                     continue;
                 }
             }
-            PreHirStmt::Block(body) => strip_duplicate_label_definitions_in_place(
-                std::rc::Rc::<Vec<PreHirStmt>>::make_mut(body),
-                seen,
-            ),
+            PreHirStmt::Block(body) if !body.is_empty() => {
+                strip_duplicate_label_definitions_in_place(
+                    std::rc::Rc::<Vec<PreHirStmt>>::make_mut(body),
+                    seen,
+                );
+            }
             PreHirStmt::If {
                 then_body,
                 else_body,
                 ..
             } => {
-                strip_duplicate_label_definitions_in_place(
-                    std::rc::Rc::<Vec<PreHirStmt>>::make_mut(then_body),
-                    seen,
-                );
-                strip_duplicate_label_definitions_in_place(
-                    std::rc::Rc::<Vec<PreHirStmt>>::make_mut(else_body),
-                    seen,
-                );
+                if !then_body.is_empty() {
+                    strip_duplicate_label_definitions_in_place(
+                        std::rc::Rc::<Vec<PreHirStmt>>::make_mut(then_body),
+                        seen,
+                    );
+                }
+                if !else_body.is_empty() {
+                    strip_duplicate_label_definitions_in_place(
+                        std::rc::Rc::<Vec<PreHirStmt>>::make_mut(else_body),
+                        seen,
+                    );
+                }
             }
             PreHirStmt::While { body, .. }
             | PreHirStmt::DoWhile { body, .. }
-            | PreHirStmt::For { body, .. } => {
+            | PreHirStmt::For { body, .. }
+                if !body.is_empty() =>
+            {
                 strip_duplicate_label_definitions_in_place(
                     std::rc::Rc::<Vec<PreHirStmt>>::make_mut(body),
                     seen,
@@ -394,15 +417,19 @@ fn strip_duplicate_label_definitions_in_place(
             }
             PreHirStmt::Switch { cases, default, .. } => {
                 for case in cases.iter_mut() {
+                    if !case.body.is_empty() {
+                        strip_duplicate_label_definitions_in_place(
+                            std::rc::Rc::<Vec<PreHirStmt>>::make_mut(&mut case.body),
+                            seen,
+                        );
+                    }
+                }
+                if !default.is_empty() {
                     strip_duplicate_label_definitions_in_place(
-                        std::rc::Rc::<Vec<PreHirStmt>>::make_mut(&mut case.body),
+                        std::rc::Rc::<Vec<PreHirStmt>>::make_mut(default),
                         seen,
                     );
                 }
-                strip_duplicate_label_definitions_in_place(
-                    std::rc::Rc::<Vec<PreHirStmt>>::make_mut(default),
-                    seen,
-                );
             }
             _ => {}
         }
@@ -427,7 +454,9 @@ fn strip_post_total_infloop_label_residuals_in_place(stmts: &mut Vec<PreHirStmt>
             PreHirStmt::Block(body)
             | PreHirStmt::While { body, .. }
             | PreHirStmt::DoWhile { body, .. }
-            | PreHirStmt::For { body, .. } => {
+            | PreHirStmt::For { body, .. }
+                if !body.is_empty() =>
+            {
                 strip_post_total_infloop_label_residuals_in_place(
                     std::rc::Rc::<Vec<PreHirStmt>>::make_mut(body),
                 );
@@ -437,22 +466,32 @@ fn strip_post_total_infloop_label_residuals_in_place(stmts: &mut Vec<PreHirStmt>
                 else_body,
                 ..
             } => {
-                strip_post_total_infloop_label_residuals_in_place(
-                    std::rc::Rc::<Vec<PreHirStmt>>::make_mut(then_body),
-                );
-                strip_post_total_infloop_label_residuals_in_place(
-                    std::rc::Rc::<Vec<PreHirStmt>>::make_mut(else_body),
-                );
+                if !then_body.is_empty() {
+                    strip_post_total_infloop_label_residuals_in_place(
+                        std::rc::Rc::<Vec<PreHirStmt>>::make_mut(then_body),
+                    );
+                }
+                if !else_body.is_empty() {
+                    strip_post_total_infloop_label_residuals_in_place(
+                        std::rc::Rc::<Vec<PreHirStmt>>::make_mut(else_body),
+                    );
+                }
             }
             PreHirStmt::Switch { cases, default, .. } => {
                 for case in cases.iter_mut() {
+                    if !case.body.is_empty() {
+                        strip_post_total_infloop_label_residuals_in_place(std::rc::Rc::<
+                            Vec<PreHirStmt>,
+                        >::make_mut(
+                            &mut case.body
+                        ));
+                    }
+                }
+                if !default.is_empty() {
                     strip_post_total_infloop_label_residuals_in_place(
-                        std::rc::Rc::<Vec<PreHirStmt>>::make_mut(&mut case.body),
+                        std::rc::Rc::<Vec<PreHirStmt>>::make_mut(default),
                     );
                 }
-                strip_post_total_infloop_label_residuals_in_place(
-                    std::rc::Rc::<Vec<PreHirStmt>>::make_mut(default),
-                );
             }
             _ => {}
         }
@@ -674,25 +713,32 @@ fn first_meaningful_label(stmts: &[PreHirStmt]) -> Option<&str> {
 fn dedupe_structured_region_entry_labels_in_place(stmts: &mut Vec<PreHirStmt>) {
     let mut i = 0;
     while i < stmts.len() {
-        if let PreHirStmt::Label(outer) = stmts[i].clone() {
-            if i + 1 < stmts.len() {
-                let inner_matches = match &mut stmts[i + 1] {
-                    PreHirStmt::While { body, .. }
-                    | PreHirStmt::DoWhile { body, .. }
-                    | PreHirStmt::For { body, .. } => {
+        if i + 1 < stmts.len()
+            && matches!(
+                stmts[i + 1],
+                PreHirStmt::While { .. } | PreHirStmt::DoWhile { .. } | PreHirStmt::For { .. }
+            )
+            && let PreHirStmt::Label(outer) = &stmts[i]
+        {
+            let outer = outer.clone();
+            let inner_matches = match &mut stmts[i + 1] {
+                PreHirStmt::While { body, .. }
+                | PreHirStmt::DoWhile { body, .. }
+                | PreHirStmt::For { body, .. } => {
+                    if !body.is_empty() {
                         dedupe_structured_region_entry_labels_in_place(std::rc::Rc::<
                             Vec<PreHirStmt>,
                         >::make_mut(
                             body
                         ));
-                        first_meaningful_label(body) == Some(outer.as_str())
                     }
-                    _ => false,
-                };
-                if inner_matches {
-                    stmts.remove(i);
-                    continue;
+                    first_meaningful_label(body) == Some(outer.as_str())
                 }
+                _ => false,
+            };
+            if inner_matches {
+                stmts.remove(i);
+                continue;
             }
         }
         dedupe_structured_region_entry_labels_stmt(&mut stmts[i]);
@@ -703,61 +749,80 @@ fn dedupe_structured_region_entry_labels_in_place(stmts: &mut Vec<PreHirStmt>) {
 fn dedupe_structured_region_entry_labels_stmt(stmt: &mut PreHirStmt) {
     match stmt {
         PreHirStmt::Block(body) => {
-            dedupe_structured_region_entry_labels_in_place(
-                std::rc::Rc::<Vec<PreHirStmt>>::make_mut(body),
-            )
+            if !body.is_empty() {
+                dedupe_structured_region_entry_labels_in_place(
+                    std::rc::Rc::<Vec<PreHirStmt>>::make_mut(body),
+                );
+            }
         }
         PreHirStmt::If {
             then_body,
             else_body,
             ..
         } => {
-            dedupe_structured_region_entry_labels_in_place(
-                std::rc::Rc::<Vec<PreHirStmt>>::make_mut(then_body),
-            );
-            dedupe_structured_region_entry_labels_in_place(
-                std::rc::Rc::<Vec<PreHirStmt>>::make_mut(else_body),
-            );
+            if !then_body.is_empty() {
+                dedupe_structured_region_entry_labels_in_place(
+                    std::rc::Rc::<Vec<PreHirStmt>>::make_mut(then_body),
+                );
+            }
+            if !else_body.is_empty() {
+                dedupe_structured_region_entry_labels_in_place(
+                    std::rc::Rc::<Vec<PreHirStmt>>::make_mut(else_body),
+                );
+            }
         }
         PreHirStmt::While { body, .. }
         | PreHirStmt::DoWhile { body, .. }
         | PreHirStmt::For { body, .. } => {
-            dedupe_structured_region_entry_labels_in_place(
-                std::rc::Rc::<Vec<PreHirStmt>>::make_mut(body),
-            );
+            if !body.is_empty() {
+                dedupe_structured_region_entry_labels_in_place(
+                    std::rc::Rc::<Vec<PreHirStmt>>::make_mut(body),
+                );
+            }
         }
         PreHirStmt::Switch { cases, default, .. } => {
             for case in cases.iter_mut() {
-                if case.body.len() >= 2 {
-                    if let PreHirStmt::Label(outer) = case.body[0].clone() {
-                        let inner_matches = match &mut std::rc::Rc::<Vec<PreHirStmt>>::make_mut(
-                            &mut case.body,
-                        )[1]
-                        {
+                if case.body.len() >= 2
+                    && matches!(
+                        case.body[1],
+                        PreHirStmt::While { .. }
+                            | PreHirStmt::DoWhile { .. }
+                            | PreHirStmt::For { .. }
+                    )
+                    && let PreHirStmt::Label(outer) = &case.body[0]
+                {
+                    let outer = outer.clone();
+                    let inner_matches =
+                        match &mut std::rc::Rc::<Vec<PreHirStmt>>::make_mut(&mut case.body)[1] {
                             PreHirStmt::While { body, .. }
                             | PreHirStmt::DoWhile { body, .. }
                             | PreHirStmt::For { body, .. } => {
-                                dedupe_structured_region_entry_labels_in_place(std::rc::Rc::<
-                                    Vec<PreHirStmt>,
-                                >::make_mut(
-                                    body
-                                ));
+                                if !body.is_empty() {
+                                    dedupe_structured_region_entry_labels_in_place(std::rc::Rc::<
+                                        Vec<PreHirStmt>,
+                                    >::make_mut(
+                                        body
+                                    ));
+                                }
                                 first_meaningful_label(body) == Some(outer.as_str())
                             }
                             _ => false,
                         };
-                        if inner_matches {
-                            std::rc::Rc::<Vec<PreHirStmt>>::make_mut(&mut case.body).remove(0);
-                        }
+                    if inner_matches {
+                        std::rc::Rc::<Vec<PreHirStmt>>::make_mut(&mut case.body).remove(0);
                     }
                 }
+                if !case.body.is_empty() {
+                    dedupe_structured_region_entry_labels_in_place(
+                        std::rc::Rc::<Vec<PreHirStmt>>::make_mut(&mut case.body),
+                    );
+                }
+            }
+            if !default.is_empty() {
                 dedupe_structured_region_entry_labels_in_place(
-                    std::rc::Rc::<Vec<PreHirStmt>>::make_mut(&mut case.body),
+                    std::rc::Rc::<Vec<PreHirStmt>>::make_mut(default),
                 );
             }
-            dedupe_structured_region_entry_labels_in_place(
-                std::rc::Rc::<Vec<PreHirStmt>>::make_mut(default),
-            );
         }
         _ => {}
     }
@@ -882,22 +947,19 @@ pub fn canonicalize_top_level_forward_label_aliases(
 
     let rewritten = rewrite_stmt_labels(body, &aliases);
     let mut out = Vec::with_capacity(rewritten.len());
-    let mut idx = 0usize;
     let mut range_idx = 0usize;
 
-    while idx < rewritten.len() {
+    for (idx, stmt) in rewritten.into_iter().enumerate() {
         while range_idx < alias_ranges.len() && alias_ranges[range_idx].1 <= idx {
             range_idx += 1;
         }
         if range_idx < alias_ranges.len() {
             let (start, end) = alias_ranges[range_idx];
             if idx >= start && idx < end {
-                idx = end;
                 continue;
             }
         }
-        out.push(rewritten[idx].clone());
-        idx += 1;
+        out.push(stmt);
     }
 
     (out, aliases.len())

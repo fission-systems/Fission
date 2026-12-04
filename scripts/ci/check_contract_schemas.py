@@ -34,6 +34,9 @@ def check(cli: str) -> None:
         ("info", [(PE,), (PE, "--sections"), (PE, "--identity"), (ELF, "--imports"),
                   (SHARED, "--exports")]),
         ("list", [(PE,), (ELF,)]),
+        # A whole read, and one cut short at the end of its section.
+        ("hex", [(SHARED, "--addr", "0x10414", "--count", "16"),
+                 (SHARED, "--addr", "0x10414", "--count", "1048576")]),
         ("decomp", [(PE, "--addr", "0x140001040"), (PE, "--all"),
                     (PE, "--all", "--benchmark")]),
         # One case per status the payload can carry.
@@ -53,7 +56,8 @@ def check(cli: str) -> None:
         for case in cases:
             result = invoke(cli, "--contract", "v1", "--no-db", command, *case, "--json")
             validator.validate(result)
-        selector = {"decomp": ("--all",), "quotient": ("--addr", "0x1000")}.get(command, ())
+        selector = {"decomp": ("--all",), "quotient": ("--addr", "0x1000"),
+                    "hex": ("--addr", "0x0")}.get(command, ())
         error = invoke(
             cli, "--contract", "v1", command, "missing-fission-fixture.elf",
             *selector, "--json", status=3,
@@ -70,6 +74,18 @@ def check(cli: str) -> None:
             rows[0].pop("code")
             rows[0]["error"] = "sample item failed"
             validator.validate(partial)
+        if command == "hex":
+            if result["data"]["length"] >= result["data"]["requested"]:
+                raise RuntimeError("hex: the oversized read was not cut short")
+            if [w["code"] for w in result["warnings"]] != ["truncated_at_section_end"]:
+                raise RuntimeError(f"hex: short read not in envelope warnings: {result['warnings']}")
+            unmapped = invoke(
+                cli, "--contract", "v1", "--no-db", "hex", SHARED,
+                "--addr", "0xffffffffff000000", "--json", status=3,
+            )
+            validator.validate(unmapped)
+            if unmapped["error"]["code"] != "address_unmapped":
+                raise RuntimeError(f"hex: unmapped address gave {unmapped['error']}")
         if command == "quotient":
             # A status the contract does not define must not validate: a
             # reader branches on `kind` to know how far the claim reaches.

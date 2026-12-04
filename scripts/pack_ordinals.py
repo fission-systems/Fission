@@ -21,7 +21,7 @@ record per file instead left `commctrl.dll` with two records, and a lookup
 found whichever came first, losing ordinals the merged table has.
 
 Usage:
-    python3 scripts/pack_ordinals.py [--output utils/signatures/ordinals/ordinals.fpk]
+    python3 scripts/pack_ordinals.py [--output crates/fission-resources/data/signatures/ordinals/ordinals.fpk]
 """
 from __future__ import annotations
 

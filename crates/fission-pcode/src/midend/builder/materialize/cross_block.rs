@@ -1446,6 +1446,9 @@ impl<'a> PreviewBuilder<'a> {
         let mut predecessor_blocks = Vec::with_capacity(phi.operands.len());
         let mut incoming_by_pred = HashMap::default();
         for operand in &phi.operands {
+            if operand.predecessor == fission_midend_core::ir::SSA_ENTRY_PREDECESSOR {
+                return None;
+            }
             let pred_addr = self
                 .pcode
                 .blocks
