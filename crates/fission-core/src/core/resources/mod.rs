@@ -10,6 +10,9 @@ use super::path_config::{PATHS, PathConfig};
 /// Bundle-relative directory of the embedded function-start patterns.
 const EMBEDDED_PATTERNS_DIR: &str = "signatures/patterns";
 
+/// Bundle-relative directory of the embedded Ghidra data.
+pub const EMBEDDED_GHIDRA_DATA_DIR: &str = "ghidra-data";
+
 /// A resource file: one in a bundle on disk, or the copy compiled into the
 /// binary ([ADR 0022](https://github.com/fission-systems/Fission/blob/main/docs/adr/0022-one-binary-embedded-resources.md)).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -70,6 +73,198 @@ impl ResourceFile {
             Self::Embedded { path, .. } => format!("embedded:{path}"),
         }
     }
+}
+
+/// The Ghidra-derived data the loader and analysis read: `.opinion` files
+/// (format header to SLEIGH language), the no-return name lists and the
+/// DLL `.hints`. A `ghidra-data/` directory from a bundle or
+/// `FISSION_GHIDRA_DATA_DIR` when one resolves, otherwise the copy compiled
+/// into the binary ([ADR 0022]). The tree is taken whole from one source.
+///
+/// [ADR 0022]: https://github.com/fission-systems/Fission/blob/main/docs/adr/0022-one-binary-embedded-resources.md
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum GhidraData {
+    Dir(PathBuf),
+    Embedded,
+}
+
+impl GhidraData {
+    /// The directory [`crate::core::resource_roots::find_ghidra_data_dir`]
+    /// resolves, else the embedded tree.
+    #[must_use]
+    pub fn resolve() -> Self {
+        crate::core::resource_roots::find_ghidra_data_dir().map_or(Self::Embedded, Self::Dir)
+    }
+
+    /// Where the data comes from, for reports: a path, or
+    /// `embedded:ghidra-data`.
+    #[must_use]
+    pub fn describe(&self) -> String {
+        match self {
+            Self::Dir(dir) => dir.display().to_string(),
+            Self::Embedded => format!("embedded:{EMBEDDED_GHIDRA_DATA_DIR}"),
+        }
+    }
+
+    /// Whether the data is usable: the embedded tree always is, a directory
+    /// when it has the `Ghidra/` tree the readers walk.
+    #[must_use]
+    pub fn is_complete(&self) -> bool {
+        match self {
+            Self::Dir(dir) => dir.join("Ghidra").is_dir(),
+            Self::Embedded => fission_resources::files_under(EMBEDDED_GHIDRA_DATA_DIR)
+                .any(|(path, _)| path.ends_with(".opinion")),
+        }
+    }
+
+    /// The file at `rel` (relative to the `ghidra-data` root, `/`-separated).
+    #[must_use]
+    pub fn file(&self, rel: &str) -> Option<ResourceFile> {
+        match self {
+            Self::Dir(dir) => {
+                let path = dir.join(rel);
+                path.is_file().then_some(ResourceFile::File(path))
+            }
+            Self::Embedded => {
+                fission_resources::entry(&format!("{EMBEDDED_GHIDRA_DATA_DIR}/{rel}"))
+                    .map(|(path, bytes)| ResourceFile::Embedded { path, bytes })
+            }
+        }
+    }
+
+    /// Every file named `*.<extension>` anywhere in the tree, sorted by path.
+    /// Hidden files and AppleDouble (`._*`) companions are skipped.
+    #[must_use]
+    pub fn files_with_extension(&self, extension: &str) -> Vec<ResourceFile> {
+        self.files_where(|rel| {
+            rel.rsplit_once('.')
+                .is_some_and(|(_, ext)| ext == extension)
+        })
+    }
+
+    /// The files directly inside `rel_dir`, sorted by path.
+    #[must_use]
+    pub fn files_in(&self, rel_dir: &str) -> Vec<ResourceFile> {
+        let prefix = format!("{}/", rel_dir.trim_end_matches('/'));
+        self.files_where(|rel| {
+            rel.strip_prefix(&prefix)
+                .is_some_and(|name| !name.contains('/'))
+        })
+    }
+
+    /// Files whose `/`-separated path relative to the root satisfies `keep`.
+    fn files_where(&self, keep: impl Fn(&str) -> bool) -> Vec<ResourceFile> {
+        fn visible(rel: &str) -> bool {
+            !rel.rsplit('/').next().unwrap_or(rel).starts_with('.')
+        }
+        match self {
+            Self::Dir(dir) => {
+                let mut out = Vec::new();
+                let mut stack = vec![dir.clone()];
+                while let Some(current) = stack.pop() {
+                    let Ok(entries) = std::fs::read_dir(&current) else {
+                        continue;
+                    };
+                    for entry in entries.flatten() {
+                        let path = entry.path();
+                        let Some(rel) = path
+                            .strip_prefix(dir)
+                            .ok()
+                            .and_then(|rel| rel.to_str())
+                            .map(|rel| rel.replace(std::path::MAIN_SEPARATOR, "/"))
+                        else {
+                            continue;
+                        };
+                        if !visible(&rel) {
+                            continue;
+                        }
+                        if path.is_dir() {
+                            stack.push(path);
+                        } else if keep(&rel) {
+                            out.push(path);
+                        }
+                    }
+                }
+                out.sort();
+                out.into_iter().map(ResourceFile::File).collect()
+            }
+            Self::Embedded => {
+                let skip = EMBEDDED_GHIDRA_DATA_DIR.len() + 1;
+                fission_resources::files_under(EMBEDDED_GHIDRA_DATA_DIR)
+                    .filter(|(path, _)| visible(&path[skip..]) && keep(&path[skip..]))
+                    .map(|(path, bytes)| ResourceFile::Embedded { path, bytes })
+                    .collect()
+            }
+        }
+    }
+}
+
+/// The embedded Ghidra data's digest manifest, relative to the bundle root.
+const GHIDRA_DATA_MANIFEST: &str = "ghidra-data/MANIFEST.sha256.json";
+
+/// Check every embedded Ghidra data file against the SHA-256 and size its
+/// manifest records, and that the manifest lists every embedded file. This is
+/// the in-binary form of #1674: a truncated or swapped file would otherwise
+/// parse into fewer opinions or no-return names without any error. Returns
+/// the number of files checked.
+pub fn verify_embedded_ghidra_data() -> Result<usize, String> {
+    let manifest = fission_resources::get(GHIDRA_DATA_MANIFEST)
+        .ok_or_else(|| format!("embedded {GHIDRA_DATA_MANIFEST} is missing"))?;
+    let embedded: Vec<(&str, &[u8])> = fission_resources::files_under(EMBEDDED_GHIDRA_DATA_DIR)
+        .filter(|(path, _)| *path != GHIDRA_DATA_MANIFEST)
+        .collect();
+    verify_digest_manifest(manifest, EMBEDDED_GHIDRA_DATA_DIR, &embedded)
+}
+
+/// `manifest` (`{"files": [{"path", "sha256", "size"}]}`, paths relative to
+/// `dir`) against `files` (`(dir/path, bytes)`): the same set of paths, and
+/// each file's size and digest as recorded.
+fn verify_digest_manifest(
+    manifest: &[u8],
+    dir: &str,
+    files: &[(&str, &[u8])],
+) -> Result<usize, String> {
+    #[derive(serde::Deserialize)]
+    struct Entry {
+        path: String,
+        sha256: String,
+        size: usize,
+    }
+    #[derive(serde::Deserialize)]
+    struct Manifest {
+        files: Vec<Entry>,
+    }
+    let manifest: Manifest =
+        serde_json::from_slice(manifest).map_err(|e| format!("{dir} manifest: {e}"))?;
+    let mut listed = std::collections::BTreeSet::new();
+    for entry in &manifest.files {
+        let path = format!("{dir}/{}", entry.path);
+        let Some((_, bytes)) = files.iter().find(|(name, _)| *name == path) else {
+            return Err(format!("{path} is in the manifest but not embedded"));
+        };
+        if bytes.len() != entry.size {
+            return Err(format!(
+                "{path}: {} bytes, manifest records {}",
+                bytes.len(),
+                entry.size
+            ));
+        }
+        let digest: String = fission_util::sha256::sha256(bytes)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        if !digest.eq_ignore_ascii_case(&entry.sha256) {
+            return Err(format!(
+                "{path}: sha256 {digest}, manifest records {}",
+                entry.sha256
+            ));
+        }
+        listed.insert(path);
+    }
+    if let Some((extra, _)) = files.iter().find(|(name, _)| !listed.contains(*name)) {
+        return Err(format!("{extra} is embedded but not in the manifest"));
+    }
+    Ok(listed.len())
 }
 
 /// Process-global resource paths (FID, DIE, patterns, Win32 typeinfo).
@@ -339,6 +534,84 @@ mod tests {
             Some(ResourceFile::Embedded { path, .. }) => Some(path),
             _ => None,
         }
+    }
+
+    #[test]
+    fn every_embedded_ghidra_data_file_matches_its_manifest() {
+        let checked = verify_embedded_ghidra_data().unwrap();
+        // 31 opinion files, 6 no-return files, 4 hints, 3 licence files.
+        assert!(checked >= 40, "only {checked} files checked");
+    }
+
+    #[test]
+    fn a_changed_missing_or_unlisted_file_fails_the_digest_check() {
+        let manifest = br#"{"files":[{"path":"a.txt","sha256":"2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824","size":5}]}"#;
+        assert_eq!(
+            verify_digest_manifest(manifest, "d", &[("d/a.txt", b"hello")]),
+            Ok(1)
+        );
+        let flipped = verify_digest_manifest(manifest, "d", &[("d/a.txt", b"hellp")]);
+        assert!(flipped.unwrap_err().contains("sha256"));
+        let short = verify_digest_manifest(manifest, "d", &[("d/a.txt", b"hell")]);
+        assert!(short.unwrap_err().contains("bytes"));
+        let missing = verify_digest_manifest(manifest, "d", &[]);
+        assert!(missing.unwrap_err().contains("not embedded"));
+        let extra =
+            verify_digest_manifest(manifest, "d", &[("d/a.txt", b"hello"), ("d/b.txt", b"x")]);
+        assert!(extra.unwrap_err().contains("not in the manifest"));
+    }
+
+    #[test]
+    fn the_embedded_ghidra_data_has_what_the_readers_look_for() {
+        let data = GhidraData::Embedded;
+        assert!(data.is_complete());
+        assert_eq!(data.describe(), "embedded:ghidra-data");
+        let opinions = data.files_with_extension("opinion");
+        assert!(opinions.len() >= 30, "{} opinion files", opinions.len());
+        assert!(
+            opinions.iter().any(|f| f.describe()
+                == "embedded:ghidra-data/Ghidra/Processors/x86/data/languages/x86.opinion"),
+            "{opinions:?}"
+        );
+        let hints = data.files_in("Ghidra/Features/Base/data/symbols/win64");
+        let names: Vec<_> = hints.iter().map(ResourceFile::file_name).collect();
+        assert_eq!(names, ["kernel32.hints", "msvcrt.hints"]);
+        assert!(
+            data.file("Ghidra/Features/Base/data/noReturnFunctionConstraints.xml")
+                .is_some()
+        );
+        // Third-party notices travel with the data they cover.
+        for notice in ["LICENSE", "NOTICE", "DISCLAIMER.md"] {
+            assert!(data.file(notice).is_some(), "{notice}");
+        }
+    }
+
+    /// While the checkout still carries `utils/ghidra-data`, the embedded
+    /// copy must not drift from it.
+    #[test]
+    fn the_embedded_ghidra_data_matches_the_checked_in_tree() {
+        let Some(utils) = crate::core::utils::find_workspace_root("FISSION_ROOT")
+            .map(|root| root.join("utils").join("ghidra-data"))
+            .filter(|dir| dir.is_dir())
+        else {
+            return;
+        };
+        let on_disk = GhidraData::Dir(utils);
+        for file in GhidraData::Embedded.files_where(|rel| rel != "MANIFEST.sha256.json") {
+            let ResourceFile::Embedded { path, bytes } = file else {
+                unreachable!()
+            };
+            let rel = &path[EMBEDDED_GHIDRA_DATA_DIR.len() + 1..];
+            let disk = on_disk
+                .file(rel)
+                .unwrap_or_else(|| panic!("{rel} not in utils/ghidra-data"));
+            assert_eq!(disk.read().unwrap().as_ref(), bytes, "{rel}");
+        }
+        // Every opinion file the disk tree has is embedded too.
+        assert_eq!(
+            on_disk.files_with_extension("opinion").len(),
+            GhidraData::Embedded.files_with_extension("opinion").len()
+        );
     }
 
     #[test]

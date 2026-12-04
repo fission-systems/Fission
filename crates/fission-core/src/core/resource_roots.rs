@@ -175,35 +175,34 @@ pub fn fission_cache_dir() -> Option<PathBuf> {
     fission_util::dirs::cache_dir().map(|d| d.join("fission").join("cache"))
 }
 
-/// Resolve the Ghidra data directory containing `.opinion` and `.xml` constraints.
+/// The Ghidra data directory on disk, when one is configured or installed.
+/// `None` means the copy compiled into the binary is used
+/// ([`crate::core::resources::GhidraData`]).
 ///
-/// Order of evaluation:
-/// 1. `FISSION_GHIDRA_DATA_DIR` environment variable.
+/// Order of evaluation ([ADR 0022] §6):
+/// 1. `FISSION_GHIDRA_DATA_DIR`, taken as given: a directory the user named
+///    that turns out incomplete is reported, not silently replaced.
 /// 2. Explicit and ambient bundle roots (`prioritized_bundle_roots()`), checking for
-///    `ghidra-data/`, `utils/ghidra-data/`, or direct Ghidra structure.
-/// 3. Workspace root from `find_workspace_root("FISSION_ROOT")`, looking under `utils/ghidra-data`.
+///    `ghidra-data/`, `utils/ghidra-data/`, or a direct Ghidra structure. A
+///    root supplies the data only when it has the `Ghidra/` tree; one without
+///    it falls through to the next root. The working directory and the
+///    checkout are never searched (#1676).
+///
+/// [ADR 0022]: https://github.com/fission-systems/Fission/blob/main/docs/adr/0022-one-binary-embedded-resources.md
 #[must_use]
-pub fn find_ghidra_data_root() -> PathBuf {
+pub fn find_ghidra_data_dir() -> Option<PathBuf> {
     if let Some(path) = std::env::var_os("FISSION_GHIDRA_DATA_DIR") {
-        return PathBuf::from(path);
+        return Some(PathBuf::from(path));
     }
-    for root in prioritized_bundle_roots() {
-        let candidate = root.join("ghidra-data");
-        if candidate.is_dir() {
-            return candidate;
-        }
-        let candidate_utils = root.join("utils").join("ghidra-data");
-        if candidate_utils.is_dir() {
-            return candidate_utils;
-        }
-        if root.join("Ghidra").join("Features").is_dir() {
-            return root;
-        }
-    }
-    crate::core::utils::find_workspace_root("FISSION_ROOT")
-        .unwrap_or_else(|| PathBuf::from("."))
-        .join("utils")
-        .join("ghidra-data")
+    prioritized_bundle_roots().into_iter().find_map(|root| {
+        [
+            root.join("ghidra-data"),
+            root.join("utils").join("ghidra-data"),
+            root,
+        ]
+        .into_iter()
+        .find(|candidate| candidate.join("Ghidra").join("Features").is_dir())
+    })
 }
 
 /// Resolve the SLEIGH specs directory containing `languages/`, `compiled/`, and manifests.
@@ -247,19 +246,22 @@ pub fn find_sleigh_specs_root() -> PathBuf {
 
 /// One resource that analysis cannot run without, as it resolved.
 ///
-/// Until [ADR 0022] step 2 compiles them in, the SLEIGH specs and the Ghidra
-/// data are read from disk. Without the specs every lift fails, so function
-/// discovery keeps only entry points and exports. Without the Ghidra data the
-/// loader cannot map a machine type to a language. Neither failure names the
-/// missing directory, so it is checked here, before analysis starts.
+/// Until [ADR 0022] step 2 compiles them in, the SLEIGH specs are read from
+/// disk. Without them every lift fails, so function discovery keeps only
+/// entry points and exports. The Ghidra data is compiled in; it can be
+/// missing only when `FISSION_GHIDRA_DATA_DIR` names an incomplete directory,
+/// and then the loader cannot map a machine type to a language. Neither
+/// failure names what is missing, so it is checked here, before analysis
+/// starts.
 ///
 /// [ADR 0022]: https://github.com/fission-systems/Fission/blob/main/docs/adr/0022-one-binary-embedded-resources.md
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct RequiredResourceStatus {
     /// `sleigh_specs` or `ghidra_data`.
     pub name: &'static str,
-    /// The directory it resolved to. When no candidate matched, this is the
-    /// last fallback that was tried.
+    /// The directory it resolved to, or `embedded:<dir>` for the copy
+    /// compiled into the binary. When no candidate matched, this is the last
+    /// fallback that was tried.
     pub path: String,
     pub present: bool,
 }
@@ -268,7 +270,7 @@ pub struct RequiredResourceStatus {
 #[must_use]
 pub fn required_resource_statuses() -> Vec<RequiredResourceStatus> {
     let specs = find_sleigh_specs_root();
-    let ghidra = find_ghidra_data_root();
+    let ghidra = crate::core::resources::GhidraData::resolve();
     vec![
         RequiredResourceStatus {
             name: "sleigh_specs",
@@ -277,8 +279,8 @@ pub fn required_resource_statuses() -> Vec<RequiredResourceStatus> {
         },
         RequiredResourceStatus {
             name: "ghidra_data",
-            present: ghidra_data_complete(&ghidra),
-            path: path_display(&ghidra),
+            present: ghidra.is_complete(),
+            path: ghidra.describe(),
         },
     ]
 }
@@ -287,11 +289,6 @@ pub fn required_resource_statuses() -> Vec<RequiredResourceStatus> {
 /// (`compiled/`) must both be there.
 fn sleigh_specs_complete(root: &Path) -> bool {
     root.join("languages").is_dir() && root.join("compiled").is_dir()
-}
-
-/// The opinion files and no-return lists live under `Ghidra/`.
-fn ghidra_data_complete(root: &Path) -> bool {
-    root.join("Ghidra").is_dir()
 }
 
 /// Analysis was asked for, but a [`RequiredResourceStatus`] is not present.
@@ -929,8 +926,11 @@ mod resource_bundle_tests {
 
     #[test]
     fn find_ghidra_data_and_sleigh_specs_roots_resolve() {
-        let ghidra = find_ghidra_data_root();
-        assert!(ghidra.exists(), "ghidra data root should exist: {ghidra:?}");
+        let ghidra = crate::core::resources::GhidraData::resolve();
+        assert!(
+            ghidra.is_complete(),
+            "ghidra data should resolve: {ghidra:?}"
+        );
 
         let specs = find_sleigh_specs_root();
         assert!(specs.exists(), "sleigh specs root should exist: {specs:?}");
@@ -950,7 +950,15 @@ mod resource_bundle_tests {
         fs::create_dir_all(&specs_dir).unwrap();
 
         set_cli_resource_bundle_root(Some(dir.path().to_path_buf()));
-        assert_eq!(find_ghidra_data_root(), ghidra_dir);
+        // An empty `ghidra-data/` does not supply the data: the next source
+        // (another bundle, else the embedded copy) does.
+        assert_ne!(find_ghidra_data_dir(), Some(ghidra_dir.clone()));
+        fs::create_dir_all(ghidra_dir.join("Ghidra").join("Features")).unwrap();
+        assert_eq!(find_ghidra_data_dir(), Some(ghidra_dir.clone()));
+        assert_eq!(
+            crate::core::resources::GhidraData::resolve(),
+            crate::core::resources::GhidraData::Dir(ghidra_dir)
+        );
         assert_eq!(find_sleigh_specs_root(), specs_dir);
 
         set_cli_resource_bundle_root(None);
