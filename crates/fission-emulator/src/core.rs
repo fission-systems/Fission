@@ -385,7 +385,10 @@ impl Emulator {
         let magic_range = os.magic_range();
 
         let register_map = if let Some(spec) = binary.load_spec() {
-            fission_sleigh::runtime::register_map_for_load_spec(spec).unwrap_or_default()
+            // A language with no compiled form has no table; a `.sla` that
+            // should exist but failed is an error, not an empty map that would
+            // leave every register unnamed.
+            fission_sleigh::runtime::try_register_map_for_load_spec(spec)?.unwrap_or_default()
         } else {
             std::collections::HashMap::new()
         };
@@ -444,7 +447,7 @@ impl Emulator {
         // Prefer SLA `<userop_head>` (via packaged .sla) so CallOther names resolve
         // ("syscall", "cpuid", …). CompiledFrontend may ship without the table.
         let mut userop_map = if let Some(spec) = binary.load_spec() {
-            fission_sleigh::runtime::userop_map_for_load_spec(spec).unwrap_or_default()
+            fission_sleigh::runtime::try_userop_map_for_load_spec(spec)?.unwrap_or_default()
         } else {
             BTreeMap::new()
         };

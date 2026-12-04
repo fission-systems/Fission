@@ -232,13 +232,19 @@ static SOURCE_SLA: std::sync::Mutex<BTreeMap<PathBuf, PathBuf>> =
 /// Compile `entry_spec` to a `.sla` image, or reuse the one an earlier
 /// process compiled from the same sources.
 ///
-/// The image is written to `<cache>/sla/<source key>/<arch>/<stem>.sla`, where
-/// the key names every input ([`sla_source_key`]), and only after its element
-/// stream has been checked against `digest`. A compile whose output differs
-/// from the pinned digest is an error: the source is not the one the digest
-/// was recorded for, and nothing is lifted from it (`README.md`, "Changing a
-/// spec"). The file is written under a temporary name and renamed into place,
-/// so concurrent processes never read a partial image.
+/// The image lives at `<cache>/sla/<source key>/<arch>/<stem>.sla`, where the
+/// key names every input ([`sla_source_key`]). Whether compiled now or found
+/// in the cache, its element stream is checked against `digest` before it is
+/// returned, once per process and entry: the cache is the only source of the
+/// `.sla`, so a cached file that was damaged or replaced since must not be
+/// lifted. A cached file that does not match is logged, compiled again and
+/// replaced. A compile whose output differs from the pinned digest is an
+/// error: the source is not the one the digest was recorded for, and nothing
+/// is lifted from it (`README.md`, "Changing a spec"). Files are written under
+/// a temporary name and renamed into place, so concurrent processes never
+/// read a partial image. When the cache cannot be written (read-only, or not
+/// a directory), the image goes to a per-process temporary directory instead,
+/// with one warning per process.
 pub fn compiled_sla_from_source(
     root: &Path,
     entry_spec: &Path,
@@ -251,45 +257,141 @@ pub fn compiled_sla_from_source(
         return Ok(path.clone());
     }
     let key = sla_source_key(root, arch, digest)?;
-    let dir = sleigh_build_cache_root().join("sla").join(key).join(arch);
-    let path = dir.join(format!("{stem}.sla"));
-    if !path.is_file() {
-        let start = std::time::Instant::now();
-        let image = fission_slacomp::compile_slaspec(entry_spec)
-            .map_err(|e| anyhow!("compile SLEIGH spec {}: {e}", entry_spec.display()))?;
-        let stream = sla::inflate_sla_image(&image)
-            .with_context(|| format!("compiled image of {}", entry_spec.display()))?;
-        let produced = fission_util::hex::to_hex(&fission_util::sha256::sha256(&stream));
-        if produced != digest {
-            bail!(
-                "{} compiles to element stream {produced}, but {} pins {arch}/{stem} to {digest}: \
-                 the spec source is not the one the digest was recorded for",
-                entry_spec.display(),
-                root.join(fission_sleigh_specs::DIGEST_MANIFEST).display()
-            );
-        }
-        fs::create_dir_all(&dir).with_context(|| format!("create {}", dir.display()))?;
-        let staging = dir.join(format!(
-            ".{stem}.{}.{}.tmp",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |d| d.subsec_nanos())
-        ));
-        fs::write(&staging, &image).with_context(|| format!("write {}", staging.display()))?;
-        if let Err(e) = fs::rename(&staging, &path) {
-            let _ = fs::remove_file(&staging);
-            if !path.is_file() {
-                return Err(e).with_context(|| format!("install {}", path.display()));
-            }
-        }
-        tracing::info!(
-            "compiled SLEIGH {arch}/{stem} from source in {:.2}s",
-            start.elapsed().as_secs_f64()
-        );
-    }
+    let path = resolve_source_sla(
+        &sleigh_build_cache_root(),
+        &key,
+        root,
+        entry_spec,
+        arch,
+        stem,
+        digest,
+    )?;
     resolved.insert(entry_spec.to_path_buf(), path.clone());
     Ok(path)
+}
+
+/// [`compiled_sla_from_source`] without the per-process memo, with the cache
+/// root given: `<cache_root>/sla/<key>/<arch>/<stem>.sla`.
+fn resolve_source_sla(
+    cache_root: &Path,
+    key: &str,
+    root: &Path,
+    entry_spec: &Path,
+    arch: &str,
+    stem: &str,
+    digest: &str,
+) -> Result<PathBuf> {
+    let relative = Path::new("sla")
+        .join(key)
+        .join(arch)
+        .join(format!("{stem}.sla"));
+    let path = cache_root.join(&relative);
+    match fs::read(&path) {
+        Ok(image) => match check_sla_stream(&image, digest) {
+            Ok(()) => return Ok(path),
+            Err(why) => tracing::warn!(
+                "cached {} is not the image pinned for {arch}/{stem} ({why:#}); compiling it again",
+                path.display()
+            ),
+        },
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => tracing::warn!(
+            "could not read cached {} ({e}); compiling it again",
+            path.display()
+        ),
+    }
+
+    let start = std::time::Instant::now();
+    #[cfg(test)]
+    SOURCE_COMPILES.with(|n| n.set(n.get() + 1));
+    let image = fission_slacomp::compile_slaspec(entry_spec)
+        .map_err(|e| anyhow!("compile SLEIGH spec {}: {e}", entry_spec.display()))?;
+    check_sla_stream(&image, digest).map_err(|why| {
+        anyhow!(
+            "{} compiles to an image other than the one {} pins {arch}/{stem} to ({why:#}): \
+             the spec source is not the one the digest was recorded for",
+            entry_spec.display(),
+            root.join(fission_sleigh_specs::DIGEST_MANIFEST).display()
+        )
+    })?;
+    tracing::info!(
+        "compiled SLEIGH {arch}/{stem} from source in {:.2}s",
+        start.elapsed().as_secs_f64()
+    );
+
+    match install_sla(&path, &image, digest) {
+        Ok(()) => Ok(path),
+        Err(e) => {
+            let fallback = unwritable_cache_fallback_root().join(&relative);
+            static WARNED: std::sync::atomic::AtomicBool =
+                std::sync::atomic::AtomicBool::new(false);
+            if !WARNED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                tracing::warn!(
+                    "cannot write the SLEIGH cache under {} ({e:#}); compiled .sla go to {} for \
+                     this process and are compiled again by the next one",
+                    cache_root.display(),
+                    unwritable_cache_fallback_root().display()
+                );
+            }
+            install_sla(&fallback, &image, digest).with_context(|| {
+                format!(
+                    "cannot write {} ({e:#}) nor its per-process fallback",
+                    path.display()
+                )
+            })?;
+            Ok(fallback)
+        }
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Compiles [`resolve_source_sla`] ran on this thread, for its tests.
+    static SOURCE_COMPILES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Where compiled `.sla` go when the cache cannot be written: a directory of
+/// this process's own under the system temp directory.
+fn unwritable_cache_fallback_root() -> PathBuf {
+    std::env::temp_dir().join(format!("fission-sleigh-{}", std::process::id()))
+}
+
+/// `Ok` when `image`'s element stream hashes to `digest`.
+fn check_sla_stream(image: &[u8], digest: &str) -> Result<()> {
+    let stream = sla::inflate_sla_image(image)?;
+    let produced = fission_util::hex::to_hex(&fission_util::sha256::sha256(&stream));
+    if produced != digest {
+        bail!("element stream {produced}, pinned {digest}");
+    }
+    Ok(())
+}
+
+/// Write `image` to `path` through a temporary file and a rename, which also
+/// replaces a damaged file there. When the rename fails but `path` now holds
+/// an image matching `digest` (another process installed it), that is
+/// success.
+fn install_sla(path: &Path, image: &[u8], digest: &str) -> Result<()> {
+    let dir = path
+        .parent()
+        .ok_or_else(|| anyhow!("{} has no parent", path.display()))?;
+    fs::create_dir_all(dir).with_context(|| format!("create {}", dir.display()))?;
+    let staging = dir.join(format!(
+        ".{}.{}.{}.tmp",
+        path.file_name().unwrap_or_default().to_string_lossy(),
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.subsec_nanos())
+    ));
+    fs::write(&staging, image).with_context(|| format!("write {}", staging.display()))?;
+    if let Err(e) = fs::rename(&staging, path) {
+        let _ = fs::remove_file(&staging);
+        let installed = fs::read(path).is_ok_and(|other| check_sla_stream(&other, digest).is_ok());
+        if !installed {
+            return Err(e).with_context(|| format!("install {}", path.display()));
+        }
+    }
+    Ok(())
 }
 
 /// A name for everything a compiled image of `<root>/languages/<arch>/` is
@@ -485,6 +587,96 @@ mod source_sla_tests {
             .join(key)
             .join("6502/6502.sla")
             .exists());
+    }
+
+    fn compiles() -> usize {
+        SOURCE_COMPILES.with(std::cell::Cell::get)
+    }
+
+    /// Resolves 6502/6502 in `root` through `cache_root`, as production does
+    /// minus the per-process memo.
+    fn resolve(cache_root: &Path, root: &Path, digest: &str) -> Result<PathBuf> {
+        let key = sla_source_key(root, "6502", digest).unwrap();
+        let spec = root.join("languages/6502/6502.slaspec");
+        resolve_source_sla(cache_root, &key, root, &spec, "6502", "6502", digest)
+    }
+
+    /// Negative control for the next test: an intact cached image is used as
+    /// it is, not compiled again.
+    #[test]
+    fn an_intact_cached_image_is_not_compiled_again() {
+        let (dir, root, digest) = root_with_6502();
+        let cache = dir.path().join("cache");
+        let first = resolve(&cache, &root, &digest).unwrap();
+        let image = fs::read(&first).unwrap();
+        let before = compiles();
+        assert_eq!(resolve(&cache, &root, &digest).unwrap(), first);
+        assert_eq!(compiles(), before, "an intact image was compiled again");
+        assert_eq!(fs::read(&first).unwrap(), image);
+    }
+
+    /// A cached image that is not the pinned one -- damaged, or a valid image
+    /// of another language put in its place -- is detected on reuse, compiled
+    /// again and replaced, so what is returned always matches the digest.
+    #[test]
+    fn a_cached_image_that_is_not_the_pinned_one_is_compiled_again_and_replaced() {
+        let (dir, root, digest) = root_with_6502();
+        let cache = dir.path().join("cache");
+        let path = resolve(&cache, &root, &digest).unwrap();
+        let good = fs::read(&path).unwrap();
+        let other = fission_slacomp::compile_slaspec(&root.join("languages/6502/65c02.slaspec"))
+            .expect("65c02 compiles");
+        assert_ne!(other, good);
+        let mut truncated = good.clone();
+        truncated.truncate(good.len() / 2);
+        for (what, bad) in [
+            ("another language's image", other),
+            ("a truncated image", truncated),
+        ] {
+            fs::write(&path, &bad).unwrap();
+            let before = compiles();
+            assert_eq!(resolve(&cache, &root, &digest).unwrap(), path, "{what}");
+            assert_eq!(compiles(), before + 1, "{what} was not compiled again");
+            assert_eq!(fs::read(&path).unwrap(), good, "{what} was not replaced");
+            assert!(check_sla_stream(&fs::read(&path).unwrap(), &digest).is_ok());
+        }
+    }
+
+    /// A cache directory that cannot be written still yields the pinned
+    /// image, from the per-process fallback, with the same register map as
+    /// one from a writable cache.
+    #[test]
+    fn an_unwritable_cache_still_yields_the_pinned_image_and_its_register_map() {
+        let (dir, root, digest) = root_with_6502();
+        // A regular file where the cache directory should be: no directory
+        // can be created under it, whatever the user's permissions.
+        let blocker = dir.path().join("not-a-directory");
+        fs::write(&blocker, b"").unwrap();
+        let unwritable = blocker.join("cache");
+        let from_fallback = resolve(&unwritable, &root, &digest).expect("lifts without a cache");
+        assert!(
+            from_fallback.starts_with(unwritable_cache_fallback_root()),
+            "{}",
+            from_fallback.display()
+        );
+        let from_cache = resolve(&dir.path().join("cache"), &root, &digest).unwrap();
+        let (a, b) = (
+            fs::read(&from_fallback).unwrap(),
+            fs::read(&from_cache).unwrap(),
+        );
+        assert_eq!(a, b);
+        let registers = |path: &Path, bytes: &[u8]| {
+            sla::load_construct_templates_from_sla_bytes(path, bytes)
+                .unwrap()
+                .register_map
+                .into_iter()
+                .map(|(name, v)| (name, (v.space.index, v.offset, v.size)))
+                .collect::<BTreeMap<_, _>>()
+        };
+        let map = registers(&from_fallback, &a);
+        assert!(!map.is_empty());
+        assert_eq!(map, registers(&from_cache, &b));
+        let _ = fs::remove_dir_all(unwritable_cache_fallback_root());
     }
 
     #[test]
