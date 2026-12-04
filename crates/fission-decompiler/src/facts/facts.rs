@@ -4,9 +4,9 @@ use crate::pipeline::rust_sleigh::decode_rust_sleigh_pcode_with_completion;
 use crate::{
     CallEdgeKind, CallEffectSummarySource, CallTargetProvenance, CallTargetRef,
     NirCallEffectSummary, NirCallParamRule, NirCallPointerPointee, NirCallPrototypeSummary,
-    NirFunctionHints, NirFunctionType, NirPointerTypeAlias, NirRenderOptions, NirStackOffsetBase,
-    NirStructFieldHint, NirStructTypeHint, NirType, NirTypeContext, PcodeFunction, PcodeOpcode,
-    RegisterNamer, infer_entry_register_param_arity,
+    NirCalleeStackFrame, NirFunctionHints, NirFunctionType, NirPointerTypeAlias, NirRenderOptions,
+    NirStackOffsetBase, NirStructFieldHint, NirStructTypeHint, NirType, NirTypeContext,
+    PcodeFunction, PcodeOpcode, RegisterNamer, infer_entry_register_param_arity,
 };
 use fission_analysis_db::SymbolKind;
 
@@ -290,6 +290,7 @@ pub(crate) fn build_nir_type_context(
         ambiguous_call_targets: resolved_index.ambiguous_call_targets,
         call_effect_summaries: build_nir_call_effect_summaries(&all_target_refs, binary),
         callee_argument_register_writes: HashMap::new(),
+        callee_stack_frames: HashMap::new(),
         call_prototype_summaries,
         call_result_is_source_value: build_nir_call_result_facts(&all_target_refs),
         call_param_rules: call_param_rules_for_binary(binary, &all_target_refs)
@@ -1292,9 +1293,17 @@ pub(crate) fn refine_nir_type_context_with_callee_effect_summaries(
         if matches!(target_ref.provenance, CallTargetProvenance::Import) {
             continue;
         }
-        let Some((effect_summary, prototype_summary)) =
+        let Some(facts) =
             build_preview_callee_summaries(binary, target_addr, &target_ref.symbol, type_context)
         else {
+            continue;
+        };
+        if facts.stack_frame != NirCalleeStackFrame::default() {
+            type_context
+                .callee_stack_frames
+                .insert(target_addr, facts.stack_frame);
+        }
+        let Some((effect_summary, prototype_summary)) = facts.summaries else {
             continue;
         };
         if !has_resolved_target_identity
@@ -1366,6 +1375,16 @@ type CalleeSummary = Option<(NirCallEffectSummary, Option<NirCallPrototypeSummar
 struct CachedCalleePcode {
     pcode: Arc<PcodeFunction>,
     complete_decode: bool,
+    /// Read off the decoded body alone, so cached with it rather than with
+    /// the context-keyed summary.
+    stack_frame: NirCalleeStackFrame,
+}
+
+/// What a caller learns from one direct callee's body.
+struct PreviewCalleeFacts {
+    /// `None` when the summary ran out of its work budget.
+    summaries: CalleeSummary,
+    stack_frame: NirCalleeStackFrame,
 }
 
 /// Callee summaries already computed, keyed by what they can actually depend
@@ -1465,12 +1484,27 @@ fn callee_context_key(callee_pcode: &PcodeFunction, type_context: &NirTypeContex
     hasher.finish()
 }
 
+/// The stack facts of a decoded callee body; nothing without the whole body.
+fn callee_stack_frame(
+    binary: &LoadedBinary,
+    pcode: &PcodeFunction,
+    complete_decode: bool,
+) -> NirCalleeStackFrame {
+    if !complete_decode {
+        return NirCalleeStackFrame::default();
+    }
+    let mut options = crate::seed_nir_render_options(binary);
+    apply_spec_overrides(binary, &mut options);
+    let register_namer = RegisterNamer::from_options(&options);
+    crate::summarize_callee_stack_frame(pcode, &register_namer, options.cspec_extrapop)
+}
+
 fn build_preview_callee_summaries(
     binary: &LoadedBinary,
     target_addr: u64,
     target_name: &str,
     type_context: &NirTypeContext,
-) -> Option<(NirCallEffectSummary, Option<NirCallPrototypeSummary>)> {
+) -> Option<PreviewCalleeFacts> {
     let function = binary.function_at_exact(target_addr)?;
     if function.is_import {
         return None;
@@ -1497,9 +1531,11 @@ fn build_preview_callee_summaries(
                 true,
             )
             .ok()?;
+            let stack_frame = callee_stack_frame(binary, &pcode, complete_decode);
             let decoded = CachedCalleePcode {
                 pcode: Arc::new(pcode),
                 complete_decode,
+                stack_frame,
             };
             lock_disposable_pcode_cache().put(pcode_key, decoded.clone());
             decoded
@@ -1545,23 +1581,29 @@ fn build_preview_callee_summaries(
         });
         summary.filter(|_| meter.exhausted().is_none())
     };
-    match CALLEE_SUMMARY_SINGLE_FLIGHT.get_or_try_compute(cache_key, mode, || Ok(build())) {
-        Ok(summary) => summary,
-        Err(err) => {
-            // A panicking owner, a poisoned flight lock, or a cancelled waiter
-            // used to drop the summary silently. Recompute on this thread so a
-            // single failed flight does not degrade every later call site.
-            tracing::warn!(
-                target: "fission::facts",
-                address = format_args!("0x{target_addr:x}"),
-                %err,
-                "callee summary single-flight degraded; recomputing locally"
-            );
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(build))
-                .ok()
-                .flatten()
-        }
-    }
+    let stack_frame = decoded.stack_frame;
+    let summaries =
+        match CALLEE_SUMMARY_SINGLE_FLIGHT.get_or_try_compute(cache_key, mode, || Ok(build())) {
+            Ok(summary) => summary,
+            Err(err) => {
+                // A panicking owner, a poisoned flight lock, or a cancelled waiter
+                // used to drop the summary silently. Recompute on this thread so a
+                // single failed flight does not degrade every later call site.
+                tracing::warn!(
+                    target: "fission::facts",
+                    address = format_args!("0x{target_addr:x}"),
+                    %err,
+                    "callee summary single-flight degraded; recomputing locally"
+                );
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(build))
+                    .ok()
+                    .flatten()
+            }
+        };
+    Some(PreviewCalleeFacts {
+        summaries,
+        stack_frame,
+    })
 }
 
 #[allow(clippy::too_many_arguments)]

@@ -128,7 +128,7 @@ pub use self::tail_wrapper::{
     summarize_direct_tail_wrapper_from_ops, summarize_direct_tail_wrapper_from_pcode,
 };
 pub use crate::render::{PrintProfile, render_contracted_wrapper_summary};
-pub use fission_cspec::infer_entry_register_param_arity;
+pub use fission_cspec::{infer_entry_register_param_arity, summarize_callee_stack_frame};
 pub use fission_midend_normalize::{
     is_known_api_signature, normalize_hir_function, take_normalize_wave_stats,
 };

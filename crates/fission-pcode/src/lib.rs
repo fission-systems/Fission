@@ -38,10 +38,10 @@ pub use midend::{
     CallTargetRef, CallingConvention, FormatFamily, HirExpr, HirFunction, HirStmt,
     IndirectControlClassification, MlilPreviewError, MlilPreviewOptions, NirAdmissionFacts,
     NirBindingOrigin, NirBlock, NirBuildStats, NirCallEffectSummary, NirCallParamRule,
-    NirCallPointerPointee, NirCallPrototypeSummary, NirDecompileOutput, NirFunction,
-    NirFunctionHints, NirFunctionType, NirHintStats, NirPointerTypeAlias, NirRenderOptions,
-    NirStackOffsetBase, NirStructFieldHint, NirStructTypeHint, NirTerminator, NirType,
-    NirTypeContext, NirValueId, PreHirExpr, PreHirFunction, PreHirStmt, PreviewBuildStats,
+    NirCallPointerPointee, NirCallPrototypeSummary, NirCalleeStackFrame, NirDecompileOutput,
+    NirFunction, NirFunctionHints, NirFunctionType, NirHintStats, NirPointerTypeAlias,
+    NirRenderOptions, NirStackOffsetBase, NirStructFieldHint, NirStructTypeHint, NirTerminator,
+    NirType, NirTypeContext, NirValueId, PreHirExpr, PreHirFunction, PreHirStmt, PreviewBuildStats,
     PreviewCallParamRule, PreviewFunctionHints, PreviewHintStats, PreviewTypeContext, PrintProfile,
     ProcedureSummary, RecoveryMode, RegisterNamer, StackSlotId, StructuringBudgetClass,
     StructuringEngineKind, StructuringFailureKind, StructuringOutcome, StructuringReasonFamily,
@@ -51,7 +51,7 @@ pub use midend::{
     render_mlil_preview_with_binary_and_context, render_mlil_preview_with_context, render_nir,
     render_nir_with_binary_and_context, render_nir_with_binary_and_context_output,
     render_nir_with_context, render_nir_with_context_output, seed_nir_render_options,
-    structuring_cfg_edges, structuring_outcome_for_signature,
+    structuring_cfg_edges, structuring_outcome_for_signature, summarize_callee_stack_frame,
     summarize_direct_tail_wrapper_from_ops, summarize_direct_tail_wrapper_from_pcode,
 };
 pub use pcode::optimizer::{PcodeOptimizer, PcodeOptimizerConfig};
