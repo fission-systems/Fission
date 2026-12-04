@@ -523,17 +523,16 @@ without anyone being able to see it.
 
 | Asset | How it is published | Who uses it |
 |-------|---------------------|-------------|
-| **Inside platform archives** (`fission-<target>.tar.gz` / `.zip`) | `cd.yml` copies a verified `utils/` into each archive as `share/fission/`, beside `bin/fission_cli` | Homebrew, `install.sh`, anyone unpacking a release |
-| **`fission-resources.tar.gz`** | The same `share/fission/` contents on their own | `cargo install` users, who unpack it into `~/.cargo/share/fission` |
+| **Compiled into `fission_cli`** | `crates/fission-resources/data/` (Ghidra data, patterns, typeinfo, ordinals, DIE) and the SLEIGH spec source, each with checked digests; platform archives hold only the binary and its licence files (ADR 0022) | Every channel; no `share/fission`, no separate resource bundle |
 | **The `utils/` tree itself** | Committed; changed like any other source | CI — [`.github/actions/setup-utils`](https://github.com/fission-systems/Fission/tree/main/.github/actions/setup-utils) verifies the checkout rather than downloading anything |
 
 Rules:
 
-1. Platform packages **fail the release** if `utils/ghidra-data` is missing. The SLEIGH spec source is compiled into the binary from `crates/fission-sleigh/specs` (ADR 0022), whose build fails with fewer than 100 `.slaspec`.
-2. `utils/` reaches consumers through the clone, the platform archive, or `fission-resources.tar.gz`; all three are cut from the same tagged checkout.
+1. Every candidate archive must run alone: `cd.yml` copies its binary into an empty directory with a fresh HOME and requires the same `decomp` output as a run from the checkout, and that a copy with one embedded file removed is refused ([`smoke_single_binary.sh`](https://github.com/fission-systems/Fission/blob/main/scripts/release/smoke_single_binary.sh); `ci.yml` runs it on resource changes). The SLEIGH spec source is compiled into the binary from `crates/fission-sleigh/specs` (ADR 0022), whose build fails with fewer than 100 `.slaspec`.
+2. `utils/` reaches consumers only through the clone; what a release needs is compiled in from the same tagged checkout.
 3. Regenerate packed artifacts (`.fpk`) with the scripts in [`scripts/`](https://github.com/fission-systems/Fission/tree/main/scripts) and commit them; there is no separate publish step for CI to pick them up.
-4. Every bundle carries `fission-resources.json`: the Fission version, tag and commit it was cut from, and a digest of each directory. A release binary embeds the same tag and commit. The package smokes and the publish job refuse a release whose tag, binary identity (`resources status --json`) and manifests disagree, and the tag must equal the CLI's Cargo version before anything builds ([`check_identity.py`](https://github.com/fission-systems/Fission/blob/main/scripts/release/check_identity.py)).
-5. Every archive is smoke-tested the way a user runs it -- unpacked outside the checkout and invoked from an unrelated directory -- by [`scripts/release/smoke_package.sh`](https://github.com/fission-systems/Fission/blob/main/scripts/release/smoke_package.sh). The v0.2.x archives put `utils/` beside the binary, a place the binary never looks, and only worked from inside a source tree.
+4. A release binary embeds its tag and commit, and with no bundle resolved reports the resource manifest state `embedded`. The package smokes and the publish job refuse a release whose tag and binary identity (`resources status --json`) disagree or that resolves a bundle, and the tag must equal the CLI's Cargo version before anything builds ([`check_identity.py`](https://github.com/fission-systems/Fission/blob/main/scripts/release/check_identity.py)).
+5. Every archive is smoke-tested the way a user runs it -- unpacked outside the checkout and invoked from an unrelated directory -- by [`scripts/release/smoke_package.sh`](https://github.com/fission-systems/Fission/blob/main/scripts/release/smoke_package.sh). The v0.2.x archives put `utils/` beside the binary, a place the binary never looks, and only worked from inside a source tree; v0.3 to v0.7 shipped `share/fission/` beside it, which a copied binary lost.
 
 ## Related files
 

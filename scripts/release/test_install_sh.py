@@ -40,6 +40,8 @@ def _mock_cli_script(
     *,
     fail_pre_health: bool = False,
     fail_post_health: bool = False,
+    embedded: bool = False,
+    embedded_damaged: bool = False,
 ) -> str:
     return f"""#!/usr/bin/env python3
 import json
@@ -50,6 +52,10 @@ from pathlib import Path
 VERSION = {version!r}
 FAIL_PRE = {fail_pre_health!r}
 FAIL_POST = {fail_post_health!r}
+# ADR 0022: the binary carries its resources and reports them as
+# required_resources; a damaged embedded copy reports one missing.
+EMBEDDED = {embedded!r}
+EMBEDDED_DAMAGED = {embedded_damaged!r}
 
 invoked = sys.argv[0]
 resolved_exe = Path(__file__).resolve()
@@ -75,6 +81,19 @@ if sys.argv[1:2] == ["--version"]:
     # not equal the package version (a dry-run candidate is v0.0.0-dryrun), and
     # the installer must still read the package version.
     print(f"fission_cli {{VERSION}} (v0.0.0-dryrun, commit 1.2.3abc)")
+    sys.exit(0)
+
+if sys.argv[1:4] == ["resources", "status", "--json"] and EMBEDDED:
+    print(json.dumps({{
+        "build": {{"version": VERSION, "tag": f"v{{VERSION}}", "sha": None}},
+        "resource_manifest": {{"path": None, "state": "embedded", "version": None}},
+        "required_resources": [
+            {{"name": "sleigh_specs", "path": "cache", "present": True}},
+            {{"name": "ghidra_data", "path": "embedded:ghidra-data", "present": not EMBEDDED_DAMAGED}},
+        ],
+        "resources": {{"signatures_base": None, "bundle_version": None}},
+        "resolved_bundle": None,
+    }}))
     sys.exit(0)
 
 if sys.argv[1:4] == ["resources", "status", "--json"]:
@@ -132,7 +151,12 @@ def build_release_archive(
     fail_pre_health: bool = False,
     fail_post_health: bool = False,
     write_sha256: bool = True,
+    single_binary: bool = False,
+    embedded_damaged: bool = False,
 ) -> Path:
+    """An archive as release builds before ADR 0022 laid it out (bin/ beside
+    share/fission/), or with `single_binary` as they do now: the binary and
+    its paperwork, no share/."""
     missing = missing_dirs or set()
     archive_path = dest_dir / (filename or f"fission-{version}.tar.gz")
     with tempfile.TemporaryDirectory() as stage_tmp:
@@ -140,7 +164,8 @@ def build_release_archive(
         pkg_root = Path(stage_tmp) / root_name
         (pkg_root / "bin").mkdir(parents=True, exist_ok=True)
         share = pkg_root / "share" / "fission"
-        share.mkdir(parents=True, exist_ok=True)
+        if not single_binary:
+            share.mkdir(parents=True, exist_ok=True)
 
         cli_path = pkg_root / "bin" / "fission_cli"
         cli_path.write_text(
@@ -148,10 +173,17 @@ def build_release_archive(
                 version,
                 fail_pre_health=fail_pre_health,
                 fail_post_health=fail_post_health,
+                embedded=single_binary,
+                embedded_damaged=embedded_damaged,
             ),
             encoding="utf-8",
         )
         cli_path.chmod(0o755)
+
+        if single_binary:
+            for name in ("LICENSE", "NOTICE", "README.md", "THIRD_PARTY.md", "resources.lock"):
+                (pkg_root / name).write_text(f"{name}\n", encoding="utf-8")
+            missing = set(RESOURCE_DIRS) | set(extra_dirs)
 
         present_dirs = [d for d in (*RESOURCE_DIRS, *extra_dirs) if d not in missing]
         for d in present_dirs:
@@ -160,7 +192,7 @@ def build_release_archive(
             (d_path / "version.txt").write_text(f"{version}\n", encoding="utf-8")
             (d_path / f"{d}.dat").write_text(f"{d}-{version}\n", encoding="utf-8")
 
-        if include_manifest and not missing:
+        if include_manifest and not missing and not single_binary:
             man_ver = manifest_version or version
             manifest = {
                 "schema": 1,
@@ -312,6 +344,72 @@ class InstallShTests(unittest.TestCase):
         self.assert_active_pair("0.3.0")
         for d in legacy:
             self.assertTrue((share / d / "version.txt").is_file(), d)
+
+    def assert_single_binary_active(self, expected_version: str) -> None:
+        status = self.query_cli_status()
+        self.assertEqual(status["build"]["version"], expected_version)
+        self.assertEqual(status["resource_manifest"]["state"], "embedded")
+        share = self.prefix / "share" / "fission"
+        self.assertFalse(share.exists() or share.is_symlink(), "a single-binary release left share/fission")
+
+    def test_single_binary_release_installs_without_share(self) -> None:
+        # ADR 0022: the archive is the binary and its paperwork.
+        v8 = build_release_archive(self.fixtures, "0.8.0", single_binary=True)
+        self.run_install("--archive", str(v8), "--require-checksum")
+        self.assert_single_binary_active("0.8.0")
+        self.assertFalse((self.prefix / "share").exists(), "an empty share/ was created")
+        gen = (self.prefix / "lib" / "fission" / "current").resolve()
+        self.assertTrue((gen / "bin" / "fission_cli").is_file())
+        self.assertFalse((gen / "share").exists())
+
+    def test_upgrade_from_a_bundle_release_retires_share_and_rollback_restores_it(self) -> None:
+        legacy = ("signatures", "sleigh-specs")
+        old = build_release_archive(self.fixtures, "0.7.0", extra_dirs=legacy)
+        new = build_release_archive(self.fixtures, "0.8.0", single_binary=True)
+        share = self.prefix / "share" / "fission"
+
+        self.run_install("--archive", str(old))
+        self.assert_active_pair("0.7.0")
+        self.run_install("--archive", str(new))
+        self.assert_single_binary_active("0.8.0")
+
+        # The previous generation is the bundle release; rolling back brings
+        # its share/fission links back, and rolling forward removes them again.
+        self.run_install("--rollback")
+        self.assert_active_pair("0.7.0")
+        for d in legacy:
+            self.assertTrue((share / d / "version.txt").is_file(), d)
+        self.run_install("--rollback")
+        self.assert_single_binary_active("0.8.0")
+
+    def test_upgrade_keeps_a_users_own_files_in_share(self) -> None:
+        old = build_release_archive(self.fixtures, "0.7.0")
+        new = build_release_archive(self.fixtures, "0.8.0", single_binary=True)
+        share = self.prefix / "share" / "fission"
+        self.run_install("--archive", str(old))
+        (share / "my_custom.fid").write_text("user-signature-data\n", encoding="utf-8")
+
+        self.run_install("--archive", str(new))
+        self.assertEqual((share / "my_custom.fid").read_text(encoding="utf-8"), "user-signature-data\n")
+        for item in (*RESOURCE_DIRS, "fission-resources.json"):
+            self.assertFalse((share / item).exists() or (share / item).is_symlink(), item)
+
+    def test_a_binary_missing_an_embedded_resource_is_refused(self) -> None:
+        good = build_release_archive(self.fixtures, "0.8.0", single_binary=True)
+        bad = build_release_archive(
+            self.fixtures, "0.9.0", single_binary=True, embedded_damaged=True
+        )
+        self.run_install("--archive", str(good))
+        res = self.run_install("--archive", str(bad), check=False)
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn("health check", res.stderr)
+        self.assert_single_binary_active("0.8.0")
+
+    def test_single_binary_uninstall_leaves_nothing(self) -> None:
+        v8 = build_release_archive(self.fixtures, "0.8.0", single_binary=True)
+        self.run_install("--archive", str(v8))
+        self.run_install("--uninstall")
+        self.assertFalse(self.prefix.exists() and any(self.prefix.iterdir()), list(self.prefix.rglob("*")) if self.prefix.exists() else [])
 
     def test_downgrade_blocked_by_default_and_allowed_explicitly(self) -> None:
         v3 = build_release_archive(self.fixtures, "0.3.0")

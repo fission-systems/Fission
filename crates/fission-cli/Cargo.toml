@@ -100,9 +100,8 @@ windows-sys = { version = "0.61", optional = true, features = ["Win32_Foundation
 
 # `cargo binstall` downloads the release archive instead of compiling. The
 # archives hold only `fission_cli` (the worker binaries are not shipped), so
-# binstall installs that one. Resources are not a binstall concept: unpack
-# `fission-resources.tar.gz` into `~/.cargo/share/fission`, as for
-# `cargo install` (README, docs/DISTRIBUTION.md).
+# binstall installs that one. It needs nothing else: the resources the default
+# pipeline reads are compiled in (ADR 0022).
 [package.metadata.binstall]
 pkg-url = "{ repo }/releases/download/v{ version }/fission-{ target }{ archive-suffix }"
 bin-dir = "fission-{ target }/bin/{ bin }{ binary-ext }"
