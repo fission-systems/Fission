@@ -2147,3 +2147,98 @@ fn x86_32_push_before_a_stack_reservation_is_not_an_argument() {
     let rendered = render_x86_32_import_caller(&func, &PreviewTypeContext::default());
     assert!(rendered.contains("sub_401100()"), "{rendered}");
 }
+
+/// In a loop: `lea eax, [ebp-8]; push eax; mov eax, [ebp+8]; push eax;
+/// call [two_params]`, with `eax` compared at the loop head and rewritten
+/// between the two pushes. Each pushed value is the one the register held at
+/// its push, not `eax` at the call, and both reach the call.
+///
+/// (Where a pushed register lowers to its bare name -- seen on a real
+/// MSVC binary as `f(eax, eax, 1)` -- recovery stops before that value; this
+/// fixture lowers both to their definitions, so it guards the values.)
+#[test]
+fn x86_32_pushes_in_a_loop_keep_the_value_each_register_had_at_its_push() {
+    let iat = 0x403024;
+    let esp = reg(0x10, 4);
+    let ebp = reg(0x14, 4);
+    let eax = reg(0x0, 4);
+    let flag = reg(0x206, 1);
+    let mut prologue = x86_32_push(0x400ff7, ebp.clone(), 0x41600);
+    prologue.extend(x86_32_ops(
+        0x400ff8,
+        vec![(PcodeOpcode::Copy, Some(ebp.clone()), vec![esp.clone()])],
+    ));
+    prologue.extend(x86_32_ops(
+        0x400ffa,
+        vec![(PcodeOpcode::Copy, Some(eax.clone()), vec![cst(0, 4)])],
+    ));
+    let head = x86_32_ops(
+        0x401000,
+        vec![
+            (
+                PcodeOpcode::IntEqual,
+                Some(flag.clone()),
+                vec![eax.clone(), cst(0x7fff, 4)],
+            ),
+            (PcodeOpcode::CBranch, None, vec![cst(0x401100, 4), flag]),
+        ],
+    );
+    let mut body = x86_32_ops(
+        0x401010,
+        vec![
+            (
+                PcodeOpcode::IntAdd,
+                Some(uniq(0x6600, 4)),
+                vec![ebp.clone(), cst(-8, 4)],
+            ),
+            (PcodeOpcode::Copy, Some(eax.clone()), vec![uniq(0x6600, 4)]),
+        ],
+    );
+    body.extend(x86_32_push(0x401013, eax.clone(), 0x41600));
+    body.extend(x86_32_load_frame(0x401014, eax.clone(), 8));
+    body.extend(x86_32_push(0x401017, eax, 0x41600));
+    body.extend(x86_32_call(0x401018, 6, None, Some(iat)));
+    body.extend(x86_32_ops(
+        0x40101e,
+        vec![(PcodeOpcode::Branch, None, vec![cst(0x401000, 4)])],
+    ));
+    let exit = x86_32_ops(0x401100, vec![(PcodeOpcode::Return, None, vec![cst(0, 4)])]);
+    let mut blocks = vec![
+        (0x400ff7, prologue, vec![1]),
+        (0x401000, head, vec![3, 2]),
+        (0x401010, body, vec![1]),
+        (0x401100, exit, vec![]),
+    ];
+    let mut seq = 0;
+    for (_, ops, _) in &mut blocks {
+        for op in ops.iter_mut() {
+            op.seq_num = seq;
+            seq += 1;
+        }
+    }
+    let func = PcodeFunction {
+        blocks: blocks
+            .into_iter()
+            .enumerate()
+            .map(
+                |(index, (start_address, ops, successors))| PcodeBasicBlock {
+                    index: index as u32,
+                    start_address,
+                    successors,
+                    ops,
+                },
+            )
+            .collect(),
+    };
+    let context = x86_32_import_context(iat, "two_params", 2);
+
+    let rendered = render_x86_32_import_caller(&func, &context);
+    let call = rendered
+        .lines()
+        .find(|line| line.contains("two_params(") && !line.contains("extern"))
+        .unwrap_or_else(|| panic!("no call in:\n{rendered}"));
+    assert!(
+        call.contains("two_params(param_1, iVar0 - 8)"),
+        "{rendered}"
+    );
+}

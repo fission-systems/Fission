@@ -743,7 +743,10 @@ impl<'a> PreviewBuilder<'a> {
         let declared = self.x86_32_declared_stack_arg_stores(block, call_idx);
         if !out.is_empty() {
             if let Some(stores) = declared.filter(|stores| stores.len() > out.len()) {
-                out = self.lower_x86_32_stack_arg_stores(block, &stores)?;
+                let lowered = self.lower_x86_32_stack_arg_stores(block, &stores, call_idx)?;
+                if lowered.len() > out.len() {
+                    out = lowered;
+                }
             }
             self.debug_call_recovery(&format!("x86_32_stack_args={}", out.len()));
             return Ok(out);
@@ -816,7 +819,10 @@ impl<'a> PreviewBuilder<'a> {
             out = self.recover_x86_32_frame_restaged_args_from_block(block, call_idx)?;
         }
         if let Some(stores) = declared.filter(|stores| stores.len() > out.len()) {
-            out = self.lower_x86_32_stack_arg_stores(block, &stores)?;
+            let lowered = self.lower_x86_32_stack_arg_stores(block, &stores, call_idx)?;
+            if lowered.len() > out.len() {
+                out = lowered;
+            }
         }
 
         self.debug_call_recovery(&format!("x86_32_stack_args={}", out.len()));
@@ -961,11 +967,88 @@ impl<'a> PreviewBuilder<'a> {
         )
     }
 
-    /// Lower the stores [`Self::x86_32_declared_stack_arg_stores`] chose.
+    /// The names of the registers the value stored at `store_idx` is read
+    /// from -- directly, or by the instruction that computed it -- that an
+    /// op before `call_idx` writes again.
+    fn x86_32_store_registers_rewritten_before(
+        &self,
+        block: &crate::pcode::PcodeBasicBlock,
+        store_idx: usize,
+        call_idx: usize,
+    ) -> Vec<String> {
+        let Some(store) = block.ops.get(store_idx) else {
+            return Vec::new();
+        };
+        let Some(value) = store.inputs.last() else {
+            return Vec::new();
+        };
+        let instruction = &block.ops[..store_idx];
+        let mut pending = vec![value.clone()];
+        let mut registers = Vec::new();
+        while let Some(vn) = pending.pop() {
+            if is_register_varnode(&vn) {
+                if !self.is_x86_32_esp(&vn) {
+                    registers.push(vn);
+                }
+                continue;
+            }
+            if vn.is_constant {
+                continue;
+            }
+            // Temporaries this instruction computed: follow their inputs.
+            if let Some(def) = instruction
+                .iter()
+                .rev()
+                .take_while(|op| op.address == store.address)
+                .find(|op| op.output.as_ref() == Some(&vn))
+            {
+                pending.extend(
+                    def.inputs
+                        .iter()
+                        .filter(|input| !input.is_constant)
+                        .cloned(),
+                );
+            }
+        }
+        let rewritten = |register: &Varnode| {
+            block
+                .ops
+                .iter()
+                .take(call_idx)
+                .skip(store_idx + 1)
+                .filter_map(|op| op.output.as_ref())
+                .any(|output| {
+                    output.space_id == register.space_id
+                        && output.offset < register.offset + u64::from(register.size)
+                        && register.offset < output.offset + u64::from(output.size)
+                })
+        };
+        registers
+            .iter()
+            .filter(|register| rewritten(register))
+            .filter_map(|register| {
+                self.register_namer()
+                    .hw_name_at(register.offset, register.size)
+            })
+            .collect()
+    }
+
+    /// Lower the stores [`Self::x86_32_declared_stack_arg_stores`] chose,
+    /// as far as their values still read right at the call.
+    ///
+    /// A value is lowered at its store, and a register it reads can come
+    /// out as that register's name. The walk passed over instructions
+    /// between the store and the call, and when one of them rewrites the
+    /// register, the name reads the newer value: `lea eax, [ebp-8]; push
+    /// eax; mov eax, [ebp+8]; mov eax, [eax]; push eax; call f` printed
+    /// `f(eax, eax)` in a loop that keeps `eax` as a variable. The arguments
+    /// stop before such a value; one lowered to the register's definition
+    /// (`&local_8`) reads right and is kept.
     fn lower_x86_32_stack_arg_stores(
         &mut self,
         block: &crate::pcode::PcodeBasicBlock,
         stores: &[usize],
+        call_idx: usize,
     ) -> Result<Vec<PreHirExpr>, MlilPreviewError> {
         let mut out = Vec::with_capacity(stores.len());
         for &op_idx in stores {
@@ -985,6 +1068,12 @@ impl<'a> PreviewBuilder<'a> {
                     this.lower_x86_32_staged_store_value(&rhs)
                 }
             })?;
+            let rewritten = self.x86_32_store_registers_rewritten_before(block, op_idx, call_idx);
+            if rewritten.iter().any(|name| {
+                fission_midend_structuring::guarded_tail_pure::expr_contains_var(&value, name)
+            }) {
+                break;
+            }
             out.push(self.normalize_recovered_call_arg(value));
         }
         self.debug_call_recovery(&format!("x86_32_declared_stack_args={}", out.len()));
