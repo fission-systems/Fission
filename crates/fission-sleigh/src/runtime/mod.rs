@@ -1,4 +1,5 @@
 mod address_state;
+mod constructor_coverage;
 mod decode;
 #[cfg(test)]
 mod decode_depth_tests;
@@ -36,6 +37,9 @@ use crate::compiler::{
     compile_frontend_for_entry_spec, discover_all_entry_specs, CompiledFrontend, EntrySpec,
 };
 pub use crate::packed_context::PackedContextOverride;
+pub use constructor_coverage::{
+    all_constructors, ConstructorKey, ConstructorTracer, DirectedSearch, ROOT_TABLE,
+};
 pub use address_state::{is_low_bit_code_context_field, RuntimeAddressState};
 pub use function::{
     build_cfg_blocks, build_cfg_blocks_from_ops, build_cfg_blocks_with_hints,

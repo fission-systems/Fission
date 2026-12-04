@@ -38,7 +38,30 @@ pub static TARGET: Target = Target {
     repeats,
     mask,
     extra,
+    directed_prefix,
+    directed_len: 16,
 };
+
+/// Bytes before a root-table pattern for the constructor-directed search:
+/// SLEIGH reads operand size, REX and VEX/EVEX fields into context through
+/// prefix constructors, so a constructor that needs one is reached through
+/// its prefix (SDM Vol. 2A, 2.1-2.3 and 2.7).
+fn directed_prefix(next: &mut dyn FnMut() -> u64) -> Vec<u8> {
+    const LEGACY: [u8; 8] = [0x66, 0xF2, 0xF3, 0xF0, 0x67, 0x2E, 0x64, 0x65];
+    let mut b = Vec::new();
+    for _ in 0..next() % 3 {
+        b.push(LEGACY[(next() % 8) as usize]);
+    }
+    match next() % 8 {
+        0..=2 => {}
+        3 | 4 => b.push(0x40 | (next() & 0xF) as u8),
+        5 => b.extend_from_slice(&[0xC5, next() as u8]),
+        6 => b.extend_from_slice(&[0xC4, next() as u8, next() as u8]),
+        _ => b.extend_from_slice(&[0x62, next() as u8, next() as u8, next() as u8]),
+    }
+    b
+}
+
 
 const CF: u8 = 1 << 0;
 const PF: u8 = 1 << 1;
@@ -704,6 +727,13 @@ fn random_insn(rng: &mut Rng) -> Vec<u8> {
     b
 }
 
+/// Whether any op reads register bytes in `lo..hi`.
+fn reads_registers(ops: &[fission_pcode_ir::ir::PcodeOp], rs: u64, lo: u64, hi: u64) -> bool {
+    ops.iter().flat_map(|op| &op.inputs).any(|v| {
+        !v.is_constant && v.space_id == rs && v.offset < hi && v.offset + u64::from(v.size) > lo
+    })
+}
+
 /// Instructions that cannot be compared, by mnemonic: they read host state
 /// Fission cannot share (time, identity, randomness, TLS bases, descriptor
 /// tables), change process state the harness depends on (FS/GS bases, TF/AC
@@ -820,9 +850,9 @@ fn skip(bytes: &[u8], lifted: &Lifted, fission: &FissionMachine) -> Option<Strin
     while i < bytes.len() && (0x40..=0x4F).contains(&bytes[i]) {
         i += 1;
     }
+    // VEX and EVEX are compared when they read only XMM0-15 (below): the
+    // harness carries XMM0-15, not YMM/ZMM upper halves or the opmasks.
     match bytes.get(i) {
-        // VEX and EVEX touch YMM/ZMM state the harness does not carry.
-        Some(0xC4 | 0xC5 | 0x62) => return Some("vex/evex".into()),
         Some(0x8F) if bytes.get(i + 1).is_some_and(|m| (m >> 3) & 7 != 0) => {
             return Some("xop".into());
         }
@@ -856,12 +886,24 @@ fn skip(bytes: &[u8], lifted: &Lifted, fission: &FissionMachine) -> Option<Strin
     {
         return Some("segment".into());
     }
-    // Upper YMM/ZMM halves and AVX-512 mask registers.
+    // Upper YMM/ZMM halves of XMM0-15: a read needs state the harness does
+    // not carry; a write is the zeroing VEX.128/EVEX.128 do above the
+    // destination (SDM Vol. 1, 14.1.2), which the CPU does too and nothing
+    // reads back. XMM16-31 and the AVX-512 opmasks K0-K7 (offset 2100) are
+    // not carried at all.
     for n in 0..32u64 {
         let slot = 0x1200 + 64 * n;
-        if touches_registers(&lifted.ops, rs, slot + 16, slot + 64, false) {
+        let hit = if n < 16 {
+            reads_registers(&lifted.ops, rs, slot + 16, slot + 64)
+        } else {
+            touches_registers(&lifted.ops, rs, slot, slot + 64, false)
+        };
+        if hit {
             return Some("ymm/zmm".into());
         }
+    }
+    if touches_registers(&lifted.ops, rs, 2100, 2100 + 8 * 8, false) {
+        return Some("opmask".into());
     }
     // Control, debug, bound and shadow-stack registers.
     if touches_registers(&lifted.ops, rs, 0x300, 0x800, false) {

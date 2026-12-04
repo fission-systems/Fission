@@ -44,7 +44,16 @@ pub static TARGET: Target = Target {
     repeats,
     mask,
     extra,
+    directed_prefix,
+    directed_len: 4,
 };
+
+/// Bytes before a root-table pattern for the constructor-directed search:
+/// AArch64 has no prefixes.
+fn directed_prefix(_next: &mut dyn FnMut() -> u64) -> Vec<u8> {
+    Vec::new()
+}
+
 
 const SP: usize = 31;
 const X1: usize = 1;

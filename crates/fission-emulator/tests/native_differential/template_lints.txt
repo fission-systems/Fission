@@ -1,0 +1,12 @@
+# Known violators of the template lints (lints.rs): SLEIGH lifts that break an
+# invariant the architecture manual states for every constructor.
+#
+# One line per instruction: <isa> <lint> <MNEMONIC> #<issue> <reason>
+#   isa       x86_64 | aarch64
+#   lint      zero-extend | flags | float-to-int
+#   MNEMONIC  as Fission's disassembler prints it, upper case, without a
+#             LOCK/REP prefix word; a trailing `*` covers a family
+#   issue     the GitHub issue tracking the fix
+#
+# The test fails on a violation not listed here and on an entry that no
+# longer occurs.

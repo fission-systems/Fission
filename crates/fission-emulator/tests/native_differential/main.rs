@@ -47,7 +47,10 @@
     all(any(target_os = "linux", target_os = "macos"), target_arch = "aarch64")
 ))]
 
+mod coverage;
+mod directed;
 mod fission;
+mod lints;
 mod model;
 mod rng;
 mod target_aarch64;
@@ -80,10 +83,16 @@ pub struct Target {
     pub repeats: fn(&[u8], &Lifted) -> bool,
     pub mask: fn(&[u8], &Lifted, &CpuState) -> Mask,
     pub extra: fn() -> Vec<(&'static str, u64)>,
+    /// Bytes before a root-table pattern in the constructor-directed search.
+    pub directed_prefix: fn(&mut dyn FnMut() -> u64) -> Vec<u8>,
+    /// Bytes per directed-search candidate.
+    pub directed_len: usize,
 }
 
 const DEFAULT_SEED: u64 = 0x5EED_F155_10A0_0001;
 const DEFAULT_STATES: u64 = 24;
+/// States per constructor-directed encoding (`directed.rs`).
+const DEFAULT_DIRECTED_STATES: u64 = 4;
 const DEFAULT_RANDOM: u64 = 3000;
 
 fn env_u64(name: &str, default: u64) -> u64 {
@@ -132,6 +141,10 @@ struct Stats {
     random_mnemonics: BTreeSet<String>,
     /// Mnemonic -> divergences.
     divergences: BTreeMap<String, Vec<Divergence>>,
+    /// SLEIGH constructors the cases selected.
+    coverage: coverage::Coverage,
+    /// Constructor-directed cases run.
+    directed_cases: u64,
 }
 
 /// The native side maps fixed addresses and installs process-wide signal
@@ -145,6 +158,7 @@ struct Harness<'a> {
     insn_pc: u64,
     extra: Vec<(&'static str, u64)>,
     seed: u64,
+    tracer: fission_sleigh::runtime::ConstructorTracer,
     // Last, so it is released after the native runner has been dropped.
     _exclusive: std::sync::MutexGuard<'static, ()>,
 }
@@ -161,10 +175,13 @@ impl<'a> Harness<'a> {
             native.code_addr,
             native::REGION_LEN,
         );
+        let tracer =
+            fission_sleigh::runtime::ConstructorTracer::new(&fission.emu.sleigh).expect("tracer");
         Self {
             target,
             fission,
             native,
+            tracer,
             insn_pc,
             extra: (target.extra)(),
             seed,
@@ -235,6 +252,9 @@ impl<'a> Harness<'a> {
                 }
             }
             note(stats, &format!("skipped: {reason}"));
+            stats
+                .coverage
+                .record_skipped(self.constructors(bytes), &reason);
             *stats.skipped.entry(reason).or_default() += 1;
             return;
         }
@@ -286,6 +306,7 @@ impl<'a> Harness<'a> {
                     stats.curated_compared.insert(name.clone());
                 }
                 stats.compared += 1;
+                stats.coverage.record_compared(self.constructors(bytes));
                 stats.compared_mnemonics.insert(mn.clone());
                 if curated {
                     stats.curated_mnemonics.insert(mn.clone());
@@ -350,6 +371,14 @@ impl<'a> Harness<'a> {
                 e.0 += 1;
             }
         }
+    }
+
+    /// The SLEIGH constructors the decode of `bytes` selects.
+    fn constructors(&self, bytes: &[u8]) -> Vec<fission_sleigh::runtime::ConstructorKey> {
+        self.tracer
+            .trace(bytes, self.insn_pc)
+            .map(|(t, _)| t.into_iter().map(|(key, _)| key).collect())
+            .unwrap_or_default()
     }
 
     fn reproducer(&self, mnemonic: &str, d: &Divergence) -> String {
@@ -659,10 +688,22 @@ fn host_target() -> Option<&'static Target> {
     }
 }
 
+fn parse_hex(s: &str) -> Option<Vec<u8>> {
+    if s.len() % 2 != 0 {
+        return None;
+    }
+    (0..s.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(s.get(i..i + 2)?, 16).ok())
+        .collect()
+}
+
+#[allow(clippy::too_many_arguments)]
 fn run_all<'a>(
     target: &'a Target,
     seed: u64,
     states: u64,
+    directed_states: u64,
     random: u64,
     only: Option<&str>,
     exact: Option<&str>,
@@ -693,6 +734,14 @@ fn run_all<'a>(
                 let input = (target.state)(&mut rng, Some(&c.name));
                 h.run_case(&mut stats, case_id, &c.bytes, &input, true, None);
             }
+        } else if let Some(bytes) = case_id
+            .strip_prefix("k:")
+            .and_then(|c| c.rsplit_once('#'))
+            .filter(|(_, k)| k.parse::<u64>().is_ok())
+            .and_then(|(hex, _)| parse_hex(hex))
+        {
+            let input = (target.state)(&mut rng, None);
+            h.run_case(&mut stats, case_id, &bytes, &input, false, None);
         }
         std::panic::set_hook(hook);
         return (stats, h);
@@ -706,6 +755,20 @@ fn run_all<'a>(
             let mut rng = Rng::for_case(seed, &format!("{isa}:{case_id}"), 0);
             let input = (target.state)(&mut rng, Some(&c.name));
             h.run_case(&mut stats, &case_id, &c.bytes, &input, true, None);
+        }
+    }
+    if directed_states > 0 {
+        for bytes in directed::comparable(target, &h.fission) {
+            for k in 0..directed_states {
+                let case_id = format!("k:{}#{k}", hex(&bytes));
+                if only.is_some_and(|o| !case_id.contains(o)) {
+                    continue;
+                }
+                let mut rng = Rng::for_case(seed, &format!("{isa}:{case_id}"), 0);
+                let input = (target.state)(&mut rng, None);
+                stats.directed_cases += 1;
+                h.run_case(&mut stats, &case_id, &bytes, &input, false, None);
+            }
         }
     }
     for i in 0..random {
@@ -730,6 +793,7 @@ fn native_differential() {
     };
     let seed = env_u64("FISSION_NATIVE_DIFF_SEED", DEFAULT_SEED);
     let states = env_u64("FISSION_NATIVE_DIFF_STATES", DEFAULT_STATES);
+    let directed_states = env_u64("FISSION_NATIVE_DIFF_DIRECTED_STATES", DEFAULT_DIRECTED_STATES);
     let random = env_u64("FISSION_NATIVE_DIFF_RANDOM", DEFAULT_RANDOM);
     let only = std::env::var("FISSION_NATIVE_DIFF_ONLY").ok();
     let exact = std::env::var("FISSION_NATIVE_DIFF_CASE").ok();
@@ -740,6 +804,7 @@ fn native_differential() {
         target,
         seed,
         states,
+        directed_states,
         random,
         only.as_deref(),
         exact.as_deref(),
@@ -751,7 +816,8 @@ fn native_differential() {
         host_cpu()
     );
     println!(
-        "   curated: {curated_count} instructions x {states} states; random: {random} byte strings; {:.1}s",
+        "   curated: {curated_count} instructions x {states} states; directed: {} cases ({directed_states} states each); random: {random} byte strings; {:.1}s",
+        stats.directed_cases,
         elapsed.as_secs_f64()
     );
     println!(
@@ -772,6 +838,16 @@ fn native_differential() {
         "   curated instructions compared: {} of {curated_count}",
         stats.curated_compared.len()
     );
+    {
+        let report = stats.coverage.report(&h.fission.emu.sleigh, 40);
+        if std::env::var_os("FISSION_NATIVE_DIFF_COVERAGE").is_some() {
+            for line in report.lines() {
+                println!("   {line}");
+            }
+        } else if let Some(first) = report.lines().next() {
+            println!("   SLEIGH {first}");
+        }
+    }
     if !stats.curated_uncompared.is_empty() {
         println!("   curated instructions never compared (the reason last seen):");
         for (name, why) in &stats.curated_uncompared {
