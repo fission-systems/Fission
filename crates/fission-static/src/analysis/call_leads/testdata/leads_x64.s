@@ -73,31 +73,42 @@ main:
   call env_cmd
   pop rax
   ret
+# Code no function entry names: reached only through a table in a real
+# binary. Its call must not be credited to `main`.
+orphan:
+  mov edi, 0x23014
+  call system
+  ret
 .p2align 6, 0xcc
 loop_cmd:
   push rbx
+  push rbp
   push r12
-  push rax
+  sub rsp, 0x40
   mov rbx, rdi
   mov r12d, 0x23014
-  xor ecx, ecx
+  xor ebp, ebp
 .Lx_loop:
-  test ecx, 1
+  test ebp, 1
   jz .Lx_even
   add rbx, 1
   jmp .Lx_next
 .Lx_even:
   add rbx, 2
+  call get_version
 .Lx_next:
-  inc ecx
-  cmp ecx, 10
+  inc ebp
+  cmp ebp, 10
   jne .Lx_loop
   mov rdi, rbx
   call system
   mov edi, r12d
   call system
-  pop rax
+  mov rdi, rsp
+  call system
+  add rsp, 0x40
   pop r12
+  pop rbp
   pop rbx
   ret
 .p2align 8, 0xcc

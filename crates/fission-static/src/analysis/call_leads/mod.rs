@@ -223,7 +223,7 @@ fn analyze_call_leads_on_current_thread(
 
     // Sink and source call sites: (call site, target) once each.
     let mut sink_sites: BTreeSet<(u64, u64, u64, CallKind)> = BTreeSet::new();
-    let mut source_callers: BTreeMap<u64, BTreeSet<String>> = BTreeMap::new();
+    let mut source_sites: BTreeMap<u64, BTreeSet<(u64, String)>> = BTreeMap::new();
     for record in &index.refs {
         let kind = match record.kind {
             XrefKind::Call => CallKind::Call,
@@ -257,10 +257,10 @@ fn analyze_call_leads_on_current_thread(
             continue;
         };
         if is_source {
-            source_callers
+            source_sites
                 .entry(owner)
                 .or_default()
-                .insert(name.clone());
+                .insert((site, name.clone()));
         }
         if is_sink {
             sink_sites.insert((site, target, owner, kind));
@@ -276,8 +276,10 @@ fn analyze_call_leads_on_current_thread(
         let Some(spec) = query.sinks.iter().find(|spec| &spec.name == name) else {
             continue;
         };
-        sink_callers.entry(owner).or_default().insert(name.clone());
         let report = engine.analyze_site(spec, site, target, owner, kind);
+        if report.function.is_some() {
+            sink_callers.entry(owner).or_default().insert(name.clone());
+        }
         engine.coverage.sink_sites += 1;
         if report.source_reached {
             engine.coverage.sites_with_source += 1;
@@ -287,6 +289,18 @@ fn analyze_call_leads_on_current_thread(
         }
         sites.push(report);
     }
+
+    // A source call outside every discovered function is not credited to
+    // the preceding entry either (same rule as sink sites).
+    let mut credited_sources: BTreeMap<u64, BTreeSet<String>> = BTreeMap::new();
+    for (owner, sites) in source_sites {
+        for (site, name) in sites {
+            if engine.transfer_at(owner, site).is_ok() {
+                credited_sources.entry(owner).or_default().insert(name);
+            }
+        }
+    }
+    let source_callers = credited_sources;
 
     let internal: FxHashSet<u64> = owners
         .iter()
@@ -502,10 +516,22 @@ impl Engine<'_> {
             return Err(UnknownReason::LiftIncomplete);
         }
         let state = self.functions[&function].as_ref().expect("lifted");
-        state
-            .lifted
-            .transfer_at(site)
-            .ok_or(UnknownReason::CallNotLifted)
+        if let Some(call) = state.lifted.transfer_at(site) {
+            return Ok(call);
+        }
+        // Attribution came from "nearest preceding entry". Inside a known
+        // extent the lift merely missed the call; otherwise the call belongs
+        // to a function discovery never found, and naming the preceding
+        // entry as its owner would be a false fact.
+        let inside_known_extent = self
+            .binary
+            .function_at_exact(function)
+            .is_some_and(|info| info.size > 0 && site < function.saturating_add(info.size));
+        Err(if inside_known_extent {
+            UnknownReason::CallNotLifted
+        } else {
+            UnknownReason::OutsideDiscoveredFunction
+        })
     }
 
     fn argument(&mut self, function: u64, call: &CallOp, slot: usize) -> SymSet {
@@ -608,7 +634,7 @@ impl Engine<'_> {
                 ..self.origin(inner)
             },
             Sym::Unknown(reason) => plain(OriginKind::Unknown { reason: *reason }),
-            Sym::Cycle(_) => plain(OriginKind::Unknown {
+            Sym::Cycle { .. } => plain(OriginKind::Unknown {
                 reason: UnknownReason::LoopCarried,
             }),
         }
@@ -667,7 +693,7 @@ impl Engine<'_> {
             sink: spec.name.clone(),
             sink_address: target,
             call_site: site,
-            function: self.function_ref(owner),
+            function: Some(self.function_ref(owner)),
             call_kind,
             unanalyzed: None,
             arguments: Vec::new(),
@@ -678,6 +704,10 @@ impl Engine<'_> {
         let call = match self.transfer_at(owner, site) {
             Ok(call) => call,
             Err(reason) => {
+                if reason == UnknownReason::OutsideDiscoveredFunction {
+                    report.function = None;
+                    self.coverage.sites_without_function += 1;
+                }
                 report.unanalyzed = Some(reason);
                 return report;
             }
@@ -792,7 +822,7 @@ impl Engine<'_> {
             }
             Sym::Adjusted(inner) => self.expand(at, *inner, depth, walk),
             Sym::Unknown(reason) => walk.end(FlowEnd::Unknown { reason }),
-            Sym::Cycle(_) => walk.end(FlowEnd::Unknown {
+            Sym::Cycle { .. } => walk.end(FlowEnd::Unknown {
                 reason: UnknownReason::LoopCarried,
             }),
         }

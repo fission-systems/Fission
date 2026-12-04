@@ -70,9 +70,18 @@ main:
   bl unrelated
   bl env_cmd
   pop {r4, pc}
+@ Code no function entry names: reached only through a table in a real
+@ binary. Its call must not be credited to `main`.
+orphan:
+  push {r4, lr}
+  movw r0, #0x3014
+  movt r0, #0x2
+  bl system
+  pop {r4, pc}
 .p2align 6
 loop_cmd:
   push {r4, r5, r6, lr}
+  sub sp, sp, #0x40
   mov r4, r0
   movw r5, #0x3014
   movt r5, #0x2
@@ -84,6 +93,7 @@ loop_cmd:
   b .La_next
 .La_even:
   add r4, r4, #2
+  bl get_version
 .La_next:
   add r6, r6, #1
   cmp r6, #10
@@ -92,6 +102,9 @@ loop_cmd:
   bl system
   mov r0, r5
   bl system
+  mov r0, sp
+  bl system
+  add sp, sp, #0x40
   pop {r4, r5, r6, pc}
 .p2align 8
 system: bx lr

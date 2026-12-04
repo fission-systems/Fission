@@ -44,8 +44,13 @@ pub(crate) enum Sym {
     Memory(Box<Sym>),
     Adjusted(Box<Sym>),
     Unknown(UnknownReason),
-    /// Internal: "the value of the in-progress query with this id".
-    Cycle(u32),
+    /// Internal: "the value of the in-progress query `id`, plus `add`".
+    /// Closing the cycle with `add == 0` means the loop leaves the value
+    /// unchanged; any other displacement is a loop-carried update.
+    Cycle {
+        id: u32,
+        add: i64,
+    },
 }
 
 pub(crate) type SymSet = Vec<Sym>;
@@ -96,7 +101,10 @@ fn add_const(sym: Sym, delta: i64, size: u32) -> Sym {
             callee,
             add: add.wrapping_add(delta),
         },
-        Sym::Cycle(_) => Sym::Unknown(UnknownReason::LoopCarried),
+        Sym::Cycle { id, add } => Sym::Cycle {
+            id,
+            add: add.wrapping_add(delta),
+        },
         Sym::Unknown(reason) => Sym::Unknown(reason),
         adjusted @ Sym::Adjusted(_) => adjusted,
         other => Sym::Adjusted(Box::new(other)),
@@ -106,7 +114,7 @@ fn add_const(sym: Sym, delta: i64, size: u32) -> Sym {
 /// The value after non-constant arithmetic on `sym`.
 fn adjusted(sym: Sym) -> Sym {
     match sym {
-        Sym::Cycle(_) => Sym::Unknown(UnknownReason::LoopCarried),
+        Sym::Cycle { .. } => Sym::Unknown(UnknownReason::LoopCarried),
         Sym::Unknown(reason) => Sym::Unknown(reason),
         // A constant combined with an unknown value is not an address any
         // more; it carries no origin worth following.
@@ -485,7 +493,10 @@ impl Evaluator {
         depth: u32,
     ) -> SymSet {
         if let Some(position) = self.active.iter().position(|&key| key == (block, loc)) {
-            return single(Sym::Cycle(position as u32));
+            return single(Sym::Cycle {
+                id: position as u32,
+                add: 0,
+            });
         }
         if let Some((cached, deps)) = self.entry_memo.get(&(block, loc)) {
             if deps
@@ -520,7 +531,14 @@ impl Evaluator {
             }
         }
         self.active.pop();
-        out.retain(|value| *value != Sym::Cycle(id));
+        // Back to this query unchanged: no new alternative. Back displaced:
+        // the loop updates the value.
+        out.retain(|value| *value != Sym::Cycle { id, add: 0 });
+        for value in &mut out {
+            if matches!(value, Sym::Cycle { id: cycle, .. } if *cycle == id) {
+                *value = Sym::Unknown(UnknownReason::LoopCarried);
+            }
+        }
         let result = if out.is_empty() {
             unknown(UnknownReason::LoopCarried)
         } else {
@@ -616,7 +634,7 @@ impl Evaluator {
                             },
                             depth + 1,
                         )),
-                        Sym::Cycle(_) => out.push(Sym::Unknown(UnknownReason::LoopCarried)),
+                        Sym::Cycle { .. } => out.push(Sym::Unknown(UnknownReason::LoopCarried)),
                         Sym::Unknown(reason) => out.push(Sym::Unknown(reason)),
                         other => out.push(Sym::Memory(Box::new(other))),
                     }
@@ -760,7 +778,7 @@ fn truncate(value: Sym, size: u32) -> Sym {
 
 fn contains_cycle(sym: &Sym) -> bool {
     match sym {
-        Sym::Cycle(_) => true,
+        Sym::Cycle { .. } => true,
         Sym::Memory(inner) | Sym::Adjusted(inner) => contains_cycle(inner),
         _ => false,
     }
@@ -768,7 +786,7 @@ fn contains_cycle(sym: &Sym) -> bool {
 
 fn collect_cycles(sym: &Sym, out: &mut Vec<u32>) {
     match sym {
-        Sym::Cycle(id) => out.push(*id),
+        Sym::Cycle { id, .. } => out.push(*id),
         Sym::Memory(inner) | Sym::Adjusted(inner) => collect_cycles(inner, out),
         _ => {}
     }

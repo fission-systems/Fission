@@ -9,9 +9,14 @@
 //! - `const_fmt(x)`: `sprintf(buf, "%d", x)`                 (negative control)
 //! - `unrelated()`: `system(get_version())`                   (negative control)
 //! - `env_cmd()`: `system(getenv("CMD"))`
-//! - `loop_cmd(p)`: a loop whose body branches and bumps `p`, then
-//!   `system(p)` (loop-carried) and `system("reboot")` from a register the
-//!   loop never touches (must stay exact)
+//! - `loop_cmd(p)`: a loop whose body branches, bumps `p` and makes a call,
+//!   then `system(p)` (loop-carried), `system("reboot")` from a register the
+//!   loop never touches, and `system(buf)` with a stack buffer -- the stack
+//!   pointer crosses the in-loop call with a net change of zero, so both
+//!   must stay exact
+//! - `orphan`: code after `main`'s return that no function entry names
+//!   (`main`'s extent is unknown, as in a stripped binary); its call must not
+//!   be credited to `main`
 //!
 //! The ARM build loads its format strings from literal pools; the x86 build
 //! uses immediates. Both resolve through the same p-code walk.
@@ -35,6 +40,7 @@ const UNRELATED: u64 = 0x1100;
 const ENV_CMD: u64 = 0x1140;
 const MAIN: u64 = 0x1180;
 const LOOP_CMD: u64 = 0x11c0;
+const STUBS: u64 = 0x1300;
 
 #[derive(Clone, Copy)]
 enum Isa {
@@ -43,11 +49,6 @@ enum Isa {
 }
 
 fn fixture(isa: Isa) -> LoadedBinary {
-    // `loop_cmd` is longer in ARM, which pushes the import stubs up.
-    let (stubs, loop_size) = match isa {
-        Isa::X86_64 => (0x1200, 0x40),
-        Isa::Arm32 => (0x1300, 0x60),
-    };
     let (code, language, compiler, architecture): (&[u8], _, _, _) = match isa {
         Isa::X86_64 => (
             include_bytes!("testdata/leads_x64.bin"),
@@ -112,13 +113,14 @@ fn fixture(isa: Isa) -> LoadedBinary {
             function("const_fmt", CONST_FMT, 0x40, false),
             function("unrelated", UNRELATED, 0x40, false),
             function("env_cmd", ENV_CMD, 0x40, false),
-            function("main", MAIN, 0x40, false),
-            function("loop_cmd", LOOP_CMD, loop_size, false),
-            function("system", stubs, 0x10, true),
-            function("sprintf", stubs + 0x10, 0x10, true),
-            function("recv", stubs + 0x20, 0x10, true),
-            function("get_version", stubs + 0x30, 0x10, true),
-            function("getenv", stubs + 0x40, 0x10, true),
+            // Unknown extent, like a stripped binary's discovered entries.
+            function("main", MAIN, 0, false),
+            function("loop_cmd", LOOP_CMD, 0x80, false),
+            function("system", STUBS, 0x10, true),
+            function("sprintf", STUBS + 0x10, 0x10, true),
+            function("recv", STUBS + 0x20, 0x10, true),
+            function("get_version", STUBS + 0x30, 0x10, true),
+            function("getenv", STUBS + 0x40, 0x10, true),
         ])
         .build()
         .expect("fixture binary")
@@ -132,7 +134,9 @@ fn site<'a>(report: &'a LeadsReport, function: u64, sink: &str) -> &'a SinkSite 
     report
         .sites
         .iter()
-        .find(|site| site.function.address == function && site.sink == sink)
+        .find(|site| {
+            site.function.as_ref().map(|owner| owner.address) == Some(function) && site.sink == sink
+        })
         .unwrap_or_else(|| panic!("no {sink} site in 0x{function:x}: {:#?}", report.sites))
 }
 
@@ -155,8 +159,13 @@ fn literal(text: &str) -> impl Fn(&OriginKind) -> bool + '_ {
 fn check_fixture(isa: Isa) {
     let report = report(isa, &LeadsQuery::default());
     assert_eq!(report.schema, LEADS_SCHEMA);
-    assert_eq!(report.coverage.sink_sites, 8, "{:#?}", report.sites);
-    assert_eq!(report.coverage.sites_unanalyzed, 0, "{:#?}", report.sites);
+    assert_eq!(report.coverage.sink_sites, 10, "{:#?}", report.sites);
+    assert_eq!(report.coverage.sites_unanalyzed, 1, "{:#?}", report.sites);
+    assert_eq!(
+        report.coverage.sites_without_function, 1,
+        "{:#?}",
+        report.sites
+    );
 
     // recv -> handler's buffer -> run_cmd(param 0) -> sprintf "%s" -> buf -> system.
     let system = site(&report, RUN_CMD, "system");
@@ -266,9 +275,9 @@ fn check_fixture(isa: Isa) {
     let loop_sites: Vec<&SinkSite> = report
         .sites
         .iter()
-        .filter(|site| site.function.address == LOOP_CMD)
+        .filter(|site| site.function.as_ref().map(|owner| owner.address) == Some(LOOP_CMD))
         .collect();
-    assert_eq!(loop_sites.len(), 2, "{loop_sites:#?}");
+    assert_eq!(loop_sites.len(), 3, "{loop_sites:#?}");
     let carried = &argument(loop_sites[0], 0).origins;
     assert!(
         carried.iter().any(|origin| origin.kind
@@ -287,6 +296,32 @@ fn check_fixture(isa: Isa) {
     assert!(
         literal("reboot")(only_kind(argument(loop_sites[1], 0))),
         "{loop_sites:#?}"
+    );
+    // The stack pointer crosses the in-loop call with a net change of zero
+    // (x86: push -8, return +8; ARM: extrapop 0): the buffer stays exact.
+    assert!(
+        matches!(
+            only_kind(argument(loop_sites[2], 0)),
+            OriginKind::FrameAddress { .. }
+        ),
+        "{loop_sites:#?}"
+    );
+
+    // The orphan call is reported, unattributed, never credited to `main`.
+    let orphan_call = match isa {
+        Isa::X86_64 => 0x11a1,
+        Isa::Arm32 => 0x11a8,
+    };
+    let orphan = report
+        .sites
+        .iter()
+        .find(|site| site.call_site == orphan_call)
+        .unwrap_or_else(|| panic!("orphan site: {:#?}", report.sites));
+    assert_eq!(orphan.function, None, "{orphan:#?}");
+    assert_eq!(
+        orphan.unanalyzed,
+        Some(UnknownReason::OutsideDiscoveredFunction),
+        "{orphan:#?}"
     );
 
     assert_eq!(report.coverage.sites_with_source, 3, "{:#?}", report.sites);

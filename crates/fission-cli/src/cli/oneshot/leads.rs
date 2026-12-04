@@ -101,18 +101,23 @@ fn write_text(out: &mut impl Write, report: &LeadsReport, verbose: bool) -> std:
         writeln!(out, "not found in this binary: {}", unmatched.join(", "))?;
     }
     for site in &report.sites {
-        let function = site
-            .function
-            .name
-            .clone()
-            .unwrap_or_else(|| format!("sub_{:x}", site.function.address));
+        let function = match &site.function {
+            Some(function) => format!(
+                "{} (0x{:x})",
+                function
+                    .name
+                    .clone()
+                    .unwrap_or_else(|| format!("sub_{:x}", function.address)),
+                function.address
+            ),
+            None => "no discovered function".to_string(),
+        };
         writeln!(
             out,
-            "\n0x{:x}  {}  in {} (0x{:x}){}{}",
+            "\n0x{:x}  {}  in {}{}{}",
             site.call_site,
             site.sink,
             function,
-            site.function.address,
             if site.source_reached {
                 "  [source reached]"
             } else {

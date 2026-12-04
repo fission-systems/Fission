@@ -66,8 +66,13 @@ pub enum UnknownReason {
     StackSlotUnresolved,
     /// The function could not be lifted completely.
     LiftIncomplete,
-    /// The call instruction was not found in the lifted function.
+    /// The call lies inside its function's known extent, but the lift from
+    /// the entry did not reach it (e.g. behind an unresolved jump table).
     CallNotLifted,
+    /// The call lies past the end of the nearest preceding function (or that
+    /// function's extent is unknown) and its lift does not reach the call:
+    /// the code belongs to a function discovery did not find.
+    OutsideDiscoveredFunction,
     /// The prototype names no stack-argument base, so slot N is unplaceable.
     NoStackArgumentModel,
     /// A `printf`-style format was not a string literal, so its variadic
@@ -330,7 +335,9 @@ pub struct SinkSite {
     pub sink_address: u64,
     #[serde(serialize_with = "hex_u64")]
     pub call_site: u64,
-    pub function: FunctionRef,
+    /// The containing function; `null` when the call is outside every
+    /// discovered function (`unanalyzed: outside_discovered_function`).
+    pub function: Option<FunctionRef>,
     pub call_kind: CallKind,
     /// Set when the containing function could not be analyzed; arguments
     /// and flows are then empty.
@@ -418,7 +425,8 @@ pub struct LeadsCoverage {
     pub sink_sites: usize,
     pub sites_with_source: usize,
     pub sites_unanalyzed: usize,
-    /// Sink call instructions with no discovered containing function.
+    /// Sink call instructions with no discovered containing function,
+    /// including those reported as `outside_discovered_function`.
     pub sites_without_function: usize,
 }
 
