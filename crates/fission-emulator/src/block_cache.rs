@@ -40,6 +40,10 @@ pub(crate) type PcHashMap<K, V> =
     std::collections::HashMap<K, V, std::hash::BuildHasherDefault<PcHasher>>;
 type HashMap<K, V> = PcHashMap<K, V>;
 
+/// A set of guest addresses hashed with [`PcHasher`]: for membership tests
+/// made once per block, where a `BTreeSet` walk showed up in profiles.
+pub type PcHashSet = std::collections::HashSet<u64, std::hash::BuildHasherDefault<PcHasher>>;
+
 /// Guest PC → decoded block, with page → blocks for invalidation.
 #[derive(Default)]
 pub struct BlockCache {

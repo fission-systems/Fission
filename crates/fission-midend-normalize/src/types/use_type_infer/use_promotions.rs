@@ -191,12 +191,21 @@ fn is_unknown_call_result(expr: &PreHirExpr) -> bool {
     }
 }
 
+#[inline]
+fn bump_count(out: &mut HashMap<String, usize>, name: &str) {
+    if let Some(count) = out.get_mut(name) {
+        *count += 1;
+    } else {
+        out.insert(name.to_owned(), 1);
+    }
+}
+
 fn count_var_uses_expr(expr: &PreHirExpr, out: &mut HashMap<String, usize>) {
     match expr {
         PreHirExpr::Var(name)
         | PreHirExpr::AddressOfGlobal(name)
         | PreHirExpr::AddressOfLocal(name) => {
-            *out.entry(name.clone()).or_default() += 1;
+            bump_count(out, name);
         }
         PreHirExpr::Const(_, _) => {}
         PreHirExpr::Cast { expr, .. }
@@ -328,7 +337,7 @@ fn count_store_value_uses_stmt(stmt: &PreHirStmt, out: &mut HashMap<String, usiz
             ..
         } => {
             if let Some(name) = store_value_var_name(rhs) {
-                *out.entry(name.to_owned()).or_default() += 1;
+                bump_count(out, name);
             }
         }
         PreHirStmt::Block(stmts)
@@ -559,7 +568,7 @@ fn collect_wrapping_narrow_return_vars(
                     }
                 }
             }
-            *out.entry(name.clone()).or_default() += 1;
+            bump_count(out, name);
         }
         PreHirExpr::Cast { ty, expr } => {
             let bits = nir_type_bits(ty).unwrap_or(context_bits).min(context_bits);

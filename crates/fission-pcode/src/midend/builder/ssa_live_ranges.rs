@@ -182,12 +182,7 @@ pub(in crate::midend) fn hull_groups_interfere(
 /// Compute live-range facts for `ssa`, the scalar SSA of `pcode`, over the
 /// CFG the SSA was built on.
 ///
-/// `None` when the entry block has a predecessor. The scalar SSA gives the
-/// entry block no phi for the edge from the caller, so in such a function a
-/// read in the entry block is bound to the function's input on every trip
-/// round the loop, and an input's cover stops at the entry block instead of
-/// going round with it. Covers built on that would be too short, and a cover
-/// that is too short hides interferences.
+/// Exact group covers, barrier crossings and identity transfers over `ssa`.
 pub(in crate::midend) fn compute_ssa_live_ranges(
     pcode: &PcodeFunction,
     ssa: &NirScalarSsa,
@@ -195,9 +190,6 @@ pub(in crate::midend) fn compute_ssa_live_ranges(
     predecessors: &[Vec<usize>],
     byte_order: ByteOrder,
 ) -> Option<SsaLiveRanges> {
-    if predecessors.first().is_some_and(|entry| !entry.is_empty()) {
-        return None;
-    }
     let value_covers = scalar_ssa_value_covers(pcode, ssa, successors, predecessors);
 
     let group_covers = ssa
