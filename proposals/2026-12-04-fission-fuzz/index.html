@@ -2075,9 +2075,9 @@ per-execution hot path:</p>
      §12);</li>
 <li>PE behind planted-bug fixtures built from source (done:
      <code>planted_x64.exe</code>, <code>planted_x86_32.exe</code>, §12);</li>
-<li>on PE, a Windows HLE that dispatches faults to SEH handlers, and a
-     <code>CreateFile</code>/<code>ReadFile</code> model that reads <code>--file</code>. Today <code>ReadFile</code>
-     reads standard input whatever the handle;</li>
+<li>on PE, a <code>CreateFile</code>/<code>ReadFile</code> model that reads <code>--file</code> (done:
+     <code>planted_file_x64.exe</code>, <code>tests/pe_file.rs</code>);</li>
+<li>on PE, a Windows HLE that dispatches faults to SEH handlers;</li>
 <li>argv placeholders;</li>
 <li>a harder fixture (a checksum-gated or word-compared magic) to evaluate
      mutation apart from cmp-log;</li>
@@ -2419,6 +2419,14 @@ byte-for-byte. There is no symbol table, so <code>--addr</code> names <code>pars
 <p>The whole-program runs retire 155 (x64) and 176 (x86-32) instructions per
 execution with <code>--feedback none --no-cmplog</code>. Like the AArch64 build, clang
 keeps the <code>checksum</code> call.</p>
+<p><strong>PE file input, MEASURED.</strong> <code>planted_file_x64.exe</code> is <code>planted.c</code> built
+with <code>FISSION_FUZZ_INPUT_FILE</code> set to <code>input.bin</code>: it opens that file with
+<code>CreateFileA</code> and reads it with <code>ReadFile</code>, and the planted store is at the
+same address as in <code>planted_x64.exe</code>. With <code>--file input.bin</code> and the same
+command and seeds it finds the planted store on 20/20 seeds at exec 774,
+the same as <code>planted_x64.exe</code> on <code>--stdin</code>, with no emulator stops.
+<code>tests/pe_file.rs</code> checks that, and that the same budget on stdin or another
+file name finds nothing.</p>
 <p><strong>Word compares and a checksum, MEASURED.</strong> <code>planted.c</code> checks its magic
 one byte at a time, so coverage alone can climb it by havoc (the
 <code>--no-cmplog</code> rows above). <code>gated.c</code> removes that ladder. It builds into
@@ -2543,11 +2551,11 @@ with and without <code>--features fuzz</code>, same tree):</p>
   <code>verify</code> and <code>call</code> remain the tools for decompiler correctness; <code>fuzz</code>
   does not feed them.</li>
 <li>
-<p><strong>Run-time resources.</strong> The fuzzer lifts with the compiled <code>.sla</code> under
-  <code>utils/sleigh-specs/</code>, resolved through <code>PathConfig</code>
-  (<code>--resource-root</code>). It adds no resource paths. Its test fixtures
-  <code>planted_x64.elf</code> (9 KiB), <code>planted_x86_32.elf</code> (8.6 KiB),
-  <code>planted_aarch64.elf</code> (1.4 KiB), <code>planted_x64.exe</code> (2.5 KiB) and
+<p><strong>Run-time resources.</strong> The fuzzer lifts with the <code>.sla</code> compiled from the
+  spec source (<code>crates/fission-sleigh/specs/</code>, embedded in the binary),
+  resolved through <code>PathConfig</code> (<code>--resource-root</code>). It adds no resource
+  paths. Its test fixtures <code>planted_x64.elf</code> (9 KiB), <code>planted_x86_32.elf</code>
+  (8.6 KiB), <code>planted_aarch64.elf</code> (1.4 KiB), <code>planted_x64.exe</code> (2.5 KiB) and
   <code>planted_x86_32.exe</code> (3 KiB), <code>gated_x64.elf</code> (9 KiB) and
   <code>gated_aarch64.elf</code> (1.4 KiB) are checked-in binaries, rebuilt from
   <code>testdata/src/planted.c</code> and <code>gated.c</code> (with <code>sys.h</code>) by <code>build.sh</code>.</p>

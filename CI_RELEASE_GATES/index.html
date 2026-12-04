@@ -2273,7 +2273,7 @@ register, flag, vector register and a 16 KiB scratch buffer.</p>
   case id, bytes, input state and both results, and the command that reruns
   only that case.</li>
 <li><strong>Where.</strong> On pull requests and merge candidates that touch
-  <code>crates/fission-sleigh/</code>, <code>utils/sleigh-specs/</code>,
+  <code>crates/fission-sleigh/</code> (including the spec source in <code>specs/</code>),
   <code>crates/fission-emulator/src/pcode*</code>, <code>interp.rs</code>, <code>block.rs</code>, <code>arch/</code>,
   the float helpers (<code>float_ops.rs</code>, <code>softfloat.rs</code>), or the test itself, the <code>native-diff</code> pre-merge lane runs it on <code>ubuntu-24.04</code>
   (x86-64) and <code>ubuntu-24.04-arm</code> (AArch64): about 10 s of test time after the
@@ -2506,7 +2506,7 @@ environment approval policy in GitHub. Enable immutable releases when the
 draft-to-publish flow has been tested. A workflow change does not modify these
 repository settings.</p>
 <h2 id="resource-bundle-utils-assets">Resource bundle (<code>utils/</code>) assets<a class="headerlink" href="#resource-bundle-utils-assets" title="Permanent link">&para;</a></h2>
-<p>Runtime data lives under <a href="https://github.com/fission-systems/Fission/tree/main/utils"><code>utils/</code></a> (Sleigh specs, signatures, ghidra-data).
+<p>Runtime data lives under <a href="https://github.com/fission-systems/Fission/tree/main/utils"><code>utils/</code></a> (ghidra-data); the SLEIGH spec source and the signature packs are compiled into the binary (ADR 0022).
 It <strong>is</strong> checked into git as of 2026-08-19. Only <code>utils/source/</code> (the inputs the
 packed artifacts are built from) stays ignored. Packing the databases into <code>.fpk</code>
 brought the tree down to a size git can carry, which removed the <code>assets-v*</code> bundle
@@ -2541,7 +2541,7 @@ without anyone being able to see it.</p>
 </table>
 <p>Rules:</p>
 <ol>
-<li>Platform packages <strong>fail the release</strong> if <code>utils/sleigh-specs</code> is missing/incomplete.</li>
+<li>Platform packages <strong>fail the release</strong> if <code>utils/ghidra-data</code> is missing. The SLEIGH spec source is compiled into the binary from <code>crates/fission-sleigh/specs</code> (ADR 0022), whose build fails with fewer than 100 <code>.slaspec</code>.</li>
 <li><code>utils/</code> reaches consumers through the clone, the platform archive, or <code>fission-resources.tar.gz</code>; all three are cut from the same tagged checkout.</li>
 <li>Regenerate packed artifacts (<code>.fpk</code>) with the scripts in <a href="https://github.com/fission-systems/Fission/tree/main/scripts"><code>scripts/</code></a> and commit them; there is no separate publish step for CI to pick them up.</li>
 <li>Every bundle carries <code>fission-resources.json</code>: the Fission version, tag and commit it was cut from, and a digest of each directory. A release binary embeds the same tag and commit. The package smokes and the publish job refuse a release whose tag, binary identity (<code>resources status --json</code>) and manifests disagree, and the tag must equal the CLI's Cargo version before anything builds (<a href="https://github.com/fission-systems/Fission/blob/main/scripts/release/check_identity.py"><code>check_identity.py</code></a>).</li>

@@ -1760,11 +1760,11 @@
 </tr>
 <tr>
 <td><a href="https://github.com/fission-systems/Fission/tree/main/crates/fission-sleigh"><code>crates/fission-sleigh</code></a></td>
-<td>Sleigh decode/lift; CFG skeleton</td>
+<td>Sleigh decode/lift; CFG skeleton. <code>specs/</code> is the SLEIGH spec source, crate <code>fission-sleigh-specs</code>, compiled into the binary (ADR 0022)</td>
 </tr>
 <tr>
 <td><a href="https://github.com/fission-systems/Fission/tree/main/crates/fission-slacomp"><code>crates/fission-slacomp</code></a></td>
-<td>Build-time SLEIGH compiler (<code>.slaspec</code> to <code>.sla</code>, <code>fission_slacomp</code>); its parity test reproduces every checked-in <code>.sla</code> (#1199)</td>
+<td>SLEIGH compiler (<code>.slaspec</code> to <code>.sla</code>, <code>fission_slacomp</code>); builds each language from <code>crates/fission-sleigh/specs</code> on first use, checked against <code>compiled.sha256</code> (#1199)</td>
 </tr>
 </tbody>
 </table>
@@ -1811,7 +1811,7 @@
 </tr>
 <tr>
 <td><a href="https://github.com/fission-systems/Fission/tree/main/utils"><code>utils/</code></a></td>
-<td>Checked-in specs/data (see <a href="https://github.com/fission-systems/Fission/blob/main/utils/MANIFEST.md"><code>utils/MANIFEST.md</code></a>)</td>
+<td>Checked-in data: <code>ghidra-data/</code> (see <a href="https://github.com/fission-systems/Fission/blob/main/utils/MANIFEST.md"><code>utils/MANIFEST.md</code></a>)</td>
 </tr>
 <tr>
 <td><code>vendor/</code> (local)</td>
