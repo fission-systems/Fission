@@ -1255,13 +1255,13 @@ mod tests {
     /// every later run then trusts.
     #[test]
     fn the_opinion_cache_is_used_only_for_the_files_it_was_built_from() {
-        let utils = crate::core::utils::find_workspace_root("FISSION_ROOT")
-            .expect("checkout")
-            .join("utils");
-        let ghidra = utils.join("ghidra-data");
+        let checkout = crate::core::utils::find_workspace_root("FISSION_ROOT").expect("checkout");
+        let ghidra = checkout.join("utils").join("ghidra-data");
         let opinions = collect_files_with_extension(&ghidra, "opinion");
-        let ldefs =
-            collect_files_with_extension(&utils.join("sleigh-specs").join("languages"), "ldefs");
+        let ldefs = collect_files_with_extension(
+            &checkout.join("crates/fission-sleigh/specs/languages"),
+            "ldefs",
+        );
         assert!(!opinions.is_empty() && !ldefs.is_empty());
         let scratch = fission_util::tempdir::tempdir().expect("tempdir");
         let empty = scratch.path().join("no-ghidra-data");
