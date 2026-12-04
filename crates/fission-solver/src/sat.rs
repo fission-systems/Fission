@@ -1,4 +1,4 @@
-use crate::ast::{Sort, SymExpr, SymNodeId};
+use crate::ast::{Sort, SymExpr};
 use crate::cnf::{parse_dimacs_cnf, sha256_hex, to_dimacs_cnf, Clause, Lit};
 use crate::validate::{validate_query_with_nodes, ValidationError};
 use std::collections::HashMap;
@@ -308,7 +308,9 @@ fn check_clause_rup(
     for &lit in lits {
         let var = lit.var() as usize;
         let current = assigns[var];
-        let want_var = if lit.0 > 0 { -1_i8 } else { 1_i8 };
+        // `assigns[v]` is 1 for true and -1 for false; a literal is never 0,
+        // so its sign is its polarity.
+        let want_var = -(lit.0.signum() as i8);
         if current == -want_var {
             for v in trail {
                 assigns[v as usize] = 0;
@@ -331,7 +333,7 @@ fn check_clause_rup(
                 let a = assigns[lit.var() as usize];
                 let lval = if a == 0 {
                     0
-                } else if (lit.0 > 0 && a > 0) || (lit.0 < 0 && a < 0) {
+                } else if a == lit.0.signum() as i8 {
                     1
                 } else {
                     -1
@@ -343,7 +345,8 @@ fn check_clause_rup(
                 if lval == 0 {
                     undef_count += 1;
                     unit_lit = lit;
-                    if undef_count > 1 {
+                    // Two open literals: neither unit nor falsified.
+                    if undef_count == 2 {
                         break;
                     }
                 }
@@ -369,7 +372,7 @@ fn check_clause_rup(
                     });
                 }
                 let var = unit_lit.var() as usize;
-                assigns[var] = if unit_lit.0 > 0 { 1 } else { -1 };
+                assigns[var] = unit_lit.0.signum() as i8;
                 trail.push(unit_lit.var());
                 progressed = true;
             }
@@ -431,11 +434,8 @@ pub enum CertifiedVerdict {
     CertificateCheckFailed { error: ProofCheckError },
 }
 
-fn collect_pure_bv_nodes(
-    expr: &SymExpr,
-    nodes: &mut HashMap<SymNodeId, SymExpr>,
-    unsupported: &mut Vec<String>,
-) {
+/// Why `expr` is outside the pure-bitvector certificate scope, if it is.
+fn collect_pure_bv_unsupported(expr: &SymExpr, unsupported: &mut Vec<String>) {
     expr.visit_preorder(&mut |node| {
         match node.get_sort() {
             Sort::Array { .. } => unsupported.push(format!(
@@ -449,9 +449,6 @@ fn collect_pure_bv_nodes(
             Sort::BitVector(_) => {}
         }
         match node {
-            SymExpr::Var { id, .. } => {
-                nodes.entry(*id).or_insert_with(|| node.clone());
-            }
             SymExpr::ArraySelect { .. } | SymExpr::ArrayStore { .. } => {
                 unsupported
                     .push("array theory operation outside pure-BV certificate scope".to_string());
@@ -487,10 +484,9 @@ pub fn solve_pure_bv_certified(
     assumptions: &[SymExpr],
     config: &CertifiedQueryConfig,
 ) -> CertifiedVerdict {
-    let mut nodes: HashMap<SymNodeId, SymExpr> = HashMap::new();
     let mut unsupported_reasons: Vec<String> = Vec::new();
     for expr in assertions.iter().chain(assumptions.iter()) {
-        collect_pure_bv_nodes(expr, &mut nodes, &mut unsupported_reasons);
+        collect_pure_bv_unsupported(expr, &mut unsupported_reasons);
     }
     if !unsupported_reasons.is_empty() {
         unsupported_reasons.sort();
@@ -500,7 +496,9 @@ pub fn solve_pure_bv_certified(
         };
     }
 
-    if let Err(err) = validate_query_with_nodes(assertions, assumptions, &nodes) {
+    // Every variable occurs in the assertions or assumptions themselves, so
+    // there are no separately declared nodes to check.
+    if let Err(err) = validate_query_with_nodes(assertions, assumptions, &HashMap::new()) {
         return CertifiedVerdict::Unsupported {
             reasons: vec![validation_error_summary(&err)],
         };
@@ -851,16 +849,46 @@ pub struct SatSolver {
 /// Conflicts per Luby unit. MiniSat's default.
 const RESTART_UNIT: u64 = 100;
 
+/// When to restart: the `k`-th restart (from 0) comes `unit * luby(k)`
+/// conflicts after the one before it, the first after `unit`.
+struct RestartSchedule {
+    unit: Option<u64>,
+    done: u64,
+    next_at: Option<u64>,
+}
+
+impl RestartSchedule {
+    fn new(unit: Option<u64>) -> Self {
+        Self {
+            unit,
+            done: 0,
+            next_at: unit.map(|unit| unit * luby(0)),
+        }
+    }
+
+    /// Whether a restart is due once `conflicts` conflicts have happened; a
+    /// due restart schedules the next.
+    fn due(&mut self, conflicts: u64) -> bool {
+        if !self.next_at.is_some_and(|at| conflicts >= at) {
+            return false;
+        }
+        self.done += 1;
+        self.next_at = self.unit.map(|unit| conflicts + unit * luby(self.done));
+        true
+    }
+}
+
 /// The `i`-th term (from 0) of the Luby sequence 1, 1, 2, 1, 1, 2, 4, 1, ...
 fn luby(mut i: u64) -> u64 {
     // Find the finite subsequence that contains index `i`, and its size.
     let (mut size, mut seq) = (1u64, 0u32);
-    while size < i + 1 {
+    while size <= i {
         seq += 1;
         size = 2 * size + 1;
     }
     while size - 1 != i {
-        size = (size - 1) >> 1;
+        // `size` is `2^k - 1`: the halves around the middle term.
+        size >>= 1;
         seq -= 1;
         i %= size;
     }
@@ -962,7 +990,7 @@ impl SatSolver {
             .get(lit.var() as usize)
             .copied()
             .unwrap_or(LBool::Undef);
-        if lit.0 < 0 {
+        if lit.is_negated() {
             val.not()
         } else {
             val
@@ -987,19 +1015,19 @@ impl SatSolver {
             return val == LBool::True;
         }
 
+        // Unassigned, including a variable past the end of `assigns`, which
+        // `ensure_var` adds unassigned (with its `vardata`).
         let var = lit.var() as usize;
         self.ensure_var(lit.var());
-        // ensure_var grows assigns; re-read after growth
-        if self.assigns.get(var).copied().unwrap_or(LBool::Undef) != LBool::Undef {
-            return self.value_lit(lit) == LBool::True;
-        }
-        self.assigns[var] = if lit.0 > 0 { LBool::True } else { LBool::False };
-        if var < self.vardata.len() {
-            self.vardata[var] = VarData {
-                reason,
-                level: self.decision_level(),
-            };
-        }
+        self.assigns[var] = if lit.is_negated() {
+            LBool::False
+        } else {
+            LBool::True
+        };
+        self.vardata[var] = VarData {
+            reason,
+            level: self.decision_level(),
+        };
         self.trail.push(lit);
         true
     }
@@ -1030,13 +1058,12 @@ impl SatSolver {
         lits.sort_by_key(|l| l.0);
         lits.dedup();
 
-        // Check for tautology (contains lit and !lit)
-        for i in 0..lits.len() {
-            for j in (i + 1)..lits.len() {
-                if lits[i].0 == -lits[j].0 {
-                    return true; // Trivial true
-                }
-            }
+        // A clause holding a literal and its negation is always true.
+        if lits
+            .iter()
+            .any(|l| lits.binary_search_by_key(&-l.0, |m| m.0).is_ok())
+        {
+            return true;
         }
 
         // At level 0 an assignment is permanent, so a clause can be read against
@@ -1066,7 +1093,7 @@ impl SatSolver {
             if !self.enqueue(lits[0], None) {
                 return false;
             }
-            if self.decision_level() == 0 && self.propagate().is_some() {
+            if self.propagate().is_some() {
                 return false;
             }
             return true;
@@ -1214,16 +1241,14 @@ impl SatSolver {
                 let q = lits[j];
                 let v = q.var() as usize;
 
-                if !seen[v] && self.vardata[v].level > 0 {
+                if !seen[v] && self.vardata[v].level != 0 {
                     self.var_bump_activity(v);
                     seen[v] = true;
                     if self.vardata[v].level >= self.decision_level() {
                         path_c += 1;
                     } else {
                         learned.push(q);
-                        if self.vardata[v].level > backtrack_level {
-                            backtrack_level = self.vardata[v].level;
-                        }
+                        backtrack_level = backtrack_level.max(self.vardata[v].level);
                     }
                 }
             }
@@ -1271,7 +1296,7 @@ impl SatSolver {
         let mut levels: Vec<u32> = lits
             .iter()
             .map(|l| self.vardata[l.var() as usize].level)
-            .filter(|&lvl| lvl > 0)
+            .filter(|&lvl| lvl != 0)
             .collect();
         levels.sort_unstable();
         levels.dedup();
@@ -1513,8 +1538,7 @@ impl SatSolver {
         // that conflict analysis has since learned were bad. There were none
         // before, and a satisfiable problem whose first decisions went wrong
         // could spend its whole budget below them.
-        let mut restarts: u64 = 0;
-        let mut next_restart = self.restart_unit.map(|unit| unit * luby(0));
+        let mut restarts = RestartSchedule::new(self.restart_unit);
 
         loop {
             let confl_opt = self.propagate();
@@ -1582,22 +1606,16 @@ impl SatSolver {
                     }
                 } else {
                     // Do not backtrack past assumptions.
-                    if backtrack_level < assumptions.len() as u32 {
-                        backtrack_level = assumptions.len() as u32;
-                    }
+                    backtrack_level = backtrack_level.max(assumptions.len() as u32);
 
                     // Capture the conflict's decision levels and highest-level watched literal
                     // before unassigning its trail.
                     let learned_lbd = self.compute_lbd(&learned_clause);
-                    let mut max_i = 1;
-                    let mut max_lvl = self.vardata[learned_clause[1].var() as usize].level;
-                    for i in 2..learned_clause.len() {
-                        let lvl = self.vardata[learned_clause[i].var() as usize].level;
-                        if lvl > max_lvl {
-                            max_lvl = lvl;
-                            max_i = i;
-                        }
-                    }
+                    // The second watch is a literal of the highest level after
+                    // the asserting one, the first to come unassigned again.
+                    let max_i = (1..learned_clause.len())
+                        .max_by_key(|&i| self.vardata[learned_clause[i].var() as usize].level)
+                        .expect("a learned clause here has two or more literals");
 
                     self.cancel_until(backtrack_level);
 
@@ -1636,11 +1654,7 @@ impl SatSolver {
                     self.gc_learned();
                 }
             } else {
-                if next_restart.is_some_and(|at| conflicts >= at) {
-                    restarts += 1;
-                    next_restart = self
-                        .restart_unit
-                        .map(|unit| conflicts + unit * luby(restarts));
+                if restarts.due(conflicts) {
                     self.cancel_until(assumptions.len() as u32);
                     continue;
                 }
@@ -1793,5 +1807,200 @@ mod retention_regressions {
         assert!(sat.solve_with_assumptions(None, &[Lit::new(1, false), Lit::new(2, false)]));
         assert_eq!(sat.get_var_value(3), LBool::True);
         assert!(sat.solve());
+    }
+
+    /// `n` learned, non-glue clauses over fresh variables, none of them a
+    /// reason for anything.
+    fn solver_with_learned(n: u32) -> SatSolver {
+        let mut sat = SatSolver::new();
+        sat.ensure_var(2 * n + 2);
+        for i in 0..n {
+            sat.clauses.push(Clause(vec![
+                Lit::new(2 * i + 1, false),
+                Lit::new(2 * i + 2, false),
+            ]));
+            sat.clause_meta.push(Some(LearnedMeta {
+                lbd: 3 + i,
+                activity: 0,
+            }));
+        }
+        sat
+    }
+
+    #[test]
+    fn garbage_collection_waits_for_ten_learned_clauses_and_keeps_the_better_half() {
+        let mut sat = solver_with_learned(9);
+        sat.gc_learned();
+        assert_eq!(sat.clauses.len(), 9, "fewer than ten: nothing collected");
+        assert_eq!(sat.gc_threshold, 100, "and the threshold is untouched");
+
+        let mut sat = solver_with_learned(11);
+        sat.gc_learned();
+        let kept: Vec<u32> = sat
+            .clause_meta
+            .iter()
+            .map(|m| m.as_ref().unwrap().lbd)
+            .collect();
+        assert_eq!(kept, [3, 4, 5, 6, 7], "the five lowest-LBD of eleven");
+        assert_eq!(sat.gc_threshold, 120, "the threshold grows by a fifth");
+
+        let mut sat = solver_with_learned(10);
+        sat.gc_threshold = 10;
+        sat.gc_learned();
+        assert_eq!(sat.clauses.len(), 5);
+        assert_eq!(sat.gc_threshold, 50, "but never below fifty");
+    }
+
+    #[test]
+    fn variable_activity_is_bumped_decayed_and_rescaled_past_1e100() {
+        let mut sat = SatSolver::new();
+        sat.ensure_var(3);
+        sat.var_bump_activity(1);
+        assert_eq!(sat.activity[1], 1.0);
+        sat.var_decay_activity();
+        assert_eq!(sat.var_inc, 1.05);
+        sat.var_bump_activity(1);
+        assert_eq!(sat.activity[1], 2.05);
+
+        // Reaching 1e100 exactly is not past it.
+        let mut sat = SatSolver::new();
+        sat.ensure_var(3);
+        sat.var_inc = 1e100;
+        sat.var_bump_activity(2);
+        assert_eq!(sat.activity[2], 1e100);
+        assert_eq!(sat.var_inc, 1e100);
+
+        // Past it, every activity and the increment shrink by 1e100.
+        sat.activity[3] = 4e100;
+        sat.var_bump_activity(2);
+        let close = |a: f64, b: f64| (a - b).abs() <= 1e-12 * b.abs();
+        assert!(close(sat.activity[2], 2.0), "{}", sat.activity[2]);
+        assert!(close(sat.activity[3], 4.0), "{}", sat.activity[3]);
+        assert!(close(sat.var_inc, 1.0), "{}", sat.var_inc);
+    }
+
+    /// The two-watched-literal invariant: a clause of two or more literals
+    /// is watched exactly twice, on the negations of its first two literals.
+    /// Checked after searches with many conflicts, backjumps, restarts and
+    /// collections, where losing a watch would not show in the answer until a
+    /// clause went unwatched altogether.
+    #[test]
+    fn every_clause_keeps_its_two_watches() {
+        let mut state = 0x0A7C_4E55_0000_0001u64;
+        let mut next = move || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        for _ in 0..300 {
+            let n = 10 + (next() % 15) as u32;
+            let mut sat = SatSolver::new();
+            sat.set_restart_unit(Some(1 + next() % 3));
+            sat.gc_threshold = 10;
+            for _ in 0..(n * 4 + (next() % u64::from(n)) as u32) {
+                let clause: Vec<Lit> = (0..3)
+                    .map(|_| Lit::new(1 + (next() % u64::from(n)) as u32, next() % 2 == 0))
+                    .collect();
+                if !sat.add_clause(clause) {
+                    break;
+                }
+            }
+            let _ = sat.solve();
+            let mut count = vec![0usize; sat.clauses.len()];
+            for (lit_index, ws) in sat.watches.iter().enumerate() {
+                for w in ws {
+                    let c = &sat.clauses[w.clause_idx].0;
+                    assert!(
+                        c[..2].iter().any(|l| l.not().index() == lit_index),
+                        "clause {} is watched on a literal that is not one of its first two",
+                        w.clause_idx
+                    );
+                    count[w.clause_idx] += 1;
+                }
+            }
+            for (i, c) in sat.clauses.iter().enumerate() {
+                if c.0.len() >= 2 {
+                    assert_eq!(count[i], 2, "clause {i} {:?}", c.0);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn restarts_come_at_the_unit_times_the_luby_sequence() {
+        let points = |unit: Option<u64>| {
+            let mut schedule = RestartSchedule::new(unit);
+            (0..=40).filter(|&c| schedule.due(c)).collect::<Vec<u64>>()
+        };
+        // Gaps of 3 x (1, 1, 2, 1, 1, 2, 4, ...).
+        assert_eq!(points(Some(3)), [3, 6, 12, 15, 18, 24, 36, 39]);
+        assert_eq!(
+            points(Some(1)),
+            [1, 2, 4, 5, 6, 8, 12, 13, 14, 16, 17, 18, 20, 24, 32, 33, 34, 36, 37, 38, 40]
+        );
+        assert_eq!(points(None), Vec::<u64>::new());
+        // A restart missed by a few conflicts is late, not skipped.
+        let mut schedule = RestartSchedule::new(Some(10));
+        assert!(!schedule.due(9));
+        assert!(schedule.due(13));
+        assert!(!schedule.due(22));
+        assert!(schedule.due(23));
+    }
+
+    #[test]
+    fn a_restart_unit_of_zero_means_no_restarts() {
+        let mut sat = SatSolver::new();
+        assert_eq!(sat.restart_unit(), Some(RESTART_UNIT));
+        sat.set_restart_unit(Some(7));
+        assert_eq!(sat.restart_unit(), Some(7));
+        sat.set_restart_unit(Some(1));
+        assert_eq!(sat.restart_unit(), Some(1));
+        sat.set_restart_unit(Some(0));
+        assert_eq!(sat.restart_unit(), None);
+        sat.set_restart_unit(None);
+        assert_eq!(sat.restart_unit(), None);
+    }
+
+    /// The decision heap against a sort: it pops every variable it holds, most
+    /// active first, after any mix of inserts, raised activities and pops.
+    #[test]
+    fn the_decision_heap_pops_the_most_active_variable() {
+        let mut state = 0x5EED_0F_4EA9u64;
+        let mut next = move || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        for _ in 0..200 {
+            let n = 1 + (next() % 40) as usize;
+            let mut activity: Vec<f64> = (0..=n).map(|_| (next() % 50) as f64).collect();
+            let mut heap = VarOrder::new();
+            heap.ensure_var(n);
+            assert!(!heap.in_heap(n + 1), "a variable past the index table");
+            for v in 1..=n {
+                heap.insert(v, &activity);
+                heap.insert(v, &activity); // twice is once
+            }
+            for _ in 0..n / 2 {
+                let v = 1 + (next() as usize % n);
+                activity[v] += (next() % 100) as f64;
+                heap.update(v, &activity);
+            }
+            let mut popped = Vec::new();
+            while let Some(v) = heap.pop_max(&activity) {
+                assert!(!heap.in_heap(v));
+                popped.push(v);
+            }
+            let mut want: Vec<usize> = (1..=n).collect();
+            want.sort_by(|&a, &b| activity[b].total_cmp(&activity[a]));
+            assert_eq!(
+                popped.iter().map(|&v| activity[v]).collect::<Vec<_>>(),
+                want.iter().map(|&v| activity[v]).collect::<Vec<_>>()
+            );
+            popped.sort_unstable();
+            assert_eq!(popped, (1..=n).collect::<Vec<_>>());
+        }
     }
 }

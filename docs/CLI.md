@@ -19,7 +19,7 @@ Run `fission_cli --help` for the installed command list and
 | Record runtime evidence | `evidence` |
 | Experimental | `quotient`, `fuzz` |
 | Save decisions and write a patched copy | `db`, `patch` |
-| Automate and inspect the installation | `inventory`, `script`, `resources`, `languages`, `schema`, `skill` |
+| Automate and inspect the installation | `inventory`, `script`, `resources`, `languages`, `schema`, `skill`, `mcp` |
 
 Legacy flat invocations remain available as deprecated compatibility shims. Use subcommands for new integrations.
 
@@ -105,6 +105,7 @@ The installer downloads the pinned archive, refuses it unless its SHA-256 matche
 | **`--resource-root <DIR>`** | Global CLI flag (may appear **before** the subcommand). Stored via `fission_core::resource_roots::set_cli_resource_bundle_root` during canonical parsing. Must be applied **before the first read of `PATHS`** in-process (`PATHS` is lazily initialized once). |
 | **`FISSION_RESOURCE_ROOT`** | Environment variable pointing at a bundle root directory (typically containing a `signatures` subdirectory). |
 | **`--signature-path <DIR>`** | Global, repeatable. Adds a directory of FID databases (`<stem>.fn.fpk` packs or bare `.fidbf`) searched **after** the bundle; the language check still decides which apply to the program. |
+| **`--library-path <DIR>`** | Global, repeatable. Directories searched (after the analysed file's own directory) for the DLLs a PE imports from, to name imports by ordinal; see [PE imports by ordinal](#pe-imports-by-ordinal). |
 | **`FISSION_SIGNATURE_PATH`** | The same, as a platform path list (`:` on Unix, `;` on Windows), after any `--signature-path`. |
 
 A directory named through `--signature-path` or `FISSION_SIGNATURE_PATH` must exist and be a directory; otherwise the command fails (`input_not_found`, exit 3 under `--contract v1`) instead of quietly searching less. `fission_cli resources status` lists each one with the number of FID databases found in it. Only FID databases are read from these paths so far; FLIRT `.sig` files are not supported. `fission_cli fid build` makes such a directory from your own libraries (see [FID Build Command](#fid-build-command)).
@@ -457,6 +458,28 @@ fission_cli debug session ./target \
   --command detach \
   --json
 ```
+
+On Linux, a stop for a signal on its way to the target is reported as an
+`exception` event whose code is the signal number, and the next `continue`,
+`step` or `detach` delivers that signal, so the target's handler or default
+action runs as it would without a debugger. The debugger's own breakpoint and
+step traps, its attach stop, `SIGSTOP`, and job-control group stops are not
+passed on.
+
+On Windows, an exception the target raises is reported as an `exception` event
+with its `code`, `address` and `first_chance`. The next `continue`, `step` or
+`detach` passes it back unhandled, so the target's handlers get it. At second
+chance none handled it, and the process ends with the exception's code, as it
+would without a debugger. Breakpoint and single-step traps are the debugger's to
+handle, whoever raised them. This includes an `INT3` or trap-flag trap in the
+target's own code (`DebugBreak`, `__debugbreak`) and the WOW64 forms of both. Such
+a trap is reported as a `breakpoint_hit` or `single_step` event and resumed as
+handled (`DBG_CONTINUE`): the target runs on past it, and its own handler for
+the trap does not run. This matches WinDbg's default (`sx`: break, handled). A
+program that looks for a debugger by catching its own `INT3` therefore finds
+one. There is no option to pass such a trap on to the target. The first
+breakpoint of a session, the system's breakpoint at launch or attach, is reported
+and resumed the same way.
 
 For observation-driven control, use `--interactive`. The CLI launches or
 attaches first, then reads one command per stdin line. It emits a `session_started`
@@ -906,8 +929,12 @@ fission_cli fuzz app.elf --file input.bin --argv input.bin --dict tokens.txt --j
   `--arg ptr --arg len`.
 - Without them the program runs from its entry point and reads the input from
   stdin (`--stdin`, the default) or from the guest file `--file` names;
-  `--argv` adds arguments after `argv[0]`. ELF only; x86-64 and AArch64
-  are the tested targets.
+  `--argv` adds arguments after `argv[0]`.
+- ELF runs under the Linux HLE and PE under the Windows HLE. Tested
+  targets: ELF on x86-64, x86-32 and AArch64; PE on x86-64 and x86-32.
+- On PE, `--file` reaches only a program that opens the file through the
+  CRT (`fopen`). The Windows HLE's `ReadFile` reads standard input whatever
+  the handle. A PE without a symbol table needs `--addr`, not `--name`.
 - Every execution restores one checkpoint of the loaded state (or of the
   state at `--snapshot-at`), so executions do not see each other.
 - A crash is a guest fault: an access to unmapped or protected memory
@@ -1270,6 +1297,21 @@ fission_cli info app.exe --exports
 ```
 
 If none of those flags are provided, `info` falls back to the base metadata view.
+
+### PE imports by ordinal
+
+A PE can import a function by number instead of by name (old Inso/Outside In filters import their whole I/O API from `ISGDI32.DLL` this way). The importer holds only the DLL's file name and the number, so without more evidence `info --imports`, `disasm`, `xrefs` and `decomp` show `ISGDI32.DLL!ISGDI32.DLL:Ordinal_102`. The number means something in the exporting DLL's export directory, so that is where Fission looks:
+
+```bash
+fission_cli --library-path ./libs info app.exe --imports
+fission_cli --library-path ./libs --library-path ./other decomp app.exe --addr 0x401000
+```
+
+- **Where it looks.** The directory of the file being analysed first (the Windows application directory), then each `--library-path DIR` in the order given. `--library-path` is global and repeatable; a directory that does not exist is an error (`input_not_found`), not a silent no-op. It is read by the one-shot analysis commands; the other commands warn that they ignore it.
+- **How a file matches.** By the file name the import carries, ignoring case, so `isgdi32.dll` satisfies `ISGDI32.DLL`; a name with no extension gets `.dll`, as Windows does, and a name containing a path separator matches nothing. If several entries differ only in case, the exact-case one wins, then the least by byte order. A file for another machine or word size, or one that is not a PE, is skipped and the search continues. Files carrying other names (an installer's key names, say) are matched only after you rename or copy them to the imported name.
+- **What counts as evidence.** The name is taken from that DLL's own export directory and nothing else. When the DLL exports an ordinal under several names, the first in the name table is used. A library that is found and does not name the ordinal (exported without a name, or not exported at all) is an answer about that build, so the bundled ordinal corpus (RetDec's tables for system DLLs) is not consulted in its place; the corpus is used only when no library file decided the import.
+- **Provenance.** Each import's `origin` (`info --imports --json`, and `provenance.detail` in the analysis snapshot) says how it was named: `pe-import-table;ordinal=export-table:<file>@blake3:<16 hex>` (the file's name as found, and a digest of its bytes, never a path), `…;ordinal=bundled-corpus`, or an explicit unknown: `…;ordinal=unresolved:library-not-found`, `library-not-a-pe`, `library-architecture-mismatch`, `library-unreadable`, `library-too-large`, `unnamed-in:<file>@blake3:…`, `not-exported-by:<file>@blake3:…`. An unresolved import keeps its `Ordinal_N` name; nothing is guessed. Delay-load imports use the same rules under `pe-delay-import-table`.
+- **Determinism.** The names depend on the files found. Two runs agree when the search directories hold the same files; the digest in `origin` says which bytes decided.
 
 ### Detection (`--detections`)
 
@@ -1934,12 +1976,48 @@ guide that matches the version it is about to drive. A unit test checks every
 nested subcommands, flags) and every error code it names against the registry,
 so a renamed flag fails CI instead of an agent's session.
 
+## MCP server (`mcp`)
+
+```bash
+fission_cli mcp
+fission_cli --resource-root /opt/fission/share/fission --no-db mcp
+```
+
+Serves five commands to AI agents as a Model Context Protocol server: one
+JSON-RPC 2.0 message per line on stdin and stdout, protocol revisions
+2024-11-05 to 2025-11-25. It exits when stdin closes.
+
+| Tool | Arguments | Runs |
+|---|---|---|
+| `info` | `binary` | `info <binary> --json` |
+| `list_functions` | `binary` | `list <binary> --json` |
+| `decompile` | `binary`, one of `address` / `name`, optional `timeout_ms` | `decomp <binary> --addr/--name ... --json` |
+| `xrefs` | `binary`, `to` and/or `function` | `xrefs <binary> --to/--function ... --json` |
+| `verify` | `binary`, `address`, optional `tier`, `runs`, `seed` | `verify <binary> --addr ... --json` |
+
+Each call runs `fission_cli --contract v1 <command> ... --json` as a child
+process and returns its envelope as the tool's text result, with `isError` set
+when `ok` is not `true`. `decompile` drops each item's `preview_build_stats` and
+`preview_hint_stats`, which are optional untyped telemetry; nothing else is
+changed. Global flags given to `mcp` are passed to every call, except
+`--contract` and `--fail-on-partial`. Unknown or missing arguments come back as a
+tool error the agent can correct. Calls run in parallel, one thread each. The
+`initialize` reply's `instructions` point the agent at `fission_cli skill`.
+
+The Claude Code plugin in `packaging/claude-plugin/` (listed by
+`.claude-plugin/marketplace.json`) starts this server and ships the `skill`
+guide as its `fission-cli` skill; after editing `skills/fission/SKILL.md`, run
+`scripts/release/sync_claude_plugin_skill.sh <fission_cli>` (a test fails until
+the copy matches). Design:
+[`proposals/2026-12-04-agent-plugin-and-mcp.md`](proposals/2026-12-04-agent-plugin-and-mcp.md).
+
 ## Machine contract (`--contract v1`)
 
 For AI agents and scripts that must branch on the result without parsing human
 text. Combine `--contract v1` (or `FISSION_CONTRACT=v1`) with the
 command's `--json` flag. `debug session --interactive` has a separate JSON
-Lines protocol, and `schema` and `skill` return their own documents. Design: [`proposals/2026-10-26-agent-first-cli-contract.md`](proposals/2026-10-26-agent-first-cli-contract.md).
+Lines protocol, `schema` and `skill` return their own documents, and `mcp`
+is a JSON-RPC server that sets the contract on each call it makes. Design: [`proposals/2026-10-26-agent-first-cli-contract.md`](proposals/2026-10-26-agent-first-cli-contract.md).
 
 ```bash
 fission_cli --contract v1 list app.exe --json

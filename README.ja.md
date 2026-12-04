@@ -23,11 +23,13 @@ C 出力)はすべて Fission 自身の Rust コードが担います。イン�
 された JSON 契約を備えています。GUI は意図的に持ちません。
 
 <p align="center">
-  <img src="docs/assets/demo/fission-demo.gif" alt="小さな x86-64 Linux サンプルに対する fission_cli の実行: info、list、switch・構造体アクセス・ループの逆コンパイル、同じ呼び出しの JSON 出力" width="900" />
+  <img src="docs/assets/demo/fission-demo.gif" alt="小さな x86-64 Linux サンプルに対する fission_cli の実行: 関数一覧、ソースと並べた switch の逆コンパイル、同じ呼び出しの JSON 契約出力、エミュレータで結果を検査する verify" width="900" />
 </p>
 
-現在の CLI を編集なしで実際に実行した画面です。サンプルのソース、ビルドスクリプト、
-録画スクリプトは [`docs/assets/demo/`](docs/assets/demo/) にあります。
+映像中のコマンドと出力はすべて、現在の CLI を実際に実行してスクリプトで取り込んだ
+もので、Remotion でアニメーションを付けただけです。打ち直しや編集はしていません。
+サンプル、取り込みスクリプト、映像のソースは [`docs/assets/demo/`](docs/assets/demo/)
+にあります([MP4](docs/assets/demo/fission-demo.mp4) 版もあります)。
 
 ## インストール
 
@@ -169,6 +171,40 @@ fission_cli --contract v1 decomp hello --name sum_to --json
 組み込まれた利用ガイドを出力します。契約の仕様は
 [`docs/CLI.md`](docs/CLI.md#machine-contract---contract-v1)、スキーマは
 [`docs/schemas/`](docs/schemas/) にあります。
+
+### Claude Code、Codex などの MCP クライアント
+
+`fission_cli` が PATH にあれば、このリポジトリの Claude Code プラグインが
+`fission-cli` スキルと MCP サーバーを追加します:
+
+```text
+/plugin marketplace add fission-systems/Fission
+/plugin install fission@fission
+```
+
+MCP サーバーは `fission_cli mcp` です。ツールは `info`、`list_functions`、
+`decompile`、`xrefs`、`verify` の 5 つで、それぞれ同名のコマンドを
+`--contract v1` で実行してその envelope を返すため、エージェントはコマンドラインと
+同じ答えを受け取ります。サーバーだけを追加するには:
+
+```bash
+claude mcp add fission -- fission_cli mcp
+```
+
+```bash
+codex mcp add fission -- fission_cli mcp
+```
+
+ほかのクライアントには `{"mcpServers": {"fission": {"command": "fission_cli",
+"args": ["mcp"]}}}` を設定します。`SKILL.md` を読むエージェントには、
+バイナリからガイドを入れるとインストール済みのバージョンと一致します:
+
+```bash
+mkdir -p ~/.codex/skills/fission-cli && fission_cli skill > ~/.codex/skills/fission-cli/SKILL.md
+```
+
+それ以外のエージェントには、`AGENTS.md` に「fission_cli を使う前に
+`fission_cli skill` を実行する」と書いてください。
 
 ## 対応フォーマット
 

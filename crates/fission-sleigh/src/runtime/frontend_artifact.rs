@@ -28,7 +28,7 @@
 //! that does not decode is an internal error reported as
 //! `RuntimeSleighError::CorruptRuntimeArtifact`, never a missing constructor.
 
-use std::fs;
+use fission_core::resource_fs as rfs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -198,16 +198,16 @@ fn write(path: &Path, key: u64, compiled: &CompiledFrontend) -> Result<()> {
     out.extend_from_slice(&body);
 
     if let Some(dir) = path.parent() {
-        fs::create_dir_all(dir).with_context(|| format!("create {}", dir.display()))?;
+        rfs::create_dir_all(dir).with_context(|| format!("create {}", dir.display()))?;
     }
     // Beside the target and renamed into place, under a name unique per
     // write, so a concurrent reader sees the old complete file or the new one.
     static WRITE_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let seq = WRITE_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let tmp = path.with_extension(format!("tmp{}-{seq}", std::process::id()));
-    fs::write(&tmp, &out).with_context(|| format!("write {}", tmp.display()))?;
-    fs::rename(&tmp, path).inspect_err(|_| {
-        let _ = fs::remove_file(&tmp);
+    let tmp = path.with_extension(format!("tmp{}-{seq}", rfs::process_tag()));
+    rfs::write(&tmp, &out).with_context(|| format!("write {}", tmp.display()))?;
+    rfs::rename(&tmp, path).inspect_err(|_| {
+        let _ = rfs::remove_file(&tmp);
     })?;
     Ok(())
 }
@@ -216,7 +216,8 @@ fn write(path: &Path, key: u64, compiled: &CompiledFrontend) -> Result<()> {
 /// with lazily decoded tables. Any layout, digest or range problem refuses
 /// the file.
 fn read(path: &Path) -> Result<(u64, CompiledFrontend)> {
-    let bytes = fs::read(path).with_context(|| format!("read {}", path.display()))?;
+    // Shared, not copied: in memory the artifact stays where it was written.
+    let bytes = rfs::read_shared(path).with_context(|| format!("read {}", path.display()))?;
     ensure!(
         bytes.len() >= HEADER_LEN,
         "shorter than the artifact header"
@@ -306,7 +307,6 @@ fn read(path: &Path) -> Result<(u64, CompiledFrontend)> {
         lazy_tables.push((entries, table.consumes_sequential_bytes));
     }
 
-    let bytes = Arc::new(bytes);
     for (subtable, (entries, consumes)) in frontend.subtables.values_mut().zip(lazy_tables) {
         subtable.constructors = ExecutableConstructors::lazy(bytes.clone(), entries);
         if let Some(consumes) = consumes {
@@ -320,6 +320,7 @@ fn read(path: &Path) -> Result<(u64, CompiledFrontend)> {
 mod tests {
     use super::*;
     use crate::compiler::spec_root_for_arch;
+    use std::fs;
 
     fn scratch_dir(tag: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(

@@ -14,6 +14,7 @@ mod debug_decomp;
 #[cfg(feature = "debugger")]
 mod debug_session;
 mod disasm;
+pub mod embed;
 mod evidence;
 mod fid;
 mod function_select;
@@ -33,6 +34,7 @@ mod pcode_topology;
 mod quotient;
 mod raw_pcode;
 mod rust_decomp;
+#[cfg(feature = "script")]
 mod script;
 mod search;
 mod similar;
@@ -73,6 +75,7 @@ use crate::cli::args::{
 use anyhow::{Context, Result};
 use fission_loader::loader::LoadedBinary;
 use fission_static::analysis::discover_functions_with_runtime;
+#[cfg(feature = "script")]
 use script::execute_script;
 use std::fs;
 use std::io;
@@ -356,6 +359,15 @@ fn run() -> Result<()> {
             }
             Ok(())
         }
+        #[cfg(not(feature = "script"))]
+        ParsedInvocation::Script(invocation) => {
+            let _ = invocation;
+            anyhow::bail!(
+                "Script support is not compiled into this build. \
+                 Rebuild with --features script."
+            );
+        }
+        #[cfg(feature = "script")]
         ParsedInvocation::Script(invocation) => {
             let mut logging_options =
                 fission_core::logging::LoggingOptions::from_config(&fission_core::CONFIG.logging);
@@ -396,6 +408,7 @@ fn run() -> Result<()> {
         ParsedInvocation::Verify(args) => run_verify(args),
         ParsedInvocation::Schema(args) => crate::cli::contract::run_schema(&args),
         ParsedInvocation::Skill => crate::cli::skill::run_skill(),
+        ParsedInvocation::Mcp => crate::cli::mcp::run_mcp(),
         ParsedInvocation::Languages(args) => languages::run(&args),
         ParsedInvocation::Call(args) => call::run(&args),
         ParsedInvocation::Quotient(args) => quotient::run(&args),
@@ -1641,6 +1654,58 @@ fn run_sandbox(args: crate::cli::args::SandboxArgs) -> Result<()> {
     Ok(())
 }
 
+/// Returns whether this one-shot command reads `binary.functions` or
+/// `binary.function_at*` and therefore requires SLEIGH function discovery.
+///
+/// Mirrors the exact dispatch order of `execute_command`, conservatively
+/// returning `true` for any command that reads discovered functions or falls
+/// through to disassembly/decompilation.
+fn command_needs_function_discovery(cli: &OneShotArgs) -> bool {
+    if cli.info {
+        return true;
+    }
+    if cli.sections {
+        return false;
+    }
+    if cli.imports
+        || cli.exports
+        || cli.xrefs_cmd
+        || cli.callgraph_cmd
+        || matches!(&cli.lookup, Some(LookupQuery::Whatis { .. }))
+    {
+        return true;
+    }
+    if matches!(&cli.lookup, Some(LookupQuery::Types { .. })) {
+        return false;
+    }
+    if cli.identify_cmd
+        || cli.similar_cmd
+        || cli.list
+        || cli.preview_candidate_inventory
+        || cli.preview_candidate_scan_batch
+        || cli.emit_function_facts_inventory
+        || cli.emit_program_metadata
+    {
+        return true;
+    }
+    if cli.patch.is_some() {
+        return false;
+    }
+    if let Some(query) = &cli.search {
+        return query.with_xrefs;
+    }
+    if cli.hex_addr.is_some() {
+        return false;
+    }
+    if cli.strings.is_some() {
+        return cli.strings_xrefs || cli.strings_context;
+    }
+    if cli.disasm.is_some() || cli.disasm_function.is_some() {
+        return true;
+    }
+    true
+}
+
 fn execute_command(cli: &OneShotArgs) -> Result<()> {
     if cli.verbose {
         eprintln!("[*] Loading binary: {}", cli.binary.display());
@@ -1764,21 +1829,42 @@ fn execute_command(cli: &OneShotArgs) -> Result<()> {
         )?,
         None => {
             let path = cli.binary.to_string_lossy().to_string();
-            let loaded = match cli.language_override.as_deref() {
-                // Formats that name no processor (Intel HEX, S-record) take
-                // the language at load time; every other format ignores it
-                // and is relabelled below.
-                Some(language_id) => LoadedBinary::from_bytes_with_language(
-                    binary_data.clone(),
-                    path,
-                    &fission_loader::loader::pipeline::ExplicitLanguage {
-                        language_id: language_id.to_string(),
-                        architecture: language_descriptor(language_id)?,
-                        source: CLI_LOAD_LANGUAGE_SOURCE.to_string(),
-                    },
-                ),
-                None => LoadedBinary::from_bytes(binary_data.clone(), path),
+            // Formats that name no processor (Intel HEX, S-record) take the
+            // language at load time; every other format ignores it and is
+            // relabelled below.
+            let explicit_language = match cli.language_override.as_deref() {
+                Some(language_id) => Some(fission_loader::loader::pipeline::ExplicitLanguage {
+                    language_id: language_id.to_string(),
+                    architecture: language_descriptor(language_id)?,
+                    source: CLI_LOAD_LANGUAGE_SOURCE.to_string(),
+                }),
+                None => None,
             };
+            // A directory the user named is a request: one that is not there
+            // must fail, not make a name quietly go missing.
+            for dir in &cli.library_paths {
+                if !dir.is_dir() {
+                    return Err(anyhow::Error::from(std::io::Error::new(
+                        if dir.exists() {
+                            std::io::ErrorKind::InvalidInput
+                        } else {
+                            std::io::ErrorKind::NotFound
+                        },
+                        format!(
+                            "library path is not an existing directory: {}",
+                            dir.display()
+                        ),
+                    )));
+                }
+            }
+            let loaded = LoadedBinary::from_bytes_with_options(
+                binary_data.clone(),
+                path,
+                &fission_loader::loader::pipeline::LoadOptions {
+                    language: explicit_language.as_ref(),
+                    library_dirs: &cli.library_paths,
+                },
+            );
             loaded.map_err(|err| {
                 let hint = if cli.language_override.is_some() {
                     " (to read it as a raw image, give --base <ADDR>)"
@@ -1830,9 +1916,17 @@ fn execute_command(cli: &OneShotArgs) -> Result<()> {
     // The one function discovery. Every command that reads the function table
     // reads the table this builds, so `list`, `decomp --all`, `callgraph`,
     // `xrefs` and the rest cannot disagree about which functions exist.
-    // `disasm --addr` reads no function table, so on a language where nothing
-    // else it reads comes from discovery it is not run (#1724).
-    if is_plain_disasm_at_address(cli) && !disasm_needs_function_discovery(&binary) {
+    // Commands that operate purely on raw sections, strings (without xrefs),
+    // hex, bytes/text search (without xrefs), patches, or preloaded types skip
+    // discovery, and plain `disasm --addr` skips it on languages without a
+    // low-bit code mode (#1724).
+    if !command_needs_function_discovery(cli) {
+        if cli.verbose {
+            eprintln!(
+                "[*] SLEIGH function discovery: skipped (command operates without discovered function table)"
+            );
+        }
+    } else if is_plain_disasm_at_address(cli) && !disasm_needs_function_discovery(&binary) {
         if cli.verbose {
             eprintln!(
                 "[*] SLEIGH function discovery: skipped (disasm at an address reads nothing it builds on this language)"
@@ -2084,6 +2178,7 @@ fn is_plain_disasm_at_address(cli: &OneShotArgs) -> bool {
         json: defaults.json,
         verbose: defaults.verbose,
         language_override: None,
+        library_paths: Vec::new(),
         arch: None,
         member: None,
         raw_base: None,
@@ -2456,6 +2551,150 @@ mod verify_fields_tests {
             fields["samples"]["asymmetric_error_reasons"]["fuel_exhausted"],
             1
         );
+    }
+
+    #[test]
+    fn command_needs_function_discovery_skips_pure_byte_and_section_commands() {
+        let base = super::OneShotArgs::default();
+        assert!(super::command_needs_function_discovery(&base));
+
+        let info = super::OneShotArgs {
+            info: true,
+            sections: true,
+            ..base.clone()
+        };
+        assert!(super::command_needs_function_discovery(&info));
+
+        for skipped in [
+            super::OneShotArgs {
+                sections: true,
+                ..base.clone()
+            },
+            super::OneShotArgs {
+                strings: Some(4),
+                ..base.clone()
+            },
+            super::OneShotArgs {
+                hex_addr: Some(0x1000),
+                ..base.clone()
+            },
+            super::OneShotArgs {
+                lookup: Some(super::LookupQuery::Types {
+                    source: None,
+                    name: None,
+                }),
+                ..base.clone()
+            },
+            super::OneShotArgs {
+                search: Some(super::SearchQuery {
+                    bytes: None,
+                    text: Some("hello".into()),
+                    value: None,
+                    value_size: 0,
+                    sections: Vec::new(),
+                    limit: 10,
+                    with_xrefs: false,
+                }),
+                ..base.clone()
+            },
+            super::OneShotArgs {
+                patch: Some(super::PatchRequest {
+                    address: 0x1000,
+                    bytes: Some("90".into()),
+                    nop: None,
+                    output: None,
+                    force: false,
+                }),
+                ..base.clone()
+            },
+        ] {
+            assert!(
+                !super::command_needs_function_discovery(&skipped),
+                "expected no discovery for {skipped:?}"
+            );
+        }
+
+        for required in [
+            super::OneShotArgs {
+                imports: true,
+                ..base.clone()
+            },
+            super::OneShotArgs {
+                exports: true,
+                ..base.clone()
+            },
+            super::OneShotArgs {
+                list: true,
+                ..base.clone()
+            },
+            super::OneShotArgs {
+                xrefs_cmd: true,
+                ..base.clone()
+            },
+            super::OneShotArgs {
+                callgraph_cmd: true,
+                ..base.clone()
+            },
+            super::OneShotArgs {
+                identify_cmd: true,
+                ..base.clone()
+            },
+            super::OneShotArgs {
+                similar_cmd: true,
+                ..base.clone()
+            },
+            super::OneShotArgs {
+                lookup: Some(super::LookupQuery::Whatis { address: 0x1000 }),
+                ..base.clone()
+            },
+            super::OneShotArgs {
+                strings: Some(4),
+                strings_xrefs: true,
+                ..base.clone()
+            },
+            super::OneShotArgs {
+                strings: Some(4),
+                strings_context: true,
+                ..base.clone()
+            },
+            super::OneShotArgs {
+                search: Some(super::SearchQuery {
+                    bytes: Some("90".into()),
+                    text: None,
+                    value: None,
+                    value_size: 0,
+                    sections: Vec::new(),
+                    limit: 10,
+                    with_xrefs: true,
+                }),
+                ..base.clone()
+            },
+            super::OneShotArgs {
+                raw_pcode: Some(0x1000),
+                ..base.clone()
+            },
+            super::OneShotArgs {
+                disasm: Some(0x1000),
+                ..base.clone()
+            },
+            super::OneShotArgs {
+                disasm_function: Some(0x1000),
+                ..base.clone()
+            },
+            super::OneShotArgs {
+                address: Some(0x1000),
+                ..base.clone()
+            },
+            super::OneShotArgs {
+                decomp_all: true,
+                ..base.clone()
+            },
+        ] {
+            assert!(
+                super::command_needs_function_discovery(&required),
+                "expected discovery for {required:?}"
+            );
+        }
     }
 }
 

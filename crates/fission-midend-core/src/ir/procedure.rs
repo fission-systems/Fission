@@ -391,6 +391,14 @@ pub struct NirCallPrototypeSummary {
     pub min_arity: usize,
     pub max_arity: usize,
     pub locked_exact_arity: Option<usize>,
+    /// Integer argument slots every call is proven to fill when the exact
+    /// count is not known: the callee's body reads them, or hands them to a
+    /// receiver that does. Unlike `min_arity` (which call-site observations
+    /// also lower) this is a proof, so a call site reads these slots wherever
+    /// their values come from; unlike `locked_exact_arity` it says nothing
+    /// about further slots, so their observed arguments stay.
+    #[serde(default)]
+    pub proven_min_arity: Option<usize>,
     /// Fixed named prefix for an explicitly variadic callee.
     #[serde(default)]
     pub variadic_fixed_arity: Option<usize>,

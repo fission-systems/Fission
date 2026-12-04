@@ -47,7 +47,10 @@ pub use register_model::{
     register_namer_for_abi, register_namer_from_options,
 };
 mod entry_arity;
-pub use entry_arity::infer_entry_register_param_arity;
+pub use entry_arity::{
+    ArgumentTransfer, EntryRegisterParamUse, ForwardedArgumentSlots,
+    infer_entry_register_param_arity, infer_entry_register_param_use,
+};
 mod stack_frame;
 pub use stack_frame::summarize_callee_stack_frame;
 mod slaspec_cache;
@@ -235,7 +238,7 @@ impl ResolvedCspec {
 impl CspecDocument {
     /// Parse a `.cspec` file from disk.
     pub fn parse_file(path: &Path) -> Option<Self> {
-        let contents = std::fs::read_to_string(path).ok()?;
+        let contents = fission_core::resource_fs::read_to_string(path).ok()?;
         Self::parse_str(&contents)
     }
 

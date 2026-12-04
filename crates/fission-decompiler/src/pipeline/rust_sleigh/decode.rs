@@ -11,6 +11,13 @@ pub(crate) struct DecodeDiag {
     pub attempts: usize,
     pub stop_reason: String,
     pub template_source_counts: std::collections::BTreeMap<String, usize>,
+    /// Exact lifted instruction count when a single-pass decode finished
+    /// without indirect-edge fixpoint iterations or error retries.
+    pub single_pass_instructions: Option<usize>,
+    /// Why the lift stopped, when the result is the lift as is: whether every
+    /// path reached its end, or the instruction limit or an indirect branch
+    /// cut it short.
+    pub lift_stop: Option<fission_sleigh::runtime::DecodeStopReason>,
 }
 
 #[derive(Debug)]
@@ -28,6 +35,8 @@ fn check_decode_cancellation(attempts: usize) -> Result<(), DecodeFailure> {
                 attempts,
                 stop_reason: "timed_out".into(),
                 template_source_counts: Default::default(),
+                single_pass_instructions: None,
+                lift_stop: None,
             },
         }),
         Err(fission_core::cancellation::CancellationReason::Cancelled) => Err(DecodeFailure {
@@ -36,6 +45,8 @@ fn check_decode_cancellation(attempts: usize) -> Result<(), DecodeFailure> {
                 attempts,
                 stop_reason: "cancelled".into(),
                 template_source_counts: Default::default(),
+                single_pass_instructions: None,
+                lift_stop: None,
             },
         }),
     }
@@ -86,6 +97,47 @@ pub(crate) fn entry_context_override(
     )
 }
 
+/// The `CALLOTHER` names of the language a binary lifts with, computed once
+/// per binary. A callee decode leaves them out because copying the table per
+/// decode costs more than the decode on small functions; the few readers that
+/// need a name ask here instead.
+pub(crate) fn language_userops(
+    binary: &LoadedBinary,
+) -> std::sync::Arc<std::collections::HashMap<u32, String>> {
+    type Table = std::sync::Arc<std::collections::HashMap<u32, String>>;
+    static CACHE: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<String, Table>>> =
+        std::sync::LazyLock::new(Default::default);
+    if let Some(table) = CACHE
+        .lock()
+        .ok()
+        .and_then(|cache| cache.get(&binary.hash).cloned())
+    {
+        return table;
+    }
+    let table: Table = std::sync::Arc::new(
+        binary
+            .load_spec()
+            .and_then(|spec| {
+                RuntimeSleighFrontend::new_candidate_frontends_for_load_spec(spec).ok()
+            })
+            .and_then(|lifters| {
+                lifters.first().and_then(|lifter| {
+                    lifter.compiled_frontend().map(|c| {
+                        c.userops
+                            .iter()
+                            .map(|(&k, v)| (k, v.clone()))
+                            .collect::<std::collections::HashMap<u32, String>>()
+                    })
+                })
+            })
+            .unwrap_or_default(),
+    );
+    if let Ok(mut cache) = CACHE.lock() {
+        cache.insert(binary.hash.clone(), table.clone());
+    }
+    table
+}
+
 pub(crate) fn pcode_op_count(pcode: &PcodeFunction) -> usize {
     pcode.blocks.iter().map(|b| b.ops.len()).sum()
 }
@@ -115,6 +167,63 @@ pub(crate) fn decode_rust_sleigh_pcode(
     ),
     DecodeFailure,
 > {
+    decode_rust_sleigh_pcode_with_userops_flag(
+        binary,
+        name,
+        entry_address,
+        max_bytes,
+        instruction_limit,
+        continue_past_indirect_branch,
+        retry_on_decode_error,
+        cached_decoded,
+        true,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn decode_rust_sleigh_pcode_without_userops(
+    binary: &LoadedBinary,
+    name: &str,
+    entry_address: u64,
+    max_bytes: usize,
+    instruction_limit: usize,
+    continue_past_indirect_branch: bool,
+    retry_on_decode_error: bool,
+    cached_decoded: Option<std::sync::Arc<fission_sleigh::runtime::DecodedPcodeFunction>>,
+) -> Result<(PcodeFunction, DecodeDiag), DecodeFailure> {
+    let (pcode, diag, _) = decode_rust_sleigh_pcode_with_userops_flag(
+        binary,
+        name,
+        entry_address,
+        max_bytes,
+        instruction_limit,
+        continue_past_indirect_branch,
+        retry_on_decode_error,
+        cached_decoded,
+        false,
+    )?;
+    Ok((pcode, diag))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn decode_rust_sleigh_pcode_with_userops_flag(
+    binary: &LoadedBinary,
+    name: &str,
+    entry_address: u64,
+    max_bytes: usize,
+    instruction_limit: usize,
+    continue_past_indirect_branch: bool,
+    retry_on_decode_error: bool,
+    cached_decoded: Option<std::sync::Arc<fission_sleigh::runtime::DecodedPcodeFunction>>,
+    collect_userops: bool,
+) -> Result<
+    (
+        PcodeFunction,
+        DecodeDiag,
+        std::collections::HashMap<u32, String>,
+    ),
+    DecodeFailure,
+> {
     check_decode_cancellation(0)?;
     let load_spec = binary.load_spec().ok_or_else(|| DecodeFailure {
         message: format!(
@@ -125,6 +234,8 @@ pub(crate) fn decode_rust_sleigh_pcode(
             attempts: 0,
             stop_reason: "missing_load_spec".into(),
             template_source_counts: Default::default(),
+            single_pass_instructions: None,
+            lift_stop: None,
         },
     })?;
 
@@ -136,6 +247,8 @@ pub(crate) fn decode_rust_sleigh_pcode(
                     attempts: 0,
                     stop_reason: "lifter_init_failed".into(),
                     template_source_counts: Default::default(),
+                    single_pass_instructions: None,
+                    lift_stop: None,
                 },
             }
         })?;
@@ -148,17 +261,24 @@ pub(crate) fn decode_rust_sleigh_pcode(
             attempts: 0,
             stop_reason: "lifter_init_failed".into(),
             template_source_counts: Default::default(),
+            single_pass_instructions: None,
+            lift_stop: None,
         },
     })?;
-    let userops = lifter
-        .compiled_frontend()
-        .map(|c| {
-            c.userops
-                .iter()
-                .map(|(&k, v)| (k, v.clone()))
-                .collect::<std::collections::HashMap<u32, String>>()
-        })
-        .unwrap_or_default();
+    let build_userops = || {
+        if !collect_userops {
+            return std::collections::HashMap::new();
+        }
+        lifter
+            .compiled_frontend()
+            .map(|c| {
+                c.userops
+                    .iter()
+                    .map(|(&k, v)| (k, v.clone()))
+                    .collect::<std::collections::HashMap<u32, String>>()
+            })
+            .unwrap_or_default()
+    };
     let address_state = lifter.normalize_low_bit_code_address(entry_address);
     let decode_entry_address = address_state.address;
     // A Thumb-only image (Cortex-M/ARMv7-M) is a *fact*, not a guess: it has
@@ -199,6 +319,8 @@ pub(crate) fn decode_rust_sleigh_pcode(
                 attempts: 0,
                 stop_reason: "view_bytes_unavailable".into(),
                 template_source_counts: Default::default(),
+                single_pass_instructions: None,
+                lift_stop: None,
             },
         })?;
 
@@ -244,8 +366,10 @@ pub(crate) fn decode_rust_sleigh_pcode(
                 attempts: 0,
                 stop_reason: "success_cached_fid_decode".into(),
                 template_source_counts,
+                single_pass_instructions: None,
+                lift_stop: Some(cached.stop_reason),
             },
-            userops,
+            build_userops(),
         ));
     }
     // Thumb-only targets (Cortex-M/ARMv7-M) can NEVER execute ARM-mode
@@ -312,6 +436,9 @@ pub(crate) fn decode_rust_sleigh_pcode(
     match result {
         Ok(lifted) => {
             let template_source_counts = lifted.template_source_counts.clone();
+            let single_pass_instructions = discovered_edges
+                .is_empty()
+                .then_some(lifted.instructions.len());
             try_record_direct_call_targets(
                 &binary.hash,
                 active_context_override.is_some(),
@@ -324,8 +451,10 @@ pub(crate) fn decode_rust_sleigh_pcode(
                     attempts: 1,
                     stop_reason: first_lift_stop_reason.into(),
                     template_source_counts,
+                    single_pass_instructions,
+                    lift_stop: Some(lifted.stop_reason),
                 },
-                userops.clone(),
+                build_userops(),
             ))
         }
         Err(first_err) => {
@@ -377,8 +506,10 @@ pub(crate) fn decode_rust_sleigh_pcode(
                                         variant_lifter.entry().entry_id
                                     ),
                                     template_source_counts,
+                                    single_pass_instructions: None,
+                                    lift_stop: None,
                                 },
-                                userops.clone(),
+                                build_userops(),
                             ));
                         }
                     }
@@ -406,8 +537,10 @@ pub(crate) fn decode_rust_sleigh_pcode(
                                     attempts: 2,
                                     stop_reason: "success_after_strict_indirect_retry".into(),
                                     template_source_counts,
+                                    single_pass_instructions: None,
+                                    lift_stop: None,
                                 },
-                                userops.clone(),
+                                build_userops(),
                             ));
                         }
                     }
@@ -446,8 +579,10 @@ pub(crate) fn decode_rust_sleigh_pcode(
                                     attempts: 2,
                                     stop_reason: "success_after_truncated_retry".into(),
                                     template_source_counts,
+                                    single_pass_instructions: None,
+                                    lift_stop: None,
                                 },
-                                userops.clone(),
+                                build_userops(),
                             ));
                         }
                         truncated_retry_failed = true;
@@ -474,8 +609,10 @@ pub(crate) fn decode_rust_sleigh_pcode(
                             attempts: 2,
                             stop_reason: "success_from_decode_fixpoint_fallback".into(),
                             template_source_counts,
+                            single_pass_instructions: None,
+                            lift_stop: None,
                         },
-                        userops.clone(),
+                        build_userops(),
                     ));
                 }
 
@@ -513,8 +650,10 @@ pub(crate) fn decode_rust_sleigh_pcode(
                                 attempts: 2,
                                 stop_reason: "success_after_forced_low_bit_code_mode_retry".into(),
                                 template_source_counts,
+                                single_pass_instructions: None,
+                                lift_stop: None,
                             },
-                            userops.clone(),
+                            build_userops(),
                         ));
                     }
                 }
@@ -538,8 +677,10 @@ pub(crate) fn decode_rust_sleigh_pcode(
                         attempts: 2,
                         stop_reason: "success_from_decode_fixpoint_fallback".into(),
                         template_source_counts,
+                        single_pass_instructions: None,
+                        lift_stop: None,
                     },
-                    userops.clone(),
+                    build_userops(),
                 ));
             }
             // Every retry failed. If the decode fixed point had a round that
@@ -561,8 +702,10 @@ pub(crate) fn decode_rust_sleigh_pcode(
                         attempts: 2,
                         stop_reason: "success_from_decode_fixpoint_fallback".into(),
                         template_source_counts,
+                        single_pass_instructions: None,
+                        lift_stop: None,
                     },
-                    userops.clone(),
+                    build_userops(),
                 ));
             }
             Err(DecodeFailure {
@@ -578,6 +721,8 @@ pub(crate) fn decode_rust_sleigh_pcode(
                     }
                     .into(),
                     template_source_counts: Default::default(),
+                    single_pass_instructions: None,
+                    lift_stop: None,
                 },
             })
         }
@@ -724,6 +869,23 @@ mod tests {
             .join(name);
         LoadedBinary::from_file(&path)
             .unwrap_or_else(|e| panic!("load committed fixture {}: {e}", path.display()))
+    }
+
+    /// Callee decodes leave the userop names out, so the decompiler's
+    /// supervisor-call check reads them from here: they must be the
+    /// language's real table, not an empty one.
+    #[test]
+    fn language_userops_name_the_supervisor_call_and_the_lock_prefix() {
+        let binary = arm_switch_fixture("fid_program_stripped.elf");
+        let userops = language_userops(&binary);
+        let names: std::collections::BTreeSet<&str> =
+            userops.values().map(String::as_str).collect();
+        assert!(names.contains("syscall"), "{names:?}");
+        assert!(names.contains("LOCK"), "{names:?}");
+        assert!(
+            std::sync::Arc::ptr_eq(&userops, &language_userops(&binary)),
+            "cached per binary"
+        );
     }
 
     /// The inline table words at 0x100024..0x100034 follow `ldr pc, [...]`.
@@ -1039,7 +1201,7 @@ mod thumb_only_image_tests {
     #[test]
     fn an_arm_only_image_never_falls_back_to_thumb() {
         let binary = arm_only_image();
-        assert!(!fission_static::analysis::image_executes_thumb(&binary));
+        assert!(!binary.executes_thumb());
         assert!(binary.low_bit_mode_starts.is_empty());
 
         // Preconditions, so the test cannot pass without reaching the path:
