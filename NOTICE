@@ -11,11 +11,12 @@ Ghidra
 Copyright (C) National Security Agency
 Licensed under the Apache License, Version 2.0.
 
-  Sleigh specifications and processor definitions, the opinion files and
-  no-return tables under crates/fission-resources/data/ghidra-data/, and the
-  function-start patterns under
-  crates/fission-resources/data/signatures/patterns/ghidra/ (both compiled
-  into fission_cli), are derived from Ghidra releases. Algorithms in
+  The Sleigh specifications and processor definitions under
+  utils/sleigh-specs/ (shipped in the release archive beside fission_cli),
+  and the opinion files and no-return tables under
+  crates/fission-resources/data/ghidra-data/ and the function-start patterns
+  under crates/fission-resources/data/signatures/patterns/ghidra/ (these two
+  compiled into fission_cli), are derived from Ghidra releases. Algorithms in
   crates/fission-sleigh/ and crates/fission-pcode/ follow Ghidra's published
   semantics. crates/fission-slacomp/ is a port of Ghidra's C++ SLEIGH
   compiler, made through kuna (below). The upstream LICENSE, NOTICE and

@@ -138,24 +138,31 @@ fn notices() -> Vec<Notice> {
 /// A binary distributed on its own carries its attribution with it (ADR 0022).
 pub fn print_resources_notices(json: bool) -> Result<()> {
     use std::io::Write as _;
-    let notices = notices();
     let mut out = std::io::stdout().lock();
+    out.write_all(render_notices(&notices(), json)?.as_bytes())?;
+    Ok(())
+}
+
+/// The text form puts a `==== <source> ====` header before each notice and a
+/// blank line between them; `--json` is `{"notices": [{source, text}]}`.
+fn render_notices(notices: &[Notice], json: bool) -> Result<String> {
     if json {
-        serde_json::to_writer_pretty(&mut out, &serde_json::json!({ "notices": notices }))?;
-        writeln!(out)?;
-        return Ok(());
+        let mut text = serde_json::to_string_pretty(&serde_json::json!({ "notices": notices }))?;
+        text.push('\n');
+        return Ok(text);
     }
+    let mut out = String::new();
     for (index, notice) in notices.iter().enumerate() {
         if index > 0 {
-            writeln!(out)?;
+            out.push('\n');
         }
-        writeln!(out, "==== {} ====", notice.source)?;
-        write!(out, "{}", notice.text)?;
+        out.push_str(&format!("==== {} ====\n", notice.source));
+        out.push_str(&notice.text);
         if !notice.text.ends_with('\n') {
-            writeln!(out)?;
+            out.push('\n');
         }
     }
-    Ok(())
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -164,14 +171,57 @@ mod tests {
     fn notices_carry_fission_and_every_embedded_third_party_notice() {
         let notices = super::notices();
         let sources: Vec<_> = notices.iter().map(|n| n.source.as_str()).collect();
-        assert_eq!(&sources[..2], ["LICENSE", "NOTICE"]);
-        assert!(
-            sources.contains(&"embedded:ghidra-data/NOTICE"),
-            "{sources:?}"
+        assert_eq!(
+            sources,
+            [
+                "LICENSE",
+                "NOTICE",
+                "embedded:ghidra-data/DISCLAIMER.md",
+                "embedded:ghidra-data/LICENSE",
+                "embedded:ghidra-data/NOTICE",
+                "embedded:signatures/die/detect-it-easy/LICENSE",
+            ]
         );
-        assert!(
-            notices[0].text.contains("Apache License"),
-            "LICENSE is the Apache licence"
+        // Every text is the checked-in file, byte for byte.
+        let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .ancestors()
+            .nth(2)
+            .expect("the crate sits two levels below the checkout");
+        for notice in &notices {
+            let file = match notice.source.strip_prefix("embedded:") {
+                Some(rel) => repo.join("crates/fission-resources/data").join(rel),
+                None => repo.join(&notice.source),
+            };
+            let on_disk = std::fs::read_to_string(&file)
+                .unwrap_or_else(|e| panic!("{}: {e}", file.display()));
+            assert_eq!(notice.text, on_disk, "{}", notice.source);
+        }
+    }
+
+    #[test]
+    fn notices_render_with_a_header_per_source() {
+        let notices = [
+            super::Notice {
+                source: "LICENSE".into(),
+                text: "one\n".into(),
+            },
+            super::Notice {
+                source: "embedded:x/NOTICE".into(),
+                text: "two".into(),
+            },
+        ];
+        assert_eq!(
+            super::render_notices(&notices, false).unwrap(),
+            "==== LICENSE ====\none\n\n==== embedded:x/NOTICE ====\ntwo\n"
+        );
+        let json: serde_json::Value =
+            serde_json::from_str(&super::render_notices(&notices, true).unwrap()).unwrap();
+        assert_eq!(
+            json,
+            serde_json::json!({"notices": [
+                {"source": "LICENSE", "text": "one\n"},
+                {"source": "embedded:x/NOTICE", "text": "two"},
+            ]})
         );
     }
 }

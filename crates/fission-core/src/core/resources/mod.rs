@@ -571,17 +571,18 @@ mod tests {
             .iter()
             .map(ResourceFile::describe)
             .collect();
-        for wanted in [
-            "embedded:ghidra-data/LICENSE",
-            "embedded:ghidra-data/NOTICE",
-            "embedded:ghidra-data/DISCLAIMER.md",
-            "embedded:signatures/die/detect-it-easy/LICENSE",
-        ] {
-            assert!(
-                paths.iter().any(|p| p == wanted),
-                "{wanted} not in {paths:?}"
-            );
-        }
+        // The exact set: a new compiled-in file that matches the name rule
+        // (for instance one deep inside ghidra-data/Ghidra/) must be looked
+        // at before `resources notices` starts printing it.
+        assert_eq!(
+            paths,
+            [
+                "embedded:ghidra-data/DISCLAIMER.md",
+                "embedded:ghidra-data/LICENSE",
+                "embedded:ghidra-data/NOTICE",
+                "embedded:signatures/die/detect-it-easy/LICENSE",
+            ]
+        );
         for file in embedded_notice_files() {
             assert!(
                 !file.read_to_string().unwrap().trim().is_empty(),
