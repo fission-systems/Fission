@@ -407,6 +407,13 @@ pub struct NirCallPrototypeSummary {
     /// callee never produced.
     #[serde(default)]
     pub returns_void: bool,
+    /// Per declared parameter: its type, passed by value, takes more than one
+    /// pointer-sized stack slot (a 64-bit integer or `double` on a 32-bit
+    /// target, a by-value aggregate). Past such a parameter, parameter `i` is
+    /// not stack slot `i`. Empty when the source gave no parameter types (an
+    /// arity inferred from the callee's own slot reads counts slots already).
+    #[serde(default)]
+    pub param_exceeds_stack_slot: Vec<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
