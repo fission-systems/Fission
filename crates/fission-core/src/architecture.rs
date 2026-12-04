@@ -252,9 +252,19 @@ struct OpinionSources(Vec<(String, u64, u128)>);
 
 impl OpinionSources {
     /// A file on disk is identified by its size and modification time; an
-    /// embedded one by its size and a digest of its bytes, since another
-    /// binary can embed a different file under the same name.
+    /// embedded or verified one by its size and a digest of its bytes, since
+    /// another binary can embed a different file under the same name.
     fn of(files: &[ResourceFile]) -> Self {
+        fn by_content(file: &ResourceFile, bytes: &[u8]) -> (String, u64, u128) {
+            let digest = fission_util::sha256::sha256(bytes);
+            let mut head = [0u8; 16];
+            head.copy_from_slice(&digest[..16]);
+            (
+                file.describe(),
+                bytes.len() as u64,
+                u128::from_be_bytes(head),
+            )
+        }
         let mut entries: Vec<(String, u64, u128)> = files
             .iter()
             .map(|file| match file {
@@ -267,16 +277,8 @@ impl OpinionSources {
                         .map_or(0, |d| d.as_nanos());
                     (path.display().to_string(), len, modified)
                 }
-                ResourceFile::Embedded { bytes, .. } => {
-                    let digest = fission_util::sha256::sha256(bytes);
-                    let mut head = [0u8; 16];
-                    head.copy_from_slice(&digest[..16]);
-                    (
-                        file.describe(),
-                        bytes.len() as u64,
-                        u128::from_be_bytes(head),
-                    )
-                }
+                ResourceFile::Embedded { bytes, .. } => by_content(file, bytes),
+                ResourceFile::Verified { bytes, .. } => by_content(file, bytes),
             })
             .collect();
         entries.sort();
