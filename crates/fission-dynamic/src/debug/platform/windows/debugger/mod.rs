@@ -530,7 +530,7 @@ impl WindowsDebugger {
                 let address = record.ExceptionAddress as u64;
                 let code_raw: u32 = record.ExceptionCode.0 as u32;
 
-                if code_raw == EXCEPTION_BREAKPOINT_CODE {
+                if is_breakpoint_exception(code_raw) {
                     // System breakpoint (first ntdll break): consume silently
                     if !self.state.system_breakpoint_consumed {
                         self.state.system_breakpoint_consumed = true;
@@ -583,7 +583,7 @@ impl WindowsDebugger {
                             DBG_CONTINUE,
                         )
                     }
-                } else if code_raw == EXCEPTION_SINGLE_STEP_CODE {
+                } else if is_single_step_exception(code_raw) {
                     // The step off a breakpoint ended: the breakpoint goes back.
                     let stepped_off = self.step_off.filter(|step| step.thread_id == thread_id);
                     if let Some(step) = stepped_off {
@@ -624,13 +624,16 @@ impl WindowsDebugger {
                         )
                     }
                 } else {
-                    // Other exceptions: first-chance → pass to app; second-chance → break
-                    let status = if is_first {
-                        DBG_EXCEPTION_NOT_HANDLED
-                    } else {
+                    // The target's own exception, reported and then passed on
+                    // unhandled whichever chance it is. At first chance the
+                    // target's handlers get it. At second chance none did, and
+                    // the process ends with the exception's code, as it would
+                    // with no debugger: `DBG_CONTINUE` there resumed the
+                    // faulting instruction, which faulted again, for ever.
+                    if !is_first {
                         self.state.status = DebugStatus::Suspended;
-                        DBG_CONTINUE
-                    };
+                    }
+                    let status = DBG_EXCEPTION_NOT_HANDLED;
                     self.state.last_event = Some(format!(
                         "Exception 0x{:08x} at 0x{:016x} ({})",
                         code_raw,
