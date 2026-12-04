@@ -2420,7 +2420,7 @@ fn an_undecodable_lazy_constructor_is_a_typed_error_not_a_missing_constructor() 
     let instruction = compiled.subtables.get_mut("instruction").unwrap();
     // 0xff bytes read as an absurd length prefix: the bounded decode must
     // report it rather than try to allocate it.
-    let garbage = std::sync::Arc::new(vec![0xffu8; 64]);
+    let garbage: std::sync::Arc<[u8]> = std::sync::Arc::from(vec![0xffu8; 64]);
     let entries = (0..instruction.constructors.len())
         .map(|index| LazyConstructorEntry {
             start: 0,

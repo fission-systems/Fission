@@ -84,14 +84,15 @@ pub(super) fn render_function_disassembly_text(
     Ok(out)
 }
 
-pub(super) fn disassemble(
+/// Decode up to `count` instructions at `addr`: `(address, bytes, text)`.
+/// An address outside the image is an `InvalidInput` error whose message is
+/// what the CLI reports.
+fn decode_at_address(
     binary: &LoadedBinary,
     data: &[u8],
     addr: u64,
     count: usize,
-    json: bool,
-) -> io::Result<()> {
-    let mut stdout = io::stdout().lock();
+) -> io::Result<Vec<(u64, String, String)>> {
     let frontend = runtime_frontend_for_binary(binary)?;
     let address_state = frontend.normalize_low_bit_code_address(addr);
     let decode_addr = address_state.address;
@@ -121,23 +122,16 @@ pub(super) fn disassemble(
         if let Some((bytes, available)) = slice {
             (bytes, decode_addr, available)
         } else {
-            let message = format!("Address 0x{decode_addr:x} is outside file bounds");
-            if json {
-                let _ = writeln!(stdout, "{}", serde_json::json!({ "error": message }));
-            } else {
-                eprintln!("Error: {message}");
-            }
-            return Err(io::Error::new(io::ErrorKind::InvalidInput, message));
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("Address 0x{decode_addr:x} is outside file bounds"),
+            ));
         }
     } else {
-        let message = format!("Address 0x{decode_addr:x} not in any section");
-        if json {
-            let mut stdout = io::stdout().lock();
-            let _ = writeln!(stdout, "{}", serde_json::json!({ "error": message }));
-        } else {
-            eprintln!("Error: {message}");
-        }
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, message));
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("Address 0x{decode_addr:x} not in any section"),
+        ));
     };
 
     let context_override = fission_decompiler::disasm::decode_context_for_address(
@@ -161,7 +155,7 @@ pub(super) fn disassemble(
             why.describe()
         );
     }
-    let instructions = decoded
+    Ok(decoded
         .into_iter()
         .map(|instr| {
             (
@@ -170,10 +164,26 @@ pub(super) fn disassemble(
                 instr.instruction_text(),
             )
         })
-        .collect::<Vec<_>>();
+        .collect())
+}
 
-    if json {
-        let instr_json: Vec<serde_json::Value> = instructions
+/// The `disasm --addr --json` payload: one row per decoded instruction.
+pub(crate) fn disasm_value(
+    binary: &LoadedBinary,
+    data: &[u8],
+    addr: u64,
+    count: usize,
+) -> io::Result<serde_json::Value> {
+    let instructions = decode_at_address(binary, data, addr, count)?;
+    Ok(disasm_rows_value(binary, &instructions))
+}
+
+fn disasm_rows_value(
+    binary: &LoadedBinary,
+    instructions: &[(u64, String, String)],
+) -> serde_json::Value {
+    serde_json::Value::Array(
+        instructions
             .iter()
             .map(|(ip, bytes, mnemonic)| {
                 let mut row = serde_json::json!({
@@ -186,7 +196,34 @@ pub(super) fn disassemble(
                 }
                 row
             })
-            .collect();
+            .collect(),
+    )
+}
+
+pub(super) fn disassemble(
+    binary: &LoadedBinary,
+    data: &[u8],
+    addr: u64,
+    count: usize,
+    json: bool,
+) -> io::Result<()> {
+    let mut stdout = io::stdout().lock();
+    let instructions = match decode_at_address(binary, data, addr, count) {
+        Ok(instructions) => instructions,
+        Err(err) if err.kind() == io::ErrorKind::InvalidInput => {
+            let message = err.to_string();
+            if json {
+                let _ = writeln!(stdout, "{}", serde_json::json!({ "error": message }));
+            } else {
+                eprintln!("Error: {message}");
+            }
+            return Err(err);
+        }
+        Err(err) => return Err(err),
+    };
+
+    if json {
+        let instr_json = disasm_rows_value(binary, &instructions);
         let json_output = serde_json::to_string_pretty(&instr_json).map_err(|e| {
             io::Error::new(
                 io::ErrorKind::Other,

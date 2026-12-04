@@ -1617,11 +1617,20 @@ impl<'a> PreviewBuilder<'a> {
                 }
             }
         }
-        let lhs = PreHirLValue::Var(lhs_name);
-        Ok(Some(PreHirStmt::Assign {
+        let merge_copy = self.call_argument_merge_copy(
+            self.lowering_block_index(block),
+            op_idx,
+            output,
+            &lhs_name,
+        );
+        let assign = PreHirStmt::Assign {
             origin: Default::default(),
-            lhs,
+            lhs: PreHirLValue::Var(lhs_name),
             rhs,
+        };
+        Ok(Some(match merge_copy {
+            Some(copy) => PreHirStmt::Block(vec![assign, copy].into()),
+            None => assign,
         }))
     }
 }
