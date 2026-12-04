@@ -611,9 +611,10 @@ impl<'a> PreviewBuilder<'a> {
     /// characters cannot also be UTF-16 text (its first code unit would have
     /// a printable high byte, which no accepted unit has), so the UTF-16
     /// reading is only consulted when the byte reading is one character or
-    /// none. It is taken when it is the run the `strings` extractor reports
-    /// as wide: at least two code units from the same printable range, a
-    /// zero code unit before and after. A lone `70 00 00 00` stays `"p"`:
+    /// none. It is taken when it is a whole UTF-16 string of at least two
+    /// code units from the printable set the `strings` extractor reports wide
+    /// text with, ended by a zero code unit (see `read_utf16le_string` for
+    /// what counts as whole). A lone `70 00 00 00` stays `"p"`:
     /// the bytes cannot say which it is -- see
     /// [`Self::read_string_literal_with_width`] for when a prototype can.
     pub(in crate::midend::builder) fn read_string_literal_from_binary(
@@ -2538,20 +2539,52 @@ struct StringLiteralReadings {
     utf16: Option<(String, Utf16LiteralPrefix)>,
 }
 
-/// The UTF-16LE string starting at `start`, under the rule the `strings`
-/// extractor reports wide text by (`fission_static::analysis::strings`): code
-/// units each printable ASCII, Latin-1 or Latin Extended-A, ended by a zero
-/// code unit within `max_units`, and preceded by one so it is not the tail of
-/// a longer string. One unit is enough here; how many make the bytes alone
-/// sufficient evidence is the caller's [`MIN_UTF16_UNITS_FROM_BYTES`].
+/// A UTF-16 code unit of text: printable ASCII, Latin-1 or Latin Extended-A,
+/// the set the `strings` extractor accepts for wide text
+/// (`fission_static::analysis::strings`). Every such unit has a high byte of
+/// 0 or 1, so a pair of printable ASCII bytes is never one.
+fn is_utf16_text_unit(unit: u16) -> bool {
+    matches!(unit, 0x09 | 0x0a | 0x0d | 0x20..=0x7e | 0xa0..=0x17f)
+}
+
+/// The UTF-16LE string starting at `start`: text code units
+/// ([`is_utf16_text_unit`]) ended by a zero code unit within `max_units`.
+/// One unit is enough here; how many make the bytes alone sufficient
+/// evidence is the caller's [`MIN_UTF16_UNITS_FROM_BYTES`].
+///
+/// It must also be a whole string, not the tail of a longer one, and the
+/// byte before it has to be zero either way. A string after a UTF-16 one
+/// follows its zero code unit. One after a byte string follows that string's
+/// NUL with no padding, so the code unit straddling the boundary is text
+/// (`... 'W' 00 | 'U' 00 'S' 00 ...`, `L"USER32.DLL"` right after
+/// `"...ExW"`). The two differ further back: a tail of `L"xpath"` reaches the
+/// zero unit before `x` through text units only, while the units before a
+/// byte string's last character pair printable ASCII bytes, which are never
+/// text units.
 fn read_utf16le_string(bytes: &[u8], start: usize, max_units: usize) -> Option<String> {
     const MIN_UNITS: usize = 1;
     let unit_at = |offset: usize| -> Option<u16> {
         let pair = bytes.get(offset..offset.checked_add(2)?)?;
         Some(u16::from_le_bytes([pair[0], pair[1]]))
     };
-    if unit_at(start.checked_sub(2)?)? != 0 {
+    if bytes.get(start.checked_sub(1)?) != Some(&0) {
         return None;
+    }
+    let mut cursor = start;
+    for walked in 0..=max_units {
+        let Some(unit) = cursor.checked_sub(2).and_then(unit_at) else {
+            break;
+        };
+        if unit == 0 {
+            if walked == 0 {
+                break;
+            }
+            return None;
+        }
+        if !is_utf16_text_unit(unit) {
+            break;
+        }
+        cursor -= 2;
     }
     let mut units = Vec::new();
     loop {
@@ -2559,9 +2592,7 @@ fn read_utf16le_string(bytes: &[u8], start: usize, max_units: usize) -> Option<S
         if unit == 0 {
             break;
         }
-        if units.len() == max_units
-            || !matches!(unit, 0x09 | 0x0a | 0x0d | 0x20..=0x7e | 0xa0..=0x17f)
-        {
+        if units.len() == max_units || !is_utf16_text_unit(unit) {
             return None;
         }
         units.push(unit);

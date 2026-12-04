@@ -3845,7 +3845,28 @@ fn a_pointer_to_utf16_text_is_a_wide_literal_not_its_first_character() {
     assert!(!code.contains("L\"path\""), "{code}");
 }
 
-/// Negative controls: a real one-character byte string stays one. Read as
+/// A UTF-16 string laid right after a byte string, with no padding, follows
+/// that string's NUL rather than a zero code unit: `"...ExW"` then
+/// `L"USER32.DLL"` is `45 78 57 00 | 55 00 53 00 ...`. It is still a whole
+/// string -- the units before it pair printable ASCII bytes, never text.
+/// Requiring a zero unit before it printed `LoadLibraryW("U")`.
+#[test]
+fn a_utf16_string_right_after_a_byte_string_is_whole() {
+    let mut rdata = b"\0RegDeleteKeyExW\0".to_vec();
+    let start = rdata.len() as u64;
+    rdata.extend("USER32.DLL".encode_utf16().flat_map(u16::to_le_bytes));
+    rdata.extend([0, 0, 0, 0]);
+    let code = render_pointer_into_rdata(&rdata, start, "PE64");
+    assert!(code.contains("L\"USER32.DLL\""), "{code}");
+
+    // Control: a pointer into the middle of `L"xpath"` reaches the zero unit
+    // before `x` through text units only, so it is a tail, not `L"path"`.
+    let rdata = utf16le_cell("xpath");
+    let code = render_pointer_into_rdata(&rdata, 4, "PE64");
+    assert!(!code.contains("L\"path\""), "{code}");
+}
+
+/// Negative controls: a real one-character byte string stays one./// Negative controls: a real one-character byte string stays one. Read as
 /// UTF-16, `"p"` followed by the string `"abc"` would be `L"p\u{6261}..."`,
 /// and a lone `70 00 00 00` is `"p"` and `L"p"` alike -- the bytes do not say
 /// which, so the narrow reading the code already had stands.
