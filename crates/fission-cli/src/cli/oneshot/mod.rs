@@ -338,6 +338,18 @@ fn run() -> Result<()> {
     fission_core::resource_roots::validate_user_signature_dirs()
         .map_err(|message| anyhow::anyhow!(message))?;
     match parsed {
+        ParsedInvocation::ResourcesNotices { json } => {
+            match crate::cli::resources::print_resources_notices(json) {
+                Err(error)
+                    if error
+                        .downcast_ref::<std::io::Error>()
+                        .is_some_and(|err| err.kind() == io::ErrorKind::BrokenPipe) =>
+                {
+                    Ok(())
+                }
+                other => other,
+            }
+        }
         ParsedInvocation::ResourcesStatus { json, verbose } => {
             let mut logging_options =
                 fission_core::logging::LoggingOptions::from_config(&fission_core::CONFIG.logging);

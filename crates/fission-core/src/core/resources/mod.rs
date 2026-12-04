@@ -42,6 +42,21 @@ pub fn embedded_files() -> impl Iterator<Item = ResourceFile> {
         .map(|&(path, bytes)| ResourceFile::Embedded { path, bytes })
 }
 
+/// The licence, notice and disclaimer files compiled into the binary with
+/// the third-party data they cover (Ghidra's for `ghidra-data/`, Detect It
+/// Easy's for `signatures/die/`), in path order. `fission_cli resources
+/// notices` prints them, so a lone binary carries its own attribution.
+pub fn embedded_notice_files() -> Vec<ResourceFile> {
+    embedded_files()
+        .filter(|file| {
+            let name = file.file_name().to_ascii_uppercase();
+            ["LICENSE", "LICENCE", "NOTICE", "COPYING", "DISCLAIMER"]
+                .iter()
+                .any(|stem| name.starts_with(stem))
+        })
+        .collect()
+}
+
 impl ResourceFile {
     /// The file's contents. An embedded file is borrowed, not copied.
     pub fn read(&self) -> std::io::Result<Cow<'static, [u8]>> {
@@ -644,6 +659,32 @@ mod tests {
         match file {
             Some(ResourceFile::Embedded { path, .. }) => Some(path),
             _ => None,
+        }
+    }
+
+    #[test]
+    fn the_embedded_notices_cover_every_third_party_tree() {
+        let paths: Vec<_> = embedded_notice_files()
+            .iter()
+            .map(ResourceFile::describe)
+            .collect();
+        // The exact set: a new compiled-in file that matches the name rule
+        // (for instance one deep inside ghidra-data/Ghidra/) must be looked
+        // at before `resources notices` starts printing it.
+        assert_eq!(
+            paths,
+            [
+                "embedded:ghidra-data/DISCLAIMER.md",
+                "embedded:ghidra-data/LICENSE",
+                "embedded:ghidra-data/NOTICE",
+                "embedded:signatures/die/detect-it-easy/LICENSE",
+            ]
+        );
+        for file in embedded_notice_files() {
+            assert!(
+                !file.read_to_string().unwrap().trim().is_empty(),
+                "{file:?}"
+            );
         }
     }
 
