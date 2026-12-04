@@ -1,6 +1,7 @@
 //! Common CLI argument parsing utilities
 
 mod decomp;
+mod fuzz;
 pub(crate) mod ignored_flags;
 mod inventory;
 mod legacy;
@@ -8,6 +9,9 @@ mod oneshot;
 mod work_limit;
 
 pub use decomp::DecompArgs;
+pub use fuzz::FuzzArgs;
+#[cfg(feature = "fuzz")]
+pub use fuzz::FuzzFeedbackArg;
 pub use inventory::{InventoryArgs, InventoryCommand};
 pub use legacy::{LegacyCliArgs, LegacyInvocationKind, ParsedOneShotArgs, normalize_legacy};
 pub use oneshot::OneShotArgs;
@@ -79,6 +83,8 @@ pub enum ParsedInvocation {
     Evidence(EvidenceArgs),
     /// Build FID databases from the user's own libraries
     Fid(FidArgs),
+    /// Coverage-guided fuzzing in the emulator
+    Fuzz(FuzzArgs),
 }
 
 /// `fission_cli call`: run one function of the binary in the emulator, from
@@ -461,6 +467,15 @@ struct CliArgs {
     #[arg(long = "signature-path", global = true, value_name = "DIR")]
     signature_path: Vec<PathBuf>,
 
+    /// Directory searched for the DLLs a PE imports from, after the image's own
+    /// directory and in the order given. A PE that imports by ordinal
+    /// (`ISGDI32.DLL!ISGDI32.DLL:Ordinal_102`) carries no name for the import;
+    /// the DLL's export table does, and a name found there is recorded with the
+    /// file it came from. File names match case-insensitively. Repeatable. A
+    /// directory that does not exist is an error, not a silent no-op.
+    #[arg(long = "library-path", global = true, value_name = "DIR")]
+    library_path: Vec<PathBuf>,
+
     /// Force a specific SLEIGH language ID (`processor:endian:size:variant`,
     /// e.g. `PIC:LE:16:default`) instead of auto-detecting one from the
     /// binary's container format. Every language Fission's own lifter can
@@ -579,6 +594,8 @@ enum CliCommand {
     Xrefs(XrefsArgs),
     /// Call graph (caller/callee relationships from xref analysis)
     Callgraph(CallgraphArgs),
+    /// Source-to-sink call leads with per-call-site argument provenance
+    Leads(LeadsArgs),
     /// Identify functions against bundled Ghidra FID (Function ID) signature databases
     Identify(IdentifyArgs),
     /// List the types (classes, structs, enums) the loader recovered from metadata
@@ -639,6 +656,8 @@ Exit codes under `--contract v1`: 0 ok, 1 failed, 2 usage, 3 input, 4 partial (o
     Evidence(EvidenceArgs),
     /// Build FID (Function ID) databases from your own libraries
     Fid(FidArgs),
+    /// Fuzz a function or program in the emulator, guided by edge coverage
+    Fuzz(FuzzArgs),
     /// Print the agent usage guide (SKILL.md) built into this binary
     #[command(
         long_about = "Print the usage guide an AI agent should read before driving this CLI: the --contract v1 envelope, exit codes, the command sequence, and the traps measured on this build.\n\nThe text is compiled into the binary, so it always matches the version you are running."
@@ -1449,6 +1468,47 @@ struct CallgraphArgs {
 
 #[derive(Args, Debug)]
 #[command(
+    long_about = "List calls to dangerous sink imports (system, popen, exec*, strcpy, sprintf, memcpy, ...) with where each relevant argument came from -- a string literal, a constant, the caller's parameter N, a call's return value, a local buffer and the calls that filled it, or an explicit unknown -- and follow parameters to their callers, up to input-source imports (recv, read, fgets, getenv, ...).\n\nThe output is a lead list for manual review, never a vulnerability verdict. Argument slots come from the language's calling convention (cspec); budgets end a flow as `truncated`, never silently.",
+    after_help = "Examples:\n  fission_cli leads httpd --json\n  fission_cli leads httpd --source nvram_get --source websGetVar:ret --json\n  fission_cli leads httpd --no-default-sinks --sink doSystemCmd:0 --max-depth 6"
+)]
+struct LeadsArgs {
+    /// Path to the binary file to analyze
+    binary: PathBuf,
+
+    /// Add a sink: `NAME` (argument slot 0) or `NAME:SLOT[,SLOT...]`
+    #[arg(long = "sink", value_name = "NAME[:SLOTS]")]
+    sinks: Vec<String>,
+
+    /// Add a source: `NAME` / `NAME:ret` (taints the return value) or `NAME:outN` (fills the buffer in slot N)
+    #[arg(long = "source", value_name = "NAME[:ret|:outN]")]
+    sources: Vec<String>,
+
+    /// Do not include the built-in sink table
+    #[arg(long)]
+    no_default_sinks: bool,
+
+    /// Do not include the built-in source table
+    #[arg(long)]
+    no_default_sources: bool,
+
+    /// Caller hops followed from a parameter (and call-graph path length)
+    #[arg(long, default_value_t = 4)]
+    max_depth: usize,
+
+    /// Flows reported per sink call site
+    #[arg(long, default_value_t = 16)]
+    max_flows: usize,
+
+    /// Callers followed per hop
+    #[arg(long, default_value_t = 16)]
+    max_callers: usize,
+
+    #[command(flatten)]
+    common: CommonBinaryOutputArgs,
+}
+
+#[derive(Args, Debug)]
+#[command(
     long_about = "Identify functions against bundled Ghidra FID (Function ID) signature databases (`utils/signatures/fid/*.fidbf`).\n\nHashes each function's decoded instructions the same way Ghidra's FID service does (see MessageDigestFidHasher) and looks the hash up. x86-64 only; the specific-hash bonus isn't supported yet, so short functions rarely clear the acceptance threshold on full hash alone -- that's a missed identification, not a wrong one.",
     after_help = "Examples:\n  fission_cli identify app.exe\n  fission_cli identify app.exe --json\n  fission_cli identify app.exe --function 0x140001000"
 )]
@@ -1653,6 +1713,7 @@ pub(crate) const CANONICAL_SUBCOMMANDS: &[&str] = &[
     "patch",
     "xrefs",
     "callgraph",
+    "leads",
     "identify",
     "similar",
     "inventory",
@@ -1669,6 +1730,7 @@ pub(crate) const CANONICAL_SUBCOMMANDS: &[&str] = &[
     "quotient",
     "evidence",
     "fid",
+    "fuzz",
     "types",
     "whatis",
     "api",
@@ -1724,6 +1786,7 @@ where
 /// Which global flags the command line carried.
 #[derive(Default)]
 struct GlobalFlagUse {
+    library_path: bool,
     language: bool,
     arch: bool,
     member: bool,
@@ -1749,7 +1812,9 @@ fn finish_canonical(cli: CliArgs) -> (ParsedInvocation, Vec<String>) {
     // just the one-shot ones, so it is set process-wide here.
     let no_unpack = cli.no_unpack;
     crate::cli::unpack::set_no_unpack(no_unpack);
+    let library_paths = cli.library_path.clone();
     let used = GlobalFlagUse {
+        library_path: !library_paths.is_empty(),
         language: language_override.is_some(),
         arch: arch.is_some(),
         member: member.is_some(),
@@ -1762,6 +1827,7 @@ fn finish_canonical(cli: CliArgs) -> (ParsedInvocation, Vec<String>) {
     let invocation = match invocation {
         ParsedInvocation::OneShot(mut parsed) => {
             parsed.args.language_override = language_override;
+            parsed.args.library_paths = library_paths;
             parsed.args.arch = arch;
             parsed.args.member = member;
             parsed.args.raw_base = raw_base;
@@ -1838,6 +1904,7 @@ fn ignored_flag_warnings(invocation: &ParsedInvocation, used: &GlobalFlagUse) ->
         ParsedInvocation::Quotient(_) => ("quotient", "quotient"),
         ParsedInvocation::Evidence(_) => ("evidence", "evidence"),
         ParsedInvocation::Fid(_) => ("fid", "fid build"),
+        ParsedInvocation::Fuzz(_) => ("fuzz", "fuzz"),
         ParsedInvocation::Api(_) => ("api", "api"),
     };
     let local = match invocation {
@@ -1846,6 +1913,7 @@ fn ignored_flag_warnings(invocation: &ParsedInvocation, used: &GlobalFlagUse) ->
     };
     let given = |flag: &str| match flag {
         "--language" => used.language,
+        "--library-path" => used.library_path,
         "--arch" => used.arch,
         "--member" => used.member,
         "--db" => used.db,
@@ -2118,6 +2186,21 @@ fn normalize_canonical(cli: CliArgs) -> ParsedInvocation {
                     args.verbose = callgraph.common.verbose;
                     args
                 }
+                CliCommand::Leads(leads) => {
+                    let mut args = OneShotArgs::with_binary(leads.binary);
+                    args.leads = Some(crate::cli::oneshot::LeadsOptions {
+                        sinks: leads.sinks,
+                        sources: leads.sources,
+                        no_default_sinks: leads.no_default_sinks,
+                        no_default_sources: leads.no_default_sources,
+                        max_depth: leads.max_depth,
+                        max_flows: leads.max_flows,
+                        max_callers: leads.max_callers,
+                    });
+                    args.json = leads.common.json;
+                    args.verbose = leads.common.verbose;
+                    args
+                }
                 CliCommand::Types(types) => {
                     let mut args = OneShotArgs::with_binary(types.binary);
                     args.lookup = Some(crate::cli::oneshot::LookupQuery::Types {
@@ -2218,6 +2301,7 @@ fn normalize_canonical(cli: CliArgs) -> ParsedInvocation {
                 CliCommand::Quotient(quotient) => return ParsedInvocation::Quotient(quotient),
                 CliCommand::Evidence(evidence) => return ParsedInvocation::Evidence(evidence),
                 CliCommand::Fid(fid) => return ParsedInvocation::Fid(fid),
+                CliCommand::Fuzz(fuzz) => return ParsedInvocation::Fuzz(fuzz),
                 CliCommand::Script(_) => unreachable!("script branch handled above"),
                 CliCommand::Resources(_) => unreachable!("resources branch handled above"),
                 CliCommand::Db(_) => unreachable!("db branch handled above"),
@@ -2283,6 +2367,7 @@ mod tests {
             ParsedInvocation::Quotient(_) => panic!("expected one-shot canonical parse"),
             ParsedInvocation::Evidence(_) => panic!("expected one-shot canonical parse"),
             ParsedInvocation::Fid(_) => panic!("expected one-shot canonical parse"),
+            ParsedInvocation::Fuzz(_) => panic!("expected one-shot canonical parse"),
         }
     }
 
@@ -2305,6 +2390,7 @@ mod tests {
             ParsedInvocation::Quotient(_) => panic!("legacy parser cannot emit quotient"),
             ParsedInvocation::Evidence(_) => panic!("legacy parser cannot emit evidence"),
             ParsedInvocation::Fid(_) => panic!("legacy parser cannot emit fid"),
+            ParsedInvocation::Fuzz(_) => panic!("legacy parser cannot emit fuzz"),
         }
     }
 

@@ -1,6 +1,6 @@
 [package]
 name = "fission-util"
-version = "0.6.0"
+version = "0.7.0"
 edition = "2024"
 authors = ["Fission Dev Team"]
 description = "In-house replacements for small external crates (SHA-256, BLAKE3, LRU cache, platform directories)"

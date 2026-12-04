@@ -781,6 +781,26 @@ fn a_step_that_lands_on_a_breakpoint_is_a_step() {
     }
 }
 
+/// The late step traps behind the test above arrive in about one run in
+/// twenty on Apple silicon, so one run rarely shows them: repeat it. Without
+/// the exception-state check, 15 of 300 runs failed on CI's macOS runner.
+#[test]
+#[ignore = "needs a signed test binary and Developer Tools access; run scripts/macos/run-live-debugger-tests.sh"]
+fn a_breakpoint_is_put_back_when_a_signal_ends_the_step_off_it_every_time() {
+    for run in 0..100 {
+        let result =
+            std::panic::catch_unwind(a_breakpoint_is_put_back_when_a_signal_ends_the_step_off_it);
+        if let Err(error) = result {
+            let message = error
+                .downcast_ref::<String>()
+                .cloned()
+                .or_else(|| error.downcast_ref::<&str>().map(|s| s.to_string()))
+                .unwrap_or_default();
+            panic!("run {run} of 100 failed: {message}");
+        }
+    }
+}
+
 /// Raises `SIGUSR1` after its setup stop and reports whether its handler ran
 /// to the file named by its second argument.
 const DETACH_SIGNAL_TARGET: &str = r#"
