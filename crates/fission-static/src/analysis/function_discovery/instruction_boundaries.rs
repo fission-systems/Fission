@@ -7,7 +7,7 @@ use super::coverage_decode::{
     COVERAGE_WINDOW_BYTES, CoverageFlow, CoverageInstruction, DecodeCache,
 };
 use super::ranges::is_in_executable_ranges;
-use super::targets::{is_target_no_return, normalize_target, same_section};
+use super::targets::{normalize_target, same_section};
 use super::thumb::{decode_context_for_address, image_decode_context};
 
 fn merge_intervals(mut intervals: Vec<(u64, u64)>) -> Vec<(u64, u64)> {
@@ -244,7 +244,7 @@ fn walk_function(
                     CoverageFlow::Call(target) => {
                         let target = normalize_target(binary, target);
                         call_targets.push(target);
-                        if is_target_no_return(binary, target) {
+                        if decodes.is_no_return_target(binary, target) {
                             break;
                         }
                     }
@@ -283,8 +283,21 @@ fn is_x86(binary: &LoadedBinary) -> bool {
         .is_some_and(|arch| arch.processor == "x86")
 }
 
-/// Decode the possible preceding instruction and check where it ends.
-/// When a frontend is unavailable, use the architecture's alignment check.
+/// Most literal-pool slots walked back over before a start. An A32 `ldr rX,
+/// [pc, #imm12]` reaches 4 KiB, so a pool its function loads from holds at
+/// most 1024 words.
+const MAX_LITERAL_POOL_SLOTS: usize = 1024;
+
+/// Whether code can end right before `addr`, so a function can start there.
+///
+/// It can when the instruction ending at `addr` leaves no fall-through: a
+/// return, an unconditional jump, or a call to a function that does not
+/// return. A function also often starts right after the literal pool of the
+/// one before it -- data words that function's own instructions load
+/// PC-relatively, which decode as arbitrary instructions. Each word the sweep
+/// saw loaded that way is stepped over, and the code before the pool must end
+/// in the same way. When a frontend is unavailable, only the architecture's
+/// alignment is checked.
 fn non_x86_function_boundary(
     binary: &LoadedBinary,
     decoder: Option<(&RuntimeSleighFrontend, &DecodeCache)>,
@@ -300,10 +313,40 @@ fn non_x86_function_boundary(
     let Some((frontend, decodes)) = decoder else {
         return true;
     };
+    // A word an instruction loads as data is data, whatever it decodes as.
+    if decodes.is_literal_slot(addr) {
+        return false;
+    }
+    let mut end = addr;
+    for _ in 0..=MAX_LITERAL_POOL_SLOTS {
+        if ends_without_fallthrough(binary, frontend, decodes, decode_context, alignment, end) {
+            return true;
+        }
+        // A slot is a word, or a doubleword whose first word is the one loaded.
+        let Some(slot) = [4u64, 8].into_iter().find_map(|size| {
+            end.checked_sub(size)
+                .filter(|&slot| decodes.is_literal_slot(slot))
+        }) else {
+            return false;
+        };
+        end = slot;
+    }
+    false
+}
+
+/// Whether an instruction ending exactly at `end` stops straight-line flow.
+fn ends_without_fallthrough(
+    binary: &LoadedBinary,
+    frontend: &RuntimeSleighFrontend,
+    decodes: &DecodeCache,
+    decode_context: Option<PackedContextOverride>,
+    alignment: u64,
+    end: u64,
+) -> bool {
     // Widths an instruction of this architecture can have, smallest first.
     let widths: &[u64] = if alignment == 2 { &[2, 4] } else { &[4] };
     widths.iter().any(|width| {
-        let Some(start) = addr.checked_sub(*width) else {
+        let Some(start) = end.checked_sub(*width) else {
             return false;
         };
         let Some(bytes) = binary.view_bytes(start, *width as usize) else {
@@ -312,11 +355,16 @@ fn non_x86_function_boundary(
         let Some(instruction) = decodes.instruction(frontend, start, bytes, decode_context) else {
             return false;
         };
-        u64::from(instruction.length) == *width
-            && matches!(
-                instruction.flow_kind,
-                DecodedFlowKind::Return | DecodedFlowKind::Jump
-            )
+        if u64::from(instruction.length) != *width {
+            return false;
+        }
+        match instruction.flow_kind {
+            DecodedFlowKind::Return | DecodedFlowKind::Jump => true,
+            DecodedFlowKind::Call => instruction.call_target().is_some_and(|target| {
+                decodes.is_no_return_target(binary, normalize_target(binary, target))
+            }),
+            _ => false,
+        }
     })
 }
 

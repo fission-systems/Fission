@@ -75,6 +75,11 @@ pub(super) fn scan_data_code_pointers(
     let mut refs: Vec<FunctionStartCandidate> = candidates
         .into_par_iter()
         .filter_map(|(val, low_bit)| {
+            // A conditional branch goes to a block of the function it is in:
+            // a data word holding that address is not what makes it a start.
+            if decodes.is_conditional_target(val) {
+                return None;
+            }
             let decode_context = if low_bit {
                 alternate_mode
             } else {

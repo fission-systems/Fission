@@ -1,11 +1,15 @@
 use fission_loader::LoadedBinary;
-use fission_sleigh::runtime::{PackedContextOverride, RuntimeSleighFrontend};
+use fission_sleigh::runtime::{
+    DecodedFlowKind, DecodedInstruction, DecodedReferenceKind, PackedContextOverride,
+    RuntimeSleighFrontend,
+};
 
 use super::coverage_decode::{
     COVERAGE_WINDOW_BYTES, DecodeCache, MAX_RUN_BYTES, MAX_SWEPT_ROWS, SweptInstruction, SweptRun,
 };
 use super::discovery_diag_enabled;
-use super::targets::collect_instruction_targets;
+use super::ranges::{executable_ranges, is_in_executable_ranges};
+use super::targets::{collect_instruction_targets, normalize_target};
 use super::thumb::image_decode_context;
 
 pub(super) struct ControlFlowReferences {
@@ -34,6 +38,66 @@ pub(super) struct ControlFlowReferences {
 /// chunk per section.
 const DISCOVERY_CHUNK_SIZE: usize = 64 * 1024;
 const _: () = assert!(DISCOVERY_CHUNK_SIZE <= MAX_RUN_BYTES);
+
+/// What the sweep's instructions say about addresses other than their own
+/// flow targets.
+#[derive(Default)]
+pub(super) struct SweptDataFacts {
+    /// Executable-section addresses an instruction reads as data through a
+    /// PC-relative operand: literal-pool slots.
+    pub(super) literal_slots: Vec<u64>,
+    /// Destinations of conditional branches.
+    pub(super) conditional_targets: Vec<u64>,
+}
+
+impl SweptDataFacts {
+    fn append(&mut self, other: &mut Self) {
+        self.literal_slots.append(&mut other.literal_slots);
+        self.conditional_targets
+            .append(&mut other.conditional_targets);
+    }
+
+    /// Record what `instruction` says. A conditional branch names its
+    /// destination; a flow-free instruction's PC-relative operand that lands
+    /// in an executable section names a literal slot. A control transfer's
+    /// operand is its destination, not data, so only flow-free instructions
+    /// name slots.
+    pub(super) fn collect(
+        &mut self,
+        binary: &LoadedBinary,
+        instruction: &DecodedInstruction,
+        executable_ranges: &[(u64, u64)],
+    ) {
+        match instruction.flow_kind {
+            DecodedFlowKind::ConditionalJump => {
+                let target = instruction.direct_target.or_else(|| {
+                    instruction.references.iter().find_map(|reference| {
+                        (reference.kind == DecodedReferenceKind::BranchTarget)
+                            .then_some(reference.target)
+                    })
+                });
+                if let Some(target) = target {
+                    self.conditional_targets
+                        .push(normalize_target(binary, target));
+                }
+            }
+            DecodedFlowKind::None => {
+                for reference in &instruction.references {
+                    // `MemoryAddress` is also a base-plus-displacement operand
+                    // (`[r1, #0x20]`), whose displacement alone names no address.
+                    if reference.kind != DecodedReferenceKind::RipRelativeAddress {
+                        continue;
+                    }
+                    let target = normalize_target(binary, reference.target);
+                    if is_in_executable_ranges(target, executable_ranges) {
+                        self.literal_slots.push(target);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
 
 pub(super) fn scan_executable_sections(
     binary: &LoadedBinary,
@@ -79,6 +143,7 @@ pub(super) fn scan_executable_sections(
     }
 
     let discovery_chunk_size = DISCOVERY_CHUNK_SIZE;
+    let executable_ranges = executable_ranges(binary);
 
     let mut chunks = Vec::new();
     for (bytes, virtual_address) in section_ranges {
@@ -108,12 +173,13 @@ pub(super) fn scan_executable_sections(
 
     // Every later pass decodes these instructions again; keep them, within a
     // bound spread across the chunks by size.
-    let (total_decoded, issued, call_targets, jump_targets, jump_edges, runs) = chunks
+    let (total_decoded, issued, call_targets, jump_targets, jump_edges, runs, facts) = chunks
         .into_par_iter()
         .map(|chunk| {
             let mut local_calls = Vec::with_capacity(4096);
             let mut local_jumps = Vec::with_capacity(4096);
             let mut local_edges = Vec::with_capacity(1024);
+            let mut local_facts = SweptDataFacts::default();
             let mut run = SweptRun::new(chunk.virtual_address, chunk.bytes);
             let row_budget =
                 chunk.bytes.len().saturating_mul(MAX_SWEPT_ROWS) / total_executable_bytes;
@@ -126,6 +192,8 @@ pub(super) fn scan_executable_sections(
                 &mut local_calls,
                 &mut local_jumps,
                 &mut local_edges,
+                &mut local_facts,
+                &executable_ranges,
                 &mut run,
                 row_budget,
             );
@@ -143,6 +211,7 @@ pub(super) fn scan_executable_sections(
                 local_jumps,
                 local_edges,
                 vec![run],
+                local_facts,
             )
         })
         .reduce(
@@ -154,10 +223,27 @@ pub(super) fn scan_executable_sections(
                     Vec::new(),
                     Vec::new(),
                     Vec::new(),
+                    SweptDataFacts::default(),
                 )
             },
-            |(count_a, issued_a, mut calls_a, mut jumps_a, mut edges_a, mut runs_a),
-             (count_b, issued_b, mut calls_b, mut jumps_b, mut edges_b, mut runs_b)| {
+            |(
+                count_a,
+                issued_a,
+                mut calls_a,
+                mut jumps_a,
+                mut edges_a,
+                mut runs_a,
+                mut facts_a,
+            ),
+             (
+                count_b,
+                issued_b,
+                mut calls_b,
+                mut jumps_b,
+                mut edges_b,
+                mut runs_b,
+                mut facts_b,
+            )| {
                 calls_a.append(&mut calls_b);
                 calls_a.sort_unstable();
                 calls_a.dedup();
@@ -171,6 +257,7 @@ pub(super) fn scan_executable_sections(
                 edges_a.dedup();
 
                 runs_a.append(&mut runs_b);
+                facts_a.append(&mut facts_b);
                 (
                     count_a + count_b,
                     issued_a + issued_b,
@@ -178,11 +265,14 @@ pub(super) fn scan_executable_sections(
                     jumps_a,
                     edges_a,
                     runs_a,
+                    facts_a,
                 )
             },
         );
 
-    let decodes = DecodeCache::new(sweep_context, runs, issued);
+    let decodes = DecodeCache::new(sweep_context, runs, issued)
+        .with_literal_slots(facts.literal_slots)
+        .with_conditional_targets(facts.conditional_targets);
     if discovery_diag_enabled() {
         eprintln!(
             "DISCOVERY_DIAG: scan_stage={:?} decoded={} calls={} jumps={}",
@@ -193,8 +283,9 @@ pub(super) fn scan_executable_sections(
         );
         let (targets, bytes) = decodes.footprint();
         eprintln!(
-            "DISCOVERY_DIAG: coverage_records={} with_target={targets} bytes={bytes}",
-            decodes.len()
+            "DISCOVERY_DIAG: coverage_records={} with_target={targets} bytes={bytes} literal_slots={}",
+            decodes.len(),
+            decodes.literal_slot_count()
         );
     }
 
@@ -217,6 +308,8 @@ fn scan_section_references(
     call_targets: &mut Vec<u64>,
     jump_targets: &mut Vec<u64>,
     jump_edges: &mut Vec<(u64, u64)>,
+    facts: &mut SweptDataFacts,
+    executable_ranges: &[(u64, u64)],
     run: &mut SweptRun,
     row_budget: usize,
 ) -> (usize, usize) {
@@ -260,6 +353,7 @@ fn scan_section_references(
                         jump_targets,
                         jump_edges,
                     );
+                    facts.collect(binary, instruction, executable_ranges);
                     decoded_count += 1;
                 }
                 offset = offset.saturating_add(batch_bytes);
@@ -279,6 +373,7 @@ fn scan_section_references(
                     jump_targets,
                     jump_edges,
                 );
+                facts.collect(binary, &instruction, executable_ranges);
                 decoded_count += 1;
                 offset = offset.saturating_add(step);
                 current = current.saturating_add(step as u64);

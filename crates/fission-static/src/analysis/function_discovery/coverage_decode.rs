@@ -322,6 +322,15 @@ pub(super) struct DecodeCache {
     context: Option<PackedContextOverride>,
     /// Sorted by address; each spans at most [`MAX_RUN_BYTES`].
     runs: Vec<SweptRun>,
+    /// Addresses inside executable sections that a swept instruction reads
+    /// as data through a PC-relative operand (`ldr r3, [pc, #0x754]`): the
+    /// slots of a literal pool. Sorted and deduplicated.
+    literal_slots: Vec<u64>,
+    /// Import thunks whose import does not return, sorted: a call to one ends
+    /// its block although the thunk has no name of its own yet.
+    no_return_thunks: Vec<u64>,
+    /// Targets of the conditional branches the sweep decoded, sorted.
+    conditional_targets: Vec<u64>,
     decodes: AtomicUsize,
 }
 
@@ -338,8 +347,65 @@ impl DecodeCache {
         Self {
             context,
             runs,
+            literal_slots: Vec::new(),
+            no_return_thunks: Vec::new(),
+            conditional_targets: Vec::new(),
             decodes: AtomicUsize::new(sweep_decodes),
         }
+    }
+
+    /// This cache, knowing the literal-pool slots the sweep's instructions
+    /// read (any order, duplicates allowed).
+    pub(super) fn with_literal_slots(mut self, mut slots: Vec<u64>) -> Self {
+        slots.sort_unstable();
+        slots.dedup();
+        self.literal_slots = slots;
+        self
+    }
+
+    /// Whether a swept instruction reads `address` as PC-relative data.
+    pub(super) fn is_literal_slot(&self, address: u64) -> bool {
+        self.literal_slots.binary_search(&address).is_ok()
+    }
+
+    /// This cache, knowing which import thunks enter a no-return import.
+    pub(super) fn with_no_return_thunks(mut self, mut thunks: Vec<u64>) -> Self {
+        thunks.sort_unstable();
+        thunks.dedup();
+        self.no_return_thunks = thunks;
+        self
+    }
+
+    /// Whether a call to `target` does not return: a named no-return function,
+    /// or an import thunk into a no-return import.
+    pub(super) fn is_no_return_target(
+        &self,
+        binary: &fission_loader::LoadedBinary,
+        target: u64,
+    ) -> bool {
+        self.no_return_thunks.binary_search(&target).is_ok()
+            || super::targets::is_target_no_return(binary, target)
+    }
+
+    pub(super) fn no_return_thunk_count(&self) -> usize {
+        self.no_return_thunks.len()
+    }
+
+    /// This cache, knowing the targets of the sweep's conditional branches.
+    pub(super) fn with_conditional_targets(mut self, mut targets: Vec<u64>) -> Self {
+        targets.sort_unstable();
+        targets.dedup();
+        self.conditional_targets = targets;
+        self
+    }
+
+    /// Whether a conditional branch the sweep decoded goes to `address`.
+    pub(super) fn is_conditional_target(&self, address: u64) -> bool {
+        self.conditional_targets.binary_search(&address).is_ok()
+    }
+
+    pub(super) fn literal_slot_count(&self) -> usize {
+        self.literal_slots.len()
     }
 
     /// A cache with no swept rows: every decode goes to the frontend.
