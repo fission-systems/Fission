@@ -561,6 +561,42 @@ mod source_sla_tests {
         assert!(!cache.join("sla").join(key).join("6502/6502.sla").exists());
     }
 
+    /// The digest an entry must compile to comes from the binary, not from
+    /// the spec root: a root whose source was edited and whose own
+    /// `compiled.sha256` pins what the edited source compiles to is still
+    /// refused. Negative control: the unedited root resolves (above).
+    #[test]
+    fn a_spec_roots_own_manifest_cannot_vouch_for_edited_source() {
+        let (dir, root, pinned) = root_with_6502();
+        let cache = dir.path().join("cache");
+        let spec = root.join("languages/6502/6502.slaspec");
+        let mut source = fs::read_to_string(&spec).unwrap();
+        source.push_str("\ndefine pcodeop fission_test_only_edit;\n");
+        fs::write(&spec, source).unwrap();
+        let err = resolve(&cache, &root, &pinned).expect_err("edited source must be refused");
+        let produced = format!("{err:#}")
+            .split("element stream ")
+            .nth(1)
+            .and_then(|rest| rest.get(..64))
+            .map(str::to_owned)
+            .unwrap_or_else(|| panic!("no produced digest in: {err:#}"));
+        assert_ne!(produced, pinned);
+        fs::write(
+            root.join(fission_sleigh_specs::DIGEST_MANIFEST),
+            format!("{produced}  6502/6502\n"),
+        )
+        .unwrap();
+        // As production sees it: this root is the spec root.
+        scratch_cache();
+        std::env::set_var("FISSION_SLEIGH_SPEC_DIR", &root);
+        let identity = sla_identity_for_entry_spec(&spec).unwrap().expect("pinned");
+        assert_eq!(
+            identity.digest, pinned,
+            "the root's manifest chose the digest"
+        );
+        assert!(resolve(&cache, &root, &identity.digest).is_err());
+    }
+
     /// Each entry has its own lock: resolving one does not wait while another
     /// entry's lock is held (as it is for the length of that entry's compile).
     #[test]
