@@ -474,7 +474,10 @@ impl<'a> PreviewBuilder<'a> {
     /// The answer depends on the definition table and the register model,
     /// neither of which changes after the builder is created, so it is kept
     /// per key: recomputing it walked every defined key on each lookup.
-    fn lookup_candidate_def_keys(&self, key: &VarnodeKey) -> std::rc::Rc<[VarnodeKey]> {
+    pub(in crate::midend::builder) fn lookup_candidate_def_keys(
+        &self,
+        key: &VarnodeKey,
+    ) -> std::rc::Rc<[VarnodeKey]> {
         if let Some(hit) = self.candidate_def_keys_cache.borrow().get(key) {
             debug_assert_eq!(
                 hit.as_ref(),

@@ -1242,6 +1242,9 @@ impl<'a> PreviewBuilder<'a> {
         } else {
             None
         };
+        let call_result_merge_lhs_name = block_idx_for_rhs.and_then(|block_idx| {
+            self.call_result_name_merging_with_definition(block_idx, op_idx, output)
+        });
         let primary_return_live_out_name = self
             .register_namer()
             .is_primary_return_register(output)
@@ -1261,6 +1264,7 @@ impl<'a> PreviewBuilder<'a> {
                 .is_some_and(|block_idx| self.output_exceeds_implied_ref_limit(block_idx, op_idx))
             && loop_carried_lhs_name.is_none()
             && merge_lhs_name.is_none()
+            && call_result_merge_lhs_name.is_none()
             && !self.output_is_read_by_phi(block_idx_for_rhs, op_idx)
             // SLEIGH Return inputs are control/stack targets, so same-block
             // consumer analysis under-counts ABI live-out. Preserve the
@@ -1434,6 +1438,16 @@ impl<'a> PreviewBuilder<'a> {
             );
             name
         } else if let Some(name) = merge_lhs_name.filter(|n| name_claim_is_safe(self, n)) {
+            self.bind_materialized_output_to_existing_name(
+                op,
+                output,
+                &name,
+                preserve_materialization,
+            );
+            name
+        } else if let Some(name) =
+            call_result_merge_lhs_name.filter(|n| name_claim_is_safe(self, n))
+        {
             self.bind_materialized_output_to_existing_name(
                 op,
                 output,
