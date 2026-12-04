@@ -724,7 +724,13 @@ impl EmulatorHarness {
     pub fn build(binary_path: &Path, max_inst: Option<u64>) -> Result<Self> {
         let binary = LoadedBinary::from_file(binary_path)
             .with_context(|| format!("failed to read binary at {}", binary_path.display()))?;
+        Self::from_binary(binary, max_inst)
+    }
 
+    /// [`EmulatorHarness::build`] for a binary already in memory, for a host
+    /// that has bytes and no path (the `fission-wasm` module). The setup
+    /// after the load is the same.
+    pub fn from_binary(binary: LoadedBinary, max_inst: Option<u64>) -> Result<Self> {
         let mut state = MachineState::new();
         let mut linux_image = None;
         let mut pe_image = None;

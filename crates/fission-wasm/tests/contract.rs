@@ -121,3 +121,50 @@ fn a_bad_request_is_an_error_answer_not_a_panic() {
     assert_eq!(handle("not json", &[])["status"], "error");
     assert_eq!(handle(r#"{"op": "nope"}"#, &[])["status"], "error");
 }
+
+/// `verify` is `verify --addr --tier ground-truth --json`: the verdict comes
+/// with the runs behind it, never alone.
+#[test]
+fn verify_reports_a_verdict_with_its_runs() {
+    let Some(bytes) = fixture() else {
+        return;
+    };
+    ok(json!({"op": "load", "name": "fixture.elf"}), &bytes);
+    let verified = ok(
+        json!({"op": "verify", "address": SUM_BYTES, "name": "sum_bytes", "runs": 16, "max_inst": 200_000}),
+        &[],
+    );
+    let tier = &verified["result"]["tiers"]["ground_truth"];
+    let category = tier["category"].as_str().expect("category");
+    assert!(
+        [
+            "equivalent",
+            "diverged",
+            "suspect",
+            "unsupported",
+            "inconclusive"
+        ]
+        .contains(&category),
+        "{tier}"
+    );
+    let runs = &tier["denominators"];
+    assert_eq!(runs["planned_runs"], 16, "{tier}");
+    let checked = runs["checked_runs"].as_u64().expect("checked_runs");
+    assert!(checked <= 16, "{tier}");
+    if category == "equivalent" {
+        assert_eq!(tier["checked"], checked, "{tier}");
+        assert!(checked > 0, "an equivalent verdict over no runs: {tier}");
+    }
+    assert_eq!(
+        verified["result"]["seed"].as_u64(),
+        Some(0x6b75_6e61_6669_7373)
+    );
+
+    for bad in [
+        json!({"op": "verify"}),
+        json!({"op": "verify", "address": SUM_BYTES, "runs": "many"}),
+    ] {
+        let response = handle(&bad.to_string(), &[]);
+        assert_eq!(response["status"], "error", "{bad} -> {response}");
+    }
+}

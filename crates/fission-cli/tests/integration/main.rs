@@ -28,6 +28,7 @@ mod dense_switch_cli;
 mod disasm_window_cli;
 mod docs_command_drift_cli;
 mod elf_local_labels_cli;
+mod embed_verify_cli;
 mod evidence_cli;
 mod firmware_record_formats_cli;
 mod host_file_and_output_safety;

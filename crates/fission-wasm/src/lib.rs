@@ -1,8 +1,9 @@
 //! Fission as a WebAssembly module: bytes in, JSON out.
 //!
 //! The module answers JSON requests with JSON responses. A request names an
-//! `op`. The analysis ops (`load`, `info`, `list`, `disasm`, `decomp`) answer
-//! with the payload the matching `fission_cli ... --json` command prints. The
+//! `op`. The analysis ops (`load`, `info`, `list`, `disasm`, `decomp`,
+//! `verify`) answer with the payload the matching `fission_cli ... --json`
+//! command prints. The
 //! `emu.*` ops drive an emulator debug session and answer with the objects a
 //! `fission_cli debug --emulator session` prints. Nothing is read from or
 //! written to a filesystem: the resources a run needs are compiled in (see
@@ -17,7 +18,7 @@
 use std::cell::RefCell;
 use std::sync::{Arc, Once};
 
-use fission_cli::cli::oneshot::embed::Program;
+use fission_cli::cli::oneshot::embed::{Program, VerifyOptions};
 use fission_dynamic::debug::EmulatorBackend;
 use fission_dynamic::debug::emulator_backend::EMULATED_THREAD_ID;
 use fission_dynamic::debug::session_json::{
@@ -145,6 +146,23 @@ fn dispatch(state: &mut State, request: &Value, data: &[u8]) -> Outcome {
             let address = address(request, "address")?;
             let rows = program(state)?.decomp(address).map_err(|e| e.to_string())?;
             Ok((rows, Vec::new()))
+        }
+        "verify" => {
+            let address = address(request, "address")?;
+            let defaults = VerifyOptions::default();
+            let options = VerifyOptions {
+                runs: optional_u64(request, "runs")?.map_or(defaults.runs, |n| n as usize),
+                seed: optional_u64(request, "seed")?.unwrap_or(defaults.seed),
+                max_inst: optional_u64(request, "max_inst")?.unwrap_or(defaults.max_inst),
+            };
+            let program = state
+                .program
+                .as_mut()
+                .ok_or("no binary loaded; send `load` first")?;
+            let verdict = program
+                .verify_ground_truth(address, request["name"].as_str(), options)
+                .map_err(|e| format!("{e:#}"))?;
+            Ok((verdict, Vec::new()))
         }
         "emu.create" => {
             let (bytes, name) = state
@@ -309,6 +327,17 @@ fn program(state: &State) -> Result<&Program, String> {
         .program
         .as_ref()
         .ok_or_else(|| "no binary loaded; send `load` first".to_string())
+}
+
+/// A count that may be absent; present, it must be a number.
+fn optional_u64(request: &Value, field: &str) -> Result<Option<u64>, String> {
+    match &request[field] {
+        Value::Null => Ok(None),
+        value => value
+            .as_u64()
+            .map(Some)
+            .ok_or_else(|| format!("`{field}` must be a non-negative number")),
+    }
 }
 
 /// An address given as a number or as a `0x` hex string.

@@ -8,6 +8,11 @@
 //! file path brings to the CLI is not here: no universal slice or archive
 //! member selection, no `--base` raw image, and no analysis-database
 //! sidecar (it is read from beside the binary's path).
+//!
+//! [`Program::verify_ground_truth`] is `verify --addr <a> --tier
+//! ground-truth --json`: it loads the binary the way `verify` does (without
+//! function discovery) and builds the emulator from the same bytes, so its
+//! verdict is the CLI's verdict for the same arguments.
 
 use std::io;
 use std::path::Path;
@@ -20,11 +25,49 @@ use serde_json::Value;
 pub struct Program {
     binary: LoadedBinary,
     data: Vec<u8>,
+    /// The bytes as given, before any unpacking: what `verify` reads.
+    raw: Vec<u8>,
+    name: String,
+    /// What `verify` builds once per binary, made on first use.
+    verifier: Option<Verifier>,
+}
+
+/// `verify`'s own view of the binary and its emulator, kept between calls.
+struct Verifier {
+    binary: LoadedBinary,
+    facts: fission_static::analysis::decomp::facts::FactStore,
+    /// The emulator for one `max_inst` budget, or why it could not be built.
+    harness: (
+        u64,
+        std::result::Result<fission_dir::EmulatorHarness, String>,
+    ),
+}
+
+/// The ground-truth tier's knobs, with `verify`'s defaults.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VerifyOptions {
+    /// `--runs`: planned emulator runs.
+    pub runs: usize,
+    /// `--seed`: run `n` of a seed is always the same initial state.
+    pub seed: u64,
+    /// `--max-inst`: instruction budget per emulator run.
+    pub max_inst: u64,
+}
+
+impl Default for VerifyOptions {
+    fn default() -> Self {
+        Self {
+            runs: fission_dir::DEFAULT_RUNS,
+            seed: fission_dir::DEFAULT_SEED,
+            max_inst: 1_000_000,
+        }
+    }
 }
 
 impl Program {
     /// Load `bytes`, named `name` in every payload that reports a path.
     pub fn load(bytes: Vec<u8>, name: &str) -> Result<Self> {
+        let raw = bytes.clone();
         let (bytes, unpacked_from) =
             crate::cli::unpack::unpack_for_analysis(bytes, Path::new(name));
         let mut binary = LoadedBinary::from_bytes(bytes.clone(), name.to_string())
@@ -39,7 +82,13 @@ impl Program {
             binary.data.as_slice().to_vec()
         };
         fission_static::analysis::discover_functions_with_runtime(&mut binary);
-        Ok(Self { binary, data })
+        Ok(Self {
+            binary,
+            data,
+            raw,
+            name: name.to_string(),
+            verifier: None,
+        })
     }
 
     /// The loaded binary every payload below is read from.
@@ -66,6 +115,91 @@ impl Program {
     pub fn decomp(&self, address: u64) -> io::Result<Value> {
         super::rust_decomp::decomp_address_value(&self.binary, address)
     }
+
+    /// `verify --addr <address> [--name <name>] --tier ground-truth --runs
+    /// --seed --max-inst --json`: `{"ground_truth": <detail>, "tiers":
+    /// {"ground_truth": {...}}, "seed": <seed>}`. The tier object carries
+    /// `category` and `denominators` (planned, checked, agreed runs, ...),
+    /// so a verdict is never reported without the runs behind it.
+    ///
+    /// The emulator is built on the first call and reused, as `verify`
+    /// builds one per binary; every run restores the same baseline.
+    pub fn verify_ground_truth(
+        &mut self,
+        address: u64,
+        name: Option<&str>,
+        options: VerifyOptions,
+    ) -> Result<Value> {
+        let verifier = match &mut self.verifier {
+            Some(verifier) => verifier,
+            slot => slot.insert(Verifier::new(&self.raw, &self.name, options.max_inst)?),
+        };
+        if verifier.harness.0 != options.max_inst {
+            verifier.harness = (
+                options.max_inst,
+                build_harness(&self.raw, &self.name, options.max_inst),
+            );
+        }
+        let func = fission_loader::loader::FunctionInfo {
+            name: name.unwrap_or_default().to_string(),
+            address,
+            ..Default::default()
+        };
+        let pair = fission_dir::decompile_one(&verifier.binary, &verifier.facts, &func)
+            .map_err(anyhow::Error::from)
+            .with_context(|| format!("failed to decompile function at 0x{address:x}"))?;
+        let plan = fission_dir::RunPlan {
+            runs: options.runs,
+            seed: options.seed,
+        };
+        let tier = super::ground_truth_tier(
+            &mut verifier.harness.1,
+            &verifier.binary,
+            address,
+            &pair,
+            &plan,
+        );
+        Ok(serde_json::json!({
+            "ground_truth": tier.detail.clone(),
+            "tiers": { "ground_truth": tier.object() },
+            "seed": options.seed,
+        }))
+    }
+}
+
+impl Verifier {
+    /// What `verify` does before its loop: `load_analysed` (unpack, parse,
+    /// no function discovery), the fact store, and one emulator.
+    fn new(raw: &[u8], name: &str, max_inst: u64) -> Result<Self> {
+        let (bytes, unpacked_from) =
+            crate::cli::unpack::unpack_for_analysis(raw.to_vec(), Path::new(name));
+        let mut binary = LoadedBinary::from_bytes(bytes, name.to_string())
+            .map_err(anyhow::Error::from)
+            .with_context(|| format!("failed to parse binary `{name}`"))?;
+        binary.unpacked_from = unpacked_from;
+        let facts =
+            fission_static::analysis::decomp::facts::FactStore::from_binary_without_signature_matches(
+                &binary,
+            );
+        Ok(Self {
+            binary,
+            facts,
+            harness: (max_inst, build_harness(raw, name, max_inst)),
+        })
+    }
+}
+
+/// `EmulatorHarness::build` reads the file as it is, not unpacked; so does
+/// this.
+fn build_harness(
+    raw: &[u8],
+    name: &str,
+    max_inst: u64,
+) -> std::result::Result<fission_dir::EmulatorHarness, String> {
+    LoadedBinary::from_bytes(raw.to_vec(), name.to_string())
+        .map_err(anyhow::Error::from)
+        .and_then(|binary| fission_dir::EmulatorHarness::from_binary(binary, Some(max_inst)))
+        .map_err(|err| err.to_string())
 }
 
 #[cfg(test)]

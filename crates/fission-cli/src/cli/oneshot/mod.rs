@@ -541,36 +541,20 @@ fn run_verify(args: crate::cli::args::VerifyArgs) -> Result<()> {
                     ));
                 }
                 if let Some(harness) = harness.as_mut() {
-                    match harness {
-                        Ok(harness) => {
-                            let plan = ground_truth_plan(&args);
-                            let grounding =
-                                fission_dir::Grounding::for_function(&binary, func.address, &pair);
-                            let report = fission_dir::check_ground_truth_report(
-                                harness,
-                                func.address,
-                                &pair.prehir,
-                                &pair.hir,
-                                &plan,
-                                &grounding,
-                            );
-                            let outcome = &report.outcome;
-                            tiers.push((
-                                "ground_truth",
-                                outcome.category().into(),
-                                format!("{outcome:?}"),
-                                verify_outcome_reason(outcome),
-                                ground_truth_report_fields(&report),
-                            ));
-                        }
-                        Err(err) => tiers.push((
-                            "ground_truth",
-                            "harness".into(),
-                            format!("EmulatorSetupFailed({err})"),
-                            format!("emulator setup failed: {err}"),
-                            serde_json::json!({}),
-                        )),
-                    }
+                    let tier = ground_truth_tier(
+                        harness,
+                        &binary,
+                        func.address,
+                        &pair,
+                        &ground_truth_plan(&args),
+                    );
+                    tiers.push((
+                        "ground_truth",
+                        tier.category,
+                        tier.detail,
+                        tier.reason,
+                        tier.fields,
+                    ));
                 }
                 if run_symbolic {
                     let report = fission_dir::symbolic::check_symbolic_equivalence_with_options(
@@ -661,13 +645,13 @@ fn run_verify(args: crate::cli::args::VerifyArgs) -> Result<()> {
         }
         let mut structured = serde_json::Map::new();
         for (tier, category, desc, reason, fields) in tiers {
-            let mut tier_obj = serde_json::Map::new();
-            tier_obj.insert("category".into(), category.clone().into());
-            tier_obj.insert("detail".into(), desc.clone().into());
-            tier_obj.insert("reason".into(), reason.clone().into());
-            if let serde_json::Value::Object(fields) = fields {
-                tier_obj.extend(fields);
+            let tier_obj = TierVerdict {
+                category: category.clone(),
+                detail: desc.clone(),
+                reason: reason.clone(),
+                fields,
             }
+            .object();
             *counts
                 .entry((tier.to_string(), category.clone()))
                 .or_default() += 1;
@@ -677,10 +661,10 @@ fn run_verify(args: crate::cli::args::VerifyArgs) -> Result<()> {
                         .entry((tier.to_string(), verify_reason_key(&reason)))
                         .or_default() += 1;
                 }
-                out.insert(tier.to_string(), serde_json::Value::Object(tier_obj));
+                out.insert(tier.to_string(), tier_obj);
             } else {
                 report_tier(tier, &desc, args.json, &mut out);
-                structured.insert(tier.to_string(), serde_json::Value::Object(tier_obj));
+                structured.insert(tier.to_string(), tier_obj);
             }
         }
         if !batch && args.json {
@@ -968,6 +952,71 @@ fn oracle_cross_fields(report: &fission_dir::oracle_cross::OracleCrossReport) ->
 
 /// The ground-truth tier's runs: how many, and the seed their initial
 /// states are drawn from.
+/// One verify tier's verdict for one function: what `verify --json` prints
+/// under `tiers.<tier>`.
+pub(crate) struct TierVerdict {
+    /// `equivalent`, `diverged`, `suspect`, `unsupported`, `inconclusive`,
+    /// or `harness` when the emulator could not be set up.
+    pub category: String,
+    pub detail: String,
+    pub reason: String,
+    /// The tier's own fields (for ground truth: `checked`,
+    /// `counterexamples`, `denominators`, ...).
+    pub fields: serde_json::Value,
+}
+
+impl TierVerdict {
+    /// `{"category", "detail", "reason", ...fields}`.
+    pub(crate) fn object(self) -> serde_json::Value {
+        let mut obj = serde_json::Map::new();
+        obj.insert("category".into(), self.category.into());
+        obj.insert("detail".into(), self.detail.into());
+        obj.insert("reason".into(), self.reason.into());
+        if let serde_json::Value::Object(fields) = self.fields {
+            obj.extend(fields);
+        }
+        serde_json::Value::Object(obj)
+    }
+}
+
+/// The `ground_truth` tier for one decompiled function: the decompiled
+/// PreHIR and HIR against Fission's emulator running the machine code, under
+/// `plan`. `harness` is the binary's emulator, or why it could not be built.
+pub(crate) fn ground_truth_tier(
+    harness: &mut std::result::Result<fission_dir::EmulatorHarness, String>,
+    binary: &fission_loader::loader::LoadedBinary,
+    address: u64,
+    pair: &fission_dir::PreHirHirPair,
+    plan: &fission_dir::RunPlan,
+) -> TierVerdict {
+    match harness {
+        Ok(harness) => {
+            let grounding = fission_dir::Grounding::for_function(binary, address, pair);
+            let report = fission_dir::check_ground_truth_report(
+                harness,
+                address,
+                &pair.prehir,
+                &pair.hir,
+                plan,
+                &grounding,
+            );
+            let outcome = &report.outcome;
+            TierVerdict {
+                category: outcome.category().into(),
+                detail: format!("{outcome:?}"),
+                reason: verify_outcome_reason(outcome),
+                fields: ground_truth_report_fields(&report),
+            }
+        }
+        Err(err) => TierVerdict {
+            category: "harness".into(),
+            detail: format!("EmulatorSetupFailed({err})"),
+            reason: format!("emulator setup failed: {err}"),
+            fields: serde_json::json!({}),
+        },
+    }
+}
+
 fn ground_truth_plan(args: &crate::cli::args::VerifyArgs) -> fission_dir::RunPlan {
     fission_dir::RunPlan {
         runs: args.runs,

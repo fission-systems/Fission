@@ -4,7 +4,7 @@
 //   node crates/fission-wasm/tests/node/smoke.mjs <fission_wasm.wasm> <fixture.elf>
 //
 // Runs the sequence `tests/contract.rs` runs natively: load, info, list,
-// disasm, decomp, then an emulator session that calls sum_bytes(buf, 5)
+// disasm, decomp, verify, then an emulator session that calls sum_bytes(buf, 5)
 // with a breakpoint, a single step, a reverse step and register/memory
 // reads. Also logs every filesystem call the module makes: none may reach
 // for a resource or a cache (those are compiled in or kept in memory), and
@@ -102,6 +102,14 @@ assert.equal(disasm.result[2].address, AFTER_ZERO_TEST);
 const decomp = call({ op: "decomp", address: SUM_BYTES });
 assert.equal(decomp.result[0].name, "sum_bytes");
 assert.ok(decomp.result[0].code.includes("sum_bytes"));
+
+// `verify --tier ground-truth`: a verdict always comes with its runs.
+const verified = call({ op: "verify", address: SUM_BYTES, name: "sum_bytes", runs: 16, max_inst: 200000 });
+const groundTruth = verified.result.tiers.ground_truth;
+assert.equal(groundTruth.denominators.planned_runs, 16);
+assert.ok(groundTruth.denominators.checked_runs <= 16);
+if (groundTruth.category === "equivalent") assert.ok(groundTruth.denominators.checked_runs > 0);
+console.log(`verify: ${groundTruth.category}, ${groundTruth.denominators.checked_runs} of ${groundTruth.denominators.planned_runs} runs checked`);
 
 const created = call({ op: "emu.create" });
 assert.equal(created.events[0].event, "process_created");

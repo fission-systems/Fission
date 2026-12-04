@@ -1,8 +1,8 @@
 # fission-wasm
 
 Fission as a WebAssembly module. The host passes bytes in and gets JSON back.
-The module answers the CLI's JSON contract for `info`, `list`, `disasm` and
-`decomp --addr`. It also drives an emulator debug session that can step
+The module answers the CLI's JSON contract for `info`, `list`, `disasm`,
+`decomp --addr` and `verify --addr --tier ground-truth`. It also drives an emulator debug session that can step
 backwards. It reads no files and writes none, starts no processes and starts
 no threads.
 
@@ -61,6 +61,18 @@ prints, built by the same function the printer calls
 | `list` | none | `list --json` |
 | `disasm` | `address`, `count` (default 16) | `disasm --addr --count --json` |
 | `decomp` | `address` | `decomp --addr --json`, rendered on the calling thread |
+| `verify` | `address`, `name`, `runs` (default 256), `seed`, `max_inst` (default 1,000,000) | `verify --addr --name --tier ground-truth --runs --seed --max-inst --json` |
+
+`verify` answers with the whole object the CLI prints for one function:
+`ground_truth` (the detail string), `tiers.ground_truth` and `seed`. The tier
+object carries `category` and `denominators` (`planned_runs`,
+`checked_runs`, `agreed_runs`, `native_admissible_runs`, ...), so a caller
+never has a verdict without the runs behind it. It loads the binary the way
+`verify` does (no function discovery) and builds the emulator from the same
+bytes, once per loaded binary. `tests/integration/embed_verify_cli.rs` in
+`fission-cli` checks that the answer equals what `fission_cli verify` prints.
+Only the ground-truth tier is exposed: the concrete and symbolic tiers and
+`--mutate` stay CLI-only for now.
 
 ### Emulator session ops
 
@@ -194,3 +206,11 @@ Linear memory after the smoke run: 407,764,992 bytes. The module reserves a
 | `disasm` | 2 |
 | `emu.continue` | 5 |
 | Every other op | ≤ 1 |
+
+`verify` (256 runs, the CLI default) on 20 small x86-64 functions (ELF and
+PE, `-O2`), one run each on the 14-core Apple-silicon dev Mac under Node 24
+with a `release` build: 4–690 ms for each function with a bounded loop, and
+27 s (ELF) and 79 s (PE) for an FNV-1a loop over an unbounded length, where a
+run can spend its whole 1,000,000-instruction budget.
+Release build size there: 27,274,737 bytes raw, 14,262,686 gzip -9,
+12,070,814 brotli -11.
