@@ -6,7 +6,7 @@
 //! now `<file>::<test>` in the binary `integration`; nextest still runs each
 //! test in a process of its own.
 //!
-//! Kept as binaries of their own: `differential_z3`.
+//! Kept as binaries of their own: `differential_z3`, `record_queries`.
 //! Each is run by name (`--test`), installs a global allocator, or changes
 //! the process environment in a way other tests must not share.
 //!

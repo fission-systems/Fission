@@ -14,6 +14,8 @@
 # keep them at their preferred base.
 # gated_x64.elf and gated_aarch64.elf: gated.c, the same way as the
 # planted_*.elf of their ISA.
+# hle_miss_x64.elf: hle_miss.S, a PIE linked against a stub library
+# (unmodelled_stub.c, built here and not kept) for its one import.
 # planted_file_x64.exe: planted.c like planted_x64.exe, but reading its input
 # from the file `input.bin` (CreateFileA) instead of standard input.
 set -eu
@@ -36,6 +38,10 @@ $clang --target=aarch64-linux-gnu -fuse-ld=lld -Wno-unused-command-line-argument
     -o "$here/../gated_aarch64.elf" "$here/gated.c"
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
+$cc -shared -nostdlib -fPIC -Wl,-soname,libunmodelled.so -Wl,--build-id=none \
+    -o "$tmp/libunmodelled.so" "$here/unmodelled_stub.c"
+$cc -nostdlib -nostartfiles -pie -fPIE -Wl,-e,_start -Wl,--build-id=none -Wl,-z,now \
+    -o "$here/../hle_miss_x64.elf" "$here/hle_miss.S" "$tmp/libunmodelled.so"
 ${DLLTOOL:-llvm-dlltool} -m i386:x86-64 -d "$here/kernel32.def" -l "$tmp/kernel32.lib"
 $clang --target=x86_64-pc-windows-msvc -O1 -fno-stack-protector \
     -fno-asynchronous-unwind-tables -c -o "$tmp/planted.obj" "$here/planted.c"

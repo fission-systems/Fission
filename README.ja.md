@@ -174,6 +174,17 @@ fission_cli --contract v1 decomp hello --name sum_to --json
 
 ### Claude Code、Codex などの MCP クライアント
 
+<p align="center">
+  <img src="docs/assets/demo/fission-agent-demo.gif" alt="Claude Code が fission_cli mcp で小さな x86-64 Linux の crackme を解く様子: 関数一覧、check_key の逆コンパイル、python3 でチェックを逆算してキーを求め、バイナリを実行して Access granted を表示" width="900" />
+</p>
+
+上の動画では、実際の Claude Code セッションがバイナリとこの MCP サーバーだけを
+受け取ります。キーのチェックを逆コンパイルし、それを逆算して、見つけたキーで
+プログラムを実行します。再生されるプロンプト、ツール呼び出し、結果はすべて
+キャプチャしたテキストのままです。crackme のソース、セッション、キャプチャ
+スクリプトは [`docs/assets/demo/`](docs/assets/demo/) にあります
+([MP4](docs/assets/demo/fission-agent-demo.mp4) 版もあります)。
+
 `fission_cli` が PATH にあれば、このリポジトリの Claude Code プラグインが
 `fission-cli` スキルと MCP サーバーを追加します:
 
