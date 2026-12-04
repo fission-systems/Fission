@@ -737,7 +737,14 @@ impl<'a> PreviewBuilder<'a> {
         // args at [esp]/[esp+4] then pushes retaddr. Push-style reverse scan
         // would see only the [esp] store and stop before [esp+4].
         let mut out = self.recover_x86_32_esp_staged_args_from_block(block, call_idx)?;
+        // A declared arity says how many slots the call reads. Where the
+        // scans here come up short of them, read the slots by their place
+        // relative to the stack pointer at the call instead.
+        let declared = self.x86_32_declared_stack_arg_stores(block, call_idx);
         if !out.is_empty() {
+            if let Some(stores) = declared.filter(|stores| stores.len() > out.len()) {
+                out = self.lower_x86_32_stack_arg_stores(block, &stores)?;
+            }
             self.debug_call_recovery(&format!("x86_32_stack_args={}", out.len()));
             return Ok(out);
         }
@@ -769,6 +776,17 @@ impl<'a> PreviewBuilder<'a> {
             if self.x86_32_stack_push_update(prev) {
                 continue;
             }
+            // Any other move of `esp` (`sub esp, 0x20`, `and esp, -16`, a
+            // `pop`, a caller's `add esp, k`) means a push before it is not at
+            // the slot this scan would give it. `push ebx; and esp, -16; sub
+            // esp, 0x20; call __main` printed `__main(ebx)`.
+            if prev
+                .output
+                .as_ref()
+                .is_some_and(|output| self.is_x86_32_esp(output))
+            {
+                break;
+            }
             if current_push_address.is_some_and(|address| address == prev.address) {
                 continue;
             }
@@ -797,9 +815,300 @@ impl<'a> PreviewBuilder<'a> {
             // (gcc-m32 -O2 apply_binop) rewrite the frame's param slots in place.
             out = self.recover_x86_32_frame_restaged_args_from_block(block, call_idx)?;
         }
+        if let Some(stores) = declared.filter(|stores| stores.len() > out.len()) {
+            out = self.lower_x86_32_stack_arg_stores(block, &stores)?;
+        }
 
         self.debug_call_recovery(&format!("x86_32_stack_args={}", out.len()));
         Ok(out)
+    }
+
+    /// The stack arguments of a call whose argument area has a known size,
+    /// each read from the slot the call actually sees.
+    ///
+    /// The scans above place a store by its displacement from the stack
+    /// pointer *at the store*. Every `push` writes `[esp]` after moving
+    /// `esp`, so two pushes land on the same apparent slot: `push name; mov
+    /// ecx, [h]; push ecx; call [GetProcAddress]` kept only `ecx`, and the
+    /// procedure name -- which the machine does pass -- vanished from
+    /// `GetProcAddress(h)`. Here the walk back from the call keeps the
+    /// distance between the stack pointer at each op and at the call, so a
+    /// store to `[esp + k]` fills argument slot `(depth + k) / 4`, whatever
+    /// mix of pushes, staged `mov [esp + k]` stores and unrelated
+    /// instructions sits between.
+    ///
+    /// An earlier call in the same block is crossed only when the instruction
+    /// after it releases stack (`add esp, k`): the caller cleans up, so that
+    /// call leaves the stack pointer where it found it and the pushes before
+    /// it keep their place relative to this call. A callee that pops its own
+    /// arguments moves the stack pointer by an amount this scan cannot see,
+    /// so the walk stops there instead.
+    ///
+    /// The size of the area comes from the callee's declared exact arity or,
+    /// without one, from the caller's own cleanup: `push b; push a; call f;
+    /// add esp, 8` releases the two slots `f` read. That count is taken only
+    /// when pushes in this walk wrote every one of those slots. A frame that
+    /// stages arguments with `mov [esp + k]` and releases itself with one
+    /// `add esp, 0x1c` after its last call also adds to `esp` there, and its
+    /// locals are no arguments.
+    ///
+    /// Returns the stores that write the leading argument slots, in argument
+    /// order, or `None` when the area has no known size or its slots cannot
+    /// be read as one pointer-sized value each (a wider or narrower store
+    /// into it). Nothing is lowered here, so a caller that keeps another
+    /// recovery pays no binding side effects for this one.
+    fn x86_32_declared_stack_arg_stores(
+        &mut self,
+        block: &crate::pcode::PcodeBasicBlock,
+        call_idx: usize,
+    ) -> Option<Vec<usize>> {
+        let call = block.ops.get(call_idx)?;
+        if !matches!(call.opcode, PcodeOpcode::Call | PcodeOpcode::CallInd) {
+            return None;
+        }
+        const MAX_STACK_ARGS: usize = 32;
+        let ptr_size = i64::from(self.options.pointer_size);
+        if ptr_size <= 0 {
+            return None;
+        }
+        let declared = self
+            .exact_call_prototype_summary(call)
+            .and_then(|summary| summary.locked_exact_arity)
+            .filter(|&arity| arity > 0);
+        let (arity, pushes_only) = match declared {
+            Some(arity) => (arity, false),
+            None => {
+                let released = self.x86_32_caller_cleanup_after(block, call_idx)?;
+                if released % ptr_size != 0 {
+                    return None;
+                }
+                (usize::try_from(released / ptr_size).ok()?, true)
+            }
+        };
+        if arity == 0 || arity > MAX_STACK_ARGS {
+            return None;
+        }
+        let area = ptr_size.saturating_mul(arity as i64);
+        // Argument slot -> (store op, whether a push wrote it).
+        let mut recovered = std::collections::BTreeMap::<usize, (usize, bool)>::new();
+        // Ops of a call instruction itself (its return-address push) do not
+        // move the stack pointer the callee's arguments are measured from.
+        let mut skipped_instruction = Some(call.address);
+        // Stack pointer at the op being visited minus stack pointer at the call.
+        let mut depth: i64 = 0;
+        for prev_idx in (0..call_idx.min(block.ops.len())).rev() {
+            if recovered.len() >= arity {
+                break;
+            }
+            let prev = &block.ops[prev_idx];
+            if Some(prev.address) == skipped_instruction {
+                continue;
+            }
+            if matches!(prev.opcode, PcodeOpcode::Call | PcodeOpcode::CallInd) {
+                if self.x86_32_caller_cleanup_after(block, prev_idx).is_none() {
+                    break;
+                }
+                skipped_instruction = Some(prev.address);
+                continue;
+            }
+            if prev.opcode.is_control_flow() {
+                break;
+            }
+            if prev
+                .output
+                .as_ref()
+                .is_some_and(|output| self.is_x86_32_esp(output))
+            {
+                let Some(delta) = self.x86_32_esp_constant_adjustment(prev) else {
+                    break;
+                };
+                // Walking backwards: before `esp -= c` the stack pointer was
+                // `c` higher.
+                depth = depth.saturating_sub(delta);
+                continue;
+            }
+            if prev.opcode != PcodeOpcode::Store || prev.inputs.len() < 3 {
+                continue;
+            }
+            let Some(displacement) = self.x86_32_esp_relative_store_displacement(block, prev_idx)
+            else {
+                continue;
+            };
+            let slot_offset = depth.saturating_add(displacement);
+            let value = prev.inputs.last().expect("store rhs");
+            let width = i64::from(value.size);
+            if slot_offset >= area || slot_offset.saturating_add(width) <= 0 {
+                continue;
+            }
+            if width != ptr_size || slot_offset % ptr_size != 0 {
+                return None;
+            }
+            // Walking backwards, the first store seen for a slot is the last
+            // one executed: the value the call reads.
+            let is_push = self.x86_32_store_is_push(block, prev_idx);
+            recovered
+                .entry((slot_offset / ptr_size) as usize)
+                .or_insert((prev_idx, is_push));
+        }
+        if pushes_only && !(0..arity).all(|index| recovered.get(&index).is_some_and(|slot| slot.1))
+        {
+            return None;
+        }
+        Some(
+            (0..arity)
+                .map_while(|index| recovered.get(&index).map(|slot| slot.0))
+                .collect(),
+        )
+    }
+
+    /// Lower the stores [`Self::x86_32_declared_stack_arg_stores`] chose.
+    fn lower_x86_32_stack_arg_stores(
+        &mut self,
+        block: &crate::pcode::PcodeBasicBlock,
+        stores: &[usize],
+    ) -> Result<Vec<PreHirExpr>, MlilPreviewError> {
+        let mut out = Vec::with_capacity(stores.len());
+        for &op_idx in stores {
+            let rhs = block.ops[op_idx].inputs.last().expect("store rhs").clone();
+            let site = LoweringSite {
+                block_idx: block.index as usize,
+                op_idx,
+            };
+            // Each kind of store is lowered the way its own scan lowers it,
+            // so a call keeps the argument values it had whichever scan
+            // found them.
+            let is_push = self.x86_32_store_is_push(block, op_idx);
+            let value = self.with_lowering_site(site, |this| {
+                if is_push {
+                    this.lower_varnode(&rhs, &mut HashSet::default())
+                } else {
+                    this.lower_x86_32_staged_store_value(&rhs)
+                }
+            })?;
+            out.push(self.normalize_recovered_call_arg(value));
+        }
+        self.debug_call_recovery(&format!("x86_32_declared_stack_args={}", out.len()));
+        Ok(out)
+    }
+
+    /// Whether the store at `store_idx` is a `push`: a store through the bare
+    /// stack pointer after the same instruction moved it down.
+    fn x86_32_store_is_push(
+        &self,
+        block: &crate::pcode::PcodeBasicBlock,
+        store_idx: usize,
+    ) -> bool {
+        let Some(store) = block.ops.get(store_idx) else {
+            return false;
+        };
+        if store.opcode != PcodeOpcode::Store
+            || !store
+                .inputs
+                .get(1)
+                .is_some_and(|pointer| self.is_x86_32_esp(pointer))
+        {
+            return false;
+        }
+        block.ops[..store_idx]
+            .iter()
+            .rev()
+            .take_while(|op| op.address == store.address)
+            .any(|op| {
+                op.output
+                    .as_ref()
+                    .is_some_and(|output| self.is_x86_32_esp(output))
+                    && self
+                        .x86_32_esp_constant_adjustment(op)
+                        .is_some_and(|delta| delta < 0)
+            })
+    }
+
+    /// `esp = esp ± c`: the signed change to the stack pointer, if `op` is one.
+    fn x86_32_esp_constant_adjustment(&self, op: &PcodeOp) -> Option<i64> {
+        if op.inputs.len() < 2 || !self.is_x86_32_esp(&op.inputs[0]) {
+            return None;
+        }
+        let constant = &op.inputs[1];
+        if !constant.is_constant {
+            return None;
+        }
+        let bits = u32::from(constant.size).saturating_mul(8);
+        let raw = constant.constant_val;
+        let value = if (1..64).contains(&bits) {
+            let shift = 64 - bits;
+            (raw << shift) >> shift
+        } else {
+            raw
+        };
+        match op.opcode {
+            PcodeOpcode::IntAdd => Some(value),
+            PcodeOpcode::IntSub => value.checked_neg(),
+            _ => None,
+        }
+    }
+
+    /// The displacement `k` of a store to `[esp + k]`, read from the stack
+    /// pointer register itself or from an address the same instruction
+    /// computed from it.
+    fn x86_32_esp_relative_store_displacement(
+        &self,
+        block: &crate::pcode::PcodeBasicBlock,
+        store_idx: usize,
+    ) -> Option<i64> {
+        let store = block.ops.get(store_idx)?;
+        let pointer = store.inputs.get(1)?;
+        if self.is_x86_32_esp(pointer) {
+            return Some(0);
+        }
+        for prev in block.ops[..store_idx].iter().rev() {
+            if prev.address != store.address {
+                return None;
+            }
+            if prev.output.as_ref() == Some(pointer) {
+                return self.x86_32_esp_constant_adjustment(prev);
+            }
+            if prev
+                .output
+                .as_ref()
+                .is_some_and(|output| self.is_x86_32_esp(output))
+            {
+                return None;
+            }
+        }
+        None
+    }
+
+    /// The bytes the caller releases right after the call at `call_idx`:
+    /// `k` when the first stack-pointer write past that call instruction is
+    /// `add esp, k` with `k > 0`, the caller cleaning up the arguments it
+    /// pushed. A `pop` also raises `esp`, but it restores a register as often
+    /// as it discards an argument, so it is not counted.
+    fn x86_32_caller_cleanup_after(
+        &self,
+        block: &crate::pcode::PcodeBasicBlock,
+        call_idx: usize,
+    ) -> Option<i64> {
+        let call = block.ops.get(call_idx)?;
+        let release = block
+            .ops
+            .iter()
+            .skip(call_idx + 1)
+            .filter(|op| op.address != call.address)
+            .take_while(|op| !op.opcode.is_control_flow())
+            .find(|op| {
+                op.output
+                    .as_ref()
+                    .is_some_and(|output| self.is_x86_32_esp(output))
+            })?;
+        let released = self
+            .x86_32_esp_constant_adjustment(release)
+            .filter(|&released| released > 0)?;
+        let is_pop = block
+            .ops
+            .iter()
+            .filter(|op| op.address == release.address)
+            .any(|op| op.opcode == PcodeOpcode::Load);
+        (!is_pop).then_some(released)
     }
 
     /// Lower a staged store RHS to a frozen value for cdecl CallInd args.
@@ -905,6 +1214,13 @@ impl<'a> PreviewBuilder<'a> {
                 break;
             }
             if prev.opcode != PcodeOpcode::Store || prev.inputs.len() < 3 {
+                continue;
+            }
+            // A push moves `esp` before it stores, so its `[esp]` is not the
+            // slot a staged `mov [esp], v` names: read as one, every push of
+            // `push 2; push 1; call f` was argument 0 and `f(1)` lost the 2.
+            // The push scan places pushes.
+            if self.x86_32_store_is_push(block, prev_idx) {
                 continue;
             }
             let site = LoweringSite {
@@ -1323,49 +1639,10 @@ impl<'a> PreviewBuilder<'a> {
         call_idx: usize,
         param_count: usize,
     ) -> Option<ExactRegisterSlots> {
-        let op = block.ops.get(call_idx)?;
-        let target = match op.opcode {
-            // A direct call to a function with no symbol (every internal
-            // callee of a stripped binary) resolves to no name here, but its
-            // body was still summarised: the facts layer keys that summary,
-            // and the call is printed, as `sub_<address>`. Without this the
-            // callee's proven arity never reached its callers, and a caller
-            // that hands its own argument register straight on (`f(x) {
-            // return g(x); }`) printed `g()` and lost the parameter.
-            PcodeOpcode::Call => {
-                super::super::resolve_lifted_direct_call_target(op, self.options, self.type_context)
-                    .or_else(|| {
-                        let address = branch_target_address(op.inputs.first()?)?;
-                        (!self.address_to_index.contains_key(&address))
-                            .then(|| format!("sub_{address:x}"))
-                    })?
-            }
-            // Rust-Sleigh represents an IAT-backed Windows call as
-            // `Copy unique <- ram:IAT_slot; CallInd unique`. The existing
-            // target resolver already proves that shape and returns the
-            // imported symbol; reuse it here rather than guessing the
-            // prototype from the indirect opcode alone.
-            PcodeOpcode::CallInd => {
-                self.resolve_iat_load_call_target_without_telemetry(op.inputs.first()?)?
-            }
-            // `jmp f` out of the function is a tail call, named by the same
-            // lookup `recover_known_external_tail_call_expr` uses.
-            PcodeOpcode::Branch => {
-                let address = branch_target_address(op.inputs.first()?)?;
-                if self.address_to_index.contains_key(&address) {
-                    return None;
-                }
-                sanitize_c_identifier(&super::super::dynamic_guards::resolve_call_target_address(
-                    address,
-                    self.type_context,
-                )?)
-            }
-            _ => return None,
-        };
+        let summary = self.exact_call_prototype_summary(block.ops.get(call_idx)?)?;
         // The named parameters of a variadic declaration are as certain as an
         // exact arity: `open(const char *, int, ...)` reads `rdi` and `esi` at
         // every call, whatever follows in the variadic tail.
-        let summary = self.type_context?.call_prototype_summaries.get(&target)?;
         let arity = summary
             .locked_exact_arity
             .or(summary.variadic_fixed_arity)?;
@@ -1406,6 +1683,53 @@ impl<'a> PreviewBuilder<'a> {
                 .collect(),
             register_only,
         })
+    }
+
+    /// The declared prototype of the callee of call `op`, when its target
+    /// resolves to a name the type context summarises.
+    fn exact_call_prototype_summary(
+        &mut self,
+        op: &PcodeOp,
+    ) -> Option<&'a fission_midend_core::ir::NirCallPrototypeSummary> {
+        let target = match op.opcode {
+            // A direct call to a function with no symbol (every internal
+            // callee of a stripped binary) resolves to no name here, but its
+            // body was still summarised: the facts layer keys that summary,
+            // and the call is printed, as `sub_<address>`. Without this the
+            // callee's proven arity never reached its callers, and a caller
+            // that hands its own argument register straight on (`f(x) {
+            // return g(x); }`) printed `g()` and lost the parameter.
+            PcodeOpcode::Call => {
+                super::super::resolve_lifted_direct_call_target(op, self.options, self.type_context)
+                    .or_else(|| {
+                        let address = branch_target_address(op.inputs.first()?)?;
+                        (!self.address_to_index.contains_key(&address))
+                            .then(|| format!("sub_{address:x}"))
+                    })?
+            }
+            // Rust-Sleigh represents an IAT-backed Windows call as
+            // `Copy unique <- ram:IAT_slot; CallInd unique`. The existing
+            // target resolver already proves that shape and returns the
+            // imported symbol; reuse it here rather than guessing the
+            // prototype from the indirect opcode alone.
+            PcodeOpcode::CallInd => {
+                self.resolve_iat_load_call_target_without_telemetry(op.inputs.first()?)?
+            }
+            // `jmp f` out of the function is a tail call, named by the same
+            // lookup `recover_known_external_tail_call_expr` uses.
+            PcodeOpcode::Branch => {
+                let address = branch_target_address(op.inputs.first()?)?;
+                if self.address_to_index.contains_key(&address) {
+                    return None;
+                }
+                sanitize_c_identifier(&super::super::dynamic_guards::resolve_call_target_address(
+                    address,
+                    self.type_context,
+                )?)
+            }
+            _ => return None,
+        };
+        self.type_context?.call_prototype_summaries.get(&target)
     }
 
     /// An exact callee declaration can prove that an ABI register is read by
