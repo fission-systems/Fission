@@ -342,6 +342,13 @@ impl<'a> PreviewBuilder<'a> {
             entry_frame_pointer_established,
             rbp_frame_bias,
         );
+        let block_stack_pointer_deltas = entry_analysis::infer_block_stack_pointer_deltas(
+            pcode,
+            options,
+            type_context,
+            stack_frame_size,
+            entry_frame_pointer_established.then_some(rbp_frame_bias),
+        );
         if preview_builder_diag_enabled() {
             let duplicate_starts = duplicate_block_start_count(pcode);
             if duplicate_starts > 0 {
@@ -430,6 +437,7 @@ impl<'a> PreviewBuilder<'a> {
             rbp_frame_bias,
             rsp_prologue_delta_table,
             rsp_frame_coordinate_table,
+            block_stack_pointer_deltas,
             linear_exit_cache: BuilderCacheMap::default(),
             linear_body_cache: BuilderCacheMap::default(),
             active_linear_body_keys: BuilderCacheSet::default(),

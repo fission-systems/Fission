@@ -1034,15 +1034,18 @@ impl<'a> PreviewBuilder<'a> {
     }
 
     /// Whether the value stored at `store_idx` was computed, within this
-    /// block, from `esp` -- an address off it, or a load through one -- at a
-    /// point where `esp` differs from its value at the call at `call_idx`.
-    /// The call instruction's own return-address push does not count.
+    /// block, from `esp` at a point where `esp` differs from its value at the
+    /// call at `call_idx`, in a way the output does not tell apart. The call
+    /// instruction's own return-address push does not count.
     ///
-    /// Stack accesses are named as if `esp` stood still within a block, so
-    /// after a push `[esp+0x30]` names the slot four bytes off: `push
-    /// [esp+0x30]; mov ebx, [esp+0x30]; push ebx` printed one parameter for
-    /// two different slots. Such values are left to the scans that do not
-    /// pass over pushes.
+    /// A load through `esp` (`mov ebx, [esp+0x30]`) names the slot where
+    /// `esp` stood at the load when that point's stack pointer is tracked
+    /// ([`Self::stack_pointer_coordinate_proven`]), so `push [esp+0x30]; mov
+    /// ebx, [esp+0x30]; push ebx` passes two slots four bytes apart. Where it
+    /// is not tracked, the load is named as if `esp` stood still and printed
+    /// one parameter for both. An address computed from `esp` (`lea eax,
+    /// [esp+0x1c]`) is a value of its own, printed as `esp + 28` when no
+    /// slot covers it, and the same text then stands for two addresses.
     fn x86_32_value_reads_esp_moved_before(
         &self,
         block: &crate::pcode::PcodeBasicBlock,
@@ -1064,15 +1067,23 @@ impl<'a> PreviewBuilder<'a> {
         let Some(value) = block.ops.get(store_idx).and_then(|op| op.inputs.last()) else {
             return false;
         };
-        // (varnode, index of the op that reads it)
-        let mut pending = vec![(value.clone(), store_idx)];
+        let block_idx = self.lowering_block_index(block);
+        // (varnode, index of the op that reads it, whether it reaches the
+        // stored value as a load's address)
+        let mut pending = vec![(value.clone(), store_idx, false)];
         let mut visited = 0;
-        while let Some((vn, reader_idx)) = pending.pop() {
+        while let Some((vn, reader_idx, loaded_through)) = pending.pop() {
             if vn.is_constant {
                 continue;
             }
             if self.is_x86_32_esp(&vn) {
-                if esp_moves_after(reader_idx) {
+                if esp_moves_after(reader_idx)
+                    && !(loaded_through
+                        && self.stack_pointer_coordinate_proven(LoweringSite {
+                            block_idx,
+                            op_idx: reader_idx,
+                        }))
+                {
                     return true;
                 }
                 continue;
@@ -1100,7 +1111,10 @@ impl<'a> PreviewBuilder<'a> {
             else {
                 continue;
             };
-            pending.extend(def.inputs.iter().cloned().map(|input| (input, def_idx)));
+            pending.extend(def.inputs.iter().enumerate().map(|(index, input)| {
+                let address = def.opcode == PcodeOpcode::Load && index == 1;
+                (input.clone(), def_idx, loaded_through || address)
+            }));
         }
         false
     }
@@ -1142,10 +1156,10 @@ impl<'a> PreviewBuilder<'a> {
             })?;
             let rewritten = self.x86_32_store_registers_rewritten_before(block, op_idx, call_idx);
             // A value computed from `esp` (`lea eax, [esp+0x1c]`, `mov eax,
-            // [esp+0x30]`) is relative to the stack pointer at that point, and
-            // the output does not model the pushes that move it before the
-            // call: `lea eax,[esp+0x1c]; push eax; lea eax,[esp+0x1c]; push
-            // eax` printed one address for two that are four bytes apart.
+            // [esp+0x30]`) is relative to the stack pointer at that point,
+            // which pushes move before the call: `lea eax,[esp+0x1c]; push
+            // eax; lea eax,[esp+0x1c]; push eax` passes two addresses four
+            // bytes apart, which the output would show as one.
             if self.x86_32_value_reads_esp_moved_before(block, op_idx, call_idx) {
                 break;
             }
