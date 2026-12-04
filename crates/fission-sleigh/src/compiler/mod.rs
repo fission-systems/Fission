@@ -632,14 +632,33 @@ fn compile_frontend_for_entry_spec_in(
 
 /// A fingerprint of everything a cached frontend was compiled from: the
 /// `.sla` (by its content key), the entry spec and each file it includes,
-/// in the order the compile recorded them. `None` if one cannot be read.
+/// in the order the compile recorded them, and the processor spec (`.pspec`)
+/// the compile reads its default context from. `None` if one cannot be read.
 fn frontend_source_key(
     entry_spec: &Path,
     include_manifest: &[String],
     sla_key: u64,
 ) -> Option<u64> {
+    // The same lookup the compile uses (`processor_spec_for_entry_spec`, by
+    // way of the processor's `.ldefs`), so the key covers the file it read.
+    let processor_spec = processor_spec_for_entry_spec(entry_spec).ok()?;
+    frontend_source_key_with(
+        entry_spec,
+        include_manifest,
+        sla_key,
+        processor_spec.as_deref(),
+    )
+}
+
+/// [`frontend_source_key`] with the processor spec given.
+fn frontend_source_key_with(
+    entry_spec: &Path,
+    include_manifest: &[String],
+    sla_key: u64,
+    processor_spec: Option<&Path>,
+) -> Option<u64> {
     let spec_dir = entry_spec.parent()?;
-    let mut parts: Vec<Vec<u8>> = Vec::with_capacity(include_manifest.len() + 2);
+    let mut parts: Vec<Vec<u8>> = Vec::with_capacity(include_manifest.len() + 4);
     parts.push(sla_key.to_le_bytes().to_vec());
     parts.push(fs::read(entry_spec).ok()?);
     for include_file in include_manifest {
@@ -649,6 +668,14 @@ fn frontend_source_key(
         };
         parts.push(include_file.as_bytes().to_vec());
         parts.push(fs::read(spec_dir.join(path_part)).ok()?);
+    }
+    match processor_spec {
+        Some(pspec) => {
+            parts.push(b"pspec".to_vec());
+            parts.push(pspec.file_name()?.as_encoded_bytes().to_vec());
+            parts.push(fs::read(pspec).ok()?);
+        }
+        None => parts.push(b"no pspec".to_vec()),
     }
     let parts: Vec<&[u8]> = parts.iter().map(Vec::as_slice).collect();
     Some(content_fingerprint(&parts))
@@ -953,6 +980,36 @@ pub fn write_x86_64_generated_artifacts(output_root: &Path) -> Result<GeneratedA
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The processor spec is part of a cached frontend's source key: the
+    /// compile reads its default context from it, so an edit to it alone
+    /// must not leave a cache valid.
+    #[test]
+    fn the_frontend_source_key_covers_the_processor_spec() {
+        let dir = std::env::temp_dir().join(format!("fission-pspec-key-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let entry = dir.join("toy.slaspec");
+        let include = dir.join("toy.sinc");
+        let pspec = dir.join("toy.pspec");
+        fs::write(&entry, "@include \"toy.sinc\"\n").unwrap();
+        fs::write(&include, "define endian=little;\n").unwrap();
+        fs::write(&pspec, r#"<set name="ShowPAC" val="0"/>"#).unwrap();
+        let includes = vec!["toy.sinc".to_string()];
+
+        let key = |pspec: Option<&Path>| frontend_source_key_with(&entry, &includes, 7, pspec);
+        let before = key(Some(&pspec)).unwrap();
+        assert_eq!(key(Some(&pspec)), Some(before), "the key is deterministic");
+        assert_ne!(key(None), Some(before), "with and without a pspec differ");
+
+        fs::write(&pspec, r#"<set name="ShowPAC" val="1"/>"#).unwrap();
+        assert_ne!(
+            key(Some(&pspec)),
+            Some(before),
+            "a pspec edit changes the key"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
 
     /// Every checked-in `.sla` entry: the frontend built from Fission's own
     /// compile of the `.slaspec` equals the one built from the checked-in
