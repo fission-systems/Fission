@@ -1,43 +1,51 @@
 # SLEIGH Specs Snapshot
 
-This directory is the canonical checked-in SLEIGH spec data root for Fission.
+This directory is the canonical checked-in SLEIGH spec source for Fission
+([ADR 0022](../../../docs/adr/0022-one-binary-embedded-resources.md)). It is also the
+`fission-sleigh-specs` crate (`Cargo.toml`, `build.rs`, `src/`), which compiles the
+source into `fission_cli`.
 
-- Primary path: `utils/sleigh-specs/languages/`
-- Compiled lift artifacts: `utils/sleigh-specs/compiled/` (Ghidra 12.2 `.sla` snapshots, taken from the `ghidra_12.2_PUBLIC_20261016` release)
-- Manifest: `utils/sleigh-specs/ghidra_language_manifest.json`
-- Integrity manifest: `utils/sleigh-specs/MANIFEST.sha256.json`
-- Element-stream digests: `utils/sleigh-specs/compiled.sha256` (see *Changing a spec*)
+- Specs: `languages/<Processor>/` (`.slaspec`, `.sinc`, `.cspec`, `.pspec`, `.ldefs`, ...)
+- Manifest: `ghidra_language_manifest.json`
+- Element-stream digests: `compiled.sha256` (see *Changing a spec*)
+- Integrity manifest: `MANIFEST.sha256.json` (source provenance of every file)
 
-The `fission-sleigh` crate resolves specs in this order:
+There are no compiled `.sla` files here. They were Ghidra 12.2 Java-compiler snapshots
+(release `ghidra_12.2_PUBLIC_20261016`, plus the local recompiles below) until Fission's own
+compiler, `crates/fission-slacomp`, reproduced all 137 of them byte for byte (#1199); their
+element-stream digests are pinned in `compiled.sha256`.
 
-1. `FISSION_SLEIGH_SPEC_DIR`
-2. repo-relative `utils/sleigh-specs`
-3. legacy crate-local `crates/fission-sleigh/specs`
+How the runtime gets a language:
 
-Production lift uses checked-in `.slaspec` sources plus the matching compiled `.sla`
-ConstructTpl overlay from `compiled/<arch>/<entry>.sla`. Executable runtime frontends
-require the overlay; slaspec-only lift is not supported for production paths. Vendor
-Ghidra installs are not required at runtime.
+1. The spec root is `FISSION_SLEIGH_SPEC_DIR`, else a `sleigh-specs/` in an explicit or
+   installed bundle (`--resource-root`, `FISSION_RESOURCE_ROOT`, an install's
+   `share/fission`), else this tree as embedded in the binary: `build.rs` packs `languages/`,
+   `ghidra_language_manifest.json` and `compiled.sha256` into one zstd archive (about
+   1.2 MB), and the first run unpacks it to `<cache>/sleigh-specs/<id>`.
+2. A root with `compiled/<arch>/<entry>.sla` (a bundle built before ADR 0022) uses it.
+   Otherwise `fission-sleigh` compiles `languages/<arch>/<entry>.slaspec` with
+   `fission-slacomp` on first use, checks the element stream against `compiled.sha256`,
+   refuses it on a mismatch, and caches the image under `<cache>/sla/<source key>/`.
+   An entry with no digest (`Toy/`) has no compiled form.
 
-The legacy crate-local path remains a temporary fallback during migration. New
-tooling should use this directory.
+Production lift uses those `.sla` images' ConstructTpl overlay; slaspec-only lift is not
+supported. Vendor Ghidra installs are not required at runtime.
 
 ## Changing a spec: the digest manifest
 
-`compiled.sha256` pins the SHA-256 of each entry's packed element stream: the bytes of
-`compiled/<arch>/<entry>.sla` after its `sla\x04` header, inflated. Compression is not
-covered. The digests were recorded from the checked-in `.sla` files, which Ghidra's Java
-compiler built, not from Fission's compiler. `cargo nextest run -p fission-slacomp` compiles
-every `languages/<entry>.slaspec` with `fission_slacomp::compile_slaspec_stream` and fails on
-any entry whose stream digest differs, printing the produced digest next to the pinned one.
-The manifest lists exactly the non-`Toy/` sources. When the `.sla` files leave the repository
-(#1199, ADR 0022) this file remains the oracle.
+`compiled.sha256` pins the SHA-256 of each entry's packed element stream: the bytes of a
+compiled `<entry>.sla` after its `sla\x04` header, inflated. Compression is not covered. The
+digests were recorded from the `.sla` files Ghidra's Java compiler built, not from Fission's
+compiler. `cargo nextest run -p fission-slacomp` compiles every `languages/<entry>.slaspec` and
+fails on any entry whose stream digest differs, printing the produced digest next to the
+pinned one. The manifest lists exactly the non-`Toy/` sources. It is the oracle: the runtime
+refuses to lift from a compile that does not match it.
 
 A line changes only with the source edit that causes it, in the same commit, and only this way:
 
 1. The parent commit passes the test: on the unchanged source the compiler reproduces the
    current digest. This shows the compiler, not the edit, did not move.
-2. Edit the source, recompile the affected `.sla` (command above), and run the test. It fails
+2. Edit the source and run the test. It fails
    on exactly the entries the edit should change; copy each produced digest from the failure
    into `compiled.sha256`. An entry failing that the edit should not touch is a finding, not
    a digest to copy.
@@ -50,32 +58,29 @@ and logged here.
 | Date | Entries | Reason | PR |
 |---|---|---|---|
 | 2026-12-04 | all 137 | First recorded, from the checked-in `.sla` | #1715 |
+| 2026-12-04 | none | The `.sla` files left the repository; the digests are unchanged | ADR 0022 step 2 |
 
 ## Local deviations from upstream Ghidra 12.2
 
-Upstream specs are not ground truth ([ADR 0017](../../docs/adr/0017-ghidra-is-not-an-oracle.md)).
+Upstream specs are not ground truth ([ADR 0017](../../../docs/adr/0017-ghidra-is-not-an-oracle.md)).
 A semantic fix needs architecture-manual or native-execution evidence, a re-apply script,
-a byte-for-byte recompile control, and a test that fails with the upstream `.sla`.
-Recompile with the release's Java compiler, `support/sleigh` (run from the `.slaspec`'s
-directory): it reproduces the checked-in AArch64 `.sla` byte for byte, while the native
-`Ghidra/Features/Decompiler/os/*/sleigh` builds a different `AARCH64_AppleSilicon.sla`.
-Fission's own compiler (`crates/fission-slacomp`, #1199) reproduces every checked-in `.sla`
-byte for byte as well, and needs no Ghidra install. From the `.slaspec`'s directory:
+a recompile control, and a test that fails with the upstream spec. Fission's own compiler
+(`crates/fission-slacomp`, #1199) reproduced every Java-built `.sla` byte for byte before they
+were removed, and needs no Ghidra install. To write one image, from the `.slaspec`'s directory:
 
 ```bash
-cargo run --release -p fission-slacomp -- <entry>.slaspec ../../compiled/<arch>/<entry>.sla
+cargo run --release -p fission-slacomp -- <entry>.slaspec /tmp/<entry>.sla
 ```
 
 (`fission_slacomp` takes `sleigh`'s flags.) `cargo nextest run -p fission-slacomp`
-recompiles every file under `compiled/` from `languages/` and fails, naming the first
-differing byte of each entry, unless all are identical, so a source edit without its
-`.sla` refresh, or the reverse, fails there. It ranks decision-tree fields with fdlibm's
-`log`, which is what Java's `Math.log` returns: with the host `log` of macOS, which rounds
-`ln(5/13)` one ulp differently, an exact entropy tie in `ARM8_le`/`ARM8m_le` resolves to
-another field.
+recompiles every entry and fails on a stream that differs from `compiled.sha256`, so a source
+edit without its digest update, or the reverse, fails there. The compiler ranks
+decision-tree fields with fdlibm's `log`, which is what Java's `Math.log` returns: with the
+host `log` of macOS, which rounds `ln(5/13)` one ulp differently, an exact entropy tie in
+`ARM8_le`/`ARM8m_le` resolves to another field.
 
-`languages/` is upstream `Ghidra/Processors/<P>/data/languages/` verbatim (the `.sla`
-files go to `compiled/`), except for the following. Re-apply them when upgrading;
+`languages/` is upstream `Ghidra/Processors/<P>/data/languages/` verbatim (without the
+`.sla` files), except for the following. Re-apply them when upgrading;
 each is recorded in `MANIFEST.sha256.json` (`source_path`).
 
 - `ARM/{ARMt,ARMtTHUMB,ARMt_v6,ARMt_v45,ARMCortex,ARM_v45}.pspec`: `ISAModeSwitch` and
@@ -110,7 +115,7 @@ each is recorded in `MANIFEST.sha256.json` (`source_path`).
   for Z. N and A are approximations (SLEIGH has only half-up `round`, no ties-to-even or
   ties-away), and saturation is unchanged. Re-apply with
   `scripts/sleigh/apply_aarch64_fcvt_rounding.py` (needs a `sleigh` compiler of the same
-  Ghidra release), then recompile the three `.sla` and refresh `MANIFEST.sha256.json`.
+  Ghidra release), then update their digests in `compiled.sha256` and refresh `MANIFEST.sha256.json`.
   The same file also gives each FRINT{A,I,M,N,P,X,Z} mode its own semantics: upstream lifts
   all seven to `trunc`, a float-to-integer conversion, although FRINT yields a float. Now
   `floor` for M, `ceil` for P, `round` for A/I/N/X (approximations: no ties-to-even or
