@@ -906,8 +906,8 @@ fission_cli fuzz app.elf --file input.bin --argv input.bin --dict tokens.txt --j
   `--arg ptr --arg len`.
 - Without them the program runs from its entry point and reads the input from
   stdin (`--stdin`, the default) or from the guest file `--file` names;
-  `--argv` adds arguments after `argv[0]`. ELF only; x86-64 is the only
-  tested target.
+  `--argv` adds arguments after `argv[0]`. ELF only; x86-64 and AArch64
+  are the tested targets.
 - Every execution restores one checkpoint of the loaded state (or of the
   state at `--snapshot-at`), so executions do not see each other.
 - A crash is a guest fault: an access to unmapped or protected memory
@@ -1339,6 +1339,25 @@ Typical workflow:
 fission_cli disasm app.exe --addr 0x140001000
 fission_cli disasm app.exe --addr 0x140001000 --count 64
 ```
+
+`--count N` (default 20) returns up to `N` instructions. The byte window grows
+with `N` (about `N` x 16 bytes, at least 1 KiB, never past the end of the
+section and capped at 16 MiB), so a large count is not cut short at 1 KiB.
+
+When fewer than `N` instructions come back, stderr says so, in text and JSON
+mode alike, and names where decoding stopped:
+
+```text
+warning: disasm returned 4096 of 10000 instructions; stopped at 0x401000 (end of section)
+```
+
+The reasons are `end of section`, `byte window cap` (16 MiB of code requested in one
+window), and `bytes at this address do not decode`. A short result is never
+silent. The `--json` payload stays a bare array of rows, so it has no
+`truncated` or `stopped_at` key: a top-level field would break every reader
+that indexes the array. An agent reading the JSON can compare the row count
+with `--count`; the warning's address is where the next instruction would
+start.
 
 ### Full-function output
 
