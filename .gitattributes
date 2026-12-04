@@ -21,10 +21,10 @@
 *.jpeg  binary
 
 # ─── Compiled-in resource data (ADR 0022) ─────────────────────────────────────
-# SLEIGH spec source is embedded byte for byte and compiled.sha256 pins what it
-# compiles to, so a checkout must not rewrite its line endings (Windows
-# core.autocrlf would turn LF into CRLF): that would change the archive id
-# per platform and can change what a spec compiles to.
+# SLEIGH spec source is embedded byte for byte (fission-sleigh-specs), so a
+# checkout must not rewrite its line endings: on a Windows runner without these
+# rules all 711 files got CRLF and the embedded archive (and every cache key
+# derived from its id) differed from every other platform's.
 crates/fission-sleigh/specs/languages/**                    -text
 crates/fission-sleigh/specs/compiled.sha256                 -text
 crates/fission-sleigh/specs/ghidra_language_manifest.json   -text
