@@ -294,6 +294,7 @@ mod tests {
             sla_register_space_index: 0,
             sla_uniqbase: 0,
             sla_uniqmask: 0,
+            sla_alignment: 1,
             userops: std::sync::Arc::new(BTreeMap::new()),
         }
     }

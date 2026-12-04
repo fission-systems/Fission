@@ -13,6 +13,7 @@ mod intrinsics;
 mod lift;
 mod packed_decode;
 mod raw_decode_seed;
+pub use decode::{Resync, ResyncSweep, UndecodedRange};
 pub use instruction_reuse::{InstructionRecords, InstructionReuse};
 pub use lift::{attach_inferred_indirect_edges, resolve_indirect_branch_targets};
 pub use packed_decode::PackedDecodedPcodeFunction;
