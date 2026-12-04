@@ -101,7 +101,8 @@ class ManifestTests(unittest.TestCase):
         path = bundle / resource_manifest.MANIFEST
         manifest = json.loads(path.read_text())
         self.assertEqual(manifest["fission_version"], VERSION)
-        self.assertEqual(manifest["resources"]["signatures"]["files"], 1)
+        self.assertEqual(manifest["resources"]["ghidra-data"]["files"], 1)
+        self.assertNotIn("signatures", manifest["resources"])
         args = ["manifest", str(path), "--tag", TAG, "--sha", SHA, "--version", VERSION]
         self.assertEqual(run(args)[0], 0)
         self.assertEqual(run(["manifest", str(path), "--tag", "v0.5.1", "--sha", SHA])[0], 1)
@@ -109,7 +110,7 @@ class ManifestTests(unittest.TestCase):
 
     def test_the_digest_is_deterministic_and_sees_content(self):
         repo = Repo(VERSION)
-        sig = repo.root / "bundle" / "signatures"
+        sig = repo.root / "bundle" / "ghidra-data"
         first = resource_manifest.digest_dir(sig)
         self.assertEqual(resource_manifest.digest_dir(sig), first)
         (sig / "a.txt").write_text("changed")

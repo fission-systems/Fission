@@ -1354,14 +1354,16 @@ mod tests {
     /// written, so every shipped pack must still open.
     #[test]
     fn every_shipped_pack_satisfies_the_layout_checks() {
-        let root = fission_core::PATHS
-            .signatures_base
-            .clone()
-            .expect("the bundled signatures directory is present");
+        // A signatures tree on disk (a bundle, or the installed per-user one)
+        // when there is one; the packs compiled in are walked below.
+        let root = fission_core::PATHS.signatures_base.clone();
         // FID is installed rather than checked in (ADR 0022); walk it too.
         let fid = fission_core::test_inputs::installed_fid_dir();
-        let mut stack = vec![root.clone()];
-        if let Some(fid) = fid.as_ref().filter(|fid| !fid.starts_with(&root)) {
+        let mut stack: Vec<_> = root.iter().cloned().collect();
+        if let Some(fid) = fid
+            .as_ref()
+            .filter(|fid| root.as_ref().is_none_or(|root| !fid.starts_with(root)))
+        {
             stack.push(fid.clone());
         }
         let mut opened = 0usize;
@@ -1873,14 +1875,16 @@ mod tests {
     /// would load, or quietly answer fewer lookups, until this fails.
     #[test]
     fn every_shipped_pack_matches_its_digests_and_decodes() {
-        let root = fission_core::PATHS
-            .signatures_base
-            .clone()
-            .expect("the bundled signatures directory is present");
+        // A signatures tree on disk (a bundle, or the installed per-user one)
+        // when there is one; the packs compiled in are walked below.
+        let root = fission_core::PATHS.signatures_base.clone();
         // FID is installed rather than checked in (ADR 0022); walk it too.
         let fid = fission_core::test_inputs::installed_fid_dir();
-        let mut stack = vec![root.clone()];
-        if let Some(fid) = fid.as_ref().filter(|fid| !fid.starts_with(&root)) {
+        let mut stack: Vec<_> = root.iter().cloned().collect();
+        if let Some(fid) = fid
+            .as_ref()
+            .filter(|fid| root.as_ref().is_none_or(|root| !fid.starts_with(root)))
+        {
             stack.push(fid.clone());
         }
         let mut checked = 0usize;

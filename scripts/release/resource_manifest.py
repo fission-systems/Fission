@@ -3,7 +3,7 @@
 
   resource_manifest.py <bundle_dir> [--tag vX.Y.Z] [--sha <commit>] [--root .]
 
-`<bundle_dir>` holds sleigh-specs/, signatures/ and ghidra-data/ (an
+`<bundle_dir>` holds sleigh-specs/ and ghidra-data/ (an
 archive's share/fission/, or the fission-resources.tar.gz staging dir). The
 manifest names the release it was cut from (the Fission version from
 crates/fission-cli/Cargo.toml, the tag, the commit) and, per directory, the
@@ -28,7 +28,7 @@ from pathlib import Path
 
 MANIFEST = "fission-resources.json"
 SCHEMA = 1
-RESOURCE_DIRS = ("sleigh-specs", "signatures", "ghidra-data")
+RESOURCE_DIRS = ("sleigh-specs", "ghidra-data")
 
 
 def cargo_version(root: Path) -> str:

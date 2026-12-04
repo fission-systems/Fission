@@ -219,7 +219,9 @@ pub struct Emulator {
     /// Optional allowlist of decoded guest PCs for bounded single-function calls.
     /// When set and non-empty, jumping or returning to a PC outside this set
     /// stops execution before decoding/executing unmodeled memory.
-    allowed_code_pcs: Option<Arc<std::collections::BTreeSet<u64>>>,
+    /// [`Self::set_allowed_code_pcs`], hashed: it is tested once per block.
+    /// `None` when unset or empty, which allows everything.
+    allowed_code_pcs: Option<crate::block_cache::PcHashSet>,
     /// A Linux HLE requested a task switch, taken at the next block
     /// boundary so the block does not run on with the outgoing task's
     /// register values.
@@ -806,6 +808,10 @@ impl Emulator {
     /// Deliver at most one pending unblocked signal. May rewrite PC or halt.
     pub fn process_pending_signals(&mut self) -> Result<bool> {
         use crate::os::linux::signal::DeliverResult;
+        // Checked between every two blocks; nearly always nothing is pending.
+        if self.signals.pending == 0 {
+            return Ok(true);
+        }
         match self.signals.take_delivery(self.pc) {
             DeliverResult::None => Ok(true),
             DeliverResult::Ignored { signo } => {
@@ -900,9 +906,31 @@ impl Emulator {
             mask.insn = true;
         }
         if mask != self.observe {
+            // The compare hook is read by the interpreter as it runs, not
+            // when a block is decoded, so turning it on or off leaves every
+            // decoded block valid. A fuzzer turns it on for one run in many.
+            let decoded_with =
+                |m: crate::observe::ObserveMask| crate::observe::ObserveMask { cmp: false, ..m };
+            let flush = decoded_with(mask) != decoded_with(self.observe);
             self.observe = mask;
-            self.block_cache.flush_all();
+            if flush {
+                self.block_cache.flush_all();
+            }
         }
+    }
+
+    /// Remove the observers `remove` picks and hand them back, in
+    /// registration order; the rest stay registered.
+    pub fn remove_observers(
+        &mut self,
+        mut remove: impl FnMut(&dyn crate::observe::Observer) -> bool,
+    ) -> Vec<Box<dyn crate::observe::Observer>> {
+        let (removed, kept) = std::mem::take(&mut self.observers)
+            .into_iter()
+            .partition(|o| remove(o.as_ref()));
+        self.observers = kept;
+        self.recompute_observe_mask();
+        removed
     }
 
     /// Hand back everything registered, in registration order.
@@ -919,6 +947,14 @@ impl Emulator {
     /// The registered observers, in registration order, without removing them.
     pub fn observers(&self) -> &[Box<dyn crate::observe::Observer>] {
         &self.observers
+    }
+
+    /// The registered observers, mutably: for an owner that keeps state in
+    /// its observer rather than behind a lock it shares with it. What each
+    /// observer is interested in was read when it was added
+    /// ([`Self::add_observer`]); changing that here has no effect.
+    pub fn observers_mut(&mut self) -> &mut [Box<dyn crate::observe::Observer>] {
+        &mut self.observers
     }
 
     pub fn observe_mask(&self) -> crate::observe::ObserveMask {
@@ -1550,7 +1586,9 @@ impl Emulator {
 
     /// Set or clear the optional allowlist of guest code addresses permitted during a run.
     pub fn set_allowed_code_pcs(&mut self, allowed: Option<Arc<std::collections::BTreeSet<u64>>>) {
-        self.allowed_code_pcs = allowed;
+        self.allowed_code_pcs = allowed
+            .filter(|allowed| !allowed.is_empty())
+            .map(|allowed| allowed.iter().copied().collect());
     }
 
     pub(crate) fn notify_block(&mut self, pc: u64) {
@@ -1559,9 +1597,9 @@ impl Emulator {
             self.settle_pending_instruction(faulted);
         }
         let rev = self
-            .latest_block_revisions
-            .get(&pc)
-            .copied()
+            .active_block_revision
+            .filter(|rev| rev.entry_pc == pc)
+            .or_else(|| self.latest_block_revisions.get(&pc).copied())
             .or_else(|| self.block_cache.block_revision(pc))
             .unwrap_or_else(|| {
                 crate::observe::CodeRevisionId::untracked(pc, self.block_cache.epoch())
@@ -1571,7 +1609,6 @@ impl Emulator {
             o.on_block_revision(rev);
         }
         if let Some(allowed) = &self.allowed_code_pcs
-            && !allowed.is_empty()
             && !allowed.contains(&pc)
         {
             self.halt_requested = true;
@@ -2300,12 +2337,7 @@ impl Emulator {
         let names = std::mem::take(&mut self.snapshot_registers);
         let mut state = RegisterState::at(self.pc);
         for name in &names {
-            let Some(&(space, offset, size)) = self
-                .register_map
-                .iter()
-                .find(|(known, _)| known.eq_ignore_ascii_case(name))
-                .map(|(_, v)| v)
-            else {
+            let Ok((space, offset, size)) = self.register_location(name) else {
                 continue;
             };
             let Ok(bytes) = self.state.read_space(space, offset, size as usize) else {
@@ -2734,13 +2766,39 @@ impl Emulator {
 
     // ── Register I/O ─────────────────────────────────────────────────────────
 
-    pub fn read_register_u64(&mut self, name: &str) -> Result<u64> {
-        let (space_id, offset, size) = self
-            .register_map
+    /// Where the register called `name` lives, ignoring ASCII case.
+    ///
+    /// The map holds every register the language names -- hundreds on
+    /// x86-64 -- and a case-insensitive scan of all of them cost ~10k host
+    /// instructions per access, more than interpreting a guest instruction.
+    /// Callers name registers in the map's own case or in its upper case
+    /// (`arch` tables say `rsp`, Sleigh says `RSP`), so both are looked up
+    /// directly first; the scan stays for anything else.
+    fn register_location(&self, name: &str) -> Result<(u64, u64, u32)> {
+        if let Some(v) = self.register_map.get(name) {
+            return Ok(*v);
+        }
+        let mut upper = [0u8; 32];
+        if name.len() <= upper.len() {
+            let upper = &mut upper[..name.len()];
+            upper.copy_from_slice(name.as_bytes());
+            upper.make_ascii_uppercase();
+            if let Some(v) = std::str::from_utf8(upper)
+                .ok()
+                .and_then(|u| self.register_map.get(u))
+            {
+                return Ok(*v);
+            }
+        }
+        self.register_map
             .iter()
             .find(|(k, _)| k.eq_ignore_ascii_case(name))
             .map(|(_, v)| *v)
-            .ok_or_else(|| anyhow::anyhow!("Register {} not found in register_map", name))?;
+            .ok_or_else(|| anyhow::anyhow!("Register {} not found in register_map", name))
+    }
+
+    pub fn read_register_u64(&mut self, name: &str) -> Result<u64> {
+        let (space_id, offset, size) = self.register_location(name)?;
 
         if size > 8 {
             anyhow::bail!(
@@ -2759,12 +2817,7 @@ impl Emulator {
     }
 
     pub fn write_register_u64(&mut self, name: &str, mut val: u64) -> Result<()> {
-        let (space_id, offset, size) = self
-            .register_map
-            .iter()
-            .find(|(k, _)| k.eq_ignore_ascii_case(name))
-            .map(|(_, v)| *v)
-            .ok_or_else(|| anyhow::anyhow!("Register {} not found in register_map", name))?;
+        let (space_id, offset, size) = self.register_location(name)?;
 
         if size > 8 {
             anyhow::bail!(
@@ -2999,8 +3052,6 @@ impl Emulator {
             self.snapshot_triggers.retain(|&addr| addr != self.pc);
         }
 
-        tracing::debug!("Executing PC=0x{:X}", self.pc);
-
         // A debugger's step is one instruction. Both paths below run a whole
         // translation block -- that is the point of them -- so a step takes
         // the collected block and interprets only its first instruction.
@@ -3040,12 +3091,16 @@ impl Emulator {
         //   2. Cache miss → decode the block, cache it, interpret it.
 
         if let Some(block) = self.block_cache.lookup(self.pc) {
-            self.metrics.tbs_cache_hits += 1;
-            let rev = self.block_cache.block_revision(self.pc);
-            if let Some(rev) = rev {
-                self.latest_block_revisions.insert(self.pc, rev);
+            if block.self_loop && self.skip_self_loop() {
+                return Ok(!self.halt_requested);
             }
-            self.active_block_revision = rev;
+            self.metrics.tbs_cache_hits += 1;
+            // The cached block's revision is the one this execution reports;
+            // `notify_block` takes it from here. Not written back into
+            // `latest_block_revisions` on every hit: that insert cost 7% of an
+            // emulation-bound run, and the map only answers for blocks run
+            // without a cached revision.
+            self.active_block_revision = self.block_cache.block_revision(self.pc);
             return self.run_prepared_interpreted(&block);
         }
 
@@ -3079,6 +3134,43 @@ impl Emulator {
             self.block_cache.set_block_revision(start_pc, rev);
         }
         self.run_prepared_interpreted(&block)
+    }
+
+    /// Spend the instruction budget on a block that branches to itself and
+    /// does nothing else, at once instead of one iteration per pass of the
+    /// run loop.
+    ///
+    /// Each iteration leaves the machine as it found it except for the
+    /// instruction, p-code-op and block-cache-hit counts, so adding those up
+    /// front is the same run. It stops short of the budget by what the run
+    /// loop's budget tail takes (`MAX_TB_INSNS - 1` instructions), which
+    /// then runs as it always did. Declined whenever anything could see or
+    /// end an iteration in between: no budget, a deadline, a breakpoint at
+    /// the block, block or instruction observers, a TTD recording, or a
+    /// pending signal. Returns whether it skipped anything.
+    fn skip_self_loop(&mut self) -> bool {
+        let Some(limit) = self.max_inst else {
+            return false;
+        };
+        let tail = MAX_TB_INSNS as u64 - 1;
+        let remaining = limit.saturating_sub(self.inst_count);
+        if remaining <= tail
+            || self.deadline.is_some()
+            || self.observe.block
+            || self.observe.insn
+            || self.is_breakpoint(self.pc)
+            || (self.ttd_snapshot_interval > 0 && self.ttd.is_recording())
+            || self.signals.pending != 0
+            || self.pc_override.is_some()
+            || self.sym_stop_requested
+        {
+            return false;
+        }
+        let skipped = remaining - tail;
+        self.inst_count += skipped;
+        self.pcode_ops = self.pcode_ops.saturating_add(skipped);
+        self.metrics.tbs_cache_hits = self.metrics.tbs_cache_hits.saturating_add(skipped);
+        true
     }
 
     /// A block stopped on a memory fault a callback recorded.
@@ -3213,7 +3305,6 @@ impl Emulator {
                 }
             }
             if let Some(allowed) = &self.allowed_code_pcs
-                && !allowed.is_empty()
                 && !allowed.contains(&self.pc)
             {
                 self.halt_requested = true;

@@ -36,6 +36,23 @@ mod selection;
 mod strategy;
 mod template_eval;
 mod token;
+pub(crate) use token::constructor_decode_error;
+
+/// Compute and keep the walk facts that span tables, on a frontend whose
+/// tables are built: whether each table, and each constructor's operands,
+/// consume sequential instruction bytes. A runtime artifact records them so a
+/// lazily held table is not decoded whole to answer them. A fact that cannot
+/// be computed is left unset and is computed, and fails, where it is asked.
+pub(crate) fn precompute_walk_facts(compiled: &CompiledFrontend) {
+    for name in compiled.subtables.keys() {
+        let _ = token::subtable_consumes_sequential_bytes(compiled, name, 0);
+    }
+    for subtable in compiled.subtables.values() {
+        for constructor in subtable.constructors.iter().flatten() {
+            let _ = token::constructor_consumes_sequential_operand_bytes(compiled, constructor);
+        }
+    }
+}
 mod walker;
 
 pub use feature_audit::{audit_sla_template_features, SlaTemplateFeatureAudit};
@@ -51,6 +68,8 @@ use template_eval::*;
 use token::*;
 use walker::*;
 
+#[cfg(test)]
+mod reference_selection_tests;
 #[cfg(test)]
 mod tests;
 

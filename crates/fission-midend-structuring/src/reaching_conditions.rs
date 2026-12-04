@@ -43,7 +43,7 @@ use crate::HashMap;
 use crate::HashSet;
 use fission_midend_core::ir::NirType;
 use fission_midend_prehir::util::{negate_expr, simplify_logical_expr};
-use fission_midend_prehir::{PreHirBinaryOp, PreHirExpr};
+use fission_midend_prehir::{PreHirBinaryOp, PreHirExpr, PreHirUnaryOp};
 
 /// Node identifier, matching [`crate::collapse_graph::NodeId`].
 pub type NodeId = usize;
@@ -191,27 +191,53 @@ pub(crate) fn conjunction(terms: Vec<PreHirExpr>) -> PreHirExpr {
 /// their disjunction is just that shared part. `None` when they do not have
 /// that form.
 fn common_part_of_complementary(a: &PreHirExpr, b: &PreHirExpr) -> Option<PreHirExpr> {
+    if !matches!(
+        a,
+        PreHirExpr::Binary {
+            op: PreHirBinaryOp::LogicalAnd,
+            ..
+        }
+    ) && !matches!(
+        b,
+        PreHirExpr::Binary {
+            op: PreHirBinaryOp::LogicalAnd,
+            ..
+        }
+    ) {
+        return (a != b && conditions_are_complementary(a, b)).then(always);
+    }
     let ca = conjunct_refs(a);
     let cb = conjunct_refs(b);
-    let shared: Vec<&PreHirExpr> = ca
-        .iter()
-        .copied()
-        .filter(|x| cb.iter().any(|y| y == x))
-        .collect();
-    let rest_a: Vec<&PreHirExpr> = ca
-        .into_iter()
-        .filter(|x| !shared.iter().any(|y| y == x))
-        .collect();
-    let rest_b: Vec<&PreHirExpr> = cb
-        .into_iter()
-        .filter(|x| !shared.iter().any(|y| y == x))
-        .collect();
-    let ([only_a], [only_b]) = (&rest_a[..], &rest_b[..]) else {
+    let mut only_a = None;
+    for &x in &ca {
+        if !cb.iter().any(|&y| y == x) {
+            if only_a.is_some() {
+                return None;
+            }
+            only_a = Some(x);
+        }
+    }
+    let only_a = only_a?;
+    let mut only_b = None;
+    for &x in &cb {
+        if !ca.iter().any(|&y| y == x) {
+            if only_b.is_some() {
+                return None;
+            }
+            only_b = Some(x);
+        }
+    }
+    let only_b = only_b?;
+    if !conditions_are_complementary(only_a, only_b) {
         return None;
-    };
+    }
     // Only the terms that survive are copied.
-    conditions_are_complementary(only_a, only_b)
-        .then(|| conjunction(shared.into_iter().cloned().collect()))
+    let shared: Vec<PreHirExpr> = ca
+        .into_iter()
+        .filter(|&x| cb.iter().any(|&y| y == x))
+        .cloned()
+        .collect();
+    Some(conjunction(shared))
 }
 
 /// Compute the condition under which each node executes.
@@ -274,9 +300,15 @@ fn reaching_over(
     // Disjunction of the reaching conditions of the returning nodes visited
     // so far; `None` while there are none.
     let mut returned: Option<PreHirExpr> = None;
-    let note_return = |n: NodeId, cond: &PreHirExpr, returned: &mut Option<PreHirExpr>| {
+    let mut care = always();
+    let mut care_is_contradiction = false;
+    let note_return = |n: NodeId,
+                       cond: &PreHirExpr,
+                       returned: &mut Option<PreHirExpr>,
+                       care: &mut PreHirExpr,
+                       care_is_contradiction: &mut bool| {
         if leaves.is_some_and(|l| l.contains(&n)) {
-            *returned = Some(match returned.take() {
+            let next_ret = match returned.take() {
                 None => cond.clone(),
                 Some(prev) => PreHirExpr::Binary {
                     op: PreHirBinaryOp::LogicalOr,
@@ -284,7 +316,10 @@ fn reaching_over(
                     rhs: Box::new(cond.clone()),
                     ty: NirType::Bool,
                 },
-            });
+            };
+            *care = negate_expr(next_ret.clone());
+            *care_is_contradiction = crate::boolean::is_contradiction(care);
+            *returned = Some(next_ret);
         }
     };
 
@@ -298,10 +333,16 @@ fn reaching_over(
     }
 
     let mut reaching: HashMap<NodeId, PreHirExpr> = HashMap::default();
-    let mut sizes: HashMap<NodeId, usize> = HashMap::default();
+    let mut sizes = vec![0usize; successors.len()];
     reaching.insert(head, always());
-    sizes.insert(head, 1);
-    note_return(head, &always(), &mut returned);
+    sizes[head] = 1;
+    note_return(
+        head,
+        &always(),
+        &mut returned,
+        &mut care,
+        &mut care_is_contradiction,
+    );
 
     for &n in order {
         if n == head {
@@ -317,13 +358,12 @@ fn reaching_over(
             let edge = edge_condition(p, n).unwrap_or_else(always);
             // Projected before anything is built, so the bound caps what gets
             // allocated rather than what gets kept.
-            let projected = acc_terms
-                + sizes
-                    .get(&p)
-                    .copied()
-                    .unwrap_or_else(|| condition_terms(pred_cond))
-                + condition_terms(&edge)
-                + 2;
+            let pred_size = if sizes[p] != 0 {
+                sizes[p]
+            } else {
+                condition_terms(pred_cond)
+            };
+            let projected = acc_terms + pred_size + condition_terms(&edge) + 2;
             if projected > MAX_REACHING_CONDITION_TERMS {
                 return Err(ReachingError::ConditionTooLarge {
                     node: n,
@@ -339,20 +379,21 @@ fn reaching_over(
         }
         if let Some(cond) = acc {
             let mut simplified = simplify_logical_expr(cond);
-            if leaves.is_some() {
+            if leaves.is_some() && !care_is_contradiction {
                 // The states this guard can be evaluated in: none of the
                 // returning paths before it was taken. When those paths cover
                 // everything, the node is dead and no state is left to
                 // simplify against; leave its condition as computed.
-                let care = returned
-                    .as_ref()
-                    .map_or_else(always, |r| negate_expr(r.clone()));
-                if !crate::boolean::is_contradiction(&care) {
-                    simplified = prune_guard(simplified, &care);
-                }
+                simplified = prune_guard(simplified, &care);
             }
-            note_return(n, &simplified, &mut returned);
-            sizes.insert(n, condition_terms(&simplified));
+            note_return(
+                n,
+                &simplified,
+                &mut returned,
+                &mut care,
+                &mut care_is_contradiction,
+            );
+            sizes[n] = condition_terms(&simplified);
             reaching.insert(n, simplified);
         }
     }
@@ -499,6 +540,24 @@ pub fn topological_order_returning_first(
     (order.len() == n).then_some(order)
 }
 
+fn is_syntactic_negation(a: &PreHirExpr, b: &PreHirExpr) -> bool {
+    match a {
+        PreHirExpr::Unary {
+            op: PreHirUnaryOp::Not,
+            expr,
+            ..
+        } => expr.as_ref() == b,
+        other => matches!(
+            b,
+            PreHirExpr::Unary {
+                op: PreHirUnaryOp::Not,
+                expr,
+                ty: NirType::Bool,
+            } if expr.as_ref() == other
+        ),
+    }
+}
+
 /// Whether `a` and `b` are complements -- one holds exactly when the other
 /// does not, so the nodes they guard are the arms of an if/else.
 ///
@@ -509,8 +568,8 @@ pub fn topological_order_returning_first(
 /// run, so the syntactic check is kept as the fast path and the decision
 /// procedure only ever adds to it.
 pub fn conditions_are_complementary(a: &PreHirExpr, b: &PreHirExpr) -> bool {
-    &negate_expr(a.clone()) == b
-        || &negate_expr(b.clone()) == a
+    is_syntactic_negation(a, b)
+        || is_syntactic_negation(b, a)
         || crate::boolean::are_complementary(a, b)
 }
 
@@ -798,5 +857,28 @@ mod tests {
         // removing it would read `c` in states it was not read in before.
         let chain = and(and(var("a"), var("b")), var("c"));
         assert_eq!(prune_guard(chain.clone(), &var("b")), chain);
+    }
+
+    #[test]
+    fn syntactic_negation_fast_path_matches_negate_expr() {
+        let x = var("x");
+        let not_x = negate_expr(x.clone());
+        let non_bool_not_x = PreHirExpr::Unary {
+            op: PreHirUnaryOp::Not,
+            expr: Box::new(x.clone()),
+            ty: NirType::Int {
+                bits: 32,
+                signed: false,
+            },
+        };
+        assert!(conditions_are_complementary(&x, &not_x));
+        assert!(conditions_are_complementary(&not_x, &x));
+        assert!(conditions_are_complementary(&x, &non_bool_not_x));
+        assert!(conditions_are_complementary(&non_bool_not_x, &x));
+        assert!(!conditions_are_complementary(&x, &var("y")));
+        assert_eq!(
+            common_part_of_complementary(&and(var("k"), x.clone()), &and(var("k"), not_x)),
+            Some(var("k"))
+        );
     }
 }

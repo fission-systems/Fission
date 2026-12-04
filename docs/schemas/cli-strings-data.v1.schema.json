@@ -14,7 +14,7 @@
           "string": { "type": "string" },
           "file_offset": { "type": "string" },
           "address": { "type": ["string", "null"] },
-          "section": { "type": "string" },
+          "section": { "type": ["string", "null"], "description": "null for bytes outside every section, such as an ELF or PE header." },
           "referrers": { "type": "array" }
         },
         "additionalProperties": true
@@ -35,7 +35,7 @@
               "file_offset": { "type": "string" },
               "string": { "type": "string" },
               "address": { "type": ["string", "null"] },
-              "section": { "type": "string" },
+              "section": { "type": ["string", "null"], "description": "null for bytes outside every section, such as an ELF or PE header." },
               "context": { "type": ["object", "null"] },
               "context_note": { "type": "string" }
             },

@@ -97,7 +97,7 @@ fn main() -> Result<()> {
         for constructor in compiled
             .subtables
             .values()
-            .flat_map(|subtable| subtable.constructors.iter())
+            .flat_map(|subtable| subtable.constructors.expect_built().iter())
         {
             constructor_template_count += 1;
             if constructor.sla_identity.is_some() {
