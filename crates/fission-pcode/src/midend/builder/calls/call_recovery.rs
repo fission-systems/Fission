@@ -768,6 +768,29 @@ impl<'a> PreviewBuilder<'a> {
         Some(name)
     }
 
+    /// The copy into its merge group's variable that a planned write needs
+    /// when it is emitted under another name -- a loop-carried update or a
+    /// select half keeps the name its own rule gives it, and the group's
+    /// variable is assigned its value right after, where the register is.
+    pub(in crate::midend::builder) fn call_argument_merge_copy(
+        &mut self,
+        block_idx: usize,
+        op_idx: usize,
+        output: &Varnode,
+        emitted_as: &str,
+    ) -> Option<PreHirStmt> {
+        let name = self.call_argument_merge_name(block_idx, op_idx, output)?;
+        if name == emitted_as {
+            return None;
+        }
+        self.call_argument_merges.copied.insert((block_idx, op_idx));
+        Some(PreHirStmt::Assign {
+            origin: Default::default(),
+            lhs: PreHirLValue::Var(name),
+            rhs: PreHirExpr::Var(emitted_as.to_string()),
+        })
+    }
+
     /// The variable of the merge group every one of `reached_defs` belongs
     /// to, promised to the call that reads it: each write of the group must
     /// be emitted under it, which is checked once the body is lowered.
@@ -827,6 +850,7 @@ impl<'a> PreviewBuilder<'a> {
                         self.materialized_vns
                             .get(&MaterializedVarnodeKey::new(output, op))
                             != name
+                            && !plan.copied.contains(&(block_idx, op_idx))
                     })
             })
             .collect()

@@ -5604,3 +5604,118 @@ fn an_entry_value_merged_with_cmov_writes_is_the_parameter() {
         "the cmov assigns the parameter the call reads:\n{code}"
     );
 }
+
+#[test]
+fn a_loop_counter_argument_is_read_through_its_loop_variable() {
+    // mov rdi, 1; head: cmp rdi, 9; jg out; call release; inc rdi; jmp head
+    // -- `release` declared with one parameter. Both writes reaching the call
+    // are named by the loop-carried rule, not by the planned merge variable;
+    // each is copied into it where it is written, so the call's variable is
+    // the counter. Without the copy the promise broke and the argument came
+    // out unrecovered.
+    let reg = |offset: u64, size: u32| Varnode {
+        space_id: fission_pcode_ir::space::RUST_SLEIGH_REGISTER_SPACE_ID,
+        ..reg(offset, size)
+    };
+    let base = 0x401000;
+    let op = |address: u64, opcode, output, inputs| PcodeOp {
+        seq_num: 0,
+        opcode,
+        address,
+        output,
+        inputs,
+        asm_mnemonic: None,
+    };
+    let rdi = reg(0x38, 8);
+    let blocks = vec![
+        PcodeBasicBlock {
+            index: 0,
+            start_address: base,
+            successors: vec![1],
+            ops: vec![op(
+                base,
+                PcodeOpcode::Copy,
+                Some(rdi.clone()),
+                vec![cst(1, 8)],
+            )],
+        },
+        PcodeBasicBlock {
+            index: 1,
+            start_address: 0x401010,
+            successors: vec![2, 3],
+            ops: vec![
+                op(
+                    0x401010,
+                    PcodeOpcode::IntSLess,
+                    Some(uniq(0x100, 1)),
+                    vec![cst(9, 8), rdi.clone()],
+                ),
+                op(
+                    0x401014,
+                    PcodeOpcode::CBranch,
+                    None,
+                    vec![cst(0x401030, 8), uniq(0x100, 1)],
+                ),
+            ],
+        },
+        PcodeBasicBlock {
+            index: 2,
+            start_address: 0x401018,
+            successors: vec![1],
+            ops: vec![
+                op(0x401018, PcodeOpcode::Call, None, vec![cst(0x401200, 8)]),
+                op(
+                    0x40101d,
+                    PcodeOpcode::IntAdd,
+                    Some(rdi.clone()),
+                    vec![rdi.clone(), cst(1, 8)],
+                ),
+                op(0x401021, PcodeOpcode::Branch, None, vec![cst(0x401010, 8)]),
+            ],
+        },
+        PcodeBasicBlock {
+            index: 3,
+            start_address: 0x401030,
+            successors: vec![],
+            ops: vec![op(0x401030, PcodeOpcode::Return, None, vec![cst(0, 8)])],
+        },
+    ];
+    let func = PcodeFunction { blocks };
+    let mut context = PreviewTypeContext::default();
+    context.call_target_refs.insert(
+        0x401200,
+        CallTargetRef {
+            address: Some(0x401200),
+            symbol: "release".to_string(),
+            provenance: CallTargetProvenance::Direct,
+            edge_kind: CallEdgeKind::Direct,
+            confidence: 100,
+        },
+    );
+    context.call_prototype_summaries.insert(
+        "release".to_string(),
+        NirCallPrototypeSummary {
+            min_arity: 1,
+            max_arity: 1,
+            locked_exact_arity: Some(1),
+            ..Default::default()
+        },
+    );
+    let code = crate::midend::render_mechanical_preview_with_context(
+        &func,
+        "caller",
+        base,
+        &preview_options_for(CallingConvention::SystemVAmd64),
+        Some(&context),
+    )
+    .expect("preview render");
+    let args = release_call_args(&code);
+    assert!(
+        !args.is_empty() && args != "1" && args != "__fission_unrecovered_arg()",
+        "release reads the loop counter: release({args})\n{code}"
+    );
+    assert!(
+        code.contains(&format!("{args}++")) || code.contains(&format!("{args} += 1")),
+        "the variable the call reads is the counter the loop increments:\n{code}"
+    );
+}

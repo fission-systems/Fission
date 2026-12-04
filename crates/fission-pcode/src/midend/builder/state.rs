@@ -409,6 +409,9 @@ pub(crate) struct CallArgumentMergePlan {
     pub(crate) names: HashMap<usize, String>,
     /// Groups a call read through their variable.
     pub(crate) promised: std::collections::BTreeSet<usize>,
+    /// Writes emitted under a name of their own and copied into their
+    /// group's variable right after.
+    pub(crate) copied: std::collections::BTreeSet<(usize, usize)>,
     /// Whether a call may read a group's variable before every write of the
     /// group has been emitted under it.
     pub(crate) promises_allowed: bool,
@@ -420,6 +423,7 @@ impl Default for CallArgumentMergePlan {
             groups: HashMap::default(),
             names: HashMap::default(),
             promised: std::collections::BTreeSet::new(),
+            copied: std::collections::BTreeSet::new(),
             promises_allowed: true,
         }
     }
