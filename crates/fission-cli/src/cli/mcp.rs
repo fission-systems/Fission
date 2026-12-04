@@ -17,10 +17,23 @@
 use anyhow::{Context, Result};
 use serde_json::{Map, Value, json};
 use std::ffi::OsString;
-use std::io::{BufRead, Write};
+use std::io::{self, BufRead, Read, Write};
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
-use std::sync::{Arc, Mutex};
+use std::process::{Command, Output, Stdio};
+use std::sync::{Arc, Mutex, mpsc};
+use std::thread;
+use std::time::{Duration, Instant};
+
+/// Upper bound on tool workers even on machines with many cores.
+const MAX_CONCURRENT_CALLS: usize = 4;
+
+/// Wall-clock limit for a tool child, overridden by FISSION_MCP_CALL_TIMEOUT_SECS.
+const DEFAULT_CALL_TIMEOUT_SECS: u64 = 120;
+const CHILD_POLL_INTERVAL: Duration = Duration::from_millis(10);
+
+fn call_concurrency(available: usize) -> usize {
+    available.clamp(1, MAX_CONCURRENT_CALLS)
+}
 
 /// Protocol revisions this server speaks, newest first. A client asking for
 /// one of them gets it; any other request is answered with the newest, as the
@@ -307,11 +320,14 @@ enum Action {
     /// A notification or a response: nothing is sent back.
     Silent,
     /// A valid `tools/call`, run off the reading thread.
-    Call {
-        id: Value,
-        tool: String,
-        arguments: Map<String, Value>,
-    },
+    Call(ToolCall),
+}
+
+#[derive(Debug, PartialEq)]
+struct ToolCall {
+    id: Value,
+    tool: String,
+    arguments: Map<String, Value>,
 }
 
 fn success(id: Value, result: Value) -> Value {
@@ -320,6 +336,14 @@ fn success(id: Value, result: Value) -> Value {
 
 fn failure(id: Value, code: i64, message: impl Into<String>) -> Value {
     json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": message.into() } })
+}
+
+fn parse_error(error: impl std::fmt::Display) -> Action {
+    Action::Reply(failure(
+        Value::Null,
+        -32700,
+        format!("parse error: {error}"),
+    ))
 }
 
 fn tool_error(text: impl Into<String>) -> Value {
@@ -335,13 +359,7 @@ fn negotiate(requested: Option<&str>) -> &'static str {
 fn dispatch(line: &str) -> Action {
     let message: Value = match serde_json::from_str(line) {
         Ok(message) => message,
-        Err(error) => {
-            return Action::Reply(failure(
-                Value::Null,
-                -32700,
-                format!("parse error: {error}"),
-            ));
-        }
+        Err(error) => return parse_error(error),
     };
     let Some(object) = message.as_object() else {
         return Action::Reply(failure(
@@ -402,14 +420,27 @@ fn dispatch(line: &str) -> Action {
             if !tool_definitions().iter().any(|t| t["name"] == tool) {
                 return Action::Reply(failure(id, -32602, format!("unknown tool: {tool}")));
             }
-            Action::Call {
+            Action::Call(ToolCall {
                 id,
                 tool: tool.to_string(),
                 arguments,
-            }
+            })
         }
         other => Action::Reply(failure(id, -32601, format!("method not found: {other}"))),
     }
+}
+
+fn read_message(input: &mut impl BufRead, line: &mut Vec<u8>) -> io::Result<Option<Action>> {
+    line.clear();
+    if input.read_until(b'\n', line)? == 0 {
+        return Ok(None);
+    }
+    let action = match std::str::from_utf8(line) {
+        Ok(line) if line.trim().is_empty() => Action::Silent,
+        Ok(line) => dispatch(line),
+        Err(error) => parse_error(error),
+    };
+    Ok(Some(action))
 }
 
 /// The text an agent gets back for one envelope. Only `decompile` is touched,
@@ -449,84 +480,170 @@ fn tool_result(tool: &str, stdout: &str, stderr: &str) -> Value {
 struct Server {
     exe: PathBuf,
     forwarded: Vec<OsString>,
+    call_timeout: Duration,
 }
 
 impl Server {
-    fn call(&self, id: Value, tool: &str, arguments: &Map<String, Value>) -> Value {
-        let argv = match tool_argv(tool, arguments) {
+    fn call(&self, call: ToolCall) -> Value {
+        let ToolCall {
+            id,
+            tool,
+            arguments,
+        } = call;
+        let argv = match tool_argv(&tool, &arguments) {
             Ok(argv) => argv,
             Err(ArgvError::UnknownTool(tool)) => {
                 return failure(id, -32602, format!("unknown tool: {tool}"));
             }
             Err(ArgvError::InvalidArguments(message)) => return success(id, tool_error(message)),
         };
-        let output = Command::new(&self.exe)
+        let mut command = Command::new(&self.exe);
+        command
             .args(&self.forwarded)
             .args(["--contract", "v1"])
-            .args(&argv)
-            .stdin(Stdio::null())
-            .output();
-        let result = match output {
-            Ok(output) => tool_result(
-                tool,
+            .args(&argv);
+        let result = match output_with_timeout(&mut command, self.call_timeout) {
+            Ok(Some(output)) => tool_result(
+                &tool,
                 &String::from_utf8_lossy(&output.stdout),
                 &String::from_utf8_lossy(&output.stderr),
             ),
-            Err(error) => tool_error(format!("cannot start {}: {error}", self.exe.display())),
+            Ok(None) => tool_error(format!(
+                "fission_cli timed out after {} seconds",
+                self.call_timeout.as_secs()
+            )),
+            Err(error) => tool_error(format!("cannot run {}: {error}", self.exe.display())),
         };
         success(id, result)
     }
 }
 
-fn write_message(out: &Mutex<std::io::Stdout>, message: &Value) -> Result<()> {
+fn read_output(mut pipe: impl Read) -> io::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    pipe.read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
+fn output_with_timeout(command: &mut Command, timeout: Duration) -> io::Result<Option<Output>> {
+    let started = Instant::now();
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    // Its own process group, so a timeout can stop whatever the child started
+    // too: a grandchild left running keeps the output pipes open.
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(command, 0);
+    let mut child = command.spawn()?;
+    // Both pipes are drained while the child runs: either could fill up and
+    // block it. The readers are not joined on a timeout, so a pipe some
+    // process still holds cannot hold the call.
+    let stdout = child.stdout.take().expect("piped stdout");
+    let stderr = child.stderr.take().expect("piped stderr");
+    let stdout = thread::spawn(move || read_output(stdout));
+    let stderr = thread::spawn(move || read_output(stderr));
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break Ok(Some(status)),
+            Ok(None) => {}
+            Err(error) => break Err(error),
+        }
+        let remaining = timeout.saturating_sub(started.elapsed());
+        if remaining.is_zero() {
+            break Ok(None);
+        }
+        thread::sleep(remaining.min(CHILD_POLL_INTERVAL));
+    };
+    if !matches!(status, Ok(Some(_))) {
+        kill_tree(&mut child);
+        // Reap the direct child; it may also have exited on its own between
+        // try_wait and the kill.
+        child.wait()?;
+    }
+    let Some(status) = status? else {
+        return Ok(None);
+    };
+    Ok(Some(Output {
+        status,
+        stdout: stdout.join().expect("stdout reader panicked")?,
+        stderr: stderr.join().expect("stderr reader panicked")?,
+    }))
+}
+
+/// Stop the child and, on Unix, every process in its group.
+fn kill_tree(child: &mut std::process::Child) {
+    #[cfg(unix)]
+    if let Ok(group) = libc::pid_t::try_from(child.id()) {
+        // SAFETY: killpg only sends a signal; the group is the one the child
+        // was spawned into (process_group(0) above), so it holds no unrelated
+        // process.
+        unsafe {
+            libc::killpg(group, libc::SIGKILL);
+        }
+    }
+    let _ = child.kill();
+}
+
+fn write_message(out: &io::Stdout, message: &Value) -> Result<()> {
     let mut line = serde_json::to_string(message)?;
     line.push('\n');
-    let stdout = out.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    let mut stdout = stdout.lock();
+    let mut stdout = out.lock();
     stdout.write_all(line.as_bytes())?;
     stdout.flush()?;
     Ok(())
 }
 
 pub fn run_mcp() -> Result<()> {
-    let server = Arc::new(Server {
+    let server = Server {
         exe: std::env::current_exe().context("cannot locate the fission_cli executable")?,
         forwarded: forwarded_global_args(std::env::args_os().skip(1)),
-    });
-    let out = Arc::new(Mutex::new(std::io::stdout()));
-    let mut running = Vec::new();
-    for line in std::io::stdin().lock().lines() {
-        let line = line.context("reading an MCP message from stdin")?;
-        if line.trim().is_empty() {
-            continue;
-        }
-        match dispatch(&line) {
-            Action::Reply(reply) => write_message(&out, &reply)?,
-            Action::Silent => {}
-            Action::Call {
-                id,
-                tool,
-                arguments,
-            } => {
-                // One thread per call, so a client's parallel calls run in
-                // parallel and a slow one does not hold up `ping`.
-                let server = Arc::clone(&server);
-                let out = Arc::clone(&out);
-                running.push(std::thread::spawn(move || {
-                    let reply = server.call(id, &tool, &arguments);
-                    if let Err(error) = write_message(&out, &reply) {
+        call_timeout: Duration::from_secs(
+            std::env::var("FISSION_MCP_CALL_TIMEOUT_SECS")
+                .ok()
+                .and_then(|value| value.parse().ok())
+                .filter(|seconds| *seconds > 0)
+                .unwrap_or(DEFAULT_CALL_TIMEOUT_SECS),
+        ),
+    };
+    let out = io::stdout();
+    let workers = call_concurrency(thread::available_parallelism().map_or(1, |count| count.get()));
+    thread::scope(|scope| {
+        // Only workers start children. Pending calls queue so stdin can still
+        // serve ping and other immediate replies even when every worker is busy.
+        let (send, receive) = mpsc::channel();
+        let receive = Arc::new(Mutex::new(receive));
+        for _ in 0..workers {
+            let receive = Arc::clone(&receive);
+            let server = &server;
+            let out = &out;
+            thread::Builder::new().spawn_scoped(scope, move || {
+                loop {
+                    let call = receive.lock().expect("call queue poisoned").recv();
+                    let Ok(call) = call else { break };
+                    let reply = server.call(call);
+                    if let Err(error) = write_message(out, &reply) {
                         eprintln!("fission mcp: cannot write a reply: {error:#}");
                     }
-                }));
-                running.retain(|call: &std::thread::JoinHandle<()>| !call.is_finished());
+                }
+            })?;
+        }
+        drop(receive);
+        let mut input = io::stdin().lock();
+        let mut line = Vec::new();
+        while let Some(action) =
+            read_message(&mut input, &mut line).context("reading an MCP message from stdin")?
+        {
+            match action {
+                Action::Reply(reply) => write_message(&out, &reply)?,
+                Action::Silent => {}
+                Action::Call(call) => send
+                    .send(call)
+                    .map_err(|_| anyhow::anyhow!("MCP call workers exited"))?,
             }
         }
-    }
-    // stdin closed: answer what is still running, then exit.
-    for call in running {
-        let _ = call.join();
-    }
-    Ok(())
+        // Dropping send closes the queue. The scope waits for all queued calls.
+        Ok(())
+    })
 }
 
 #[cfg(test)]
@@ -607,17 +724,75 @@ mod tests {
     }
 
     #[test]
+    fn an_invalid_utf8_line_gets_a_parse_error_and_the_next_line_is_read() {
+        let invalid = b"{\"id\":91,\"method\":\"ping\",\"unused\":\"\xff\"}\n";
+        let ping = br#"{"jsonrpc":"2.0","id":92,"method":"ping"}"#;
+        let mut input = invalid.as_slice().chain(ping.as_slice());
+        let mut line = Vec::new();
+        let Some(Action::Reply(error)) = read_message(&mut input, &mut line).unwrap() else {
+            panic!("expected a parse error reply");
+        };
+        assert_eq!(error["jsonrpc"], "2.0");
+        assert_eq!(error.get("id"), Some(&Value::Null));
+        assert_eq!(error["error"]["code"], -32700);
+        assert_eq!(
+            read_message(&mut input, &mut line).unwrap(),
+            Some(Action::Reply(success(json!(92), json!({}))))
+        );
+        assert_eq!(read_message(&mut input, &mut line).unwrap(), None);
+    }
+
+    #[test]
+    fn call_concurrency_has_a_floor_and_a_small_cap() {
+        assert_eq!(call_concurrency(0), 1);
+        assert_eq!(call_concurrency(1), 1);
+        assert_eq!(call_concurrency(2), 2);
+        assert_eq!(call_concurrency(128), 4);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_sleeping_child_times_out() {
+        let mut command = Command::new("sleep");
+        command.arg("5");
+        let started = Instant::now();
+        let output = output_with_timeout(&mut command, Duration::from_millis(100)).unwrap();
+        assert!(output.is_none(), "expected a timeout, got {output:?}");
+        assert!(
+            started.elapsed() < Duration::from_secs(3),
+            "the timeout did not stop the child promptly"
+        );
+    }
+
+    /// A grandchild that keeps the output pipes open must not hold the call
+    /// past its timeout: killing the direct child does not close them.
+    #[cfg(unix)]
+    #[test]
+    fn a_grandchild_holding_the_pipes_does_not_outlive_the_timeout() {
+        let mut command = Command::new("sh");
+        command.args(["-c", "sleep 5 & sleep 5"]);
+        let started = Instant::now();
+        let output = output_with_timeout(&mut command, Duration::from_millis(100)).unwrap();
+        assert!(output.is_none(), "expected a timeout, got {output:?}");
+        assert!(
+            started.elapsed() < Duration::from_secs(3),
+            "the call waited {:?} for a grandchild's pipes",
+            started.elapsed()
+        );
+    }
+
+    #[test]
     fn a_valid_tool_call_is_run_off_the_reading_thread() {
         let action = dispatch(
             r#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"decompile","arguments":{"binary":"a.out","name":"main"}}}"#,
         );
         assert_eq!(
             action,
-            Action::Call {
+            Action::Call(ToolCall {
                 id: json!(7),
                 tool: "decompile".to_string(),
                 arguments: arguments(json!({"binary": "a.out", "name": "main"})),
-            }
+            })
         );
     }
 
