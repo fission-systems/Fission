@@ -190,7 +190,7 @@ pub struct Emulator {
     /// A page the emulator owns inside the guest, for userops that have to
     /// return a *pointer* to something rather than a value. Mapped on first
     /// use so a run that never needs one never pays for it.
-    scratch: Option<(u64, u64)>,
+    pub(crate) scratch: Option<(u64, u64)>,
 
     /// Memory ranges the run loop stops on. See [`Self::set_watchpoint`].
     watchpoints: Vec<Watchpoint>,
