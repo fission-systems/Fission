@@ -25,6 +25,7 @@ mod diag_sections;
 mod direct_memory_observation;
 mod float_varnodes;
 mod format_c;
+mod fuzz_support;
 mod guest_faults;
 mod hle_coverage_smoke;
 mod hle_runtime_guard;

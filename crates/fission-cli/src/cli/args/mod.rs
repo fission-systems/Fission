@@ -1,6 +1,7 @@
 //! Common CLI argument parsing utilities
 
 mod decomp;
+mod fuzz;
 pub(crate) mod ignored_flags;
 mod inventory;
 mod legacy;
@@ -8,6 +9,9 @@ mod oneshot;
 mod work_limit;
 
 pub use decomp::DecompArgs;
+pub use fuzz::FuzzArgs;
+#[cfg(feature = "fuzz")]
+pub use fuzz::FuzzFeedbackArg;
 pub use inventory::{InventoryArgs, InventoryCommand};
 pub use legacy::{LegacyCliArgs, LegacyInvocationKind, ParsedOneShotArgs, normalize_legacy};
 pub use oneshot::OneShotArgs;
@@ -79,6 +83,8 @@ pub enum ParsedInvocation {
     Evidence(EvidenceArgs),
     /// Build FID databases from the user's own libraries
     Fid(FidArgs),
+    /// Coverage-guided fuzzing in the emulator
+    Fuzz(FuzzArgs),
 }
 
 /// `fission_cli call`: run one function of the binary in the emulator, from
@@ -639,6 +645,8 @@ Exit codes under `--contract v1`: 0 ok, 1 failed, 2 usage, 3 input, 4 partial (o
     Evidence(EvidenceArgs),
     /// Build FID (Function ID) databases from your own libraries
     Fid(FidArgs),
+    /// Fuzz a function or program in the emulator, guided by edge coverage
+    Fuzz(FuzzArgs),
     /// Print the agent usage guide (SKILL.md) built into this binary
     #[command(
         long_about = "Print the usage guide an AI agent should read before driving this CLI: the --contract v1 envelope, exit codes, the command sequence, and the traps measured on this build.\n\nThe text is compiled into the binary, so it always matches the version you are running."
@@ -1669,6 +1677,7 @@ pub(crate) const CANONICAL_SUBCOMMANDS: &[&str] = &[
     "quotient",
     "evidence",
     "fid",
+    "fuzz",
     "types",
     "whatis",
     "api",
@@ -1838,6 +1847,7 @@ fn ignored_flag_warnings(invocation: &ParsedInvocation, used: &GlobalFlagUse) ->
         ParsedInvocation::Quotient(_) => ("quotient", "quotient"),
         ParsedInvocation::Evidence(_) => ("evidence", "evidence"),
         ParsedInvocation::Fid(_) => ("fid", "fid build"),
+        ParsedInvocation::Fuzz(_) => ("fuzz", "fuzz"),
         ParsedInvocation::Api(_) => ("api", "api"),
     };
     let local = match invocation {
@@ -2218,6 +2228,7 @@ fn normalize_canonical(cli: CliArgs) -> ParsedInvocation {
                 CliCommand::Quotient(quotient) => return ParsedInvocation::Quotient(quotient),
                 CliCommand::Evidence(evidence) => return ParsedInvocation::Evidence(evidence),
                 CliCommand::Fid(fid) => return ParsedInvocation::Fid(fid),
+                CliCommand::Fuzz(fuzz) => return ParsedInvocation::Fuzz(fuzz),
                 CliCommand::Script(_) => unreachable!("script branch handled above"),
                 CliCommand::Resources(_) => unreachable!("resources branch handled above"),
                 CliCommand::Db(_) => unreachable!("db branch handled above"),
@@ -2283,6 +2294,7 @@ mod tests {
             ParsedInvocation::Quotient(_) => panic!("expected one-shot canonical parse"),
             ParsedInvocation::Evidence(_) => panic!("expected one-shot canonical parse"),
             ParsedInvocation::Fid(_) => panic!("expected one-shot canonical parse"),
+            ParsedInvocation::Fuzz(_) => panic!("expected one-shot canonical parse"),
         }
     }
 
@@ -2305,6 +2317,7 @@ mod tests {
             ParsedInvocation::Quotient(_) => panic!("legacy parser cannot emit quotient"),
             ParsedInvocation::Evidence(_) => panic!("legacy parser cannot emit evidence"),
             ParsedInvocation::Fid(_) => panic!("legacy parser cannot emit fid"),
+            ParsedInvocation::Fuzz(_) => panic!("legacy parser cannot emit fuzz"),
         }
     }
 
