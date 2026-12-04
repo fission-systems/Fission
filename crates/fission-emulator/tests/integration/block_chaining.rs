@@ -1,9 +1,10 @@
 //! Block chaining (`Emulator::chain_blocks`) runs consecutive cached blocks
-//! from one loop instead of going back through the run loop for each. It
-//! must be the same run: every stop where it was, every counter, register,
-//! byte of memory and observer event the same. The unchained run is the
-//! reference; each case runs both and compares everything a caller could
-//! see.
+//! from one loop instead of going back through the run loop for each, and
+//! defers ops the next chained block makes dead
+//! (`Emulator::defer_dead_flags`). It must be the same run: every stop
+//! where it was, every counter, register, p-code temporary, byte of memory
+//! and observer event the same. The unchained run is the reference; each
+//! case runs both and compares everything a caller could see.
 //!
 //! The guests are the emulator's speed-measurement programs (run only in the
 //! emulator), cut short by budgets, breakpoints, a return address, an
@@ -114,6 +115,17 @@ fn fingerprint(emu: &mut Emulator, outcome: &RunOutcome) -> String {
     }
     let mut registers = DefaultHasher::new();
     emu.state.host_reg_file.hash(&mut registers);
+    // P-code temporaries too: a deferred op (`Emulator::defer_dead_flags`)
+    // left unrun or dropped would show here first.
+    let unique = emu.state.unique_space();
+    emu.state
+        .read_space_readonly(
+            unique,
+            0,
+            fission_emulator::pcode::state::UNIQUE_FILE_LIMIT as usize,
+        )
+        .expect("temporaries")
+        .hash(&mut registers);
     format!(
         "{outcome:?} pc={:#x} insns={} pcode={} hits={} exit={:?} code={:?} signal={:?} \
          halt={} fault={:?} regs={:#x} ram={:#x}",

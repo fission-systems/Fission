@@ -56,6 +56,16 @@ impl HostStdinError {
     }
 }
 
+/// One entry of `Emulator::defer_kills`.
+type DeferKill = (
+    std::sync::Arc<crate::interp::PreparedBlock>,
+    std::sync::Arc<crate::interp::PreparedBlock>,
+    u64,
+);
+
+/// Entries in `Emulator::defer_kills`.
+const DEFER_KILL_ENTRIES: usize = 256;
+
 /// Arch-agnostic emulator.
 ///
 /// `pc` is the architecture-independent program counter.
@@ -187,6 +197,19 @@ pub struct Emulator {
     /// rather than going back through `run_inner` for each. On by default;
     /// off only to compare the two.
     pub chain_blocks: bool,
+
+    /// Deferred ops of the block just run that a chained run has not run
+    /// yet (`interp::Deferral`), as a mask of that block's deferred-op bits.
+    /// Zero everywhere but between two chained blocks.
+    pub(crate) deferred: u64,
+    /// Whether chained blocks defer ops the next block makes dead. On by
+    /// default; off only to compare the two.
+    pub defer_dead_flags: bool,
+    /// Per (block, next block) pair, which of the first's deferred ops the
+    /// second kills ([`crate::interp::PreparedBlock::deferred_killed_by`]),
+    /// direct-mapped. The entry holds both blocks, so it can only ever be
+    /// matched by those very blocks.
+    defer_kills: Vec<Option<DeferKill>>,
 
     /// The guest's exit code, once it has asked to terminate.
     pub exit_code: Option<u32>,
@@ -533,6 +556,9 @@ impl Emulator {
             block_cache: crate::block_cache::BlockCache::new(),
             single_step: false,
             chain_blocks: true,
+            deferred: 0,
+            defer_dead_flags: true,
+            defer_kills: Vec::new(),
             exit_code: None,
             scratch: None,
             watchpoints: Vec::new(),
@@ -3074,7 +3100,7 @@ impl Emulator {
             // emulation-bound run, and the map only answers for blocks run
             // without a cached revision.
             self.active_block_revision = self.block_cache.block_revision(self.pc);
-            return self.run_prepared_interpreted(&block);
+            return self.run_prepared_interpreted(&block, false);
         }
 
         let insns = self.collect_translation_block().map_err(|e| {
@@ -3106,7 +3132,7 @@ impl Emulator {
         if let Some(rev) = code_revision {
             self.block_cache.set_block_revision(start_pc, rev);
         }
-        self.run_prepared_interpreted(&block)
+        self.run_prepared_interpreted(&block, false)
     }
 
     /// Spend the instruction budget on a block that branches to itself and
@@ -3160,6 +3186,12 @@ impl Emulator {
     /// returns and `run_inner` does what it always did, from the same
     /// state. So the chained run is the unchained one, without the trips
     /// through `run_inner`.
+    ///
+    /// Between two chained blocks, the first block's deferred ops
+    /// (`interp::Deferral`) are settled against the second: the ones it
+    /// kills are dropped, the rest run, before it starts. Every way out of
+    /// the chain runs them all first, so nothing outside a chain ever sees
+    /// one pending.
     fn run_chained(&mut self, stop_pc: Option<u64>) -> Result<bool> {
         if !self.run_instruction()? {
             return Ok(false);
@@ -3167,24 +3199,95 @@ impl Emulator {
         if !self.chain_blocks {
             return Ok(true);
         }
+        // The chained block whose deferred ops are pending, if any.
+        let mut previous: Option<std::sync::Arc<crate::interp::PreparedBlock>> = None;
         loop {
             if !self.chain_continues(stop_pc) {
+                self.settle_deferred(previous.as_ref(), None);
                 return Ok(true);
             }
             // `run_instruction`'s cache-hit path, minus what a chained
             // block never needs: a miss, or a self-loop to skip, goes back.
             let Some(block) = self.block_cache.lookup(self.pc) else {
+                self.settle_deferred(previous.as_ref(), None);
                 return Ok(true);
             };
             if block.self_loop {
+                self.settle_deferred(previous.as_ref(), None);
                 return Ok(true);
             }
+            self.settle_deferred(previous.as_ref(), Some(&block));
             self.metrics.tbs_cache_hits += 1;
             self.active_block_revision = self.block_cache.block_revision(self.pc);
-            if !self.run_prepared_interpreted(&block)? {
+            // Nothing outside may look at the machine between two blocks:
+            // an observer is told of every instruction and access.
+            let defer = self.defer_dead_flags && self.observers.is_empty() && block.defers();
+            if !self.run_prepared_interpreted(&block, defer)? {
                 return Ok(false);
             }
+            previous = defer.then_some(block);
         }
+    }
+
+    /// Run every pending deferred op of `block`.
+    fn run_all_deferred(&mut self, block: &crate::interp::PreparedBlock) {
+        if self.deferred != 0 {
+            block.run_deferred(&mut self.state, std::mem::take(&mut self.deferred));
+        }
+    }
+
+    /// Settle the pending deferred ops of `previous` before `next` runs (or
+    /// before the chain ends, with no `next`): drop the ones `next` kills,
+    /// run the rest.
+    fn settle_deferred(
+        &mut self,
+        previous: Option<&std::sync::Arc<crate::interp::PreparedBlock>>,
+        next: Option<&std::sync::Arc<crate::interp::PreparedBlock>>,
+    ) {
+        let Some(previous) = previous else {
+            debug_assert_eq!(self.deferred, 0);
+            return;
+        };
+        let pending = std::mem::take(&mut self.deferred);
+        if pending == 0 {
+            return;
+        }
+        let killed = match next {
+            Some(next) => self.deferred_killed(previous, next),
+            None => 0,
+        };
+        previous.run_deferred(&mut self.state, pending & !killed);
+    }
+
+    /// [`crate::interp::PreparedBlock::deferred_killed_by`], remembered
+    /// per pair of blocks.
+    fn deferred_killed(
+        &mut self,
+        previous: &std::sync::Arc<crate::interp::PreparedBlock>,
+        next: &std::sync::Arc<crate::interp::PreparedBlock>,
+    ) -> u64 {
+        if self.defer_kills.is_empty() {
+            self.defer_kills.resize(DEFER_KILL_ENTRIES, None);
+        }
+        let key = (
+            std::sync::Arc::as_ptr(previous) as usize,
+            std::sync::Arc::as_ptr(next) as usize,
+        );
+        // Only which slot an entry lands in depends on the addresses, never
+        // what it holds.
+        let slot = ((key.0 ^ key.1.rotate_left(23))
+            .wrapping_mul(0x9E37_79B9_7F4A_7C15_u64 as usize)
+            >> 24)
+            % DEFER_KILL_ENTRIES;
+        if let Some((a, b, killed)) = &self.defer_kills[slot]
+            && std::sync::Arc::ptr_eq(a, previous)
+            && std::sync::Arc::ptr_eq(b, next)
+        {
+            return *killed;
+        }
+        let killed = previous.deferred_killed_by(next);
+        self.defer_kills[slot] = Some((previous.clone(), next.clone(), killed));
+        killed
     }
 
     /// Whether `run_inner` would go from the block just run straight to a
@@ -3259,10 +3362,18 @@ impl Emulator {
             self.state.register_space(),
             self.state.unique_space(),
         )?;
-        self.run_prepared_interpreted(&block)
+        self.run_prepared_interpreted(&block, false)
     }
 
-    fn run_prepared_interpreted(&mut self, block: &crate::interp::PreparedBlock) -> Result<bool> {
+    /// Run a cached or prepared block. With `defer`, the block's deferred
+    /// ops are still pending in `self.deferred` when this returns
+    /// `Ok(true)`, for the chained run to settle against the next block;
+    /// every other return runs them first.
+    fn run_prepared_interpreted(
+        &mut self,
+        block: &crate::interp::PreparedBlock,
+        defer: bool,
+    ) -> Result<bool> {
         use crate::interp::InterpExit;
         let insns = &block.insns[..];
         if !self.observers.is_empty() && !insns.is_empty() {
@@ -3277,9 +3388,10 @@ impl Emulator {
                 self.active_block_revision = Some(rev);
             }
         }
-        let exit = match self.interpret_prepared_block(block) {
+        let exit = match self.interpret_prepared_block_deferring(block, defer) {
             Ok(exit) => exit,
             Err(error) => {
+                self.run_all_deferred(block);
                 self.finish_block_observation(true);
                 // The evaluator's own access failed. Name the instruction.
                 let pc = self.current_instruction_pc();
@@ -3295,6 +3407,9 @@ impl Emulator {
             }
         };
         let faulted = self.memory_fault.is_some();
+        if faulted {
+            self.run_all_deferred(block);
+        }
         self.finish_block_observation(faulted);
         if let Some(error) = self.memory_fault.take() {
             return self.memory_fault_after_block(error);
@@ -3303,9 +3418,13 @@ impl Emulator {
         match exit {
             InterpExit::Branch(pc) | InterpExit::FallThrough(pc) => {
                 self.pc = pc_override.unwrap_or(pc);
+                if self.halt_requested {
+                    self.run_all_deferred(block);
+                }
                 Ok(!self.halt_requested)
             }
             InterpExit::Halt => {
+                self.run_all_deferred(block);
                 // Leave `pc` past the whole block, not at the instruction that
                 // halted. Which is more *useful* is arguable -- the halting
                 // instruction says more -- but it is the answer the emulator

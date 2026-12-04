@@ -13,7 +13,7 @@ use fission_pcode_ir::ir::{PcodeOp, PcodeOpcode, Varnode};
 /// out of the block, and the ops that write the result register never ran. The
 /// two engines have to read the same field or they are not running the same
 /// program.
-fn branch_target_index(dest: &Varnode) -> usize {
+pub(crate) fn branch_target_index(dest: &Varnode) -> usize {
     if dest.is_constant {
         dest.constant_val.max(0) as usize
     } else {

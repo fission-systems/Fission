@@ -62,6 +62,9 @@ pub struct PreparedBlock {
     facts: Vec<OpFacts>,
     /// Per op, its compact form when it has one (see [`CompactOp`]).
     compact: Vec<Option<CompactOp>>,
+    /// Which compact ops a chained run may leave for the next block to
+    /// make dead (see [`Deferral`]).
+    deferral: Deferral,
     /// One instruction whose only op is an unconditional branch to itself:
     /// x86 `hlt` (which SLEIGH lifts as `goto inst_start`) or `jmp .`. It
     /// changes nothing but the instruction count, so only a budget or an
@@ -255,10 +258,19 @@ impl PreparedBlock {
         let memory = |vn: &Varnode| {
             !vn.is_constant && vn.space_id != 0 && vn.space_id != register && vn.space_id != unique
         };
-        let compact = flat
+        let compact: Vec<Option<CompactOp>> = flat
             .iter()
             .map(|op| CompactOp::of(op, register, unique))
             .collect();
+        let deferral = Deferral::of(
+            &flat,
+            &dead,
+            &compact,
+            &starts_at,
+            &checkpoints,
+            register,
+            unique,
+        );
         let self_loop = insns.len() == 1
             && flat.len() == 1
             && flat[0].opcode == PcodeOpcode::Branch
@@ -284,11 +296,270 @@ impl PreparedBlock {
             starts_at,
             instruction_fallthroughs,
             checkpoints,
+            deferral,
             dead,
             facts,
             compact,
             self_loop,
         })
+    }
+}
+
+/// A byte range of one space: `(space, first byte, one past the last)`.
+type ByteRange = (u64, u64, u64);
+
+fn byte_range(vn: &Varnode) -> ByteRange {
+    (
+        vn.space_id,
+        vn.offset,
+        vn.offset.saturating_add(u64::from(vn.size)),
+    )
+}
+
+fn overlaps(a: &ByteRange, b: &ByteRange) -> bool {
+    a.0 == b.0 && a.1 < b.2 && b.1 < a.2
+}
+
+fn covers(outer: &ByteRange, inner: &ByteRange) -> bool {
+    outer.0 == inner.0 && outer.1 <= inner.1 && inner.2 <= outer.2
+}
+
+/// No op is deferred at this index.
+const NOT_DEFERRED: u8 = u8::MAX;
+
+/// Compact ops a chained run may leave unrun at the end of a block, and run
+/// only if the next block does not overwrite their results first.
+///
+/// [`dead_value_ops`] stops at the block's end, so the flags of a block's
+/// last flag-setting instruction are always computed, and the next block's
+/// first flag-setting instruction almost always overwrites them unread.
+/// Deferral carries the question over the edge, and stays exact: whatever
+/// the next block does, the machine is left in the state it would have
+/// been in had every op run in order.
+///
+/// An op is *deferred* -- marked pending instead of run -- only when
+/// running it later, at the block's exit, gives the same state as running
+/// it in place. That holds when, for every op after it in the block:
+///
+/// - none can fault, stop or be observed with it pending: no load, store,
+///   userop, unknown op or varnode naming memory (those can show the guest
+///   or a caller every register), and no relative branch back (the block
+///   must run each op at most once);
+/// - none writes a byte of its inputs or its output;
+/// - each that reads a byte of its output is deferred too, so it is run
+///   later as well, after it, in order.
+///
+/// At the exit the chained run looks at the block it goes to next. A
+/// pending op is dropped only if that block's [`Self::kills`] cover its
+/// output -- the next block overwrites it before anything can read it,
+/// fault or leave -- and every pending op reading it is dropped as well;
+/// the rest are run, in order, before the next block starts. Any other way
+/// out of a block (a stop, a fault, an error, a halt, an unchained
+/// successor) runs every pending op first.
+#[derive(Default)]
+struct Deferral {
+    /// Per op of the block: its bit in a pending mask, or [`NOT_DEFERRED`].
+    bit: Vec<u8>,
+    /// Per bit: the op's index, in op order (bit `i` precedes bit `i + 1`).
+    ops: Vec<u32>,
+    /// Per bit: the bytes the op writes.
+    out: Vec<ByteRange>,
+    /// Per bit: the later deferred ops that read a byte of its output.
+    readers: Vec<u64>,
+    /// Bytes every run of the block overwrites before it reads them, can
+    /// fault, can stop or can leave: the writes of the block's leading run
+    /// of compact ops, ending at the first other op or at the first
+    /// instruction that may fault (whose register writes a fault rolls
+    /// back).
+    kills: Vec<ByteRange>,
+}
+
+impl Deferral {
+    fn of(
+        flat: &[PcodeOp],
+        dead: &[bool],
+        compact: &[Option<CompactOp>],
+        starts_at: &[Vec<(u64, u32)>],
+        checkpoints: &crate::block_cache::PcHashMap<u64, Vec<(u64, u32)>>,
+        register: u64,
+        unique: u64,
+    ) -> Self {
+        let n = flat.len();
+        let inputs = |op: &PcodeOp| {
+            op.inputs
+                .iter()
+                .filter(|vn| !vn.is_constant)
+                .map(byte_range)
+                .collect::<Vec<_>>()
+        };
+        let output = |op: &PcodeOp| {
+            op.output
+                .as_ref()
+                .filter(|vn| !vn.is_constant)
+                .map(byte_range)
+        };
+
+        // The leading ops every run of the block executes before anything
+        // can read a stale byte, fault, stop or leave.
+        let mut kills = Vec::new();
+        let mut read = Vec::new();
+        for (index, op) in flat.iter().enumerate() {
+            let checkpointed = starts_at
+                .get(index)
+                .is_some_and(|starts| starts.iter().any(|(pc, _)| checkpoints.contains_key(pc)));
+            if checkpointed || compact[index].is_none() {
+                break;
+            }
+            // An op reads its inputs before it writes: `X = X >> 1` needs
+            // the X before it. A dead op does not run, so it writes
+            // nothing; its reads still count, which only shrinks the set.
+            read.extend(inputs(op));
+            if !dead[index]
+                && let Some(out) = output(op)
+                && !read.iter().any(|r| overlaps(r, &out))
+            {
+                kills.push(out);
+            }
+        }
+
+        let mut deferred = vec![false; n];
+        let relative = |op: &PcodeOp| {
+            matches!(op.opcode, PcodeOpcode::Branch | PcodeOpcode::CBranch)
+                && op
+                    .inputs
+                    .first()
+                    .is_some_and(|dest| dest.space_id == 0 || dest.is_constant)
+        };
+        let loops_back = flat.iter().enumerate().any(|(index, op)| {
+            relative(op) && crate::pcode::eval::branch_target_index(&op.inputs[0]) <= index
+        });
+        if !loops_back {
+            let memory = |vn: &Varnode| {
+                !vn.is_constant
+                    && vn.space_id != 0
+                    && vn.space_id != register
+                    && vn.space_id != unique
+            };
+            let barrier = |op: &PcodeOp| {
+                // A branch or call names its target by a RAM varnode; that
+                // is an address, not an access.
+                let target = usize::from(matches!(
+                    op.opcode,
+                    PcodeOpcode::Branch | PcodeOpcode::CBranch | PcodeOpcode::Call
+                ));
+                matches!(
+                    op.opcode,
+                    PcodeOpcode::CallOther
+                        | PcodeOpcode::Load
+                        | PcodeOpcode::Store
+                        | PcodeOpcode::Unknown
+                ) || op.output.iter().any(memory)
+                    || op.inputs.iter().skip(target).any(memory)
+            };
+            // Bytes written, and bytes read by an op that runs in place,
+            // after the op being looked at.
+            let mut written: Vec<ByteRange> = Vec::new();
+            let mut read_in_place: Vec<ByteRange> = Vec::new();
+            let mut count = 0usize;
+            for index in (0..n).rev() {
+                let op = &flat[index];
+                if barrier(op) {
+                    break;
+                }
+                let reads = inputs(op);
+                let out = output(op);
+                let defer = count < 64
+                    && !dead[index]
+                    && compact[index].is_some()
+                    && out.is_some_and(|out| {
+                        !written.iter().any(|w| overlaps(w, &out))
+                            && !read_in_place.iter().any(|r| overlaps(r, &out))
+                    })
+                    && !reads.iter().any(|r| written.iter().any(|w| overlaps(w, r)));
+                if defer {
+                    deferred[index] = true;
+                    count += 1;
+                } else {
+                    read_in_place.extend(reads);
+                }
+                written.extend(out);
+            }
+        }
+
+        let mut bit = vec![NOT_DEFERRED; n];
+        let mut ops = Vec::new();
+        let mut out = Vec::new();
+        for (index, op) in flat.iter().enumerate() {
+            if deferred[index] {
+                bit[index] = ops.len() as u8;
+                ops.push(index as u32);
+                out.push(output(op).expect("a deferred op has an output"));
+            }
+        }
+        let readers = (0..ops.len())
+            .map(|b| {
+                ((b + 1)..ops.len())
+                    .filter(|&later| {
+                        inputs(&flat[ops[later] as usize])
+                            .iter()
+                            .any(|r| overlaps(r, &out[b]))
+                    })
+                    .fold(0u64, |mask, later| mask | (1u64 << later))
+            })
+            .collect();
+        Self {
+            bit,
+            ops,
+            out,
+            readers,
+            kills,
+        }
+    }
+}
+
+impl PreparedBlock {
+    /// The pending ops of this block that `next`, run straight after it,
+    /// makes dead: every op in the mask has its output covered by `next`'s
+    /// kills, and so has every deferred op that reads it. Computed for all
+    /// of this block's deferred ops, so it is exact for any subset of them
+    /// that is pending: a reader of a dropped op is in the mask with it.
+    pub(crate) fn deferred_killed_by(&self, next: &PreparedBlock) -> u64 {
+        let deferral = &self.deferral;
+        let mut killed = 0u64;
+        for b in (0..deferral.ops.len()).rev() {
+            if deferral.readers[b] & !killed == 0
+                && next
+                    .deferral
+                    .kills
+                    .iter()
+                    .any(|kill| covers(kill, &deferral.out[b]))
+            {
+                killed |= 1u64 << b;
+            }
+        }
+        killed
+    }
+
+    /// Run the pending ops in `mask`, in block order.
+    pub(crate) fn run_deferred(
+        &self,
+        state: &mut crate::pcode::state::MachineState,
+        mut mask: u64,
+    ) {
+        while mask != 0 {
+            let b = mask.trailing_zeros() as usize;
+            mask &= mask - 1;
+            let index = self.deferral.ops[b] as usize;
+            let compact = self.compact[index]
+                .as_ref()
+                .expect("only compact ops are deferred");
+            state.run_compact(compact);
+        }
+    }
+
+    /// Whether this block defers anything at all.
+    pub(crate) fn defers(&self) -> bool {
+        !self.deferral.ops.is_empty()
     }
 }
 
@@ -407,6 +678,19 @@ impl Emulator {
     /// Run a block whose p-code was already flattened, as the decoded-block
     /// cache hands it back.
     pub fn interpret_prepared_block(&mut self, block: &PreparedBlock) -> Result<InterpExit> {
+        self.interpret_prepared_block_deferring(block, false)
+    }
+
+    /// [`Self::interpret_prepared_block`], leaving the block's deferred
+    /// ops (see [`Deferral`]) pending in `self.deferred` when `defer` is
+    /// set. The caller then owns them: it runs them, or drops the ones the
+    /// next block kills, before anything else looks at the machine.
+    pub(crate) fn interpret_prepared_block_deferring(
+        &mut self,
+        block: &PreparedBlock,
+        defer: bool,
+    ) -> Result<InterpExit> {
+        debug_assert_eq!(self.deferred, 0, "pending ops of another block");
         let entry_pc = block.entry_pc;
         let fallthrough = block.fallthrough;
         let flat = &block.flat;
@@ -477,9 +761,19 @@ impl Emulator {
                 && !self.state.register_shadowed
                 && !self.state.unique_shadowed
             {
-                self.state.run_compact(compact);
+                let bit = block.deferral.bit[idx];
+                if defer && bit != NOT_DEFERRED {
+                    self.deferred |= 1u64 << bit;
+                } else {
+                    self.state.run_compact(compact);
+                }
                 idx += 1;
                 continue;
+            }
+            // A deferred op that cannot take the compact path after all runs
+            // in place, after the ones pending before it.
+            if self.deferred != 0 && block.deferral.bit[idx] != NOT_DEFERRED {
+                block.run_deferred(&mut self.state, std::mem::take(&mut self.deferred));
             }
 
             let op = &flat[idx];
@@ -1652,5 +1946,487 @@ mod tests {
         assert_eq!(state.get_shadow_memory(reg, 0x40), None);
         assert_eq!(state.read_space(reg, 0x40, 1).unwrap(), [5]);
         assert_eq!(state.read_space(reg, 0x10, 2).unwrap(), [9, 8]);
+    }
+
+    // ── Deferral ─────────────────────────────────────────────────────────
+
+    fn op(opcode: PcodeOpcode, output: Option<Varnode>, inputs: Vec<Varnode>) -> PcodeOp {
+        PcodeOp {
+            seq_num: 0,
+            opcode,
+            address: 0,
+            output,
+            inputs,
+            asm_mnemonic: None,
+        }
+    }
+
+    fn in_space(space_id: u64, offset: u64, size: u32) -> Varnode {
+        Varnode {
+            space_id,
+            offset,
+            size,
+            is_constant: false,
+            constant_val: 0,
+        }
+    }
+
+    fn prepared(insns: Vec<(u64, Vec<PcodeOp>)>) -> PreparedBlock {
+        PreparedBlock::new(
+            insns
+                .into_iter()
+                .map(|(pc, ops)| GuestInsn { pc, len: 4, ops })
+                .collect(),
+            REG,
+            UNIQ,
+        )
+        .expect("block")
+    }
+
+    fn deferred_ops(block: &PreparedBlock) -> Vec<usize> {
+        block.deferral.ops.iter().map(|&i| i as usize).collect()
+    }
+
+    fn copy_const(out: Varnode, value: i64) -> PcodeOp {
+        let size = out.size;
+        value_op(PcodeOpcode::Copy, out, vec![constant(value, size)])
+    }
+
+    fn goto(target: u64) -> PcodeOp {
+        op(PcodeOpcode::Branch, None, vec![ram(target, 8)])
+    }
+
+    fn load_into(out: Varnode, address: u64) -> PcodeOp {
+        op(
+            PcodeOpcode::Load,
+            Some(out),
+            vec![constant(3, 8), constant(address as i64, 8)],
+        )
+    }
+
+    #[test]
+    fn trailing_values_are_deferred_but_not_what_the_exit_reads() {
+        let block = prepared(vec![(
+            0x1000,
+            vec![
+                copy_const(register(0x200, 1), 1),
+                copy_const(register(0x201, 1), 0),
+                op(
+                    PcodeOpcode::CBranch,
+                    None,
+                    vec![ram(0x5000, 8), register(0x201, 1)],
+                ),
+            ],
+        )]);
+        assert_eq!(deferred_ops(&block), [0]);
+    }
+
+    #[test]
+    fn nothing_before_a_load_or_a_userop_is_deferred() {
+        for barrier in [
+            load_into(register(0x10, 8), 0x10),
+            op(PcodeOpcode::CallOther, None, vec![constant(7, 4)]),
+        ] {
+            let block = prepared(vec![(
+                0x1000,
+                vec![
+                    copy_const(register(0x200, 1), 1),
+                    barrier,
+                    copy_const(register(0x201, 1), 1),
+                    goto(0x2000),
+                ],
+            )]);
+            assert_eq!(deferred_ops(&block), [2]);
+        }
+    }
+
+    #[test]
+    fn an_op_whose_input_or_output_is_written_later_is_not_deferred() {
+        let block = prepared(vec![(
+            0x1000,
+            vec![
+                // Reads RAX, which the next op writes.
+                value_op(
+                    PcodeOpcode::Copy,
+                    register(0x200, 1),
+                    vec![register(0x0, 1)],
+                ),
+                copy_const(register(0x0, 8), 5),
+                // Written again, wider, by the next op.
+                copy_const(register(0x300, 1), 1),
+                copy_const(register(0x300, 2), 2),
+                goto(0x2000),
+            ],
+        )]);
+        assert_eq!(deferred_ops(&block), [1, 3]);
+    }
+
+    #[test]
+    fn no_op_of_a_block_that_branches_back_is_deferred() {
+        let back = Varnode {
+            space_id: 0,
+            offset: 0,
+            size: 8,
+            is_constant: true,
+            constant_val: 0,
+        };
+        let mut branch_back = op(PcodeOpcode::CBranch, None, vec![back, register(0x201, 1)]);
+        // Already resolved to a flat index, as `remap_relative_branches`
+        // leaves it: op 0.
+        branch_back.inputs[0].constant_val = 0;
+        let block = prepared(vec![(
+            0x1000,
+            vec![copy_const(register(0x200, 1), 1), branch_back, goto(0x2000)],
+        )]);
+        assert!(deferred_ops(&block).is_empty());
+    }
+
+    #[test]
+    fn kills_are_the_leading_writes_nothing_read_first() {
+        let block = prepared(vec![
+            (
+                0x1000,
+                vec![
+                    copy_const(register(0x300, 1), 7),
+                    value_op(
+                        PcodeOpcode::Copy,
+                        register(0x310, 1),
+                        vec![register(0x308, 1)],
+                    ),
+                    // Read just before: not a kill.
+                    copy_const(register(0x308, 1), 1),
+                ],
+            ),
+            (
+                0x1004,
+                vec![
+                    // Not a compact op: the kills end here.
+                    value_op(
+                        PcodeOpcode::FloatAdd,
+                        register(0x40, 8),
+                        vec![register(0x48, 8), register(0x50, 8)],
+                    ),
+                    copy_const(register(0x320, 1), 1),
+                    goto(0x2000),
+                ],
+            ),
+        ]);
+        assert_eq!(
+            block.deferral.kills,
+            [(REG, 0x300, 0x301), (REG, 0x310, 0x311)]
+        );
+    }
+
+    /// `X = X >> 1` reads the X the block before left: not a kill. (SSE
+    /// shifts lift to exactly this, lane by lane.)
+    #[test]
+    fn an_op_reading_what_it_writes_is_not_a_kill() {
+        let lane = || register(0x1300, 4);
+        let block = prepared(vec![(
+            0x1000,
+            vec![
+                value_op(
+                    PcodeOpcode::IntSRight,
+                    lane(),
+                    vec![lane(), constant(31, 4)],
+                ),
+                goto(0x2000),
+            ],
+        )]);
+        assert!(block.deferral.kills.is_empty());
+    }
+
+    /// A fault rolls back the register writes of the instruction that
+    /// faulted, including the ones made before the faulting op: those are
+    /// not kills.
+    #[test]
+    fn kills_end_at_the_first_instruction_that_may_fault() {
+        let block = prepared(vec![
+            (0x1000, vec![copy_const(register(0x300, 1), 7)]),
+            (
+                0x1004,
+                vec![
+                    copy_const(register(0x308, 1), 7),
+                    load_into(register(0x10, 8), 0x10),
+                ],
+            ),
+            (0x1008, vec![goto(0x2000)]),
+        ]);
+        assert_eq!(block.deferral.kills, [(REG, 0x300, 0x301)]);
+    }
+
+    #[test]
+    fn a_dropped_op_takes_its_deferred_readers_with_it() {
+        // X = 5; Y = X.
+        let first = prepared(vec![(
+            0x1000,
+            vec![
+                copy_const(register(0x300, 1), 5),
+                value_op(
+                    PcodeOpcode::Copy,
+                    register(0x308, 1),
+                    vec![register(0x300, 1)],
+                ),
+                goto(0x2000),
+            ],
+        )]);
+        assert_eq!(deferred_ops(&first), [0, 1]);
+        // Kills X but reads Y: Y runs, so X must too.
+        let reads_y = prepared(vec![(
+            0x2000,
+            vec![
+                copy_const(register(0x300, 1), 7),
+                value_op(
+                    PcodeOpcode::Copy,
+                    register(0x310, 1),
+                    vec![register(0x308, 1)],
+                ),
+                goto(0x3000),
+            ],
+        )]);
+        assert_eq!(first.deferred_killed_by(&reads_y), 0);
+        // Kills both.
+        let kills_both = prepared(vec![(
+            0x2000,
+            vec![
+                copy_const(register(0x308, 1), 8),
+                copy_const(register(0x300, 2), 7),
+                goto(0x3000),
+            ],
+        )]);
+        assert_eq!(first.deferred_killed_by(&kills_both), 0b11);
+        // Kills Y only.
+        let kills_y = prepared(vec![(0x2000, vec![copy_const(register(0x308, 1), 8)])]);
+        assert_eq!(first.deferred_killed_by(&kills_y), 0b10);
+    }
+
+    struct HaltEnv;
+
+    impl OsEnvironment for HaltEnv {
+        fn patch_imports(&self, _state: &mut MachineState, _binary: &LoadedBinary) -> Result<()> {
+            Ok(())
+        }
+
+        fn resolve_stub(&self, _binary: &LoadedBinary, _magic_addr: u64) -> Option<String> {
+            None
+        }
+
+        fn dispatch_hle(&self, _emu: &mut Emulator, _func_name: &str) -> Result<HleResult> {
+            Ok(HleResult::Continue)
+        }
+
+        fn dispatch_userop(
+            &self,
+            _emu: &mut Emulator,
+            _userop_name: &str,
+            _input_vals: &[u64],
+            _output_size: u32,
+        ) -> Result<HleResult> {
+            Ok(HleResult::Halt(0))
+        }
+    }
+
+    /// Where the synthetic programs below end: a return address.
+    const END: u64 = 0x9000;
+
+    /// Run synthetic blocks, all cached up front, from the first to
+    /// [`END`], with deferral on or off. `program` gets the register,
+    /// unique and RAM space ids. The register bytes at 0x300..0x340 and the
+    /// unique bytes at 0..0x10 come back.
+    fn run_program(
+        defer: bool,
+        setup: impl Fn(&mut Emulator),
+        program: impl Fn(u64, u64, u64) -> Vec<(u64, Vec<(u64, Vec<PcodeOp>)>)>,
+    ) -> (String, Vec<u8>, Vec<u8>) {
+        let mut emu = test_emulator();
+        emu.defer_dead_flags = defer;
+        setup(&mut emu);
+        let (reg, uniq, ram) = (
+            emu.state.register_space(),
+            emu.state.unique_space(),
+            emu.state.ram_space(),
+        );
+        let blocks = program(reg, uniq, ram);
+        for (entry, insns) in &blocks {
+            let block = PreparedBlock::new(
+                insns
+                    .iter()
+                    .map(|(pc, ops)| GuestInsn {
+                        pc: *pc,
+                        len: 4,
+                        ops: ops.clone(),
+                    })
+                    .collect(),
+                reg,
+                uniq,
+            )
+            .expect("block");
+            emu.block_cache.insert(*entry, std::sync::Arc::new(block));
+        }
+        emu.pc = blocks[0].0;
+        let outcome = match emu.run_until_pc(END) {
+            Ok(outcome) => format!("{outcome:?} {:?}", emu.exit_signal),
+            Err(error) => format!("error: {error:#}"),
+        };
+        (
+            outcome,
+            emu.state.read_space(reg, 0x300, 0x40).expect("registers"),
+            emu.state.read_space(uniq, 0, 0x10).expect("temporaries"),
+        )
+    }
+
+    /// Both ways, the same; and the deferred run's result.
+    fn run_both(
+        setup: impl Fn(&mut Emulator),
+        program: impl Fn(u64, u64, u64) -> Vec<(u64, Vec<(u64, Vec<PcodeOp>)>)>,
+    ) -> (String, Vec<u8>, Vec<u8>) {
+        let deferred = run_program(true, &setup, &program);
+        let in_place = run_program(false, &setup, &program);
+        assert_eq!(deferred, in_place);
+        deferred
+    }
+
+    /// A chain entry block, so the next block is run chained (the first
+    /// block of a run never is).
+    fn entry(ram: u64, to: u64) -> (u64, Vec<(u64, Vec<PcodeOp>)>) {
+        (
+            0x1000,
+            vec![(
+                0x1000,
+                vec![op(PcodeOpcode::Branch, None, vec![in_space(ram, to, 8)])],
+            )],
+        )
+    }
+
+    #[test]
+    fn a_chained_run_drops_only_what_the_next_block_kills() {
+        let (outcome, registers, temporaries) = run_both(
+            |_| {},
+            |reg, uniq, ram| {
+                let r = |offset| in_space(reg, offset, 1);
+                let u = |offset| in_space(uniq, offset, 1);
+                vec![
+                    entry(ram, 0x2000),
+                    // X = 5; Y = X; T = 3; U = 4.
+                    (
+                        0x2000,
+                        vec![(
+                            0x2000,
+                            vec![
+                                copy_const(r(0x300), 5),
+                                value_op(PcodeOpcode::Copy, r(0x308), vec![r(0x300)]),
+                                copy_const(u(0x0), 3),
+                                copy_const(u(0x8), 4),
+                                op(PcodeOpcode::Branch, None, vec![in_space(ram, 0x3000, 8)]),
+                            ],
+                        )],
+                    ),
+                    // X = 7 (Y still needs the 5); Z = Y; T = 6 (U is kept).
+                    (
+                        0x3000,
+                        vec![(
+                            0x3000,
+                            vec![
+                                copy_const(r(0x300), 7),
+                                value_op(PcodeOpcode::Copy, r(0x310), vec![r(0x308)]),
+                                copy_const(u(0x0), 6),
+                                op(PcodeOpcode::Branch, None, vec![in_space(ram, END, 8)]),
+                            ],
+                        )],
+                    ),
+                ]
+            },
+        );
+        assert!(outcome.starts_with("Returned"), "{outcome}");
+        assert_eq!(&registers[..0x11], {
+            let mut want = [0u8; 0x11];
+            want[0x00] = 7;
+            want[0x08] = 5;
+            want[0x10] = 5;
+            want
+        });
+        assert_eq!(temporaries[0], 6);
+        assert_eq!(temporaries[8], 4);
+    }
+
+    #[test]
+    fn a_fault_in_the_next_block_sees_what_its_instruction_started_with() {
+        let (outcome, registers, _) = run_both(
+            |emu| emu.state.enforce_page_faults = true,
+            |reg, _uniq, ram| {
+                let r = |offset| in_space(reg, offset, 1);
+                vec![
+                    entry(ram, 0x2000),
+                    (
+                        0x2000,
+                        vec![(
+                            0x2000,
+                            vec![
+                                copy_const(r(0x300), 5),
+                                op(PcodeOpcode::Branch, None, vec![in_space(ram, 0x3000, 8)]),
+                            ],
+                        )],
+                    ),
+                    // One instruction: X = 7, then a load that faults. The
+                    // fault rolls X back to the 5 the instruction began with.
+                    (
+                        0x3000,
+                        vec![(
+                            0x3000,
+                            vec![
+                                copy_const(r(0x300), 7),
+                                op(
+                                    PcodeOpcode::Load,
+                                    Some(in_space(reg, 0x318, 8)),
+                                    vec![constant(ram as i64, 8), constant(0x10, 8)],
+                                ),
+                                op(PcodeOpcode::Branch, None, vec![in_space(ram, END, 8)]),
+                            ],
+                        )],
+                    ),
+                ]
+            },
+        );
+        assert!(!outcome.starts_with("Returned"), "{outcome}");
+        assert_eq!(registers[0], 5, "{outcome}");
+    }
+
+    /// A halt ends the chain: what the block before it left pending runs.
+    #[test]
+    fn a_halt_leaves_nothing_pending() {
+        let (outcome, registers, _) = run_both(
+            |emu| {
+                emu.os = std::sync::Arc::new(HaltEnv);
+                emu.userop_map.insert(0xD00F, "halt_test".to_string());
+            },
+            |reg, _uniq, ram| {
+                let r = |offset| in_space(reg, offset, 1);
+                vec![
+                    entry(ram, 0x2000),
+                    (
+                        0x2000,
+                        vec![(
+                            0x2000,
+                            vec![
+                                copy_const(r(0x300), 5),
+                                op(PcodeOpcode::Branch, None, vec![in_space(ram, 0x3000, 8)]),
+                            ],
+                        )],
+                    ),
+                    (
+                        0x3000,
+                        vec![(
+                            0x3000,
+                            vec![
+                                op(PcodeOpcode::CallOther, None, vec![constant(0xD00F, 4)]),
+                                op(PcodeOpcode::Branch, None, vec![in_space(ram, END, 8)]),
+                            ],
+                        )],
+                    ),
+                ]
+            },
+        );
+        assert!(outcome.starts_with("ProcessExited"), "{outcome}");
+        assert_eq!(registers[0], 5);
     }
 }
