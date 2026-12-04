@@ -477,5 +477,7 @@ with and without `--features fuzz`, same tree):
   first syscall the HLE does not model (`emulator_stop`, counted and never a
   finding). The report's stop count, with the first reason, makes that
   visible.
-- **Default feature.** Whether `fuzz` becomes default is the owner's call,
-  once the size numbers are in.
+- **Default feature.** Decided: `fuzz` is a default feature of
+  `fission-cli`. The owner accepted the measured +0.60% binary size (§12).
+  `--no-default-features` still builds without it, and CI checks that
+  build.

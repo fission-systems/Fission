@@ -28,7 +28,9 @@ path = "src/lib.rs"
 # "Debugger support is not compiled into this build" -- breakpoints,
 # watchpoints, stepping, sessions and machine scripting all shipped in
 # nothing. Measured cost of including it: 19.44 MB -> 19.82 MB, 2%.
-default = ["allocator-mimalloc", "debugger"]
+# `fuzz` likewise: measured cost 39,724,056 -> 39,961,688 bytes (+0.60%,
+# release profile; docs/proposals/2026-12-04-fission-fuzz.md section 12).
+default = ["allocator-mimalloc", "debugger", "fuzz"]
 debugger = ["dep:fission-dynamic", "dep:windows-sys", "fission-script/emulator"]
 windows_native_debugger = ["debugger", "fission-dynamic/windows_native_debugger"]
 allocator-mimalloc = ["dep:mimalloc"]
@@ -36,9 +38,9 @@ allocator-jemallocator = ["dep:jemallocator"]
 # Opt-in error reporting to Sentry. Nothing is sent unless FISSION_SENTRY=1
 # and SENTRY_DSN are set at run time (see src/telemetry.rs).
 sentry = ["dep:sentry"]
-# `fission_cli fuzz` (docs/proposals/2026-12-04-fission-fuzz.md). Off by
-# default until its binary-size cost is decided; without it the subcommand
-# still parses and says it is not compiled in.
+# `fission_cli fuzz` (docs/proposals/2026-12-04-fission-fuzz.md). On by
+# default; a build without it still parses the subcommand and says it is not
+# compiled in.
 fuzz = ["dep:fission-fuzz"]
 
 [dependencies]
