@@ -804,8 +804,8 @@ int main(int argc, char **argv) {
 "#;
 
 /// Detaching at a signal stop gives the target its signal: let go of, it
-/// would have received it. It used to be detached with no signal, and its
-/// handler never ran.
+/// would have received it. Unlike Linux (#1516), `PT_DETACH` with no signal
+/// does not discard it on macOS; this pins that the backend keeps it so.
 #[test]
 #[ignore = "needs a signed test binary and Developer Tools access; run scripts/macos/run-live-debugger-tests.sh"]
 fn detach_at_a_signal_stop_delivers_the_signal() {
