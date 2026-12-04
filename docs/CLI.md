@@ -143,7 +143,7 @@ fission_cli resources notices
 fission_cli resources notices --json
 ```
 
-Prints Fission's `LICENSE` and `NOTICE`, then the licence, notice and disclaimer files of every third-party data set compiled into the binary (Ghidra's for `ghidra-data/`, Detect It Easy's for `signatures/die/`), each headed by its source (`embedded:<path>`). A `fission_cli` distributed on its own carries its attribution with it. `--json` emits `{"notices": [{"source", "text"}]}`.
+Prints Fission's `LICENSE` and `NOTICE`, then the licence, notice and disclaimer files of every third-party data set compiled into the binary (Ghidra's for `ghidra-data/`; RetDec's, angr's, phnt's and win32metadata's under `licenses/` for the ordinal and type data taken from them; Detect It Easy's for `signatures/die/`), each headed by its source (`embedded:<path>`). A `fission_cli` distributed on its own carries its attribution with it. `--json` emits `{"notices": [{"source", "text"}]}`.
 
 `build` is the release this binary was built from: `version`, and `tag` and
 `sha` for a release build (`null` otherwise; `fission_cli --version` prints
