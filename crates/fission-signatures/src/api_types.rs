@@ -47,6 +47,74 @@ pub fn type_name_is_informative(type_name: &str) -> bool {
     !matches!(type_name.trim(), "" | "int" | "long" | "void")
 }
 
+/// Whether a parameter declared with `type_name` and passed by value takes
+/// more than one `slot_size`-byte stack slot: a 64-bit integer or a `double`
+/// on a 32-bit target, a `long double`, or a by-value aggregate (`RECT`,
+/// `GUID`, `struct foo`) whose size the name does not give.
+///
+/// A caller that reads argument `i` from stack slot `i` is wrong past such a
+/// parameter, so this answers "may be wider" for an aggregate of unknown
+/// size. Pointers, arrays (which decay) and functions are one slot. An
+/// unrecognised typedef answers `false`: a name alone does not prove it is
+/// wide, and the extractor writes an unresolved type as `int` anyway (see
+/// [`type_name_is_informative`]).
+pub fn by_value_type_exceeds_stack_slot(type_name: &str, slot_size: u32) -> bool {
+    let name = type_name.trim();
+    if name.is_empty() || name.contains(['*', '&', '[', '(']) {
+        return false;
+    }
+    let words = name
+        .split_whitespace()
+        .map(str::to_ascii_lowercase)
+        .filter(|word| !matches!(word.as_str(), "const" | "volatile" | "restrict"))
+        .collect::<Vec<_>>();
+    if matches!(
+        words.first().map(String::as_str),
+        Some("struct" | "union" | "class")
+    ) {
+        return true;
+    }
+    let size: u32 = match words.join(" ").as_str() {
+        "long double" => 12,
+        "double"
+        | "long long"
+        | "long long int"
+        | "unsigned long long"
+        | "unsigned long long int"
+        | "signed long long"
+        | "__int64"
+        | "unsigned __int64"
+        | "int64"
+        | "uint64"
+        | "int64_t"
+        | "uint64_t"
+        | "longlong"
+        | "ulonglong"
+        | "dword64"
+        | "dwordlong"
+        | "qword"
+        | "ulong64"
+        | "long64"
+        | "large_integer"
+        | "ularge_integer"
+        | "filetime"
+        | "point"
+        | "pointl"
+        | "size"
+        | "sizel"
+        | "luid"
+        | "cy"
+        | "currency"
+        | "date"
+        | "__m64"
+        | "off64_t"
+        | "loff_t" => 8,
+        "rect" | "rectl" | "guid" | "iid" | "clsid" | "variant" | "decimal" | "__m128" => 16,
+        _ => return false,
+    };
+    size > slot_size
+}
+
 /// Whether a rendered pointer surface carries declaration information beyond
 /// the structural integer-pointer lattice.
 ///
@@ -590,6 +658,32 @@ mod tests {
                 .expect("parse");
         }
         db
+    }
+
+    #[test]
+    fn by_value_width_counts_wide_scalars_and_aggregates_but_not_pointers() {
+        for wide in [
+            "double",
+            "ULONGLONG",
+            "const LONGLONG",
+            "unsigned long long",
+            "Int64",
+            "LARGE_INTEGER",
+            "RECT",
+            "struct node",
+            "long double",
+        ] {
+            assert!(by_value_type_exceeds_stack_slot(wide, 4), "{wide}");
+        }
+        for narrow in [
+            "int", "DWORD", "HANDLE", "float", "LPCSTR", "double *", "RECT*", "char[16]", "COORD",
+            "",
+        ] {
+            assert!(!by_value_type_exceeds_stack_slot(narrow, 4), "{narrow}");
+        }
+        // Eight bytes fit a 64-bit slot; an aggregate still may not.
+        assert!(!by_value_type_exceeds_stack_slot("double", 8));
+        assert!(by_value_type_exceeds_stack_slot("GUID", 8));
     }
 
     #[test]

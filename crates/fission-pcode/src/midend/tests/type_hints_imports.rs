@@ -31,6 +31,7 @@ fn exact_import_context(target: u64, symbol: &str, arity: usize) -> PreviewTypeC
     context.call_prototype_summaries.insert(
         symbol.to_string(),
         NirCallPrototypeSummary {
+            param_exceeds_stack_slot: Vec::new(),
             variadic_fixed_arity: None,
             min_arity: arity,
             max_arity: arity,
@@ -181,6 +182,7 @@ fn variadic_named_parameters_recover_a_dominating_predecessor_register_slot() {
         .expect("preview render should succeed")
     };
     let declaration = |variadic_fixed_arity| NirCallPrototypeSummary {
+        param_exceeds_stack_slot: Vec::new(),
         variadic_fixed_arity,
         min_arity: 2,
         max_arity: 2,
@@ -1747,6 +1749,7 @@ fn exact_iat_call_arity_recovers_entry_owned_windows_registers() {
     context.call_prototype_summaries.insert(
         "WaitForSingleObject".to_string(),
         NirCallPrototypeSummary {
+            param_exceeds_stack_slot: Vec::new(),
             variadic_fixed_arity: None,
             min_arity: 2,
             max_arity: 2,
@@ -1809,6 +1812,7 @@ fn exact_arity_of_an_unnamed_internal_callee_recovers_a_passed_through_register(
     context.call_prototype_summaries.insert(
         format!("sub_{target:x}"),
         NirCallPrototypeSummary {
+            param_exceeds_stack_slot: Vec::new(),
             variadic_fixed_arity: None,
             min_arity: 1,
             max_arity: 1,
@@ -2022,13 +2026,14 @@ fn x86_32_import_call_keeps_every_pushed_argument_across_an_interleaved_load() {
     assert!(call.contains("two_params(local_7c, 4202496)"), "{rendered}");
 }
 
-/// An argument computed by an earlier cdecl call: `push 7; push [ebp+8];
-/// call f; add esp, 4; push eax; push 0; call [three]`. The caller's `add esp,
-/// 4` proves `f` left the stack pointer where it found it, so `7` is still
-/// the third argument and `[ebp+8]` -- `f`'s own argument, released -- is
-/// none of `three`'s.
+/// `push 7; push [ebp+8]; call f; add esp, 4; push eax; push 0; call
+/// [three]`. Whether `7` is still `three`'s third argument depends on how much
+/// stack `f` consumed, and `add esp, 4` does not say: it proves `f` read at
+/// most what the caller released only if `f` popped nothing itself, and
+/// nothing typed says so for a 32-bit call. The walk stops at `f`, and
+/// `three` keeps the two arguments pushed after it rather than a guess.
 #[test]
-fn x86_32_import_call_reads_arguments_pushed_before_a_caller_cleaned_call() {
+fn x86_32_import_call_does_not_read_arguments_pushed_before_an_earlier_call() {
     let iat = 0x403028;
     let func = x86_32_import_caller(vec![
         x86_32_push(0x401000, cst(7, 4), 0x88900),
@@ -2047,7 +2052,115 @@ fn x86_32_import_call_reads_arguments_pushed_before_a_caller_cleaned_call() {
         .lines()
         .find(|line| line.contains("three_params(") && !line.contains("extern"))
         .unwrap_or_else(|| panic!("no call in:\n{rendered}"));
-    assert!(call.contains("three_params(0, eax, 7)"), "{rendered}");
+    assert!(call.contains("three_params(0, eax)"), "{rendered}");
+}
+
+/// `push 5; push 4; push 3; push 2; push 1; call f; add esp, 0xc; push 0;
+/// call [three]`: the cleanup releases three of `f`'s five slots. The two
+/// left hold `f`'s own arguments 3 and 4 -- `f` may have overwritten them --
+/// and crossing `f` on the strength of its `add esp` read them as
+/// `three_params(0, 4, 5)`.
+#[test]
+fn x86_32_partial_cleanup_does_not_hand_an_earlier_calls_arguments_to_the_next() {
+    let iat = 0x403028;
+    let func = x86_32_import_caller(vec![
+        x86_32_push(0x401000, cst(5, 4), 0x88900),
+        x86_32_push(0x401002, cst(4, 4), 0x88900),
+        x86_32_push(0x401004, cst(3, 4), 0x88900),
+        x86_32_push(0x401006, cst(2, 4), 0x88900),
+        x86_32_push(0x401008, cst(1, 4), 0x88900),
+        x86_32_call(0x40100a, 5, Some(0x401100), None),
+        x86_32_release_stack(0x40100f, 0xc),
+        x86_32_push(0x401012, cst(0, 4), 0x88500),
+        x86_32_call(0x401014, 6, None, Some(iat)),
+    ]);
+    let context = x86_32_import_context(iat, "three_params", 3);
+
+    let rendered = render_x86_32_import_caller(&func, &context);
+    let call = rendered
+        .lines()
+        .find(|line| line.contains("three_params(") && !line.contains("extern"))
+        .unwrap_or_else(|| panic!("no call in:\n{rendered}"));
+    assert!(call.contains("three_params(0)"), "{rendered}");
+}
+
+/// `push 0x33; push 0x22; call s; add esp, 4; push 0x11; call [three]` where
+/// `s` pops its own argument (`ret 4`) and the `add esp, 4` releases the
+/// earlier `0x33`. At `three`, `esp` is back above `0x33`, so its second
+/// slot is not `0x33`; treating `s` as caller-cleaned shifted that push into
+/// it: `three_params(17, 51)`.
+#[test]
+fn x86_32_deferred_cleanup_after_a_callee_popped_call_does_not_place_earlier_pushes() {
+    let iat = 0x403028;
+    let func = x86_32_import_caller(vec![
+        x86_32_push(0x401000, cst(0x33, 4), 0x88900),
+        x86_32_push(0x401002, cst(0x22, 4), 0x88900),
+        x86_32_call(0x401004, 5, Some(0x401100), None),
+        x86_32_release_stack(0x401009, 4),
+        x86_32_push(0x40100c, cst(0x11, 4), 0x88500),
+        x86_32_call(0x40100e, 6, None, Some(iat)),
+    ]);
+    let context = x86_32_import_context(iat, "three_params", 3);
+
+    let rendered = render_x86_32_import_caller(&func, &context);
+    let call = rendered
+        .lines()
+        .find(|line| line.contains("three_params(") && !line.contains("extern"))
+        .unwrap_or_else(|| panic!("no call in:\n{rendered}"));
+    assert!(call.contains("three_params(17)"), "{rendered}");
+}
+
+/// `push 3; push 2; mov eax, [ebp-4]; push eax; call [wide]` for `wide(__int64
+/// a, int b)`: `a` is the two slots `eax` and `2`, and `b` is `3`. Read one
+/// slot per parameter, the call printed `wide(local_4, 2)` -- the high half
+/// of `a` as `b`, and `b` gone.
+#[test]
+fn x86_32_declared_call_with_a_wide_parameter_is_not_read_slot_per_parameter() {
+    let iat = 0x403028;
+    let func = x86_32_import_caller(vec![
+        x86_32_push(0x401000, cst(3, 4), 0x88900),
+        x86_32_push(0x401002, cst(2, 4), 0x88900),
+        x86_32_load_frame(0x401004, reg(0x0, 4), -4),
+        x86_32_push(0x401007, reg(0x0, 4), 0x41600),
+        x86_32_call(0x401008, 6, None, Some(iat)),
+    ]);
+    let mut context = x86_32_import_context(iat, "wide", 2);
+    context
+        .call_prototype_summaries
+        .get_mut("wide")
+        .expect("declared")
+        .param_exceeds_stack_slot = vec![true, false];
+
+    let rendered = render_x86_32_import_caller(&func, &context);
+    let call = rendered
+        .lines()
+        .find(|line| line.contains("wide(") && !line.contains("extern"))
+        .unwrap_or_else(|| panic!("no call in:\n{rendered}"));
+    assert!(!call.contains(", 2)"), "{rendered}");
+}
+
+/// `push eax; mov eax, [ebp-8]; push eax; call [two]`: the first push saved
+/// the `eax` from before the load. Its value lowers to the bare name `eax`,
+/// which at the call means the reloaded value, so `two_params(local_8, eax)`
+/// would pass `local_8` twice to a reader. The argument list stops before a
+/// value named by a register rewritten ahead of the call.
+#[test]
+fn x86_32_pushed_register_rewritten_before_the_call_is_not_printed_by_its_name() {
+    let iat = 0x403024;
+    let func = x86_32_import_caller(vec![
+        x86_32_push(0x401000, reg(0x0, 4), 0x88900),
+        x86_32_load_frame(0x401001, reg(0x0, 4), -8),
+        x86_32_push(0x401004, reg(0x0, 4), 0x41600),
+        x86_32_call(0x401005, 6, None, Some(iat)),
+    ]);
+    let context = x86_32_import_context(iat, "two_params", 2);
+
+    let rendered = render_x86_32_import_caller(&func, &context);
+    let call = rendered
+        .lines()
+        .find(|line| line.contains("two_params(") && !line.contains("extern"))
+        .unwrap_or_else(|| panic!("no call in:\n{rendered}"));
+    assert!(!call.contains(", eax)"), "{rendered}");
 }
 
 /// Control: without the `add esp, 4` the earlier callee pops its own argument

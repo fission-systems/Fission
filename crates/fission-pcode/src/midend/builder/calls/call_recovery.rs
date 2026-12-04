@@ -843,12 +843,16 @@ impl<'a> PreviewBuilder<'a> {
     /// mix of pushes, staged `mov [esp + k]` stores and unrelated
     /// instructions sits between.
     ///
-    /// An earlier call in the same block is crossed only when the instruction
-    /// after it releases stack (`add esp, k`): the caller cleans up, so that
-    /// call leaves the stack pointer where it found it and the pushes before
-    /// it keep their place relative to this call. A callee that pops its own
-    /// arguments moves the stack pointer by an amount this scan cannot see,
-    /// so the walk stops there instead.
+    /// The walk stops at an earlier call. Crossing one needs the stack that
+    /// call consumed: a callee that pops its own arguments (`ret n`) moves the
+    /// stack pointer by an amount no op here shows, and an `add esp, k` after
+    /// it may release less than that call read (`add esp, 0xc` after five
+    /// pushes) or belong to an earlier call (a deferred cleanup). Either way
+    /// the slots past the walk would be that call's own arguments -- which
+    /// it may have overwritten -- read as this call's. Nothing typed says how
+    /// much a 32-bit call consumes (the frame-offset table fails closed there
+    /// for the same reason), so arguments pushed before an earlier call are
+    /// left out rather than guessed.
     ///
     /// The size of the area comes from the callee's declared exact arity or,
     /// without one, from the caller's own cleanup: `push b; push a; call f;
@@ -877,8 +881,14 @@ impl<'a> PreviewBuilder<'a> {
         if ptr_size <= 0 {
             return None;
         }
-        let declared = self
-            .exact_call_prototype_summary(call)
+        let summary = self.exact_call_prototype_summary(call);
+        // A parameter wider than one slot (`__int64`, `double`, a by-value
+        // struct) moves every later parameter past slot `i`, and its own
+        // value spans two stores: neither fits a one-slot-per-parameter read.
+        if summary.is_some_and(|summary| summary.param_exceeds_stack_slot.contains(&true)) {
+            return None;
+        }
+        let declared = summary
             .and_then(|summary| summary.locked_exact_arity)
             .filter(|&arity| arity > 0);
         let (arity, pushes_only) = match declared {
@@ -899,7 +909,7 @@ impl<'a> PreviewBuilder<'a> {
         let mut recovered = std::collections::BTreeMap::<usize, (usize, bool)>::new();
         // Ops of a call instruction itself (its return-address push) do not
         // move the stack pointer the callee's arguments are measured from.
-        let mut skipped_instruction = Some(call.address);
+        let skipped_instruction = call.address;
         // Stack pointer at the op being visited minus stack pointer at the call.
         let mut depth: i64 = 0;
         for prev_idx in (0..call_idx.min(block.ops.len())).rev() {
@@ -907,14 +917,7 @@ impl<'a> PreviewBuilder<'a> {
                 break;
             }
             let prev = &block.ops[prev_idx];
-            if Some(prev.address) == skipped_instruction {
-                continue;
-            }
-            if matches!(prev.opcode, PcodeOpcode::Call | PcodeOpcode::CallInd) {
-                if self.x86_32_caller_cleanup_after(block, prev_idx).is_none() {
-                    break;
-                }
-                skipped_instruction = Some(prev.address);
+            if prev.address == skipped_instruction {
                 continue;
             }
             if prev.opcode.is_control_flow() {
@@ -1817,8 +1820,10 @@ impl<'a> PreviewBuilder<'a> {
     fn is_x86_32_frame_pointer(&self, vn: &Varnode) -> bool {
         self.options.calling_convention == CallingConvention::X86_32
             && is_register_space_id(vn.space_id)
-            && vn.offset == 0x14
-            && vn.size == 4
+            && self
+                .register_namer()
+                .hw_name_at(vn.offset, vn.size)
+                .is_some_and(|name| name == "ebp")
     }
 
     fn is_x86_32_esp(&self, vn: &Varnode) -> bool {

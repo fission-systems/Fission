@@ -369,6 +369,7 @@ fn build_nir_call_prototype_summaries(
 ) -> HashMap<String, NirCallPrototypeSummary> {
     let mut summaries =
         build_nir_import_call_prototype_summaries(call_target_refs, binary.is_64bit);
+    let stack_slot_size = if binary.is_64bit { 8 } else { 4 };
 
     // Signatures somebody chose, first and unconditionally. A caller reads
     // these to declare and type its calls, so without them a typed callee is
@@ -416,6 +417,16 @@ fn build_nir_call_prototype_summaries(
                     .return_type
                     .as_deref()
                     .is_some_and(|name| name.trim().eq_ignore_ascii_case("void")),
+                param_exceeds_stack_slot: signature
+                    .param_types
+                    .iter()
+                    .map(|name| {
+                        fission_signatures::api_types::by_value_type_exceeds_stack_slot(
+                            name,
+                            stack_slot_size,
+                        )
+                    })
+                    .collect(),
             },
         );
     }
@@ -463,6 +474,16 @@ fn build_nir_call_prototype_summaries(
                     })
                     .collect(),
                 returns_void,
+                param_exceeds_stack_slot: debug
+                    .params
+                    .iter()
+                    .map(|param| {
+                        fission_signatures::api_types::by_value_type_exceeds_stack_slot(
+                            &param.type_name,
+                            stack_slot_size,
+                        )
+                    })
+                    .collect(),
             });
         if let Some(fixed_arity) = variadic_fixed_arity {
             summary.min_arity = fixed_arity;
@@ -582,6 +603,7 @@ fn build_nir_import_call_prototype_summaries(
         let arity = signature.params.len();
         let is_variadic =
             signature.is_variadic || is_known_variadic_runtime_symbol(&target_ref.symbol);
+        let slot_size = if is_64bit { 8 } else { 4 };
         summaries.insert(
             target_ref.symbol.clone(),
             NirCallPrototypeSummary {
@@ -592,6 +614,16 @@ fn build_nir_import_call_prototype_summaries(
                 returns_void: signature.return_type.trim().eq_ignore_ascii_case("void"),
                 param_pointer_pointees: vec![None; arity],
                 param_surface_type_names: vec![None; arity],
+                param_exceeds_stack_slot: signature
+                    .params
+                    .iter()
+                    .map(|param| {
+                        fission_signatures::api_types::by_value_type_exceeds_stack_slot(
+                            &param.type_name,
+                            slot_size,
+                        )
+                    })
+                    .collect(),
             },
         );
     }
@@ -1661,6 +1693,7 @@ fn build_preview_callee_summaries_uncached(
             }
 
             NirCallPrototypeSummary {
+                param_exceeds_stack_slot: Vec::new(),
                 min_arity: variadic_fixed_arity.unwrap_or(arity),
                 max_arity: arity.max(variadic_fixed_arity.unwrap_or(0)),
                 locked_exact_arity: variadic_fixed_arity.is_none().then_some(arity),
@@ -3060,6 +3093,7 @@ mod tests {
             signed: true,
         };
         let mut complete = NirCallPrototypeSummary {
+            param_exceeds_stack_slot: Vec::new(),
             min_arity: 2,
             max_arity: 2,
             locked_exact_arity: Some(2),
@@ -3069,6 +3103,7 @@ mod tests {
             param_surface_type_names: vec![None, Some("long*".to_string())],
         };
         let supplemental = NirCallPrototypeSummary {
+            param_exceeds_stack_slot: Vec::new(),
             min_arity: 3,
             max_arity: 3,
             locked_exact_arity: Some(3),
