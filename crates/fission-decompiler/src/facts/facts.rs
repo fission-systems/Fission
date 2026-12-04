@@ -1595,6 +1595,10 @@ trait ReceiverFacts {
     /// The receiver body's register use: `Ok(None)` when the decode stopped
     /// short of the whole body, `Err(())` when it failed.
     fn body_use(&self, target: u64) -> Result<Option<EntryRegisterParamUse>, ()>;
+    /// Where a loader-proven thunk at `target` jumps.
+    fn thunk_target(&self, _target: u64) -> Option<u64> {
+        None
+    }
 }
 
 struct BinaryReceiverFacts<'a> {
@@ -1670,6 +1674,19 @@ impl ForwardedArityResolver<'_> {
         if let Some(arity) = self.receivers.declared_arity(target) {
             return leaf(arity, false);
         }
+        // A loader-proven thunk hands every register on to its target.
+        if let Some(thunk_target) = self.receivers.thunk_target(target)
+            && thunk_target != target
+            && !self.stack.contains(&target)
+        {
+            self.stack.push(target);
+            let mut resolution = self.transfer_arity(thunk_target);
+            self.stack.pop();
+            // The thunk held a level of the stack: an answer cached above it
+            // must account for that level.
+            resolution.height += 1;
+            return resolution;
+        }
         if self.stack.contains(&target) {
             trace_forwarded_arity(target, "cycle");
             return leaf(ConsumedArgumentArity::UNKNOWN, true);
@@ -1719,6 +1736,10 @@ impl ForwardedArityResolver<'_> {
 impl ReceiverFacts for BinaryReceiverFacts<'_> {
     fn program_key(&self) -> &str {
         &self.binary.hash
+    }
+
+    fn thunk_target(&self, target: u64) -> Option<u64> {
+        self.binary.function_at_exact(target)?.thunk_target
     }
 
     fn body_use(&self, target: u64) -> Result<Option<EntryRegisterParamUse>, ()> {
@@ -4604,6 +4625,43 @@ mod tests {
         assert_eq!(resolve(&graph, 0x1000), AtLeast { min: 6 });
         // Its receiver's slots are still proven consumed.
         assert_eq!(resolve(&graph, 0x2000), Exact(6));
+    }
+
+    #[test]
+    fn a_loader_proven_thunk_is_followed_to_its_target() {
+        struct Thunked(FakeReceivers);
+        impl ReceiverFacts for Thunked {
+            fn program_key(&self) -> &str {
+                self.0.program_key()
+            }
+            fn declared_arity(&self, target: u64) -> Option<ConsumedArgumentArity> {
+                self.0.declared_arity(target)
+            }
+            fn body_use(&self, target: u64) -> Result<Option<EntryRegisterParamUse>, ()> {
+                self.0.body_use(target)
+            }
+            fn thunk_target(&self, target: u64) -> Option<u64> {
+                (target == 0x2000).then_some(0x3000)
+            }
+        }
+        // `call 0x2000` where 0x2000 is a PLT-style `jmp` to 0x3000, which
+        // reads two registers.
+        let graph = Thunked(receivers(
+            "forwarded-thunk",
+            vec![
+                (0x1000, body(1, &[(Direct(0x2000), &[1, 2])])),
+                (0x3000, body(2, &[])),
+            ],
+            vec![],
+        ));
+        let mut resolver = ForwardedArityResolver {
+            receivers: &graph,
+            stack: vec![0x1000],
+        };
+        assert_eq!(
+            resolver.body_arity(&graph.0.bodies[&0x1000]).arity,
+            Exact(2)
+        );
     }
 
     #[test]

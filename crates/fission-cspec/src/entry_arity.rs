@@ -384,15 +384,45 @@ pub fn infer_entry_register_param_arity(
     infer_entry_register_param_use(pcode, namer, &|_| false, None).read_arity
 }
 
-/// Whether a branch op leaves the decoded body: its target is an absolute
-/// address no decoded instruction starts at. A p-code relative branch (a
-/// constant-space target) stays inside its instruction.
-fn branch_leaves_body(op: &PcodeOp, instruction_addresses: &HashSet<u64>) -> Option<u64> {
-    let target = op.inputs.first()?;
-    if target.is_constant {
-        return None;
+/// The decoded body's code addresses: where its instructions and blocks
+/// start, and the span they cover.
+struct BodyExtent {
+    starts: HashSet<u64>,
+    span: Option<(u64, u64)>,
+}
+
+impl BodyExtent {
+    fn of(pcode: &PcodeFunction) -> Self {
+        let starts: HashSet<u64> = pcode
+            .blocks
+            .iter()
+            .flat_map(|block| {
+                std::iter::once(block.start_address).chain(block.ops.iter().map(|op| op.address))
+            })
+            .collect();
+        let span = starts
+            .iter()
+            .copied()
+            .min()
+            .zip(starts.iter().copied().max());
+        Self { starts, span }
     }
-    (!instruction_addresses.contains(&target.offset)).then_some(target.offset)
+
+    /// Whether a branch op leaves the decoded body, and to where. A p-code
+    /// relative branch (a constant-space target) stays inside its
+    /// instruction. A target inside the body's span stays in the body even
+    /// where no p-code op starts: a `nop` lifts to none, and `je` to the
+    /// `nop` before a function's last `ret` is an ordinary forward branch.
+    fn branch_leaves(&self, op: &PcodeOp) -> Option<u64> {
+        let target = op.inputs.first()?;
+        if target.is_constant || self.starts.contains(&target.offset) {
+            return None;
+        }
+        let inside = self
+            .span
+            .is_some_and(|(low, high)| (low..=high).contains(&target.offset));
+        (!inside).then_some(target.offset)
+    }
 }
 
 /// [`infer_entry_register_param_arity`], plus the argument registers that
@@ -416,11 +446,7 @@ pub fn infer_entry_register_param_use(
     if num_params == 0 {
         return EntryRegisterParamUse::default();
     }
-    let instruction_addresses: HashSet<u64> = pcode
-        .blocks
-        .iter()
-        .flat_map(|block| block.ops.iter().map(|op| op.address))
-        .collect();
+    let extent = BodyExtent::of(pcode);
     let mut forwarded: std::collections::BTreeMap<
         ArgumentTransfer,
         std::collections::BTreeSet<usize>,
@@ -644,7 +670,7 @@ pub fn infer_entry_register_param_use(
                     .first()
                     .map(|target| ArgumentTransfer::Direct(target.offset)),
                 PcodeOpcode::Branch | PcodeOpcode::CBranch => {
-                    branch_leaves_body(op, &instruction_addresses).map(ArgumentTransfer::Direct)
+                    extent.branch_leaves(op).map(ArgumentTransfer::Direct)
                 }
                 PcodeOpcode::CallInd => Some(ArgumentTransfer::Opaque),
                 // A resolved jump table has successors; one without them
@@ -960,6 +986,35 @@ mod tests {
         };
         let found = infer_entry_register_param_use(&func, &namer, &|_| false, None);
         assert_eq!(found, EntryRegisterParamUse::default());
+
+        // `je .Lend; ...; .Lend: nop; ret`: the `nop` lifts to no p-code op,
+        // so no op starts at the branch target, yet it is this body's code.
+        let to_nop = PcodeFunction {
+            blocks: vec![
+                PcodeBasicBlock {
+                    index: 0,
+                    start_address: 0x1000,
+                    successors: vec![1],
+                    ops: vec![op(
+                        0,
+                        PcodeOpcode::CBranch,
+                        None,
+                        vec![ram(0x100c), cst(1, 1)],
+                    )],
+                },
+                PcodeBasicBlock {
+                    index: 1,
+                    start_address: 0x1004,
+                    successors: vec![],
+                    ops: vec![
+                        op(1, PcodeOpcode::Copy, Some(reg(0x00, 8)), vec![cst(0, 8)]),
+                        op(4, PcodeOpcode::Return, None, vec![]),
+                    ],
+                },
+            ],
+        };
+        let found = infer_entry_register_param_use(&to_nop, &namer, &|_| false, None);
+        assert!(found.forwarded.is_empty(), "{found:?}");
     }
 
     #[test]
