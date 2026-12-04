@@ -771,7 +771,7 @@ fn verify_mutation_matrix(
         let report = fission_dir::symbolic::check_symbolic_equivalence_with_options(
             &pair.prehir,
             hir,
-            symbolic_options(args),
+            symbolic_options(args, if binary.is_64bit { 64 } else { 32 }),
         );
         match report.outcome {
             fission_dir::symbolic::SymbolicOutcome::Equivalent => "equivalent",
