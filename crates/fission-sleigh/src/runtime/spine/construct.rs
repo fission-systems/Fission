@@ -202,7 +202,7 @@ mod constructor_ownership_tests {
         let selected = compiled
             .subtables
             .values()
-            .flat_map(|table| &table.constructors)
+            .flat_map(|table| table.constructors.expect_built())
             .find(|constructor| Arc::ptr_eq(constructor, &state.constructor))
             .expect("bound metadata must be an existing selected constructor");
         let identity = selected.sla_identity.as_ref().unwrap();

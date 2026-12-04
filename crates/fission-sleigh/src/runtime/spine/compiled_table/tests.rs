@@ -119,7 +119,7 @@ fn context_commit_const_space_check_requires_primary_space_metadata() {
 fn sla_template_feature_audit_smoke() {
     require_packaged_ghidra_sla!();
     let compiled = compile_x86_64_frontend().expect("compile frontend");
-    let audit = audit_sla_template_features(&compiled);
+    let audit = audit_sla_template_features(&compiled).unwrap();
     let ctor_count: usize = compiled
         .subtables
         .values()
@@ -2274,4 +2274,44 @@ fn bound_handles_share_space_names_across_decodes() {
             );
         }
     }
+}
+
+/// A constructor of a lazily held table that does not decode stops the
+/// decode with the typed `CorruptRuntimeArtifact` error: it is not skipped,
+/// so another constructor cannot be selected in its place, and nothing
+/// panics or aborts.
+#[test]
+fn an_undecodable_lazy_constructor_is_a_typed_error_not_a_missing_constructor() {
+    use crate::compiler::{ExecutableConstructors, LazyConstructorEntry};
+    let mut compiled = compile_x86_64_frontend().expect("compile x86-64 frontend");
+    let instruction = compiled.subtables.get_mut("instruction").unwrap();
+    // 0xff bytes read as an absurd length prefix: the bounded decode must
+    // report it rather than try to allocate it.
+    let garbage = std::sync::Arc::new(vec![0xffu8; 64]);
+    let entries = (0..instruction.constructors.len())
+        .map(|index| LazyConstructorEntry {
+            start: 0,
+            len: 64,
+            constructor_id: instruction.constructors.constructor_id(index).unwrap(),
+            consumes_sequential_operand_bytes: None,
+        })
+        .collect();
+    instruction.constructors = ExecutableConstructors::lazy(garbage, entries);
+
+    let error = decode_instruction(&compiled, &[0x90], 0x1000).expect_err("nop must not decode");
+    let typed = error
+        .chain()
+        .find_map(|cause| cause.downcast_ref::<crate::runtime::RuntimeSleighError>())
+        .unwrap_or_else(|| panic!("untyped error: {error:#}"));
+    assert!(
+        matches!(
+            typed,
+            crate::runtime::RuntimeSleighError::CorruptRuntimeArtifact { table, .. } if table == "instruction"
+        ),
+        "{typed}"
+    );
+    // Recorded process-wide, so a caller that treats decode errors as "not
+    // code" cannot make the command succeed with code missing.
+    let recorded = crate::runtime::runtime_artifact_failure().expect("failure recorded");
+    assert!(recorded.contains("instruction"), "{recorded}");
 }

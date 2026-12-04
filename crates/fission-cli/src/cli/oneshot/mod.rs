@@ -305,7 +305,21 @@ fn warn_if_packed_or_protected(binary: &LoadedBinary) {
 
 /// Entry point for one-shot CLI mode
 pub fn run_oneshot() -> Result<()> {
-    run()
+    let result = run();
+    fail_on_runtime_artifact_failure(result)
+}
+
+/// A command that decoded through a SLEIGH runtime artifact whose constructor
+/// did not decode may have treated real code as undecodable, so it fails,
+/// whatever it returned (#1199). The artifact is checked by digest when it is
+/// read, so this signals a writer/reader mismatch, not ordinary bad input.
+fn fail_on_runtime_artifact_failure(result: Result<()>) -> Result<()> {
+    match fission_sleigh::runtime::runtime_artifact_failure() {
+        None => result,
+        Some(reason) => Err(anyhow::anyhow!(
+            "the SLEIGH runtime artifact did not decode ({reason}); results may be missing code. Delete the `runtime` directory of the SLEIGH cache (FISSION_SLEIGH_CACHE_DIR) and rerun"
+        )),
+    }
 }
 
 /// Main entry point (for bin/fission_cli.rs binary)
@@ -2485,5 +2499,62 @@ mod disasm_discovery_tests {
         let mut with_strings = parsed(&["disasm", "a.bin", "--addr", "0x10"]);
         with_strings.strings = Some(4);
         assert!(!is_plain_disasm_at_address(&with_strings));
+    }
+
+    fn fixture(relative: &str) -> fission_loader::loader::LoadedBinary {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join(relative);
+        fission_loader::loader::LoadedBinary::from_file(path.to_str().unwrap())
+            .unwrap_or_else(|e| panic!("load {relative}: {e}"))
+    }
+
+    /// Which languages keep discovery for `disasm --addr`, pinned on real
+    /// fixtures: ARM with Thumb interworking does, x86-64 and AArch64 do not.
+    #[test]
+    fn only_a_language_with_a_low_bit_code_mode_needs_discovery_for_disasm() {
+        use super::disasm_needs_function_discovery;
+        assert!(disasm_needs_function_discovery(&fixture(
+            "fission-loader/testdata/arm_mixed_mode_stripped.elf"
+        )));
+        assert!(!disasm_needs_function_discovery(&fixture(
+            "fission-causal/testdata/x64_password.elf"
+        )));
+        assert!(!disasm_needs_function_discovery(&fixture(
+            "fission-causal/testdata/a64_password.elf"
+        )));
+    }
+
+    /// Why ARM keeps it: in a stripped interworking image, the decode context
+    /// of a Thumb function at an even address comes from discovery. Without
+    /// discovery `disasm` would decode it as ARM.
+    #[test]
+    fn discovery_decides_the_thumb_context_of_a_stripped_interworking_function() {
+        let mut binary = fixture("fission-loader/testdata/arm_mixed_mode_stripped.elf");
+        let frontend = fission_sleigh::runtime::RuntimeSleighFrontend::new_for_load_spec(
+            binary.load_spec().expect("load spec"),
+        )
+        .expect("frontend");
+        // `thumb_c` in the unstripped `arm_mixed_mode.elf`.
+        let thumb_function = 0x201f4;
+        let before = fission_static::analysis::decode_context_for_address(
+            &binary,
+            &frontend,
+            thumb_function,
+            None,
+        );
+        fission_static::analysis::discover_functions_with_runtime(&mut binary);
+        let after = fission_static::analysis::decode_context_for_address(
+            &binary,
+            &frontend,
+            thumb_function,
+            None,
+        );
+        assert_eq!(after, frontend.low_bit_code_mode_override());
+        assert!(after.is_some());
+        assert_ne!(
+            before, after,
+            "discovery must change the decode context here"
+        );
     }
 }

@@ -52,33 +52,28 @@ impl<T> std::fmt::Debug for DerivedOnce<T> {
     }
 }
 
-#[derive(
-    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Archive, RkyvSerialize, RkyvDeserialize,
-)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CompiledSubtableDefinition {
     pub name: String,
     #[serde(default)]
     pub sla_subtable_id: u32,
     #[serde(default)]
     pub constructors_by_sla_id: BTreeMap<u32, usize>,
-    /// Immutable executable metadata shared by selected runtime states.
-    pub constructors: Vec<std::sync::Arc<CompiledExecutableConstructor>>,
+    /// Immutable executable metadata shared by selected runtime states;
+    /// built in memory, or decoded on first use from a runtime artifact.
+    pub constructors: super::constructors::ExecutableConstructors,
     pub decision_tree: CompiledDecisionTree,
     /// Whether decoding this subtable consumes sequential instruction bytes
     /// (`token::subtable_consumes_sequential_bytes` from depth 0).
     #[serde(skip)]
-    #[rkyv(with = rkyv::with::Skip)]
     pub consumes_sequential_bytes: DerivedOnce<bool>,
     /// The name this table is looked up by, as decoded states and the parser
     /// path record it: one allocation per table rather than one per decode.
     #[serde(skip)]
-    #[rkyv(with = rkyv::with::Skip)]
     pub shared_name: DerivedOnce<std::sync::Arc<str>>,
 }
 
-#[derive(
-    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Archive, RkyvSerialize, RkyvDeserialize,
-)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CompiledFrontend {
     pub arch: String,
     pub default_context: crate::packed_context::ContextWords,
@@ -1564,6 +1559,7 @@ mod constructor_ownership_tests {
                 constructors_by_sla_id: table.constructors_by_sla_id.clone(),
                 constructors: table
                     .constructors
+                    .expect_built()
                     .iter()
                     .map(|value| (**value).clone())
                     .collect(),
@@ -1595,18 +1591,24 @@ mod constructor_ownership_tests {
     }
 
     #[test]
-    fn constructor_ownership_current_rkyv_roundtrip_preserves_metadata_and_sharing() {
+    fn constructor_table_push_keeps_shared_metadata() {
         let compiled = crate::compiler::compile_x86_64_frontend().unwrap();
         let mut table = compiled.subtables["instruction"].clone();
         // Shared references may occur naturally after cloning a compiled table.
-        table.constructors.push(table.constructors[0].clone());
-        let bytes = rkyv::to_bytes::<rkyv::rancor::Error>(&table).unwrap();
-        let decoded =
-            rkyv::from_bytes::<CompiledSubtableDefinition, rkyv::rancor::Error>(&bytes).unwrap();
+        let first = table.constructors.get(0).unwrap().unwrap().clone();
+        table.constructors.push(first);
+        let decoded = bincode::deserialize::<CompiledSubtableDefinition>(
+            &bincode::serialize(&table).unwrap(),
+        )
+        .unwrap();
         assert_eq!(decoded, table);
         assert!(std::sync::Arc::ptr_eq(
-            &decoded.constructors[0],
-            decoded.constructors.last().unwrap()
+            table.constructors.get(0).unwrap().unwrap(),
+            table
+                .constructors
+                .get(table.constructors.len() - 1)
+                .unwrap()
+                .unwrap()
         ));
     }
 }
