@@ -2765,6 +2765,15 @@ is never left selected: the selection falls back to the main thread, else the
 lowest live thread. On Windows, <code>step</code> with a thread selected other than the
 event thread is refused while the event thread stands on one of the session's
 breakpoints; <code>continue</code> or step that thread first.</p>
+<p>With <code>--emulator</code>, <code>stop</code> is one of <code>stepped</code>, <code>breakpoint:0x&lt;addr&gt;</code>,
+<code>watchpoint:0x&lt;addr&gt;</code>, <code>returned</code> (the function under <code>run-until</code>/<code>step-out</code>
+returned), <code>exited</code>, <code>signal:&lt;signo&gt;</code>, <code>halted</code>, <code>instruction-budget</code>,
+<code>symbolic-gate</code>, <code>no-more-code</code> and <code>interrupted</code>. <code>signal:&lt;signo&gt;</code> means a
+fault the guest did not handle killed it, as the kernel would (<code>signal:11</code> for
+an unmapped access): it did not exit and has no exit code, even where the
+process-exit event carries <code>exit_code</code> 0. <code>instruction-budget</code> is the
+emulator's own instruction limit (<code>--max-inst</code>), not something the guest did.
+Neither is a crash of Fission.</p>
 <p>The module report keeps runtime mapping ranges and file offsets separate from
 ELF analysis VAs. A resolved ELF transform includes <code>load_bias</code> and the formula
 <code>runtime_va = analysis_va + load_bias</code>; the bias is derived by matching actual
