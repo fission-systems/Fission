@@ -125,6 +125,43 @@ fn decode_code(
 pub(super) fn visit_instruction_xrefs(
     instruction: &DecodedInstruction,
     mapped: Option<&[(u64, u64)]>,
+    visit: impl FnMut(Xref),
+) {
+    visit_instruction_xrefs_with(
+        instruction,
+        |target| {
+            mapped.is_some_and(|ranges| {
+                ranges
+                    .iter()
+                    .any(|(start, end)| (*start..*end).contains(&target))
+            })
+        },
+        visit,
+    );
+}
+
+pub(super) fn visit_instruction_xrefs_sorted(
+    instruction: &DecodedInstruction,
+    sorted_mapped: &[(u64, u64)],
+    visit: impl FnMut(Xref),
+) {
+    visit_instruction_xrefs_with(
+        instruction,
+        |target| is_target_in_sorted_ranges(target, sorted_mapped),
+        visit,
+    );
+}
+
+#[inline]
+fn is_target_in_sorted_ranges(target: u64, sorted_mapped: &[(u64, u64)]) -> bool {
+    let idx = sorted_mapped.partition_point(|&(start, _)| start <= target);
+    idx.checked_sub(1)
+        .is_some_and(|i| target < sorted_mapped[i].1)
+}
+
+fn visit_instruction_xrefs_with(
+    instruction: &DecodedInstruction,
+    is_mapped: impl Fn(u64) -> bool,
     mut visit: impl FnMut(Xref),
 ) {
     let mut emitted_direct_target = false;
@@ -132,13 +169,7 @@ pub(super) fn visit_instruction_xrefs(
         let xref_type = xref_type_from_sleigh_kind(reference.kind);
         let is_flow = matches!(xref_type, XrefType::Call | XrefType::Jump);
         // Keep data references into any mapped section, including .rodata and .data.
-        if !is_flow
-            && !mapped.is_some_and(|ranges| {
-                ranges
-                    .iter()
-                    .any(|(start, end)| (*start..*end).contains(&reference.target))
-            })
-        {
+        if !is_flow && !is_mapped(reference.target) {
             continue;
         }
         emitted_direct_target |= is_flow && Some(reference.target) == instruction.direct_target;
@@ -168,6 +199,26 @@ pub(super) fn visit_instruction_xrefs(
             sleigh_kind: None,
             flow_kind: Some(instruction.flow_kind),
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sorted_mapped_range_lookup_matches_linear_scan() {
+        let sorted = [(0x1000, 0x2000), (0x4000, 0x4100), (0x8000, 0x9000)];
+        for probe in [
+            0x0, 0x0fff, 0x1000, 0x1fff, 0x2000, 0x3fff, 0x4000, 0x40ff, 0x4100, 0x8500, 0x9000,
+        ] {
+            let expected = sorted.iter().any(|(s, e)| (*s..*e).contains(&probe));
+            assert_eq!(
+                is_target_in_sorted_ranges(probe, &sorted),
+                expected,
+                "probe=0x{probe:x}"
+            );
+        }
     }
 }
 

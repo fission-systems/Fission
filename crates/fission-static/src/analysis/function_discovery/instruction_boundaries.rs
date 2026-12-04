@@ -7,7 +7,7 @@ use super::coverage_decode::{
     COVERAGE_WINDOW_BYTES, CoverageFlow, CoverageInstruction, DecodeCache,
 };
 use super::ranges::is_in_executable_ranges;
-use super::targets::{is_target_no_return, normalize_target, same_section};
+use super::targets::{SectionIndex, is_target_no_return, normalize_target, same_section};
 use super::thumb::{decode_context_for_address, image_decode_context};
 
 fn merge_intervals(mut intervals: Vec<(u64, u64)>) -> Vec<(u64, u64)> {
@@ -45,18 +45,28 @@ impl InstructionCoverage {
         decodes: &DecodeCache,
     ) -> Self {
         use rayon::prelude::*;
+        let sections = SectionIndex::from_binary(binary);
         let boundaries: Vec<(u64, u64)> = known_functions
             .par_iter()
-            .flat_map_iter(|&addr| {
-                walk_function_boundaries(
-                    binary,
-                    frontend,
-                    addr,
-                    known_functions,
-                    executable_ranges,
-                    decodes,
-                )
-            })
+            .fold(
+                || (HashSet::new(), Vec::new(), Vec::new()),
+                |(mut visited, mut worklist, mut acc), &addr| {
+                    walk_function_boundaries_into(
+                        binary,
+                        frontend,
+                        addr,
+                        known_functions,
+                        executable_ranges,
+                        Some(&sections),
+                        decodes,
+                        &mut visited,
+                        &mut worklist,
+                        &mut acc,
+                    );
+                    (visited, worklist, acc)
+                },
+            )
+            .flat_map_iter(|(_, _, acc)| acc)
             .collect();
 
         let intervals = merge_intervals(boundaries);
@@ -80,14 +90,32 @@ impl InstructionCoverage {
         if addrs.is_empty() {
             return;
         }
+        self.known_functions.reserve(addrs.len());
         self.known_functions.extend(addrs.iter().copied());
         use rayon::prelude::*;
         let known = &self.known_functions;
+        let sections = SectionIndex::from_binary(binary);
         let new_boundaries: Vec<(u64, u64)> = addrs
             .par_iter()
-            .flat_map_iter(|&addr| {
-                walk_function_boundaries(binary, frontend, addr, known, executable_ranges, decodes)
-            })
+            .fold(
+                || (HashSet::new(), Vec::new(), Vec::new()),
+                |(mut visited, mut worklist, mut acc), &addr| {
+                    walk_function_boundaries_into(
+                        binary,
+                        frontend,
+                        addr,
+                        known,
+                        executable_ranges,
+                        Some(&sections),
+                        decodes,
+                        &mut visited,
+                        &mut worklist,
+                        &mut acc,
+                    );
+                    (visited, worklist, acc)
+                },
+            )
+            .flat_map_iter(|(_, _, acc)| acc)
             .collect();
 
         let mut all_intervals = std::mem::take(&mut self.intervals);
@@ -140,93 +168,131 @@ pub(super) fn walk_function_boundaries(
     executable_ranges: &[(u64, u64)],
     decodes: &DecodeCache,
 ) -> Vec<(u64, u64)> {
+    let mut visited = HashSet::new();
+    let mut worklist = Vec::new();
     let mut boundaries = Vec::new();
+    walk_function_boundaries_into(
+        binary,
+        frontend,
+        addr,
+        known_functions,
+        executable_ranges,
+        None,
+        decodes,
+        &mut visited,
+        &mut worklist,
+        &mut boundaries,
+    );
+    boundaries
+}
+
+#[allow(clippy::too_many_arguments)]
+fn walk_function_boundaries_into(
+    binary: &LoadedBinary,
+    frontend: &RuntimeSleighFrontend,
+    addr: u64,
+    known_functions: &HashSet<u64>,
+    executable_ranges: &[(u64, u64)],
+    sections: Option<&SectionIndex>,
+    decodes: &DecodeCache,
+    visited: &mut HashSet<u64>,
+    worklist: &mut Vec<u64>,
+    boundaries: &mut Vec<(u64, u64)>,
+) {
     // The mode the function runs in: the image's, or its own when the loader
     // or a pattern said so.
     let mode_context = decode_context_for_address(binary, frontend, addr, None);
-    {
-        let mut visited = HashSet::new();
-        let mut worklist = vec![addr];
+    visited.clear();
+    worklist.clear();
+    worklist.push(addr);
 
-        while let Some(curr) = worklist.pop() {
-            if visited.contains(&curr) {
-                continue;
+    while let Some(curr) = worklist.pop() {
+        if visited.contains(&curr) {
+            continue;
+        }
+        if curr != addr
+            && (known_functions.contains(&curr) || binary.function_addr_index.contains_key(&curr))
+        {
+            continue;
+        }
+
+        let mut ip = curr;
+        let mut covered_end = curr;
+        let mut count = 0;
+        while count < 4000 {
+            if !visited.insert(ip) {
+                break;
             }
-            if curr != addr
-                && (known_functions.contains(&curr)
-                    || binary.function_addr_index.contains_key(&curr))
-            {
-                continue;
+            if !is_in_executable_ranges(ip, executable_ranges) {
+                break;
             }
-
-            let mut ip = curr;
-            let mut covered_end = curr;
-            let mut count = 0;
-            while count < 4000 {
-                if !visited.insert(ip) {
-                    break;
-                }
-                if !is_in_executable_ranges(ip, executable_ranges) {
-                    break;
-                }
-                let Some(bytes) = binary.view_bytes(ip, COVERAGE_WINDOW_BYTES) else {
-                    break;
-                };
-                let instruction = match decodes.get(ip, bytes, mode_context) {
-                    Some(swept) => swept.coverage(),
-                    None => (|| {
-                        let decoded = decodes
-                            .decode_single(frontend, bytes, ip, mode_context)
-                            .ok()?;
-                        if decoded.length == 0 || decoded.length > bytes.len() {
-                            return None;
-                        }
-                        // The single decoder leaves pending commit validation to its caller.
-                        if !decoded.pending_context_commits.is_empty() {
-                            decodes.decode_one_checked(frontend, bytes, ip, mode_context)?;
-                        }
-                        CoverageInstruction::from_decoded(&decoded)
-                    })(),
-                };
-                let Some(instruction) = instruction else {
-                    break;
-                };
-                let Some(next_ip) = ip.checked_add(instruction.length) else {
-                    break;
-                };
-                covered_end = next_ip;
-                count += 1;
-
-                match instruction.flow {
-                    CoverageFlow::Stop => break,
-                    CoverageFlow::Call(target) => {
-                        if is_target_no_return(binary, normalize_target(binary, target)) {
-                            break;
-                        }
+            let Some(bytes) = binary.view_bytes(ip, COVERAGE_WINDOW_BYTES) else {
+                break;
+            };
+            let instruction = match decodes.get(ip, bytes, mode_context) {
+                Some(swept) => swept.coverage(),
+                None => (|| {
+                    let decoded = decodes
+                        .decode_single(frontend, bytes, ip, mode_context)
+                        .ok()?;
+                    if decoded.length == 0 || decoded.length > bytes.len() {
+                        return None;
                     }
-                    CoverageFlow::ConditionalJump(target) => {
-                        let target = normalize_target(binary, target);
-                        let in_same_section =
-                            binary.sections.is_empty() || same_section(binary, ip, target);
-                        if is_in_executable_ranges(target, executable_ranges)
-                            && !known_functions.contains(&target)
-                            && !binary.function_addr_index.contains_key(&target)
-                            && in_same_section
-                        {
-                            worklist.push(target);
-                        }
+                    // The single decoder leaves pending commit validation to its caller.
+                    if !decoded.pending_context_commits.is_empty() {
+                        decodes.decode_one_checked(frontend, bytes, ip, mode_context)?;
                     }
-                    CoverageFlow::Fallthrough => {}
+                    CoverageInstruction::from_decoded(&decoded)
+                })(),
+            };
+            let Some(instruction) = instruction else {
+                break;
+            };
+            let Some(next_ip) = ip.checked_add(instruction.length) else {
+                break;
+            };
+            covered_end = next_ip;
+            count += 1;
+
+            match instruction.flow {
+                CoverageFlow::Stop => break,
+                CoverageFlow::Call(target) => {
+                    if is_target_no_return(binary, normalize_target(binary, target)) {
+                        break;
+                    }
                 }
-                ip = next_ip;
+                CoverageFlow::ConditionalJump(target) => {
+                    let target = normalize_target(binary, target);
+                    let in_same_section = binary.sections.is_empty()
+                        || sections.map_or_else(
+                            || same_section(binary, ip, target),
+                            |index| index.same_section(ip, target),
+                        );
+                    if is_in_executable_ranges(target, executable_ranges)
+                        && !known_functions.contains(&target)
+                        && !binary.function_addr_index.contains_key(&target)
+                        && in_same_section
+                    {
+                        worklist.push(target);
+                    }
+                }
+                CoverageFlow::Fallthrough => {}
             }
-            // Keep the union of the contiguous run, leaving branch gaps clear.
-            if covered_end > curr {
-                boundaries.push((curr, covered_end));
-            }
+            ip = next_ip;
+        }
+        // Keep the union of the contiguous run, leaving branch gaps clear.
+        if covered_end > curr {
+            boundaries.push((curr, covered_end));
         }
     }
-    boundaries
+}
+
+fn is_in_executable_section(binary: &LoadedBinary, target: u64) -> bool {
+    binary.sections.iter().any(|section| {
+        section.is_executable
+            && target >= section.virtual_address
+            && target < section.virtual_address.saturating_add(section.virtual_size)
+    })
 }
 
 fn is_x86(binary: &LoadedBinary) -> bool {
@@ -348,8 +414,7 @@ pub(super) fn is_plausible_function_boundary(
                 {
                     let rel32 = i32::from_le_bytes([op[1], op[2], op[3], op[4]]);
                     if let Some(target) = next_ip.checked_add_signed(i64::from(rel32)) {
-                        let exec_ranges = super::ranges::executable_ranges(binary);
-                        if is_in_executable_ranges(target, &exec_ranges) {
+                        if is_in_executable_section(binary, target) {
                             return true;
                         }
                     }
@@ -367,8 +432,7 @@ pub(super) fn is_plausible_function_boundary(
                 {
                     let rel32 = i32::from_le_bytes([op[1], op[2], op[3], op[4]]);
                     if let Some(target) = next_ip.checked_add_signed(i64::from(rel32)) {
-                        let exec_ranges = super::ranges::executable_ranges(binary);
-                        if is_in_executable_ranges(target, &exec_ranges) {
+                        if is_in_executable_section(binary, target) {
                             return true;
                         }
                     }
@@ -420,4 +484,50 @@ pub(super) fn is_plausible_function_boundary(
     }
 
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fission_loader::loader::{DataBuffer, LoadedBinaryBuilder, SectionInfo};
+
+    #[test]
+    fn executable_section_check_matches_executable_ranges_without_allocating() {
+        let binary =
+            LoadedBinaryBuilder::new("unit.bin".to_owned(), DataBuffer::Heap(vec![0u8; 0x3000]))
+                .format("ELF")
+                .image_base(0x1000)
+                .is_64bit(true)
+                .add_section(SectionInfo {
+                    name: ".text".to_owned(),
+                    virtual_address: 0x1000,
+                    virtual_size: 0x500,
+                    file_offset: 0,
+                    file_size: 0x500,
+                    is_executable: true,
+                    is_readable: true,
+                    is_writable: false,
+                })
+                .add_section(SectionInfo {
+                    name: ".rodata".to_owned(),
+                    virtual_address: 0x2000,
+                    virtual_size: 0x200,
+                    file_offset: 0x500,
+                    file_size: 0x200,
+                    is_executable: false,
+                    is_readable: true,
+                    is_writable: false,
+                })
+                .build()
+                .expect("synthetic binary");
+
+        let ranges = super::super::ranges::executable_ranges(&binary);
+        for probe in [0x0fff, 0x1000, 0x14ff, 0x1500, 0x2050] {
+            assert_eq!(
+                is_in_executable_section(&binary, probe),
+                is_in_executable_ranges(probe, &ranges),
+                "probe=0x{probe:x}"
+            );
+        }
+    }
 }

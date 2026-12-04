@@ -14,6 +14,50 @@ pub(crate) fn normalize_target(binary: &LoadedBinary, target: u64) -> u64 {
     }
 }
 
+/// Pre-sorted section range index eliminating repeated O(N_sections) sortedness
+/// checks and linear scans when querying [`same_section`] in hot decode loops.
+pub(super) struct SectionIndex {
+    ranges: Vec<(u64, u64)>,
+    overlapping: bool,
+}
+
+impl SectionIndex {
+    pub(super) fn from_binary(binary: &LoadedBinary) -> Self {
+        let mut ranges: Vec<(u64, u64)> = binary
+            .sections
+            .iter()
+            .filter_map(|section| {
+                let start = section.virtual_address;
+                let end = start.saturating_add(section.virtual_size);
+                (end > start).then_some((start, end))
+            })
+            .collect();
+        ranges.sort_unstable_by_key(|&(start, end)| (start, end));
+        let overlapping = ranges.windows(2).any(|w| w[0].1 > w[1].0);
+        Self {
+            ranges,
+            overlapping,
+        }
+    }
+
+    pub(super) fn same_section(&self, addr1: u64, addr2: u64) -> bool {
+        if self.ranges.is_empty() {
+            return false;
+        }
+        let idx = self.ranges.partition_point(|&(start, _)| start <= addr1);
+        if idx == 0 {
+            return false;
+        }
+        if !self.overlapping {
+            let (start, end) = self.ranges[idx - 1];
+            return addr1 < end && addr2 >= start && addr2 < end;
+        }
+        self.ranges[..idx]
+            .iter()
+            .any(|&(start, end)| addr1 >= start && addr1 < end && addr2 >= start && addr2 < end)
+    }
+}
+
 pub(crate) fn same_section(binary: &LoadedBinary, addr1: u64, addr2: u64) -> bool {
     if binary.sections.is_empty() {
         return false;
@@ -77,6 +121,48 @@ pub(crate) fn collect_instruction_targets(
     jump_targets: &mut Vec<u64>,
     jump_edges: &mut Vec<(u64, u64)>, // (src, dst) pairs for unconditional JMPs
 ) {
+    collect_instruction_targets_with_sections(
+        binary,
+        None,
+        instruction,
+        call_targets,
+        jump_targets,
+        jump_edges,
+    );
+}
+
+#[inline]
+fn record_jump_target(
+    binary: &LoadedBinary,
+    sections: Option<&SectionIndex>,
+    inst_addr: u64,
+    raw_target: u64,
+    jump_targets: &mut Vec<u64>,
+    jump_edges: &mut Vec<(u64, u64)>,
+) {
+    let norm_target = normalize_target(binary, raw_target);
+    let distance = inst_addr.abs_diff(norm_target);
+    let is_long_or_cross = distance > 512
+        || !sections.map_or_else(
+            || same_section(binary, inst_addr, norm_target),
+            |index| index.same_section(inst_addr, norm_target),
+        );
+    if inst_addr != norm_target {
+        jump_edges.push((inst_addr, norm_target));
+    }
+    if is_long_or_cross {
+        jump_targets.push(norm_target);
+    }
+}
+
+pub(super) fn collect_instruction_targets_with_sections(
+    binary: &LoadedBinary,
+    sections: Option<&SectionIndex>,
+    instruction: &DecodedInstruction,
+    call_targets: &mut Vec<u64>,
+    jump_targets: &mut Vec<u64>,
+    jump_edges: &mut Vec<(u64, u64)>, // (src, dst) pairs for unconditional JMPs
+) {
     let inst_addr = instruction.address;
 
     match instruction.flow_kind {
@@ -87,20 +173,14 @@ pub(crate) fn collect_instruction_targets(
         }
         DecodedFlowKind::Jump => {
             if let Some(target) = instruction.direct_target {
-                let norm_target = normalize_target(binary, target);
-                let distance = if inst_addr > norm_target {
-                    inst_addr - norm_target
-                } else {
-                    norm_target - inst_addr
-                };
-                let is_long_or_cross =
-                    distance > 512 || !same_section(binary, inst_addr, norm_target);
-                if inst_addr != norm_target {
-                    jump_edges.push((inst_addr, norm_target));
-                }
-                if is_long_or_cross {
-                    jump_targets.push(norm_target);
-                }
+                record_jump_target(
+                    binary,
+                    sections,
+                    inst_addr,
+                    target,
+                    jump_targets,
+                    jump_edges,
+                );
             }
         }
         DecodedFlowKind::ConditionalJump => {}
@@ -116,21 +196,15 @@ pub(crate) fn collect_instruction_targets(
                 call_targets.push(normalize_target(binary, reference.target));
             }
             DecodedReferenceKind::BranchTarget => {
-                let norm_target = normalize_target(binary, reference.target);
                 if instruction.flow_kind == DecodedFlowKind::Jump {
-                    let distance = if inst_addr > norm_target {
-                        inst_addr - norm_target
-                    } else {
-                        norm_target - inst_addr
-                    };
-                    let is_long_or_cross =
-                        distance > 512 || !same_section(binary, inst_addr, norm_target);
-                    if inst_addr != norm_target {
-                        jump_edges.push((inst_addr, norm_target));
-                    }
-                    if is_long_or_cross {
-                        jump_targets.push(norm_target);
-                    }
+                    record_jump_target(
+                        binary,
+                        sections,
+                        inst_addr,
+                        reference.target,
+                        jump_targets,
+                        jump_edges,
+                    );
                 }
             }
             DecodedReferenceKind::RipRelativeAddress => match instruction.flow_kind {
@@ -138,37 +212,25 @@ pub(crate) fn collect_instruction_targets(
                     call_targets.push(normalize_target(binary, reference.target));
                 }
                 DecodedFlowKind::Jump => {
-                    let norm_target = normalize_target(binary, reference.target);
-                    let distance = if inst_addr > norm_target {
-                        inst_addr - norm_target
-                    } else {
-                        norm_target - inst_addr
-                    };
-                    let is_long_or_cross =
-                        distance > 512 || !same_section(binary, inst_addr, norm_target);
-                    if inst_addr != norm_target {
-                        jump_edges.push((inst_addr, norm_target));
-                    }
-                    if is_long_or_cross {
-                        jump_targets.push(norm_target);
-                    }
+                    record_jump_target(
+                        binary,
+                        sections,
+                        inst_addr,
+                        reference.target,
+                        jump_targets,
+                        jump_edges,
+                    );
                 }
                 DecodedFlowKind::ConditionalJump => {}
                 DecodedFlowKind::None if instruction.mnemonic.eq_ignore_ascii_case("jmp") => {
-                    let norm_target = normalize_target(binary, reference.target);
-                    let distance = if inst_addr > norm_target {
-                        inst_addr - norm_target
-                    } else {
-                        norm_target - inst_addr
-                    };
-                    let is_long_or_cross =
-                        distance > 512 || !same_section(binary, inst_addr, norm_target);
-                    if inst_addr != norm_target {
-                        jump_edges.push((inst_addr, norm_target));
-                    }
-                    if is_long_or_cross {
-                        jump_targets.push(norm_target);
-                    }
+                    record_jump_target(
+                        binary,
+                        sections,
+                        inst_addr,
+                        reference.target,
+                        jump_targets,
+                        jump_edges,
+                    );
                 }
                 _ => {}
             },
@@ -236,4 +298,54 @@ pub(super) fn is_target_no_return(binary: &LoadedBinary, target: u64) -> bool {
         }
     }
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fission_loader::loader::{DataBuffer, LoadedBinaryBuilder, SectionInfo};
+
+    #[test]
+    fn section_index_matches_same_section_for_unsorted_and_disjoint_sections() {
+        let mut binary =
+            LoadedBinaryBuilder::new("unit.bin".to_owned(), DataBuffer::Heap(vec![0u8; 0x3000]))
+                .format("ELF")
+                .image_base(0x1000)
+                .is_64bit(true)
+                .build()
+                .expect("synthetic binary");
+        binary.sections = vec![
+            SectionInfo {
+                name: ".data".to_owned(),
+                virtual_address: 0x3000,
+                virtual_size: 0x200,
+                file_offset: 0,
+                file_size: 0x200,
+                is_executable: false,
+                is_readable: true,
+                is_writable: true,
+            },
+            SectionInfo {
+                name: ".text".to_owned(),
+                virtual_address: 0x1000,
+                virtual_size: 0x400,
+                file_offset: 0,
+                file_size: 0x400,
+                is_executable: true,
+                is_readable: true,
+                is_writable: false,
+            },
+        ];
+
+        let index = SectionIndex::from_binary(&binary);
+        for &(a, b) in &[
+            (0x1000, 0x13ff),
+            (0x1000, 0x1400),
+            (0x1000, 0x3050),
+            (0x3010, 0x31ff),
+            (0x0fff, 0x1010),
+        ] {
+            assert_eq!(index.same_section(a, b), same_section(&binary, a, b));
+        }
+    }
 }
