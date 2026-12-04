@@ -10,17 +10,22 @@ in the browser. Drop a small binary on it to see:
 
 Every answer is the JSON payload that `fission_cli … --json` prints for the
 same request. The file stays in the tab, and only Fission's own p-code
-emulator runs it, inside the module. The page is a demo of the library. It is
-not a product GUI: Fission is a command-line tool.
+emulator runs it, inside the module. The page's Content-Security-Policy
+(`default-src 'self'`, `connect-src 'self'`) stops it from sending anything
+to another origin. A meta tag cannot cover the worker (GitHub Pages sets no
+headers); the worker fetches only the module, from the same origin. The page
+is a demo of the library. It is not a product GUI: Fission is a command-line
+tool.
 
 | File | Role |
 |---|---|
 | `index.html` | The page and its styles |
-| `app.js` | Drop/pick a file, then `load`, `list`, `decomp`, `verify` |
+| `app.js` | Drop/pick a file, then `load`, `list`, `decomp`, `verify`, and the emulator pane (`emu.*`) |
+| `verdict.js` | The headline over every verify tier: a disagreement in any tier outranks sampled agreement (`node --test web/try/verdict.test.mjs`) |
 | `worker.js` | Owns the module, off the page's thread |
 | `wasi.js` | A minimal WASI preview1 host: clock, random bytes, stderr, no files |
 
-There are no npm packages, no bundler and no CDN. The site is these four files
+There are no npm packages, no bundler and no CDN. The site is these five files
 plus `fission_wasm.wasm` and `sample.elf`, a copy of
 `crates/fission-dir/testdata/ground_truth_fixture.elf`.
 
@@ -46,7 +51,8 @@ backend; set `CC_wasm32_wasip1` and `AR_wasm32_wasip1` to its `clang` and
 
 [`.github/workflows/try-pages.yml`](../../.github/workflows/try-pages.yml)
 builds the site. In this repository it only builds and smoke-tests: a pull
-request that touches `web/try/` runs it.
+request that touches `web/try/` runs it. It deploys only when a caller passes
+`deploy: true`.
 
 This repository's Pages site is already docs.fission-systems.dev, and a
 repository serves one site on one custom domain. So try.fission-systems.dev
@@ -74,9 +80,10 @@ The owner's steps:
    jobs:
      site:
        uses: fission-systems/Fission/.github/workflows/try-pages.yml@main
-       # with:
-       #   ref: v0.7.0        # pin the demo to a release instead of main
-       #   processors: x86    # FISSION_WASM_PROCESSORS
+       with:
+         deploy: true
+         # ref: v0.7.0        # pin the demo to a release instead of main
+         # processors: x86    # FISSION_WASM_PROCESSORS
    ```
 
 2. **Settings → Pages** in that repository:

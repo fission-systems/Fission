@@ -2,6 +2,8 @@
 // Every answer is the JSON the fission-wasm module returns, which is the
 // payload `fission_cli <command> --json` prints for the same request.
 
+import { headline, TIER_NAMES } from "./verdict.js";
+
 const $ = (id) => document.getElementById(id);
 const status = $("status");
 const worker = new Worker(new URL("./worker.js", import.meta.url), { type: "module" });
@@ -194,45 +196,13 @@ function showVerify(f, { response, raw }) {
   const report = response.result;
   const tiers = report.tiers ?? {};
 
-  // The headline is the ground-truth tier: the emulator running the machine
-  // code against the decompiled code on many inputs.
-  const gt = tiers.ground_truth;
-  if (!gt) {
-    verdict.className = "verdict unknown";
-    verdict.replaceChildren("Unknown: the ground-truth tier did not run");
-  } else if (gt.category === "equivalent") {
-    const d = gt.denominators ?? {};
-    verdict.className = "verdict equivalent";
-    verdict.replaceChildren(
-      `Equivalent on ${gt.checked} of ${d.planned_runs ?? "?"} runs`,
-      sub(
-        `The decompiled code returned what the machine code returned on all ${gt.checked} checked runs. ` +
-          "This is evidence from those runs, not a proof." +
-          (d.planned_runs > gt.checked ? ` ${d.planned_runs - gt.checked} runs could not be checked (see below).` : ""),
-      ),
-    );
-  } else if (gt.category === "diverged" || gt.category === "suspect") {
-    const first = gt.counterexamples?.[0];
-    verdict.className = "verdict diverged";
-    verdict.replaceChildren(
-      gt.category === "diverged" ? "Diverged" : "Suspect: a call argument differs",
-      sub(
-        first
-          ? `Run ${first.run}, arguments ${JSON.stringify(first.args)}: the machine code gave ${show(first.emulator_result)}, ` +
-              `the decompiled code gave ${show(first.hir_result)}. ${first.detail ?? ""}`
-          : gt.reason || gt.detail,
-      ),
-    );
-  } else {
-    verdict.className = "verdict unknown";
-    verdict.replaceChildren(`Unknown (${gt.category})`, sub(gt.reason || gt.detail));
-  }
+  // The headline weighs every tier (verdict.js): a disagreement anywhere
+  // outranks sampled agreement.
+  const h = headline(tiers);
+  verdict.className = `verdict ${h.kind}`;
+  verdict.replaceChildren(h.title, sub(h.detail));
 
-  const names = {
-    ground_truth: "Ground truth (emulator)",
-    symbolic: "Symbolic (solver)",
-    concrete: "Concrete (IR interpreter)",
-  };
+  const names = TIER_NAMES;
   for (const [key, tier] of Object.entries(tiers)) {
     const tr = document.createElement("tr");
     const th = document.createElement("th");
@@ -279,8 +249,6 @@ function sub(text) {
   span.textContent = text ?? "";
   return span;
 }
-
-const show = (value) => (value === null || value === undefined ? "no value" : String(value));
 
 function shellWord(word) {
   return /^[\w.\/-]+$/.test(word) ? word : `'${word.replaceAll("'", `'\\''`)}'`;
@@ -350,6 +318,12 @@ const hex = (n) => "0x" + n.toString(16);
 const littleEndian = (value, bytes) =>
   Array.from({ length: bytes }, (_, i) => ((value >> BigInt(8 * i)) & 0xffn).toString(16).padStart(2, "0")).join("");
 
+// One emulator action at a time: while one runs (a restart is several ops),
+// every control is off, so a click cannot interleave with it.
+function setBusy(busy) {
+  for (const b of document.querySelectorAll("#emu-start, .controls button, #bp-add")) b.disabled = busy;
+}
+
 // One emulator op; its events go to the log, and an error is reported as the
 // session's stop rather than thrown.
 async function emuCall(request) {
@@ -360,14 +334,21 @@ async function emuCall(request) {
 }
 
 $("emu-start").addEventListener("click", async () => {
+  setBusy(true);
+  try {
+    await start();
+  } finally {
+    setBusy(false);
+  }
+});
+
+async function start() {
   const f = emu.fn;
   const mine = selection;
-  $("emu-start").disabled = true;
   $("emu-events").textContent = "";
   setStop("Starting the emulator…");
   const created = await emuCall({ op: "emu.create" });
   if (mine !== selection) return;
-  $("emu-start").disabled = false;
   if (created.status !== "ok") return showStop(created, "create");
   // The program's entry is where the function returns to: push it as the
   // return address, then point the program counter at the function.
@@ -386,6 +367,9 @@ $("emu-start").addEventListener("click", async () => {
     { op: "emu.set_reg", name: pcName.toUpperCase(), value: f.address },
   ];
   for (const request of steps) {
+    // Another function was picked: stop, so these ops cannot land between
+    // the ops of the session started for it.
+    if (mine !== selection) return;
     const answer = await emuCall(request);
     if (answer.status !== "ok") return showStop(answer, request.op);
   }
@@ -396,11 +380,10 @@ $("emu-start").addEventListener("click", async () => {
   emu.registers = {};
   $("mem-address").value = hex(sp);
   $("emu-session").hidden = false;
-  $("emu-start").disabled = false;
   $("emu-start").textContent = "Restart at this function";
   setStop(`At ${f.name} (${f.address}). It returns to the program entry, ${emu.returnAddress}.`);
   await refresh();
-});
+}
 
 for (const button of document.querySelectorAll("[data-emu]")) {
   button.addEventListener("click", () => run(button.dataset.emu));
@@ -408,8 +391,7 @@ for (const button of document.querySelectorAll("[data-emu]")) {
 
 async function run(action) {
   const mine = selection;
-  const buttons = document.querySelectorAll(".controls button");
-  for (const b of buttons) b.disabled = true;
+  setBusy(true);
   setStop("Running…");
   const request =
     action === "return"
@@ -417,8 +399,7 @@ async function run(action) {
       : action === "emu.continue"
         ? { op: "emu.continue", budget: BUDGET }
         : { op: action };
-  const answer = await emuCall(request);
-  for (const b of buttons) b.disabled = false;
+  const answer = await emuCall(request).finally(() => setBusy(false));
   if (mine !== selection) return;
   showStop(answer, request.op);
   await refresh();
@@ -427,7 +408,8 @@ async function run(action) {
 $("bp-add").addEventListener("click", async () => {
   const address = $("bp-address").value.trim();
   if (!address) return;
-  const answer = await emuCall({ op: "emu.set_breakpoint", address });
+  setBusy(true);
+  const answer = await emuCall({ op: "emu.set_breakpoint", address }).finally(() => setBusy(false));
   setStop(
     answer.status === "ok" ? `Breakpoint set at ${answer.result.address}.` : `Breakpoint not set: ${answer.error}`,
     answer.status === "ok" ? "" : "error",

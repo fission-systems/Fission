@@ -114,6 +114,12 @@ pub trait ExecutionBackend: Send {
     /// A front end driving a session has to tell "stopped at your breakpoint"
     /// from "ran out of program", and `get_state`'s three-way status cannot:
     /// both are `Suspended`.
+    ///
+    /// The emulator backend answers `stepped`, `breakpoint:0x<addr>`,
+    /// `watchpoint:0x<addr>`, `returned`, `exited`, `signal:<signo>` (a fault
+    /// the guest did not handle killed it: no exit code), `halted`,
+    /// `instruction-budget` (its instruction limit, not a fault in the
+    /// guest), `symbolic-gate`, `no-more-code` and `interrupted`.
     fn stop_reason(&self) -> Option<String> {
         None
     }

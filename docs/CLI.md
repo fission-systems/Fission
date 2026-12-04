@@ -514,6 +514,16 @@ lowest live thread. On Windows, `step` with a thread selected other than the
 event thread is refused while the event thread stands on one of the session's
 breakpoints; `continue` or step that thread first.
 
+With `--emulator`, `stop` is one of `stepped`, `breakpoint:0x<addr>`,
+`watchpoint:0x<addr>`, `returned` (the function under `run-until`/`step-out`
+returned), `exited`, `signal:<signo>`, `halted`, `instruction-budget`,
+`symbolic-gate`, `no-more-code` and `interrupted`. `signal:<signo>` means a
+fault the guest did not handle killed it, as the kernel would (`signal:11` for
+an unmapped access): it did not exit and has no exit code, even where the
+process-exit event carries `exit_code` 0. `instruction-budget` is the
+emulator's own instruction limit (`--max-inst`), not something the guest did.
+Neither is a crash of Fission.
+
 The module report keeps runtime mapping ranges and file offsets separate from
 ELF analysis VAs. A resolved ELF transform includes `load_bias` and the formula
 `runtime_va = analysis_va + load_bias`; the bias is derived by matching actual

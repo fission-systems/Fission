@@ -7,8 +7,8 @@ name: Try page
 # This repository's own Pages site is docs.fission-systems.dev (gh-pages.yml),
 # and a repository has one site and one custom domain. try.fission-systems.dev
 # is therefore served by a separate repository whose workflow calls this one
-# (web/try/README.md has the caller and the setup). Here, on a pull request or
-# a manual run, the site is only built and smoke-tested, never deployed.
+# (web/try/README.md has the caller and the setup), passing `deploy: true`.
+# On a pull request or a manual run the site is only built and smoke-tested.
 
 on:
   workflow_call:
@@ -21,6 +21,10 @@ on:
         description: Processors whose SLEIGH files the module embeds (FISSION_WASM_PROCESSORS)
         type: string
         default: x86
+      deploy:
+        description: Deploy the site to the calling repository's Pages
+        type: boolean
+        default: false
   workflow_dispatch:
     inputs:
       processors:
@@ -85,7 +89,8 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p _site
-          cp web/try/index.html web/try/app.js web/try/worker.js web/try/wasi.js _site/
+          node --test web/try/verdict.test.mjs
+          cp web/try/index.html web/try/app.js web/try/verdict.js web/try/worker.js web/try/wasi.js _site/
           cp "target/wasm32-wasip1/$PROFILE/fission_wasm.wasm" _site/
           cp crates/fission-dir/testdata/ground_truth_fixture.elf _site/sample.elf
           touch _site/.nojekyll
@@ -102,12 +107,14 @@ jobs:
         with:
           path: _site
 
-  # Only when another repository (the one serving try.fission-systems.dev)
-  # calls this workflow: Pages deploys to the calling repository's site.
+  # Only when a caller asks for it with `deploy: true` (the repository serving
+  # try.fission-systems.dev): Pages deploys to the calling repository's site.
+  # A pull request or a manual run here, or in a fork, has no `deploy` input
+  # and never deploys.
   deploy:
     name: Deploy to the calling repository's Pages
     needs: build
-    if: github.repository != 'fission-systems/Fission'
+    if: inputs.deploy == true
     runs-on: ubuntu-latest
     permissions:
       pages: write

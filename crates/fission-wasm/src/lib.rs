@@ -329,8 +329,8 @@ fn verify_flags(request: &Value) -> Result<Vec<String>, String> {
 
 /// Run the machine with the request's optional `budget`: at most that many
 /// instructions for this run, after which it stops with the stop reason
-/// `instruction-budget`. The session's own limit (none, by default) is back
-/// in place afterwards. Without a budget a program that never stops would
+/// `instruction-budget`. A session limit that comes sooner still applies,
+/// and it is back in place afterwards (there is none by default). Without a budget a program that never stops would
 /// hold the module's only thread.
 fn run_bounded(
     backend: &mut EmulatorBackend,
@@ -343,7 +343,10 @@ fn run_bounded(
     };
     let saved = backend.emulator.as_ref().and_then(|emu| emu.max_inst);
     if let (Some(budget), Some(emu)) = (budget, backend.emulator.as_mut()) {
-        emu.max_inst = Some(emu.inst_count.saturating_add(budget));
+        // The nearer of the two limits: a budget never lifts one the session
+        // already has.
+        let this_run = emu.inst_count.saturating_add(budget);
+        emu.max_inst = Some(saved.map_or(this_run, |limit| limit.min(this_run)));
     }
     let ran = run(backend);
     if budget.is_some()
@@ -459,4 +462,46 @@ pub extern "C" fn fission_response_ptr() -> *const u8 {
 #[unsafe(no_mangle)]
 pub extern "C" fn fission_response_len() -> usize {
     RESPONSE.with(|slot| slot.borrow().len())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn session_limit() -> Option<u64> {
+        STATE.with(|state| {
+            let state = state.borrow();
+            let emu = state.session.as_ref()?.emulator.as_ref()?;
+            emu.max_inst
+        })
+    }
+
+    /// A budget never lifts a limit the session already has: with the
+    /// session's limit 2 instructions away, a budget of 10 still stops at 2,
+    /// and the session's limit is unchanged afterwards. No op sets a session
+    /// limit, so only this test reaches the case.
+    #[test]
+    fn a_budget_does_not_lift_the_sessions_own_limit() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../fission-dir/testdata/ground_truth_fixture.elf");
+        let Ok(bytes) = std::fs::read(path) else {
+            return;
+        };
+        assert_eq!(
+            handle(r#"{"op": "load", "name": "fixture.elf"}"#, &bytes)["status"],
+            "ok"
+        );
+        assert_eq!(handle(r#"{"op": "emu.create"}"#, &[])["status"], "ok");
+        let limit = STATE.with(|state| {
+            let mut state = state.borrow_mut();
+            let emu = state.session.as_mut().unwrap().emulator.as_mut().unwrap();
+            emu.max_inst = Some(emu.inst_count + 2);
+            emu.max_inst
+        });
+
+        let ran = handle(r#"{"op": "emu.continue", "budget": 10}"#, &[]);
+        assert_eq!(ran["result"]["stop"], "instruction-budget", "{ran}");
+        assert_eq!(ran["result"]["step"], 2, "{ran}");
+        assert_eq!(session_limit(), limit);
+    }
 }

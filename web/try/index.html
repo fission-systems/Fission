@@ -3,6 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; worker-src 'self'; connect-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self'; form-action 'none'; base-uri 'none'">
 <title>Try Fission</title>
 <meta name="description" content="Decompile a small binary and check the output against the machine code with Fission's emulator, entirely in your browser.">
 <style>
@@ -152,6 +153,7 @@
   }
   table.tiers th { font-weight: 600; white-space: nowrap; }
   .note { color: var(--muted); font-size: 13px; max-width: 80ch; }
+  .note.centered { margin: 0 auto; }
   details { margin-top: 8px; }
   summary { cursor: pointer; color: var(--muted); font-size: 13px; }
   .row { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; justify-content: space-between; }
@@ -217,9 +219,9 @@
   <p class="lede">
     Fission is a decompiler. Drop a small x86 or x86-64 ELF or PE file here.
     You get its function list and the decompiled C for the function you pick.
-    You also get <code>fission_cli verify</code>'s verdict on that output: it runs the
-    original machine code and the decompiled code side by side in Fission's emulator
-    and compares what they return. You can then step through the function yourself,
+    You also get <code>fission_cli verify</code>'s verdict for that function: it decompiles
+    the function again, as the command does, runs the original machine code and the
+    decompiled code side by side in Fission's emulator, and compares what they return. You can then step through the function yourself,
     forwards and backwards, in the same emulator.
   </p>
   <p class="privacy">
@@ -234,7 +236,7 @@
       <input id="file" type="file">
       or <button id="sample" type="button" disabled>use the sample</button>
     </p>
-    <p class="note" style="margin: 0 auto">
+    <p class="note centered">
       The sample is <a href="https://github.com/fission-systems/Fission/blob/main/crates/fission-dir/testdata/ground_truth_fixture.c">ground_truth_fixture.c</a>,
       the test program <code>verify</code> is checked against, built for x86-64.
     </p>
@@ -270,6 +272,11 @@
           harness are not counted, and the table says how many there were. Only the symbolic tier
           proves anything, and only under the assumptions it lists. When a tier says
           <em>diverged</em>, <em>unsupported</em> or <em>inconclusive</em>, that is shown as it is.
+        </p>
+        <p class="note">
+          <code>verify</code> checks its own decompilation of the function, made the way the
+          command makes it (without whole-program function discovery). It is usually the
+          text shown above, but it can differ, for example in the names of callees.
         </p>
         <p class="note">Reproduce on your machine: <code id="command"></code></p>
         <details>
