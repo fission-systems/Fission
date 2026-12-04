@@ -19,7 +19,7 @@ Run `fission_cli --help` for the installed command list and
 | Record runtime evidence | `evidence` |
 | Experimental | `quotient`, `fuzz` |
 | Save decisions and write a patched copy | `db`, `patch` |
-| Automate and inspect the installation | `inventory`, `script`, `resources`, `languages`, `schema`, `skill` |
+| Automate and inspect the installation | `inventory`, `script`, `resources`, `languages`, `schema`, `skill`, `mcp` |
 
 Legacy flat invocations remain available as deprecated compatibility shims. Use subcommands for new integrations.
 
@@ -473,6 +473,21 @@ On Linux, a stop for a signal on its way to the target is reported as an
 action runs as it would without a debugger. The debugger's own breakpoint and
 step traps, its attach stop, `SIGSTOP`, and job-control group stops are not
 passed on.
+
+On Windows, an exception the target raises is reported as an `exception` event
+with its `code`, `address` and `first_chance`. The next `continue`, `step` or
+`detach` passes it back unhandled, so the target's handlers get it. At second
+chance none handled it, and the process ends with the exception's code, as it
+would without a debugger. Breakpoint and single-step traps are the debugger's to
+handle, whoever raised them. This includes an `INT3` or trap-flag trap in the
+target's own code (`DebugBreak`, `__debugbreak`) and the WOW64 forms of both. Such
+a trap is reported as a `breakpoint_hit` or `single_step` event and resumed as
+handled (`DBG_CONTINUE`): the target runs on past it, and its own handler for
+the trap does not run. This matches WinDbg's default (`sx`: break, handled). A
+program that looks for a debugger by catching its own `INT3` therefore finds
+one. There is no option to pass such a trap on to the target. The first
+breakpoint of a session, the system's breakpoint at launch or attach, is reported
+and resumed the same way.
 
 For observation-driven control, use `--interactive`. The CLI launches or
 attaches first, then reads one command per stdin line. It emits a `session_started`
@@ -1969,12 +1984,48 @@ guide that matches the version it is about to drive. A unit test checks every
 nested subcommands, flags) and every error code it names against the registry,
 so a renamed flag fails CI instead of an agent's session.
 
+## MCP server (`mcp`)
+
+```bash
+fission_cli mcp
+fission_cli --resource-root /opt/fission/share/fission --no-db mcp
+```
+
+Serves five commands to AI agents as a Model Context Protocol server: one
+JSON-RPC 2.0 message per line on stdin and stdout, protocol revisions
+2024-11-05 to 2025-11-25. It exits when stdin closes.
+
+| Tool | Arguments | Runs |
+|---|---|---|
+| `info` | `binary` | `info <binary> --json` |
+| `list_functions` | `binary` | `list <binary> --json` |
+| `decompile` | `binary`, one of `address` / `name`, optional `timeout_ms` | `decomp <binary> --addr/--name ... --json` |
+| `xrefs` | `binary`, `to` and/or `function` | `xrefs <binary> --to/--function ... --json` |
+| `verify` | `binary`, `address`, optional `tier`, `runs`, `seed` | `verify <binary> --addr ... --json` |
+
+Each call runs `fission_cli --contract v1 <command> ... --json` as a child
+process and returns its envelope as the tool's text result, with `isError` set
+when `ok` is not `true`. `decompile` drops each item's `preview_build_stats` and
+`preview_hint_stats`, which are optional untyped telemetry; nothing else is
+changed. Global flags given to `mcp` are passed to every call, except
+`--contract` and `--fail-on-partial`. Unknown or missing arguments come back as a
+tool error the agent can correct. Calls run in parallel, one thread each. The
+`initialize` reply's `instructions` point the agent at `fission_cli skill`.
+
+The Claude Code plugin in `packaging/claude-plugin/` (listed by
+`.claude-plugin/marketplace.json`) starts this server and ships the `skill`
+guide as its `fission-cli` skill; after editing `skills/fission/SKILL.md`, run
+`scripts/release/sync_claude_plugin_skill.sh <fission_cli>` (a test fails until
+the copy matches). Design:
+[`proposals/2026-12-04-agent-plugin-and-mcp.md`](proposals/2026-12-04-agent-plugin-and-mcp.md).
+
 ## Machine contract (`--contract v1`)
 
 For AI agents and scripts that must branch on the result without parsing human
 text. Combine `--contract v1` (or `FISSION_CONTRACT=v1`) with the
 command's `--json` flag. `debug session --interactive` has a separate JSON
-Lines protocol, and `schema` and `skill` return their own documents. Design: [`proposals/2026-10-26-agent-first-cli-contract.md`](proposals/2026-10-26-agent-first-cli-contract.md).
+Lines protocol, `schema` and `skill` return their own documents, and `mcp`
+is a JSON-RPC server that sets the contract on each call it makes. Design: [`proposals/2026-10-26-agent-first-cli-contract.md`](proposals/2026-10-26-agent-first-cli-contract.md).
 
 ```bash
 fission_cli --contract v1 list app.exe --json

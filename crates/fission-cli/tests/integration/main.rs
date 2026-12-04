@@ -35,6 +35,7 @@ mod ignored_flags_cli;
 mod json_contract_cli;
 mod landing_pad_registers_cli;
 mod lookup_cli;
+mod mcp_cli;
 mod pcode_topology_cli;
 mod plugin_api_contract_cli;
 mod quotient_cli;
