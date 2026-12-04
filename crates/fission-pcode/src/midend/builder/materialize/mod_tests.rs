@@ -7350,4 +7350,20 @@ fn a_narrow_read_of_a_wider_call_result_is_its_low_part() {
     // Read only as `eax`: the binding is already 32-bit, nothing to narrow.
     let (name, lowered) = lower_after_call(vec![eax.clone()], &eax);
     assert_eq!(lowered, PreHirExpr::Var(name));
+    // A read that is not the carrier's low bytes -- the float return register
+    // beside an integer result -- is not a truncation of that result.
+    let options = crate::midend::builder::materialize::test_support::test_options();
+    let probe = pcode_function(vec![block(Vec::new())]);
+    let float_ret = PreviewBuilder::new(&probe, &options, None)
+        .register_namer()
+        .float_return_registers()
+        .into_iter()
+        .next()
+        .expect("x64 cspec has a float return register");
+    let xmm0_low = Varnode {
+        size: 4,
+        ..float_ret
+    };
+    let (_, lowered) = lower_after_call(vec![eax.clone(), rax.clone()], &xmm0_low);
+    assert!(!matches!(lowered, PreHirExpr::Cast { .. }), "{lowered:?}");
 }
