@@ -1388,6 +1388,18 @@ impl<'a> PreviewBuilder<'a> {
             && self.block_stack_pointer_deltas.contains_key(&site)
     }
 
+    /// The bare stack pointer's coordinate at `site` where
+    /// [`Self::stack_pointer_coordinate_proven`] holds, and `None` elsewhere.
+    pub(in crate::midend::builder) fn proven_stack_pointer_coordinate(
+        &self,
+        site: LoweringSite,
+    ) -> Option<i64> {
+        if !self.stack_pointer_coordinate_proven(site) {
+            return None;
+        }
+        self.rsp_register_space_offset_at(Some(site))
+    }
+
     /// The bare stack pointer's coordinate at `site` past the entry block:
     /// the post-prologue depth its block is taken to begin at, moved by what
     /// the block has pushed or released before `site`. Zero -- the block's

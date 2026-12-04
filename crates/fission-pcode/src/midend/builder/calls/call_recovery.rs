@@ -1585,38 +1585,8 @@ impl<'a> PreviewBuilder<'a> {
             return true;
         }
         // ESP push stores before Call/CallInd (offset < 0 or bare ESP push).
-        if self.x86_32_stack_push_store(op) {
-            for candidate in block.ops.iter().skip(op_idx + 1) {
-                if candidate.address == op.address && self.x86_32_stack_push_update(candidate) {
-                    continue;
-                }
-                if self.x86_32_stack_push_update(candidate)
-                    || self.x86_32_stack_push_store(candidate)
-                {
-                    continue;
-                }
-                if matches!(
-                    candidate.opcode,
-                    PcodeOpcode::Call | PcodeOpcode::CallInd | PcodeOpcode::CallOther
-                ) {
-                    return true;
-                }
-                // Allow pure call-setup ops between push and call (target Copy, etc.).
-                if matches!(
-                    candidate.opcode,
-                    PcodeOpcode::Copy
-                        | PcodeOpcode::Cast
-                        | PcodeOpcode::IntZExt
-                        | PcodeOpcode::IntSExt
-                        | PcodeOpcode::IntAdd
-                        | PcodeOpcode::IntSub
-                        | PcodeOpcode::Load
-                ) {
-                    continue;
-                }
-                return false;
-            }
-            return false;
+        if self.x86_32_stack_push_store(op) && self.x86_32_push_reaches_call(block, op_idx) {
+            return true;
         }
         // cdecl tail-call restage: Stores into [ebp+8+4*i] before BranchInd/CallInd
         // must not materialize as param reassignments (they only set up callee args).
@@ -1624,6 +1594,127 @@ impl<'a> PreviewBuilder<'a> {
             && self.x86_32_store_is_frame_param_restage(block, op_idx)
         {
             return true;
+        }
+        op.opcode == PcodeOpcode::Store && self.x86_32_store_feeds_call_argument_area(block, op_idx)
+    }
+
+    /// Whether only pushes and call setup lie between the push at `op_idx`
+    /// and the next call in its block.
+    fn x86_32_push_reaches_call(
+        &self,
+        block: &crate::pcode::PcodeBasicBlock,
+        op_idx: usize,
+    ) -> bool {
+        let Some(op) = block.ops.get(op_idx) else {
+            return false;
+        };
+        for candidate in block.ops.iter().skip(op_idx + 1) {
+            if candidate.address == op.address && self.x86_32_stack_push_update(candidate) {
+                continue;
+            }
+            if self.x86_32_stack_push_update(candidate) || self.x86_32_stack_push_store(candidate) {
+                continue;
+            }
+            if matches!(
+                candidate.opcode,
+                PcodeOpcode::Call | PcodeOpcode::CallInd | PcodeOpcode::CallOther
+            ) {
+                return true;
+            }
+            // Allow pure call-setup ops between push and call (target Copy, etc.).
+            if matches!(
+                candidate.opcode,
+                PcodeOpcode::Copy
+                    | PcodeOpcode::Cast
+                    | PcodeOpcode::IntZExt
+                    | PcodeOpcode::IntSExt
+                    | PcodeOpcode::IntAdd
+                    | PcodeOpcode::IntSub
+                    | PcodeOpcode::Load
+            ) {
+                continue;
+            }
+            return false;
+        }
+        false
+    }
+
+    /// Whether the store at `op_idx` writes the argument area of the next
+    /// call in its block: memory below the function's own frame -- under the
+    /// stack pointer's post-prologue depth, where no local lives -- that is
+    /// still allocated when that call runs and that nothing in the block
+    /// reads before it.
+    ///
+    /// The push check above gives up at the first op between a `push` and
+    /// its call that is not call setup, such as the flags of `add eax, [edi +
+    /// 8]` in `push n; push src; mov eax, [edi]; add eax, [edi + 8]; push
+    /// eax; call memcpy`, and printed `push n` and `push src` as stores to
+    /// locals nothing reads next to `memcpy(dst, src, n)`. Before the stack
+    /// pointer was tracked through a block those pushes looked like stores
+    /// to `[esp]` and were dropped as staged arguments by that position
+    /// alone.
+    ///
+    /// Only where the stack pointer's coordinate is proven at the store and
+    /// at every load in between, and only while the stack pointer moves no
+    /// higher than the store left it before the call: a `pop` or `add esp, k`
+    /// in between can release the slot.
+    fn x86_32_store_feeds_call_argument_area(
+        &self,
+        block: &crate::pcode::PcodeBasicBlock,
+        op_idx: usize,
+    ) -> bool {
+        let Some(op) = block.ops.get(op_idx) else {
+            return false;
+        };
+        let block_idx = self.lowering_block_index(block);
+        let coordinate_at = |index: usize| {
+            self.proven_stack_pointer_coordinate(LoweringSite {
+                block_idx,
+                op_idx: index,
+            })
+        };
+        let Some(start) = self
+            .x86_32_esp_relative_store_displacement(block, op_idx)
+            .zip(coordinate_at(op_idx))
+            .map(|(displacement, coordinate)| coordinate + displacement)
+        else {
+            return false;
+        };
+        let end = start + i64::from(op.inputs.last().map_or(0, |value| value.size));
+        if end > 0 {
+            return false;
+        }
+        for (index, candidate) in block.ops.iter().enumerate().skip(op_idx + 1) {
+            if matches!(candidate.opcode, PcodeOpcode::Call | PcodeOpcode::CallInd) {
+                return candidate.address != op.address;
+            }
+            if candidate.opcode.is_control_flow() {
+                return false;
+            }
+            if candidate
+                .output
+                .as_ref()
+                .is_some_and(|output| self.is_x86_32_esp(output))
+                && !self
+                    .x86_32_esp_constant_adjustment(candidate)
+                    .is_some_and(|delta| delta <= 0)
+            {
+                return false;
+            }
+            // A load through `esp` that reads the slot back keeps the store.
+            if candidate.opcode == PcodeOpcode::Load
+                && let Some(displacement) =
+                    self.x86_32_esp_relative_store_displacement(block, index)
+            {
+                let Some(read) = coordinate_at(index).map(|coordinate| coordinate + displacement)
+                else {
+                    return false;
+                };
+                let width = candidate.output.as_ref().map_or(0, |out| out.size);
+                if read < end && start < read + i64::from(width) {
+                    return false;
+                }
+            }
         }
         false
     }

@@ -261,11 +261,11 @@ pub(super) fn infer_entry_stack_layout(
 
 /// Classic MSVC 32-bit `__chkstk`/`__alloca_probe`/`__alloca_probe_8`/
 /// `__alloca_probe_16`: unlike the Windows/mingw x64 (and mingw x86)
-/// `___chkstk_ms` idiom above (probe-only, caller does an explicit
-/// `sub esp, eax` the `IntSub` tracking above already sees), this
-/// *classic* 32-bit convention has the callee itself adjust `esp` --
-/// there is no visible `sub esp, eax` in the caller's own code at all,
-/// so without this the call is invisible to `rsp_delta` entirely.
+/// `___chkstk_ms` idiom (probe-only, the caller does an explicit `sub esp,
+/// eax` the stack-pointer walk already sees), this *classic* 32-bit
+/// convention has the callee itself adjust `esp` -- there is no visible
+/// `sub esp, eax` in the caller's own code at all, so without this the
+/// call is invisible to the walk entirely.
 /// Ghidra's own `x86win.cspec` `<callfixup name="alloca_probe">`
 /// (targets `__alloca_probe`/`__alloca_probe_8`/`__alloca_probe_16`/
 /// `__chkstk`) gives the net effect as `ESP = ESP + 4 - EAX` (the `+4`
@@ -744,13 +744,15 @@ pub(super) fn infer_frame_relative_rsp_offsets(
 /// was `[esp+4]` before it. A site missing from the table has an unproven
 /// displacement and keeps the old reading.
 ///
-/// A call's return-address push comes back at the callee's return. Where
-/// the ABI lets the callee also release its stack arguments, how much it
-/// released is read off the block: a block hands its successors the stack
-/// pointer it was handed (the assumption they are named under), so a single
-/// such call has popped what the block is otherwise short by. When that does
-/// not settle it -- several such calls, a block that returns, a shortfall
-/// larger than the call's pushes -- the sites after the call stay unproven.
+/// A call's return-address push comes back at the callee's return. Whether
+/// the callee also releases its stack arguments is the cspec's `extrapop`
+/// ([`BlockStackWalker::callee_may_pop`]). Where it may, how much it
+/// released is read off the block: a block hands its successors the
+/// post-prologue depth (the assumption they are named under) and its `ret`
+/// reads entry-rsp, so a single such call has popped what the block is
+/// otherwise short by. When that does not settle it -- several such calls, a
+/// shortfall larger than the call's pushes -- the sites after the call stay
+/// unproven.
 pub(super) fn infer_block_stack_pointer_deltas(
     pcode: &PcodeFunction,
     options: &MlilPreviewOptions,
@@ -789,6 +791,13 @@ struct BlockStackWalker<'a> {
     /// The frame pointer's coordinate, when the prologue established one,
     /// for `mov esp, ebp`.
     frame_pointer: Option<i64>,
+    /// Whether a callee may release its own stack arguments. The cspec says
+    /// so per prototype: `extrapop` is what a call takes off the stack, and
+    /// when the default prototype's is the return address alone
+    /// (`x86gcc.cspec`'s `__cdecl`, `extrapop="4"`) no callee pops. When it
+    /// is `unknown` (`x86win.cspec`'s `__stdcall`) or the cspec is not
+    /// loaded, it may.
+    callee_may_pop: bool,
 }
 
 struct BlockStackWalk {
@@ -825,6 +834,7 @@ impl<'a> BlockStackWalker<'a> {
             frame_size,
             frame_pointer: frame_pointer_bias
                 .and_then(|bias| frame_size.checked_add(bias)?.checked_sub(pointer_size)),
+            callee_may_pop: options.cspec_extrapop != Some(pointer_size),
         })
     }
 
@@ -951,6 +961,7 @@ impl<'a> BlockStackWalker<'a> {
                     }
                 }
                 Some(CallStackEffect::ReturnAddress { callee_may_pop }) => {
+                    let callee_may_pop = callee_may_pop && self.callee_may_pop;
                     let popped = match callee_pop {
                         Some((call_start, popped)) if call_start == first => popped,
                         _ => 0,

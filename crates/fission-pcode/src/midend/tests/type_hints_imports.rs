@@ -2313,6 +2313,67 @@ fn x86_32_esp_relative_loads_across_a_push_pass_two_slots() {
     );
 }
 
+/// `push ebx; push esi; add eax, edi; push eax; call [three_params]; add
+/// esp, 0xc` on a join past the entry: the carry `add` sets between the
+/// second and third push is no call setup, so the push check stopped there
+/// and only `push eax` counted as an argument. The declared arity still
+/// reads all three pushes into the call, and the pushes before the `add`
+/// also printed as stores to locals nothing reads (`local_8c = esi;`).
+#[test]
+fn x86_32_pushes_read_as_arguments_across_a_flag_setting_op_are_not_also_stores() {
+    let iat = 0x403028;
+    let eax = reg(0x0, 4);
+    let mut func = x86_32_chain_of_blocks(vec![
+        vec![x86_32_load_frame(0x400ffd, reg(0x4, 4), 12)],
+        vec![x86_32_load_frame(0x401008, reg(0x4, 4), 16)],
+        vec![
+            x86_32_load_frame(0x401010, reg(0xc, 4), 8),
+            x86_32_push(0x401013, reg(0xc, 4), 0x41600),
+            x86_32_push(0x401014, reg(0x18, 4), 0x41700),
+            x86_32_ops(
+                0x401015,
+                vec![
+                    (
+                        PcodeOpcode::IntCarry,
+                        Some(reg(0x200, 1)),
+                        vec![eax.clone(), reg(0x1c, 4)],
+                    ),
+                    (
+                        PcodeOpcode::IntAdd,
+                        Some(eax.clone()),
+                        vec![eax.clone(), reg(0x1c, 4)],
+                    ),
+                ],
+            ),
+            x86_32_push(0x401017, eax, 0x41800),
+            x86_32_call(0x401018, 6, None, Some(iat)),
+            x86_32_release_stack(0x40101e, 0xc),
+        ],
+    ]);
+    // `if (ecx) skip the middle block`: the call sits on a join.
+    let branch = func.blocks[1].ops.last_mut().expect("a terminator");
+    branch.opcode = PcodeOpcode::CBranch;
+    branch.inputs = vec![cst(0x401010, 4), reg(0x4, 4)];
+    func.blocks[1].successors = vec![3, 2];
+    let context = x86_32_import_context(iat, "three_params", 3);
+
+    let rendered = render_x86_32_import_caller(&func, &context);
+    let call = rendered
+        .lines()
+        .find(|line| line.contains("three_params(") && !line.contains("extern"))
+        .unwrap_or_else(|| panic!("no call in:\n{rendered}"));
+    assert!(
+        call.contains("three_params(eax + edi, esi, param_1)"),
+        "{rendered}"
+    );
+    assert!(
+        !rendered
+            .lines()
+            .any(|line| line.trim_start().starts_with("local_")),
+        "{rendered}"
+    );
+}
+
 /// `mov reg, [esp + disp]`.
 fn x86_32_load_esp(address: u64, dest: Varnode, disp: i64) -> Vec<PcodeOp> {
     x86_32_ops(
@@ -2545,6 +2606,89 @@ fn x86_32_esp_slots_after_a_call_in_the_entry_block_are_the_same_local() {
         read == "2"
             || (rendered.contains(&format!("{read} = 1;"))
                 && rendered.contains(&format!("{read} = 2;"))),
+        "{rendered}"
+    );
+}
+
+/// `push ebp; mov ebp, esp; sub esp, 0x80`, then `bodies` as blocks that
+/// each branch to the next, the last then `ret`.
+fn x86_32_chain_of_blocks(bodies: Vec<Vec<Vec<PcodeOp>>>) -> PcodeFunction {
+    let mut func = x86_32_import_caller(vec![]);
+    func.blocks.truncate(1);
+    let count = bodies.len();
+    let mut starts: Vec<u64> = Vec::new();
+    let mut blocks: Vec<Vec<PcodeOp>> = Vec::new();
+    for body in bodies {
+        let ops: Vec<PcodeOp> = body.into_iter().flatten().collect();
+        starts.push(ops.first().expect("a block has ops").address);
+        blocks.push(ops);
+    }
+    for (index, mut ops) in blocks.into_iter().enumerate() {
+        let next = ops.last().map_or(0, |op| op.address) + 6;
+        let terminator = match starts.get(index + 1) {
+            Some(&target) => (PcodeOpcode::Branch, None, vec![cst(target as i64, 4)]),
+            None => (PcodeOpcode::Return, None, vec![cst(0, 4)]),
+        };
+        ops.extend(x86_32_ops(next, vec![terminator]));
+        func.blocks.push(PcodeBasicBlock {
+            index: index as u32 + 1,
+            start_address: starts[index],
+            successors: if index + 1 < count {
+                vec![index as u32 + 2]
+            } else {
+                vec![]
+            },
+            ops,
+        });
+    }
+    func.blocks[0].successors = vec![1];
+    for (seq, op) in func
+        .blocks
+        .iter_mut()
+        .flat_map(|block| block.ops.iter_mut())
+        .enumerate()
+    {
+        op.seq_num = seq as u32;
+    }
+    func
+}
+
+/// `push 0; push 0; call f; mov eax, [esp+0x18]; add esp, 0x14` reads the
+/// local `mov [esp+0x10], ecx` wrote a block earlier: the call is
+/// caller-clean, so `esp` is eight bytes down at the load. GCC sizes the
+/// release to keep the next call aligned, so it takes more than the call
+/// pushed and the block ends off its starting depth, which leaves the
+/// block's balance unable to say what the call released. The cspec does:
+/// under `x86gcc.cspec` no prototype's callee pops (`extrapop="4"`).
+#[test]
+fn x86_32_esp_load_after_a_call_reads_the_same_local_when_no_callee_pops() {
+    let eax = reg(0x0, 4);
+    let ecx = reg(0x4, 4);
+    let func = x86_32_chain_of_blocks(vec![
+        vec![x86_32_store_esp(0x401000, 0x10, ecx)],
+        vec![
+            x86_32_push(0x401100, cst(0, 4), 0x41600),
+            x86_32_push(0x401102, cst(0, 4), 0x41600),
+            x86_32_call(0x401104, 5, Some(0x401200), None),
+            x86_32_load_esp(0x401109, eax.clone(), 0x18),
+            x86_32_release_stack(0x40110d, 0x14),
+            x86_32_store_global(0x401110, 0x404000, eax),
+        ],
+    ]);
+    let mut options = preview_options_for(CallingConvention::X86_32);
+    options.cspec_extrapop = Some(4);
+    let rendered = render_mlil_preview_with_context(
+        &func,
+        "caller",
+        0x400ff7,
+        &options,
+        Some(&PreviewTypeContext::default()),
+    )
+    .expect("preview render should succeed");
+
+    let read = stored_to_global(&rendered, 0x404000);
+    assert!(
+        read == "ecx" || rendered.contains(&format!("{read} = ecx;")),
         "{rendered}"
     );
 }
