@@ -374,9 +374,9 @@ per-execution hot path:
      §12);
    - PE behind planted-bug fixtures built from source (done:
      `planted_x64.exe`, `planted_x86_32.exe`, §12);
-   - on PE, a Windows HLE that dispatches faults to SEH handlers, and a
-     `CreateFile`/`ReadFile` model that reads `--file`. Today `ReadFile`
-     reads standard input whatever the handle;
+   - on PE, a `CreateFile`/`ReadFile` model that reads `--file` (done:
+     `planted_file_x64.exe`, `tests/pe_file.rs`);
+   - on PE, a Windows HLE that dispatches faults to SEH handlers;
    - argv placeholders;
    - a harder fixture (a checksum-gated or word-compared magic) to evaluate
      mutation apart from cmp-log;
@@ -527,6 +527,15 @@ Execs/s, same machine as the AArch64 table, 3 runs each:
 The whole-program runs retire 155 (x64) and 176 (x86-32) instructions per
 execution with `--feedback none --no-cmplog`. Like the AArch64 build, clang
 keeps the `checksum` call.
+
+**PE file input, MEASURED.** `planted_file_x64.exe` is `planted.c` built
+with `FISSION_FUZZ_INPUT_FILE` set to `input.bin`: it opens that file with
+`CreateFileA` and reads it with `ReadFile`, and the planted store is at the
+same address as in `planted_x64.exe`. With `--file input.bin` and the same
+command and seeds it finds the planted store on 20/20 seeds at exec 774,
+the same as `planted_x64.exe` on `--stdin`, with no emulator stops.
+`tests/pe_file.rs` checks that, and that the same budget on stdin or another
+file name finds nothing.
 
 **Word compares and a checksum, MEASURED.** `planted.c` checks its magic
 one byte at a time, so coverage alone can climb it by havoc (the

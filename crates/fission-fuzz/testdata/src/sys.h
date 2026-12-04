@@ -1,7 +1,7 @@
 /* The two I/O wrappers the fission-fuzz fixtures need, for each target:
  * Linux on x86-64, x86-32 or AArch64 with raw syscalls, or Windows (PE)
- * with three kernel32 imports and no CRT. Included by planted.c and
- * gated.c; see build.sh. */
+ * with three kernel32 imports (four with FISSION_FUZZ_INPUT_FILE) and no
+ * CRT. Included by planted.c and gated.c; see build.sh. */
 
 #ifndef FISSION_FUZZ_SYS_H
 #define FISSION_FUZZ_SYS_H
@@ -16,6 +16,26 @@ __declspec(dllimport) int __stdcall ReadFile(void *file, void *buf, unsigned int
                                              unsigned int *read, void *overlapped);
 __declspec(dllimport) __attribute__((noreturn)) void __stdcall ExitProcess(unsigned int code);
 
+#if defined(FISSION_FUZZ_INPUT_FILE)
+/* Built with -DFISSION_FUZZ_INPUT_FILE='"name"': read the input from that
+ * file instead of standard input, for `fuzz --file name`. */
+__declspec(dllimport) void *__stdcall CreateFileA(const char *name, unsigned int access,
+                                                  unsigned int share, void *security,
+                                                  unsigned int disposition,
+                                                  unsigned int flags, void *template_file);
+
+static long sys_read(long fd, void *buf, size_t len) {
+    unsigned int n = 0;
+    void *file = CreateFileA(FISSION_FUZZ_INPUT_FILE, 0x80000000u /* GENERIC_READ */,
+                             1 /* FILE_SHARE_READ */, 0, 3 /* OPEN_EXISTING */,
+                             0x80 /* FILE_ATTRIBUTE_NORMAL */, 0);
+    (void)fd; /* always the input file */
+    if (file == (void *)-1 /* INVALID_HANDLE_VALUE */ ||
+        !ReadFile(file, buf, (unsigned int)len, &n, 0))
+        return -1;
+    return (long)n;
+}
+#else
 static long sys_read(long fd, void *buf, size_t len) {
     unsigned int n = 0;
     (void)fd; /* always standard input */
@@ -24,6 +44,7 @@ static long sys_read(long fd, void *buf, size_t len) {
         return -1;
     return (long)n;
 }
+#endif
 
 static __attribute__((noreturn)) void sys_exit(long code) {
     ExitProcess((unsigned int)code);
