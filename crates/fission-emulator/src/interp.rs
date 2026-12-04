@@ -1911,4 +1911,146 @@ mod tests {
         assert_eq!(state.read_space(reg, 0x40, 1).unwrap(), [5]);
         assert_eq!(state.read_space(reg, 0x10, 2).unwrap(), [9, 8]);
     }
+
+    // ── Threaded runs ────────────────────────────────────────────────────
+
+    fn op_with(opcode: PcodeOpcode, output: Option<Varnode>, inputs: Vec<Varnode>) -> PcodeOp {
+        PcodeOp {
+            seq_num: 0,
+            opcode,
+            address: 0x1000,
+            output,
+            inputs,
+            asm_mnemonic: None,
+        }
+    }
+
+    fn space_varnode(space_id: u64, offset: u64, size: u32) -> Varnode {
+        Varnode {
+            space_id,
+            offset,
+            size,
+            is_constant: false,
+            constant_val: 0,
+        }
+    }
+
+    /// One instruction that loops forever inside itself: a compact op, then
+    /// `body` compact ops and a branch back to the first of them. The
+    /// p-code fuse ends it. Wherever the fuse falls -- inside a run or on
+    /// the branch -- the threaded path stops at the same op as the op-by-op
+    /// one, with the same count and the same registers.
+    #[test]
+    fn the_p_code_fuse_trips_at_the_same_op_in_a_threaded_run() {
+        for body in 1..=6u64 {
+            let run = |threaded: bool| {
+                let mut emu = test_emulator();
+                emu.thread_blocks = threaded;
+                emu.max_inst = Some(1);
+                let reg = emu.state.register_space();
+                let counter = || space_varnode(reg, 0x300, 4);
+                let mut ops = vec![op_with(
+                    PcodeOpcode::Copy,
+                    Some(space_varnode(reg, 0x308, 4)),
+                    vec![constant(1, 4)],
+                )];
+                for _ in 0..body {
+                    ops.push(op_with(
+                        PcodeOpcode::IntAdd,
+                        Some(counter()),
+                        vec![counter(), constant(1, 4)],
+                    ));
+                }
+                // Back to op 1, as a relative delta the block resolves.
+                let back = -(body as i32);
+                ops.push(op_with(
+                    PcodeOpcode::CBranch,
+                    None,
+                    vec![
+                        Varnode {
+                            space_id: 0,
+                            offset: u64::from(back as u32),
+                            size: 4,
+                            is_constant: true,
+                            constant_val: i64::from(back),
+                        },
+                        constant(1, 1),
+                    ],
+                ));
+                let insns = [GuestInsn {
+                    pc: 0x1000,
+                    len: 4,
+                    ops,
+                }];
+                let error = emu
+                    .interpret_translation_block(&insns)
+                    .err()
+                    .map(|e| e.to_string());
+                (
+                    error,
+                    emu.pcode_ops,
+                    emu.state.read_space(reg, 0x300, 4).unwrap(),
+                )
+            };
+            let threaded = run(true);
+            assert!(
+                threaded
+                    .0
+                    .as_deref()
+                    .is_some_and(|e| e.contains("p-code budget")),
+                "{threaded:?}"
+            );
+            assert_eq!(threaded, run(false), "a loop body of {body}");
+        }
+    }
+
+    /// A shadow put on registers or temporaries while shadow mode is off
+    /// moves temporaries to the space map, and the next concrete write
+    /// clears it. A threaded run, which neither reads nor clears a shadow,
+    /// must not run then.
+    #[test]
+    fn a_threaded_run_steps_aside_while_anything_is_shadowed() {
+        let run = |threaded: bool| {
+            let mut emu = test_emulator();
+            emu.thread_blocks = threaded;
+            let (reg, uniq) = (emu.state.register_space(), emu.state.unique_space());
+            emu.state.set_shadow_memory(uniq, 0x2000, 7);
+            emu.state.set_shadow_memory(reg, 0x40, 7);
+            let insns = [GuestInsn {
+                pc: 0x1000,
+                len: 4,
+                ops: vec![
+                    op_with(
+                        PcodeOpcode::Copy,
+                        Some(space_varnode(uniq, 0x2008, 4)),
+                        vec![constant(5, 4)],
+                    ),
+                    op_with(
+                        PcodeOpcode::Copy,
+                        Some(space_varnode(reg, 0x300, 4)),
+                        vec![space_varnode(uniq, 0x2008, 4)],
+                    ),
+                    op_with(
+                        PcodeOpcode::Copy,
+                        Some(space_varnode(reg, 0x40, 1)),
+                        vec![constant(1, 1)],
+                    ),
+                    op_with(
+                        PcodeOpcode::Branch,
+                        None,
+                        vec![space_varnode(emu.state.ram_space(), 0x2000, 8)],
+                    ),
+                ],
+            }];
+            emu.interpret_translation_block(&insns).expect("block");
+            (
+                emu.state.read_space(uniq, 0x2008, 4).unwrap(),
+                emu.state.read_space(reg, 0x300, 4).unwrap(),
+                emu.state.get_shadow_memory(reg, 0x40),
+            )
+        };
+        let threaded = run(true);
+        assert_eq!(threaded, (vec![5, 0, 0, 0], vec![5, 0, 0, 0], None));
+        assert_eq!(threaded, run(false));
+    }
 }
