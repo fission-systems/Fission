@@ -32,6 +32,16 @@ use std::os::unix::process::CommandExt;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+/// TEMPORARY (experiment, removed before merge): stop-by-stop trace.
+#[doc(hidden)]
+pub static STOP_TRACE: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+fn trace(line: String) {
+    if let Ok(mut trace) = STOP_TRACE.lock() {
+        trace.push(line);
+    }
+}
+
 const SIGTRAP: i32 = 5;
 const SIGSTOP: i32 = 17;
 /// Single-step traps absorbed after stepping off a breakpoint before one is
@@ -221,6 +231,24 @@ impl MacOSDebugger {
         let mut words = [0u32; regs::EXCEPTION_STATE_WORDS];
         mach::get_thread_state(port, regs::EXCEPTION_STATE_FLAVOR, &mut words).ok()?;
         Some(regs::trapped_on_breakpoint(&words))
+    }
+
+    fn describe(&self, thread_id: u32) -> String {
+        let pc = self
+            .state_words(thread_id)
+            .map(|words| format!("{:#x}", regs::program_counter(&words)))
+            .unwrap_or_else(|e| format!("?({e})"));
+        let exc = self
+            .thread_port(thread_id)
+            .ok()
+            .and_then(|port| {
+                let mut words = [0u32; regs::EXCEPTION_STATE_WORDS];
+                mach::get_thread_state(port, regs::EXCEPTION_STATE_FLAVOR, &mut words)
+                    .ok()
+                    .map(|()| format!("{words:08x?}"))
+            })
+            .unwrap_or_else(|| "?".to_string());
+        format!("tid={thread_id} pc={pc} exc={exc}")
     }
 
     fn set_hardware_single_step(port: mach::mach_port_t, on: bool) -> Result<(), String> {
@@ -421,6 +449,13 @@ impl MacOSDebugger {
                 self.state.status = DebugStatus::Suspended;
                 self.state.event_count = self.state.event_count.saturating_add(1);
                 self.refresh_threads()?;
+                trace(format!(
+                    "stop sig={signal} stepped={stepped:?} stale={} step_off={:?} absorbed={} {}",
+                    self.stale_step_trap,
+                    self.step_off_pc,
+                    self.absorbed_step_traps,
+                    self.describe(pid)
+                ));
                 let stepped_off_at = self.step_off_pc;
                 let stale_step_trap = std::mem::replace(
                     &mut self.stale_step_trap,
@@ -452,12 +487,14 @@ impl MacOSDebugger {
                         let registers = regs::to_registers(&words);
                         self.state.registers = Some(registers.clone());
                         self.record_ttd_snapshot(thread_id, registers);
+                        trace(format!("  -> reported BreakpointHit {address:#x}"));
                         return Ok(Some(DebugEvent::BreakpointHit { address, thread_id }));
                     }
                     // The late trap of a step a signal cut short: nothing was
                     // asked of the target, so this is not an event. Once, so
                     // a target that really traps here is still reported.
                     if stepped.is_none() && stale_step_trap {
+                        trace("  -> absorbed as stale step trap".to_string());
                         mach::ptrace_request(mach::PT_CONTINUE, pid, 1, 0).map_err(|errno| {
                             FissionError::debug(format!("Continue failed: errno {errno}"))
                         })?;
@@ -472,6 +509,7 @@ impl MacOSDebugger {
                         // The extra trap right after a step-off: nothing ran,
                         // so go on with the continue the caller asked for.
                         self.absorbed_step_traps += 1;
+                        trace("  -> absorbed at step-off pc".to_string());
                         mach::ptrace_request(mach::PT_CONTINUE, pid, 1, 0).map_err(|errno| {
                             FissionError::debug(format!("Continue failed: errno {errno}"))
                         })?;
@@ -482,6 +520,7 @@ impl MacOSDebugger {
                     let registers = regs::to_registers(&words);
                     self.state.registers = Some(registers.clone());
                     self.record_ttd_snapshot(thread_id, registers);
+                    trace("  -> reported SingleStep".to_string());
                     return Ok(Some(DebugEvent::SingleStep { thread_id }));
                 }
 
@@ -606,6 +645,10 @@ impl MacOSDebugger {
         let index = self.current_thread_index();
         let thread_id = self.thread_ids.get(index).copied().unwrap_or(pid);
         let pc = regs::program_counter(&self.state_words(thread_id)?);
+        trace(format!(
+            "resume step={step} signal={signal} pc={pc:#x} on_bp={}",
+            self.inserted.contains_key(&pc)
+        ));
 
         if !self.inserted.contains_key(&pc) {
             if step {
@@ -638,6 +681,10 @@ impl MacOSDebugger {
             // executes it, and one arrival is reported as two hits. Step
             // again, a bounded number of times so an instruction that
             // branches to itself still ends the wait.
+            trace(format!(
+                "  step-off outcome {outcome:?} {}",
+                self.describe(thread_id)
+            ));
             let ran_nothing = matches!(outcome, WaitOutcome::Stopped(SIGTRAP))
                 && empty_traps < MAX_ABSORBED_STEP_TRAPS
                 && self
