@@ -212,6 +212,54 @@ pub struct InferredTypeInfo {
     pub size: u32,
     /// Associated metadata address (if any)
     pub metadata_address: u64,
+    /// Virtual-function tables recovered for this type (C++ RTTI only; empty
+    /// for every other source). One entry per vtable that points at the
+    /// type's Complete Object Locator, so a class with several bases can own
+    /// several.
+    pub vtables: Vec<InferredVtable>,
+    /// Direct and indirect base classes in the order the compiler listed
+    /// them (C++ RTTI only). The class itself is not included.
+    pub bases: Vec<InferredBase>,
+}
+
+/// One virtual-function table recovered from MSVC RTTI.
+#[derive(Debug, Clone, PartialEq, Eq, Archive, Deserialize, Serialize)]
+pub struct InferredVtable {
+    /// Address of slot 0 (the word after the COL pointer), not of the COL
+    /// pointer itself.
+    pub address: u64,
+    /// `this` displacement of the sub-object this vtable serves, from the
+    /// COL's `offset` field. 0 for the primary vtable.
+    pub offset: u32,
+    /// Address of the Complete Object Locator that names this vtable.
+    pub col_address: u64,
+    /// Slot targets in order, up to the first word that is not a pointer into
+    /// an executable section. Never contains a null.
+    pub entries: Vec<u64>,
+}
+
+/// One base class named by a class hierarchy descriptor.
+#[derive(Debug, Clone, PartialEq, Eq, Archive, Deserialize, Serialize)]
+pub struct InferredBase {
+    /// Demangled class name, or the raw type-descriptor name when it does not
+    /// demangle.
+    pub name: String,
+    /// Address of the base's `std::type_info` type descriptor (`??_R0`).
+    pub type_descriptor: u64,
+    /// Offset of the base sub-object inside the derived object (`mdisp`).
+    pub member_displacement: i32,
+    /// Offset of the vbtable pointer for a virtual base, or -1 (`pdisp`).
+    pub vbtable_displacement: i32,
+    /// Offset inside the vbtable for a virtual base (`vdisp`).
+    pub vbtable_offset: i32,
+    /// Number of bases this base itself contributes to the array.
+    pub num_contained_bases: u32,
+    /// `BCD_*` attribute word of the base class descriptor.
+    pub attributes: u32,
+    /// True when the class derives from this base directly. The hierarchy
+    /// array is flattened, so an indirect base appears in it too; the
+    /// directs are the ones left after skipping each base's contained bases.
+    pub direct: bool,
 }
 
 // ============================================================================

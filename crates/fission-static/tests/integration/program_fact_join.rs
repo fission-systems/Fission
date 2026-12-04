@@ -59,6 +59,8 @@ fn build_elf64_fixture(
             fields: Vec::new(),
             size: 8,
             metadata_address: image_base + 0x1000,
+            vtables: Vec::new(),
+            bases: Vec::new(),
         }]);
     }
 

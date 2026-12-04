@@ -141,7 +141,7 @@ impl LoadedBinary {
                         dwarf_funcs_res,
                         dwarf_lines_res,
                     ),
-                    (rust_vtables_res, (cpp_types_res, cpp_vtable_funcs_res)),
+                    (rust_vtables_res, cpp_analysis),
                 ),
             ),
         ) = rayon::join(
@@ -206,13 +206,7 @@ impl LoadedBinary {
                                             Vec::new()
                                         }
                                     },
-                                    || {
-                                        let analyzer = cpp::CppAnalyzer::new(binary_ref);
-                                        (
-                                            analyzer.to_inferred_types(),
-                                            analyzer.discover_vtable_functions(),
-                                        )
-                                    },
+                                    || cpp::CppAnalyzer::new(binary_ref).analyze(),
                                 )
                             },
                         )
@@ -312,6 +306,8 @@ impl LoadedBinary {
                         .collect(),
                     size: ty.size,
                     metadata_address: 0,
+                    vtables: Vec::new(),
+                    bases: Vec::new(),
                 };
                 binary.inner_mut().inferred_types.push(inferred);
             }
@@ -420,8 +416,27 @@ impl LoadedBinary {
         binary.dwarf_lines = dwarf_lines_res;
 
         // 5. Merge C++ Results
+        let cpp::CppAnalysis {
+            types: cpp_types_res,
+            vtable_functions: cpp_vtable_funcs_res,
+            vtable_symbols: cpp_vtable_symbols,
+        } = cpp_analysis;
         for ty in cpp_types_res {
             binary.inner_mut().inferred_types.push(ty);
+        }
+
+        // A vtable is a named data object like any other, so it gets the name
+        // the symbol table would have given it. A name the image already
+        // carries for that address wins.
+        for symbol in cpp_vtable_symbols {
+            let inner = binary.inner_mut();
+            if !inner.global_symbols.contains_key(&symbol.address) {
+                inner.global_symbols.insert(symbol.address, symbol.name);
+                inner
+                    .global_symbol_sizes
+                    .entry(symbol.address)
+                    .or_insert(symbol.size);
+            }
         }
 
         // Merge C++ VTable Functions
