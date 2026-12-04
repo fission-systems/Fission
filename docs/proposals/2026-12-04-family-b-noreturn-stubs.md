@@ -22,10 +22,14 @@ value on both fixtures:
 fission_cli call <fixture> --addr <entry> --arg 16 --max-inst 250 --json
 ```
 
-The replay runs only in the emulator. Its initial state differs from the
-gate's seeded state, so it is evidence of the actual termination path
-for this input, and not a reconstruction of the stubs or scratch state
-of the specific gate witness.
+Using the same CLI and input, appending `--stub-calls 0x5a` or
+`--stub-calls 0xa5` makes both fixtures report `returned` with the
+selected stub value. The trace records the terminal call with first
+argument `0x10`, at `0x1001867` and `0x100183e` respectively. A normal
+return control, `ground_truth_fixture.elf` at `0x2014e0` with inputs
+`1, 2, 3`, still returns `0x2` without stubs. All these replays use
+Fission's emulator. They use fixed entry state instead of the gate's
+seeded scratch state.
 
 ## 2. Owner Proof
 
@@ -41,13 +45,17 @@ the caller's raw disassembly.
 using independently collected scoped call-site evidence or the callee's
 entry in the static no-return set. `emu_driver.rs` stops a stubbed run
 at a proved no-return call and ordinarily synthesizes a result and
-fall-through for other calls. This is where the independent machine
-observation must preserve the terminal edge. The exact classification
-and path that allow the hosted gate's reported normal returns still
-need a machine-flow trace. A second mismatch is already visible in
-exploratory PreHIR, which renders the final call in a value-returning
-expression. The typed call lowering and static exit facts need to agree
-on termination even when a printed prototype has no result.
+fall-through for other calls. The stub return values and recorded call
+sites prove that the final transfer reaches the returning-stub path.
+The exact CLI's raw p-code for the callee in each image has an entry
+block flowing to a self-loop. Both contain syscall `CallOther` ops and
+neither contains a `Return`. The remaining classification question is
+whether the corresponding callee fact is absent from the static
+no-return set or lost while forming the call site's flow. A second
+mismatch is visible in exploratory PreHIR, which renders the final call
+as a value-returning expression. Typed call lowering and static exit
+facts need to agree on termination even when a printed prototype has no
+result.
 
 ## 3. Generality / Invariant Proof
 
