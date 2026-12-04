@@ -1033,6 +1033,78 @@ impl<'a> PreviewBuilder<'a> {
             .collect()
     }
 
+    /// Whether the value stored at `store_idx` was computed, within this
+    /// block, from `esp` -- an address off it, or a load through one -- at a
+    /// point where `esp` differs from its value at the call at `call_idx`.
+    /// The call instruction's own return-address push does not count.
+    ///
+    /// Stack accesses are named as if `esp` stood still within a block, so
+    /// after a push `[esp+0x30]` names the slot four bytes off: `push
+    /// [esp+0x30]; mov ebx, [esp+0x30]; push ebx` printed one parameter for
+    /// two different slots. Such values are left to the scans that do not
+    /// pass over pushes.
+    fn x86_32_value_reads_esp_moved_before(
+        &self,
+        block: &crate::pcode::PcodeBasicBlock,
+        store_idx: usize,
+        call_idx: usize,
+    ) -> bool {
+        const MAX_DEFS: usize = 16;
+        let call_address = block.ops.get(call_idx).map(|call| call.address);
+        let esp_moves_after = |reader_idx: usize| {
+            block
+                .ops
+                .iter()
+                .take(call_idx)
+                .skip(reader_idx + 1)
+                .filter(|op| Some(op.address) != call_address)
+                .filter_map(|op| op.output.as_ref())
+                .any(|output| self.is_x86_32_esp(output))
+        };
+        let Some(value) = block.ops.get(store_idx).and_then(|op| op.inputs.last()) else {
+            return false;
+        };
+        // (varnode, index of the op that reads it)
+        let mut pending = vec![(value.clone(), store_idx)];
+        let mut visited = 0;
+        while let Some((vn, reader_idx)) = pending.pop() {
+            if vn.is_constant {
+                continue;
+            }
+            if self.is_x86_32_esp(&vn) {
+                if esp_moves_after(reader_idx) {
+                    return true;
+                }
+                continue;
+            }
+            // The frame pointer is set once from `esp` (`mov ebp, esp`) and
+            // stays put; what is computed from it is a frame address the
+            // builder names (`&local_14`), whatever `esp` does later.
+            if self.is_x86_32_frame_pointer(&vn) {
+                continue;
+            }
+            visited += 1;
+            if visited > MAX_DEFS {
+                return false;
+            }
+            // A call in between defines the result registers without saying
+            // so in p-code: what an earlier op wrote there is gone.
+            let Some((def_idx, def)) = block.ops[..reader_idx]
+                .iter()
+                .enumerate()
+                .rev()
+                .take_while(|(_, op)| {
+                    !matches!(op.opcode, PcodeOpcode::Call | PcodeOpcode::CallInd)
+                })
+                .find(|(_, op)| op.output.as_ref() == Some(&vn))
+            else {
+                continue;
+            };
+            pending.extend(def.inputs.iter().cloned().map(|input| (input, def_idx)));
+        }
+        false
+    }
+
     /// Lower the stores [`Self::x86_32_declared_stack_arg_stores`] chose,
     /// as far as their values still read right at the call.
     ///
@@ -1069,6 +1141,14 @@ impl<'a> PreviewBuilder<'a> {
                 }
             })?;
             let rewritten = self.x86_32_store_registers_rewritten_before(block, op_idx, call_idx);
+            // A value computed from `esp` (`lea eax, [esp+0x1c]`, `mov eax,
+            // [esp+0x30]`) is relative to the stack pointer at that point, and
+            // the output does not model the pushes that move it before the
+            // call: `lea eax,[esp+0x1c]; push eax; lea eax,[esp+0x1c]; push
+            // eax` printed one address for two that are four bytes apart.
+            if self.x86_32_value_reads_esp_moved_before(block, op_idx, call_idx) {
+                break;
+            }
             if rewritten.iter().any(|name| {
                 fission_midend_structuring::guarded_tail_pure::expr_contains_var(&value, name)
             }) {
@@ -1627,6 +1707,13 @@ impl<'a> PreviewBuilder<'a> {
                 PcodeOpcode::CallInd | PcodeOpcode::BranchInd | PcodeOpcode::Call
             )
         })
+    }
+
+    fn is_x86_32_frame_pointer(&self, vn: &Varnode) -> bool {
+        self.options.calling_convention == CallingConvention::X86_32
+            && is_register_space_id(vn.space_id)
+            && vn.offset == 0x14
+            && vn.size == 4
     }
 
     fn is_x86_32_esp(&self, vn: &Varnode) -> bool {

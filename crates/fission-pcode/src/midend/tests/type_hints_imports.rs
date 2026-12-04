@@ -2242,3 +2242,95 @@ fn x86_32_pushes_in_a_loop_keep_the_value_each_register_had_at_its_push() {
         "{rendered}"
     );
 }
+
+/// `lea eax, [esp+0x1c]; push eax; lea eax, [esp+0x1c]; push eax; call
+/// [two_params]`: the second `lea` runs after a push moved `esp`, so the two
+/// addresses are four bytes apart. The output does not model that move and
+/// printed one address twice. An address computed from `esp` before a later
+/// move is not printed as an argument.
+#[test]
+fn x86_32_esp_relative_address_pushed_before_esp_moves_is_not_an_argument() {
+    let iat = 0x403024;
+    let esp = reg(0x10, 4);
+    let eax = reg(0x0, 4);
+    let lea = |address: u64| {
+        x86_32_ops(
+            address,
+            vec![
+                (
+                    PcodeOpcode::IntAdd,
+                    Some(uniq(0x6600, 4)),
+                    vec![esp.clone(), cst(0x1c, 4)],
+                ),
+                (PcodeOpcode::Copy, Some(eax.clone()), vec![uniq(0x6600, 4)]),
+            ],
+        )
+    };
+    let func = x86_32_import_caller(vec![
+        lea(0x401000),
+        x86_32_push(0x401004, eax.clone(), 0x41600),
+        lea(0x401005),
+        x86_32_push(0x401009, eax.clone(), 0x41600),
+        x86_32_call(0x40100a, 6, None, Some(iat)),
+    ]);
+    let context = x86_32_import_context(iat, "two_params", 2);
+
+    let rendered = render_x86_32_import_caller(&func, &context);
+    let call = rendered
+        .lines()
+        .find(|line| line.contains("two_params(") && !line.contains("extern"))
+        .unwrap_or_else(|| panic!("no call in:\n{rendered}"));
+    let args = call[call.find("two_params(").unwrap() + "two_params(".len()..]
+        .trim_end_matches(';')
+        .trim_end_matches(')');
+    assert!(!args.contains(','), "{rendered}");
+}
+
+/// `mov eax, [esp+0x84]; push eax; mov eax, [esp+0x84]; push eax; call
+/// [two_params]` in a block past the entry: the second load runs after a push
+/// moved `esp`, so it reads the slot four bytes below the first. Stack
+/// accesses are named as if `esp` stood still within the block, and both
+/// printed as one local. A value loaded through `esp` before a later move is
+/// not printed as an argument.
+#[test]
+fn x86_32_esp_relative_load_pushed_before_esp_moves_is_not_an_argument() {
+    let iat = 0x403024;
+    let esp = reg(0x10, 4);
+    let eax = reg(0x0, 4);
+    let load = |address: u64| {
+        x86_32_ops(
+            address,
+            vec![
+                (
+                    PcodeOpcode::IntAdd,
+                    Some(uniq(0x6600, 4)),
+                    vec![esp.clone(), cst(0x84, 4)],
+                ),
+                (
+                    PcodeOpcode::Load,
+                    Some(uniq(0x17300, 4)),
+                    vec![cst(3, 4), uniq(0x6600, 4)],
+                ),
+                (PcodeOpcode::Copy, Some(eax.clone()), vec![uniq(0x17300, 4)]),
+            ],
+        )
+    };
+    let func = x86_32_import_caller(vec![
+        load(0x401000),
+        x86_32_push(0x401007, eax.clone(), 0x41600),
+        load(0x401008),
+        x86_32_push(0x40100f, eax.clone(), 0x41600),
+        x86_32_call(0x401010, 6, None, Some(iat)),
+    ]);
+    let context = x86_32_import_context(iat, "two_params", 2);
+
+    let rendered = render_x86_32_import_caller(&func, &context);
+    let call = rendered
+        .lines()
+        .find(|line| line.contains("two_params(") && !line.contains("extern"))
+        .unwrap_or_else(|| panic!("no call in:\n{rendered}"));
+    let args = call[call.find("two_params(").unwrap() + "two_params(".len()..]
+        .trim_end_matches(';')
+        .trim_end_matches(')');
+    assert!(!args.contains(','), "{rendered}");
+}
