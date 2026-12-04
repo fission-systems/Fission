@@ -238,7 +238,11 @@ Not findings:
 - `timeout` (instruction budget spent), which is counted;
 - `emulator_stop` (an HLE-unsupported syscall or an internal limit), which
   is counted with its reason. It says the emulator could not continue, not
-  that the guest is wrong.
+  that the guest is wrong. A run that called a function the HLE does not
+  model is one too, whatever it did next: the HLE answered the call with a
+  synthetic 0, and a crash or hang after that may be the answer's doing
+  (MEASURED on a fixture: a store through the 0 was a reproduced
+  `memory_fault` before this rule).
 
 Crashes are deduplicated by `(kind, pc)`. For each new one the report
 records:
@@ -553,8 +557,16 @@ with and without `--features fuzz`, same tree):
   block, so it should add no distinguishing power, but this is untested). If map pressure shows up on large targets, key edges on
   branch-target blocks only.
 - **HLE coverage of real programs.** A whole-program harness stops at the
-  first syscall the HLE does not model (`emulator_stop`, counted and never a
-  finding). The report's stop count, with the first reason, makes that
-  visible.
+  first syscall or call the HLE does not model (`emulator_stop`, counted and
+  never a finding). The report's stop count, with the reason, makes that
+  visible. MEASURED on 42 programs from a Linux distribution, 2,000 execs
+  each:
+  - 25 busybox applets and a Go program, all static, ran with no stops.
+  - Every dynamically linked glibc tool (16) stopped at startup, before
+    reading input.
+    - 15 stopped on a libc data object (`program_invocation_name`, `stderr`,
+      `stdout`, `optind`). Until the emulator stopped there, these were false
+      `memory_fault` crashes.
+    - 1 stopped on unmodelled calls; it was a timeout before this rule.
 - **Default feature.** Whether `fuzz` becomes default is the owner's call,
   once the size numbers are in.
