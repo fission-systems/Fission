@@ -963,6 +963,8 @@ mod resource_bundle_tests {
 
     #[test]
     fn find_ghidra_data_and_sleigh_specs_roots_resolve() {
+        // Other tests point FISSION_GHIDRA_DATA_DIR at scratch trees.
+        let _guard = DETECT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let ghidra = crate::core::resources::GhidraData::resolve();
         assert!(
             ghidra.is_complete(),
