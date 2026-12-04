@@ -523,7 +523,7 @@ impl Coverage {
         let mut out = self.entered_block_instruction_pcs();
         for (&pc, &entries) in &self.blocks {
             if entries > 0
-                && self.latest_revision_by_pc.get(&pc).is_none()
+                && !self.latest_revision_by_pc.contains_key(&pc)
                 && let Some(insns) = self.block_insns.get(&pc)
             {
                 out.extend(insns.iter().map(|(ipc, _)| *ipc));
@@ -546,7 +546,7 @@ impl Coverage {
         }
         for (&pc, &entries) in &self.blocks {
             if entries > 0
-                && self.latest_revision_by_pc.get(&pc).is_none()
+                && !self.latest_revision_by_pc.contains_key(&pc)
                 && let Some(insns) = self.block_insns.get(&pc)
             {
                 for &(ipc, len) in insns {
