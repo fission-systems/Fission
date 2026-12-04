@@ -71,10 +71,13 @@ fn a_bundle_for_another_version_is_a_mismatch() {
 
 #[test]
 fn a_bundle_without_a_manifest_is_reported_missing() {
-    // A pre-0.8 bundle layout (it ships the SLEIGH specs) with no manifest.
+    // A pre-0.8 bundle layout (it ships the SLEIGH specs: `languages/` and,
+    // before ADR 0022 step 2, `compiled/`) with no manifest.
     let root = fission_util::tempdir::tempdir().expect("temp dir");
     std::fs::create_dir(root.path().join("signatures")).expect("signatures");
-    std::fs::create_dir(root.path().join("sleigh-specs")).expect("sleigh-specs");
+    for dir in ["languages", "compiled"] {
+        std::fs::create_dir_all(root.path().join("sleigh-specs").join(dir)).expect("sleigh-specs");
+    }
     let manifest = status(root.path())["resource_manifest"].clone();
     assert_eq!(manifest["state"], "missing", "{manifest}");
 }
