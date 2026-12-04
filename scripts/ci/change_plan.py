@@ -14,7 +14,7 @@ SHA = re.compile(r"[0-9a-f]{40}")
 SHARED = {"Cargo.toml", "Cargo.lock", "rust-toolchain", "rust-toolchain.toml"}
 DECOMPILER = (
     "crates/fission-pcode", "crates/fission-midend-", "crates/fission-sleigh/",
-    "crates/fission-decompiler/", "crates/fission-cspec/", "utils/sleigh-specs/",
+    "crates/fission-decompiler/", "crates/fission-cspec/",
     "scripts/quality/", "benchmark/config/",
 )
 DEBUGGER = (
@@ -57,7 +57,7 @@ PREMERGE = (
 # included, a file or a directory), the float helpers, and the block
 # flattening (relative-branch remapping) it runs over.
 NATIVE_DIFF = (
-    "crates/fission-sleigh/", "utils/sleigh-specs/", "crates/fission-emulator/src/pcode",
+    "crates/fission-sleigh/", "crates/fission-emulator/src/pcode",
     "crates/fission-emulator/src/interp.rs", "crates/fission-emulator/src/arch/",
     "crates/fission-emulator/src/float_ops.rs", "crates/fission-emulator/src/softfloat.rs",
     "crates/fission-emulator/src/block.rs",
@@ -99,7 +99,7 @@ REPLAY_CHECKS = (
     "crates/fission-dir/", "crates/fission-emulator/", "scripts/test/replay_fixture.py",
     ".github/workflows/ci.yml",
     "crates/fission-pcode", "crates/fission-midend-", "crates/fission-sleigh/",
-    "crates/fission-decompiler/", "crates/fission-cspec/", "utils/sleigh-specs/",
+    "crates/fission-decompiler/", "crates/fission-cspec/",
 )
 
 
@@ -216,6 +216,9 @@ def plan(paths: list[str], event: str) -> tuple[str, dict[str, bool]]:
         "run_tests": rust or workflows,
         "run_debugger_tests": native,
         "run_cli_smoke": workflows,
+        # Any crate in the module's graph can reach for a process, a thread
+        # or a file path the wasm target does not have.
+        "run_wasm": rust or workflows,
         "run_macos_test": rust and not before_merge,
         "run_platform_debugger": native and before_merge,
         "run_solver_diff": lanes or before_merge and (full or any(path.startswith("crates/fission-solver/") for path in paths)),

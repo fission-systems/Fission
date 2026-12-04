@@ -32,7 +32,7 @@
 #   bin/fission_cli           -> ../lib/fission/current/bin/fission_cli
 #   share/fission             -> ../lib/fission/current/share/fission (or per-dir links if user files exist)
 #   lib/fission/releases/<id>/bin/fission_cli
-#   lib/fission/releases/<id>/share/fission/{sleigh-specs,ghidra-data}
+#   lib/fission/releases/<id>/share/fission/ghidra-data
 #   lib/fission/current       -> releases/<active-id>
 #   lib/fission/previous      -> releases/<previous-id>
 #
@@ -54,11 +54,12 @@ REQUIRE_CHECKSUM="${FISSION_REQUIRE_CHECKSUM:-0}"
 KEEP_GENERATIONS="${FISSION_KEEP_GENERATIONS:-2}"
 LOCK_TIMEOUT="${FISSION_LOCK_TIMEOUT:-5}"
 
-# `signatures` stays managed so an upgrade retires the link a release before
-# ADR 0022 left; it is copied when an (older) archive has it, never required.
+# `signatures` and `sleigh-specs` stay managed so an upgrade retires the links
+# a release before ADR 0022 left; each is copied when an (older) archive has
+# it, never required.
 MANAGED_SHARE_ITEMS="sleigh-specs signatures ghidra-data fission-resources.json"
-REQUIRED_RESOURCE_DIRS="sleigh-specs ghidra-data"
-OPTIONAL_RESOURCE_DIRS="signatures"
+REQUIRED_RESOURCE_DIRS="ghidra-data"
+OPTIONAL_RESOURCE_DIRS="signatures sleigh-specs"
 
 WORK_DIR=""
 STAGE_DIR=""
@@ -631,8 +632,8 @@ snapshot_legacy_install_if_needed() {
 }
 
 # $PREFIX/share/fission is always a real directory that holds one symlink per
-# managed item (sleigh-specs, ghidra-data, fission-resources.json; signatures in
-# releases before ADR 0022)
+# managed item (ghidra-data, fission-resources.json; signatures and sleigh-specs
+# in releases before ADR 0022)
 # into lib/fission/current. Anything else a user keeps there lives in the
 # prefix, not in a release directory, so pruning old generations cannot delete it.
 sync_prefix_entrypoints() {

@@ -16,6 +16,11 @@ class ChangePlanTests(unittest.TestCase):
         self.assertTrue(jobs["run_actionlint"])
         self.assertTrue(jobs["run_tests"])
         self.assertTrue(jobs["run_cli_smoke"])
+        self.assertTrue(jobs["run_wasm"])
+
+    def test_wasm_module_builds_for_rust_changes_not_docs(self):
+        self.assertTrue(plan(["crates/fission-loader/src/lib.rs"], "pull_request")[1]["run_wasm"])
+        self.assertFalse(plan(["docs/CLI.md"], "pull_request")[1]["run_wasm"])
 
     def test_merge_candidate_selects_runtime_jobs(self):
         lane, jobs = plan(
@@ -62,7 +67,7 @@ class ChangePlanTests(unittest.TestCase):
 
     def test_lift_and_interpreter_changes_run_the_native_differential(self):
         for path in ("crates/fission-sleigh/src/runtime/lift.rs",
-                     "utils/sleigh-specs/languages/AARCH64/AARCH64instructions.sinc",
+                     "crates/fission-sleigh/specs/languages/AARCH64/AARCH64instructions.sinc",
                      "crates/fission-emulator/src/pcode/eval.rs",
                      "crates/fission-emulator/src/interp.rs",
                      "crates/fission-emulator/src/arch/vector.rs",

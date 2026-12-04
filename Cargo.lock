@@ -590,6 +590,7 @@ version = "0.7.0"
 dependencies = [
  "anyhow",
  "fission-resources",
+ "fission-sleigh-specs",
  "fission-util",
  "rkyv",
  "serde",
@@ -687,7 +688,6 @@ dependencies = [
  "fission-pcode-ir",
  "fission-sleigh",
  "fission-solver",
- "fission-static",
  "fission-ttd",
  "im",
  "libc",
@@ -914,6 +914,7 @@ dependencies = [
  "fission-loader",
  "fission-pcode-ir",
  "fission-slacomp",
+ "fission-sleigh-specs",
  "fission-static",
  "fission-util",
  "flate2",
@@ -922,6 +923,15 @@ dependencies = [
  "serde_json",
  "smallvec",
  "tracing",
+]
+
+[[package]]
+name = "fission-sleigh-specs"
+version = "0.7.0"
+dependencies = [
+ "fission-util",
+ "tracing",
+ "zstd",
 ]
 
 [[package]]
@@ -968,6 +978,18 @@ version = "0.7.0"
 dependencies = [
  "libc",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "fission-wasm"
+version = "0.7.0"
+dependencies = [
+ "fission-cli",
+ "fission-core",
+ "fission-dynamic",
+ "fission-loader",
+ "fission-sleigh-specs",
+ "serde_json",
 ]
 
 [[package]]

@@ -408,6 +408,56 @@ mod tests {
         );
     }
 
+    /// A linker import thunk (`jmp [IAT slot]`) is the import to its callers: it
+    /// takes the import provenance, and with it the type library's prototype.
+    /// A thunk whose slot no import owns gets no import identity.
+    #[test]
+    fn import_thunk_takes_the_imports_identity_and_prototype() {
+        let thunk = |name: &str, address: u64, slot: u64| FunctionInfo {
+            name: name.to_string(),
+            address,
+            size: 6,
+            is_thunk_like: true,
+            thunk_target: Some(slot),
+            kind: Some("import_thunk".to_string()),
+            ..Default::default()
+        };
+        let binary = LoadedBinaryBuilder::new("sample.dll".to_string(), DataBuffer::Heap(vec![]))
+            .format("PE")
+            .is_64bit(false)
+            .add_function(thunk("LocalAlloc", 0x401100, 0x402000))
+            .add_function(thunk("not_an_import", 0x401200, 0x403000))
+            .add_iat_symbol(0x402000, "KERNEL32.dll!LocalAlloc".to_string())
+            .build()
+            .expect("build test binary");
+        let facts = FactStore::from_binary(&binary);
+
+        let context = build_nir_type_context_from_facts(&binary, &facts, 0x401100);
+
+        let import = context
+            .call_target_refs
+            .get(&0x401100)
+            .expect("import thunk target ref");
+        assert_eq!(import.symbol, "LocalAlloc");
+        assert_eq!(import.provenance, CallTargetProvenance::Import);
+        let prototype = context
+            .call_prototype_summaries
+            .get("LocalAlloc")
+            .expect("the type library's LocalAlloc prototype");
+        assert_eq!(prototype.locked_exact_arity, Some(2));
+
+        let other = context
+            .call_target_refs
+            .get(&0x401200)
+            .expect("non-import thunk target ref");
+        assert_ne!(other.provenance, CallTargetProvenance::Import);
+        assert!(
+            !context
+                .call_prototype_summaries
+                .contains_key("not_an_import")
+        );
+    }
+
     #[test]
     fn export_thunk_target_gets_exact_call_target_identity() {
         let binary = LoadedBinaryBuilder::new("sample.dll".to_string(), DataBuffer::Heap(vec![]))
@@ -739,6 +789,7 @@ mod tests {
                 name: "KnownName".to_string(),
                 return_type: Some("BOOL".to_string()),
                 params: vec![DwarfParamInfo {
+                    byte_size: None,
                     name: "hwnd".to_string(),
                     type_name: "HWND".to_string(),
                     location: DwarfLocation::Register("RCX".to_string()),

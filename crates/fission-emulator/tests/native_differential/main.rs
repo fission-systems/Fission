@@ -20,12 +20,22 @@
 //! leaves undefined are masked per instruction, with the manual section
 //! cited at the mask.
 //!
-//! Two sources of cases:
+//! Three sources of cases:
 //! - **curated**: hand-picked instructions (integer ALU and flags, shifts,
 //!   multiply/divide, bit scans, conditional moves, SSE/NEON conversions,
 //!   rounding, min/max, shuffles) each run from `STATES` random states;
+//! - **directed** (`directed.rs`): one encoding per SLEIGH constructor, found
+//!   by writing each constructor's own decode pattern over bytes that reach
+//!   its table, each run from `DIRECTED_STATES` states. Random bytes reach a
+//!   constructor with probability 2^-(its constrained bits), so most of a
+//!   frontend is reached only this way; the search depends on the frontend
+//!   alone, so every run has the same directed cases (`k:<hex>#<state>`);
 //! - **random**: random byte strings the SLEIGH decoder accepts, minus those
 //!   that branch, call into the host, or touch state the harness cannot share.
+//!
+//! Every run prints how many of the frontend's constructors a compared case
+//! selected (`coverage.rs`); `lints.rs` checks invariants over the lifted
+//! p-code of every directed encoding without running it.
 //!
 //! # The gate
 //!
@@ -40,14 +50,20 @@
 //! `FISSION_NATIVE_DIFF_CASE` (run exactly one case id, e.g. `r:52993` or
 //! `c:add eax, ecx#100`, whatever the bounds; a reproducer prints it),
 //! `FISSION_NATIVE_DIFF_SHOW` (reproducers printed per new divergence),
-//! `FISSION_NATIVE_DIFF_PCODE` (print each reproducer's lifted p-code).
+//! `FISSION_NATIVE_DIFF_PCODE` (print each reproducer's lifted p-code),
+//! `FISSION_NATIVE_DIFF_DIRECTED_STATES` (states per directed case, 0 turns
+//! them off), `FISSION_NATIVE_DIFF_COVERAGE` (print the full per-family
+//! constructor coverage report).
 
 #![cfg(any(
     all(target_os = "linux", target_arch = "x86_64"),
     all(any(target_os = "linux", target_os = "macos"), target_arch = "aarch64")
 ))]
 
+mod coverage;
+mod directed;
 mod fission;
+mod lints;
 mod model;
 mod rng;
 mod target_aarch64;
@@ -80,10 +96,16 @@ pub struct Target {
     pub repeats: fn(&[u8], &Lifted) -> bool,
     pub mask: fn(&[u8], &Lifted, &CpuState) -> Mask,
     pub extra: fn() -> Vec<(&'static str, u64)>,
+    /// Bytes before a root-table pattern in the constructor-directed search.
+    pub directed_prefix: fn(&mut dyn FnMut() -> u64) -> Vec<u8>,
+    /// Bytes per directed-search candidate.
+    pub directed_len: usize,
 }
 
 const DEFAULT_SEED: u64 = 0x5EED_F155_10A0_0001;
 const DEFAULT_STATES: u64 = 24;
+/// States per constructor-directed encoding (`directed.rs`).
+const DEFAULT_DIRECTED_STATES: u64 = 4;
 const DEFAULT_RANDOM: u64 = 3000;
 
 fn env_u64(name: &str, default: u64) -> u64 {
@@ -120,6 +142,8 @@ struct Stats {
     compared: u64,
     undecodable: u64,
     both_fault: u64,
+    /// Fission faulted outside the shared regions, so the CPU was not run.
+    fission_fault_outside: u64,
     skipped: BTreeMap<String, u64>,
     native_only_fault: BTreeMap<String, (u64, String)>,
     unmodeled: BTreeMap<String, (u64, String)>,
@@ -132,6 +156,10 @@ struct Stats {
     random_mnemonics: BTreeSet<String>,
     /// Mnemonic -> divergences.
     divergences: BTreeMap<String, Vec<Divergence>>,
+    /// SLEIGH constructors the cases selected.
+    coverage: coverage::Coverage,
+    /// Constructor-directed cases run.
+    directed_cases: u64,
 }
 
 /// The native side maps fixed addresses and installs process-wide signal
@@ -145,6 +173,7 @@ struct Harness<'a> {
     insn_pc: u64,
     extra: Vec<(&'static str, u64)>,
     seed: u64,
+    tracer: fission_sleigh::runtime::ConstructorTracer,
     // Last, so it is released after the native runner has been dropped.
     _exclusive: std::sync::MutexGuard<'static, ()>,
 }
@@ -161,10 +190,13 @@ impl<'a> Harness<'a> {
             native.code_addr,
             native::REGION_LEN,
         );
+        let tracer =
+            fission_sleigh::runtime::ConstructorTracer::new(&fission.emu.sleigh).expect("tracer");
         Self {
             target,
             fission,
             native,
+            tracer,
             insn_pc,
             extra: (target.extra)(),
             seed,
@@ -235,6 +267,9 @@ impl<'a> Harness<'a> {
                 }
             }
             note(stats, &format!("skipped: {reason}"));
+            stats
+                .coverage
+                .record_skipped(self.constructors(bytes), &reason);
             *stats.skipped.entry(reason).or_default() += 1;
             return;
         }
@@ -255,7 +290,7 @@ impl<'a> Harness<'a> {
             };
             if fault_address(msg).is_none_or(|a| !shared(a)) {
                 note(stats, "Fission faulted outside the buffer");
-                stats.both_fault += 1;
+                stats.fission_fault_outside += 1;
                 return;
             }
         }
@@ -286,6 +321,7 @@ impl<'a> Harness<'a> {
                     stats.curated_compared.insert(name.clone());
                 }
                 stats.compared += 1;
+                stats.coverage.record_compared(self.constructors(bytes));
                 stats.compared_mnemonics.insert(mn.clone());
                 if curated {
                     stats.curated_mnemonics.insert(mn.clone());
@@ -350,6 +386,14 @@ impl<'a> Harness<'a> {
                 e.0 += 1;
             }
         }
+    }
+
+    /// The SLEIGH constructors the decode of `bytes` selects.
+    fn constructors(&self, bytes: &[u8]) -> Vec<fission_sleigh::runtime::ConstructorKey> {
+        self.tracer
+            .trace(bytes, self.insn_pc)
+            .map(|(t, _)| t.into_iter().map(|(key, _)| key).collect())
+            .unwrap_or_default()
     }
 
     fn reproducer(&self, mnemonic: &str, d: &Divergence) -> String {
@@ -545,6 +589,25 @@ struct BaselineEntry {
     /// the hardware itself disagrees, so a run that does not reproduce it is
     /// not evidence it was fixed.
     host_dependent: bool,
+    /// Reproduced by a constructor-directed case (`@directed` in the reason):
+    /// a run without directed cases does not call it stale.
+    directed: bool,
+}
+
+/// Which case sets a run had at their full size.
+#[derive(Clone, Copy)]
+struct RunSize {
+    /// The nightly state and random counts (or more).
+    nightly: bool,
+    /// Every directed case with the default number of states (or more).
+    directed: bool,
+}
+
+/// Whether a baseline row that did not reproduce is stale: only when the
+/// run included the cases that found it. A host-dependent row is never
+/// stale (the hardware disagrees, so not reproducing proves nothing).
+fn staleness_checked(e: &BaselineEntry, run: RunSize) -> bool {
+    !e.host_dependent && (run.nightly || !e.nightly) && (run.directed || !e.directed)
 }
 
 /// The host CPU model, so a host-dependent result can be traced to the
@@ -597,18 +660,19 @@ fn load_baseline() -> Vec<BaselineEntry> {
             issue: parts[3].to_string(),
             nightly: parts[4..].contains(&"@nightly"),
             host_dependent: parts[4..].contains(&"@host"),
+            directed: parts[4..].contains(&"@directed"),
         });
     }
     out
 }
 
 /// The MTE instructions that write an allocation tag into a register (bits
-/// 59:56): `ADDG`, `SUBG` and `LDG`. Fission lifts them tag-preserving (the
-/// spec's `ShowMemTag=0` form); the CPU recomputes the tag, or writes 0 where
-/// the process has not enabled tag access, which is system state no test input
-/// sets (#1474).
+/// 59:56): `ADDG`, `SUBG`, `LDG` and `IRG`. Fission lifts them tag-preserving
+/// (the spec's `ShowMemTag=0` form); the CPU recomputes the tag (IRG draws a
+/// random one), or writes 0 where the process has not enabled tag access,
+/// which is system state no test input sets (#1474).
 fn is_mte_tag_instruction(mnemonic: &str) -> bool {
-    matches!(mnemonic, "ADDG" | "SUBG" | "LDG")
+    matches!(mnemonic, "ADDG" | "SUBG" | "LDG" | "IRG")
 }
 
 /// Whether a register difference is confined to the allocation-tag nibble.
@@ -659,10 +723,22 @@ fn host_target() -> Option<&'static Target> {
     }
 }
 
+fn parse_hex(s: &str) -> Option<Vec<u8>> {
+    if s.len() % 2 != 0 {
+        return None;
+    }
+    (0..s.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(s.get(i..i + 2)?, 16).ok())
+        .collect()
+}
+
+#[allow(clippy::too_many_arguments)]
 fn run_all<'a>(
     target: &'a Target,
     seed: u64,
     states: u64,
+    directed_states: u64,
     random: u64,
     only: Option<&str>,
     exact: Option<&str>,
@@ -693,6 +769,14 @@ fn run_all<'a>(
                 let input = (target.state)(&mut rng, Some(&c.name));
                 h.run_case(&mut stats, case_id, &c.bytes, &input, true, None);
             }
+        } else if let Some(bytes) = case_id
+            .strip_prefix("k:")
+            .and_then(|c| c.rsplit_once('#'))
+            .filter(|(_, k)| k.parse::<u64>().is_ok())
+            .and_then(|(hex, _)| parse_hex(hex))
+        {
+            let input = (target.state)(&mut rng, None);
+            h.run_case(&mut stats, case_id, &bytes, &input, false, None);
         }
         std::panic::set_hook(hook);
         return (stats, h);
@@ -706,6 +790,20 @@ fn run_all<'a>(
             let mut rng = Rng::for_case(seed, &format!("{isa}:{case_id}"), 0);
             let input = (target.state)(&mut rng, Some(&c.name));
             h.run_case(&mut stats, &case_id, &c.bytes, &input, true, None);
+        }
+    }
+    if directed_states > 0 {
+        for bytes in directed::comparable(target, &h.fission) {
+            for k in 0..directed_states {
+                let case_id = format!("k:{}#{k}", hex(&bytes));
+                if only.is_some_and(|o| !case_id.contains(o)) {
+                    continue;
+                }
+                let mut rng = Rng::for_case(seed, &format!("{isa}:{case_id}"), 0);
+                let input = (target.state)(&mut rng, None);
+                stats.directed_cases += 1;
+                h.run_case(&mut stats, &case_id, &bytes, &input, false, None);
+            }
         }
     }
     for i in 0..random {
@@ -730,6 +828,10 @@ fn native_differential() {
     };
     let seed = env_u64("FISSION_NATIVE_DIFF_SEED", DEFAULT_SEED);
     let states = env_u64("FISSION_NATIVE_DIFF_STATES", DEFAULT_STATES);
+    let directed_states = env_u64(
+        "FISSION_NATIVE_DIFF_DIRECTED_STATES",
+        DEFAULT_DIRECTED_STATES,
+    );
     let random = env_u64("FISSION_NATIVE_DIFF_RANDOM", DEFAULT_RANDOM);
     let only = std::env::var("FISSION_NATIVE_DIFF_ONLY").ok();
     let exact = std::env::var("FISSION_NATIVE_DIFF_CASE").ok();
@@ -740,6 +842,7 @@ fn native_differential() {
         target,
         seed,
         states,
+        directed_states,
         random,
         only.as_deref(),
         exact.as_deref(),
@@ -751,14 +854,16 @@ fn native_differential() {
         host_cpu()
     );
     println!(
-        "   curated: {curated_count} instructions x {states} states; random: {random} byte strings; {:.1}s",
+        "   curated: {curated_count} instructions x {states} states; directed: {} cases ({directed_states} states each); random: {random} byte strings; {:.1}s",
+        stats.directed_cases,
         elapsed.as_secs_f64()
     );
     println!(
-        "   cases {} | compared {} | both faulted {} | undecodable {} | skipped {}",
+        "   cases {} | compared {} | both faulted {} | Fission faulted outside the buffer (CPU not run) {} | undecodable {} | skipped {}",
         stats.cases,
         stats.compared,
         stats.both_fault,
+        stats.fission_fault_outside,
         stats.undecodable,
         stats.skipped.values().sum::<u64>()
     );
@@ -772,6 +877,16 @@ fn native_differential() {
         "   curated instructions compared: {} of {curated_count}",
         stats.curated_compared.len()
     );
+    {
+        let report = stats.coverage.report(&h.fission.emu.sleigh, 40);
+        if std::env::var_os("FISSION_NATIVE_DIFF_COVERAGE").is_some() {
+            for line in report.lines() {
+                println!("   {line}");
+            }
+        } else if let Some(first) = report.lines().next() {
+            println!("   SLEIGH {first}");
+        }
+    }
     if !stats.curated_uncompared.is_empty() {
         println!("   curated instructions never compared (the reason last seen):");
         for (name, why) in &stats.curated_uncompared {
@@ -864,7 +979,10 @@ fn native_differential() {
     }
     // An `@nightly` entry is rare enough that only the nightly case count is
     // sure to hit it; smaller runs do not call it stale.
-    let nightly_size = states >= NIGHTLY_STATES && random >= NIGHTLY_RANDOM;
+    let run_size = RunSize {
+        nightly: states >= NIGHTLY_STATES && random >= NIGHTLY_RANDOM,
+        directed: directed_states >= DEFAULT_DIRECTED_STATES,
+    };
     // A filter that selects nothing would pass while checking nothing (a
     // misspelt id, or a reproducer past the case-count bounds).
     if (only.is_some() || exact.is_some()) && stats.cases == 0 {
@@ -874,7 +992,7 @@ fn native_differential() {
     }
     if only.is_none() && exact.is_none() {
         for (i, e) in baseline.iter().enumerate() {
-            if !used[i] && !e.host_dependent && (nightly_size || !e.nightly) {
+            if !used[i] && staleness_checked(e, run_size) {
                 failures.push(format!(
                     "baseline.txt:{}: {} {} {} no longer reproduces; remove it (and close the issue if fixed)",
                     e.line, e.isa, e.mnemonic, e.issue
@@ -1034,4 +1152,54 @@ fn an_mte_tag_difference_is_only_the_tag_nibble() {
     )));
     // Not a register value (a vector or `mem` difference).
     assert!(!mte_tag_only(&diff("buf+0x0..0x4: 00", "01")));
+}
+
+#[cfg(test)]
+mod baseline_rules {
+    use super::*;
+
+    fn entry(directed: bool, nightly: bool, host_dependent: bool) -> BaselineEntry {
+        BaselineEntry {
+            line: 1,
+            isa: "x86_64".into(),
+            mnemonic: "LEA".into(),
+            fields: vec!["RSI".into()],
+            issue: "#1".into(),
+            nightly,
+            host_dependent,
+            directed,
+        }
+    }
+
+    /// A row a directed case found is not called stale by a run without
+    /// the directed cases (FISSION_NATIVE_DIFF_DIRECTED_STATES=0 or fewer
+    /// states than the default), and is by a run with them.
+    #[test]
+    fn directed_rows_are_stale_only_when_directed_cases_ran() {
+        let full = RunSize {
+            nightly: false,
+            directed: true,
+        };
+        let without = RunSize {
+            nightly: false,
+            directed: false,
+        };
+        assert!(staleness_checked(&entry(true, false, false), full));
+        assert!(!staleness_checked(&entry(true, false, false), without));
+        assert!(staleness_checked(&entry(false, false, false), without));
+        assert!(!staleness_checked(&entry(false, true, false), full));
+        assert!(!staleness_checked(&entry(false, false, true), full));
+    }
+
+    /// A row a directed case found names the fields it differs in: a `*`
+    /// would hide a different defect of the same instruction.
+    #[test]
+    fn directed_rows_name_their_fields() {
+        let wide: Vec<String> = load_baseline()
+            .iter()
+            .filter(|e| e.directed && e.fields.iter().any(|f| f == "*"))
+            .map(|e| format!("baseline.txt:{} {} {}", e.line, e.isa, e.mnemonic))
+            .collect();
+        assert!(wide.is_empty(), "directed rows with `*`: {wide:?}");
+    }
 }

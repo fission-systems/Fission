@@ -11,7 +11,7 @@
 #
 #   fission-<target>/
 #     bin/fission_cli[.exe]
-#     share/fission/{sleigh-specs,ghidra-data,fission-resources.json}
+#     share/fission/{ghidra-data,fission-resources.json}
 #     LICENSE NOTICE README.md
 #
 # `fission-resources.json` names the release the resources were cut from (the
@@ -35,9 +35,10 @@ set -euo pipefail
 # macOS tar would otherwise add AppleDouble `._*` entries for extended attributes.
 export COPYFILE_DISABLE=1
 
-# Signatures (patterns, DIE, typeinfo, ordinals) are compiled into the binary
-# and FID is installed per user (ADR 0022), so no `signatures/` ships here.
-RESOURCE_DIRS=(sleigh-specs ghidra-data)
+# Signatures (patterns, DIE, typeinfo, ordinals) and the SLEIGH spec source are
+# compiled into the binary, and FID is installed per user (ADR 0022), so no
+# `signatures/` or `sleigh-specs/` ships here.
+RESOURCE_DIRS=(ghidra-data)
 
 die() {
   echo "package.sh: $*" >&2
@@ -58,9 +59,6 @@ check_resources() {
   for d in "${RESOURCE_DIRS[@]}"; do
     [ -d "utils/$d" ] || die "utils/$d is missing; the archive would not decompile anything"
   done
-  local slaspecs
-  slaspecs=$(find utils/sleigh-specs -name '*.slaspec' | wc -l | tr -d ' ')
-  [ "$slaspecs" -gt 10 ] || die "utils/sleigh-specs has only $slaspecs .slaspec files"
 }
 
 python_cmd() {

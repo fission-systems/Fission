@@ -1,4 +1,5 @@
 mod address_state;
+mod constructor_coverage;
 mod decode;
 #[cfg(test)]
 mod decode_depth_tests;
@@ -14,6 +15,7 @@ mod intrinsics;
 mod lift;
 mod packed_decode;
 mod raw_decode_seed;
+pub use decode::{Resync, ResyncSweep, UndecodedRange};
 pub use instruction_reuse::{InstructionRecords, InstructionReuse};
 pub use lift::{attach_inferred_indirect_edges, resolve_indirect_branch_targets};
 pub use packed_decode::PackedDecodedPcodeFunction;
@@ -28,7 +30,7 @@ mod thumb_semantics_tests;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 
-use anyhow::{anyhow, bail, Result};
+use anyhow::{anyhow, bail, Context, Result};
 use fission_core::architecture::BinaryLoadSpec;
 use fission_pcode_ir::{PcodeBasicBlock, PcodeFunction, PcodeOp, PcodeOpcode, Varnode};
 use serde::{Deserialize, Serialize};
@@ -37,6 +39,9 @@ use crate::compiler::{
     compile_frontend_for_entry_spec, discover_all_entry_specs, CompiledFrontend, EntrySpec,
 };
 pub use crate::packed_context::PackedContextOverride;
+pub use constructor_coverage::{
+    all_constructors, ConstructorKey, ConstructorTracer, DirectedSearch, ROOT_TABLE,
+};
 
 static RUNTIME_ARTIFACT_FAILURE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 
@@ -64,7 +69,8 @@ pub use function::{
     build_instruction_cfg_snapshot,
 };
 pub use intrinsics::{
-    build_default_intrinsic_registry, AARCH64_CRC32C_POLY, AARCH64_CRC32_POLY, X86_CRC32_POLY,
+    build_default_intrinsic_registry, is_supervisor_call_userop, AARCH64_CRC32C_POLY,
+    AARCH64_CRC32_POLY, X86_CRC32_POLY,
 };
 pub use registry::{
     CompiledRuntimeRegistry, ExecutionEngineKey, ProcessorDescriptor, RuntimeEntrySelection,
@@ -95,13 +101,28 @@ fn compute_sla_spec_version(bytes: &[u8]) -> String {
 
 /// Which `.sla` a cached [`SlaRuntimeMaps`] was parsed from: its resolved
 /// path -- so a different resource root is a different entry -- and the
-/// file's length and modification time, so a file replaced in place is
-/// parsed again rather than served stale.
-#[derive(Clone, PartialEq, Eq, Hash)]
+/// checked image itself, by identity. The resolver keeps one image per entry
+/// for the process ([`crate::compiler::VerifiedSla`]), and the key holds it,
+/// so the address cannot be reused by another image.
+#[derive(Clone)]
 struct SlaIdentity {
     path: std::path::PathBuf,
-    len: u64,
-    modified: Option<std::time::SystemTime>,
+    image: std::sync::Arc<[u8]>,
+}
+
+impl PartialEq for SlaIdentity {
+    fn eq(&self, other: &Self) -> bool {
+        self.path == other.path && std::sync::Arc::ptr_eq(&self.image, &other.image)
+    }
+}
+
+impl Eq for SlaIdentity {}
+
+impl std::hash::Hash for SlaIdentity {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.path.hash(state);
+        (std::sync::Arc::as_ptr(&self.image) as *const u8 as usize).hash(state);
+    }
 }
 
 /// Parsed `.sla` tables, per file. Parsing one costs a few hundred
@@ -124,24 +145,56 @@ static SLA_RUNTIME_MAP_PARSES: std::sync::atomic::AtomicUsize =
     std::sync::atomic::AtomicUsize::new(0);
 
 fn sla_runtime_maps(load_spec: &BinaryLoadSpec) -> Option<std::sync::Arc<SlaRuntimeMaps>> {
-    sla_runtime_maps_for_language(load_spec.pair.language_id.as_str())
+    sla_runtime_maps_logged(load_spec.pair.language_id.as_str())
 }
 
-fn sla_runtime_maps_for_language(language_id: &str) -> Option<std::sync::Arc<SlaRuntimeMaps>> {
+/// [`sla_runtime_maps_for_language`] for the `Option` APIs: a failure is
+/// logged (once per language and process) rather than silently reported as
+/// "no tables". `None` without a log line means the language has no compiled
+/// form at all.
+fn sla_runtime_maps_logged(language_id: &str) -> Option<std::sync::Arc<SlaRuntimeMaps>> {
+    match sla_runtime_maps_for_language(language_id) {
+        Ok(maps) => maps,
+        Err(e) => {
+            static LOGGED: std::sync::Mutex<BTreeSet<String>> =
+                std::sync::Mutex::new(BTreeSet::new());
+            if LOGGED
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .insert(language_id.to_string())
+            {
+                tracing::error!("no SLEIGH register/userop tables for {language_id}: {e:#}");
+            }
+            None
+        }
+    }
+}
+
+/// The `.sla` tables for `language_id`: `Ok(None)` when no runtime entry
+/// matches the language or the entry has no compiled form, an error when one
+/// should exist but could not be compiled, read or decoded.
+fn sla_runtime_maps_for_language(
+    language_id: &str,
+) -> Result<Option<std::sync::Arc<SlaRuntimeMaps>>> {
     use crate::compiler::{
-        packaged_sla_for_entry_spec, sla::load_construct_templates_from_sla_bytes,
+        packaged_sla_image_for_entry_spec, sla::load_construct_templates_from_sla_bytes,
     };
 
-    let entry = crate::compiler::runtime_entry_specs()
-        .ok()?
+    let entries = crate::compiler::runtime_entry_specs()?;
+    let Some(entry) = entries
         .iter()
-        .find(|e| frontend::entry_matches_language_name(e, language_id))?;
-    let path = packaged_sla_for_entry_spec(&entry.path).ok()??;
-    let metadata = std::fs::metadata(&path).ok()?;
+        .find(|e| frontend::entry_matches_language_name(e, language_id))
+    else {
+        return Ok(None);
+    };
+    let Some(sla) = packaged_sla_image_for_entry_spec(&entry.path)
+        .with_context(|| format!("resolve the .sla of {}", entry.path.display()))?
+    else {
+        return Ok(None);
+    };
     let identity = SlaIdentity {
-        path,
-        len: metadata.len(),
-        modified: metadata.modified().ok(),
+        path: sla.path.clone(),
+        image: sla.image.clone(),
     };
 
     let cache = SLA_RUNTIME_MAPS.get_or_init(Default::default);
@@ -150,14 +203,14 @@ fn sla_runtime_maps_for_language(language_id: &str) -> Option<std::sync::Arc<Sla
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .get(&identity)
     {
-        return Some(maps.clone());
+        return Ok(Some(maps.clone()));
     }
 
-    // One read feeds both the version fingerprint and the table decode.
-    let sla_bytes = std::fs::read(&identity.path).ok()?;
-    let spec_version = compute_sla_spec_version(&sla_bytes);
-    let library = load_construct_templates_from_sla_bytes(&identity.path, &sla_bytes).ok()?;
-    drop(sla_bytes);
+    // The checked bytes feed both the version fingerprint and the table
+    // decode; the cached file is not read again.
+    let spec_version = compute_sla_spec_version(&sla.image);
+    let library = load_construct_templates_from_sla_bytes(&sla.path, &sla.image)
+        .with_context(|| format!("decode {}", sla.path.display()))?;
     #[cfg(test)]
     SLA_RUNTIME_MAP_PARSES.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     let maps = std::sync::Arc::new(SlaRuntimeMaps {
@@ -174,27 +227,52 @@ fn sla_runtime_maps_for_language(language_id: &str) -> Option<std::sync::Arc<Sla
         userops: library.userops,
         spec_version,
     });
-    Some(
+    Ok(Some(
         cache
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .entry(identity)
             .or_insert(maps)
             .clone(),
-    )
+    ))
 }
 
 /// Extract the register name → (offset, size) map for the given `BinaryLoadSpec`.
 ///
-/// Reads the checked-in packaged `.sla` file (Ghidra's canonical `ELEM_VARNODE_SYM` table)
-/// from `utils/sleigh-specs/compiled/` and converts it into the flat register map.
+/// Reads the language's `.sla` (Ghidra's canonical `ELEM_VARNODE_SYM` table, compiled from
+/// the spec source; see `packaged_sla_for_entry_spec`) and converts it into the flat register map.
 /// The parse is cached per `.sla` file for the life of the process.
 ///
-/// Returns `None` if the SLA file is unavailable or the library cannot be decoded.
+/// Returns `None` when the language has no compiled form, and also, after
+/// logging the error, when its `.sla` could not be compiled, read or decoded;
+/// [`try_register_map_for_load_spec`] keeps the two apart.
 pub fn register_map_for_load_spec(
     load_spec: &BinaryLoadSpec,
 ) -> Option<std::collections::HashMap<String, (u64, u64, u32)>> {
     Some(sla_runtime_maps(load_spec)?.registers.clone())
+}
+
+/// [`register_map_for_load_spec`] for callers that need the table: `Ok(None)`
+/// only when the language has no compiled form, an error when its `.sla`
+/// could not be compiled, read or decoded.
+pub fn try_register_map_for_load_spec(
+    load_spec: &BinaryLoadSpec,
+) -> Result<Option<std::collections::HashMap<String, (u64, u64, u32)>>> {
+    Ok(
+        sla_runtime_maps_for_language(load_spec.pair.language_id.as_str())?
+            .map(|maps| maps.registers.clone()),
+    )
+}
+
+/// [`userop_map_for_load_spec`] for callers that need the table, with the
+/// same `Ok(None)` / error split as [`try_register_map_for_load_spec`].
+pub fn try_userop_map_for_load_spec(
+    load_spec: &BinaryLoadSpec,
+) -> Result<Option<std::collections::BTreeMap<u32, String>>> {
+    Ok(
+        sla_runtime_maps_for_language(load_spec.pair.language_id.as_str())?
+            .map(|maps| maps.userops.clone()),
+    )
 }
 
 /// Extract the Sleigh USEROP id → name table for the given `BinaryLoadSpec`.
@@ -229,7 +307,7 @@ pub fn intrinsic_registry_for_language(
     language_id: &str,
     backend: &fission_pcode_ir::BackendIntrinsicCapabilities,
 ) -> Option<fission_pcode_ir::IntrinsicRegistry> {
-    let maps = sla_runtime_maps_for_language(language_id)?;
+    let maps = sla_runtime_maps_logged(language_id)?;
     let scope = fission_pcode_ir::IntrinsicScope::new(language_id, maps.spec_version.as_str());
     Some(build_default_intrinsic_registry(
         scope,
@@ -513,6 +591,122 @@ impl DecodeContract {
 pub fn is_terminal_control_flow(opcode: PcodeOpcode) -> bool {
     DecodeContract::strict_function(DEFAULT_FUNCTION_INSTRUCTION_LIMIT)
         .is_terminal_control_flow(opcode)
+}
+
+#[cfg(test)]
+mod table_failure_tests {
+    use super::*;
+    use crate::compiler::discovery::EnvVarGuard;
+
+    /// A spec root holding only the 6502 sources, copied from the checkout,
+    /// as the process's spec root, with a scratch cache. nextest runs each
+    /// test in its own process.
+    fn scratch_6502_root() -> (Scratch6502, std::path::PathBuf) {
+        let scratch = fission_util::tempdir::tempdir().unwrap();
+        let checkout = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("specs");
+        let copy = scratch.path().join("specs");
+        let languages = copy.join("languages/6502");
+        std::fs::create_dir_all(&languages).unwrap();
+        for file in std::fs::read_dir(checkout.join("languages/6502")).unwrap() {
+            let file = file.unwrap();
+            std::fs::copy(file.path(), languages.join(file.file_name())).unwrap();
+        }
+        std::fs::copy(
+            checkout.join("ghidra_language_manifest.json"),
+            copy.join("ghidra_language_manifest.json"),
+        )
+        .unwrap();
+        let guards = [
+            EnvVarGuard::set("FISSION_SLEIGH_SPEC_DIR", &copy),
+            EnvVarGuard::set("FISSION_SLEIGH_CACHE_DIR", scratch.path().join("cache")),
+        ];
+        (Scratch6502 { guards, scratch }, languages)
+    }
+
+    /// The scratch tree and the environment pointing at it; dropping it puts
+    /// the environment back (guards first) and removes the tree.
+    struct Scratch6502 {
+        #[allow(dead_code)]
+        guards: [EnvVarGuard; 2],
+        #[allow(dead_code)]
+        scratch: fission_util::tempdir::TempDir,
+    }
+
+    /// What is parsed is the image that was checked: replacing the cached
+    /// file after the check (a damaged cache, another process, an attacker
+    /// with a window) changes nothing, because no consumer reads the file
+    /// again. The replacement is a valid image of another language (65C02),
+    /// so a consumer that re-read the file would parse it without error.
+    #[test]
+    fn a_cached_sla_replaced_after_its_check_is_not_what_gets_parsed() {
+        let (_scratch, languages) = scratch_6502_root();
+        let spec = languages.join("6502.slaspec");
+        let checked = crate::compiler::require_packaged_sla_image_for_entry_spec(&spec).unwrap();
+        let other = crate::compiler::require_packaged_sla_image_for_entry_spec(
+            &languages.join("65c02.slaspec"),
+        )
+        .unwrap();
+        assert_ne!(checked.image, other.image);
+        std::fs::write(&checked.path, &*other.image).unwrap();
+
+        // The compiler's frontend.
+        let frontend = crate::compiler::compile_frontend_for_entry_spec(&spec).unwrap();
+        let expected = crate::compiler::compile_frontend_for_entry_spec_from_source(&spec).unwrap();
+        assert!(
+            frontend == expected,
+            "the frontend was built from the replaced file"
+        );
+
+        // The runtime's frontend sources.
+        let sources = crate::compiler::frontend_sources(&spec).unwrap();
+        assert!(
+            sources.sla().unwrap().1 == &checked.image[..],
+            "the frontend sources hold the replaced file"
+        );
+
+        // The runtime's register and userop tables.
+        let maps = sla_runtime_maps_for_language("6502:LE:16:default")
+            .unwrap()
+            .expect("6502 tables");
+        assert_eq!(
+            maps.spec_version,
+            compute_sla_spec_version(&checked.image),
+            "the runtime tables were parsed from the replaced file"
+        );
+    }
+
+    /// A `.sla` that should exist but cannot be produced is an error for the
+    /// table APIs that need it (and logged, then `None`, for the `Option`
+    /// ones), never a silent "no tables". Negative control: a language of
+    /// the same tree whose source is intact gets its table.
+    ///
+    /// Points the process's spec root at a copy of the 6502 sources in which
+    /// 6502.slaspec is edited, so it no longer compiles to the digest compiled
+    /// into the binary. nextest runs each test in its own process.
+    #[test]
+    fn a_sla_that_cannot_be_produced_is_an_error_not_missing_tables() {
+        let (_scratch, languages) = scratch_6502_root();
+
+        // Negative control first: with the source intact, 65C02 (which
+        // includes 6502.slaspec) resolves and has a table.
+        let intact = BinaryLoadSpec::new("ELF", 0, "65C02:LE:16:default", "gcc", "unit-test");
+        let registers = try_register_map_for_load_spec(&intact)
+            .expect("65c02 resolves")
+            .expect("65c02 has a table");
+        assert!(!registers.is_empty());
+
+        let slaspec = languages.join("6502.slaspec");
+        let mut text = std::fs::read_to_string(&slaspec).unwrap();
+        text.push_str("\ndefine pcodeop fission_test_only_edit;\n");
+        std::fs::write(&slaspec, text).unwrap();
+        let broken = BinaryLoadSpec::new("ELF", 0, "6502:LE:16:default", "gcc", "unit-test");
+        let err = try_register_map_for_load_spec(&broken).expect_err("a broken .sla is an error");
+        std::env::remove_var("FISSION_SLEIGH_SPEC_DIR");
+        std::env::remove_var("FISSION_SLEIGH_CACHE_DIR");
+        assert!(format!("{err:#}").contains("pins 6502/6502"), "{err:#}");
+        assert!(try_userop_map_for_load_spec(&broken).is_err());
+        assert!(register_map_for_load_spec(&broken).is_none());
+    }
 }
 
 #[cfg(test)]

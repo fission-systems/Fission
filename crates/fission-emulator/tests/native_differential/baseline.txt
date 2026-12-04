@@ -20,6 +20,10 @@
 # Where even the curated case hits it too rarely for the pull-request count
 # (a one-ulp fused-rounding difference), the reason says `@nightly`: smaller
 # runs then do not call the entry stale; the nightly run still does.
+# A divergence a constructor-directed case finds (directed.rs) says
+# `@directed`: a run with FISSION_NATIVE_DIFF_DIRECTED_STATES=0 does not call
+# it stale. Such rows name the fields the directed case differs in, so a
+# different defect in the same instruction is still new.
 # Where host CPUs themselves disagree (one runner reproduces it and another
 # does not, on the same tree), the reason says `@host`: no run calls it stale.
 
@@ -32,6 +36,19 @@ x86_64 * ~nan #1055 NaN payload / operand order @host
 # Host: f3 41 90 is xchg r8d, eax (90+rd with REX.B, SDM) and Fission decodes it so;
 # a host CPU that runs it as PAUSE leaves RAX and R8 alone.
 x86_64 XCHG RAX,R8 #1059 f3 41 90 executed as PAUSE on some hosts @host
+# Found by the constructor-directed cases (directed.rs); every run has them.
+# VEX was skipped wholesale before them, so the VEX rows below are first
+# comparisons, not regressions.
+x86_64 LEA RSI #1806 0x67 RIP-relative operand taken as absolute disp32 @directed
+x86_64 PSRAD XMM0 #1808 count truncated to bits 31:0 @directed
+x86_64 VADDSD XMM9 #1807 VEX scalar result drops SRC1[127:64] @directed
+x86_64 VSUBSD XMM3 #1807 VEX scalar result drops SRC1[127:64] @directed
+x86_64 VMULSS XMM14 #1807 VEX scalar result drops SRC1[127:32] @directed
+x86_64 VSQRTSS XMM12 #1807 root of SRC1 instead of SRC2 @directed
+x86_64 VSQRTSD XMM1 #1807 root of SRC1 instead of SRC2 @directed
+x86_64 VCVTTPD2DQ XMM2 #1396 no integer indefinite @directed
+x86_64 VFNMSUB213PS XMM0 #1809 not fused @directed
+x86_64 VFNMSUB231SS XMM5 #1809 not fused: sign of an exact zero @directed
 
 # ── AArch64 ─────────────────────────────────────────────────────────────────
 # Spec: fused multiply-adds round twice (p-code has no fused operation, so the
@@ -48,3 +65,25 @@ aarch64 FMLS * #1072 not fused @nightly
 aarch64 ADDG ~mtetag #1474 allocation tag not modelled @host
 aarch64 SUBG ~mtetag #1474 allocation tag not modelled @host
 aarch64 LDG ~mtetag #1474 allocation tag not modelled @host
+aarch64 IRG ~mtetag #1474 random allocation tag not modelled @host @directed
+# MTE runs only where the CPU has it (the arm runner; the M4 Pro SIGILLs).
+aarch64 GMI x5 #1817 address-tag bit dropped @host @directed
+# Found by the constructor-directed cases (directed.rs); every run has them.
+# 64-bit (8B) vector forms: MOVI writes one byte instead of the replicated
+# immediate; BIF/BIT/BSL leave bits 127:64 instead of clearing them.
+aarch64 MOVI q19,q2 #1793 8B immediate not replicated @directed
+aarch64 BIF q26 #1793 8B form keeps bits 127:64 @directed
+aarch64 BIT q9 #1793 8B form keeps bits 127:64 @directed
+aarch64 BSL q24 #1793 8B form keeps bits 127:64 @directed
+aarch64 MSR CY,NG,OV,ZR #1794 MSR NZCV writes a pseudo register, not the flags @directed
+aarch64 XPACI x15 #1795 PAC field not stripped @directed
+aarch64 XPACLRI x30 #1795 PAC field not stripped @directed
+aarch64 BFCVT q26~fp16 #1796 IEEE half instead of BFloat16 @directed
+aarch64 BFCVTN q6 #1796 IEEE half instead of BFloat16 @directed
+aarch64 BFCVTN2 q25 #1796 IEEE half instead of BFloat16 @directed
+aarch64 FCVTXN q20,q3 #1797 round to nearest instead of to odd @directed
+aarch64 FCVTXN2 q15 #1797 round to nearest instead of to odd @directed
+aarch64 FJCVTZS CY,NG,OV,ZR #1798 NZCV not written, no modulo/NaN handling @directed
+aarch64 FMOV q19~fp16,q21~fp16,q7~fp16,x13~fp16,x15~fp16 #1799 half-precision immediate and GPR<->Hn moves convert @directed
+aarch64 SABD q2 #1800 .4S lane 2 computed from the wrong bits @directed
+aarch64 UCVTF q0,q17,q25~fp16,q3,q4 #1800 64-bit unsigned source converted as signed @directed

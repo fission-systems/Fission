@@ -1,0 +1,160 @@
+// Smoke test of the fission-wasm module under node's WASI, with no
+// directory preopened: every resource comes from inside the module.
+//
+//   node crates/fission-wasm/tests/node/smoke.mjs <fission_wasm.wasm> <fixture.elf>
+//
+// Runs the sequence `tests/contract.rs` runs natively: load, info, list,
+// disasm, decomp, verify, then an emulator session that calls sum_bytes(buf, 5)
+// with a breakpoint, a single step, a reverse step and register/memory
+// reads. Also logs every filesystem call the module makes: none may reach
+// for a resource or a cache (those are compiled in or kept in memory), and
+// none may write.
+import { mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { WASI } from "node:wasi";
+import assert from "node:assert/strict";
+
+const [wasmPath, fixturePath] = process.argv.slice(2);
+if (!wasmPath || !fixturePath) {
+  console.error("usage: smoke.mjs <fission_wasm.wasm> <fixture.elf>");
+  process.exit(2);
+}
+
+// An empty directory preopened as "/": with nothing preopened, wasi-libc
+// fails a path lookup without asking the host, so a stray read would go
+// unseen. With a root to resolve against, every lookup reaches the host,
+// is logged here with its path, and finds nothing.
+const emptyRoot = mkdtempSync(join(tmpdir(), "fission-wasm-root-"));
+const wasi = new WASI({
+  version: "preview1",
+  args: ["fission-wasm"],
+  env: {},
+  preopens: { "/": emptyRoot },
+});
+const fsCalls = [];
+let memoryView = () => new Uint8Array();
+const imports = wasi.getImportObject();
+const preview1 = imports.wasi_snapshot_preview1;
+// Where each path_* import takes its path: (pointer, length) argument index.
+const pathArgument = { path_open: 2, path_filestat_get: 2, path_filestat_set_times: 2, path_link: 2 };
+for (const name of Object.keys(preview1)) {
+  if (name.startsWith("path_") || name === "fd_readdir") {
+    const inner = preview1[name];
+    preview1[name] = (...args) => {
+      const at = pathArgument[name] ?? 1;
+      const path = name === "fd_readdir"
+        ? `<fd ${args[0]}>`
+        : new TextDecoder().decode(memoryView().slice(args[at], args[at] + args[at + 1]));
+      fsCalls.push(`${name} ${path}`);
+      return inner(...args);
+    };
+  }
+}
+
+const module = await WebAssembly.compile(readFileSync(wasmPath));
+const instance = await WebAssembly.instantiate(module, imports);
+wasi.initialize(instance);
+const x = instance.exports;
+memoryView = () => new Uint8Array(x.memory.buffer);
+
+const encoder = new TextEncoder();
+const decoder = new TextDecoder();
+
+function put(bytes) {
+  const ptr = x.fission_alloc(bytes.length);
+  new Uint8Array(x.memory.buffer, ptr, bytes.length).set(bytes);
+  return ptr;
+}
+
+function call(request, data = new Uint8Array()) {
+  const req = encoder.encode(JSON.stringify(request));
+  const reqPtr = put(req);
+  const dataPtr = data.length ? put(data) : 0;
+  const started = performance.now();
+  const status = x.fission_call(reqPtr, req.length, dataPtr, data.length);
+  const ms = performance.now() - started;
+  x.fission_free(reqPtr, req.length);
+  if (data.length) x.fission_free(dataPtr, data.length);
+  const out = new Uint8Array(x.memory.buffer, x.fission_response_ptr(), x.fission_response_len());
+  const response = JSON.parse(decoder.decode(out));
+  console.log(`${request.op.padEnd(18)} ${String(Math.round(ms)).padStart(6)} ms  ${response.status}`);
+  assert.equal(status, response.status === "ok" ? 0 : 1);
+  assert.equal(response.status, "ok", `${JSON.stringify(request)} -> ${JSON.stringify(response)}`);
+  return response;
+}
+
+const SUM_BYTES = "0x201470";
+const AFTER_ZERO_TEST = "0x201475";
+const START = "0x201690";
+const BUFFER = "0x7fffffffec00";
+
+const info = call({ op: "load", name: "fixture.elf" }, new Uint8Array(readFileSync(fixturePath)));
+assert.equal(info.result.arch, "x86_64");
+
+const list = call({ op: "list" });
+assert.ok(list.result.some((f) => f.name === "sum_bytes" && f.address === SUM_BYTES));
+
+const disasm = call({ op: "disasm", address: SUM_BYTES, count: 3 });
+assert.equal(disasm.result.length, 3);
+assert.equal(disasm.result[2].address, AFTER_ZERO_TEST);
+
+const decomp = call({ op: "decomp", address: SUM_BYTES });
+assert.equal(decomp.result[0].name, "sum_bytes");
+assert.ok(decomp.result[0].code.includes("sum_bytes"));
+
+// `verify --addr --json` with the command's defaults (every tier, 256
+// ground-truth runs), as the try page asks for it. The numbers are what the
+// native `fission_cli verify` prints for this function: a 32-bit module that
+// counted differently would show here.
+const verified = call({ op: "verify", address: SUM_BYTES });
+const groundTruth = verified.result.tiers.ground_truth;
+assert.equal(groundTruth.denominators.planned_runs, 256);
+assert.equal(groundTruth.category, "equivalent");
+assert.equal(groundTruth.checked, 253);
+console.log(`verify ground_truth: ${groundTruth.detail}; symbolic: ${verified.result.symbolic}`);
+
+const created = call({ op: "emu.create" });
+assert.equal(created.events[0].event, "process_created");
+
+const rsp = BigInt(call({ op: "emu.read_regs" }).result.registers.rsp) - 8n;
+call({ op: "emu.write_mem", address: BUFFER, bytes: "01 02 03 04 05" });
+call({ op: "emu.write_mem", address: "0x" + rsp.toString(16), bytes: "9016200000000000" });
+for (const [name, value] of [["RSP", "0x" + rsp.toString(16)], ["RDI", BUFFER], ["RSI", 5], ["RIP", SUM_BYTES]]) {
+  call({ op: "emu.set_reg", name, value });
+}
+
+call({ op: "emu.set_breakpoint", address: AFTER_ZERO_TEST });
+const hit = call({ op: "emu.continue" });
+assert.equal(hit.result.pc, AFTER_ZERO_TEST);
+assert.equal(hit.events[0].event, "breakpoint_hit");
+const step = call({ op: "emu.step" });
+assert.equal(step.result.pc, "0x201477");
+const back = call({ op: "emu.reverse_step" });
+assert.equal(back.result.pc, AFTER_ZERO_TEST);
+assert.equal(back.result.step, hit.result.step);
+assert.equal(call({ op: "emu.read_mem", address: BUFFER, size: 5 }).result.bytes, "0102030405");
+assert.equal(call({ op: "emu.run_until", address: START }).result.pc, START);
+assert.equal(call({ op: "emu.read_regs" }).result.registers.rax, "0xf");
+// `_start` never exits: a bounded continue stops on its budget, as the try page's does.
+const bounded = call({ op: "emu.continue", budget: 1000 });
+assert.equal(bounded.result.stop, "instruction-budget");
+
+if (process.env.FISSION_WASM_LOG_FS) {
+  for (const line of fsCalls) console.log(`fs: ${line}`);
+}
+assert.deepEqual(readdirSync(emptyRoot), [], "the module wrote into the preopened root");
+rmSync(emptyRoot, { recursive: true });
+// Everything the run needs is in the module: a lookup of a SLEIGH spec, a
+// Ghidra data file or a cache on the host is a reader that still goes to
+// disk. What remains are probes for optional files that override built-in
+// data (a config file, an analysis sidecar, a workspace root, signature
+// directories); they miss and fall back, as they do on a machine without them.
+const resourceLookup = /sleigh|ghidra-data|\.(sla|ldefs|opinion|pspec|cspec|sinc|slaspec)\b|cache|FunctionsThatDoNotReturn|\.hints\b/i;
+const resourceCalls = fsCalls.filter((line) => resourceLookup.test(line));
+assert.deepEqual(resourceCalls, [], `resources read from the host:\n${resourceCalls.join("\n")}`);
+const writes = fsCalls.filter((line) => /^path_(create_directory|rename|unlink_file|remove_directory|symlink|link)/.test(line));
+assert.deepEqual(writes, [], `the module wrote to the host:\n${writes.join("\n")}`);
+console.log(`optional-file probes that missed: ${fsCalls.length} (FISSION_WASM_LOG_FS=1 lists them)`);
+const memory = x.memory.buffer.byteLength;
+console.log(`ok: all ops answered, rax=0xf, no resource or cache read from the host, linear memory ${memory} bytes`);

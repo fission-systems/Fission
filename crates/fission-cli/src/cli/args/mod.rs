@@ -60,6 +60,10 @@ pub enum ParsedInvocation {
         json: bool,
         verbose: bool,
     },
+    /// Licences and notices of Fission and of the data compiled into it
+    ResourcesNotices {
+        json: bool,
+    },
     Debug(DebugArgs),
     /// The analysis database: names, notes and breakpoints that survive runs
     Db(DbArgs),
@@ -71,6 +75,8 @@ pub enum ParsedInvocation {
     Schema(SchemaArgs),
     /// The agent usage guide for this CLI
     Skill,
+    /// A Model Context Protocol server on stdio
+    Mcp,
     /// The SLEIGH language IDs this build can lift
     Languages(LanguagesArgs),
     /// Call one function in the emulator with chosen arguments
@@ -467,6 +473,15 @@ struct CliArgs {
     #[arg(long = "signature-path", global = true, value_name = "DIR")]
     signature_path: Vec<PathBuf>,
 
+    /// Directory searched for the DLLs a PE imports from, after the image's own
+    /// directory and in the order given. A PE that imports by ordinal
+    /// (`ISGDI32.DLL!ISGDI32.DLL:Ordinal_102`) carries no name for the import;
+    /// the DLL's export table does, and a name found there is recorded with the
+    /// file it came from. File names match case-insensitively. Repeatable. A
+    /// directory that does not exist is an error, not a silent no-op.
+    #[arg(long = "library-path", global = true, value_name = "DIR")]
+    library_path: Vec<PathBuf>,
+
     /// Force a specific SLEIGH language ID (`processor:endian:size:variant`,
     /// e.g. `PIC:LE:16:default`) instead of auto-detecting one from the
     /// binary's container format. Every language Fission's own lifter can
@@ -654,6 +669,12 @@ Exit codes under `--contract v1`: 0 ok, 1 failed, 2 usage, 3 input, 4 partial (o
         long_about = "Print the usage guide an AI agent should read before driving this CLI: the --contract v1 envelope, exit codes, the command sequence, and the traps measured on this build.\n\nThe text is compiled into the binary, so it always matches the version you are running."
     )]
     Skill,
+    /// Serve a few commands to AI agents as a Model Context Protocol server on stdio
+    #[command(
+        long_about = "Run a Model Context Protocol (MCP) server on stdin/stdout for AI agents (Claude Code, Codex, Cursor and other MCP clients).\n\nIt offers five tools: info, list_functions, decompile, xrefs and verify. Each tool call runs `fission_cli --contract v1 <command> ... --json` as a child process and returns that envelope as the result, so a tool answers exactly what the command answers. The decompile result leaves out the per-item `preview_build_stats` and `preview_hint_stats` telemetry objects.\n\nGlobal flags given here (`--resource-root`, `--no-db`, `--db`, ...) are passed to every call. Every other command is still available from the command line; `fission_cli skill` is the guide to all of them.",
+        after_help = "Examples:\n  claude mcp add fission -- fission_cli mcp\n  codex mcp add fission -- fission_cli mcp\n  fission_cli --resource-root /opt/fission/share/fission mcp"
+    )]
+    Mcp,
 }
 
 // ── Verify subcommand types ────────────────────────────────────────────────
@@ -1500,7 +1521,7 @@ struct LeadsArgs {
 
 #[derive(Args, Debug)]
 #[command(
-    long_about = "Identify functions against bundled Ghidra FID (Function ID) signature databases (`utils/signatures/fid/*.fidbf`).\n\nHashes each function's decoded instructions the same way Ghidra's FID service does (see MessageDigestFidHasher) and looks the hash up. x86-64 only; the specific-hash bonus isn't supported yet, so short functions rarely clear the acceptance threshold on full hash alone -- that's a missed identification, not a wrong one.",
+    long_about = "Identify functions against Ghidra FID (Function ID) signature databases. Install the default packs with scripts/install-resources.sh or use --signature-path to add your own databases.\n\nHashes each function's decoded instructions the same way Ghidra's FID service does (see MessageDigestFidHasher) and looks the hash up. x86-64 only; the specific-hash bonus isn't supported yet, so short functions rarely clear the acceptance threshold on full hash alone -- that's a missed identification, not a wrong one.",
     after_help = "Examples:\n  fission_cli identify app.exe\n  fission_cli identify app.exe --json\n  fission_cli identify app.exe --function 0x140001000"
 )]
 struct IdentifyArgs {
@@ -1604,8 +1625,8 @@ struct SimilarArgs {
 
 #[derive(Args, Debug)]
 #[command(
-    long_about = "Inspect bundled runtime resources (signatures, type corpora, detectors).\n\nUse `resources status` to see candidate bundle roots and paths resolved via `PATHS`.",
-    after_help = "Examples:\n  fission_cli resources status\n  fission_cli resources status --json\n  fission_cli --resource-root /opt/fission-data resources status --json"
+    long_about = "Inspect bundled runtime resources (signatures, type corpora, detectors).\n\nUse `resources status` to see candidate bundle roots and paths resolved via `PATHS`, and `resources notices` for the licences and notices of Fission and of the third-party data compiled into it.",
+    after_help = "Examples:\n  fission_cli resources status\n  fission_cli resources status --json\n  fission_cli --resource-root /opt/fission-data resources status --json\n  fission_cli resources notices"
 )]
 struct ResourcesArgs {
     #[command(subcommand)]
@@ -1616,6 +1637,15 @@ struct ResourcesArgs {
 enum ResourcesCommand {
     /// Show candidate bundle roots and resolved resource paths
     Status(ResourcesStatusArgs),
+    /// Print the licences and notices of Fission and of the third-party data compiled into it
+    Notices(ResourcesNoticesArgs),
+}
+
+#[derive(Args, Debug)]
+struct ResourcesNoticesArgs {
+    /// Output in JSON format
+    #[arg(short, long)]
+    json: bool,
 }
 
 #[derive(Args, Debug)]
@@ -1716,6 +1746,7 @@ pub(crate) const CANONICAL_SUBCOMMANDS: &[&str] = &[
     "db",
     "schema",
     "skill",
+    "mcp",
     "languages",
     "call",
     "quotient",
@@ -1777,6 +1808,7 @@ where
 /// Which global flags the command line carried.
 #[derive(Default)]
 struct GlobalFlagUse {
+    library_path: bool,
     language: bool,
     arch: bool,
     member: bool,
@@ -1802,7 +1834,9 @@ fn finish_canonical(cli: CliArgs) -> (ParsedInvocation, Vec<String>) {
     // just the one-shot ones, so it is set process-wide here.
     let no_unpack = cli.no_unpack;
     crate::cli::unpack::set_no_unpack(no_unpack);
+    let library_paths = cli.library_path.clone();
     let used = GlobalFlagUse {
+        library_path: !library_paths.is_empty(),
         language: language_override.is_some(),
         arch: arch.is_some(),
         member: member.is_some(),
@@ -1815,6 +1849,7 @@ fn finish_canonical(cli: CliArgs) -> (ParsedInvocation, Vec<String>) {
     let invocation = match invocation {
         ParsedInvocation::OneShot(mut parsed) => {
             parsed.args.language_override = language_override;
+            parsed.args.library_paths = library_paths;
             parsed.args.arch = arch;
             parsed.args.member = member;
             parsed.args.raw_base = raw_base;
@@ -1883,9 +1918,12 @@ fn ignored_flag_warnings(invocation: &ParsedInvocation, used: &GlobalFlagUse) ->
         ParsedInvocation::Sandbox(_) => ("sandbox", "sandbox"),
         ParsedInvocation::Verify(_) => ("verify", "verify"),
         ParsedInvocation::Db(_) => ("db", "db"),
-        ParsedInvocation::ResourcesStatus { .. } => ("resources", "resources"),
+        ParsedInvocation::ResourcesStatus { .. } | ParsedInvocation::ResourcesNotices { .. } => {
+            ("resources", "resources")
+        }
         ParsedInvocation::Schema(_) => ("schema", "schema"),
         ParsedInvocation::Skill => ("skill", "skill"),
+        ParsedInvocation::Mcp => ("mcp", "mcp"),
         ParsedInvocation::Languages(_) => ("languages", "languages"),
         ParsedInvocation::Call(_) => ("call", "call"),
         ParsedInvocation::Quotient(_) => ("quotient", "quotient"),
@@ -1900,6 +1938,7 @@ fn ignored_flag_warnings(invocation: &ParsedInvocation, used: &GlobalFlagUse) ->
     };
     let given = |flag: &str| match flag {
         "--language" => used.language,
+        "--library-path" => used.library_path,
         "--arch" => used.arch,
         "--member" => used.member,
         "--db" => used.db,
@@ -1998,6 +2037,7 @@ fn normalize_canonical(cli: CliArgs) -> ParsedInvocation {
                 json: s.common.json,
                 verbose: s.common.verbose,
             },
+            ResourcesCommand::Notices(n) => ParsedInvocation::ResourcesNotices { json: n.json },
         },
         cmd => {
             let args = match cmd {
@@ -2280,6 +2320,7 @@ fn normalize_canonical(cli: CliArgs) -> ParsedInvocation {
                 CliCommand::Verify(verify) => return ParsedInvocation::Verify(verify),
                 CliCommand::Schema(schema) => return ParsedInvocation::Schema(schema),
                 CliCommand::Skill => return ParsedInvocation::Skill,
+                CliCommand::Mcp => return ParsedInvocation::Mcp,
                 CliCommand::Languages(languages) => {
                     return ParsedInvocation::Languages(languages);
                 }
@@ -2338,7 +2379,8 @@ mod tests {
         match parse_oneshot_args_from(args.iter().copied()) {
             ParsedInvocation::OneShot(p) => p,
             ParsedInvocation::Script(_) => panic!("expected one-shot canonical parse"),
-            ParsedInvocation::ResourcesStatus { .. } => {
+            ParsedInvocation::ResourcesStatus { .. }
+            | ParsedInvocation::ResourcesNotices { .. } => {
                 panic!("expected one-shot canonical parse")
             }
             ParsedInvocation::Debug(_) => panic!("expected one-shot canonical parse"),
@@ -2347,6 +2389,7 @@ mod tests {
             ParsedInvocation::Verify(_) => panic!("expected one-shot canonical parse"),
             ParsedInvocation::Schema(_) => panic!("expected one-shot canonical parse"),
             ParsedInvocation::Skill => panic!("expected one-shot canonical parse"),
+            ParsedInvocation::Mcp => panic!("expected one-shot canonical parse"),
             ParsedInvocation::Languages(_) => panic!("expected one-shot canonical parse"),
             ParsedInvocation::Call(_) => panic!("expected one-shot canonical parse"),
             ParsedInvocation::Api(_) => panic!("expected one-shot canonical parse"),
@@ -2361,7 +2404,8 @@ mod tests {
         match parse_oneshot_args_from(args.iter().copied()) {
             ParsedInvocation::OneShot(p) => p,
             ParsedInvocation::Script(_) => panic!("legacy parser cannot emit script"),
-            ParsedInvocation::ResourcesStatus { .. } => {
+            ParsedInvocation::ResourcesStatus { .. }
+            | ParsedInvocation::ResourcesNotices { .. } => {
                 panic!("legacy parser cannot emit resources status")
             }
             ParsedInvocation::Debug(_) => panic!("legacy parser cannot emit debug"),
@@ -2370,6 +2414,7 @@ mod tests {
             ParsedInvocation::Verify(_) => panic!("legacy parser cannot emit verify"),
             ParsedInvocation::Schema(_) => panic!("legacy parser cannot emit schema"),
             ParsedInvocation::Skill => panic!("legacy parser cannot emit skill"),
+            ParsedInvocation::Mcp => panic!("legacy parser cannot emit mcp"),
             ParsedInvocation::Languages(_) => panic!("legacy parser cannot emit languages"),
             ParsedInvocation::Call(_) => panic!("legacy parser cannot emit call"),
             ParsedInvocation::Api(_) => panic!("legacy parser cannot emit api"),
@@ -2643,6 +2688,18 @@ mod tests {
             }
             _ => panic!("expected ResourcesStatus"),
         }
+    }
+
+    #[test]
+    fn canonical_resources_notices_parsing() {
+        assert_eq!(
+            parse_oneshot_args_from(["fission_cli", "resources", "notices", "--json"]),
+            ParsedInvocation::ResourcesNotices { json: true }
+        );
+        assert_eq!(
+            parse_oneshot_args_from(["fission_cli", "resources", "notices"]),
+            ParsedInvocation::ResourcesNotices { json: false }
+        );
     }
 
     #[test]
