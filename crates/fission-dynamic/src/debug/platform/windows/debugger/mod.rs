@@ -156,6 +156,12 @@ pub struct WindowsDebugger {
     pub(crate) hw_breakpoints: std::collections::BTreeMap<u64, u8>,
     /// A step off a breakpoint whose single-step exception has not arrived.
     pub(crate) step_off: Option<StepOffBreakpoint>,
+    /// The other threads suspended while `step_off` runs, resumed when it
+    /// ends; see `step_off_breakpoint`.
+    pub(crate) held_for_step_off: Vec<u32>,
+    /// Threads continued from a breakpoint hit while another thread's step
+    /// off one was running. They are held, and step off in turn.
+    pub(crate) queued_step_offs: std::collections::VecDeque<StepOffBreakpoint>,
     /// Why the target last stopped: the label of the last reported event.
     pub(crate) last_stop: Option<String>,
     #[cfg(test)]
@@ -178,6 +184,8 @@ impl WindowsDebugger {
             last_target_exception: None,
             hw_breakpoints: std::collections::BTreeMap::new(),
             step_off: None,
+            held_for_step_off: Vec::new(),
+            queued_step_offs: std::collections::VecDeque::new(),
             last_stop: None,
             #[cfg(test)]
             test_memory: None,
@@ -451,6 +459,10 @@ impl WindowsDebugger {
             EXIT_PROCESS_DEBUG_EVENT => {
                 let exit_code = unsafe { debug_event.u.ExitProcess.dwExitCode };
                 self.state.status = DebugStatus::Terminated;
+                // The process's threads are gone; their ids may be reused.
+                self.step_off = None;
+                self.held_for_step_off.clear();
+                self.queued_step_offs.clear();
                 (
                     Some(crate::debug::types::DebugEvent::ProcessExited { exit_code }),
                     DBG_CONTINUE,
@@ -458,6 +470,11 @@ impl WindowsDebugger {
             }
             CREATE_THREAD_DEBUG_EVENT => {
                 let info = unsafe { debug_event.u.CreateThread };
+                // A thread started while a step off a breakpoint runs could
+                // reach the lifted breakpoint as well as any other.
+                if self.step_off.is_some() {
+                    self.hold_thread(thread_id);
+                }
                 self.state.threads.insert(
                     thread_id,
                     crate::debug::types::ThreadInfo {
@@ -477,6 +494,9 @@ impl WindowsDebugger {
                 // shared rule, applied below. A step off a breakpoint the
                 // thread never finished must not leave the breakpoint lifted.
                 self.end_step_off(thread_id);
+                self.held_for_step_off.retain(|&held| held != thread_id);
+                self.queued_step_offs
+                    .retain(|step| step.thread_id != thread_id);
                 (
                     Some(crate::debug::types::DebugEvent::ThreadExited { thread_id }),
                     DBG_CONTINUE,
@@ -679,16 +699,31 @@ impl WindowsDebugger {
     /// and put the breakpoint back if it is still set. Every way a step can
     /// end comes here: its single-step exception, an exception the stepped
     /// instruction raised instead, or the thread's exit.
+    ///
+    /// A thread queued behind this step (see `step_off_breakpoint`) starts
+    /// its own now, and the breakpoint stays lifted if it is the same one;
+    /// otherwise the held threads are let go.
     fn end_step_off(&mut self, thread_id: u32) -> Option<StepOffBreakpoint> {
         let step = self.step_off.filter(|step| step.thread_id == thread_id)?;
         self.step_off = None;
-        let still_set = self.state.breakpoints.get(&step.address).is_some_and(|bp| {
-            bp.enabled && bp.kind == crate::debug::types::BreakpointKind::Software
-        });
-        if still_set {
+        let next = self.queued_step_offs.pop_front();
+        if next.map(|next| next.address) != Some(step.address)
+            && self.software_breakpoint_set_at(step.address)
+        {
             let _ = self.write_memory(step.address, &[0xCC]);
         }
+        match next {
+            Some(next) => self.start_queued_step_off(step.thread_id, next),
+            None => self.release_threads_held_for_step_off(),
+        }
         Some(step)
+    }
+
+    /// Whether one of our enabled software breakpoints is set at `address`.
+    pub(crate) fn software_breakpoint_set_at(&self, address: u64) -> bool {
+        self.state.breakpoints.get(&address).is_some_and(|bp| {
+            bp.enabled && bp.kind == crate::debug::types::BreakpointKind::Software
+        })
     }
 
     fn refresh_selected_registers(&mut self) {
@@ -1843,6 +1878,113 @@ fn main() {
                 .any(|event| matches!(event, DebugEvent::SingleStep { .. })),
             "no step was reported: none was asked for"
         );
+    }
+
+    /// Two threads that each call `tick` a fixed number of times, together.
+    /// Its first argument names a file it writes `tick`'s address to before
+    /// it stops at a `DebugBreak`; it exits with the number of calls made.
+    const TWO_THREAD_TICK_TARGET: &str = r#"
+use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+use std::sync::{Arc, Barrier};
+
+const ROUNDS: usize = 100;
+static TICKS: AtomicUsize = AtomicUsize::new(0);
+
+#[link(name = "kernel32")]
+extern "system" {
+    fn DebugBreak();
+}
+
+#[inline(never)]
+fn tick() {
+    TICKS.fetch_add(1, SeqCst);
+}
+
+fn main() {
+    let report = std::env::args().nth(1).unwrap();
+    std::fs::write(&report, format!("{:x}\n", tick as fn() as usize)).unwrap();
+    unsafe { DebugBreak() };
+    let start = Arc::new(Barrier::new(2));
+    let workers: Vec<_> = (0..2)
+        .map(|_| {
+            let start = start.clone();
+            std::thread::spawn(move || {
+                start.wait();
+                for _ in 0..ROUNDS {
+                    tick();
+                }
+            })
+        })
+        .collect();
+    for worker in workers {
+        worker.join().unwrap();
+    }
+    std::process::exit(TICKS.load(SeqCst) as i32);
+}
+"#;
+
+    /// Every call two threads make to a function with a breakpoint on it is
+    /// a hit. The step off a hit ran every thread with the breakpoint
+    /// lifted, so the other thread called through it unseen; and a hit
+    /// reported while that step ran replaced it, so the step's end was
+    /// reported as a step nobody asked for.
+    #[test]
+    fn windows_native_backend_a_breakpoint_two_threads_run_through_is_hit_by_every_call() {
+        let dir = std::env::temp_dir().join(format!("fission-win-ticks-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let source = dir.join("ticks.rs");
+        std::fs::write(&source, TWO_THREAD_TICK_TARGET).unwrap();
+        let binary = dir.join("ticks.exe");
+        let status = std::process::Command::new("rustc")
+            .arg("-O")
+            .arg("-o")
+            .arg(&binary)
+            .arg(&source)
+            .status()
+            .expect("rustc builds the test target");
+        assert!(status.success(), "the two-thread target must compile");
+        let report = dir.join("tick-address.txt");
+        let _ = std::fs::remove_file(&report);
+
+        let mut debugger: Box<dyn ExecutionBackend> = Box::new(WindowsDebugger::new());
+        let result = (|| -> FissionResult<(Vec<DebugEvent>, u32, u64)> {
+            debugger.launch(
+                binary.to_str().unwrap(),
+                &[report.to_str().unwrap().to_string()],
+            )?;
+            let mut tick_at = None;
+            let (events, exit_code) = run_to_exit(debugger.as_mut(), |debugger, event| {
+                if tick_at.is_none() && matches!(event, DebugEvent::BreakpointHit { .. }) {
+                    if let Ok(text) = std::fs::read_to_string(&report) {
+                        let address = u64::from_str_radix(text.trim(), 16)
+                            .map_err(|e| FissionError::debug(format!("bad address: {e}")))?;
+                        debugger.set_sw_breakpoint(address)?;
+                        tick_at = Some(address);
+                    }
+                }
+                Ok(())
+            })?;
+            let tick_at =
+                tick_at.ok_or_else(|| FissionError::debug("the target never reported"))?;
+            Ok((events, exit_code, tick_at))
+        })();
+        if result.is_err() {
+            let _ = debugger.terminate();
+        }
+        let (events, exit_code, tick_at) = result.expect("the target runs to its end");
+        let hits = events
+            .iter()
+            .filter(|event| {
+                matches!(event, DebugEvent::BreakpointHit { address, .. } if *address == tick_at)
+            })
+            .count();
+        let steps = events
+            .iter()
+            .filter(|event| matches!(event, DebugEvent::SingleStep { .. }))
+            .count();
+        assert_eq!(exit_code, 200, "both threads made all their calls");
+        assert_eq!(hits, 200, "every call is a hit");
+        assert_eq!(steps, 0, "no step was reported: none was asked for");
     }
 
     /// Raises a continuable exception no handler takes, then exits with 7.

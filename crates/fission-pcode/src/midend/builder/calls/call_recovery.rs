@@ -1827,9 +1827,13 @@ impl<'a> PreviewBuilder<'a> {
         // exact arity: `open(const char *, int, ...)` reads `rdi` and `esi` at
         // every call, whatever follows in the variadic tail.
         let summary = self.type_context?.call_prototype_summaries.get(&target)?;
+        // So are the slots a callee is proven to consume even when its exact
+        // count is not known (its body hands further registers to a receiver
+        // nobody could count): those are read, further ones observed.
         let arity = summary
             .locked_exact_arity
-            .or(summary.variadic_fixed_arity)?;
+            .or(summary.variadic_fixed_arity)
+            .or(summary.proven_min_arity)?;
         let is_float = |index: usize| {
             summary
                 .param_surface_type_names

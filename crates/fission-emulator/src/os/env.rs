@@ -132,16 +132,13 @@ pub trait OsEnvironment: Send + Sync {
 /// "syscall", which the last two do not, so those architectures could not make
 /// a syscall at all.
 ///
-/// It lives here so a static report and the router read the same list. They
-/// were separate for exactly one revision, and the report answered
-/// "`software_interrupt`: nothing answers this" about a name the router had
-/// been handling all along.
+/// The list itself is [`fission_sleigh::runtime::is_supervisor_call_userop`],
+/// so a static report, the router and the decompiler read the same one. The
+/// report and the router were separate for exactly one revision, and the
+/// report answered "`software_interrupt`: nothing answers this" about a name
+/// the router had been handling all along.
 pub fn is_syscall_userop(name: &str) -> bool {
-    name == "sysenter"
-        || name == "CallSupervisor"
-        || name == "software_interrupt"
-        || name.eq_ignore_ascii_case("syscall")
-        || name.contains("syscall")
+    fission_sleigh::runtime::is_supervisor_call_userop(name)
 }
 
 /// A `CALLOTHER` that is processor semantics rather than an OS service.
