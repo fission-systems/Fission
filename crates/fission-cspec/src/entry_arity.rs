@@ -347,9 +347,11 @@ pub enum ArgumentTransfer {
     /// An indirect call, or an indirect branch with no resolved jump table:
     /// the receiver is a pointer the body cannot name.
     Indirect,
-    /// A userop the caller says reads the argument registers implicitly (a
-    /// supervisor call): the kernel consumes some of them, how many depends
-    /// on the call.
+    /// A receiver that exists but that the body cannot count: a userop the
+    /// caller says reads the argument registers implicitly (a supervisor
+    /// call -- the kernel consumes some of them, how many depends on the
+    /// call), or code past the end of the decoded body that control runs on
+    /// into.
     Opaque,
 }
 
@@ -711,6 +713,22 @@ pub fn infer_entry_register_param_use(
             step_stack_env(&mut env, block_idx, op_idx, op, &sp_keys, &fp_keys);
         }
 
+        // A block with no successor that does not end in a control transfer
+        // runs off the end of what was decoded -- past a window that ended
+        // before the code did. Whatever runs next receives the live slots.
+        if !current_active.is_empty()
+            && block_successors.get(&block_idx).is_none_or(Vec::is_empty)
+            && block
+                .ops
+                .last()
+                .is_some_and(|op| !op.opcode.is_control_flow())
+        {
+            forwarded
+                .entry(ArgumentTransfer::Opaque)
+                .or_default()
+                .extend(current_active.iter().copied());
+        }
+
         if let Some(succs) = block_successors.get(&block_idx) {
             for &succ_idx in succs {
                 let succ_visited = visited_active_params.entry(succ_idx).or_default();
@@ -928,6 +946,43 @@ mod tests {
                 },
             ]
         );
+    }
+
+    #[test]
+    fn running_off_the_end_of_the_decoded_body_hands_the_live_slots_on() {
+        // `mov eax, edi` and then nothing: the decode window ended before
+        // the code did, and the next instruction receives every live slot.
+        // A block ending in `ret` hands nothing on.
+        let namer = namer_for(CallingConvention::SystemVAmd64, "ELF64", true);
+        let (edi, eax) = (reg(0x38, 4), reg(0x00, 4));
+        let body = |last: PcodeOp| PcodeFunction {
+            blocks: vec![PcodeBasicBlock {
+                index: 0,
+                start_address: 0x1000,
+                successors: vec![],
+                ops: vec![
+                    op(0, PcodeOpcode::Copy, Some(eax.clone()), vec![edi.clone()]),
+                    last,
+                ],
+            }],
+        };
+        let runs_off = body(op(
+            1,
+            PcodeOpcode::IntAdd,
+            Some(eax.clone()),
+            vec![eax.clone(), cst(1, 4)],
+        ));
+        let found = infer_entry_register_param_use(&runs_off, &namer, &|_| false, None);
+        assert_eq!(
+            found.forwarded,
+            vec![ForwardedArgumentSlots {
+                transfer: ArgumentTransfer::Opaque,
+                slots: vec![0, 1, 2, 3, 4, 5],
+            }]
+        );
+        let returns = body(op(1, PcodeOpcode::Return, None, vec![eax.clone()]));
+        let found = infer_entry_register_param_use(&returns, &namer, &|_| false, None);
+        assert!(found.forwarded.is_empty(), "{found:?}");
     }
 
     #[test]

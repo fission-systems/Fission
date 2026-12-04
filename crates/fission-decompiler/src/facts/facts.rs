@@ -1331,6 +1331,11 @@ type CalleeSummary = Option<(NirCallEffectSummary, Option<NirCallPrototypeSummar
 struct CachedCalleePcode {
     pcode: Arc<PcodeFunction>,
     complete_decode: bool,
+    /// Unsized, but every path was lifted to its end. Enough to count which
+    /// argument registers the body reads; the proofs that need the exact
+    /// window (#832's lock on the callee itself, its register effects) still
+    /// ask for `complete_decode`.
+    lifted_every_path: bool,
     /// The language's `CALLOTHER` names, to tell a supervisor call from the
     /// rest.
     userops: Arc<std::collections::HashMap<u32, String>>,
@@ -1452,7 +1457,7 @@ fn decode_direct_callee_cached(
     // Decoded outside the lock: two callers racing on the same callee each
     // decode it and one copy is dropped, which is cheaper than serialising
     // every callee decode in the binary behind one mutex.
-    let (pcode, complete_decode, userops) = decode_rust_sleigh_pcode_with_completion(
+    let decoded = decode_rust_sleigh_pcode_with_completion(
         binary,
         target_name,
         target_addr,
@@ -1464,9 +1469,10 @@ fn decode_direct_callee_cached(
     )
     .ok()?;
     let decoded = CachedCalleePcode {
-        pcode: Arc::new(pcode),
-        complete_decode,
-        userops: Arc::new(userops),
+        pcode: Arc::new(decoded.pcode),
+        complete_decode: decoded.complete,
+        lifted_every_path: decoded.lifted_every_path,
+        userops: Arc::new(decoded.userops),
     };
     lock_disposable_pcode_cache().put(pcode_key, decoded.clone());
     Some(decoded)
@@ -1760,14 +1766,16 @@ impl ReceiverFacts for BinaryReceiverFacts<'_> {
     fn body_use(&self, target: u64) -> Result<Option<EntryRegisterParamUse>, ()> {
         let decoded = decode_direct_callee_cached(self.binary, target, &format!("sub_{target:x}"))
             .ok_or(())?;
-        Ok(decoded.complete_decode.then(|| {
-            infer_entry_register_param_use(
-                &decoded.pcode,
-                self.register_namer,
-                &|op| callother_reads_argument_registers(op, &decoded.userops),
-                self.incoming_stack_argument_base,
-            )
-        }))
+        Ok(
+            (decoded.complete_decode || decoded.lifted_every_path).then(|| {
+                infer_entry_register_param_use(
+                    &decoded.pcode,
+                    self.register_namer,
+                    &|op| callother_reads_argument_registers(op, &decoded.userops),
+                    self.incoming_stack_argument_base,
+                )
+            }),
+        )
     }
 
     fn declared_arity(&self, target: u64) -> Option<ConsumedArgumentArity> {

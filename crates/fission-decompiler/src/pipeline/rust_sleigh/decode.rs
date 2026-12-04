@@ -9,6 +9,10 @@ pub(crate) struct DecodeDiag {
     pub attempts: usize,
     pub stop_reason: String,
     pub template_source_counts: std::collections::BTreeMap<String, usize>,
+    /// Why the lift stopped, when the result is the lift as is: whether every
+    /// path reached its end, or the instruction limit or an indirect branch
+    /// cut it short.
+    pub lift_stop: Option<fission_sleigh::runtime::DecodeStopReason>,
 }
 
 #[derive(Debug)]
@@ -26,6 +30,7 @@ fn check_decode_cancellation(attempts: usize) -> Result<(), DecodeFailure> {
                 attempts,
                 stop_reason: "timed_out".into(),
                 template_source_counts: Default::default(),
+                lift_stop: None,
             },
         }),
         Err(fission_core::cancellation::CancellationReason::Cancelled) => Err(DecodeFailure {
@@ -34,6 +39,7 @@ fn check_decode_cancellation(attempts: usize) -> Result<(), DecodeFailure> {
                 attempts,
                 stop_reason: "cancelled".into(),
                 template_source_counts: Default::default(),
+                lift_stop: None,
             },
         }),
     }
@@ -123,6 +129,7 @@ pub(crate) fn decode_rust_sleigh_pcode(
             attempts: 0,
             stop_reason: "missing_load_spec".into(),
             template_source_counts: Default::default(),
+            lift_stop: None,
         },
     })?;
 
@@ -134,6 +141,7 @@ pub(crate) fn decode_rust_sleigh_pcode(
                     attempts: 0,
                     stop_reason: "lifter_init_failed".into(),
                     template_source_counts: Default::default(),
+                    lift_stop: None,
                 },
             }
         })?;
@@ -146,6 +154,7 @@ pub(crate) fn decode_rust_sleigh_pcode(
             attempts: 0,
             stop_reason: "lifter_init_failed".into(),
             template_source_counts: Default::default(),
+            lift_stop: None,
         },
     })?;
     let userops = lifter
@@ -185,6 +194,7 @@ pub(crate) fn decode_rust_sleigh_pcode(
                 attempts: 0,
                 stop_reason: "view_bytes_unavailable".into(),
                 template_source_counts: Default::default(),
+                lift_stop: None,
             },
         })?;
 
@@ -230,6 +240,7 @@ pub(crate) fn decode_rust_sleigh_pcode(
                 attempts: 0,
                 stop_reason: "success_cached_fid_decode".into(),
                 template_source_counts,
+                lift_stop: Some(cached.stop_reason),
             },
             userops,
         ));
@@ -309,6 +320,7 @@ pub(crate) fn decode_rust_sleigh_pcode(
                     attempts: 1,
                     stop_reason: first_lift_stop_reason.into(),
                     template_source_counts,
+                    lift_stop: Some(lifted.stop_reason),
                 },
                 userops.clone(),
             ))
@@ -354,6 +366,7 @@ pub(crate) fn decode_rust_sleigh_pcode(
                                         variant_lifter.entry().entry_id
                                     ),
                                     template_source_counts,
+                                    lift_stop: None,
                                 },
                                 userops.clone(),
                             ));
@@ -383,6 +396,7 @@ pub(crate) fn decode_rust_sleigh_pcode(
                                     attempts: 2,
                                     stop_reason: "success_after_strict_indirect_retry".into(),
                                     template_source_counts,
+                                    lift_stop: None,
                                 },
                                 userops.clone(),
                             ));
@@ -423,6 +437,7 @@ pub(crate) fn decode_rust_sleigh_pcode(
                                     attempts: 2,
                                     stop_reason: "success_after_truncated_retry".into(),
                                     template_source_counts,
+                                    lift_stop: None,
                                 },
                                 userops.clone(),
                             ));
@@ -451,6 +466,7 @@ pub(crate) fn decode_rust_sleigh_pcode(
                             attempts: 2,
                             stop_reason: "success_from_decode_fixpoint_fallback".into(),
                             template_source_counts,
+                            lift_stop: None,
                         },
                         userops.clone(),
                     ));
@@ -489,6 +505,7 @@ pub(crate) fn decode_rust_sleigh_pcode(
                                 attempts: 2,
                                 stop_reason: "success_after_forced_low_bit_code_mode_retry".into(),
                                 template_source_counts,
+                                lift_stop: None,
                             },
                             userops.clone(),
                         ));
@@ -514,6 +531,7 @@ pub(crate) fn decode_rust_sleigh_pcode(
                         attempts: 2,
                         stop_reason: "success_from_decode_fixpoint_fallback".into(),
                         template_source_counts,
+                        lift_stop: None,
                     },
                     userops.clone(),
                 ));
@@ -537,6 +555,7 @@ pub(crate) fn decode_rust_sleigh_pcode(
                         attempts: 2,
                         stop_reason: "success_from_decode_fixpoint_fallback".into(),
                         template_source_counts,
+                        lift_stop: None,
                     },
                     userops.clone(),
                 ));
@@ -554,6 +573,7 @@ pub(crate) fn decode_rust_sleigh_pcode(
                     }
                     .into(),
                     template_source_counts: Default::default(),
+                    lift_stop: None,
                 },
             })
         }
