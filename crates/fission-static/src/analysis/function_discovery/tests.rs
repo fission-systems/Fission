@@ -292,6 +292,99 @@ fn function_discovery_promotes_only_sleigh_validated_symbol_seeds() {
     assert_eq!(thunk.external_library.as_deref(), Some("example.dll"));
 }
 
+/// A 32-bit image whose code calls two linker import thunks
+/// (`jmp dword ptr [slot]`, six bytes, one instruction) and one function that
+/// merely *starts* with an indirect jump through memory that is no import slot.
+///
+/// ```text
+/// 0x401000  call 0x401100 ; call 0x401106 ; call 0x401200 ; ret
+/// 0x401100  jmp [0x402000]      ; slot is the import `example.dll!ReadThing`
+/// 0x401106  jmp [0x402004]      ; slot is the import `example.dll!WriteThing`
+/// 0x401200  jmp [0x403000]      ; 0x403000 is no import slot
+/// ```
+fn pe32_import_thunk_shell() -> fission_loader::LoadedBinary {
+    let mut bytes = vec![0xcc; 0x1000];
+    bytes[0x000..0x00f].copy_from_slice(&[
+        0xe8, 0xfb, 0x00, 0x00, 0x00, // call 0x401100
+        0xe8, 0xfc, 0x00, 0x00, 0x00, // call 0x401106
+        0xe8, 0xf1, 0x01, 0x00, 0x00, // call 0x401200
+    ]);
+    bytes[0x00f] = 0xc3;
+    bytes[0x100..0x106].copy_from_slice(&[0xff, 0x25, 0x00, 0x20, 0x40, 0x00]);
+    bytes[0x106..0x10c].copy_from_slice(&[0xff, 0x25, 0x04, 0x20, 0x40, 0x00]);
+    bytes[0x200..0x206].copy_from_slice(&[0xff, 0x25, 0x00, 0x30, 0x40, 0x00]);
+
+    LoadedBinaryBuilder::new("import-thunks32.bin".to_string(), DataBuffer::Heap(bytes))
+        .format("PE")
+        .image_base(0x400000)
+        .entry_point(0x401000)
+        .arch_spec("x86:LE:32:default")
+        .is_64bit(false)
+        .add_section(SectionInfo {
+            name: ".text".to_string(),
+            virtual_address: 0x401000,
+            virtual_size: 0x1000,
+            file_offset: 0,
+            file_size: 0x1000,
+            is_executable: true,
+            is_readable: true,
+            is_writable: false,
+        })
+        .add_iat_symbol(0x402000, "example.dll!ReadThing".to_string())
+        .add_iat_symbol(0x402004, "example.dll!WriteThing".to_string())
+        .build()
+        .expect("synthetic binary")
+}
+
+/// A call target that is one `jmp [import slot]` is a function, named for the
+/// import and linked to its slot. It is one instruction, so the routine
+/// validator (three instructions minimum) never admits it; the loader's own
+/// fact -- the slot is an import -- is what does.
+#[test]
+fn discovery_recognizes_an_import_thunk_called_from_code() {
+    let _guard = sleigh_runtime_discovery_lock();
+    let mut binary = pe32_import_thunk_shell();
+
+    let report = discover_functions_with_runtime(&mut binary);
+
+    assert!(!report.unsupported_runtime);
+    for (address, name, slot) in [
+        (0x401100, "ReadThing", 0x402000),
+        (0x401106, "WriteThing", 0x402004),
+    ] {
+        let thunk = binary
+            .function_at_exact(address)
+            .unwrap_or_else(|| panic!("thunk at {address:#x} was not recognized"));
+        assert!(thunk.is_thunk_like, "{address:#x}");
+        assert_eq!(thunk.name, name);
+        assert_eq!(thunk.kind.as_deref(), Some("import_thunk"));
+        assert_eq!(thunk.thunk_target, Some(slot));
+        assert_eq!(thunk.external_library.as_deref(), Some("example.dll"));
+        assert!(!thunk.is_import, "a thunk is code, not the import entry");
+    }
+}
+
+/// Negative control: a function that starts with `jmp [mem]` to an address no
+/// import owns is not a thunk -- and, being one instruction, not a function.
+#[test]
+fn discovery_does_not_treat_a_jump_through_a_non_import_slot_as_a_thunk() {
+    let _guard = sleigh_runtime_discovery_lock();
+    let mut binary = pe32_import_thunk_shell();
+
+    let report = discover_functions_with_runtime(&mut binary);
+
+    // The sweep did reach the non-import jump as a call target, so its absence
+    // below is a decision and not a function nobody looked at.
+    assert_eq!(report.call_target_count, 3);
+    assert!(
+        binary
+            .function_at_exact(0x401200)
+            .is_none_or(|function| !function.is_thunk_like && function.thunk_target.is_none()),
+        "{:?}",
+        binary.function_at_exact(0x401200)
+    );
+}
+
 #[test]
 fn discovery_keeps_known_call_targets_and_still_promotes_unknown_targets() {
     let _guard = sleigh_runtime_discovery_lock();
@@ -1336,7 +1429,7 @@ fn a_jump_through_a_slot_without_an_import_relocation_is_not_an_import_thunk() {
 fn an_arm_plt_stub_in_a_thumb_image_is_found_in_arm_mode() {
     let _guard = sleigh_runtime_discovery_lock();
     let binary = arm_plt_shell(0x10001);
-    assert!(super::thumb::image_executes_thumb(&binary));
+    assert!(binary.executes_thumb());
     assert_eq!(import_thunk_slot_at(&binary, 0x10000), Some(0x1100c));
     assert_eq!(import_thunk_slot_at(&binary, 0x10010), None);
 }

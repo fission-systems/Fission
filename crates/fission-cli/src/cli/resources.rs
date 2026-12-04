@@ -8,7 +8,7 @@ pub fn print_resources_status(json: bool) -> Result<()> {
     let snap = resource_status_snapshot(build_identity());
     if json {
         println!("{}", serde_json::to_string_pretty(&snap)?);
-        return Ok(());
+        return required_resources_result();
     }
 
     println!("Build: fission_cli {}", long_version());
@@ -21,6 +21,13 @@ pub fn print_resources_status(json: bool) -> Result<()> {
     );
     if let Some(path) = &manifest.path {
         println!("  {path}");
+    }
+    println!();
+
+    println!("Required resources:");
+    for r in &snap.required_resources {
+        let state = if r.present { "present" } else { "MISSING" };
+        println!("  {}: {} ({state})", r.name, r.path);
     }
     println!();
 
@@ -83,5 +90,12 @@ pub fn print_resources_status(json: bool) -> Result<()> {
         res.mac_osx_pipe_text, res.mac_osx_pipe_text_present
     );
 
-    Ok(())
+    required_resources_result()
+}
+
+/// After the report is printed, a missing required resource fails the
+/// command (exit 6 under `--contract v1`), so a health check or install
+/// script that runs `resources status` sees it instead of a success.
+fn required_resources_result() -> Result<()> {
+    fission_core::resource_roots::require_runtime_resources().map_err(anyhow::Error::new)
 }

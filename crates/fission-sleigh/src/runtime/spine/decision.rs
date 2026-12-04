@@ -145,7 +145,7 @@ where
             let mut selected = None;
             for entry in leaf_entries.as_ref() {
                 let Some((constructor_index, constructor)) =
-                    resolve_leaf_constructor(subtable, entry)
+                    resolve_leaf_constructor(subtable, entry)?
                 else {
                     continue;
                 };
@@ -288,35 +288,41 @@ fn selection_constructor_slot(
     (subtable.sla_subtable_id == 0 && entry_subtable_id == 0).then_some(constructor_index)
 }
 
+/// The constructor a leaf entry names. `Ok(None)` when the entry names none
+/// of this table's constructors; a lazily held constructor that does not
+/// decode is an error, never `None`.
 fn resolve_leaf_constructor<'a>(
     subtable: &'a CompiledSubtableDefinition,
     entry: &CompiledDecisionLeafEntry,
-) -> Option<(usize, &'a std::sync::Arc<CompiledExecutableConstructor>)> {
+) -> Result<Option<(usize, &'a std::sync::Arc<CompiledExecutableConstructor>)>> {
     let constructor_index = if entry.subtable_id != 0 || !subtable.constructors_by_sla_id.is_empty()
     {
         if entry.subtable_id != 0
             && subtable.sla_subtable_id != 0
             && entry.subtable_id != subtable.sla_subtable_id
         {
-            return None;
+            return Ok(None);
         }
-        subtable
+        let found = subtable
             .constructors_by_sla_id
             .get(&entry.constructor_id)
             .copied()
             .or_else(|| {
                 subtable
                     .constructors
-                    .iter()
-                    .position(|constructor| constructor.constructor_id == entry.constructor_id)
-            })?
+                    .position_of_constructor_id(entry.constructor_id)
+            });
+        let Some(index) = found else {
+            return Ok(None);
+        };
+        index
     } else {
         entry.constructor_index
     };
-    subtable
-        .constructors
-        .get(constructor_index)
-        .map(|constructor| (constructor_index, constructor))
+    let constructor = subtable.constructors.get(constructor_index).map_err(|e| {
+        crate::runtime::spine::compiled_table::constructor_decode_error(&subtable.name, e)
+    })?;
+    Ok(constructor.map(|constructor| (constructor_index, constructor)))
 }
 
 fn always_true_instruction_pattern() -> CompiledDisjointPattern {
@@ -493,6 +499,7 @@ mod tests {
         let frontend = crate::compiler::compile_x86_64_frontend().expect("compile x86-64 frontend");
         let constructor = frontend.subtables["instruction"]
             .constructors
+            .expect_built()
             .iter()
             .find(|constructor| constructor.runtime_ready)
             .expect("executable constructor");
@@ -579,7 +586,7 @@ mod tests {
             name: "instruction".to_string(),
             sla_subtable_id: 0,
             constructors_by_sla_id: BTreeMap::new(),
-            constructors: Vec::new(),
+            constructors: Default::default(),
             decision_tree,
             shared_name: Default::default(),
         }

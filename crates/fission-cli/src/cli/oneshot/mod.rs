@@ -18,10 +18,12 @@ mod evidence;
 mod fid;
 mod function_select;
 mod functions;
+mod fuzz;
 mod hex;
 mod identify;
 mod inventory;
 mod languages;
+mod leads;
 mod lookup;
 mod nir_stats;
 mod patch;
@@ -50,6 +52,7 @@ pub use functions::{build_functions_response, function_info_to_fn_entry};
 use hex::print_hex;
 use identify::run_identify;
 use inventory::{emit_function_facts_inventory, emit_program_metadata};
+pub use leads::LeadsOptions;
 pub use lookup::LookupQuery;
 use nir_stats::emit_nir_stats;
 pub use patch::PatchRequest;
@@ -305,7 +308,21 @@ fn warn_if_packed_or_protected(binary: &LoadedBinary) {
 
 /// Entry point for one-shot CLI mode
 pub fn run_oneshot() -> Result<()> {
-    run()
+    let result = run();
+    fail_on_runtime_artifact_failure(result)
+}
+
+/// A command that decoded through a SLEIGH runtime artifact whose constructor
+/// did not decode may have treated real code as undecodable, so it fails,
+/// whatever it returned (#1199). The artifact is checked by digest when it is
+/// read, so this signals a writer/reader mismatch, not ordinary bad input.
+fn fail_on_runtime_artifact_failure(result: Result<()>) -> Result<()> {
+    match fission_sleigh::runtime::runtime_artifact_failure() {
+        None => result,
+        Some(reason) => Err(anyhow::anyhow!(
+            "the SLEIGH runtime artifact did not decode ({reason}); results may be missing code. Delete the `runtime` directory of the SLEIGH cache (FISSION_SLEIGH_CACHE_DIR) and rerun"
+        )),
+    }
 }
 
 /// Main entry point (for bin/fission_cli.rs binary)
@@ -384,6 +401,7 @@ fn run() -> Result<()> {
         ParsedInvocation::Quotient(args) => quotient::run(&args),
         ParsedInvocation::Evidence(args) => evidence::run(&args),
         ParsedInvocation::Fid(args) => fid::run(&args),
+        ParsedInvocation::Fuzz(args) => fuzz::run(&args),
         ParsedInvocation::Api(args) => lookup::run_api(&args),
         ParsedInvocation::OneShot(parsed) => run_oneshot_inner(parsed),
     }
@@ -1305,6 +1323,7 @@ fn run_sandbox(args: crate::cli::args::SandboxArgs) -> Result<()> {
     tracing::info!("Starting sandbox for {}", binary_path.display());
 
     // Parse binary using fission-loader
+    crate::cli::unpack::require_runtime_resources()?;
     let binary = fission_loader::loader::LoadedBinary::from_file(binary_path)
         .with_context(|| format!("failed to read binary at {}", binary_path.display()))?;
 
@@ -1734,6 +1753,7 @@ fn execute_command(cli: &OneShotArgs) -> Result<()> {
         } else {
             (binary_data, None)
         };
+    crate::cli::unpack::require_runtime_resources()?;
     let mut binary = match cli.raw_base {
         Some(base) => load_raw_image(
             binary_data.clone(),
@@ -1744,21 +1764,42 @@ fn execute_command(cli: &OneShotArgs) -> Result<()> {
         )?,
         None => {
             let path = cli.binary.to_string_lossy().to_string();
-            let loaded = match cli.language_override.as_deref() {
-                // Formats that name no processor (Intel HEX, S-record) take
-                // the language at load time; every other format ignores it
-                // and is relabelled below.
-                Some(language_id) => LoadedBinary::from_bytes_with_language(
-                    binary_data.clone(),
-                    path,
-                    &fission_loader::loader::pipeline::ExplicitLanguage {
-                        language_id: language_id.to_string(),
-                        architecture: language_descriptor(language_id)?,
-                        source: CLI_LOAD_LANGUAGE_SOURCE.to_string(),
-                    },
-                ),
-                None => LoadedBinary::from_bytes(binary_data.clone(), path),
+            // Formats that name no processor (Intel HEX, S-record) take the
+            // language at load time; every other format ignores it and is
+            // relabelled below.
+            let explicit_language = match cli.language_override.as_deref() {
+                Some(language_id) => Some(fission_loader::loader::pipeline::ExplicitLanguage {
+                    language_id: language_id.to_string(),
+                    architecture: language_descriptor(language_id)?,
+                    source: CLI_LOAD_LANGUAGE_SOURCE.to_string(),
+                }),
+                None => None,
             };
+            // A directory the user named is a request: one that is not there
+            // must fail, not make a name quietly go missing.
+            for dir in &cli.library_paths {
+                if !dir.is_dir() {
+                    return Err(anyhow::Error::from(std::io::Error::new(
+                        if dir.exists() {
+                            std::io::ErrorKind::InvalidInput
+                        } else {
+                            std::io::ErrorKind::NotFound
+                        },
+                        format!(
+                            "library path is not an existing directory: {}",
+                            dir.display()
+                        ),
+                    )));
+                }
+            }
+            let loaded = LoadedBinary::from_bytes_with_options(
+                binary_data.clone(),
+                path,
+                &fission_loader::loader::pipeline::LoadOptions {
+                    language: explicit_language.as_ref(),
+                    library_dirs: &cli.library_paths,
+                },
+            );
             loaded.map_err(|err| {
                 let hint = if cli.language_override.is_some() {
                     " (to read it as a raw image, give --base <ADDR>)"
@@ -1880,6 +1921,10 @@ fn execute_command(cli: &OneShotArgs) -> Result<()> {
 
     if cli.callgraph_cmd {
         return Ok(run_callgraph(cli, &binary)?);
+    }
+
+    if let Some(options) = &cli.leads {
+        return Ok(leads::run_leads(cli, options, &binary)?);
     }
 
     if let Some(query) = &cli.lookup {
@@ -2060,6 +2105,7 @@ fn is_plain_disasm_at_address(cli: &OneShotArgs) -> bool {
         json: defaults.json,
         verbose: defaults.verbose,
         language_override: None,
+        library_paths: Vec::new(),
         arch: None,
         member: None,
         raw_base: None,
@@ -2149,6 +2195,9 @@ fn print_help() {
         "  fission_cli xrefs <binary> [--json] [--no-disassembly] [--pcode] [--function ADDR]"
     );
     println!("  fission_cli callgraph <binary> [--json]");
+    println!(
+        "  fission_cli leads <binary> [--sink NAME[:SLOTS]] [--source NAME[:ret|:outN]] [--json]"
+    );
     println!("  fission_cli inventory <SUBCOMMAND> <binary> [OPTIONS]");
     println!("  fission_cli script check --script <FILE>");
     println!("  fission_cli script run <binary> --script <FILE> [--json]");
@@ -2197,6 +2246,7 @@ fn print_help() {
     println!("  strings    Extract strings");
     println!("  xrefs      Canonical xref index (loader + optional disassembly/p-code)");
     println!("  callgraph  Call graph from xref analysis");
+    println!("  leads      Source-to-sink call leads with argument provenance");
     println!("  inventory  Operator-oriented inventory and batch emitters");
     println!("  script     Rhai automation against read-only binary inventory");
     println!(
@@ -2485,5 +2535,62 @@ mod disasm_discovery_tests {
         let mut with_strings = parsed(&["disasm", "a.bin", "--addr", "0x10"]);
         with_strings.strings = Some(4);
         assert!(!is_plain_disasm_at_address(&with_strings));
+    }
+
+    fn fixture(relative: &str) -> fission_loader::loader::LoadedBinary {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join(relative);
+        fission_loader::loader::LoadedBinary::from_file(path.to_str().unwrap())
+            .unwrap_or_else(|e| panic!("load {relative}: {e}"))
+    }
+
+    /// Which languages keep discovery for `disasm --addr`, pinned on real
+    /// fixtures: ARM with Thumb interworking does, x86-64 and AArch64 do not.
+    #[test]
+    fn only_a_language_with_a_low_bit_code_mode_needs_discovery_for_disasm() {
+        use super::disasm_needs_function_discovery;
+        assert!(disasm_needs_function_discovery(&fixture(
+            "fission-loader/testdata/arm_mixed_mode_stripped.elf"
+        )));
+        assert!(!disasm_needs_function_discovery(&fixture(
+            "fission-causal/testdata/x64_password.elf"
+        )));
+        assert!(!disasm_needs_function_discovery(&fixture(
+            "fission-causal/testdata/a64_password.elf"
+        )));
+    }
+
+    /// Why ARM keeps it: in a stripped interworking image, the decode context
+    /// of a Thumb function at an even address comes from discovery. Without
+    /// discovery `disasm` would decode it as ARM.
+    #[test]
+    fn discovery_decides_the_thumb_context_of_a_stripped_interworking_function() {
+        let mut binary = fixture("fission-loader/testdata/arm_mixed_mode_stripped.elf");
+        let frontend = fission_sleigh::runtime::RuntimeSleighFrontend::new_for_load_spec(
+            binary.load_spec().expect("load spec"),
+        )
+        .expect("frontend");
+        // `thumb_c` in the unstripped `arm_mixed_mode.elf`.
+        let thumb_function = 0x201f4;
+        let before = fission_static::analysis::decode_context_for_address(
+            &binary,
+            &frontend,
+            thumb_function,
+            None,
+        );
+        fission_static::analysis::discover_functions_with_runtime(&mut binary);
+        let after = fission_static::analysis::decode_context_for_address(
+            &binary,
+            &frontend,
+            thumb_function,
+            None,
+        );
+        assert_eq!(after, frontend.low_bit_code_mode_override());
+        assert!(after.is_some());
+        assert_ne!(
+            before, after,
+            "discovery must change the decode context here"
+        );
     }
 }

@@ -271,7 +271,8 @@ pub fn build_frontend_from_sla_native_model(
                 constructors: executable_constructors
                     .into_iter()
                     .map(std::sync::Arc::new)
-                    .collect(),
+                    .collect::<Vec<_>>()
+                    .into(),
                 decision_tree,
                 shared_name: Default::default(),
             },
@@ -282,7 +283,7 @@ pub fn build_frontend_from_sla_native_model(
     compiled.construct_templates = compiled
         .subtables
         .values()
-        .flat_map(|subtable| &subtable.constructors)
+        .flat_map(|subtable| subtable.constructors.expect_built())
         .map(|constructor| CompiledConstructTpl {
             constructor_hash: constructor.signature_hash,
             num_labels: constructor.constructor_template.num_labels,

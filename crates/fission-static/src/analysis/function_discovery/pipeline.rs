@@ -96,8 +96,10 @@ pub fn discover_functions_with_runtime(binary: &mut LoadedBinary) -> FunctionDis
                 &decodes,
             );
             // A call into an import thunk is a call to the import, whether or
-            // not the thunk passes as a routine on its own: an ARM PLT entry
-            // in a Thumb image does not decode as one in the image's mode.
+            // not the thunk passes as a routine on its own: a PE `jmp [IAT]`
+            // thunk is one instruction, below the minimum a routine needs, and
+            // an ARM PLT entry in a Thumb image does not decode in its mode.
+            // It is a start because the loader names its slot.
             (valid || import_thunk_slot(binary, &frontend, &thunk_abi, addr, &decodes).is_some())
                 .then_some(addr)
         })

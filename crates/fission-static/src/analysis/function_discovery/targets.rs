@@ -296,6 +296,7 @@ pub(super) fn import_thunk_slot(
     if binary.iat_symbols.is_empty() {
         return None;
     }
+    let ram = RamSpace::of(frontend)?;
     let contexts = |at: u64| {
         let mut contexts = vec![decode_context_for_address(binary, frontend, at, None)];
         for mode in [false, true] {
@@ -311,6 +312,7 @@ pub(super) fn import_thunk_slot(
             binary,
             frontend,
             abi,
+            ram,
             address,
             context,
             MAX_IMPORT_THUNK_INSTRUCTIONS,
@@ -324,9 +326,9 @@ pub(super) fn import_thunk_slot(
             Some(ThunkRun::Jump { target, used }) if target != address => {
                 let budget = MAX_IMPORT_THUNK_INSTRUCTIONS - used;
                 for next in contexts(target) {
-                    if let Some(ThunkRun::Slot(slot)) =
-                        import_thunk_slot_in(binary, frontend, abi, target, next, budget, decodes)
-                    {
+                    if let Some(ThunkRun::Slot(slot)) = import_thunk_slot_in(
+                        binary, frontend, abi, ram, target, next, budget, decodes,
+                    ) {
                         return Some((slot, context));
                     }
                 }
@@ -349,6 +351,7 @@ fn import_thunk_slot_in(
     binary: &LoadedBinary,
     frontend: &RuntimeSleighFrontend,
     abi: &ThunkAbi,
+    ram: RamSpace,
     address: u64,
     context: Option<PackedContextOverride>,
     budget: usize,
@@ -375,8 +378,8 @@ fn import_thunk_slot_in(
                     if preserved_writes.iter().any(|key| *key != target_key) {
                         return None;
                     }
-                    let slot = if is_memory_varnode(target) {
-                        Some(target.offset)
+                    let slot = if let Some(slot) = ram.address_of(target) {
+                        Some(slot)
                     } else {
                         slot_contents.get(&target_key).copied()
                     };
@@ -400,9 +403,9 @@ fn import_thunk_slot_in(
                 // to it (a relocatable object's external symbols).
                 PcodeOpcode::Branch
                     if preserved_writes.is_empty()
-                        && op.inputs.first().is_some_and(is_memory_varnode) =>
+                        && op.inputs.first().and_then(|v| ram.address_of(v)).is_some() =>
                 {
-                    let target = normalize_target(binary, op.inputs[0].offset);
+                    let target = normalize_target(binary, ram.address_of(&op.inputs[0])?);
                     return binary
                         .iat_symbols
                         .contains_key(&target)
@@ -425,7 +428,7 @@ fn import_thunk_slot_in(
                     preserved_writes.push(VarnodeKey::from(output));
                 }
             }
-            let carried = carried_slot(op, &values, &slot_contents);
+            let carried = carried_slot(op, ram, &values, &slot_contents);
             vsa.evaluate_op(&mut values, op);
             if let Some(output) = &op.output {
                 let key = VarnodeKey::from(output);
@@ -453,13 +456,14 @@ fn import_thunk_slot_in(
 /// target before it jumps).
 fn carried_slot(
     op: &PcodeOp,
+    ram: RamSpace,
     values: &ValueState,
     slot_contents: &FxHashMap<VarnodeKey, u64>,
 ) -> Option<u64> {
     op.output.as_ref()?;
     if op.opcode == PcodeOpcode::Load {
         return match values.get_value(op.inputs.get(1)?) {
-            AbstractValue::Constant(pointer) => Some(pointer),
+            AbstractValue::Constant(pointer) => pointer.checked_mul(ram.unit),
             _ => None,
         };
     }
@@ -488,8 +492,39 @@ fn carried_slot(
     slot
 }
 
+/// The language's RAM space: which varnodes name a fixed memory location, and
+/// how many bytes one of its addressable units is.
+#[derive(Clone, Copy)]
+struct RamSpace {
+    index: u64,
+    unit: u64,
+}
+
+impl RamSpace {
+    fn of(frontend: &RuntimeSleighFrontend) -> Option<Self> {
+        let ram = frontend
+            .compiled_frontend()?
+            .sla_spaces
+            .values()
+            .find(|space| space.name.eq_ignore_ascii_case("ram"))?;
+        let unit = u64::from(ram.word_size);
+        (unit != 0).then_some(Self {
+            index: ram.index,
+            unit,
+        })
+    }
+
+    /// The byte address `varnode` names in RAM: how `jmp [disp32]` and an
+    /// i386 `jmp dword ptr [abs]` name their slot.
+    fn address_of(self, varnode: &Varnode) -> Option<u64> {
+        (!varnode.is_constant && varnode.space_id == self.index)
+            .then(|| varnode.offset.checked_mul(self.unit))
+            .flatten()
+    }
+}
+
 /// A varnode naming a location in memory rather than a register, a
-/// temporary or a constant: how `jmp [disp32]` names its slot.
+/// temporary or a constant: a write to one is an effect a thunk cannot have.
 fn is_memory_varnode(varnode: &Varnode) -> bool {
     !varnode.is_constant
         && varnode.space_id != 0
