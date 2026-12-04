@@ -90,7 +90,18 @@ pub(crate) fn load_or_build(entry_spec: &Path) -> Result<CompiledFrontend> {
 
 pub(crate) fn load_or_build_in(entry_spec: &Path, cache_root: &Path) -> Result<CompiledFrontend> {
     let sources = compiler::frontend_sources(entry_spec)?;
-    let path = artifact_path(cache_root, &sources);
+    load_or_build_from(entry_spec, &sources, cache_root)
+}
+
+/// [`load_or_build_in`] with the sources already read. A valid artifact is
+/// used without resolving the `.sla` image (`FrontendSources::sla`); only a
+/// build needs it.
+fn load_or_build_from(
+    entry_spec: &Path,
+    sources: &FrontendSources,
+    cache_root: &Path,
+) -> Result<CompiledFrontend> {
+    let path = artifact_path(cache_root, sources);
     match read(&path) {
         Ok((key, frontend)) => {
             let current = compiler::frontend_source_fingerprint(
@@ -115,7 +126,7 @@ pub(crate) fn load_or_build_in(entry_spec: &Path, cache_root: &Path) -> Result<C
         }
     }
 
-    let mut compiled = compiler::compile_frontend_from_sources(entry_spec, &sources)?;
+    let mut compiled = compiler::compile_frontend_from_sources(entry_spec, sources)?;
     strip_compiler_only(&mut compiled);
     crate::runtime::spine::compiled_table::precompute_walk_facts(&compiled);
     match compiler::frontend_source_fingerprint(
@@ -367,6 +378,30 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
+    /// A valid artifact is loaded without the `.sla` image: the warm path
+    /// never resolves `FrontendSources::sla`, so a process whose artifact is
+    /// cached neither reads nor compiles the image. Negative control: with no
+    /// artifact, the build does resolve it.
+    #[test]
+    fn a_valid_artifact_loads_without_resolving_the_sla_image() {
+        let dir = scratch_dir("no-image");
+        let spec = x86_64_spec();
+
+        let cold = compiler::frontend_sources(&spec).unwrap();
+        assert!(!cold.image_resolved());
+        let built = load_or_build_from(&spec, &cold, &dir).unwrap();
+        assert!(cold.image_resolved(), "a build must resolve the image");
+
+        let warm = compiler::frontend_sources(&spec).unwrap();
+        let loaded = load_or_build_from(&spec, &warm, &dir).unwrap();
+        assert!(
+            !warm.image_resolved(),
+            "the warm path resolved the .sla image"
+        );
+        assert_eq!(loaded, built);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
     /// A byte flipped inside one constructor's range is caught when the file
     /// is read, and the artifact is rebuilt rather than used.
     #[test]
@@ -535,20 +570,7 @@ mod tests {
     /// cannot fail on an artifact this build wrote.
     #[test]
     fn every_entry_reads_back_from_its_artifact_constructor_for_constructor() {
-        let compiled_root = compiler::sleigh_compiled_root();
-        let mut slas = Vec::new();
-        let mut stack = vec![compiled_root.clone()];
-        while let Some(dir) = stack.pop() {
-            for entry in fs::read_dir(&dir).unwrap() {
-                let path = entry.unwrap().path();
-                if path.is_dir() {
-                    stack.push(path);
-                } else if path.extension().is_some_and(|e| e == "sla") {
-                    slas.push(path);
-                }
-            }
-        }
-        slas.sort();
+        let slas: Vec<(String, String)> = compiler::discovery::compiled_language_entries().unwrap();
         assert!(slas.len() > 100, "{} entries", slas.len());
         let dir = scratch_dir("every-entry");
         let next = std::sync::atomic::AtomicUsize::new(0);
@@ -559,11 +581,11 @@ mod tests {
             for _ in 0..threads {
                 scope.spawn(|| loop {
                     let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    let Some(sla) = slas.get(i) else { break };
-                    let relative = sla.strip_prefix(&compiled_root).unwrap();
+                    let Some((arch, id)) = slas.get(i) else { break };
+                    let relative = std::path::PathBuf::from(arch).join(id);
                     let spec = compiler::sleigh_languages_root()
-                        .join(relative)
-                        .with_extension("slaspec");
+                        .join(arch)
+                        .join(format!("{id}.slaspec"));
                     let outcome = (|| -> Result<()> {
                         let built = load_or_build_in(&spec, &dir)?;
                         let sources = compiler::frontend_sources(&spec)?;

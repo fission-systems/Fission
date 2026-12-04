@@ -14,7 +14,7 @@ SHA = re.compile(r"[0-9a-f]{40}")
 SHARED = {"Cargo.toml", "Cargo.lock", "rust-toolchain", "rust-toolchain.toml"}
 DECOMPILER = (
     "crates/fission-pcode", "crates/fission-midend-", "crates/fission-sleigh/",
-    "crates/fission-decompiler/", "crates/fission-cspec/", "utils/sleigh-specs/",
+    "crates/fission-decompiler/", "crates/fission-cspec/",
     "scripts/quality/", "benchmark/config/",
 )
 DEBUGGER = (
@@ -49,7 +49,7 @@ PREMERGE = (
 # included, a file or a directory), the float helpers, and the block
 # flattening (relative-branch remapping) it runs over.
 NATIVE_DIFF = (
-    "crates/fission-sleigh/", "utils/sleigh-specs/", "crates/fission-emulator/src/pcode",
+    "crates/fission-sleigh/", "crates/fission-emulator/src/pcode",
     "crates/fission-emulator/src/interp.rs", "crates/fission-emulator/src/arch/",
     "crates/fission-emulator/src/float_ops.rs", "crates/fission-emulator/src/softfloat.rs",
     "crates/fission-emulator/src/block.rs",
@@ -91,7 +91,7 @@ REPLAY_CHECKS = (
     "crates/fission-dir/", "crates/fission-emulator/", "scripts/test/replay_fixture.py",
     ".github/workflows/ci.yml",
     "crates/fission-pcode", "crates/fission-midend-", "crates/fission-sleigh/",
-    "crates/fission-decompiler/", "crates/fission-cspec/", "utils/sleigh-specs/",
+    "crates/fission-decompiler/", "crates/fission-cspec/",
 )
 
 

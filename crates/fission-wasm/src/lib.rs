@@ -60,7 +60,7 @@ pub fn init() {
                     .map(|(name, bytes)| (*name, Arc::<[u8]>::from(*bytes))),
             );
         };
-        mount(SLEIGH_SPEC_ROOT, embedded::SLEIGH_SPECS);
+        fission_core::resource_fs::mount_files(SLEIGH_SPEC_ROOT, sleigh_spec_files());
         mount(GHIDRA_DATA_ROOT, embedded::GHIDRA_DATA);
         fission_core::resource_fs::mount_writable(CACHE_ROOT);
         let vars = [
@@ -76,6 +76,29 @@ pub fn init() {
             unsafe { std::env::set_var(name, value) };
         }
     });
+}
+
+/// The spec files a run of the embedded processors reads, from the spec
+/// archive compiled into the module: the language manifest, the digest
+/// manifest, every `.ldefs` (the language index scans them all) and each
+/// embedded processor's language directory. The `.sla` images are compiled
+/// from these on first use, in memory, as the CLI compiles them.
+fn sleigh_spec_files() -> Vec<(String, Arc<[u8]>)> {
+    // The archive is checked against its id; a failure is a damaged build.
+    let files = fission_sleigh_specs::files().expect("the embedded SLEIGH spec archive reads back");
+    files
+        .into_iter()
+        .filter(|(name, _)| {
+            let mut parts = name.split('/');
+            match (parts.next(), parts.next()) {
+                (Some("languages"), Some(processor)) => {
+                    name.ends_with(".ldefs") || PROCESSORS.contains(&processor)
+                }
+                _ => true,
+            }
+        })
+        .map(|(name, bytes)| (name, Arc::<[u8]>::from(bytes)))
+        .collect()
 }
 
 /// What one module instance holds between calls.

@@ -24,9 +24,8 @@ node crates/fission-wasm/tests/node/smoke.mjs \
 ```
 
 `FISSION_WASM_PROCESSORS` (comma separated, default `x86`) chooses which
-processors' language files and `.sla` are compiled in. The build reads
-`FISSION_SLEIGH_SPEC_DIR` and `FISSION_GHIDRA_DATA_DIR` the same way the CLI
-does.
+processors' language files are mounted. The build reads
+`FISSION_GHIDRA_DATA_DIR` the same way the CLI does.
 
 ## ABI
 
@@ -131,19 +130,27 @@ emulator, TTD, solver) is pure Rust and runs unchanged.
 
 ## Resources and caches
 
-`build.rs` compiles in the files a run reads:
+The SLEIGH spec source is in the module as the compressed archive every
+Fission binary carries (`fission-sleigh-specs`, ADR 0022). `init()` unpacks it
+in memory and mounts, read-only at `/fission/sleigh-specs`:
 
-- the language manifest
+- the language manifest and the digest manifest
 - every `.ldefs`
-- each embedded processor's language directory and compiled `.sla`
+- each embedded processor's language directory
+
+`build.rs` compiles in the Ghidra data a run reads, which `init()` mounts at
+`/fission/ghidra-data`:
+
 - every `.opinion`
 - the no-return lists
 - the import hint files
 
-`init()` mounts them read-only at `/fission/sleigh-specs` and
-`/fission/ghidra-data` through `fission_core::resource_fs`. It also mounts
+Both go through `fission_core::resource_fs`. `init()` also mounts
 `/fission/cache` writable in memory, where the SLEIGH frontend and runtime
-artifact caches go.
+artifact caches go, and the compiled `.sla` images: each language is compiled
+from source on its first use in an instance, as the CLI compiles it on its
+first use on a machine, and checked against the digests compiled into the
+module. An instance does not keep them past its own life.
 
 Outside the mounts, `resource_fs` falls through to `std::fs`, so native
 builds behave as before.
@@ -165,8 +172,9 @@ every path lookup the module makes, and fails on any of these:
   raw image.
 - No wall-clock watchdog on `decomp`. The module is single-threaded, and
   nothing interrupts a render that runs long.
-- x86 only by default. Each added processor costs its `.sla` and language
-  files.
+- x86 only by default. The archive holds every processor; each added one
+  costs the memory of its unpacked language files and its compiled `.sla`,
+  and a compile on first use in each instance.
 - `load` still probes 77 optional paths and finds none of them:
   - `fission.toml`
   - workspace-root markers

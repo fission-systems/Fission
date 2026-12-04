@@ -1,20 +1,17 @@
-//! Embed the resource files the module reads at run time.
+//! Embed the Ghidra data files the module reads at run time.
 //!
 //! A wasm module has no resource directory to resolve, so the files the
-//! loader, the SLEIGH frontend and the emulator read are compiled in and
-//! served from memory (`fission_core::resource_fs`). The selection is what a
-//! run reads, found by running the module with nothing on disk and listing
-//! what it asked for:
+//! loader and the emulator read are compiled in and served from memory
+//! (`fission_core::resource_fs`). The selection is what a run reads, found by
+//! running the module with nothing on disk and listing what it asked for:
+//! every `.opinion` (the load-spec index scans them all), the no-return lists
+//! and constraints, and the import hint files.
 //!
-//! * SLEIGH specs: the language manifest, every `.ldefs` (the language index
-//!   scans them all), and for each embedded processor its whole language
-//!   directory and its compiled `.sla` files.
-//! * Ghidra data: every `.opinion` (the load-spec index scans them all), the
-//!   no-return lists and constraints, and the import hint files.
-//!
-//! `FISSION_WASM_PROCESSORS` (comma separated, default `x86`) picks the
-//! processors; `FISSION_SLEIGH_SPEC_DIR` and `FISSION_GHIDRA_DATA_DIR` point
-//! at other resource trees, as they do for the CLI.
+//! The SLEIGH spec source is not embedded here: it is already in the module
+//! as `fission-sleigh-specs`' compressed archive (ADR 0022), and `init()`
+//! mounts the processors `FISSION_WASM_PROCESSORS` (comma separated, default
+//! `x86`) names from it. `FISSION_GHIDRA_DATA_DIR` points at another Ghidra
+//! data tree, as it does for the CLI.
 
 use std::env;
 use std::fmt::Write as _;
@@ -24,9 +21,6 @@ use std::path::{Path, PathBuf};
 fn main() {
     let manifest_dir = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").unwrap());
     let utils = manifest_dir.join("../../utils");
-    let specs_root = env::var_os("FISSION_SLEIGH_SPEC_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| utils.join("sleigh-specs"));
     let ghidra_root = env::var_os("FISSION_GHIDRA_DATA_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|| utils.join("ghidra-data"));
@@ -37,31 +31,8 @@ fn main() {
         .filter(|p| !p.is_empty())
         .map(str::to_string)
         .collect();
-    for var in [
-        "FISSION_WASM_PROCESSORS",
-        "FISSION_SLEIGH_SPEC_DIR",
-        "FISSION_GHIDRA_DATA_DIR",
-    ] {
+    for var in ["FISSION_WASM_PROCESSORS", "FISSION_GHIDRA_DATA_DIR"] {
         println!("cargo:rerun-if-env-changed={var}");
-    }
-
-    let mut specs = Vec::new();
-    specs.push(PathBuf::from("ghidra_language_manifest.json"));
-    for file in walk(&specs_root.join("languages")) {
-        let relative = file.strip_prefix(&specs_root).unwrap().to_path_buf();
-        let processor = relative.components().nth(1).map(|c| c.as_os_str());
-        let embedded_processor =
-            processor.is_some_and(|p| processors.iter().any(|want| p == want.as_str()));
-        if embedded_processor || has_extension(&file, "ldefs") {
-            specs.push(relative);
-        }
-    }
-    for processor in &processors {
-        for file in walk(&specs_root.join("compiled").join(processor)) {
-            if has_extension(&file, "sla") {
-                specs.push(file.strip_prefix(&specs_root).unwrap().to_path_buf());
-            }
-        }
     }
 
     let base_data = Path::new("Ghidra/Features/Base/data");
@@ -81,11 +52,10 @@ fn main() {
     }
 
     let mut out = String::new();
-    emit(&mut out, "SLEIGH_SPECS", &specs_root, &specs);
     emit(&mut out, "GHIDRA_DATA", &ghidra_root, &ghidra);
     writeln!(
         out,
-        "/// Processors whose language files and `.sla` are embedded.\npub static PROCESSORS: &[&str] = &{processors:?};"
+        "/// Processors whose language files are mounted.\npub static PROCESSORS: &[&str] = &{processors:?};"
     )
     .unwrap();
     let out_dir = PathBuf::from(env::var_os("OUT_DIR").unwrap());

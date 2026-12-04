@@ -123,8 +123,6 @@ jobs:
 
       - name: Benchmark consumer smoke (Linux x64)
         if: matrix.target == 'x86_64-unknown-linux-gnu'
-        env:
-          FISSION_SLEIGH_SPEC_DIR: ${{ github.workspace }}/utils/sleigh-specs
         shell: bash
         run: |
           set -euo pipefail

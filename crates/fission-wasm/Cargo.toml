@@ -18,6 +18,8 @@ crate-type = ["cdylib", "rlib"]
 [dependencies]
 fission-core = { path = "../fission-core" }
 fission-loader = { path = "../fission-loader" }
+# The SLEIGH spec source archive, mounted in memory by `init()`.
+fission-sleigh-specs = { path = "../fission-sleigh/specs" }
 # No default features: no mimalloc, no live debugger, no script host.
 fission-cli = { path = "../fission-cli", default-features = false }
 # No `interactive_runtime`: the emulator backend and the session vocabulary

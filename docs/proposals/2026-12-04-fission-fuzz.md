@@ -596,11 +596,11 @@ with and without `--features fuzz`, same tree):
   architecture manual, and any syscall on the path against the HLE's model.
   `verify` and `call` remain the tools for decompiler correctness; `fuzz`
   does not feed them.
-- **Run-time resources.** The fuzzer lifts with the compiled `.sla` under
-  `utils/sleigh-specs/`, resolved through `PathConfig`
-  (`--resource-root`). It adds no resource paths. Its test fixtures
-  `planted_x64.elf` (9 KiB), `planted_x86_32.elf` (8.6 KiB),
-  `planted_aarch64.elf` (1.4 KiB), `planted_x64.exe` (2.5 KiB) and
+- **Run-time resources.** The fuzzer lifts with the `.sla` compiled from the
+  spec source (`crates/fission-sleigh/specs/`, embedded in the binary),
+  resolved through `PathConfig` (`--resource-root`). It adds no resource
+  paths. Its test fixtures `planted_x64.elf` (9 KiB), `planted_x86_32.elf`
+  (8.6 KiB), `planted_aarch64.elf` (1.4 KiB), `planted_x64.exe` (2.5 KiB) and
   `planted_x86_32.exe` (3 KiB), `gated_x64.elf` (9 KiB) and
   `gated_aarch64.elf` (1.4 KiB) are checked-in binaries, rebuilt from
   `testdata/src/planted.c` and `gated.c` (with `sys.h`) by `build.sh`.

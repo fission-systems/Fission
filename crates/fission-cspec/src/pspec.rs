@@ -476,10 +476,10 @@ mod tests {
             .nth(2)
             .unwrap()
             .to_path_buf();
-        let pspec_path = repo_root.join("utils/sleigh-specs/languages/x86/x86-64.pspec");
+        let pspec_path = repo_root.join("crates/fission-sleigh/specs/languages/x86/x86-64.pspec");
         assert!(
             pspec_path.exists(),
-            "{} is committed under utils/; a missing copy is a broken checkout",
+            "{} is committed under crates/fission-sleigh/specs; a missing copy is a broken checkout",
             pspec_path.display()
         );
 
@@ -515,10 +515,11 @@ mod tests {
             .nth(2)
             .unwrap()
             .to_path_buf();
-        let pspec_path = repo_root.join("utils/sleigh-specs/languages/AARCH64/AARCH64.pspec");
+        let pspec_path =
+            repo_root.join("crates/fission-sleigh/specs/languages/AARCH64/AARCH64.pspec");
         assert!(
             pspec_path.exists(),
-            "{} is committed under utils/; a missing copy is a broken checkout",
+            "{} is committed under crates/fission-sleigh/specs; a missing copy is a broken checkout",
             pspec_path.display()
         );
 
@@ -541,10 +542,10 @@ mod tests {
             .nth(2)
             .unwrap()
             .to_path_buf();
-        let languages_root = repo_root.join("utils/sleigh-specs/languages");
+        let languages_root = repo_root.join("crates/fission-sleigh/specs/languages");
         assert!(
             languages_root.exists(),
-            "{} is committed under utils/; a missing copy is a broken checkout",
+            "{} is committed under crates/fission-sleigh/specs; a missing copy is a broken checkout",
             languages_root.display()
         );
         let index = super::super::ldefs::build_ldefs_index(&languages_root);
