@@ -764,3 +764,31 @@ fn queries_are_validated_with_the_assertions() {
         1
     );
 }
+
+/// A registered value wider than the u64 model cannot be read back; the
+/// reason names its width, and the rest of the model is unaffected.
+#[test]
+fn a_registered_value_wider_than_64_bits_is_reported_not_read() {
+    use fission_solver::solver::{AbsentModelReason, ModelLookup};
+    let wide = SymExpr::new_var("wide", 100);
+    let x = SymExpr::new_var("x", 8);
+    let mut solver = Solver::new();
+    let wide_id = solver.register_node(wide);
+    let x_id = solver.register_node(x.clone());
+    solver.assert(SymExpr::new_eq(x, SymExpr::new_const(3, 8)));
+    let result = solver.check_sat().expect("check_sat");
+    let notes = solver.bv_theory().unsupported().to_vec();
+    assert!(
+        notes
+            .iter()
+            .any(|n| n == "cannot extract a 100-bit value into the u64 model"),
+        "{result:?} {notes:?}"
+    );
+    if result == SatResult::Sat {
+        assert_eq!(solver.get_assigned_value(x_id), Some(3));
+        assert!(matches!(
+            solver.get_model_value(wide_id),
+            ModelLookup::Absent(AbsentModelReason::UnextractableSortOrWidth)
+        ));
+    }
+}

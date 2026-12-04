@@ -246,6 +246,12 @@ fn constructors_fold_exactly_these_shapes() {
 
     // Folds that drop an operand: only a pure bitvector one.
     assert_eq!(SymExpr::new_sub(x.clone(), x.clone()), c(0, 8));
+    let y1 = SymExpr::Add(b(SymExpr::new_var("y", 8)), b(c(1, 8)));
+    assert_eq!(
+        SymExpr::new_sub(y1.clone(), y1.clone()),
+        c(0, 8),
+        "a compound operand"
+    );
     assert_eq!(SymExpr::new_xor(x.clone(), x.clone()), c(0, 8));
     assert_eq!(SymExpr::new_and(x.clone(), c(0, 8)), c(0, 8));
     assert_eq!(SymExpr::new_and(c(0, 4), x.clone()), c(0, 8));

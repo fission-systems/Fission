@@ -239,6 +239,7 @@ impl Leaves {
                 "fmem" => 7_000_007,
                 "x8_as_4" => 7_000_001,
                 "zero" => 7_000_008,
+                "f64" => 7_000_010,
                 _ => 7_000_009,
             },
             name: name.to_string(),
@@ -258,6 +259,8 @@ impl Leaves {
             var("f32", Sort::Float(32)),
             var("f32", Sort::Float(32)),
             var("mem", arr(bv(8), bv(8))),
+            var("mem", arr(bv(8), bv(8))),
+            var("f64", Sort::Float(64)),
             var("fmem", arr(bv(4), Sort::Float(32))),
             var("x8_as_4", bv(4)),
             var("zero", bv(0)),
@@ -636,4 +639,168 @@ fn a_wrong_first_operand_is_reported_before_the_second_is_walked() {
         err(SymExpr::Add(b(x8), big())),
         E::VisitBudgetExceeded { .. }
     ));
+}
+
+#[test]
+fn errors_name_the_operation_and_the_offending_widths() {
+    use fission_solver::validate::ValidationError as E;
+    let f32v = SymExpr::Var {
+        id: 7_400_001,
+        name: "f".into(),
+        sort: Sort::Float(32),
+    };
+    let f64v = SymExpr::Var {
+        id: 7_400_002,
+        name: "g".into(),
+        sort: Sort::Float(64),
+    };
+    assert_eq!(
+        validate_expr(&SymExpr::Sdiv(b(x(7_400_003, 8)), b(x(7_400_004, 4)))),
+        Err(E::MismatchedOperandWidths {
+            op: "Sdiv",
+            lhs_bits: 8,
+            rhs_bits: 4
+        })
+    );
+    assert_eq!(
+        validate_expr(&SymExpr::Eq(b(f32v.clone()), b(f64v.clone()))),
+        Err(E::MismatchedOperandWidths {
+            op: "Eq",
+            lhs_bits: 32,
+            rhs_bits: 64
+        })
+    );
+    assert_eq!(
+        validate_expr(&SymExpr::Neq(b(f32v.clone()), b(x(7_400_005, 64)))),
+        Err(E::MismatchedOperandWidths {
+            op: "Neq",
+            lhs_bits: 32,
+            rhs_bits: 64
+        })
+    );
+    assert!(matches!(
+        validate_expr(&SymExpr::Eq(b(f32v.clone()), b(x(7_400_006, 32)))),
+        Err(E::FloatOperandInBitVectorOp { op: "Eq", .. })
+    ));
+    assert!(validate_expr(&SymExpr::Eq(b(f64v.clone()), b(f64v))).is_ok());
+    let arr = |d: u32, r: Sort| Sort::Array {
+        domain: Box::new(bv(d)),
+        range: Box::new(r),
+    };
+    let ite = SymExpr::Ite {
+        cond: b(x(7_400_007, 1)),
+        t: b(SymExpr::Var {
+            id: 7_400_008,
+            name: "m".into(),
+            sort: arr(8, bv(8)),
+        }),
+        f: b(SymExpr::Var {
+            id: 7_400_009,
+            name: "n".into(),
+            sort: arr(8, Sort::Float(32)),
+        }),
+    };
+    assert!(matches!(
+        validate_expr(&ite),
+        Err(E::IncompatibleIteBranches { .. })
+    ));
+}
+
+/// The unary float operations stay three operations in the dag.
+#[test]
+fn float_negation_absolute_value_and_root_are_distinct_nodes() {
+    use fission_solver::validate::DagOp;
+    let f = SymExpr::Var {
+        id: 7_400_010,
+        name: "f".into(),
+        sort: Sort::Float(32),
+    };
+    let mut dag = ValidatedDag::new();
+    let mut env = VarSortEnv::new();
+    let mut intern = |e: SymExpr| {
+        dag.intern_validated(&e, &mut env, ValidationBudget::default())
+            .unwrap()
+    };
+    let ids = [
+        intern(SymExpr::FNeg(b(f.clone()))),
+        intern(SymExpr::FAbs(b(f.clone()))),
+        intern(SymExpr::FSqrt(b(f.clone()))),
+    ];
+    assert!(matches!(dag.node(ids[0]).op, DagOp::FNeg(_)));
+    assert!(matches!(dag.node(ids[1]).op, DagOp::FAbs(_)));
+    assert!(matches!(dag.node(ids[2]).op, DagOp::FSqrt(_)));
+}
+
+/// Shapes the random terms reach too rarely to rely on: an impure operand
+/// next to a pure one, float `ite`s, and an array read's height.
+#[test]
+fn purity_float_ites_and_array_reads_by_hand() {
+    let mem = SymExpr::Var {
+        id: 7_500_001,
+        name: "mem".into(),
+        sort: Sort::Array {
+            domain: Box::new(bv(8)),
+            range: Box::new(bv(8)),
+        },
+    };
+    let x8 = x(7_500_002, 8);
+    let read = SymExpr::ArraySelect {
+        array: b(mem.clone()),
+        index: b(x8.clone()),
+    };
+    let c = x(7_500_003, 1);
+    let f = SymExpr::Var {
+        id: 7_500_004,
+        name: "f".into(),
+        sort: Sort::Float(32),
+    };
+    let info = |e: &SymExpr| {
+        let mut dag = ValidatedDag::new();
+        let id = dag
+            .intern_validated(e, &mut VarSortEnv::new(), ValidationBudget::default())
+            .unwrap();
+        let n = dag.node(id);
+        (n.sort.clone(), n.is_pure_bv, n.height)
+    };
+    assert_eq!(info(&read), (bv(8), false, 1));
+    let nested = SymExpr::ArraySelect {
+        array: b(SymExpr::ArrayStore {
+            array: b(mem),
+            index: b(x8.clone()),
+            value: b(read.clone()),
+        }),
+        index: b(x8.clone()),
+    };
+    assert_eq!(info(&nested), (bv(8), false, 3));
+    for e in [
+        SymExpr::Slt(b(read.clone()), b(x8.clone())),
+        SymExpr::Slt(b(x8.clone()), b(read.clone())),
+        SymExpr::Ult(b(read.clone()), b(x8.clone())),
+        SymExpr::Eq(b(x8.clone()), b(read.clone())),
+    ] {
+        assert_eq!(info(&e), (bv(1), false, 2), "{e:?}");
+    }
+    assert_eq!(
+        info(&SymExpr::Slt(b(x8.clone()), b(x8.clone()))),
+        (bv(1), true, 1)
+    );
+    let ite = |t: SymExpr, e: SymExpr| SymExpr::Ite {
+        cond: b(c.clone()),
+        t: b(t),
+        f: b(e),
+    };
+    assert_eq!(info(&ite(read.clone(), x8.clone())), (bv(8), false, 2));
+    assert_eq!(info(&ite(x8.clone(), read.clone())), (bv(8), false, 2));
+    assert_eq!(info(&ite(x8.clone(), x8.clone())), (bv(8), true, 1));
+    let pattern = SymExpr::Const {
+        val: 0x3f80_0000,
+        size: 32,
+    };
+    assert_eq!(info(&ite(f.clone(), f.clone())).0, Sort::Float(32));
+    assert_eq!(info(&ite(f.clone(), pattern.clone())).0, Sort::Float(32));
+    assert_eq!(info(&ite(pattern, f.clone())).0, Sort::Float(32));
+    assert!(
+        validate_expr(&ite(x(7_500_005, 32), f)).is_err(),
+        "a variable is not a bit pattern"
+    );
 }

@@ -50,4 +50,44 @@ exclude_re = [
     # `has_arrays` (validator) and `declared_arrays` (printer) record the same
     # fact -- an array occurs -- so `&&` and `||` pick the same logic.
     'replace && with \|\| in script_checked$',
+
+    # fission-solver/src/validate.rs -------------------------------------------
+
+    # Keeps a DAG id off u32::MAX; reaching it takes 2^32 unique nodes.
+    'replace match guard index != u32::MAX with true in ValidatedDag::push_interned$',
+    # A dag re-syncs when an environment rolls back, but through the public
+    # API a rollback only removes bindings made inside that failed
+    # transaction, never ones a caller's dag holds: the key half is redundant.
+    'replace VarSortEnv::rollback_count -> u64 with [01]$',
+    # Pure-BV mode (`is_pure_supported_bv`) discards the error and only asks
+    # whether a term is pure; these early refusals have a later twin in
+    # `finalize_node`/`expect_bv_sort` that refuses the same operand.
+    'replace match guard pure_bv_only with false in ValidatedDag::',
+
+    # fission-solver/src/solver.rs ---------------------------------------------
+
+    # A constant condition's shortcut: without it the SAT path answers the
+    # same (the negated constant folds and the solver short-circuits it).
+    'delete match arm SymExpr::Const\{..\} in Solver::is_(true|false)$',
+    # A false assertion or assumption short-circuits to Unsat; without the
+    # shortcut the constant lowers to FALSE and the search says Unsat too.
+    'replace \|\| with && in Solver::check_sat_inner$',
+    # The CEGAR round bound; reaching it takes an oracle that keeps
+    # contradicting ten successive models.
+    'replace > with (==|>=) in Solver::check_sat_inner$',
+    # A value outside 1..=64 bits has no circuit, so lowering it is noted
+    # unsupported and the answer is None/Unknown with or without the guard.
+    'replace match guard \(1\.\.=64\)\.contains\(&bits\) with true in Solver::(check_sat_inner|eval_in_model)$',
+
+    # fission-solver/src/theory/ -----------------------------------------------
+
+    # An iterative shortcut for `get_sort` over store chains; every outcome it
+    # gives up on falls back to `get_sort`, which returns the same sort.
+    'in resolve_array_base_sort$',
+    'replace resolve_array_base_sort -> Option<&Sort> with None$',
+    # Says whether a term may add array terms; answering yes re-runs a scan
+    # that finds nothing new.
+    'replace ArrayTheory::has_new_terms -> bool with true$',
+    # Same as the eval_in_model guard: a value outside 1..=64 bits is noted.
+    'replace match guard \(1\.\.=64\)\.contains\(&width\) with true in BvTheorySolver::evaluate_expr_in_model_with_status$',
 ]
