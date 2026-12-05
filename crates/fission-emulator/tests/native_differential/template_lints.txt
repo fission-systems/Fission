@@ -19,7 +19,6 @@
 
 # ── x86-64 ────────────────────────────────────────────────────────────────────
 x86_64 flags VCOMISD avx512.sinc:304 #1804 EVEX form writes the first operand, sets no flags
-x86_64 flags VCOMISS avx512.sinc:313 #1804 EVEX form writes the first operand, sets no flags
 x86_64 float-to-int CVTPD2PI ia.sinc:7107 #1396 VEX/MMX conversion without the integer indefinite
 x86_64 float-to-int CVTPD2PI ia.sinc:7114 #1396 VEX/MMX conversion without the integer indefinite
 x86_64 float-to-int CVTTPD2PI ia.sinc:7455 #1396 VEX/MMX conversion without the integer indefinite
@@ -37,27 +36,24 @@ x86_64 float-to-int FISTTP ia.sinc:5895 #1805 x87 store without the integer inde
 x86_64 float-to-int FPREM ia.sinc:6060 #1805 TRUNC's integer bits multiplied as a float
 x86_64 float-to-int VCVTSD2SI avx.sinc:664 #1396 VEX/MMX conversion without the integer indefinite
 x86_64 float-to-int VCVTSS2SI avx.sinc:737 #1396 VEX/MMX conversion without the integer indefinite
-x86_64 float-to-int VCVTSS2SI avx.sinc:744 #1396 VEX/MMX conversion without the integer indefinite
 x86_64 float-to-int VCVTTPD2DQ avx.sinc:752 #1396 VEX/MMX conversion without the integer indefinite
 x86_64 float-to-int VCVTTPD2DQ avx.sinc:763 #1396 VEX/MMX conversion without the integer indefinite
 x86_64 float-to-int VCVTTPS2DQ avx.sinc:774 #1396 VEX/MMX conversion without the integer indefinite
 x86_64 float-to-int VCVTTPS2DQ avx.sinc:785 #1396 VEX/MMX conversion without the integer indefinite
 x86_64 float-to-int VCVTTSD2SI avx.sinc:800 #1396 VEX/MMX conversion without the integer indefinite
-x86_64 float-to-int VCVTTSD2SI avx.sinc:807 #1396 VEX/MMX conversion without the integer indefinite
 x86_64 float-to-int VCVTTSS2SI avx.sinc:815 #1396 VEX/MMX conversion without the integer indefinite
-x86_64 zero-extend CMPSB ia.sinc:3088 #1803 0x67 form: ESI/EDI/ECX not zero-extended
 x86_64 zero-extend CMPSD ia.sinc:3092 #1803 0x67 form: ESI/EDI/ECX not zero-extended
 x86_64 zero-extend GETSEC smx.sinc:14 #1802 32-bit result keeps bits 63:32
 x86_64 zero-extend HRESET ia.sinc:3622 #1802 32-bit result keeps bits 63:32
 x86_64 zero-extend IRET ia.sinc:3759 #1803 stack pointer updated as ESP
 x86_64 zero-extend IRETD ia.sinc:3764 #1803 stack pointer updated as ESP
+x86_64 zero-extend LODSB ia.sinc:3943 #1803 0x67 form: ESI/EDI/ECX not zero-extended
+x86_64 zero-extend LODSD ia.sinc:3945 #1803 0x67 form: ESI/EDI/ECX not zero-extended
 x86_64 zero-extend LOOP ia.sinc:3951 #1803 0x67 form: ESI/EDI/ECX not zero-extended
 x86_64 zero-extend LOOPNZ ia.sinc:3963 #1803 0x67 form: ESI/EDI/ECX not zero-extended
 x86_64 zero-extend LOOPZ ia.sinc:3957 #1803 0x67 form: ESI/EDI/ECX not zero-extended
 x86_64 zero-extend MONTMUL ia.sinc:10501 #1802 VIA PadLock 32-bit results keep bits 63:32
-x86_64 zero-extend MOVSD ia.sinc:4221 #1803 0x67 form: ESI/EDI/ECX not zero-extended
 x86_64 zero-extend MOVSW ia.sinc:4220 #1803 0x67 form: ESI/EDI/ECX not zero-extended
-x86_64 zero-extend OUTSB ia.sinc:4327 #1803 0x67 form: ESI/EDI/ECX not zero-extended
 x86_64 zero-extend OUTSW ia.sinc:4328 #1803 0x67 form: ESI/EDI/ECX not zero-extended
 x86_64 zero-extend POP ia.sinc:4377 #1803 stack pointer updated as ESP
 x86_64 zero-extend PSMASH ia.sinc:5130 #1802 SEV-SNP RAX return code keeps bits 63:32
@@ -75,10 +71,14 @@ x86_64 zero-extend RMPADJUST ia.sinc:5138 #1802 SEV-SNP RAX return code keeps bi
 x86_64 zero-extend RMPQUERY ia.sinc:5142 #1802 SEV-SNP RAX return code keeps bits 63:32
 x86_64 zero-extend RMPREAD ia.sinc:5146 #1802 SEV-SNP RAX return code keeps bits 63:32
 x86_64 zero-extend RMPUPDATE ia.sinc:5158 #1802 SEV-SNP RAX return code keeps bits 63:32
+x86_64 zero-extend SCASB ia.sinc:4778 #1803 0x67 form: ESI/EDI/ECX not zero-extended
 x86_64 zero-extend SMSW ia.sinc:4933 #1802 32-bit result keeps bits 63:32
+x86_64 zero-extend STOSB ia.sinc:4949 #1803 0x67 form: ESI/EDI/ECX not zero-extended
+x86_64 zero-extend STOSD ia.sinc:4951 #1803 0x67 form: ESI/EDI/ECX not zero-extended
 x86_64 zero-extend VCVTSS2SI avx.sinc:737 #1396 VEX r32 destination not zero-extended
 x86_64 zero-extend VCVTTSD2SI avx.sinc:800 #1396 VEX r32 destination not zero-extended
 x86_64 zero-extend VCVTTSS2SI avx.sinc:815 #1396 VEX r32 destination not zero-extended
+x86_64 zero-extend VEXTRACTPS avx512.sinc:798 #1875 EVEX r32 destination not zero-extended
 x86_64 zero-extend XSHA1 ia.sinc:10507 #1802 VIA PadLock 32-bit results keep bits 63:32
 x86_64 zero-extend XSHA256 ia.sinc:10512 #1802 VIA PadLock 32-bit results keep bits 63:32
 x86_64 zero-extend XSTORE ia.sinc:10472 #1802 VIA PadLock 32-bit results keep bits 63:32
@@ -100,6 +100,7 @@ aarch64 zero-extend SMIN AARCH64base.sinc:8493 #1801 CSSC W form keeps X[d]<63:3
 aarch64 zero-extend UMAX AARCH64base.sinc:8511 #1801 CSSC W form keeps X[d]<63:32>
 aarch64 zero-extend UMAX AARCH64base.sinc:8529 #1801 CSSC W form keeps X[d]<63:32>
 aarch64 zero-extend UMIN AARCH64base.sinc:8547 #1801 CSSC W form keeps X[d]<63:32>
+aarch64 zero-extend UMIN AARCH64base.sinc:8565 #1801 CSSC W form keeps X[d]<63:32>
 aarch64 zero-extend UQDECB AARCH64sve.sinc:6954 #1801 SVE scalar W form keeps X[d]<63:32>
 aarch64 zero-extend UQDECD AARCH64sve.sinc:6972 #1801 SVE scalar W form keeps X[d]<63:32>
 aarch64 zero-extend UQDECH AARCH64sve.sinc:6999 #1801 SVE scalar W form keeps X[d]<63:32>
@@ -109,6 +110,7 @@ aarch64 zero-extend UQINCB AARCH64sve.sinc:7080 #1801 SVE scalar W form keeps X[
 aarch64 zero-extend UQINCD AARCH64sve.sinc:7098 #1801 SVE scalar W form keeps X[d]<63:32>
 aarch64 zero-extend UQINCH AARCH64sve.sinc:7125 #1801 SVE scalar W form keeps X[d]<63:32>
 aarch64 zero-extend UQINCP AARCH64sve.sinc:7152 #1801 SVE scalar W form keeps X[d]<63:32>
+aarch64 zero-extend UQINCW AARCH64sve.sinc:7179 #1801 SVE scalar W form keeps X[d]<63:32>
 aarch64 flags ANDS AARCH64sve.sinc:89 #1827 SVE flag-setting predicate op does not write NZCV (PredTest)
 aarch64 flags BICS AARCH64sve.sinc:239 #1827 SVE flag-setting predicate op does not write NZCV (PredTest)
 aarch64 flags BRKAS AARCH64sve.sinc:275 #1827 SVE flag-setting predicate op does not write NZCV (PredTest)
