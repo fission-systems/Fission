@@ -17,7 +17,11 @@
 //! binary of its own: the server and the CLI it runs always come from the same
 //! build.
 
+#[cfg(all(feature = "http", target_os = "linux"))]
+mod http;
 mod sdk;
+#[cfg(all(feature = "http", target_os = "linux"))]
+pub use http::HttpConfig;
 
 use anyhow::Result;
 use serde_json::{Map, Value, json};
@@ -118,6 +122,7 @@ pub struct ChildCommand {
     /// Arguments before each call's own command line.
     pub leading_args: Vec<OsString>,
     pub timeout: Duration,
+    pub clear_environment: bool,
 }
 
 /// A tools-only MCP server whose calls run as child processes.
@@ -131,6 +136,9 @@ impl<R: ToolRunner> Server<R> {
     fn run_tool(&self, tool: &str, argv: Vec<String>, cancelled: impl Fn() -> bool) -> Value {
         let child = &self.child;
         let mut command = Command::new(&child.program);
+        if child.clear_environment {
+            command.env_clear();
+        }
         command.args(&child.leading_args).args(&argv);
         match output_until(&mut command, child.timeout, &cancelled) {
             Ok(Some(output)) => tool_result(
@@ -398,6 +406,7 @@ mod tests {
                 display_name: "the tool".to_string(),
                 leading_args: vec![OsString::from("-c")],
                 timeout: Duration::from_millis(100),
+                clear_environment: false,
             },
         };
         let reply = server.run_tool("test", vec!["sleep 5".into()], || false);

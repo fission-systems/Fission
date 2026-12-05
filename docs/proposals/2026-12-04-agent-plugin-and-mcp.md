@@ -195,3 +195,6 @@ MEASURED, `hello` built as the README says (`zig cc -target x86_64-linux-gnu -O1
   USD 0.004).
 - `claude plugin validate packaging/claude-plugin` passes. The only warning is
   the missing `version` (deliberate, §5).
+
+The follow-up [isolated HTTP proposal](2026-12-05-isolated-mcp-http.md) documents
+the feature-gated Linux mode and its deployment boundary.

@@ -326,6 +326,7 @@ pub fn run_mcp() -> Result<()> {
         child: ChildCommand {
             program: std::env::current_exe().context("cannot locate the fission_cli executable")?,
             display_name: "fission_cli".to_string(),
+            clear_environment: false,
             leading_args,
             timeout: Duration::from_secs(
                 std::env::var("FISSION_MCP_CALL_TIMEOUT_SECS")
@@ -336,6 +337,29 @@ pub fn run_mcp() -> Result<()> {
             ),
         },
     };
+    if let Some(port) = std::env::var_os("FISSION_MCP_HTTP_PORT") {
+        #[cfg(all(feature = "mcp-http", target_os = "linux"))]
+        {
+            let port = port
+                .to_str()
+                .context("invalid FISSION_MCP_HTTP_PORT")?
+                .parse()?;
+            let root = std::env::var_os("FISSION_MCP_HTTP_ROOT")
+                .context("FISSION_MCP_HTTP_ROOT is required")?;
+            let token = std::env::var_os("FISSION_MCP_HTTP_TOKEN_FILE")
+                .context("FISSION_MCP_HTTP_TOKEN_FILE is required")?;
+            return server.serve_http(fission_mcp::HttpConfig {
+                port,
+                root: root.into(),
+                token_file: token.into(),
+            });
+        }
+        #[cfg(not(all(feature = "mcp-http", target_os = "linux")))]
+        {
+            let _ = port;
+            anyhow::bail!("FISSION_MCP_HTTP_PORT requires Linux and the mcp-http build feature");
+        }
+    }
     server.serve_stdio()
 }
 

@@ -18,15 +18,26 @@ use tokio::sync::Semaphore;
 const MAX_ADMITTED_CALLS: usize = 3 * MAX_CONCURRENT_CALLS;
 const MAX_QUEUE_WAIT: Duration = Duration::from_secs(10);
 
-struct Handler<R> {
+pub(super) struct Handler<R> {
     server: Arc<Server<R>>,
     tools: ListToolsResult,
     slots: Arc<Semaphore>,
     admitted: Arc<Semaphore>,
 }
 
+impl<R> Clone for Handler<R> {
+    fn clone(&self) -> Self {
+        Self {
+            server: Arc::clone(&self.server),
+            tools: self.tools.clone(),
+            slots: Arc::clone(&self.slots),
+            admitted: Arc::clone(&self.admitted),
+        }
+    }
+}
+
 impl<R: ToolRunner> Handler<R> {
-    fn new(server: Server<R>, workers: usize) -> Result<Self> {
+    pub(super) fn new(server: Server<R>, workers: usize) -> Result<Self> {
         let tools = serde_json::from_value(serde_json::json!({"tools": server.runner.tools()}))
             .context("invalid MCP tool definitions")?;
         Ok(Self {
@@ -181,6 +192,7 @@ mod tests {
                     display_name: "test tool".into(),
                     leading_args: vec!["-c".into()],
                     timeout: Duration::from_secs(30),
+                    clear_environment: false,
                 },
             },
             1,

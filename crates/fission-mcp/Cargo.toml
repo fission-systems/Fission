@@ -13,7 +13,12 @@ categories = ["development-tools"]
 # No Fission analysis crate, on purpose: the protocol and the supervisor are
 # tested here without building the decompiler. Which tools exist and which
 # command line each call becomes is the caller's (`fission-cli`'s mcp module).
+[features]
+http = ["dep:axum", "dep:subtle", "rmcp/transport-streamable-http-server", "tokio/net", "tokio/signal"]
+
 [dependencies]
+axum = { version = "0.8", optional = true, default-features = false, features = ["http1", "tokio"] }
+subtle = { version = "2.6", optional = true }
 anyhow = "1.0"
 serde_json = "1.0"
 rmcp = { version = "3.12.1", default-features = false, features = ["server", "transport-io"] }
