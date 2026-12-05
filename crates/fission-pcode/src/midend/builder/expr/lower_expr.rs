@@ -1,5 +1,5 @@
 use super::*;
-use fission_midend_core::ir::{SsaUseSite, SsaValueDefinition};
+use fission_midend_core::ir::{SsaUseSite, SsaValueDefinition, is_string_literal_name};
 
 /// Total `lower_varnode_inner` entries one top-level lowering may spend.
 ///
@@ -711,7 +711,11 @@ impl<'a> PreviewBuilder<'a> {
     /// Remember that the printed string literal `literal` stands for the
     /// bytes at `address`. The same text read from a second address makes
     /// it ambiguous: the printed code no longer says which copy it means.
-    fn record_string_literal_address(&mut self, literal: &str, address: u64) {
+    pub(in crate::midend::builder) fn record_string_literal_address(
+        &mut self,
+        literal: &str,
+        address: u64,
+    ) {
         self.string_literal_addresses
             .entry(literal.to_string())
             .and_modify(|known| {
@@ -733,15 +737,14 @@ impl<'a> PreviewBuilder<'a> {
                 // The loader names a scanned string by its text. Printed, the
                 // literal no longer says where it is, so the address it was
                 // read from is kept beside it, as for one read below.
-                if name.starts_with('"') {
+                if is_string_literal_name(name) {
                     self.record_string_literal_address(name, address);
                 }
                 return Ok(PreHirExpr::AddressOfGlobal(name.clone()));
             }
             // Short strings the load-time scan is right to skip -- see
-            // `read_c_string_from_binary`.
-            if let Some(text) = self.read_c_string_from_binary(address) {
-                let literal = format!("\"{}\"", text.escape_default());
+            // `read_string_literal_from_binary`.
+            if let Some(literal) = self.read_string_literal_from_binary(address) {
                 self.record_string_literal_address(&literal, address);
                 return Ok(PreHirExpr::AddressOfGlobal(literal));
             }
