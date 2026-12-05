@@ -665,7 +665,7 @@ pub(super) fn verify_function_value(
                 let report = fission_dir::symbolic::check_symbolic_equivalence_with_options(
                     &pair.prehir,
                     &pair.hir,
-                    symbolic_options(&args),
+                    symbolic_options(args, if binary.is_64bit { 64 } else { 32 }),
                 );
                 let assurance = symbolic_assurance_fields(&report);
                 let (category, desc, reason, mut fields) = match report.outcome {
@@ -850,7 +850,7 @@ fn verify_mutation_matrix(
         let report = fission_dir::symbolic::check_symbolic_equivalence_with_options(
             &pair.prehir,
             hir,
-            symbolic_options(args),
+            symbolic_options(args, if binary.is_64bit { 64 } else { 32 }),
         );
         match report.outcome {
             fission_dir::symbolic::SymbolicOutcome::Equivalent => "equivalent",
@@ -1044,8 +1044,11 @@ fn ground_truth_plan(args: &crate::cli::args::VerifyArgs) -> fission_dir::RunPla
 }
 
 /// The symbolic tier's options, from the command line.
+/// `pointer_bits`: the binary's pointer width, the width the decompiler
+/// itself reads pointers at (`LoadedBinary::is_64bit`).
 fn symbolic_options(
     args: &crate::cli::args::VerifyArgs,
+    pointer_bits: u32,
 ) -> fission_dir::symbolic::SymbolicVerificationOptions {
     use crate::cli::args::VerifyReturnModeArg;
     use fission_dir::symbolic::ReturnComparisonMode;
@@ -1057,6 +1060,7 @@ fn symbolic_options(
         },
         solver_check_lowered_paths: args.check_paths,
         check_leaf_reachability: args.check_reachability,
+        pointer_bits: Some(pointer_bits),
         ..Default::default()
     }
 }

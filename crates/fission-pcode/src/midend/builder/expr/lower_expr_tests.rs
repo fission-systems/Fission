@@ -7177,3 +7177,416 @@ fn signedness_view_wraps_signed_computed_operand() {
         unsigned_sum
     );
 }
+
+/// `push rbp; mov rbp, rsp; sub rsp, 0x90; lea rsi, [rbp-0x90]`: a free `rsp`
+/// in the output is the stack pointer on entry -- the value a reader, and the
+/// verifier, bind it to -- so a stack-pointer read past the push is that
+/// value minus 8, not a second, unmarked meaning of the same name. Without
+/// the offset, `rbp - 0x90` lowers to `rsp - 0x90`, eight bytes above the
+/// buffer the machine passes.
+#[test]
+fn a_stack_pointer_read_is_offset_from_its_entry_value() {
+    let rsp = register(0x20, 8);
+    let rbp = register(0x28, 8);
+    let rsi = register(0x30, 8);
+    let rax = register(0x00, 8);
+    let lea = varnode(0x100);
+    let lower_rsi = |adjust: Vec<PcodeOp>| {
+        let mut ops = vec![
+            op(
+                0,
+                PcodeOpcode::IntSub,
+                Some(rsp.clone()),
+                vec![rsp.clone(), constant(8)],
+            ),
+            op(
+                1,
+                PcodeOpcode::Store,
+                None,
+                vec![constant(3), rsp.clone(), rbp.clone()],
+            ),
+            op(2, PcodeOpcode::Copy, Some(rbp.clone()), vec![rsp.clone()]),
+        ];
+        ops.extend(adjust);
+        let at = ops.len() as u32;
+        ops.push(op(
+            at,
+            PcodeOpcode::IntAdd,
+            Some(lea.clone()),
+            vec![rbp.clone(), constant(-0x90)],
+        ));
+        ops.push(op(
+            at + 1,
+            PcodeOpcode::Copy,
+            Some(rsi.clone()),
+            vec![lea.clone()],
+        ));
+        let use_site = ops.len();
+        ops.push(op(
+            use_site as u32,
+            PcodeOpcode::Copy,
+            Some(rax.clone()),
+            vec![rsi.clone()],
+        ));
+        let pcode = pcode_function(vec![block_at(0x1000, 0, ops)]);
+        let options = test_options();
+        let mut builder = PreviewBuilder::new(&pcode, &options, None);
+        builder.current_lowering_site = Some(LoweringSite {
+            block_idx: 0,
+            op_idx: use_site,
+        });
+        builder
+            .lower_varnode(&rsi, &mut HashSet::default())
+            .expect("lowers")
+    };
+    let u64_ty = NirType::Int {
+        bits: 64,
+        signed: false,
+    };
+    let rbp_at = |entry_depth: Option<i64>| match entry_depth {
+        Some(depth) => PreHirExpr::Binary {
+            op: PreHirBinaryOp::Sub,
+            lhs: Box::new(PreHirExpr::Var("rsp".to_string())),
+            rhs: Box::new(PreHirExpr::Const(depth, u64_ty.clone())),
+            ty: u64_ty.clone(),
+        },
+        None => PreHirExpr::Var("rsp".to_string()),
+    };
+    let lea_of = |base: PreHirExpr| PreHirExpr::Binary {
+        op: PreHirBinaryOp::Add,
+        lhs: Box::new(base),
+        rhs: Box::new(PreHirExpr::Const(-0x90, u64_ty.clone())),
+        ty: NirType::Int {
+            bits: 64,
+            signed: true,
+        },
+    };
+
+    // A fixed frame: the read sits 8 + 0x90 bytes below entry.
+    let fixed = lower_rsi(vec![op(
+        3,
+        PcodeOpcode::IntSub,
+        Some(rsp.clone()),
+        vec![rsp.clone(), constant(0x90)],
+    )]);
+    // `rbp` took `rsp` after the push: entry minus 8.
+    assert_eq!(fixed, lea_of(rbp_at(Some(8))));
+
+    // A dynamic adjustment proves no depth: the read keeps the bare name,
+    // exactly as before.
+    let dynamic = lower_rsi(vec![op(
+        3,
+        PcodeOpcode::IntSub,
+        Some(rsp.clone()),
+        vec![rsp.clone(), register(0x10, 8)],
+    )]);
+    assert_eq!(dynamic, lea_of(rbp_at(None)));
+}
+
+/// Lower the stack-pointer read `sp` at `site` of `blocks`.
+fn stack_pointer_read_at(
+    blocks: Vec<crate::pcode::PcodeBasicBlock>,
+    options: &MlilPreviewOptions,
+    sp: &Varnode,
+    site: LoweringSite,
+) -> PreHirExpr {
+    let pcode = pcode_function(blocks);
+    let mut builder = PreviewBuilder::new(&pcode, options, None);
+    builder.current_lowering_site = Some(site);
+    builder
+        .lower_varnode(sp, &mut HashSet::default())
+        .expect("lowers")
+}
+
+/// `name - depth` (or `name + depth` for a negative depth) at `bytes` wide.
+fn entry_relative(name: &str, below_entry: i64, bytes: u32) -> PreHirExpr {
+    let ty = NirType::Int {
+        bits: bytes * 8,
+        signed: false,
+    };
+    PreHirExpr::Binary {
+        op: if below_entry > 0 {
+            PreHirBinaryOp::Sub
+        } else {
+            PreHirBinaryOp::Add
+        },
+        lhs: Box::new(PreHirExpr::Var(name.to_string())),
+        rhs: Box::new(PreHirExpr::Const(below_entry.abs(), ty.clone())),
+        ty,
+    }
+}
+
+/// `push rbp; sub rsp, 0x20` as p-code, from `seq` on.
+fn push_rbp_and_reserve(seq: u32) -> Vec<PcodeOp> {
+    let rsp = register(0x20, 8);
+    vec![
+        op(
+            seq,
+            PcodeOpcode::IntSub,
+            Some(rsp.clone()),
+            vec![rsp.clone(), constant(8)],
+        ),
+        op(
+            seq + 1,
+            PcodeOpcode::Store,
+            None,
+            vec![constant(3), rsp.clone(), register(0x28, 8)],
+        ),
+        op(
+            seq + 2,
+            PcodeOpcode::IntSub,
+            Some(rsp.clone()),
+            vec![rsp, constant(0x20)],
+        ),
+    ]
+}
+
+/// Two paths reach a join at different depths: no single depth holds there,
+/// so the read keeps the bare name, and so does every other read of the
+/// function (the coordinates fail closed as a whole). At equal depths the
+/// read is `rsp - 0x28`.
+#[test]
+fn a_stack_pointer_read_after_a_join_of_different_depths_keeps_the_bare_name() {
+    let rsp = register(0x20, 8);
+    let read_at_join = |extra_push: bool| {
+        let mut entry = push_rbp_and_reserve(0);
+        entry.push(op(
+            3,
+            PcodeOpcode::CBranch,
+            None,
+            vec![constant(0x1020), varnode(0x80)],
+        ));
+        let side = if extra_push {
+            op(
+                4,
+                PcodeOpcode::IntSub,
+                Some(rsp.clone()),
+                vec![rsp.clone(), constant(8)],
+            )
+        } else {
+            op(
+                4,
+                PcodeOpcode::Copy,
+                Some(register(0, 8)),
+                vec![constant(0)],
+            )
+        };
+        stack_pointer_read_at(
+            vec![
+                block_at(0x1000, 0, entry),
+                block_at(0x1010, 1, vec![side]),
+                block_at(
+                    0x1020,
+                    2,
+                    vec![
+                        op(
+                            5,
+                            PcodeOpcode::Copy,
+                            Some(register(0, 8)),
+                            vec![rsp.clone()],
+                        ),
+                        op(6, PcodeOpcode::Return, None, vec![constant(0)]),
+                    ],
+                ),
+            ],
+            &test_options(),
+            &rsp,
+            LoweringSite {
+                block_idx: 2,
+                op_idx: 0,
+            },
+        )
+    };
+
+    assert_eq!(read_at_join(false), entry_relative("rsp", 0x28, 8));
+    assert_eq!(read_at_join(true), PreHirExpr::Var("rsp".to_string()));
+}
+
+/// A loop that pushes reaches its header at a new depth on every iteration;
+/// the read after it keeps the bare name. The same loop without the push
+/// keeps `rsp - 0x28`.
+#[test]
+fn a_stack_pointer_read_after_a_loop_that_pushes_keeps_the_bare_name() {
+    let rsp = register(0x20, 8);
+    let read_after_loop = |push_in_loop: bool| {
+        let body = if push_in_loop {
+            op(
+                3,
+                PcodeOpcode::IntSub,
+                Some(rsp.clone()),
+                vec![rsp.clone(), constant(8)],
+            )
+        } else {
+            op(
+                3,
+                PcodeOpcode::Copy,
+                Some(register(0, 8)),
+                vec![constant(0)],
+            )
+        };
+        stack_pointer_read_at(
+            vec![
+                block_at(0x1000, 0, push_rbp_and_reserve(0)),
+                block_at(
+                    0x1010,
+                    1,
+                    vec![
+                        body,
+                        op(
+                            4,
+                            PcodeOpcode::CBranch,
+                            None,
+                            vec![constant(0x1010), varnode(0x80)],
+                        ),
+                    ],
+                ),
+                block_at(
+                    0x1020,
+                    2,
+                    vec![
+                        op(
+                            5,
+                            PcodeOpcode::Copy,
+                            Some(register(0, 8)),
+                            vec![rsp.clone()],
+                        ),
+                        op(6, PcodeOpcode::Return, None, vec![constant(0)]),
+                    ],
+                ),
+            ],
+            &test_options(),
+            &rsp,
+            LoweringSite {
+                block_idx: 2,
+                op_idx: 0,
+            },
+        )
+    };
+
+    assert_eq!(read_after_loop(false), entry_relative("rsp", 0x28, 8));
+    assert_eq!(read_after_loop(true), PreHirExpr::Var("rsp".to_string()));
+}
+
+/// A call pushes its return address and, on a caller-clean x86-64 ABI,
+/// returns with the stack pointer where it was. On x86-32 the callee may pop
+/// its arguments (stdcall), and no call-site fact says it does not: the
+/// read after the call keeps the bare name. On x86-64 it is `rsp - 0x28`.
+#[test]
+fn a_stack_pointer_read_after_an_x86_32_call_keeps_the_bare_name() {
+    use crate::midend::cspec::test_maps::apply_preview_cspec;
+    use crate::midend::support::CallingConvention;
+    let read_after_call = |x86_32: bool| {
+        let (bytes, sp, fp, ret) = if x86_32 {
+            (4, register(0x10, 4), register(0x14, 4), register(0, 4))
+        } else {
+            (8, register(0x20, 8), register(0x28, 8), register(0, 8))
+        };
+        let word = |value: i64| constant_sized(value, bytes);
+        let at = |seq: u32, address: u64, opcode, output, inputs| PcodeOp {
+            seq_num: seq,
+            opcode,
+            address,
+            output,
+            inputs,
+            asm_mnemonic: None,
+        };
+        let ops = vec![
+            // push ebp / push rbp
+            at(
+                0,
+                0x1000,
+                PcodeOpcode::IntSub,
+                Some(sp.clone()),
+                vec![sp.clone(), word(i64::from(bytes))],
+            ),
+            at(
+                1,
+                0x1000,
+                PcodeOpcode::Store,
+                None,
+                vec![constant(3), sp.clone(), fp],
+            ),
+            // sub esp, 0x20
+            at(
+                2,
+                0x1001,
+                PcodeOpcode::IntSub,
+                Some(sp.clone()),
+                vec![sp.clone(), word(0x20)],
+            ),
+            // call 0x1800: push the return address, then transfer
+            at(
+                3,
+                0x1005,
+                PcodeOpcode::IntSub,
+                Some(sp.clone()),
+                vec![sp.clone(), word(i64::from(bytes))],
+            ),
+            at(
+                4,
+                0x1005,
+                PcodeOpcode::Store,
+                None,
+                vec![constant(3), sp.clone(), word(0x100a)],
+            ),
+            at(5, 0x1005, PcodeOpcode::Call, None, vec![word(0x1800)]),
+            at(6, 0x100a, PcodeOpcode::Copy, Some(ret), vec![sp.clone()]),
+            at(7, 0x100c, PcodeOpcode::Return, None, vec![word(0)]),
+        ];
+        let mut options = test_options();
+        if x86_32 {
+            options.pe_x64_only = false;
+            options.is_64bit = false;
+            options.pointer_size = 4;
+            options.format = "PE32".to_string();
+            options.calling_convention = CallingConvention::X86_32;
+        } else {
+            options.calling_convention = CallingConvention::SystemVAmd64;
+        }
+        apply_preview_cspec(&mut options);
+        stack_pointer_read_at(
+            vec![block_at(0x1000, 0, ops)],
+            &options,
+            &sp,
+            LoweringSite {
+                block_idx: 0,
+                op_idx: 6,
+            },
+        )
+    };
+
+    assert_eq!(read_after_call(false), entry_relative("rsp", 0x28, 8));
+    assert_eq!(read_after_call(true), PreHirExpr::Var("esp".to_string()));
+}
+
+/// A read after the stack pointer is raised past its entry value (an
+/// epilogue that also pops the caller's slot, as before a tail jump) sits
+/// above entry: `rsp + 8`, not `rsp - 8` and not the bare name.
+#[test]
+fn a_stack_pointer_read_past_entry_is_offset_upward() {
+    let rsp = register(0x20, 8);
+    let mut ops = push_rbp_and_reserve(0);
+    ops.push(op(
+        3,
+        PcodeOpcode::IntAdd,
+        Some(rsp.clone()),
+        vec![rsp.clone(), constant(0x30)],
+    ));
+    ops.push(op(
+        4,
+        PcodeOpcode::Copy,
+        Some(register(0, 8)),
+        vec![rsp.clone()],
+    ));
+    ops.push(op(5, PcodeOpcode::Return, None, vec![constant(0)]));
+    let read = stack_pointer_read_at(
+        vec![block_at(0x1000, 0, ops)],
+        &test_options(),
+        &rsp,
+        LoweringSite {
+            block_idx: 0,
+            op_idx: 4,
+        },
+    );
+    assert_eq!(read, entry_relative("rsp", -8, 8));
+}

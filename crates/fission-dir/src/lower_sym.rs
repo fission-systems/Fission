@@ -31,6 +31,17 @@
 //! - **No `Div`/`Mod`**: the concrete tier traps on a zero divisor while the
 //!   solver's division is total, so lowering one would prove a function the
 //!   concrete tier cannot run. Refused until traps are modelled.
+//! - **Memory is read-only, and only with a pointer width**: given the
+//!   target's pointer width, pointers are unsigned integers of that width and
+//!   `Load`/`PtrOffset`/`Index`/`FieldAccess` through a pointer read one
+//!   memory both sides share ([`SharedMemory`]). Stores, calls, the address
+//!   of a global or local, and a global read by name stay refused, so nothing
+//!   the function does changes what a later read sees. Without a pointer
+//!   width, pointers and memory are refused outright.
+//! - **Calls only to the pure flag intrinsics**: `__carry`, `__scarry`,
+//!   `__sborrow` and `__popcount` are exact bit-vector terms by the shared
+//!   contract ([`crate::scalar_semantics::Intrinsic`]); any other call target
+//!   is refused, as it has no model of what the callee returns or writes.
 //!
 //! # Semantics
 //!
@@ -57,8 +68,10 @@
 //! fork ANDs in the branch condition or its negation).
 
 use fission_solver::ast::SymExpr;
-use std::collections::HashMap;
+use std::cell::RefCell;
+use std::collections::{BTreeMap, HashMap};
 use std::fmt;
+use std::rc::Rc;
 
 use fission_midend_core::ir::NirType;
 
@@ -94,9 +107,18 @@ impl std::error::Error for LowerSymError {}
 /// Validate a type for exact bitvector lowering at the symbolic tier.
 ///
 /// Returns `(bits, signed)` for `Bool` (`1`-bit unsigned) and `1..=64`-bit
-/// integers. Rejects `0`-bit, `>64`-bit, floating-point, aggregate, pointer,
-/// and unknown types instead of silently clamping them via [`crate::eval::width_of`].
-pub(crate) fn checked_scalar_type(ty: &NirType) -> std::result::Result<(u32, bool), &'static str> {
+/// integers, and for pointers when `pointer_bits` is given. Rejects `0`-bit,
+/// `>64`-bit, floating-point, aggregate and unknown types instead of silently
+/// clamping them via [`crate::eval::width_of`].
+///
+/// A pointer is an unsigned integer of the target's pointer width, the width
+/// the machine computes addresses in, and only when the caller says what that
+/// width is (`pointer_bits`): without it a pointer stays refused, because a
+/// proof at the wrong width would certify wrap-around the machine does not do.
+pub(crate) fn checked_scalar_type(
+    ty: &NirType,
+    pointer_bits: Option<u32>,
+) -> std::result::Result<(u32, bool), &'static str> {
     match ty {
         NirType::Bool => Ok((1, false)),
         NirType::Int { bits, signed } if (1..=64).contains(bits) => Ok((*bits, *signed)),
@@ -104,13 +126,87 @@ pub(crate) fn checked_scalar_type(ty: &NirType) -> std::result::Result<(u32, boo
         NirType::Int { .. } => Err("symbolic tier supports 1..=64-bit integers only"),
         NirType::Float { .. } => Err("symbolic tier does not model floating-point types"),
         NirType::Aggregate { .. } => Err("symbolic tier does not model aggregate types"),
-        NirType::Ptr(_) => Err("symbolic tier does not model pointer types"),
+        NirType::Ptr(_) => match pointer_bits {
+            Some(bits) if SUPPORTED_POINTER_BITS.contains(&bits) => Ok((bits, false)),
+            Some(_) => Err("symbolic tier supports 16-, 32- and 64-bit pointers only"),
+            None => Err("symbolic tier does not model pointer types"),
+        },
         NirType::Unknown => Err("symbolic tier rejects unknown/untyped scalar values"),
     }
 }
 
-pub(crate) fn checked_scalar_width(ty: &NirType) -> std::result::Result<u32, &'static str> {
-    checked_scalar_type(ty).map(|(bits, _)| bits)
+pub(crate) fn checked_scalar_width(
+    ty: &NirType,
+    pointer_bits: Option<u32>,
+) -> std::result::Result<u32, &'static str> {
+    checked_scalar_type(ty, pointer_bits).map(|(bits, _)| bits)
+}
+
+/// Pointer widths the symbolic tier lowers a pointer at.
+pub(crate) const SUPPORTED_POINTER_BITS: [u32; 3] = [16, 32, 64];
+
+/// Memory both sides of one check read: the same uninterpreted contents,
+/// never written while the function runs.
+///
+/// # Model
+///
+/// A read of `bits` at `address` is `select(mem<bits>, address)`, one array
+/// per read width, all of them free. Real memory is one byte array, and a
+/// 32-bit read at `a` is tied to the 8-bit read at `a`; here they are
+/// independent. Every real memory gives *some* assignment of these arrays
+/// (`mem<w>[a] = the w bits at a`), so a property proved for every array
+/// assignment holds for every real memory: `Unsat` stays a proof. The model
+/// is looser than the machine, so `Sat` is not a counterexample -- the
+/// verifier reports it as inconclusive rather than as a divergence. Nor is the
+/// byte order needed: no read is ever split into bytes.
+///
+/// Why read-only is enough: lowering refuses every store (an assignment
+/// through `Deref`/`Index`/`FieldAccess`), every call, and every global read
+/// by name, on both sides, so nothing the function does can change what a
+/// later read sees.
+#[derive(Debug)]
+pub(crate) struct SharedMemory {
+    pointer_bits: u32,
+    arrays: RefCell<BTreeMap<u32, SymExpr>>,
+}
+
+impl SharedMemory {
+    /// `None` when `pointer_bits` is not a width [`checked_scalar_type`]
+    /// lowers a pointer at.
+    pub(crate) fn new(pointer_bits: u32) -> Option<Self> {
+        SUPPORTED_POINTER_BITS
+            .contains(&pointer_bits)
+            .then(|| Self {
+                pointer_bits,
+                arrays: RefCell::new(BTreeMap::new()),
+            })
+    }
+
+    pub(crate) fn pointer_bits(&self) -> u32 {
+        self.pointer_bits
+    }
+
+    /// The array every `bits`-wide read selects from, the same `Var` for both
+    /// sides: minted once, on first use.
+    fn array(&self, bits: u32) -> SymExpr {
+        self.arrays
+            .borrow_mut()
+            .entry(bits)
+            .or_insert_with(|| {
+                SymExpr::new_array_var(&format!("mem{bits}"), self.pointer_bits, bits)
+            })
+            .clone()
+    }
+}
+
+/// One memory read a side makes: `bits` at `address`, on exactly the inputs
+/// where `guard` holds (the path condition and every enclosing `?:`/`&&`/`||`
+/// condition, as the concrete tier evaluates them).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct MemoryRead {
+    pub(crate) guard: SymExpr,
+    pub(crate) address: SymExpr,
+    pub(crate) bits: u32,
 }
 
 /// Number of recursive `exec_from` calls before bailing -- guards against
@@ -269,6 +365,16 @@ struct Leaf {
 struct SymEnv {
     values: HashMap<String, SymExpr>,
     types: HashMap<String, NirType>,
+    /// `None`: pointers and memory are refused, as before memory was modelled.
+    memory: Option<Rc<SharedMemory>>,
+    /// Every read this side makes, across all of its paths.
+    reads: Rc<RefCell<Vec<MemoryRead>>>,
+}
+
+impl SymEnv {
+    fn pointer_bits(&self) -> Option<u32> {
+        self.memory.as_ref().map(|m| m.pointer_bits())
+    }
 }
 
 fn and(a: SymExpr, b: SymExpr) -> SymExpr {
@@ -284,8 +390,12 @@ fn and(a: SymExpr, b: SymExpr) -> SymExpr {
     }
 }
 
-fn sym_const(val: i64, ty: &NirType) -> std::result::Result<SymExpr, LowerSymError> {
-    let bits = checked_scalar_width(ty).map_err(LowerSymError::UnsupportedType)?;
+fn sym_const(
+    val: i64,
+    ty: &NirType,
+    pointer_bits: Option<u32>,
+) -> std::result::Result<SymExpr, LowerSymError> {
+    let bits = checked_scalar_width(ty, pointer_bits).map_err(LowerSymError::UnsupportedType)?;
     let mask = if bits >= 64 {
         u64::MAX
     } else {
@@ -372,12 +482,14 @@ macro_rules! define_lower_sym {
             use fission_midend_core::ir::NirType;
             use fission_solver::ast::{Sort, SymExpr};
 
+            use std::rc::Rc;
+
             use super::{
-                LabelVisitKey, Leaf, LeafKind, LowerSymError, LoweredFunctionPaths,
-                PATH_EXPLORE_BUDGET, SymEnv, SymbolicExitKind, SymbolicPathLeaf, and,
-                checked_scalar_type, checked_scalar_width, resize, sym_const,
+                LabelVisitKey, Leaf, LeafKind, LowerSymError, LoweredFunctionPaths, MemoryRead,
+                PATH_EXPLORE_BUDGET, SharedMemory, SymEnv, SymbolicExitKind, SymbolicPathLeaf,
+                and, checked_scalar_type, checked_scalar_width, resize, sym_const,
             };
-            use crate::scalar_semantics::{ShiftKind, shift_sym};
+            use crate::scalar_semantics::{Intrinsic, ShiftKind, shift_sym};
             use super::super::eval::is_signed;
 
             type LowerResult<T> = std::result::Result<T, LowerSymError>;
@@ -403,12 +515,78 @@ macro_rules! define_lower_sym {
                 }
             }
 
-            fn checked_ty(ty: &NirType) -> LowerResult<(u32, bool)> {
-                checked_scalar_type(ty).map_err(LowerSymError::UnsupportedType)
+            fn checked_ty(ty: &NirType, env: &SymEnv) -> LowerResult<(u32, bool)> {
+                checked_scalar_type(ty, env.pointer_bits()).map_err(LowerSymError::UnsupportedType)
             }
 
-            fn checked_width(ty: &NirType) -> LowerResult<u32> {
-                checked_scalar_width(ty).map_err(LowerSymError::UnsupportedType)
+            fn checked_width(ty: &NirType, env: &SymEnv) -> LowerResult<u32> {
+                checked_scalar_width(ty, env.pointer_bits())
+                    .map_err(LowerSymError::UnsupportedType)
+            }
+
+            /// The memory this side reads, or the refusal every read gets
+            /// when none was given.
+            fn memory<'e>(env: &'e SymEnv, what: &str) -> LowerResult<&'e SharedMemory> {
+                env.memory.as_deref().ok_or_else(|| {
+                    LowerSymError::UnsupportedConstruct(format!(
+                        "lower_sym: {what} needs the memory model, which this check runs \
+                         without (no pointer width given)"
+                    ))
+                })
+            }
+
+            /// The unsigned pointer-width integer an address is computed in,
+            /// the type the concrete tier gives `PtrOffset`.
+            fn address_ty(memory: &SharedMemory) -> NirType {
+                NirType::Int { bits: memory.pointer_bits(), signed: false }
+            }
+
+            /// Lower `expr` as an address: a value exactly as wide as a
+            /// pointer. A narrower or wider one is refused rather than
+            /// extended, since which extension the machine does is not
+            /// written in the IR.
+            fn eval_address(
+                expr: &$Expr,
+                env: &SymEnv,
+                guard: &SymExpr,
+                memory: &SharedMemory,
+            ) -> LowerResult<SymExpr> {
+                let (v, _) = eval_typed(expr, env, guard)?;
+                let bits = bit_width(&v)?;
+                if bits != memory.pointer_bits() {
+                    return Err(LowerSymError::UnsupportedConstruct(format!(
+                        "lower_sym: {bits}-bit value used as a {}-bit address -- refused",
+                        memory.pointer_bits()
+                    )));
+                }
+                Ok(v)
+            }
+
+            /// `address + offset` at pointer width, wrapping as the machine does.
+            fn offset_address(address: SymExpr, offset: i64, memory: &SharedMemory) -> SymExpr {
+                let bits = memory.pointer_bits();
+                let mask = if bits >= 64 { u64::MAX } else { (1u64 << bits) - 1 };
+                SymExpr::new_add(address, SymExpr::Const { val: (offset as u64) & mask, size: bits })
+            }
+
+            /// Read `ty` at `address` under `guard`, and record the read.
+            fn read(
+                ty: &NirType,
+                address: SymExpr,
+                env: &SymEnv,
+                guard: &SymExpr,
+                memory: &SharedMemory,
+            ) -> LowerResult<SymExpr> {
+                let bits = checked_width(ty, env)?;
+                env.reads.borrow_mut().push(MemoryRead {
+                    guard: guard.clone(),
+                    address: address.clone(),
+                    bits,
+                });
+                Ok(SymExpr::ArraySelect {
+                    array: Box::new(memory.array(bits)),
+                    index: Box::new(address),
+                })
             }
 
             fn infer_ty(expr: &$Expr, env: &SymEnv) -> LowerResult<NirType> {
@@ -428,7 +606,17 @@ macro_rules! define_lower_sym {
                     | $Expr::Cast { ty, .. }
                     | $Expr::Unary { ty, .. }
                     | $Expr::Binary { ty, .. }
-                    | $Expr::Select { ty, .. } => Ok(ty.clone()),
+                    | $Expr::Select { ty, .. }
+                    | $Expr::Load { ty, .. }
+                    | $Expr::FieldAccess { ty, .. } => Ok(ty.clone()),
+                    // `p[i]` is the element, as the printer writes it.
+                    $Expr::Index { elem_ty, .. } => Ok(elem_ty.clone()),
+                    $Expr::Call { target, ty, .. } if Intrinsic::from_target(target).is_some() => {
+                        Ok(ty.clone())
+                    }
+                    // An address is an address, whatever it points at -- the
+                    // concrete tier's type for it.
+                    $Expr::PtrOffset { .. } => Ok(address_ty(memory(env, "PtrOffset")?)),
                     other => Err(LowerSymError::UnsupportedConstruct(format!(
                         "lower_sym: cannot infer type of unsupported expr {other:?}"
                     ))),
@@ -457,9 +645,14 @@ macro_rules! define_lower_sym {
             /// of a multi-bit value into `Bool` is refused: p-code truncates,
             /// the C the printer writes (`(bool)x`) tests `x != 0`, and a
             /// proof under either reading would certify the other wrongly.
-            fn convert(v: SymExpr, from_ty: &NirType, to_ty: &NirType) -> LowerResult<SymExpr> {
-                let (from_bits, from_signed) = checked_ty(from_ty)?;
-                convert_bits(v, from_bits, from_signed, to_ty)
+            fn convert(
+                v: SymExpr,
+                from_ty: &NirType,
+                to_ty: &NirType,
+                env: &SymEnv,
+            ) -> LowerResult<SymExpr> {
+                let (from_bits, from_signed) = checked_ty(from_ty, env)?;
+                convert_bits(v, from_bits, from_signed, to_ty, env)
             }
 
             fn convert_bits(
@@ -467,8 +660,9 @@ macro_rules! define_lower_sym {
                 from_bits: u32,
                 from_signed: bool,
                 to_ty: &NirType,
+                env: &SymEnv,
             ) -> LowerResult<SymExpr> {
-                let to_bits = checked_width(to_ty)?;
+                let to_bits = checked_width(to_ty, env)?;
                 let actual = bit_width(&v)?;
                 if actual != from_bits {
                     return Err(LowerSymError::UnsupportedConstruct(format!(
@@ -494,10 +688,20 @@ macro_rules! define_lower_sym {
             /// Lower `expr` and return it with its declared type, checking
             /// the invariant every conversion relies on: the lowered value is
             /// exactly as wide as the declared type says.
-            fn eval_typed(expr: &$Expr, env: &SymEnv) -> LowerResult<(SymExpr, NirType)> {
+            ///
+            /// `guard` holds on exactly the inputs where the concrete tier
+            /// evaluates `expr`: the path condition, narrowed by every `?:`
+            /// arm and `&&`/`||` right operand on the way down. A memory read
+            /// is recorded under it, so it must never be weaker than that --
+            /// a weaker PreHIR guard would claim reads PreHIR does not make.
+            fn eval_typed(
+                expr: &$Expr,
+                env: &SymEnv,
+                guard: &SymExpr,
+            ) -> LowerResult<(SymExpr, NirType)> {
                 let ty = infer_ty(expr, env)?;
-                let bits = checked_width(&ty)?;
-                let v = eval_untyped(expr, env)?;
+                let bits = checked_width(&ty, env)?;
+                let v = eval_untyped(expr, env, guard)?;
                 let got = bit_width(&v)?;
                 if got != bits {
                     return Err(LowerSymError::UnsupportedConstruct(format!(
@@ -508,11 +712,11 @@ macro_rules! define_lower_sym {
                 Ok((v, ty))
             }
 
-            fn eval_untyped(expr: &$Expr, env: &SymEnv) -> LowerResult<SymExpr> {
+            fn eval_untyped(expr: &$Expr, env: &SymEnv, guard: &SymExpr) -> LowerResult<SymExpr> {
                 match expr {
                     $Expr::Var(name) => {
                         if let Some(declared_ty) = env.types.get(name) {
-                            let _ = checked_ty(declared_ty)?;
+                            let _ = checked_ty(declared_ty, env)?;
                         }
                         env.values.get(name).cloned().ok_or_else(|| {
                             LowerSymError::UnsupportedConstruct(format!(
@@ -520,43 +724,183 @@ macro_rules! define_lower_sym {
                             ))
                         })
                     }
-                    $Expr::Const(v, ty) => sym_const(*v, ty),
+                    $Expr::Const(v, ty) => sym_const(*v, ty, env.pointer_bits()),
                     $Expr::Cast { ty, expr } => {
-                        let (inner, from_ty) = eval_typed(expr, env)?;
-                        convert(inner, &from_ty, ty)
+                        let (inner, from_ty) = eval_typed(expr, env, guard)?;
+                        convert(inner, &from_ty, ty, env)
                     }
                     $Expr::Unary { op, expr, ty } => {
-                        let bits = checked_width(ty)?;
-                        let (v, v_ty) = eval_typed(expr, env)?;
+                        let bits = checked_width(ty, env)?;
+                        let (v, v_ty) = eval_typed(expr, env, guard)?;
                         Ok(match op {
                             $UnaryOp::Neg => SymExpr::new_sub(
                                 SymExpr::Const { val: 0, size: bits },
-                                convert(v, &v_ty, ty)?,
+                                convert(v, &v_ty, ty, env)?,
                             ),
                             $UnaryOp::Not => {
                                 let is_zero = SymExpr::new_not(truth(v)?);
                                 resize(is_zero, 1, bits, false)
                             }
-                            $UnaryOp::BitNot => SymExpr::new_not(convert(v, &v_ty, ty)?),
+                            $UnaryOp::BitNot => SymExpr::new_not(convert(v, &v_ty, ty, env)?),
                         })
                     }
-                    $Expr::Binary { op, lhs, rhs, ty } => eval_binary(op, lhs, rhs, ty, env),
+                    $Expr::Binary { op, lhs, rhs, ty } => eval_binary(op, lhs, rhs, ty, env, guard),
                     $Expr::Select { cond, then_expr, else_expr, ty } => {
-                        let _ = checked_width(ty)?;
-                        let (c, _) = eval_typed(cond, env)?;
-                        let (t, t_ty) = eval_typed(then_expr, env)?;
-                        let (f, f_ty) = eval_typed(else_expr, env)?;
+                        let _ = checked_width(ty, env)?;
+                        let (c, _) = eval_typed(cond, env, guard)?;
+                        let taken = truth(c)?;
+                        let then_guard = and(guard.clone(), taken.clone());
+                        let else_guard = and(guard.clone(), SymExpr::new_not(taken.clone()));
+                        let (t, t_ty) = eval_typed(then_expr, env, &then_guard)?;
+                        let (f, f_ty) = eval_typed(else_expr, env, &else_guard)?;
                         Ok(SymExpr::Ite {
-                            cond: Box::new(truth(c)?),
-                            t: Box::new(convert(t, &t_ty, ty)?),
-                            f: Box::new(convert(f, &f_ty, ty)?),
+                            cond: Box::new(taken),
+                            t: Box::new(convert(t, &t_ty, ty, env)?),
+                            f: Box::new(convert(f, &f_ty, ty, env)?),
                         })
                     }
+                    // Memory, read-only (see `SharedMemory`): the same
+                    // addresses the concrete tier computes, at pointer width.
+                    $Expr::Load { ptr, ty } => {
+                        let memory = memory(env, "Load")?;
+                        let address = eval_address(ptr, env, guard, memory)?;
+                        read(ty, address, env, guard, memory)
+                    }
+                    $Expr::PtrOffset { base, offset } => {
+                        let memory = memory(env, "PtrOffset")?;
+                        let address = eval_address(base, env, guard, memory)?;
+                        Ok(offset_address(address, *offset, memory))
+                    }
+                    $Expr::Index { base, index, elem_ty } => {
+                        let memory = memory(env, "Index")?;
+                        let address = eval_address(base, env, guard, memory)?;
+                        // The index is extended by its own signedness, as the
+                        // concrete tier's normalized value is (`convert`
+                        // extends by the source type), and scaled by the
+                        // element's size in bytes.
+                        let (i, i_ty) = eval_typed(index, env, guard)?;
+                        let i = convert(i, &i_ty, &address_ty(memory), env)?;
+                        let stride = u64::from(checked_width(elem_ty, env)?.div_ceil(8).clamp(1, 8));
+                        let scaled = SymExpr::Mul(
+                            Box::new(i),
+                            Box::new(SymExpr::Const { val: stride, size: memory.pointer_bits() }),
+                        );
+                        read(elem_ty, SymExpr::new_add(address, scaled), env, guard, memory)
+                    }
+                    $Expr::FieldAccess { base, offset, ty, .. } => {
+                        let memory = memory(env, "FieldAccess")?;
+                        // A member of a struct *value* has no address to read.
+                        if !matches!(infer_ty(base, env)?, NirType::Ptr(_)) {
+                            return Err(LowerSymError::UnsupportedConstruct(
+                                "lower_sym: member access on a non-pointer base (a struct value)"
+                                    .to_string(),
+                            ));
+                        }
+                        let address = eval_address(base, env, guard, memory)?;
+                        let address = offset_address(address, *offset as i64, memory);
+                        read(ty, address, env, guard, memory)
+                    }
+                    $Expr::Call { target, args, ty, .. } => match Intrinsic::from_target(target) {
+                        Some(op) => eval_intrinsic(op, target, args, ty, env, guard),
+                        None => Err(LowerSymError::UnsupportedConstruct(format!(
+                            "lower_sym: call to '{target}' -- no call model at the symbolic tier"
+                        ))),
+                    },
                     other => Err(LowerSymError::UnsupportedConstruct(format!(
-                        "lower_sym: unsupported expr {other:?} -- no memory/call/div/mod model at \
+                        "lower_sym: unsupported expr {other:?} -- no store/call/div/mod model at \
                          the symbolic tier, see module docs"
                     ))),
                 }
+            }
+
+            /// A pure flag intrinsic, by the shared contract
+            /// ([`crate::scalar_semantics::Intrinsic`]): both operands at the
+            /// first one's width, the result converted to the call's type.
+            fn eval_intrinsic(
+                op: Intrinsic,
+                target: &str,
+                args: &[$Expr],
+                ty: &NirType,
+                env: &SymEnv,
+                guard: &SymExpr,
+            ) -> LowerResult<SymExpr> {
+                if args.len() != op.arity() {
+                    return Err(LowerSymError::UnsupportedConstruct(format!(
+                        "lower_sym: {target} takes {} operand(s), given {}",
+                        op.arity(),
+                        args.len()
+                    )));
+                }
+                let (l, l_ty) = eval_typed(&args[0], env, guard)?;
+                let bits = checked_width(&l_ty, env)?;
+                let r = match args.get(1) {
+                    Some(arg) => {
+                        let (r, r_ty) = eval_typed(arg, env, guard)?;
+                        convert(r, &r_ty, &l_ty, env)?
+                    }
+                    None => SymExpr::Const { val: 0, size: bits },
+                };
+                let result_bits = checked_width(ty, env)?;
+                let out = op.apply_sym(l, r, bits, result_bits);
+                let out_bits = bit_width(&out)?;
+                convert_bits(out, out_bits, false, ty, env)
+            }
+
+            /// Whether `p + 1` with this operand as `p` moves more than one
+            /// byte in the printed C: whether the C print reads `expr` as a
+            /// pointer whose element is not exactly one byte (or of unknown
+            /// size). The printed C is the meaning of the tree, and it
+            /// scales `p + n` by the element size; this tier adds bytes, so
+            /// such an addition is refused instead of read as a byte step.
+            ///
+            /// The operand typing is the printer's (`render/lang/types.rs`),
+            /// not this module's `infer_ty`: there a `+`/`-` with a pointer
+            /// operand is a pointer whatever its annotation, and a select is
+            /// a pointer when either arm is. Every other operator turns a
+            /// pointer into an integer.
+            fn steps_by_more_than_a_byte(expr: &$Expr, env: &SymEnv) -> bool {
+                fn element_is_not_a_byte(ty: &NirType) -> Option<bool> {
+                    match ty {
+                        NirType::Ptr(element) => Some(!matches!(
+                            element.as_ref(),
+                            NirType::Unknown | NirType::Int { bits: 8, .. }
+                        )),
+                        _ => None,
+                    }
+                }
+                fn pointer(expr: &$Expr, env: &SymEnv, depth: usize) -> Option<bool> {
+                    // Too deep to type is treated as a wide pointer: refused.
+                    if depth > 256 {
+                        return Some(true);
+                    }
+                    let inner = |e: &$Expr| pointer(e, env, depth + 1);
+                    match expr {
+                        // A string literal the global recovery spelled as a name.
+                        $Expr::Var(name) if name.starts_with('"') => Some(false),
+                        $Expr::Var(name) => env.types.get(name).and_then(element_is_not_a_byte),
+                        $Expr::Const(_, ty)
+                        | $Expr::Cast { ty, .. }
+                        | $Expr::Load { ty, .. }
+                        | $Expr::FieldAccess { ty, .. } => element_is_not_a_byte(ty),
+                        $Expr::Index { elem_ty, .. } => element_is_not_a_byte(elem_ty),
+                        // A call is its return type, as the printer reads it.
+                        $Expr::Call { ty, .. } => element_is_not_a_byte(ty),
+                        $Expr::PtrOffset { .. } => Some(false),
+                        $Expr::Binary { op: $BinaryOp::Add, lhs, rhs, .. } => {
+                            inner(lhs).or_else(|| inner(rhs))
+                        }
+                        $Expr::Binary { op: $BinaryOp::Sub, lhs, .. } => inner(lhs),
+                        $Expr::Binary { .. } | $Expr::Unary { .. } => None,
+                        $Expr::Select { then_expr, else_expr, .. } => {
+                            inner(then_expr).or_else(|| inner(else_expr))
+                        }
+                        // Anything else (an address of a local or global, a
+                        // call, an aggregate) is not modelled here; take it
+                        // as a wide pointer so an addition to it is refused.
+                        _ => Some(true),
+                    }
+                }
+                pointer(expr, env, 0).unwrap_or(false)
             }
 
             fn eval_binary(
@@ -565,40 +909,61 @@ macro_rules! define_lower_sym {
                 rhs: &$Expr,
                 ty: &NirType,
                 env: &SymEnv,
+                guard: &SymExpr,
             ) -> LowerResult<SymExpr> {
-                let result_bits = checked_width(ty)?;
-                let (l, l_ty) = eval_typed(lhs, env)?;
-                let (r, r_ty) = eval_typed(rhs, env)?;
-                let (l_bits, l_signed) = checked_ty(&l_ty)?;
-                let (r_bits, r_signed) = checked_ty(&r_ty)?;
+                if matches!(op, $BinaryOp::Add | $BinaryOp::Sub)
+                    && (steps_by_more_than_a_byte(lhs, env)
+                        || steps_by_more_than_a_byte(rhs, env))
+                {
+                    return Err(LowerSymError::UnsupportedConstruct(
+                        "lower_sym: pointer arithmetic on a pointer whose element is not one \
+                         byte -- the printed C scales the offset by the element size, and this \
+                         tier adds bytes"
+                            .to_string(),
+                    ));
+                }
+                let result_bits = checked_width(ty, env)?;
+                let (l, l_ty) = eval_typed(lhs, env, guard)?;
+                // `&&`/`||` evaluate their right operand only when the left
+                // one does not decide the result, as the concrete tier does.
+                let rhs_guard = match op {
+                    $BinaryOp::LogicalAnd => and(guard.clone(), truth(l.clone())?),
+                    $BinaryOp::LogicalOr => {
+                        and(guard.clone(), SymExpr::new_not(truth(l.clone())?))
+                    }
+                    _ => guard.clone(),
+                };
+                let (r, r_ty) = eval_typed(rhs, env, &rhs_guard)?;
+                let (l_bits, l_signed) = checked_ty(&l_ty, env)?;
+                let (r_bits, r_signed) = checked_ty(&r_ty, env)?;
                 // Comparisons meet at the wider operand width, each operand
                 // extended by its own signedness (never into `Bool`).
                 let cmp_bits = l_bits.max(r_bits);
                 let cmp = |v: SymExpr, signed: bool, bits: u32| {
-                    convert_bits(v, bits, signed, &NirType::Int { bits: cmp_bits, signed })
+                    convert_bits(v, bits, signed, &NirType::Int { bits: cmp_bits, signed }, env)
                 };
                 let flag = |b: SymExpr| resize(b, 1, result_bits, false);
 
                 Ok(match op {
                     $BinaryOp::Add => {
-                        SymExpr::new_add(convert(l, &l_ty, ty)?, convert(r, &r_ty, ty)?)
+                        SymExpr::new_add(convert(l, &l_ty, ty, env)?, convert(r, &r_ty, ty, env)?)
                     }
                     $BinaryOp::Sub => {
-                        SymExpr::new_sub(convert(l, &l_ty, ty)?, convert(r, &r_ty, ty)?)
+                        SymExpr::new_sub(convert(l, &l_ty, ty, env)?, convert(r, &r_ty, ty, env)?)
                     }
                     $BinaryOp::Mul => SymExpr::Mul(
-                        Box::new(convert(l, &l_ty, ty)?),
-                        Box::new(convert(r, &r_ty, ty)?),
+                        Box::new(convert(l, &l_ty, ty, env)?),
+                        Box::new(convert(r, &r_ty, ty, env)?),
                     ),
                     $BinaryOp::And => {
-                        SymExpr::new_and(convert(l, &l_ty, ty)?, convert(r, &r_ty, ty)?)
+                        SymExpr::new_and(convert(l, &l_ty, ty, env)?, convert(r, &r_ty, ty, env)?)
                     }
                     $BinaryOp::Or => SymExpr::Or(
-                        Box::new(convert(l, &l_ty, ty)?),
-                        Box::new(convert(r, &r_ty, ty)?),
+                        Box::new(convert(l, &l_ty, ty, env)?),
+                        Box::new(convert(r, &r_ty, ty, env)?),
                     ),
                     $BinaryOp::Xor => {
-                        SymExpr::new_xor(convert(l, &l_ty, ty)?, convert(r, &r_ty, ty)?)
+                        SymExpr::new_xor(convert(l, &l_ty, ty, env)?, convert(r, &r_ty, ty, env)?)
                     }
                     // The shift contract (`crate::scalar_semantics`): shift at
                     // `W = max(operand, result)` with the operand brought to `W`
@@ -613,7 +978,7 @@ macro_rules! define_lower_sym {
                         };
                         let operand = resize(l, l_bits, width, extend_signed);
                         let shifted = shift_sym(kind, operand, width, r, r_bits);
-                        convert_bits(shifted, width, false, ty)?
+                        convert_bits(shifted, width, false, ty, env)?
                     }
                     $BinaryOp::LogicalAnd => flag(and(truth(l)?, truth(r)?)),
                     $BinaryOp::LogicalOr => flag(SymExpr::new_not(and(
@@ -740,20 +1105,20 @@ macro_rules! define_lower_sym {
                                     )));
                                 }
                             };
-                            let (v, rhs_ty) = eval_typed(rhs, &env)?;
+                            let (v, rhs_ty) = eval_typed(rhs, &env, &path_cond)?;
                             let target_ty = env
                                 .types
                                 .get(name)
                                 .cloned()
                                 .unwrap_or_else(|| rhs_ty.clone());
-                            let resized = convert(v, &rhs_ty, &target_ty)?;
+                            let resized = convert(v, &rhs_ty, &target_ty, &env)?;
                             env.types.insert(name.clone(), target_ty);
                             env.values.insert(name.clone(), resized);
                             idx += 1;
                         }
                         $Stmt::Return(expr, _) => {
                             let v = match expr {
-                                Some(e) => Some(eval_typed(e, &env)?.0),
+                                Some(e) => Some(eval_typed(e, &env, &path_cond)?.0),
                                 None => None,
                             };
                             return Ok(vec![Leaf { path_cond, kind: LeafKind::Return(v) }]);
@@ -790,7 +1155,7 @@ macro_rules! define_lower_sym {
                             });
                         }
                         $Stmt::If { cond, then_body, else_body, .. } => {
-                            let (c, _) = eval_typed(cond, &env)?;
+                            let (c, _) = eval_typed(cond, &env, &path_cond)?;
                             let is_true = truth(c)?;
                             let is_false = SymExpr::new_not(is_true.clone());
                             let then_leaves = exec_from(
@@ -913,6 +1278,22 @@ macro_rules! define_lower_sym {
                 locals: &[$Binding],
                 param_vars: &[SymExpr],
             ) -> LowerResult<LoweredFunctionPaths> {
+                let (paths, reads) = lower_paths_with_memory(body, params, locals, param_vars, None)?;
+                debug_assert!(reads.is_empty(), "no memory, no reads");
+                Ok(paths)
+            }
+
+            /// [`lower_paths_checked`] over `memory`, shared with the other
+            /// side, also returning every read this side makes. With `None`,
+            /// pointers and memory are refused, exactly as
+            /// `lower_paths_checked`.
+            pub(crate) fn lower_paths_with_memory(
+                body: &[$Stmt],
+                params: &[$Binding],
+                locals: &[$Binding],
+                param_vars: &[SymExpr],
+                memory: Option<Rc<SharedMemory>>,
+            ) -> LowerResult<(LoweredFunctionPaths, Vec<MemoryRead>)> {
                 if param_vars.len() != params.len() {
                     return Err(LowerSymError::InvalidBinding(format!(
                         "lower_sym: {} param vars given, function has {} params",
@@ -920,7 +1301,7 @@ macro_rules! define_lower_sym {
                         params.len()
                     )));
                 }
-                let mut env = SymEnv::default();
+                let mut env = SymEnv { memory, ..SymEnv::default() };
                 let mut param_names = HashSet::with_capacity(params.len());
                 for (idx, (p, v)) in params.iter().zip(param_vars).enumerate() {
                     if p.name.is_empty() {
@@ -940,7 +1321,7 @@ macro_rules! define_lower_sym {
                             p.name
                         )));
                     }
-                    let param_bits = checked_width(&p.ty)?;
+                    let param_bits = checked_width(&p.ty, &env)?;
                     let var_bits = bit_width(v)?;
                     if !(1..=64).contains(&var_bits) {
                         return Err(LowerSymError::UnsupportedType(
@@ -980,12 +1361,14 @@ macro_rules! define_lower_sym {
                     }
                     env.types.insert(l.name.clone(), l.ty.clone());
                     if let Some(init) = &l.initializer {
-                        let (v, init_ty) = eval_typed(init, &env)?;
-                        let converted = convert(v, &init_ty, &l.ty)?;
+                        let always = SymExpr::Const { val: 1, size: 1 };
+                        let (v, init_ty) = eval_typed(init, &env, &always)?;
+                        let converted = convert(v, &init_ty, &l.ty, &env)?;
                         env.values.insert(l.name.clone(), converted);
                     }
                 }
 
+                let reads = Rc::clone(&env.reads);
                 let mut budget = 0usize;
                 let raw_leaves = exec_from(
                     body,
@@ -1026,12 +1409,14 @@ macro_rules! define_lower_sym {
                     });
                 }
 
-                Ok(LoweredFunctionPaths {
+                let paths = LoweredFunctionPaths {
                     leaves,
                     explored_steps: budget,
                     budget_limit: PATH_EXPLORE_BUDGET,
                     return_bits,
-                })
+                };
+                let reads = reads.take();
+                Ok((paths, reads))
             }
 
             /// Public entrypoint exposing pre-ITE symbolic leaves (`path_cond`

@@ -284,7 +284,7 @@ pub(super) fn print_expr_prec(expr: &HirExpr, parent_prec: u8, depth: usize) -> 
     let (text, prec) = match expr {
         HirExpr::AddressOfLocal(name) => (format!("&{name}"), 110),
         HirExpr::AddressOfGlobal(name) => {
-            if name.starts_with('"') {
+            if fission_midend_core::ir::is_string_literal_name(name) {
                 (name.clone(), 120)
             } else {
                 (format!("&{name}"), 110)
