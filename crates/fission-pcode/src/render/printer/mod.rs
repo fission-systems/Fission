@@ -684,8 +684,31 @@ fn print_hir_function_impl(func: &HirFunction, ctx: PrintCtx<'_>) -> String {
     for stmt in &func.body {
         print_stmt_with_indent_ctx(stmt, 1, 0, &ctx, &mut out);
     }
+    terminate_trailing_label(&mut out);
     out.push_str("}\n");
     out
+}
+
+/// A label is printed as `name:`, which in C (before C23) must be followed
+/// by a statement. Called where a statement list ends and its `}` follows:
+/// a label printed last there becomes `name: ;`, so the function still
+/// parses as C11 -- a C parser that stopped at `name: }` dropped the whole
+/// function.
+fn terminate_trailing_label(out: &mut String) {
+    let Some(body) = out.strip_suffix(":\n") else {
+        return;
+    };
+    let line_start = body.rfind('\n').map_or(0, |at| at + 1);
+    let name = &body[line_start..];
+    let is_label = !name.is_empty()
+        && name
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+        && !name.starts_with(|ch: char| ch.is_ascii_digit());
+    if is_label {
+        out.truncate(out.len() - 1);
+        out.push_str(" ;\n");
+    }
 }
 
 pub fn render_contracted_wrapper_summary(

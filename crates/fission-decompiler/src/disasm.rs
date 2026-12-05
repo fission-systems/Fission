@@ -165,13 +165,23 @@ fn lift_function(
         let Ok(lifted) = result.as_ref() else {
             break;
         };
-        let discovered = fission_sleigh::runtime::resolve_indirect_branch_targets(
-            &lifted.function,
-            decode_addr,
-            bytes,
-            &memory_context,
-            little_endian,
-        );
+        // Only tables the dispatch block names on its own. A table read with
+        // facts from the rest of the CFG holds only for the CFG it was read
+        // on, and the decompiler re-checks it on the final one
+        // (`confirm_cfg_dependent_dispatches`); this listing has no such
+        // check, so it does not wire those edges.
+        let discovered: std::collections::BTreeMap<u64, Vec<u64>> =
+            fission_sleigh::runtime::resolve_indirect_branch_dispatches(
+                &lifted.function,
+                decode_addr,
+                bytes,
+                &memory_context,
+                little_endian,
+            )
+            .into_iter()
+            .filter(|(_, dispatch)| !dispatch.depends_on_cfg)
+            .map(|(source, dispatch)| (source, dispatch.targets))
+            .collect();
         let fresh: Vec<u64> = discovered
             .values()
             .flatten()
@@ -528,5 +538,41 @@ mod adrp_pair_tests {
         let (unknown_bytes, unknown_insts) = compute_lift_window(&binary, 0x8000010, 0);
         assert_eq!(unknown_bytes, 0xf0);
         assert!(unknown_insts >= 512 && unknown_insts <= 4096);
+    }
+}
+
+#[cfg(test)]
+mod jump_table_tests {
+    use super::disassemble_function;
+    use fission_loader::loader::LoadedBinary;
+    use std::path::Path;
+
+    /// `testdata/refuted_switch.s`: `route` has a loop whose table address is
+    /// set before the loop -- the dispatch block reads it from a register,
+    /// a fact from the rest of the CFG that case 0 then refutes -- and a second
+    /// switch whose block loads its own table. The listing has no complete-CFG
+    /// check, so it follows only the second table: the first one's case bodies
+    /// are reached by nothing else and are not listed.
+    #[test]
+    fn the_listing_follows_only_tables_their_dispatch_block_names() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("testdata")
+            .join("refuted_switch_x86_64.elf");
+        let binary = LoadedBinary::from_file(&path)
+            .unwrap_or_else(|e| panic!("load committed fixture {}: {e}", path.display()));
+        let listed: std::collections::BTreeSet<u64> = disassemble_function(&binary, 0x201150)
+            .expect("route disassembles")
+            .into_iter()
+            .map(|row| row.address)
+            .collect();
+        for case in [0x2011a6, 0x2011ac, 0x2011b2] {
+            assert!(listed.contains(&case), "local case 0x{case:x} not listed");
+        }
+        for case in [0x201179, 0x201182, 0x201187] {
+            assert!(
+                !listed.contains(&case),
+                "case 0x{case:x} of the register-based table is listed"
+            );
+        }
     }
 }

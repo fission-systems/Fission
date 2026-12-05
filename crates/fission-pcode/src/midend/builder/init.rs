@@ -442,6 +442,7 @@ impl<'a> PreviewBuilder<'a> {
             global_entry_read_names: HashSet::default(),
             branchind_bound_probes: HashSet::default(),
             branchind_jump_table_targets: HashMap::default(),
+            dispatch_entry_constants: None,
             active_trace_id: None,
             last_trace_id: None,
             next_trace_id: 1,
