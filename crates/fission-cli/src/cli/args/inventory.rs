@@ -83,14 +83,6 @@ pub struct InventoryFunctionFactsArgs {
     #[arg(long)]
     pub quiet_batch_errors: bool,
 
-    /// Override decompiler compiler ID
-    #[arg(long, value_name = "ID")]
-    pub compiler_id: Option<String>,
-
-    /// Accepted for compatibility and ignored, with a warning
-    #[arg(long, value_name = "PROFILE")]
-    pub profile: Option<String>,
-
     /// Decompilation timeout per function in milliseconds
     #[arg(long, value_name = "MS")]
     pub timeout_ms: Option<u64>,
@@ -157,14 +149,6 @@ pub struct InventoryPreviewCandidatesArgs {
     /// Suppress noisy per-address panic/log output during batch preview candidate scans
     #[arg(long)]
     pub quiet_batch_errors: bool,
-
-    /// Override decompiler compiler ID
-    #[arg(long, value_name = "ID")]
-    pub compiler_id: Option<String>,
-
-    /// Accepted for compatibility and ignored, with a warning
-    #[arg(long, value_name = "PROFILE")]
-    pub profile: Option<String>,
 
     /// Decompilation timeout per function in milliseconds
     #[arg(long, value_name = "MS")]
