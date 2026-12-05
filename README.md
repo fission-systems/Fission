@@ -14,8 +14,9 @@ ELF, PE and Mach-O to C · a versioned JSON contract and an MCP server · output
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 [![Try it in your browser](https://img.shields.io/badge/try_it-in_your_browser-7059F6)](https://studio.fission-systems.dev)
 [![Discussions](https://img.shields.io/github/discussions/fission-systems/Fission?color=7059F6)](https://github.com/fission-systems/Fission/discussions)
+[![Discord](https://img.shields.io/badge/Discord-join-5865F2?logo=discord&logoColor=white)](https://discord.gg/grDMvFfDRx)
 
-[**Website**](https://fission-systems.dev) · [**Docs**](https://docs.fission-systems.dev) · [**Studio**](https://studio.fission-systems.dev) · [**Blog**](https://fission-systems.dev/blog/) · [**FreshBench**](https://bench.fission-systems.dev) · [**Discussions**](https://github.com/fission-systems/Fission/discussions)
+[**Website**](https://fission-systems.dev) · [**Docs**](https://docs.fission-systems.dev) · [**Studio**](https://studio.fission-systems.dev) · [**Blog**](https://fission-systems.dev/blog/) · [**FreshBench**](https://bench.fission-systems.dev) · [**Discussions**](https://github.com/fission-systems/Fission/discussions) · [**Discord**](https://discord.gg/grDMvFfDRx)
 
 **English** · [한국어](README.ko.md) · [日本語](README.ja.md) · [简体中文](README.zh-CN.md)
 
@@ -304,7 +305,8 @@ cargo nextest run --workspace
 cargo fmt --all --check
 ```
 
-Questions and ideas go to [Discussions](https://github.com/fission-systems/Fission/discussions).
+Questions and ideas go to [Discussions](https://github.com/fission-systems/Fission/discussions),
+and quick questions and chat to [Discord](https://discord.gg/grDMvFfDRx).
 A binary and an address where the output is wrong or hard to read is the most
 useful [issue](https://github.com/fission-systems/Fission/issues). Write-ups on
 how Fission is built and checked are on the [blog](https://fission-systems.dev/blog/).

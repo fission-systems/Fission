@@ -14,8 +14,9 @@ ELF、PE、Mach-O 到 C · 带版本的 JSON 契约与 MCP 服务器 · 输出�
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 [![在浏览器中试用](https://img.shields.io/badge/try_it-in_your_browser-7059F6)](https://studio.fission-systems.dev)
 [![Discussions](https://img.shields.io/github/discussions/fission-systems/Fission?color=7059F6)](https://github.com/fission-systems/Fission/discussions)
+[![Discord](https://img.shields.io/badge/Discord-join-5865F2?logo=discord&logoColor=white)](https://discord.gg/grDMvFfDRx)
 
-[**官网**](https://fission-systems.dev) · [**文档**](https://docs.fission-systems.dev) · [**Studio**](https://studio.fission-systems.dev) · [**博客**](https://fission-systems.dev/blog/) · [**FreshBench**](https://bench.fission-systems.dev) · [**Discussions**](https://github.com/fission-systems/Fission/discussions)
+[**官网**](https://fission-systems.dev) · [**文档**](https://docs.fission-systems.dev) · [**Studio**](https://studio.fission-systems.dev) · [**博客**](https://fission-systems.dev/blog/) · [**FreshBench**](https://bench.fission-systems.dev) · [**Discussions**](https://github.com/fission-systems/Fission/discussions) · [**Discord**](https://discord.gg/grDMvFfDRx)
 
 [English](README.md) · [한국어](README.ko.md) · [日本語](README.ja.md) · **简体中文**
 
@@ -280,7 +281,8 @@ cargo nextest run --workspace
 cargo fmt --all --check
 ```
 
-问题和想法请发到 [Discussions](https://github.com/fission-systems/Fission/discussions)。
+问题和想法请发到 [Discussions](https://github.com/fission-systems/Fission/discussions)，
+简短的问题和闲聊可以来 [Discord](https://discord.gg/grDMvFfDRx)。
 最有用的 [issue](https://github.com/fission-systems/Fission/issues) 是一个输出错误或
 难以阅读的二进制文件加上地址。关于 Fission 如何构建与检查的文章见
 [博客](https://fission-systems.dev/blog/)。
