@@ -194,6 +194,45 @@ impl<'a> PreviewBuilder<'a> {
             .then_some(name)
     }
 
+    /// A read of the stack pointer at the current lowering site.
+    ///
+    /// A free `rsp` in the output is the stack pointer on entry: nothing
+    /// else gives the bare name a single value, and it is what a reader and
+    /// the verifier bind it to. Past a push or a `sub rsp`, the register
+    /// holds that value minus the bytes reserved so far, so the read is
+    /// `rsp - depth`, with the depth this function's stack-pointer
+    /// coordinates prove for this exact site. Where they prove none (a
+    /// dynamic adjustment, conflicting depths at a join), the read keeps the
+    /// bare name as before.
+    fn stack_pointer_read(&self, name: String, vn: &Varnode) -> PreHirExpr {
+        let read = PreHirExpr::Var(name);
+        let Some(entry_offset) = self.current_lowering_site.and_then(|site| {
+            let coordinate = self.rsp_frame_coordinate_table.as_ref()?.get(&site)?;
+            coordinate.checked_sub(self.stack_frame_size)
+        }) else {
+            return read;
+        };
+        let ty = type_from_size(vn.size, false);
+        match entry_offset {
+            0 => read,
+            offset if offset < 0 => PreHirExpr::Binary {
+                op: PreHirBinaryOp::Sub,
+                lhs: Box::new(read),
+                rhs: Box::new(PreHirExpr::Const(
+                    i64::try_from(offset.unsigned_abs()).unwrap_or(i64::MAX),
+                    ty.clone(),
+                )),
+                ty,
+            },
+            offset => PreHirExpr::Binary {
+                op: PreHirBinaryOp::Add,
+                lhs: Box::new(read),
+                rhs: Box::new(PreHirExpr::Const(offset, ty.clone())),
+                ty,
+            },
+        }
+    }
+
     pub(super) fn live_call_result_binding_in_block_for_return_register(
         &self,
         vn: &Varnode,
@@ -981,7 +1020,7 @@ impl<'a> PreviewBuilder<'a> {
         }
         if merged_read && let Some((site, op)) = naming_def_site {
             if let Some(name) = self.stack_pointer_static_name(vn) {
-                return Ok(PreHirExpr::Var(name.to_string()));
+                return Ok(self.stack_pointer_read(name.to_string(), vn));
             }
             if let Some(expr) = self.name_emitted_for_definition(vn, site, op) {
                 return Ok(expr);
@@ -1069,7 +1108,7 @@ impl<'a> PreviewBuilder<'a> {
             }
         }
         if let Some(name) = self.stack_pointer_static_name(vn) {
-            return Ok(PreHirExpr::Var(name.to_string()));
+            return Ok(self.stack_pointer_read(name.to_string(), vn));
         }
         if let Some((site, op)) = def_site
             && let Some(expr) = self.name_emitted_for_definition(vn, site, op)
