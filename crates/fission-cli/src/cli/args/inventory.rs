@@ -35,6 +35,11 @@ pub struct InventoryProgramMetadataArgs {
     /// Write JSON to a file instead of stdout
     #[arg(short, long, value_name = "FILE")]
     pub output: Option<PathBuf>,
+
+    /// The snapshot is always JSON; accepted so the command runs under
+    /// `--contract v1`, which needs every command's own `--json`
+    #[arg(short, long)]
+    pub json: bool,
 }
 
 #[derive(Args, Debug)]

@@ -47,6 +47,41 @@ fn payload_schema_text(command: &str) -> Option<&'static str> {
         "verify" => include_str!("../../../../../docs/schemas/cli-verify-data.v1.schema.json"),
         "debug" => include_str!("../../../../../docs/schemas/cli-debug-data.v1.schema.json"),
         "hex" => include_str!("../../../../../docs/schemas/cli-hex-data.v1.schema.json"),
+        "call" => include_str!("../../../../../docs/schemas/cli-call-data.v1.schema.json"),
+        "identify" => include_str!("../../../../../docs/schemas/cli-identify-data.v1.schema.json"),
+        "inventory" => {
+            include_str!("../../../../../docs/schemas/cli-inventory-data.v1.schema.json")
+        }
+        "languages" => {
+            include_str!("../../../../../docs/schemas/cli-languages-data.v1.schema.json")
+        }
+        "leads" => include_str!("../../../../../docs/schemas/cli-leads-data.v1.schema.json"),
+        "nir-stats" => {
+            include_str!("../../../../../docs/schemas/cli-nir-stats-data.v1.schema.json")
+        }
+        "patch" => include_str!("../../../../../docs/schemas/cli-patch-data.v1.schema.json"),
+        "pcode-stages" => {
+            include_str!("../../../../../docs/schemas/cli-pcode-stages-data.v1.schema.json")
+        }
+        "pcode-topology" => {
+            include_str!("../../../../../docs/schemas/cli-pcode-topology-data.v1.schema.json")
+        }
+        "raw-pcode" => {
+            include_str!("../../../../../docs/schemas/cli-raw-pcode-data.v1.schema.json")
+        }
+        "resources" => {
+            include_str!("../../../../../docs/schemas/cli-resources-data.v1.schema.json")
+        }
+        "sandbox" => include_str!("../../../../../docs/schemas/cli-sandbox-data.v1.schema.json"),
+        "script" => include_str!("../../../../../docs/schemas/cli-script-data.v1.schema.json"),
+        "search" => include_str!("../../../../../docs/schemas/cli-search-data.v1.schema.json"),
+        "similar" => include_str!("../../../../../docs/schemas/cli-similar-data.v1.schema.json"),
+        "api" => include_str!("../../../../../docs/schemas/cli-api-data.v1.schema.json"),
+        "evidence" => include_str!("../../../../../docs/schemas/cli-evidence-data.v1.schema.json"),
+        "fid" => include_str!("../../../../../docs/schemas/cli-fid-data.v1.schema.json"),
+        "fuzz" => include_str!("../../../../../docs/schemas/cli-fuzz-data.v1.schema.json"),
+        "types" => include_str!("../../../../../docs/schemas/cli-types-data.v1.schema.json"),
+        "whatis" => include_str!("../../../../../docs/schemas/cli-whatis-data.v1.schema.json"),
         _ => return None,
     };
     Some(text)
