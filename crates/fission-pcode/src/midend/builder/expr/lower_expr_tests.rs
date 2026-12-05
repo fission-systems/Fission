@@ -2172,13 +2172,17 @@ fn x64_call_float_return_uses_xmm0_carrier_and_type() {
 
     let code = render_mlil_preview(&pcode, "float_call", 0x1000, &options).expect("render");
     eprintln!("float_call:\n{code}");
+    // The call result is a value of its own and gets its own name; the type
+    // comes from the floating carrier it was returned in.
+    let result = code
+        .lines()
+        .find_map(|line| line.trim().strip_suffix(" = sub_2000();"))
+        .unwrap_or_else(|| {
+            panic!("the call result must be assigned through XMM0 rather than discarded:\n{code}")
+        });
     assert!(
-        code.contains("double xmm0_qa;"),
+        code.contains(&format!("double {result};")),
         "the floating ABI carrier must retain its scalar type:\n{code}"
-    );
-    assert!(
-        code.contains("xmm0_qa = "),
-        "the call result must be assigned through XMM0 rather than discarded:\n{code}"
     );
     assert!(
         code.contains("extern double sub_2000(void);") || code.contains("extern double callee();"),
@@ -3301,8 +3305,8 @@ fn x86_32_callind_esp_staged_args_and_eax_result() {
         "expected staged stack args 3,4:\n{code}"
     );
     assert!(
-        code.contains("eax =") || code.contains("return ((") || code.contains("return eax"),
-        "expected call result bound into eax or returned:\n{code}"
+        code.contains(" = ((uint (*)())(eax))(3, 4);") || code.contains("return (("),
+        "expected the call result bound to a variable or returned:\n{code}"
     );
     assert!(
         !code.contains("local_0 ="),

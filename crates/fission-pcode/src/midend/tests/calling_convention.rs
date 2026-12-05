@@ -1779,7 +1779,19 @@ fn powerpc64_descriptor_callind_recovers_logical_function_pointer_param() {
             || rendered.contains("(*param_1)(param_2, param_3)"),
         "{rendered}"
     );
-    assert!(!rendered.contains("xVar"), "{rendered}");
+    // The target is read straight from the parameter, not through a copy of
+    // CTR; the only temporary is the call's result.
+    assert!(
+        rendered
+            .lines()
+            .filter(|line| line.contains("xVar"))
+            .all(|line| {
+                let line = line.trim();
+                line.starts_with("unsigned long long xVar")
+                    || line.ends_with(" = param_1(param_2, param_3);")
+            }),
+        "{rendered}"
+    );
 }
 
 #[test]
@@ -1833,7 +1845,19 @@ fn powerpc64_direct_callind_recovers_function_pointer_param() {
             || rendered.contains("(*param_1)(param_2, param_3)"),
         "{rendered}"
     );
-    assert!(!rendered.contains("xVar"), "{rendered}");
+    // The target is read straight from the parameter, not through a copy of
+    // CTR; the only temporary is the call's result.
+    assert!(
+        rendered
+            .lines()
+            .filter(|line| line.contains("xVar"))
+            .all(|line| {
+                let line = line.trim();
+                line.starts_with("unsigned long long xVar")
+                    || line.ends_with(" = param_1(param_2, param_3);")
+            }),
+        "{rendered}"
+    );
 }
 
 #[test]

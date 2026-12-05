@@ -456,6 +456,23 @@ fn render_mlil_preview_with_binary_and_context_output(
     // Structuring may wrap/rearrange after normalize; drop pure identity
     // assigns that only become adjacent post-layout.
     let _ = fission_midend_normalize::eliminate_redundant_var_assigns(&mut hir.body);
+    // A register-named local holds every value the builder could not give an
+    // SSA identity of its own -- typically every call's result in the return
+    // register. Give each value web its own variable; only the web that
+    // carries the register's entry value keeps the register's name. Runs on
+    // the structured body, before the scratch and copy cleanups below, which
+    // then see one definition per variable where one value flows.
+    {
+        let register_names: std::collections::HashSet<&str> = builder
+            .register_namer()
+            .sla_map
+            .as_deref()
+            .map(|map| map.values().map(String::as_str).collect())
+            .unwrap_or_default();
+        let _ = fission_midend_normalize::split_register_named_variable_webs(&mut hir, &|name| {
+            register_names.contains(name)
+        });
+    }
     // Scratch values that cannot reach anything the function observes. This
     // runs here rather than inside normalize because a whole-function
     // definition count -- all normalize has before structuring -- cannot
