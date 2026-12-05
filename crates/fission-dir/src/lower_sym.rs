@@ -34,14 +34,27 @@
 //! - **Memory is read-only, and only with a pointer width**: given the
 //!   target's pointer width, pointers are unsigned integers of that width and
 //!   `Load`/`PtrOffset`/`Index`/`FieldAccess` through a pointer read one
-//!   memory both sides share ([`SharedMemory`]). Stores, calls, the address
-//!   of a global or local, and a global read by name stay refused, so nothing
-//!   the function does changes what a later read sees. Without a pointer
-//!   width, pointers and memory are refused outright.
-//! - **Calls only to the pure flag intrinsics**: `__carry`, `__scarry`,
-//!   `__sborrow` and `__popcount` are exact bit-vector terms by the shared
-//!   contract ([`crate::scalar_semantics::Intrinsic`]); any other call target
-//!   is refused, as it has no model of what the callee returns or writes.
+//!   memory both sides share ([`SharedMemory`]). Stores, the address of a
+//!   global or local, and a global read by name stay refused, so only a call
+//!   changes what a later read sees. Without a pointer width, pointers and
+//!   memory are refused outright.
+//! - **The flag intrinsics are exact**: `__carry`, `__scarry`, `__sborrow`
+//!   and `__popcount` are bit-vector terms by the shared contract
+//!   ([`crate::scalar_semantics::Intrinsic`]).
+//! - **Any other call is an opaque event** ([`SymbolicCall`]): recorded with
+//!   its target and arguments on the path that makes it, its value a free
+//!   variable named by its position in that path's call sequence, and every
+//!   read after it reading memory as it left it (a fresh epoch of
+//!   [`SharedMemory`]). The verifier proves both sides make the same calls,
+//!   in the same order, with the same arguments, before it trusts a shared
+//!   return value. A call whose order C leaves open is refused: one under a
+//!   `?:` arm or the right operand of `&&`/`||`, a second call in the same
+//!   expression outside the first one's arguments, and a call and a memory
+//!   read in one expression unless the read is in the call's arguments.
+//!   `__fission_*` pseudo-calls (an unresolved indirect transfer) stay
+//!   refused, and so does a call whose target is not a function's name (a
+//!   rendered expression, or a parameter or local holding a pointer): the
+//!   verifier compares targets as strings, which carry no pointer's value.
 //!
 //! # Semantics
 //!
@@ -68,7 +81,7 @@
 //! fork ANDs in the branch condition or its negation).
 
 use fission_solver::ast::SymExpr;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::rc::Rc;
@@ -161,13 +174,16 @@ pub(crate) const SUPPORTED_POINTER_BITS: [u32; 3] = [16, 32, 64];
 /// byte order needed: no read is ever split into bytes.
 ///
 /// Why read-only is enough: lowering refuses every store (an assignment
-/// through `Deref`/`Index`/`FieldAccess`), every call, and every global read
-/// by name, on both sides, so nothing the function does can change what a
-/// later read sees.
+/// through `Deref`/`Index`/`FieldAccess`) and every global read by name, on
+/// both sides, so only a call can change what a later read sees. Each call
+/// starts a new *epoch*: a read after the `n`th call of its path selects from
+/// arrays of epoch `n`, free and unrelated to the earlier ones, since the
+/// callee may have written anything. Both sides share epoch `n` only because
+/// the verifier proves they made the same `n` calls first.
 #[derive(Debug)]
 pub(crate) struct SharedMemory {
     pointer_bits: u32,
-    arrays: RefCell<BTreeMap<u32, SymExpr>>,
+    arrays: RefCell<BTreeMap<(usize, u32), SymExpr>>,
 }
 
 impl SharedMemory {
@@ -186,14 +202,19 @@ impl SharedMemory {
         self.pointer_bits
     }
 
-    /// The array every `bits`-wide read selects from, the same `Var` for both
-    /// sides: minted once, on first use.
-    fn array(&self, bits: u32) -> SymExpr {
+    /// The array every `bits`-wide read after `epoch` calls selects from,
+    /// the same `Var` for both sides: minted once, on first use.
+    fn array(&self, epoch: usize, bits: u32) -> SymExpr {
         self.arrays
             .borrow_mut()
-            .entry(bits)
+            .entry((epoch, bits))
             .or_insert_with(|| {
-                SymExpr::new_array_var(&format!("mem{bits}"), self.pointer_bits, bits)
+                let name = if epoch == 0 {
+                    format!("mem{bits}")
+                } else {
+                    format!("mem{bits}@{epoch}")
+                };
+                SymExpr::new_array_var(&name, self.pointer_bits, bits)
             })
             .clone()
     }
@@ -207,6 +228,38 @@ pub(crate) struct MemoryRead {
     pub(crate) guard: SymExpr,
     pub(crate) address: SymExpr,
     pub(crate) bits: u32,
+    /// Calls made on the path before this read ([`SharedMemory`]'s epochs).
+    pub(crate) epoch: usize,
+}
+
+/// One call to a function the symbolic tier does not model, in the order the
+/// path makes it: what it was called with is all that is known of it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SymbolicCall {
+    pub target: String,
+    pub args: Vec<SymExpr>,
+}
+
+/// The values calls return, one free 64-bit variable per position in a
+/// path's call sequence: the `index`th call of every path, on either side,
+/// returns the same variable, each side taking the bits of its own declared
+/// type. Shared by both sides of one check, as [`SharedMemory`] is.
+#[derive(Debug, Default)]
+pub(crate) struct CallValues {
+    vars: RefCell<Vec<SymExpr>>,
+}
+
+impl CallValues {
+    /// The `index`th call's value, minted on first use. `#` keeps its name
+    /// apart from every parameter's.
+    fn get(&self, index: usize) -> SymExpr {
+        let mut vars = self.vars.borrow_mut();
+        while vars.len() <= index {
+            let n = vars.len();
+            vars.push(SymExpr::new_var(&format!("call#{n}"), 64));
+        }
+        vars[index].clone()
+    }
 }
 
 /// Number of recursive `exec_from` calls before bailing -- guards against
@@ -241,6 +294,8 @@ pub enum SymbolicExitKind {
 pub struct SymbolicPathLeaf {
     pub path_cond: SymExpr,
     pub exit: SymbolicExitKind,
+    /// The calls this path makes, in order ([`SymbolicCall`]).
+    pub calls: Vec<SymbolicCall>,
 }
 
 /// Pre-ITE lowered path set for one function body, preserving all path predicates
@@ -350,7 +405,7 @@ impl LoweredFunctionPaths {
 type LabelVisitKey = (usize, usize);
 
 enum LeafKind {
-    Return(Option<SymExpr>),
+    Return(Option<SymExpr>, Vec<SymbolicCall>),
     Fallthrough(SymEnv, Vec<LabelVisitKey>),
     UnresolvedGoto(String, SymEnv, Vec<LabelVisitKey>),
     CyclicGoto(String),
@@ -369,12 +424,50 @@ struct SymEnv {
     memory: Option<Rc<SharedMemory>>,
     /// Every read this side makes, across all of its paths.
     reads: Rc<RefCell<Vec<MemoryRead>>>,
+    /// The calls this path has made so far; their count is the memory epoch.
+    calls: RefCell<Vec<SymbolicCall>>,
+    /// The values calls return, shared with the other side.
+    call_values: Rc<CallValues>,
+    /// How many `?:` arms and `&&`/`||` right operands enclose the
+    /// expression being lowered: a call there happens only conditionally.
+    conditional: Cell<u32>,
+    /// Effects of the statement-level expression being lowered, to refuse an
+    /// order C leaves unspecified.
+    effects: Cell<ExprEffects>,
+}
+
+/// Reads and calls made so far by one statement-level expression.
+#[derive(Clone, Copy, Default)]
+struct ExprEffects {
+    reads: u32,
+    calls: u32,
 }
 
 impl SymEnv {
     fn pointer_bits(&self) -> Option<u32> {
         self.memory.as_ref().map(|m| m.pointer_bits())
     }
+
+    fn epoch(&self) -> usize {
+        self.calls.borrow().len()
+    }
+
+    /// Run `f` as code that executes only under a condition.
+    fn conditionally<T>(&self, f: impl FnOnce() -> T) -> T {
+        self.conditional.set(self.conditional.get() + 1);
+        let out = f();
+        self.conditional.set(self.conditional.get() - 1);
+        out
+    }
+}
+
+/// A C identifier: `[A-Za-z_][A-Za-z0-9_]*`.
+fn is_plain_identifier(name: &str) -> bool {
+    let mut chars = name.chars();
+    chars
+        .next()
+        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
 fn and(a: SymExpr, b: SymExpr) -> SymExpr {
@@ -487,7 +580,8 @@ macro_rules! define_lower_sym {
             use super::{
                 LabelVisitKey, Leaf, LeafKind, LowerSymError, LoweredFunctionPaths, MemoryRead,
                 PATH_EXPLORE_BUDGET, SharedMemory, SymEnv, SymbolicExitKind, SymbolicPathLeaf,
-                and, checked_scalar_type, checked_scalar_width, resize, sym_const,
+                CallValues, SymbolicCall, ExprEffects, and, checked_scalar_type,
+                checked_scalar_width, is_plain_identifier, resize, sym_const,
             };
             use crate::scalar_semantics::{Intrinsic, ShiftKind, shift_sym};
             use super::super::eval::is_signed;
@@ -578,13 +672,25 @@ macro_rules! define_lower_sym {
                 memory: &SharedMemory,
             ) -> LowerResult<SymExpr> {
                 let bits = checked_width(ty, env)?;
+                let mut effects = env.effects.get();
+                if effects.calls > 0 {
+                    return Err(LowerSymError::UnsupportedConstruct(
+                        "lower_sym: a memory read and a call in one expression, the read outside \
+                         the call's arguments -- C leaves their order unspecified"
+                            .to_string(),
+                    ));
+                }
+                effects.reads += 1;
+                env.effects.set(effects);
+                let epoch = env.epoch();
                 env.reads.borrow_mut().push(MemoryRead {
                     guard: guard.clone(),
                     address: address.clone(),
                     bits,
+                    epoch,
                 });
                 Ok(SymExpr::ArraySelect {
-                    array: Box::new(memory.array(bits)),
+                    array: Box::new(memory.array(epoch, bits)),
                     index: Box::new(address),
                 })
             }
@@ -611,9 +717,10 @@ macro_rules! define_lower_sym {
                     | $Expr::FieldAccess { ty, .. } => Ok(ty.clone()),
                     // `p[i]` is the element, as the printer writes it.
                     $Expr::Index { elem_ty, .. } => Ok(elem_ty.clone()),
-                    $Expr::Call { target, ty, .. } if Intrinsic::from_target(target).is_some() => {
-                        Ok(ty.clone())
+                    $Expr::Call { target, .. } if target.starts_with("__fission_") => {
+                        Err(pseudo_call(target))
                     }
+                    $Expr::Call { ty, .. } => Ok(ty.clone()),
                     // An address is an address, whatever it points at -- the
                     // concrete tier's type for it.
                     $Expr::PtrOffset { .. } => Ok(address_ty(memory(env, "PtrOffset")?)),
@@ -751,8 +858,10 @@ macro_rules! define_lower_sym {
                         let taken = truth(c)?;
                         let then_guard = and(guard.clone(), taken.clone());
                         let else_guard = and(guard.clone(), SymExpr::new_not(taken.clone()));
-                        let (t, t_ty) = eval_typed(then_expr, env, &then_guard)?;
-                        let (f, f_ty) = eval_typed(else_expr, env, &else_guard)?;
+                        let (t, t_ty) =
+                            env.conditionally(|| eval_typed(then_expr, env, &then_guard))?;
+                        let (f, f_ty) =
+                            env.conditionally(|| eval_typed(else_expr, env, &else_guard))?;
                         Ok(SymExpr::Ite {
                             cond: Box::new(taken),
                             t: Box::new(convert(t, &t_ty, ty, env)?),
@@ -802,15 +911,98 @@ macro_rules! define_lower_sym {
                     }
                     $Expr::Call { target, args, ty, .. } => match Intrinsic::from_target(target) {
                         Some(op) => eval_intrinsic(op, target, args, ty, env, guard),
-                        None => Err(LowerSymError::UnsupportedConstruct(format!(
-                            "lower_sym: call to '{target}' -- no call model at the symbolic tier"
-                        ))),
+                        None => {
+                            let ret = eval_call(target, args, env, guard)?;
+                            let bits = checked_width(ty, env)?;
+                            // The bits of the return register the callee's
+                            // declared type takes (a `Bool` its low bit).
+                            Ok(resize(ret, 64, bits, false))
+                        }
                     },
                     other => Err(LowerSymError::UnsupportedConstruct(format!(
                         "lower_sym: unsupported expr {other:?} -- no store/call/div/mod model at \
                          the symbolic tier, see module docs"
                     ))),
                 }
+            }
+
+            /// The refusal of a `__fission_*` pseudo-call: an indirect
+            /// transfer the lifter left unresolved, not a call to model.
+            fn pseudo_call(target: &str) -> LowerSymError {
+                LowerSymError::UnsupportedConstruct(format!(
+                    "lower_sym: pseudo-call '{target}' (an unresolved transfer) -- refused"
+                ))
+            }
+
+            /// A call to a function the tier does not model: its arguments
+            /// are lowered, the call is recorded on the path, and its value
+            /// is the path's next shared return variable
+            /// ([`CallValues`]), 64 bits wide.
+            fn eval_call(
+                target: &str,
+                args: &[$Expr],
+                env: &SymEnv,
+                guard: &SymExpr,
+            ) -> LowerResult<SymExpr> {
+                let refuse = |why: String| Err(LowerSymError::UnsupportedConstruct(why));
+                if target.starts_with("__fission_") {
+                    return Err(pseudo_call(target));
+                }
+                // The verifier compares targets as strings, so a target is
+                // trusted only when its string names the callee: a function
+                // by name. A rendered expression (`((code *)p)`) or the name
+                // of a parameter or local is a function pointer whose value
+                // the string does not carry -- `fp = a; fp(b)` and
+                // `fp = b; fp(b)` would print the same target.
+                if !is_plain_identifier(target) {
+                    return refuse(format!(
+                        "lower_sym: call through '{target}' -- not a function name, so the \
+                         callee is not modelled"
+                    ));
+                }
+                if env.types.contains_key(target) || env.values.contains_key(target) {
+                    return refuse(format!(
+                        "lower_sym: call through '{target}', a parameter or local -- a function \
+                         pointer's value is not modelled"
+                    ));
+                }
+                if env.conditional.get() > 0 {
+                    return refuse(format!(
+                        "lower_sym: call to '{target}' under a `?:` arm or the right operand of \
+                         `&&`/`||` -- a conditional call is not modelled"
+                    ));
+                }
+                let effects = env.effects.get();
+                if effects.calls > 0 || effects.reads > 0 {
+                    return refuse(format!(
+                        "lower_sym: call to '{target}' after another call or a memory read in \
+                         the same expression -- C leaves their order unspecified"
+                    ));
+                }
+                let mut values = Vec::with_capacity(args.len());
+                for arg in args {
+                    values.push(eval_typed(arg, env, guard)?.0);
+                }
+                let index = env.epoch();
+                env.calls.borrow_mut().push(SymbolicCall {
+                    target: target.to_string(),
+                    args: values,
+                });
+                let mut effects = env.effects.get();
+                effects.calls += 1;
+                env.effects.set(effects);
+                Ok(env.call_values.get(index))
+            }
+
+            /// A statement-level expression: what it reads and calls is
+            /// ordered only against what it reads and calls itself.
+            fn eval_root(
+                expr: &$Expr,
+                env: &SymEnv,
+                guard: &SymExpr,
+            ) -> LowerResult<(SymExpr, NirType)> {
+                env.effects.set(ExprEffects::default());
+                eval_typed(expr, env, guard)
             }
 
             /// A pure flag intrinsic, by the shared contract
@@ -933,7 +1125,12 @@ macro_rules! define_lower_sym {
                     }
                     _ => guard.clone(),
                 };
-                let (r, r_ty) = eval_typed(rhs, env, &rhs_guard)?;
+                let (r, r_ty) = match op {
+                    $BinaryOp::LogicalAnd | $BinaryOp::LogicalOr => {
+                        env.conditionally(|| eval_typed(rhs, env, &rhs_guard))?
+                    }
+                    _ => eval_typed(rhs, env, &rhs_guard)?,
+                };
                 let (l_bits, l_signed) = checked_ty(&l_ty, env)?;
                 let (r_bits, r_signed) = checked_ty(&r_ty, env)?;
                 // Comparisons meet at the wider operand width, each operand
@@ -1105,7 +1302,7 @@ macro_rules! define_lower_sym {
                                     )));
                                 }
                             };
-                            let (v, rhs_ty) = eval_typed(rhs, &env, &path_cond)?;
+                            let (v, rhs_ty) = eval_root(rhs, &env, &path_cond)?;
                             let target_ty = env
                                 .types
                                 .get(name)
@@ -1118,10 +1315,14 @@ macro_rules! define_lower_sym {
                         }
                         $Stmt::Return(expr, _) => {
                             let v = match expr {
-                                Some(e) => Some(eval_typed(e, &env, &path_cond)?.0),
+                                Some(e) => Some(eval_root(e, &env, &path_cond)?.0),
                                 None => None,
                             };
-                            return Ok(vec![Leaf { path_cond, kind: LeafKind::Return(v) }]);
+                            let calls = env.calls.take();
+                            return Ok(vec![Leaf {
+                                path_cond,
+                                kind: LeafKind::Return(v, calls),
+                            }]);
                         }
                         $Stmt::Goto(label) => {
                             return Ok(match find_label(stmts, label) {
@@ -1155,7 +1356,7 @@ macro_rules! define_lower_sym {
                             });
                         }
                         $Stmt::If { cond, then_body, else_body, .. } => {
-                            let (c, _) = eval_typed(cond, &env, &path_cond)?;
+                            let (c, _) = eval_root(cond, &env, &path_cond)?;
                             let is_true = truth(c)?;
                             let is_false = SymExpr::new_not(is_true.clone());
                             let then_leaves = exec_from(
@@ -1210,6 +1411,15 @@ macro_rules! define_lower_sym {
                                 "lower_sym: break/continue not supported at the symbolic tier".to_string(),
                             ));
                         }
+                        // A call for its effect: its value, of whatever type,
+                        // is never looked at.
+                        $Stmt::Expr($Expr::Call { target, args, .. }, _)
+                            if Intrinsic::from_target(target).is_none() =>
+                        {
+                            env.effects.set(ExprEffects::default());
+                            eval_call(target, args, &env, &path_cond)?;
+                            idx += 1;
+                        }
                         $Stmt::Expr(_, _) | $Stmt::VaStart { .. } => {
                             return Err(LowerSymError::UnsupportedConstruct(
                                 "lower_sym: unsupported statement at the symbolic tier".to_string(),
@@ -1232,9 +1442,10 @@ macro_rules! define_lower_sym {
                 budget: &mut usize,
             ) -> LowerResult<Vec<Leaf>> {
                 match leaf.kind {
-                    LeafKind::Return(v) => {
-                        Ok(vec![Leaf { path_cond: leaf.path_cond, kind: LeafKind::Return(v) }])
-                    }
+                    LeafKind::Return(v, calls) => Ok(vec![Leaf {
+                        path_cond: leaf.path_cond,
+                        kind: LeafKind::Return(v, calls),
+                    }]),
                     LeafKind::CyclicGoto(label) => Ok(vec![Leaf {
                         path_cond: leaf.path_cond,
                         kind: LeafKind::CyclicGoto(label),
@@ -1278,21 +1489,29 @@ macro_rules! define_lower_sym {
                 locals: &[$Binding],
                 param_vars: &[SymExpr],
             ) -> LowerResult<LoweredFunctionPaths> {
-                let (paths, reads) = lower_paths_with_memory(body, params, locals, param_vars, None)?;
+                let (paths, reads) = lower_paths_with_memory(
+                    body,
+                    params,
+                    locals,
+                    param_vars,
+                    None,
+                    Rc::default(),
+                )?;
                 debug_assert!(reads.is_empty(), "no memory, no reads");
                 Ok(paths)
             }
 
-            /// [`lower_paths_checked`] over `memory`, shared with the other
-            /// side, also returning every read this side makes. With `None`,
-            /// pointers and memory are refused, exactly as
-            /// `lower_paths_checked`.
+            /// [`lower_paths_checked`] over `memory` and `call_values`, both
+            /// shared with the other side, also returning every read this
+            /// side makes. With no memory, pointers and memory are refused,
+            /// exactly as `lower_paths_checked`.
             pub(crate) fn lower_paths_with_memory(
                 body: &[$Stmt],
                 params: &[$Binding],
                 locals: &[$Binding],
                 param_vars: &[SymExpr],
                 memory: Option<Rc<SharedMemory>>,
+                call_values: Rc<CallValues>,
             ) -> LowerResult<(LoweredFunctionPaths, Vec<MemoryRead>)> {
                 if param_vars.len() != params.len() {
                     return Err(LowerSymError::InvalidBinding(format!(
@@ -1301,7 +1520,7 @@ macro_rules! define_lower_sym {
                         params.len()
                     )));
                 }
-                let mut env = SymEnv { memory, ..SymEnv::default() };
+                let mut env = SymEnv { memory, call_values, ..SymEnv::default() };
                 let mut param_names = HashSet::with_capacity(params.len());
                 for (idx, (p, v)) in params.iter().zip(param_vars).enumerate() {
                     if p.name.is_empty() {
@@ -1362,7 +1581,7 @@ macro_rules! define_lower_sym {
                     env.types.insert(l.name.clone(), l.ty.clone());
                     if let Some(init) = &l.initializer {
                         let always = SymExpr::Const { val: 1, size: 1 };
-                        let (v, init_ty) = eval_typed(init, &env, &always)?;
+                        let (v, init_ty) = eval_root(init, &env, &always)?;
                         let converted = convert(v, &init_ty, &l.ty, &env)?;
                         env.values.insert(l.name.clone(), converted);
                     }
@@ -1382,8 +1601,10 @@ macro_rules! define_lower_sym {
                 let mut leaves = Vec::with_capacity(raw_leaves.len());
                 let mut return_bits = None;
                 for leaf in raw_leaves {
+                    let mut calls = Vec::new();
                     let exit = match leaf.kind {
-                        LeafKind::Return(Some(v)) => {
+                        LeafKind::Return(Some(v), made) => {
+                            calls = made;
                             let width = bit_width(&v)?;
                             if let Some(expected) = return_bits {
                                 if expected != width {
@@ -1396,9 +1617,16 @@ macro_rules! define_lower_sym {
                             }
                             SymbolicExitKind::ReturnValue(v)
                         }
-                        LeafKind::Return(None) => SymbolicExitKind::VoidReturn,
-                        LeafKind::Fallthrough(_, _) => SymbolicExitKind::Fallthrough,
-                        LeafKind::UnresolvedGoto(label, _, _) => {
+                        LeafKind::Return(None, made) => {
+                            calls = made;
+                            SymbolicExitKind::VoidReturn
+                        }
+                        LeafKind::Fallthrough(env, _) => {
+                            calls = env.calls.take();
+                            SymbolicExitKind::Fallthrough
+                        }
+                        LeafKind::UnresolvedGoto(label, env, _) => {
+                            calls = env.calls.take();
                             SymbolicExitKind::UnresolvedGoto(label)
                         }
                         LeafKind::CyclicGoto(label) => SymbolicExitKind::CyclicGoto(label),
@@ -1406,6 +1634,7 @@ macro_rules! define_lower_sym {
                     leaves.push(SymbolicPathLeaf {
                         path_cond: leaf.path_cond,
                         exit,
+                        calls,
                     });
                 }
 
@@ -1436,7 +1665,16 @@ macro_rules! define_lower_sym {
                 locals: &[$Binding],
                 param_vars: &[SymExpr],
             ) -> LowerResult<SymExpr> {
-                lower_paths_checked(body, params, locals, param_vars)?.fold_return_ite()
+                let paths = lower_paths_checked(body, params, locals, param_vars)?;
+                // A closed form has nowhere to carry the call sequence the
+                // shared return variables depend on.
+                if let Some(call) = paths.leaves.iter().find_map(|leaf| leaf.calls.first()) {
+                    return Err(LowerSymError::UnsupportedConstruct(format!(
+                        "lower_sym: call to '{}' -- a closed-form lowering cannot model calls",
+                        call.target
+                    )));
+                }
+                paths.fold_return_ite()
             }
 
             /// Lower `body` (with `params` bound to fresh shared `SymExpr::
