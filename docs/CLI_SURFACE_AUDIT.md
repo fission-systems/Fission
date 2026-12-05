@@ -25,7 +25,8 @@ DWARF source lines in `disasm --json` and `whatis`, PE Rich/CodeView/TLS facts
 in `info --identity --json`, `db watch`, `sandbox --snapshot-out`,
 `--ttd-read`, `--sym-explore --find/--avoid`, `--interp`/`--dynlink`/
 `--timeout-ms`, `debug session` `back-step`/`seek`, `quotient
---conflict-budget`, and warnings for the parsed-but-ignored `decomp` flags.
+--conflict-budget`, and warnings for the parsed-but-ignored `decomp` flags
+(those flags were removed outright before 1.0, 2026-12-05).
 They are not repeated below.
 
 ## Commands

@@ -69,9 +69,7 @@ use similar::run_similar;
 use strings::print_strings;
 use xrefs::run_xrefs;
 
-use crate::cli::args::{
-    LegacyInvocationKind, OneShotArgs, ParsedInvocation, ParsedOneShotArgs, parse_oneshot_args,
-};
+use crate::cli::args::{OneShotArgs, ParsedInvocation, parse_oneshot_args};
 use anyhow::{Context, Result};
 use fission_loader::loader::LoadedBinary;
 use fission_static::analysis::discover_functions_with_runtime;
@@ -432,16 +430,12 @@ fn run() -> Result<()> {
     }
 }
 
-fn run_oneshot_inner(parsed: ParsedOneShotArgs) -> Result<()> {
-    let cli = parsed.args;
+fn run_oneshot_inner(cli: OneShotArgs) -> Result<()> {
     let mut logging_options =
         fission_core::logging::LoggingOptions::from_config(&fission_core::CONFIG.logging);
     logging_options.level = if cli.verbose { "info" } else { "warn" }.to_string();
     logging_options.include_span_events = cli.verbose;
     fission_core::logging::init_with_options(logging_options);
-    if let Some(kind) = parsed.legacy_warning {
-        emit_legacy_deprecation_warning(kind, &cli);
-    }
     if cli.verbose {
         tracing::info!(binary = %cli.binary.display(), "initialized one-shot CLI");
     }
@@ -2278,155 +2272,10 @@ fn disasm_needs_function_discovery(binary: &LoadedBinary) -> bool {
     }
 }
 
-fn emit_legacy_deprecation_warning(kind: LegacyInvocationKind, cli: &OneShotArgs) {
-    let binary = cli.binary.display();
-    let replacement = match kind {
-        LegacyInvocationKind::Info => {
-            if cli.sections {
-                format!("fission_cli info {binary} --sections")
-            } else if cli.imports {
-                format!("fission_cli info {binary} --imports")
-            } else if cli.exports {
-                format!("fission_cli info {binary} --exports")
-            } else {
-                format!("fission_cli info {binary}")
-            }
-        }
-        LegacyInvocationKind::List => format!("fission_cli list {binary}"),
-        LegacyInvocationKind::Disasm => {
-            if let Some(addr) = cli.disasm_function {
-                format!("fission_cli disasm {binary} --addr 0x{addr:x} --function")
-            } else if let Some(addr) = cli.disasm {
-                format!("fission_cli disasm {binary} --addr 0x{addr:x}")
-            } else {
-                format!("fission_cli disasm {binary} --addr <ADDR>")
-            }
-        }
-        LegacyInvocationKind::Decomp => {
-            if cli.decomp_all {
-                if let Some(limit) = cli.decomp_limit {
-                    format!("fission_cli decomp {binary} --all --limit {limit}")
-                } else {
-                    format!("fission_cli decomp {binary} --all")
-                }
-            } else if let Some(addr) = cli.address {
-                format!("fission_cli decomp {binary} --addr 0x{addr:x}")
-            } else {
-                format!("fission_cli decomp {binary} --addr <ADDR>")
-            }
-        }
-    };
-
-    eprintln!(
-        "warning: legacy flat CLI syntax is deprecated; use canonical subcommand syntax `{replacement}` instead"
-    );
-}
-
+/// No one-shot action was selected. Every canonical subcommand sets one, so
+/// this prints the parser's own help rather than a hand-kept copy of it.
 fn print_help() {
-    println!("Fission CLI - headless-first binary analysis and decompilation");
-    println!();
-    println!("Usage:");
-    println!("  fission_cli info <binary> [--sections|--imports|--exports] [--json]");
-    println!("  fission_cli list <binary> [--json]");
-    println!("  fission_cli disasm <binary> --addr <ADDR> [--count N] [--function] [--json]");
-    println!("  fission_cli raw-pcode <binary> --addr <ADDR> [--json]");
-    println!("  fission_cli pcode-stages <binary> --addr <ADDR> [--json]");
-    println!("  fission_cli nir-stats <binary> --addr <ADDR> [--json]");
-    println!("  fission_cli pcode-topology <binary> --addr <ADDR> [--json]");
-    println!("  fission_cli decomp <binary> (--addr <ADDR> | --all) [OPTIONS]");
-    println!("  fission_cli strings <binary> [--min-len N] [--json]");
-    println!(
-        "  fission_cli xrefs <binary> [--json] [--no-disassembly] [--pcode] [--function ADDR]"
-    );
-    println!("  fission_cli callgraph <binary> [--json]");
-    println!(
-        "  fission_cli leads <binary> [--sink NAME[:SLOTS]] [--source NAME[:ret|:outN]] [--json]"
-    );
-    println!("  fission_cli inventory <SUBCOMMAND> <binary> [OPTIONS]");
-    println!("  fission_cli script check --script <FILE>");
-    println!("  fission_cli script run <binary> --script <FILE> [--json]");
-    println!("  fission_cli debug capabilities [--json]");
-    println!("  fission_cli debug --emulator capabilities [--json]");
-    println!("  fission_cli debug init <path> [args...] [--json]");
-    println!("  fission_cli debug attach <PID> [--json]");
-    println!("  fission_cli debug detach");
-    println!("  fission_cli debug continue | pause | stop");
-    println!("  fission_cli debug step | step-over | step-out | skip");
-    println!("  fission_cli debug bp <addr> [--json]");
-    println!("  fission_cli debug rmbp <addr> [--json]");
-    println!("  fission_cli debug bpenable <addr> | bpdisable <addr> | bplist [--json]");
-    println!("  fission_cli debug hwbp <addr> [--kind execute|write|read-write] [--json]");
-    println!(
-        "  fission_cli debug membp <addr> --size <N> [--kind read|write|execute|access] [--json]"
-    );
-    println!("  fission_cli debug rmmembp <addr> [--json]");
-    println!("  fission_cli debug dllbp <name> | rmdllbp <name>");
-    println!("  fission_cli debug exbp <code> | rmexbp <code>");
-    println!("  fission_cli debug regs | setreg <name> <hex-value> [--json]");
-    println!("  fission_cli debug getflag <name> | setflag <name> <true|false> [--json]");
-    println!("  fission_cli debug read <addr> --size <N> [--json]");
-    println!("  fission_cli debug write <addr> <hex-data> [--json]");
-    println!("  fission_cli debug alloc <size> [--addr <hex>] [--json]");
-    println!("  fission_cli debug free <addr> [--json]");
-    println!("  fission_cli debug getprotect <addr> [--json]");
-    println!("  fission_cli debug setprotect <addr> <size> <protect-u32> [--json]");
-    println!(
-        "  fission_cli debug stack-peek [--offset <N>] | stack-pop | stack-push <value> [--json]"
-    );
-    println!("  fission_cli debug find <start> <size> <hex-pattern> [--json]");
-    println!("  fission_cli debug exports <base-addr> | imports <base-addr> [--json]");
-    println!("  fission_cli debug modules | threads | switch-thread <tid>");
-    println!("  fission_cli debug event");
-    println!();
-    println!("Commands:");
-    println!("  info       Show binary metadata and inventory views");
-    println!("  list       List discovered functions");
-    println!("  disasm     Disassemble instructions or full functions");
-    println!("  raw-pcode  Emit Rust-Sleigh raw p-code");
-    println!("  pcode-stages  Emit Rust-Sleigh/NIR stage diagnostics");
-    println!("  nir-stats  Emit canonical NirBuildStats telemetry");
-    println!("  pcode-topology  Emit raw p-code block topology");
-    println!("  decomp     Decompile one function or all discovered functions");
-    println!("  strings    Extract strings");
-    println!("  xrefs      Canonical xref index (loader + optional disassembly/p-code)");
-    println!("  callgraph  Call graph from xref analysis");
-    println!("  leads      Source-to-sink call leads with argument provenance");
-    println!("  inventory  Operator-oriented inventory and batch emitters");
-    println!("  script     Rhai automation against read-only binary inventory");
-    println!(
-        "  debug      Headless emulation and platform-native debugger operations; run debug capabilities"
-    );
-    println!();
-    println!("Decomp options:");
-    println!("      --profile <P>          balanced|quality|speed|nir");
-    println!("      --engine <E>           auto|nir|rust-sleigh");
-    println!("      --compiler-id <ID>     Override compiler ABI hint");
-    println!("      --timeout-ms <MS>      Per-function timeout");
-    println!("      --output <FILE>        Write results to file");
-    println!("      --json                 JSON output format");
-    println!("      --verbose              Show detailed progress");
-    println!("      --no-header            Suppress function header comments");
-    println!("      --ghidra-compat        Suppress headers/warnings + strip inferred structs");
-    println!("      --no-warnings          Suppress WARNING/NOTICE lines");
-    println!("      --benchmark            Add timing metadata to JSON output");
-    println!();
-    println!("Examples:");
-    println!("  fission_cli info app.exe");
-    println!("  fission_cli list app.exe");
-    println!("  fission_cli disasm app.exe --addr 0x140001000");
-    println!("  fission_cli raw-pcode app.exe --addr 0x140001000");
-    println!("  fission_cli pcode-stages app.exe --addr 0x140001000 --json");
-    println!("  fission_cli nir-stats app.exe --addr 0x140001000 --json");
-    println!("  fission_cli pcode-topology app.exe --addr 0x140001000");
-    println!("  fission_cli decomp app.exe --addr 0x140001000");
-    println!("  fission_cli decomp app.exe --all --limit 10");
-    println!(
-        "  fission_cli inventory function-facts app.exe --output-jsonl rows.jsonl --summary-json summary.json"
-    );
-    println!();
-    println!(
-        "Legacy flat invocations still work during the transition, but now emit deprecation warnings and normalize into the canonical subcommand path."
-    );
+    let _ = crate::cli::args::canonical_clap_command().print_help();
 }
 
 #[cfg(test)]
@@ -2776,7 +2625,7 @@ mod disasm_discovery_tests {
 
     fn parsed(args: &[&str]) -> OneShotArgs {
         match parse_oneshot_args_from(std::iter::once("fission_cli").chain(args.iter().copied())) {
-            ParsedInvocation::OneShot(parsed) => parsed.args,
+            ParsedInvocation::OneShot(args) => args,
             _ => panic!("not a one-shot invocation: {args:?}"),
         }
     }

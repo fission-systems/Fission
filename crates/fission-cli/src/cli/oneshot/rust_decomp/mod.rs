@@ -725,15 +725,6 @@ fn run_with_functions(
     let cpu_start = capture_process_cpu_snapshot();
     let effective_no_header = cli.no_header || cli.ghidra_compat;
     let effective_json = cli.json || cli.benchmark;
-    // `--layer` selected between a mechanical and a presented surface. There
-    // is one surface now; the flag is still parsed so existing scripts keep
-    // running, but it no longer selects anything. Say so, rather than let a
-    // script that asked for `nir` believe it got it.
-    if cli.layer.is_some() && !(cli.no_warnings || cli.ghidra_compat) {
-        eprintln!(
-            "warning: --layer is deprecated and ignored; there is a single output surface (HIR)"
-        );
-    }
     // A language this build cannot print, or one the project assembler cannot
     // merge, is refused before any function is decompiled: printing C under
     // another language's name would be worse than no output.
@@ -888,7 +879,6 @@ fn run_with_functions(
 
     let final_output = if cli.benchmark {
         let envelope = benchmark_envelope_json(
-            cli,
             json_results,
             result_count,
             worker_count,

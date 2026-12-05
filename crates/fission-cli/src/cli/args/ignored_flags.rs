@@ -9,8 +9,8 @@
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct IgnoredFlag {
     pub flag: &'static str,
-    /// `command` when the command itself parses the flag, `global_inherited`
-    /// when it is a global flag clap lets every subcommand take.
+    /// `global_inherited`: a global flag clap lets every subcommand take. (No
+    /// command parses a flag of its own that it then ignores.)
     pub scope: &'static str,
     pub reason: &'static str,
 }
@@ -19,21 +19,11 @@ const GLOBAL_ACCEPTED: &str = "global flag accepted by clap but ignored by this 
 const RAW_BASE: &str = "only one-shot analysis commands map raw images with `--base`";
 const RAW_ENTRY: &str = "only one-shot analysis commands seed a raw entry point with `--entry`";
 const DEBUG_DB: &str = "accepted by clap but ignored by non-session `debug` subcommands";
-const LOCAL_WARN: &str =
-    "accepted for compatibility and emitted with a stderr warning; ignored during analysis";
 
 const fn global(flag: &'static str, reason: &'static str) -> IgnoredFlag {
     IgnoredFlag {
         flag,
         scope: "global_inherited",
-        reason,
-    }
-}
-
-const fn local(flag: &'static str, reason: &'static str) -> IgnoredFlag {
-    IgnoredFlag {
-        flag,
-        scope: "command",
         reason,
     }
 }
@@ -44,24 +34,6 @@ const LIBRARY_PATH: IgnoredFlag = global(
 );
 const BASE: IgnoredFlag = global("--base", RAW_BASE);
 const ENTRY: IgnoredFlag = global("--entry", RAW_ENTRY);
-
-/// `decomp` and `inventory` parse these and read none of them.
-const DECOMP_LOCAL: &[IgnoredFlag] = &[
-    local("--compiler-id", LOCAL_WARN),
-    local(
-        "--profile",
-        "accepted for compatibility and emitted with a stderr warning; echoed only in metadata",
-    ),
-    local("--format", LOCAL_WARN),
-    local(
-        "--engine",
-        "accepted for compatibility and emitted with a stderr warning; only the native engine runs",
-    ),
-];
-
-/// The `inventory` subcommands take only these two; the other two exist on
-/// `decomp` (and on the legacy flat parser).
-const INVENTORY_LOCAL: &[IgnoredFlag] = &[DECOMP_LOCAL[0], DECOMP_LOCAL[1]];
 
 /// Commands that load the binary their own way but may honor the database.
 const NON_ONESHOT_WITH_DB: &[IgnoredFlag] = &[
@@ -101,8 +73,6 @@ const RAW_LOAD_ONLY: &[IgnoredFlag] = &[LIBRARY_PATH, BASE, ENTRY];
 /// here honors all the global flags.
 pub(crate) fn ignored_flags_for(command: &str) -> &'static [IgnoredFlag] {
     match command {
-        "decomp" => DECOMP_LOCAL,
-        "inventory" => INVENTORY_LOCAL,
         "script" | "sandbox" | "verify" | "call" | "quotient" | "evidence" | "fid" => {
             NON_ONESHOT_WITH_DB
         }

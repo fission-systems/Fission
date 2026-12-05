@@ -704,51 +704,42 @@ mod tests {
         );
     }
 
+    /// `decomp` and `inventory` ignore no flag of their own: the compatibility
+    /// flags they used to accept and ignore were removed, not hidden.
     #[test]
-    fn ignored_and_hidden_flags_are_never_in_supported_flags() {
-        let doc = effective_capabilities_json(Some("command_surface"), Some("decomp"))
-            .expect("decomp capabilities should build");
-        let commands = doc["command_surface"]["commands"]
-            .as_array()
-            .expect("commands array");
-        assert_eq!(commands.len(), 1);
-        let decomp = &commands[0];
-        let supported: Vec<&str> = decomp["supported_flags"]
-            .as_array()
-            .expect("supported_flags")
-            .iter()
-            .filter_map(|v| v["flag"].as_str())
-            .collect();
-
-        for forbidden in [
-            "--compiler-id",
-            "--profile",
-            "--format",
-            "--engine",
-            "--layer",
-        ] {
-            assert!(
-                !supported.contains(&forbidden),
-                "decomp supported_flags must not advertise `{forbidden}`"
-            );
+    fn decomp_and_inventory_disclose_no_ignored_flags() {
+        for name in ["decomp", "inventory"] {
+            let doc = effective_capabilities_json(Some("command_surface"), Some(name))
+                .expect("capabilities should build");
+            let commands = doc["command_surface"]["commands"]
+                .as_array()
+                .expect("commands array");
+            assert_eq!(commands.len(), 1);
+            let command = &commands[0];
+            let ignored = command["ignored_or_compatibility_flags"]
+                .as_array()
+                .expect("ignored_or_compatibility_flags");
+            assert!(ignored.is_empty(), "{name}: {ignored:?}");
+            let supported: Vec<&str> = command["supported_flags"]
+                .as_array()
+                .expect("supported_flags")
+                .iter()
+                .filter_map(|v| v["flag"].as_str())
+                .collect();
+            for removed in [
+                "--compiler-id",
+                "--profile",
+                "--format",
+                "--engine",
+                "--layer",
+                "--dir",
+            ] {
+                assert!(
+                    !supported.contains(&removed),
+                    "{name} supported_flags must not advertise `{removed}`"
+                );
+            }
         }
-
-        let ignored: Vec<&str> = decomp["ignored_or_compatibility_flags"]
-            .as_array()
-            .expect("ignored_or_compatibility_flags")
-            .iter()
-            .filter_map(|v| v["flag"].as_str())
-            .collect();
-        for expected in ["--compiler-id", "--profile", "--format", "--engine"] {
-            assert!(
-                ignored.contains(&expected),
-                "decomp ignored_or_compatibility_flags should disclose `{expected}`"
-            );
-        }
-        assert!(
-            !ignored.contains(&"--layer"),
-            "hidden `--layer` stub must stay hidden"
-        );
     }
 
     #[test]
@@ -862,16 +853,6 @@ mod tests {
             "--entry",
             "0x1000",
         ];
-        let local = [
-            "--compiler-id",
-            "gcc",
-            "--profile",
-            "p",
-            "--format",
-            "f",
-            "--engine",
-            "e",
-        ];
         let doc = effective_capabilities_json(Some("ignored_flags"), None).expect("catalog");
         let catalog_for = |name: &str| -> BTreeSet<String> {
             doc["ignored_flags"]
@@ -884,13 +865,7 @@ mod tests {
                 .collect()
         };
         for &name in CANONICAL_SUBCOMMANDS {
-            let own: &[&str] = match name {
-                "decomp" => &local,
-                // `inventory` subcommands parse only `--compiler-id` and `--profile`.
-                "inventory" => &local[..4],
-                _ => &[],
-            };
-            let runtime = runtime_ignored_flags_for_test(name, &globals, own);
+            let runtime = runtime_ignored_flags_for_test(name, &globals);
             assert_eq!(
                 runtime,
                 catalog_for(name),
