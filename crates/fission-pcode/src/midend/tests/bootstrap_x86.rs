@@ -4419,3 +4419,317 @@ fn a_call_result_overwritten_before_the_join_does_not_reach_the_return() {
         "`second`'s result is overwritten before the join:\n{code}"
     );
 }
+
+/// `rdx = &table; if (p == rdx) return 0; for (;;) { rdx = zext(*p);
+/// if (dl < 0x41) dl += 0x20; acc += rdx; p++; if (dl == 0x20) return acc; }`.
+///
+/// The register is read as a whole, as its low byte, and as a mix of the
+/// two, so the scalar SSA splits it into a low byte and the bytes above, and
+/// a full write defines both pieces. The first write is read only by the
+/// compare, which reads its whole value; every path from it reaches the
+/// loop's full redefinition, or a return, before any read of either piece.
+/// The return block computes a parity flag, which lowers to an intrinsic
+/// call. With `call_before_loop` a real call sits on the way to the loop.
+fn dead_register_pieces_before_a_full_redefinition(call_before_loop: bool) -> String {
+    let base = 0x1400_1000_u64;
+    let rax = reg(0x00, 8);
+    let rdx = reg(0x10, 8);
+    let dl = reg(0x10, 1);
+    let rsp = reg(0x20, 8);
+    let rdi = reg(0x38, 8);
+    let zf = reg(0x206, 1);
+    let byte = uniq(0x100, 1);
+    let lower = uniq(0x108, 1);
+    let done = uniq(0x110, 1);
+    let low_byte = uniq(0x118, 8);
+    let bits = uniq(0x120, 1);
+    let odd = uniq(0x128, 1);
+    let pf = reg(0x202, 1);
+    let ret_target = uniq(0x300, 8);
+    let ram = |address: u64| Varnode {
+        space_id: 1,
+        offset: address,
+        size: 8,
+        is_constant: false,
+        constant_val: 0,
+    };
+    let op = |seq_num: u32,
+              opcode: PcodeOpcode,
+              address: u64,
+              output: Option<Varnode>,
+              inputs: Vec<Varnode>| PcodeOp {
+        seq_num,
+        opcode,
+        address,
+        output,
+        inputs,
+        asm_mnemonic: None,
+    };
+    let block =
+        |index: u32, offset: u64, successors: Vec<u32>, ops: Vec<PcodeOp>| PcodeBasicBlock {
+            index,
+            start_address: base + offset,
+            successors,
+            ops,
+        };
+    let branch = |seq_num: u32, address: u64, target: u64| {
+        op(
+            seq_num,
+            PcodeOpcode::Branch,
+            address,
+            None,
+            vec![ram(base + target)],
+        )
+    };
+    let func = PcodeFunction {
+        blocks: vec![
+            // `xor eax, eax; lea rdx, [table]; cmp rdi, rdx; je done`
+            block(
+                0,
+                0,
+                vec![1, 5],
+                vec![
+                    op(
+                        0,
+                        PcodeOpcode::Copy,
+                        base,
+                        Some(rax.clone()),
+                        vec![cst(0, 8)],
+                    ),
+                    op(
+                        1,
+                        PcodeOpcode::Copy,
+                        base + 2,
+                        Some(rdx.clone()),
+                        vec![cst(0x1400_1800, 8)],
+                    ),
+                    op(
+                        2,
+                        PcodeOpcode::IntEqual,
+                        base + 9,
+                        Some(zf.clone()),
+                        vec![rdi.clone(), rdx.clone()],
+                    ),
+                    op(
+                        3,
+                        PcodeOpcode::CBranch,
+                        base + 0xc,
+                        None,
+                        vec![ram(base + 0x50), zf.clone()],
+                    ),
+                ],
+            ),
+            block(1, 0x10, vec![2], {
+                let mut ops = Vec::new();
+                if call_before_loop {
+                    ops.push(op(
+                        17,
+                        PcodeOpcode::Call,
+                        base + 0x10,
+                        None,
+                        vec![cst(0x1400_7000, 8)],
+                    ));
+                }
+                ops.push(branch(4, base + 0x15, 0x20));
+                ops
+            }),
+            // loop: `movzx edx, byte [rdi]; cmp dl, 0x41; jae join`
+            block(
+                2,
+                0x20,
+                vec![3, 4],
+                vec![
+                    op(
+                        5,
+                        PcodeOpcode::Load,
+                        base + 0x20,
+                        Some(byte.clone()),
+                        vec![cst(0, 8), rdi.clone()],
+                    ),
+                    op(
+                        6,
+                        PcodeOpcode::IntZExt,
+                        base + 0x20,
+                        Some(rdx.clone()),
+                        vec![byte],
+                    ),
+                    op(
+                        7,
+                        PcodeOpcode::IntLess,
+                        base + 0x23,
+                        Some(lower.clone()),
+                        vec![dl.clone(), cst(0x41, 1)],
+                    ),
+                    op(
+                        8,
+                        PcodeOpcode::BoolNegate,
+                        base + 0x26,
+                        Some(zf.clone()),
+                        vec![lower],
+                    ),
+                    op(
+                        9,
+                        PcodeOpcode::CBranch,
+                        base + 0x26,
+                        None,
+                        vec![ram(base + 0x30), zf.clone()],
+                    ),
+                ],
+            ),
+            // `add dl, 0x20`
+            block(
+                3,
+                0x28,
+                vec![4],
+                vec![op(
+                    10,
+                    PcodeOpcode::IntAdd,
+                    base + 0x28,
+                    Some(dl.clone()),
+                    vec![dl.clone(), cst(0x20, 1)],
+                )],
+            ),
+            // join: `add rax, rdx; inc rdi; cmp dl, 0x20; jne loop`
+            block(
+                4,
+                0x30,
+                vec![2, 5],
+                vec![
+                    op(
+                        11,
+                        PcodeOpcode::IntAdd,
+                        base + 0x30,
+                        Some(rax.clone()),
+                        vec![rax.clone(), rdx.clone()],
+                    ),
+                    op(
+                        12,
+                        PcodeOpcode::IntAdd,
+                        base + 0x33,
+                        Some(rdi.clone()),
+                        vec![rdi.clone(), cst(1, 8)],
+                    ),
+                    op(
+                        13,
+                        PcodeOpcode::IntNotEqual,
+                        base + 0x37,
+                        Some(done.clone()),
+                        vec![dl, cst(0x20, 1)],
+                    ),
+                    op(
+                        14,
+                        PcodeOpcode::CBranch,
+                        base + 0x3a,
+                        None,
+                        vec![ram(base + 0x20), done],
+                    ),
+                ],
+            ),
+            // `ret`, after an instruction that also sets the parity flag
+            block(
+                5,
+                0x50,
+                vec![],
+                vec![
+                    op(
+                        18,
+                        PcodeOpcode::IntAnd,
+                        base + 0x4c,
+                        Some(low_byte.clone()),
+                        vec![rax.clone(), cst(0xff, 8)],
+                    ),
+                    op(
+                        19,
+                        PcodeOpcode::PopCount,
+                        base + 0x4c,
+                        Some(bits.clone()),
+                        vec![low_byte],
+                    ),
+                    op(
+                        20,
+                        PcodeOpcode::IntAnd,
+                        base + 0x4c,
+                        Some(odd.clone()),
+                        vec![bits, cst(1, 1)],
+                    ),
+                    op(
+                        21,
+                        PcodeOpcode::IntEqual,
+                        base + 0x4c,
+                        Some(pf),
+                        vec![odd, cst(0, 1)],
+                    ),
+                    op(
+                        15,
+                        PcodeOpcode::Load,
+                        base + 0x50,
+                        Some(ret_target.clone()),
+                        vec![cst(0, 8), rsp],
+                    ),
+                    op(
+                        16,
+                        PcodeOpcode::Return,
+                        base + 0x50,
+                        None,
+                        vec![cst(0, 8), ret_target],
+                    ),
+                ],
+            ),
+        ],
+    };
+    let mut context = PreviewTypeContext::default();
+    context.call_target_refs.insert(
+        0x1400_7000,
+        CallTargetRef {
+            address: Some(0x1400_7000),
+            symbol: "reset".to_string(),
+            provenance: CallTargetProvenance::Direct,
+            edge_kind: CallEdgeKind::Direct,
+            confidence: 100,
+        },
+    );
+    render_mlil_preview_with_context(
+        &func,
+        "dead_register_pieces",
+        base,
+        &preview_options_for(CallingConvention::SystemVAmd64),
+        Some(&context),
+    )
+    .expect("preview render")
+}
+
+/// `0x1400_1800`'s bytes above the lowest, as the upper piece holds them.
+const TABLE_UPPER_PIECE: &str = "1310744";
+
+#[test]
+fn a_register_piece_overwritten_before_any_read_is_not_emitted() {
+    let code = dead_register_pieces_before_a_full_redefinition(false);
+    let (before_loop, loop_body) = code.split_once("do {").expect("the loop");
+    // The table address is compared and then dead: none of its pieces --
+    // its low byte as `rdx`, the bytes above as a temporary -- is stored.
+    assert!(!code.contains(TABLE_UPPER_PIECE), "{code}");
+    assert!(
+        !before_loop
+            .lines()
+            .any(|line| line.trim().starts_with("rdx = ")),
+        "{code}"
+    );
+    // The loop's own pieces are read by the sum, which mixes the low byte
+    // the `if` may rewrite with the bytes above it, and stay.
+    assert!(
+        loop_body
+            .lines()
+            .any(|line| line.trim().starts_with("rdx = (uchar)")),
+        "{code}"
+    );
+    assert!(loop_body.contains("<< 8"), "{code}");
+}
+
+#[test]
+fn a_register_piece_live_at_a_call_is_kept() {
+    // A call may still take the register as an argument once its arity is
+    // recovered, so a piece reaching one is not dropped.
+    let code = dead_register_pieces_before_a_full_redefinition(true);
+    assert!(code.contains("reset("), "{code}");
+    assert!(code.contains(TABLE_UPPER_PIECE), "{code}");
+}
