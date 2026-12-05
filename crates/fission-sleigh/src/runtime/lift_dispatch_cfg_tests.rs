@@ -427,3 +427,59 @@ fn a_base_some_path_rewrites_is_not_a_constant() {
     let found = resolve(&hoisted_displacement_table(true), &displacement_table());
     assert!(found.is_empty(), "r13 differs around the loop: {found:?}");
 }
+
+/// `movzx eax, byte [rdi+0x28]; jmp [TABLE + rax*8]`: the scaled value was
+/// loaded, but it is the index of an absolute table, not a narrow entry. Read
+/// as an entry it lost its stride, and 346 `gcc-O2` functions lost a switch
+/// the block-local reader had always found.
+#[test]
+fn a_loaded_index_scaled_into_a_table_address_keeps_its_stride() {
+    let field = vn(UNIQ, 0x8e00, 8);
+    let byte = vn(UNIQ, 0x23a00, 1);
+    let scaled = vn(UNIQ, 0x9500, 8);
+    let addr = vn(UNIQ, 0x9700, 8);
+    let target = vn(UNIQ, 0x23d00, 8);
+    let ops = vec![
+        op(
+            ENTRY,
+            PcodeOpcode::IntAdd,
+            Some(field.clone()),
+            vec![vn(REG, 0x80, 8), konst(0x28, 8)],
+        ),
+        op(
+            ENTRY,
+            PcodeOpcode::Load,
+            Some(byte.clone()),
+            vec![konst(3, 8), field],
+        ),
+        op(ENTRY, PcodeOpcode::IntZExt, Some(vn(REG, 0, 4)), vec![byte]),
+        op(
+            ENTRY,
+            PcodeOpcode::IntZExt,
+            Some(rax()),
+            vec![vn(REG, 0, 4)],
+        ),
+        op(
+            ENTRY + 5,
+            PcodeOpcode::IntMult,
+            Some(scaled.clone()),
+            vec![rax(), konst(8, 8)],
+        ),
+        op(
+            ENTRY + 5,
+            PcodeOpcode::IntAdd,
+            Some(addr.clone()),
+            vec![konst(TABLE, 8), scaled],
+        ),
+        op(
+            ENTRY + 5,
+            PcodeOpcode::Load,
+            Some(target.clone()),
+            vec![konst(3, 8), addr],
+        ),
+        op(ENTRY + 5, PcodeOpcode::BranchInd, None, vec![target]),
+    ];
+    let value = dispatch_at_branch(&ops).expect("ends in BranchInd");
+    assert_eq!(value.table, Some(TABLE));
+    assert_eq!(value.table_scale, Some(8), "the index stride: {value:?}");
+}

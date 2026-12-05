@@ -1001,10 +1001,20 @@ fn dispatch_at_branch_with(
                         },
                         ..Dispatch::default()
                     },
-                    // A loaded entry scaled before the base is added back.
+                    // A loaded value scaled by a constant is one of two
+                    // things, and only what follows says which: an entry
+                    // scaled before the base is added back
+                    // (`add x, BASE, w, lsl #2`), or an index read from memory
+                    // and scaled into the next table's address (`movzx eax,
+                    // byte [rdi+0x28]; jmp [TABLE + rax*8]`). Carry both; the
+                    // next load starts a fresh value from the index stride.
                     (None, Some(k)) if lhs.table.is_some() && lhs.entry_scale.is_none() => {
                         Dispatch {
                             entry_scale: factor(k),
+                            index_scale: match op.opcode {
+                                PcodeOpcode::IntMult => Some(k),
+                                _ => factor(k),
+                            },
                             ..lhs
                         }
                     }
