@@ -14,6 +14,7 @@ All counts below denote checked runs out of 256 planned, using
 | `x64_rfc_auth_o2.elf` and `x64_xor_gate_o2.elf` | `__copy_tls` at `0x1001629` and `0x1001600` | Diverged, 4/256 each | Run 2, both sides return zero and the machine writes `0x01` at `0x8`, while the tree reports `0x00` |
 | Same musl fixtures | `memcpy` at `0x1001a00` and `0x10019e0` | Diverged, 4/256 each | Input `(1, 1, 1)`, machine returns 1 and both trees return no value |
 | Same musl fixtures | `__init_tp` at `0x10015c3` and `0x100159a` | Diverged, 4/256 each | Run 16, byte at the input pointer differs even though all three sides return -1 |
+| Host GCC O2 and layout variants above | `main` at `0x10c0` | Diverged, 256/256 checked each | Run 21, the tree reads unwritten frame byte `0x7fffffffee1f` after the machine returns 0 |
 
 ## 2. Owner Proof
 
@@ -68,6 +69,21 @@ syscall caused that witness. Record a success-path machine witness
 and isolate the earlier discrepancy before attempting baseline
 removal.
 
+**Frame-pointer register with a local address.** In the two host
+`main` rows, current main preserves the old early return of 2.
+The remaining witness takes the eight-argument path. The machine
+executes `lea rbp, [rsp + 20]` at `0x1123`, then fills four bytes
+at `[rbp + rbx]` in the loop at `0x1158`. Later loads at the
+formatting join read those same four bytes. The builder's traced
+assignment for the loop store uses `stack_frame + 80 + index`.
+At the join it uses correct offsets including `stack_frame + 23`.
+Both trees keep this contradiction. This first visible error is in
+builder frame-address materialization. A fixed frame-register
+coordinate is only valid while its reaching definition establishes
+the frame base. Audit the unconditional frame-register case in
+`resolve_fixed_frame_stack_address_at` against the address in this
+row and against a conventional established frame pointer.
+
 ## 3. Generality / Invariant Proof
 
 A register read must use the exact definition and lane written along
@@ -78,7 +94,9 @@ evaluating the same update using the post-update binding. A reached
 return observes the ABI-live value from each predecessor regardless of
 earlier reads, and may not bypass memory effects at the join. Calls
 and syscall user operations also create typed result and clobber
-definitions for their active ABI.
+definitions for their active ABI. A register known to serve as an
+ABI frame pointer can carry another value after a write. Stack
+identity then follows the actual reaching address expression.
 
 ## 4. Risk And Ownership Check
 
@@ -104,6 +122,9 @@ no-return procedures.
   and retained writes before the return. Exercise zero-, small- and
   large-copy paths and verify both the original destination result
   and the memory effects.
+- [ ] Check a repurposed frame register and a conventional frame pointer.
+  Compare dynamic stores and fixed loads through both carriers by
+  canonical frame byte offset.
 - [ ] Exercise distinct syscall input/result words and an unchanged
   register control with typed ABI evidence. Tie the TLS verification
   witness to the offending store before changing the baseline.
