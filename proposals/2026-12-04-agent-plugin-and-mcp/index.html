@@ -1510,10 +1510,10 @@
 </li>
       
         <li class="md-nav__item">
-  <a href="#3-decision-a-subcommand-not-a-separate-crate-or-repository" class="md-nav__link">
+  <a href="#3-decision-a-subcommand-not-a-separate-binary-or-repository" class="md-nav__link">
     <span class="md-ellipsis">
       
-        3. Decision: a subcommand, not a separate crate or repository
+        3. Decision: a subcommand, not a separate binary or repository
       
     </span>
   </a>
@@ -1601,7 +1601,9 @@
 <li><strong>Date:</strong> 2026-12-04</li>
 <li><strong>Surface:</strong> <code>fission_cli mcp</code> (new subcommand), <code>packaging/claude-plugin/</code>,
   <code>.claude-plugin/marketplace.json</code>.</li>
-<li><strong>Owner crate:</strong> <code>crates/fission-cli</code> (<code>src/cli/mcp.rs</code>). No other crate changes.</li>
+<li><strong>Owner crates:</strong> <code>crates/fission-mcp</code> (protocol, call queue, child-process
+  supervisor; library only) and <code>crates/fission-cli</code> (<code>src/cli/mcp.rs</code>: the tool
+  table, the argv each call becomes, and the wiring). The split is section 3.</li>
 </ul>
 <h2 id="1-problem">1. Problem<a class="headerlink" href="#1-problem" title="Permanent link">&para;</a></h2>
 <p>Fission's product is the <code>fission_cli</code> command line and its <code>--contract v1</code>
@@ -1660,7 +1662,7 @@ Fission exists if a person tells it.</p>
    alone with <code>fission_cli skill &gt; .../SKILL.md</code>.</p>
 <p>Out of scope: publishing to any registry or marketplace. The PR description
 lists where to submit; the owner submits.</p>
-<h2 id="3-decision-a-subcommand-not-a-separate-crate-or-repository">3. Decision: a subcommand, not a separate crate or repository<a class="headerlink" href="#3-decision-a-subcommand-not-a-separate-crate-or-repository" title="Permanent link">&para;</a></h2>
+<h2 id="3-decision-a-subcommand-not-a-separate-binary-or-repository">3. Decision: a subcommand, not a separate binary or repository<a class="headerlink" href="#3-decision-a-subcommand-not-a-separate-binary-or-repository" title="Permanent link">&para;</a></h2>
 <table>
 <thead>
 <tr>
@@ -1678,7 +1680,7 @@ lists where to submit; the owner submits.</p>
 <td>None</td>
 </tr>
 <tr>
-<td>Separate crate/binary in this repo</td>
+<td>Separate binary in this repo</td>
 <td>A seventh binary in every release archive and package</td>
 <td>Possible (two binaries on PATH from different releases)</td>
 <td>None</td>
@@ -1691,13 +1693,38 @@ lists where to submit; the owner submits.</p>
 </tr>
 </tbody>
 </table>
-<p>The subcommand wins on every column. It adds about 530 lines of code (plus
-about 290 lines of unit tests) to <code>fission-cli</code> and no dependency: <code>serde_json</code> is already a dependency of the crate. The
+<p>The subcommand wins on every column. The
 "build in-house, minimize deps" rule (AGENTS.md core rule 5) rules out an MCP SDK
 crate. The MCP subset a tools-only server needs is small: <code>initialize</code>,
 <code>notifications/initialized</code>, <code>ping</code>, <code>tools/list</code>, <code>tools/call</code>, and JSON-RPC
 errors for anything else. An SDK would add a dependency tree, usually an async
 runtime, to replace about 150 lines.</p>
+<p><strong>Amended: a library crate, linked into the one binary.</strong> The table above
+rejects a second <em>binary</em>, because two binaries can come from two releases. A
+library crate linked into <code>fission_cli</code> cannot: there is still one executable,
+and the server and the CLI it runs are the same file. So the code is split by
+owner, and the product is unchanged:</p>
+<ul>
+<li><code>crates/fission-mcp</code> (library, about 440 lines plus about 320 lines of tests;
+  depends on <code>serde_json</code>, <code>anyhow</code> and, on Unix, <code>libc</code>, all already in the
+  workspace; no Fission crate): JSON-RPC framing and errors, protocol-version
+  negotiation, <code>dispatch</code> for the five methods, the call queue
+  (<code>MAX_CONCURRENT_CALLS</code> workers), the child-process supervisor
+  (<code>output_with_timeout</code>, <code>kill_tree</code>, the default timeout) and the result
+  envelope. A caller supplies a <code>ToolRunner</code>: the tool table, the argv for one
+  call, and the per-item fields a tool's result drops. The crate knows no
+  Fission flag.</li>
+<li><code>crates/fission-cli/src/cli/mcp.rs</code> (about 340 lines plus about 230 lines of
+  tests): the five tool definitions and <code>tool_argv</code> (which must match the CLI's
+  flags, and is tested against the real clap tree), <code>INSTRUCTIONS</code>,
+  <code>DECOMP_TELEMETRY_FIELDS</code>, <code>forwarded_global_args</code>, and <code>run_mcp</code>, which hands
+  <code>current_exe()</code> to the crate's server.</li>
+</ul>
+<p>Two gains. The protocol and supervisor tests run with
+<code>cargo nextest run -p fission-mcp</code> without building the decompiler. And the
+owner boundary leaves room for a later in-process backend that keeps a loaded
+binary across calls (each call now reloads the binary): another <code>ToolRunner</code>-
+style backend in the same crate, with no change to the protocol code.</p>
 <h2 id="4-decision-run-a-child-process-for-each-call-not-in-process">4. Decision: run a child process for each call, not in-process<a class="headerlink" href="#4-decision-run-a-child-process-for-each-call-not-in-process" title="Permanent link">&para;</a></h2>
 <p>Each tool call runs the same binary again with <code>--contract v1</code>, the way the
 contract supervisor already re-runs it.</p>
@@ -1718,7 +1745,8 @@ contract supervisor already re-runs it.</p>
   crash into <code>internal_panic</code> (exit 70).</li>
 <li><strong>Cost.</strong> One process start and binary load per call: 0.01-0.14 s on the ELFs
   measured in <code>skills/fission/SKILL.md</code>. A client that sends calls in parallel
-  gets them run in parallel (one thread per call).</li>
+  gets them run in parallel, up to four children at a time
+  (<code>MAX_CONCURRENT_CALLS</code>); the rest queue while <code>ping</code> is still answered.</li>
 </ul>
 <p>Global flags given to the server (<code>fission_cli --resource-root DIR --no-db mcp</code>)
 are forwarded to every child. <code>--contract</code> and <code>--fail-on-partial</code> are not
@@ -1740,8 +1768,12 @@ where <code>skills</code>-directory loaders (for example <code>npx skills add</c
 step has to bump it.</p>
 <h2 id="6-tests">6. Tests<a class="headerlink" href="#6-tests" title="Permanent link">&para;</a></h2>
 <ul>
-<li>Unit (<code>src/cli/mcp.rs</code>): protocol-version negotiation; notifications get no
-  reply; unknown methods get <code>-32601</code>; each tool's accepted keys equal its
+<li>Unit, protocol (<code>crates/fission-mcp</code>): protocol-version negotiation;
+  notifications get no reply; unknown methods get <code>-32601</code>; invalid UTF-8 gets
+  <code>-32700</code> and the next line is read; a timed-out child and a grandchild holding
+  the pipes are killed; a whole <code>serve</code> loop over <code>sh -c</code> children answers every
+  request.</li>
+<li>Unit, tools (<code>crates/fission-cli/src/cli/mcp.rs</code>): each tool's accepted keys equal its
   <code>inputSchema</code> properties; every argv a tool builds parses in the real clap
   command tree (so a renamed flag fails here); argument errors for missing,
   conflicting, unknown and wrongly typed arguments.</li>

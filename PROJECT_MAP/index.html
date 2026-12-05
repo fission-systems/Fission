@@ -1747,6 +1747,10 @@
 <td>CLI product (<code>fission_cli</code>)</td>
 </tr>
 <tr>
+<td><code>crates/fission-mcp</code></td>
+<td>MCP server core for <code>fission_cli mcp</code>: JSON-RPC on stdio, protocol negotiation, call queue, child-process supervisor; a library linked into <code>fission_cli</code>, not a binary, and no Fission crate dependency (the tool table and flags stay in <code>fission-cli</code>)</td>
+</tr>
+<tr>
 <td><code>crates/fission-wasm</code></td>
 <td>The CLI's JSON contract (<code>info</code>, <code>list</code>, <code>disasm</code>, <code>decomp --addr</code>) and an emulator debug session as a <code>wasm32-wasip1</code> module: bytes in, JSON out, resources embedded, no filesystem, no processes; a library and contract, no UI (see its README)</td>
 </tr>
