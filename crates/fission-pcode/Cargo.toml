@@ -27,3 +27,6 @@ rustc-hash = "2.1"
 indexmap = "2"
 
 [dev-dependencies]
+# Tests lift real instructions through the runtime SLEIGH frontend
+# (ssa_emission observable-use reachability tests). Tests only.
+fission-sleigh = { path = "../fission-sleigh" }
