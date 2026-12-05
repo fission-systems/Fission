@@ -1858,7 +1858,7 @@
 
 
 <h1 id="fission-v080">Fission v0.8.0<a class="headerlink" href="#fission-v080" title="Permanent link">&para;</a></h1>
-<!-- release-candidate: f959b41a8003ee4dd1bf7bcf5bcfea7902a23984 previous: v0.7.0 generated-by: scripts/release/draft_notes.py -->
+<!-- release-candidate: 09f6a91e617c9076f5d810002340e41e606617ca previous: v0.7.0 generated-by: scripts/release/draft_notes.py -->
 
 <!-- maintainer:summary -->
 <!-- Optional, for a major release only: a short hand-written summary. -->
@@ -1867,7 +1867,7 @@
 <p>Think the decompiled C is wrong? <a href="https://github.com/fission-systems/Fission/blob/main/docs/BREAK_FISSION.md">Break Fission</a>: a confirmed counterexample puts your name in the Hall of Fame.</p>
 <!-- /maintainer:summary -->
 
-<p>94 pull requests merged since v0.7.0.</p>
+<p>96 pull requests merged since v0.7.0.</p>
 <h2 id="installing">Installing<a class="headerlink" href="#installing" title="Permanent link">&para;</a></h2>
 <div class="language-bash highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="c1"># Homebrew (macOS, Linux)</span>
 </span><span id="__span-0-2"><a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a>brew<span class="w"> </span>install<span class="w"> </span>fission-systems/tap/fission-cli
@@ -2027,6 +2027,7 @@ notices</code> prints the third-party notices of the data compiled into it.
 <li>feat(studio): browser workbench with project, patch, emulator and verify panes (#1867)</li>
 <li>docs, studio: robots.txt, sitemap and IndexNow key for search engines (#1876)</li>
 <li>release: ship fission_cli mcp as an MCP bundle and list it in the MCP Registry (#1887)</li>
+<li>fix(dynamic): Windows debugger defects found by live x64/x86 tests (#1896)</li>
 </ul>
 <h2 id="documentation">Documentation<a class="headerlink" href="#documentation" title="Permanent link">&para;</a></h2>
 <ul>
@@ -2310,192 +2311,204 @@ notices</code> prints the third-party notices of the data compiled into it.
 </span><span id="__span-21-16"><a id="__codelineno-21-16" name="__codelineno-21-16" href="#__codelineno-21-16"></a>| `emu.continue` | 5 |
 </span><span id="__span-21-17"><a id="__codelineno-21-17" name="__codelineno-21-17" href="#__codelineno-21-17"></a>| Every other op | ≤ 1 |
 </span></code></pre></div>
+<p>From #1896 (Measured on GitHub <code>windows-2025</code> runners (<code>remote.yml</code>)):</p>
+<div class="language-text highlight"><pre><span></span><code><span id="__span-22-1"><a id="__codelineno-22-1" name="__codelineno-22-1" href="#__codelineno-22-1"></a>**Final head bddac202b** (dispatched with `gh workflow run remote.yml --ref fix/windows-debugger-live-matrix`, so the run is the PR commit itself):
+</span><span id="__span-22-2"><a id="__codelineno-22-2" name="__codelineno-22-2" href="#__codelineno-22-2"></a>- [47506528291](https://github.com/fission-systems/Fission/actions/runs/47506528291): `--stress-count 20` over `binary(windows_live) | test(windows_native_backend_)`. **20/20 iterations passed.** Each iteration ran 32 tests (16 live, 16 backend), 640 test runs in all, 0 failures.
+</span><span id="__span-22-3"><a id="__codelineno-22-3" name="__codelineno-22-3" href="#__codelineno-22-3"></a>- [47506530804](https://github.com/fission-systems/Fission/actions/runs/47506530804): the full `fission-dynamic --features windows_native_debugger` suite. **215/215**, one run.
+</span><span id="__span-22-4"><a id="__codelineno-22-4" name="__codelineno-22-4" href="#__codelineno-22-4"></a>- [47494449446](https://github.com/fission-systems/Fission/actions/runs/47494449446): main 44bb4f810 plus only `windows_live.rs`. **8 of 16 live tests fail** (212 run, 204 passed):
+</span><span id="__span-22-5"><a id="__codelineno-22-5" name="__codelineno-22-5" href="#__codelineno-22-5"></a>  - `x64/x86::modules_are_listed`: the image was `&lt;unknown&gt;`.
+</span><span id="__span-22-6"><a id="__codelineno-22-6" name="__codelineno-22-6" href="#__codelineno-22-6"></a>  - `x64::launch_runs_to_exit`: `is_attached()` was still true after the exit.
+</span><span id="__span-22-7"><a id="__codelineno-22-7" name="__codelineno-22-7" href="#__codelineno-22-7"></a>  - `x86::launch_runs_to_exit`: two `BreakpointHit`s.
+</span><span id="__span-22-8"><a id="__codelineno-22-8" name="__codelineno-22-8" href="#__codelineno-22-8"></a>  - The run is "cancelled" because I cancelled it: nextest had finished in 57 s, but a leftover attach target kept the step alive. That is why the harness now kills its targets.
+</span><span id="__span-22-9"><a id="__codelineno-22-9" name="__codelineno-22-9" href="#__codelineno-22-9"></a>- [47503251266](https://github.com/fission-systems/Fission/actions/runs/47503251266): after fixes 1, 3 and 4 but before fix 2. `x86::modules_are_listed` failed in **20/20** iterations: a 64-bit DLL of the WOW64 process had no name.
+</span><span id="__span-22-10"><a id="__codelineno-22-10" name="__codelineno-22-10" href="#__codelineno-22-10"></a>- [47503176523](https://github.com/fission-systems/Fission/actions/runs/47503176523): the WOW64 absorb disabled (`if false &amp;&amp; ...`). The new unit test and `x86::launch_runs_to_exit` fail for that reason. `x64::launch_runs_to_exit` passes.
+</span></code></pre></div>
 <p>From #1759 (Correctness Evidence):</p>
-<div class="language-text highlight"><pre><span></span><code><span id="__span-22-1"><a id="__codelineno-22-1" name="__codelineno-22-1" href="#__codelineno-22-1"></a>n/a: nothing changed. The probe's emulator result (`RAX = 15`) is checked against the fixture's C source.
+<div class="language-text highlight"><pre><span></span><code><span id="__span-23-1"><a id="__codelineno-23-1" name="__codelineno-23-1" href="#__codelineno-23-1"></a>n/a: nothing changed. The probe's emulator result (`RAX = 15`) is checked against the fixture's C source.
 </span></code></pre></div>
 <p>From #1637 (Correctness Evidence):</p>
-<div class="language-text highlight"><pre><span></span><code><span id="__span-23-1"><a id="__codelineno-23-1" name="__codelineno-23-1" href="#__codelineno-23-1"></a>n/a. This PR does not change output. A rejected proof is not a counterexample (ADR 0023, decision 4).
+<div class="language-text highlight"><pre><span></span><code><span id="__span-24-1"><a id="__codelineno-24-1" name="__codelineno-24-1" href="#__codelineno-24-1"></a>n/a. This PR does not change output. A rejected proof is not a counterexample (ADR 0023, decision 4).
 </span></code></pre></div>
 <p>From #1682 (Correctness Evidence):</p>
-<div class="language-text highlight"><pre><span></span><code><span id="__span-24-1"><a id="__codelineno-24-1" name="__codelineno-24-1" href="#__codelineno-24-1"></a>| Function | Decompiled body | `--tier ground-truth` |
-</span><span id="__span-24-2"><a id="__codelineno-24-2" name="__codelineno-24-2" href="#__codelineno-24-2"></a>|---|---|---|
-</span><span id="__span-24-3"><a id="__codelineno-24-3" name="__codelineno-24-3" href="#__codelineno-24-3"></a>| `cut` 0x3250 | `(uint)(*p &lt; *ptr) - (uchar)(*ptr &lt; *p)` | Equivalent, 251 runs |
-</span><span id="__span-24-4"><a id="__codelineno-24-4" name="__codelineno-24-4" href="#__codelineno-24-4"></a>| `grep` 0x13980 | `*ptr == *p` | Equivalent, 250 runs |
-</span><span id="__span-24-5"><a id="__codelineno-24-5" name="__codelineno-24-5" href="#__codelineno-24-5"></a>| `grep` 0x139b0 | (same shape) | Equivalent, 250 runs |
-</span><span id="__span-24-6"><a id="__codelineno-24-6" name="__codelineno-24-6" href="#__codelineno-24-6"></a>| `sort` 0x75a0 | `param_1[2] == param_2[2]` | Equivalent, 256 runs |
-</span><span id="__span-24-7"><a id="__codelineno-24-7" name="__codelineno-24-7" href="#__codelineno-24-7"></a>| `ground_truth_fixture.elf` 0x2014a0 | `ptr[3] + *ptr` | Equivalent, 253 runs |
-</span><span id="__span-24-8"><a id="__codelineno-24-8" name="__codelineno-24-8" href="#__codelineno-24-8"></a>| `ls` 0xbbb0 | table read at `0x230c0 + 16*i` | **Diverged**: PreHIR 0, HIR 0, machine 1 |
-</span><span id="__span-24-9"><a id="__codelineno-24-9" name="__codelineno-24-9" href="#__codelineno-24-9"></a>`ls 0xbbb0` diverges the same way on `main`. PreHIR and HIR agree with each other, which is exactly what the symbolic proof claims, and both disagree with the machine on a `.data` table read. That is a lift/harness question outside PreHIR ↔ HIR, and outside this change.
+<div class="language-text highlight"><pre><span></span><code><span id="__span-25-1"><a id="__codelineno-25-1" name="__codelineno-25-1" href="#__codelineno-25-1"></a>| Function | Decompiled body | `--tier ground-truth` |
+</span><span id="__span-25-2"><a id="__codelineno-25-2" name="__codelineno-25-2" href="#__codelineno-25-2"></a>|---|---|---|
+</span><span id="__span-25-3"><a id="__codelineno-25-3" name="__codelineno-25-3" href="#__codelineno-25-3"></a>| `cut` 0x3250 | `(uint)(*p &lt; *ptr) - (uchar)(*ptr &lt; *p)` | Equivalent, 251 runs |
+</span><span id="__span-25-4"><a id="__codelineno-25-4" name="__codelineno-25-4" href="#__codelineno-25-4"></a>| `grep` 0x13980 | `*ptr == *p` | Equivalent, 250 runs |
+</span><span id="__span-25-5"><a id="__codelineno-25-5" name="__codelineno-25-5" href="#__codelineno-25-5"></a>| `grep` 0x139b0 | (same shape) | Equivalent, 250 runs |
+</span><span id="__span-25-6"><a id="__codelineno-25-6" name="__codelineno-25-6" href="#__codelineno-25-6"></a>| `sort` 0x75a0 | `param_1[2] == param_2[2]` | Equivalent, 256 runs |
+</span><span id="__span-25-7"><a id="__codelineno-25-7" name="__codelineno-25-7" href="#__codelineno-25-7"></a>| `ground_truth_fixture.elf` 0x2014a0 | `ptr[3] + *ptr` | Equivalent, 253 runs |
+</span><span id="__span-25-8"><a id="__codelineno-25-8" name="__codelineno-25-8" href="#__codelineno-25-8"></a>| `ls` 0xbbb0 | table read at `0x230c0 + 16*i` | **Diverged**: PreHIR 0, HIR 0, machine 1 |
+</span><span id="__span-25-9"><a id="__codelineno-25-9" name="__codelineno-25-9" href="#__codelineno-25-9"></a>`ls 0xbbb0` diverges the same way on `main`. PreHIR and HIR agree with each other, which is exactly what the symbolic proof claims, and both disagree with the machine on a `.data` table read. That is a lift/harness question outside PreHIR ↔ HIR, and outside this change.
 </span></code></pre></div>
 <p>From #1713 (Correctness Evidence):</p>
-<div class="language-text highlight"><pre><span></span><code><span id="__span-25-1"><a id="__codelineno-25-1" name="__codelineno-25-1" href="#__codelineno-25-1"></a>- `concrete_intrinsics_match_the_arbitrary_precision_definition`: all operand pairs at 1..=6 bits, plus 64-bit edge values, checked against an i128 reference definition (the true sum or difference, compared with the representable range).
-</span><span id="__span-25-2"><a id="__codelineno-25-2" name="__codelineno-25-2" href="#__codelineno-25-2"></a>- `symbolic_intrinsics_match_concrete_intrinsics_exhaustively_at_small_widths`: the bit-vector terms are evaluated exhaustively and compared with the concrete definition. Popcount also covers result widths 1, 2, 3 and 8.
-</span><span id="__span-25-3"><a id="__codelineno-25-3" name="__codelineno-25-3" href="#__codelineno-25-3"></a>
-</span><span id="__span-25-4"><a id="__codelineno-25-4" name="__codelineno-25-4" href="#__codelineno-25-4"></a>| Case | Expected |
-</span><span id="__span-25-5"><a id="__codelineno-25-5" name="__codelineno-25-5" href="#__codelineno-25-5"></a>|---|---|
-</span><span id="__span-25-6"><a id="__codelineno-25-6" name="__codelineno-25-6" href="#__codelineno-25-6"></a>| `__sborrow(a,b) != (a-b &lt; 0)` vs `a &lt; b` (signed) | `Equivalent` |
-</span><span id="__span-25-7"><a id="__codelineno-25-7" name="__codelineno-25-7" href="#__codelineno-25-7"></a>| `__scarry` in the same place (negative control) | `Diverged`, confirmed by concrete replay |
-</span><span id="__span-25-8"><a id="__codelineno-25-8" name="__codelineno-25-8" href="#__codelineno-25-8"></a>| `__carry(a,b)` vs `a+b &lt; a` | `Equivalent` |
-</span><span id="__span-25-9"><a id="__codelineno-25-9" name="__codelineno-25-9" href="#__codelineno-25-9"></a>| `__carry(a,b)` vs `b &lt; a` (negative control) | `Diverged` |
-</span><span id="__span-25-10"><a id="__codelineno-25-10" name="__codelineno-25-10" href="#__codelineno-25-10"></a>| `__carry(a8, b32)` vs `a + (u8)b &lt; a` | `Equivalent` (second operand taken at the first one's width) |
-</span><span id="__span-25-11"><a id="__codelineno-25-11" name="__codelineno-25-11" href="#__codelineno-25-11"></a>| `__popcount(a) &amp; 1` vs xor of a's bits | `Equivalent` |
-</span><span id="__span-25-12"><a id="__codelineno-25-12" name="__codelineno-25-12" href="#__codelineno-25-12"></a>| `__popcount(a) &amp; 7 == 0` vs `a == 0` (negative control) | `Diverged` |
-</span><span id="__span-25-13"><a id="__codelineno-25-13" name="__codelineno-25-13" href="#__codelineno-25-13"></a>| wrong arity / non-intrinsic call (`strlen`) | `Unsupported` |
-</span><span id="__span-25-14"><a id="__codelineno-25-14" name="__codelineno-25-14" href="#__codelineno-25-14"></a>Both new proofs agree with the machine: `verify --tier ground-truth` reports `Equivalent { checked: 294 }` for each.
-</span><span id="__span-25-15"><a id="__codelineno-25-15" name="__codelineno-25-15" href="#__codelineno-25-15"></a>
-</span><span id="__span-25-16"><a id="__codelineno-25-16" name="__codelineno-25-16" href="#__codelineno-25-16"></a>// sub_138a0 (grep) / sub_f810 (sed): identical bodies
-</span><span id="__span-25-17"><a id="__codelineno-25-17" name="__codelineno-25-17" href="#__codelineno-25-17"></a>xVar8 = xVar3 - xVar1;
-</span><span id="__span-25-18"><a id="__codelineno-25-18" name="__codelineno-25-18" href="#__codelineno-25-18"></a>return (xVar8 != 0 &amp;&amp; __sborrow(xVar3, xVar1) == (xVar8 &lt; 0)) - (uchar)(__sborrow(xVar3, xVar1) != (xVar8 &lt; 0));
+<div class="language-text highlight"><pre><span></span><code><span id="__span-26-1"><a id="__codelineno-26-1" name="__codelineno-26-1" href="#__codelineno-26-1"></a>- `concrete_intrinsics_match_the_arbitrary_precision_definition`: all operand pairs at 1..=6 bits, plus 64-bit edge values, checked against an i128 reference definition (the true sum or difference, compared with the representable range).
+</span><span id="__span-26-2"><a id="__codelineno-26-2" name="__codelineno-26-2" href="#__codelineno-26-2"></a>- `symbolic_intrinsics_match_concrete_intrinsics_exhaustively_at_small_widths`: the bit-vector terms are evaluated exhaustively and compared with the concrete definition. Popcount also covers result widths 1, 2, 3 and 8.
+</span><span id="__span-26-3"><a id="__codelineno-26-3" name="__codelineno-26-3" href="#__codelineno-26-3"></a>
+</span><span id="__span-26-4"><a id="__codelineno-26-4" name="__codelineno-26-4" href="#__codelineno-26-4"></a>| Case | Expected |
+</span><span id="__span-26-5"><a id="__codelineno-26-5" name="__codelineno-26-5" href="#__codelineno-26-5"></a>|---|---|
+</span><span id="__span-26-6"><a id="__codelineno-26-6" name="__codelineno-26-6" href="#__codelineno-26-6"></a>| `__sborrow(a,b) != (a-b &lt; 0)` vs `a &lt; b` (signed) | `Equivalent` |
+</span><span id="__span-26-7"><a id="__codelineno-26-7" name="__codelineno-26-7" href="#__codelineno-26-7"></a>| `__scarry` in the same place (negative control) | `Diverged`, confirmed by concrete replay |
+</span><span id="__span-26-8"><a id="__codelineno-26-8" name="__codelineno-26-8" href="#__codelineno-26-8"></a>| `__carry(a,b)` vs `a+b &lt; a` | `Equivalent` |
+</span><span id="__span-26-9"><a id="__codelineno-26-9" name="__codelineno-26-9" href="#__codelineno-26-9"></a>| `__carry(a,b)` vs `b &lt; a` (negative control) | `Diverged` |
+</span><span id="__span-26-10"><a id="__codelineno-26-10" name="__codelineno-26-10" href="#__codelineno-26-10"></a>| `__carry(a8, b32)` vs `a + (u8)b &lt; a` | `Equivalent` (second operand taken at the first one's width) |
+</span><span id="__span-26-11"><a id="__codelineno-26-11" name="__codelineno-26-11" href="#__codelineno-26-11"></a>| `__popcount(a) &amp; 1` vs xor of a's bits | `Equivalent` |
+</span><span id="__span-26-12"><a id="__codelineno-26-12" name="__codelineno-26-12" href="#__codelineno-26-12"></a>| `__popcount(a) &amp; 7 == 0` vs `a == 0` (negative control) | `Diverged` |
+</span><span id="__span-26-13"><a id="__codelineno-26-13" name="__codelineno-26-13" href="#__codelineno-26-13"></a>| wrong arity / non-intrinsic call (`strlen`) | `Unsupported` |
+</span><span id="__span-26-14"><a id="__codelineno-26-14" name="__codelineno-26-14" href="#__codelineno-26-14"></a>Both new proofs agree with the machine: `verify --tier ground-truth` reports `Equivalent { checked: 294 }` for each.
+</span><span id="__span-26-15"><a id="__codelineno-26-15" name="__codelineno-26-15" href="#__codelineno-26-15"></a>
+</span><span id="__span-26-16"><a id="__codelineno-26-16" name="__codelineno-26-16" href="#__codelineno-26-16"></a>// sub_138a0 (grep) / sub_f810 (sed): identical bodies
+</span><span id="__span-26-17"><a id="__codelineno-26-17" name="__codelineno-26-17" href="#__codelineno-26-17"></a>xVar8 = xVar3 - xVar1;
+</span><span id="__span-26-18"><a id="__codelineno-26-18" name="__codelineno-26-18" href="#__codelineno-26-18"></a>return (xVar8 != 0 &amp;&amp; __sborrow(xVar3, xVar1) == (xVar8 &lt; 0)) - (uchar)(__sborrow(xVar3, xVar1) != (xVar8 &lt; 0));
 </span></code></pre></div>
 <p>From #1713 (Benchmark Impact):</p>
-<div class="language-text highlight"><pre><span></span><code><span id="__span-26-1"><a id="__codelineno-26-1" name="__codelineno-26-1" href="#__codelineno-26-1"></a>Verify symbolic tier coverage (`/usr/bin` base64, cut, expr, factor, od, md5sum, gzip, sed, sort, ls, grep, bc, plus 8 fixtures; 1,099 functions):
-</span><span id="__span-26-2"><a id="__codelineno-26-2" name="__codelineno-26-2" href="#__codelineno-26-2"></a>
-</span><span id="__span-26-3"><a id="__codelineno-26-3" name="__codelineno-26-3" href="#__codelineno-26-3"></a>                         #1682 (base)   this PR
-</span><span id="__span-26-4"><a id="__codelineno-26-4" name="__codelineno-26-4" href="#__codelineno-26-4"></a>equivalent                    18          20     (grep 0x138a0, sed 0xf810)
-</span><span id="__span-26-5"><a id="__codelineno-26-5" name="__codelineno-26-5" href="#__codelineno-26-5"></a>inconclusive                  16          16
-</span><span id="__span-26-6"><a id="__codelineno-26-6" name="__codelineno-26-6" href="#__codelineno-26-6"></a>unsupported                 1065        1063
-</span><span id="__span-26-7"><a id="__codelineno-26-7" name="__codelineno-26-7" href="#__codelineno-26-7"></a>PreHIR "unsupported expr Call" 204       171
-</span><span id="__span-26-8"><a id="__codelineno-26-8" name="__codelineno-26-8" href="#__codelineno-26-8"></a>Only those two functions changed outcome. The other 31 that get past the intrinsics stop at the next refusal:
-</span><span id="__span-26-9"><a id="__codelineno-26-9" name="__codelineno-26-9" href="#__codelineno-26-9"></a>- a Bool narrowing that is ambiguous between p-code truncation and C `!= 0` (+24);
-</span><span id="__span-26-10"><a id="__codelineno-26-10" name="__codelineno-26-10" href="#__codelineno-26-10"></a>- a value wider than 64 bits (+6).
+<div class="language-text highlight"><pre><span></span><code><span id="__span-27-1"><a id="__codelineno-27-1" name="__codelineno-27-1" href="#__codelineno-27-1"></a>Verify symbolic tier coverage (`/usr/bin` base64, cut, expr, factor, od, md5sum, gzip, sed, sort, ls, grep, bc, plus 8 fixtures; 1,099 functions):
+</span><span id="__span-27-2"><a id="__codelineno-27-2" name="__codelineno-27-2" href="#__codelineno-27-2"></a>
+</span><span id="__span-27-3"><a id="__codelineno-27-3" name="__codelineno-27-3" href="#__codelineno-27-3"></a>                         #1682 (base)   this PR
+</span><span id="__span-27-4"><a id="__codelineno-27-4" name="__codelineno-27-4" href="#__codelineno-27-4"></a>equivalent                    18          20     (grep 0x138a0, sed 0xf810)
+</span><span id="__span-27-5"><a id="__codelineno-27-5" name="__codelineno-27-5" href="#__codelineno-27-5"></a>inconclusive                  16          16
+</span><span id="__span-27-6"><a id="__codelineno-27-6" name="__codelineno-27-6" href="#__codelineno-27-6"></a>unsupported                 1065        1063
+</span><span id="__span-27-7"><a id="__codelineno-27-7" name="__codelineno-27-7" href="#__codelineno-27-7"></a>PreHIR "unsupported expr Call" 204       171
+</span><span id="__span-27-8"><a id="__codelineno-27-8" name="__codelineno-27-8" href="#__codelineno-27-8"></a>Only those two functions changed outcome. The other 31 that get past the intrinsics stop at the next refusal:
+</span><span id="__span-27-9"><a id="__codelineno-27-9" name="__codelineno-27-9" href="#__codelineno-27-9"></a>- a Bool narrowing that is ambiguous between p-code truncation and C `!= 0` (+24);
+</span><span id="__span-27-10"><a id="__codelineno-27-10" name="__codelineno-27-10" href="#__codelineno-27-10"></a>- a value wider than 64 bits (+6).
 </span></code></pre></div>
 <p>From #1718 (Correctness Evidence):</p>
-<p><div class="language-text highlight"><pre><span></span><code><span id="__span-27-1"><a id="__codelineno-27-1" name="__codelineno-27-1" href="#__codelineno-27-1"></a>| Case | Expected |
-</span><span id="__span-27-2"><a id="__codelineno-27-2" name="__codelineno-27-2" href="#__codelineno-27-2"></a>|---|---|
-</span><span id="__span-27-3"><a id="__codelineno-27-3" name="__codelineno-27-3" href="#__codelineno-27-3"></a>| `t = f(a); return t + 1` vs `return f(a) + 1` | `Equivalent` + `external_call` |
-</span><span id="__span-27-4"><a id="__codelineno-27-4" name="__codelineno-27-4" href="#__codelineno-27-4"></a>| `f(b)`, `g(a)` or `f(a, b)` in its place | `Inconclusive` (ExternalCall) |
-</span><span id="__span-27-5"><a id="__codelineno-27-5" name="__codelineno-27-5" href="#__codelineno-27-5"></a>| `f(a)` vs `f(b)` when only `a == b` reaches the call | `Equivalent`; under `a != b`, `Inconclusive` |
-</span><span id="__span-27-6"><a id="__codelineno-27-6" name="__codelineno-27-6" href="#__codelineno-27-6"></a>| `f(a); g(b)` vs the reverse order; a dropped call made for its effect (`free(p)`) | `Inconclusive` |
-</span><span id="__span-27-7"><a id="__codelineno-27-7" name="__codelineno-27-7" href="#__codelineno-27-7"></a>| `return f(a)` vs `return f(a) + 1` | `Inconclusive` (does not depend on the return value), not `Diverged` |
-</span><span id="__span-27-8"><a id="__codelineno-27-8" name="__codelineno-27-8" href="#__codelineno-27-8"></a>| `reset(p); return *p` on both sides | `Equivalent` + `memory` |
-</span><span id="__span-27-9"><a id="__codelineno-27-9" name="__codelineno-27-9" href="#__codelineno-27-9"></a>| read before the call vs read after the call | `Inconclusive` (MemoryAlias) |
-</span><span id="__span-27-10"><a id="__codelineno-27-10" name="__codelineno-27-10" href="#__codelineno-27-10"></a>| `x=*p; reset(p); y=*p; return x+y` vs `... return x+x` | `y+x` → `Equivalent`; `x+x` → `Inconclusive` |
-</span><span id="__span-27-11"><a id="__codelineno-27-11" name="__codelineno-27-11" href="#__codelineno-27-11"></a>| same calls on paths with the condition reversed | `Equivalent`; branches swapped → `Inconclusive` |
-</span><span id="__span-27-12"><a id="__codelineno-27-12" name="__codelineno-27-12" href="#__codelineno-27-12"></a>| `(i32)f(a)` vs an `f(a)` declared `i32` | `Equivalent`; declared `i16` → not equivalent |
-</span><span id="__span-27-13"><a id="__codelineno-27-13" name="__codelineno-27-13" href="#__codelineno-27-13"></a>| argument passed at another width | `Inconclusive` |
-</span><span id="__span-27-14"><a id="__codelineno-27-14" name="__codelineno-27-14" href="#__codelineno-27-14"></a>| `f(g(*p))` vs a `x=*p; y=g(x); f(y)` sequence | `Equivalent` |
-</span><span id="__span-27-15"><a id="__codelineno-27-15" name="__codelineno-27-15" href="#__codelineno-27-15"></a>| `?:`, `&amp;&amp;`, two calls, read + call, `__fission_branchind` | `Unsupported` |
-</span><span id="__span-27-16"><a id="__codelineno-27-16" name="__codelineno-27-16" href="#__codelineno-27-16"></a>| `pcVar1 = a; return pcVar1(b)` vs `pcVar1 = b; return pcVar1(b)`; a parameter, `((code *)a)` or `(*p)` as the target | `Unsupported` |
-</span><span id="__span-27-17"><a id="__codelineno-27-17" name="__codelineno-27-17" href="#__codelineno-27-17"></a>| `x=f(a); y=f(a); return x-y` vs `f(a); f(a); return 0` | `Inconclusive` (each call has its own value) |
-</span><span id="__span-27-18"><a id="__codelineno-27-18" name="__codelineno-27-18" href="#__codelineno-27-18"></a>**Machine cross-check of the new proofs** (`verify --tier ground-truth --runs 300`)
-</span><span id="__span-27-19"><a id="__codelineno-27-19" name="__codelineno-27-19" href="#__codelineno-27-19"></a>
-</span><span id="__span-27-20"><a id="__codelineno-27-20" name="__codelineno-27-20" href="#__codelineno-27-20"></a>| Function | Body (HIR) | ground truth |
+<p><div class="language-text highlight"><pre><span></span><code><span id="__span-28-1"><a id="__codelineno-28-1" name="__codelineno-28-1" href="#__codelineno-28-1"></a>| Case | Expected |
+</span><span id="__span-28-2"><a id="__codelineno-28-2" name="__codelineno-28-2" href="#__codelineno-28-2"></a>|---|---|
+</span><span id="__span-28-3"><a id="__codelineno-28-3" name="__codelineno-28-3" href="#__codelineno-28-3"></a>| `t = f(a); return t + 1` vs `return f(a) + 1` | `Equivalent` + `external_call` |
+</span><span id="__span-28-4"><a id="__codelineno-28-4" name="__codelineno-28-4" href="#__codelineno-28-4"></a>| `f(b)`, `g(a)` or `f(a, b)` in its place | `Inconclusive` (ExternalCall) |
+</span><span id="__span-28-5"><a id="__codelineno-28-5" name="__codelineno-28-5" href="#__codelineno-28-5"></a>| `f(a)` vs `f(b)` when only `a == b` reaches the call | `Equivalent`; under `a != b`, `Inconclusive` |
+</span><span id="__span-28-6"><a id="__codelineno-28-6" name="__codelineno-28-6" href="#__codelineno-28-6"></a>| `f(a); g(b)` vs the reverse order; a dropped call made for its effect (`free(p)`) | `Inconclusive` |
+</span><span id="__span-28-7"><a id="__codelineno-28-7" name="__codelineno-28-7" href="#__codelineno-28-7"></a>| `return f(a)` vs `return f(a) + 1` | `Inconclusive` (does not depend on the return value), not `Diverged` |
+</span><span id="__span-28-8"><a id="__codelineno-28-8" name="__codelineno-28-8" href="#__codelineno-28-8"></a>| `reset(p); return *p` on both sides | `Equivalent` + `memory` |
+</span><span id="__span-28-9"><a id="__codelineno-28-9" name="__codelineno-28-9" href="#__codelineno-28-9"></a>| read before the call vs read after the call | `Inconclusive` (MemoryAlias) |
+</span><span id="__span-28-10"><a id="__codelineno-28-10" name="__codelineno-28-10" href="#__codelineno-28-10"></a>| `x=*p; reset(p); y=*p; return x+y` vs `... return x+x` | `y+x` → `Equivalent`; `x+x` → `Inconclusive` |
+</span><span id="__span-28-11"><a id="__codelineno-28-11" name="__codelineno-28-11" href="#__codelineno-28-11"></a>| same calls on paths with the condition reversed | `Equivalent`; branches swapped → `Inconclusive` |
+</span><span id="__span-28-12"><a id="__codelineno-28-12" name="__codelineno-28-12" href="#__codelineno-28-12"></a>| `(i32)f(a)` vs an `f(a)` declared `i32` | `Equivalent`; declared `i16` → not equivalent |
+</span><span id="__span-28-13"><a id="__codelineno-28-13" name="__codelineno-28-13" href="#__codelineno-28-13"></a>| argument passed at another width | `Inconclusive` |
+</span><span id="__span-28-14"><a id="__codelineno-28-14" name="__codelineno-28-14" href="#__codelineno-28-14"></a>| `f(g(*p))` vs a `x=*p; y=g(x); f(y)` sequence | `Equivalent` |
+</span><span id="__span-28-15"><a id="__codelineno-28-15" name="__codelineno-28-15" href="#__codelineno-28-15"></a>| `?:`, `&amp;&amp;`, two calls, read + call, `__fission_branchind` | `Unsupported` |
+</span><span id="__span-28-16"><a id="__codelineno-28-16" name="__codelineno-28-16" href="#__codelineno-28-16"></a>| `pcVar1 = a; return pcVar1(b)` vs `pcVar1 = b; return pcVar1(b)`; a parameter, `((code *)a)` or `(*p)` as the target | `Unsupported` |
+</span><span id="__span-28-17"><a id="__codelineno-28-17" name="__codelineno-28-17" href="#__codelineno-28-17"></a>| `x=f(a); y=f(a); return x-y` vs `f(a); f(a); return 0` | `Inconclusive` (each call has its own value) |
+</span><span id="__span-28-18"><a id="__codelineno-28-18" name="__codelineno-28-18" href="#__codelineno-28-18"></a>**Machine cross-check of the new proofs** (`verify --tier ground-truth --runs 300`)
+</span><span id="__span-28-19"><a id="__codelineno-28-19" name="__codelineno-28-19" href="#__codelineno-28-19"></a>
+</span><span id="__span-28-20"><a id="__codelineno-28-20" name="__codelineno-28-20" href="#__codelineno-28-20"></a>| Function | Body (HIR) | ground truth |
 </span></code></pre></div>
 (9 more lines in #1718)</p>
 <p>From #1718 (Benchmark Impact):</p>
-<div class="language-text highlight"><pre><span></span><code><span id="__span-28-1"><a id="__codelineno-28-1" name="__codelineno-28-1" href="#__codelineno-28-1"></a>Verify symbolic tier coverage (`/usr/bin` base64, cut, expr, factor, od, md5sum, gzip, sed, sort, ls, grep, bc, plus 8 fixtures; 1,099 functions):
-</span><span id="__span-28-2"><a id="__codelineno-28-2" name="__codelineno-28-2" href="#__codelineno-28-2"></a>
-</span><span id="__span-28-3"><a id="__codelineno-28-3" name="__codelineno-28-3" href="#__codelineno-28-3"></a>                       #1713 (base)   this PR
-</span><span id="__span-28-4"><a id="__codelineno-28-4" name="__codelineno-28-4" href="#__codelineno-28-4"></a>equivalent                  20           26     (+6, listed above; no other outcome changed)
-</span><span id="__span-28-5"><a id="__codelineno-28-5" name="__codelineno-28-5" href="#__codelineno-28-5"></a>inconclusive                16           16     (no new call-sequence inconclusives)
-</span><span id="__span-28-6"><a id="__codelineno-28-6" name="__codelineno-28-6" href="#__codelineno-28-6"></a>unsupported               1063         1057
-</span><span id="__span-28-7"><a id="__codelineno-28-7" name="__codelineno-28-7" href="#__codelineno-28-7"></a>PreHIR "unsupported expr Call"  171      0      (calls now go through to the next refusal)
-</span><span id="__span-28-8"><a id="__codelineno-28-8" name="__codelineno-28-8" href="#__codelineno-28-8"></a>- a read of a global by name: 196 → 227;
-</span><span id="__span-28-9"><a id="__codelineno-28-9" name="__codelineno-28-9" href="#__codelineno-28-9"></a>- an untyped value: +93, mostly calls typed `Unknown` used as a value, `__fission_branchind` among them;
-</span><span id="__span-28-10"><a id="__codelineno-28-10" name="__codelineno-28-10" href="#__codelineno-28-10"></a>- the address of a global: 11 → 30;
-</span><span id="__span-28-11"><a id="__codelineno-28-11" name="__codelineno-28-11" href="#__codelineno-28-11"></a>- a store: +27.
+<div class="language-text highlight"><pre><span></span><code><span id="__span-29-1"><a id="__codelineno-29-1" name="__codelineno-29-1" href="#__codelineno-29-1"></a>Verify symbolic tier coverage (`/usr/bin` base64, cut, expr, factor, od, md5sum, gzip, sed, sort, ls, grep, bc, plus 8 fixtures; 1,099 functions):
+</span><span id="__span-29-2"><a id="__codelineno-29-2" name="__codelineno-29-2" href="#__codelineno-29-2"></a>
+</span><span id="__span-29-3"><a id="__codelineno-29-3" name="__codelineno-29-3" href="#__codelineno-29-3"></a>                       #1713 (base)   this PR
+</span><span id="__span-29-4"><a id="__codelineno-29-4" name="__codelineno-29-4" href="#__codelineno-29-4"></a>equivalent                  20           26     (+6, listed above; no other outcome changed)
+</span><span id="__span-29-5"><a id="__codelineno-29-5" name="__codelineno-29-5" href="#__codelineno-29-5"></a>inconclusive                16           16     (no new call-sequence inconclusives)
+</span><span id="__span-29-6"><a id="__codelineno-29-6" name="__codelineno-29-6" href="#__codelineno-29-6"></a>unsupported               1063         1057
+</span><span id="__span-29-7"><a id="__codelineno-29-7" name="__codelineno-29-7" href="#__codelineno-29-7"></a>PreHIR "unsupported expr Call"  171      0      (calls now go through to the next refusal)
+</span><span id="__span-29-8"><a id="__codelineno-29-8" name="__codelineno-29-8" href="#__codelineno-29-8"></a>- a read of a global by name: 196 → 227;
+</span><span id="__span-29-9"><a id="__codelineno-29-9" name="__codelineno-29-9" href="#__codelineno-29-9"></a>- an untyped value: +93, mostly calls typed `Unknown` used as a value, `__fission_branchind` among them;
+</span><span id="__span-29-10"><a id="__codelineno-29-10" name="__codelineno-29-10" href="#__codelineno-29-10"></a>- the address of a global: 11 → 30;
+</span><span id="__span-29-11"><a id="__codelineno-29-11" name="__codelineno-29-11" href="#__codelineno-29-11"></a>- a store: +27.
 </span></code></pre></div>
 <p>From #1758 (Correctness Evidence):</p>
-<div class="language-text highlight"><pre><span></span><code><span id="__span-29-1"><a id="__codelineno-29-1" name="__codelineno-29-1" href="#__codelineno-29-1"></a>Call sites counted by instruction address against llvm-objdump (23.x), same target required (MEASURED):
-</span><span id="__span-29-2"><a id="__codelineno-29-2" name="__codelineno-29-2" href="#__codelineno-29-2"></a>
-</span><span id="__span-29-3"><a id="__codelineno-29-3" name="__codelineno-29-3" href="#__codelineno-29-3"></a>| binary | base 66818edf7 | head eff2ce348 | objdump |
-</span><span id="__span-29-4"><a id="__codelineno-29-4" name="__codelineno-29-4" href="#__codelineno-29-4"></a>|---|---|---|---|
-</span><span id="__span-29-5"><a id="__codelineno-29-5" name="__codelineno-29-5" href="#__codelineno-29-5"></a>| RAX50 `upnpd` (A32) call sites | 6 | **7,354** (7,354 common, 7,354 same target, 0 extra) | 7,354 |
-</span><span id="__span-29-6"><a id="__codelineno-29-6" name="__codelineno-29-6" href="#__codelineno-29-6"></a>| FreshBench `armv7-gcc-O2/bmc0__dsp/dsp` (Thumb-2, `--triple=thumbv7`) | 154 | **2,572** (2,571 common, 2,570 same target) | 2,571 |
-</span><span id="__span-29-7"><a id="__codelineno-29-7" name="__codelineno-29-7" href="#__codelineno-29-7"></a>On `dsp` the two differences are data in `.text` decoded as Thumb branches with targets outside the image: `0x204d4` objdump `blx 0xff05951c` vs Fission `0xffffffffff05951c` (32-bit wrap, pre-existing), and `0x14874` (objdump `&lt;unknown&gt;`, Fission a `bl` to `0xfffffffffff1ce74`). A linear sweep decodes data that happens to decode, here as in objdump.
-</span><span id="__span-29-8"><a id="__codelineno-29-8" name="__codelineno-29-8" href="#__codelineno-29-8"></a>upnpd coverage: `undecoded_executable_tail: 1` → `undecoded_executable_ranges: 1` with `undecoded_ranges: 1124`, `undecoded_bytes: 5788`. Discovery sweep call targets 695 → 503 (objdump: 503 distinct `bl` targets incl. PLT): the 192 removed were decoded from mid-word offsets. `xrefs` wall 0.34 s → 2.33 s (user 0.85 → 1.14 s; more code decoded; machine load ~100 during the run).
+<div class="language-text highlight"><pre><span></span><code><span id="__span-30-1"><a id="__codelineno-30-1" name="__codelineno-30-1" href="#__codelineno-30-1"></a>Call sites counted by instruction address against llvm-objdump (23.x), same target required (MEASURED):
+</span><span id="__span-30-2"><a id="__codelineno-30-2" name="__codelineno-30-2" href="#__codelineno-30-2"></a>
+</span><span id="__span-30-3"><a id="__codelineno-30-3" name="__codelineno-30-3" href="#__codelineno-30-3"></a>| binary | base 66818edf7 | head eff2ce348 | objdump |
+</span><span id="__span-30-4"><a id="__codelineno-30-4" name="__codelineno-30-4" href="#__codelineno-30-4"></a>|---|---|---|---|
+</span><span id="__span-30-5"><a id="__codelineno-30-5" name="__codelineno-30-5" href="#__codelineno-30-5"></a>| RAX50 `upnpd` (A32) call sites | 6 | **7,354** (7,354 common, 7,354 same target, 0 extra) | 7,354 |
+</span><span id="__span-30-6"><a id="__codelineno-30-6" name="__codelineno-30-6" href="#__codelineno-30-6"></a>| FreshBench `armv7-gcc-O2/bmc0__dsp/dsp` (Thumb-2, `--triple=thumbv7`) | 154 | **2,572** (2,571 common, 2,570 same target) | 2,571 |
+</span><span id="__span-30-7"><a id="__codelineno-30-7" name="__codelineno-30-7" href="#__codelineno-30-7"></a>On `dsp` the two differences are data in `.text` decoded as Thumb branches with targets outside the image: `0x204d4` objdump `blx 0xff05951c` vs Fission `0xffffffffff05951c` (32-bit wrap, pre-existing), and `0x14874` (objdump `&lt;unknown&gt;`, Fission a `bl` to `0xfffffffffff1ce74`). A linear sweep decodes data that happens to decode, here as in objdump.
+</span><span id="__span-30-8"><a id="__codelineno-30-8" name="__codelineno-30-8" href="#__codelineno-30-8"></a>upnpd coverage: `undecoded_executable_tail: 1` → `undecoded_executable_ranges: 1` with `undecoded_ranges: 1124`, `undecoded_bytes: 5788`. Discovery sweep call targets 695 → 503 (objdump: 503 distinct `bl` targets incl. PLT): the 192 removed were decoded from mid-word offsets. `xrefs` wall 0.34 s → 2.33 s (user 0.85 → 1.14 s; more code decoded; machine load ~100 during the run).
 </span></code></pre></div>
 <p>From #1758 (Benchmark Impact):</p>
-<div class="language-text highlight"><pre><span></span><code><span id="__span-30-1"><a id="__codelineno-30-1" name="__codelineno-30-1" href="#__codelineno-30-1"></a>Slice pre-check (MEASURED): the local FreshBench sample corpus (`~/freshbench-sample/m1`, 27 binaries / 3,252 functions over x86-64, i686, aarch64, armv7), freshbench 2.0.0-dev, `--jobs 3`. CLIs: base `4d30c8f3…` (66818edf7), head `b30efd43…` (eff2ce348), both `quick-release`.
-</span><span id="__span-30-2"><a id="__codelineno-30-2" name="__codelineno-30-2" href="#__codelineno-30-2"></a>
-</span><span id="__span-30-3"><a id="__codelineno-30-3" name="__codelineno-30-3" href="#__codelineno-30-3"></a>slice pre-check (sample corpus, 27 binaries / 3,252 rows):
-</span><span id="__span-30-4"><a id="__codelineno-30-4" name="__codelineno-30-4" href="#__codelineno-30-4"></a>  outputs: 3,248 identical, 4 changed (0 gained, 0 lost an output); all 4 in armv7-gcc-O2/bmc0__dsp/dsp
-</span><span id="__span-30-5"><a id="__codelineno-30-5" name="__codelineno-30-5" href="#__codelineno-30-5"></a>  GED perfect +0; distance (sum, changed rows) -33: 1 closer (reverse_iir_effect_prepare 749 -&gt; 716), 0 farther
-</span><span id="__span-30-6"><a id="__codelineno-30-6" name="__codelineno-30-6" href="#__codelineno-30-6"></a>  decompile CPU 157.0 s -&gt; 165.9 s (+5.6%, loaded machine)
-</span><span id="__span-30-7"><a id="__codelineno-30-7" name="__codelineno-30-7" href="#__codelineno-30-7"></a>
-</span><span id="__span-30-8"><a id="__codelineno-30-8" name="__codelineno-30-8" href="#__codelineno-30-8"></a>full M1 run: NOT RUN. The 13 GB M1 corpus is not on this machine and the shared Mac was at load ~100 with swap full;
-</span><span id="__span-30-9"><a id="__codelineno-30-9" name="__codelineno-30-9" href="#__codelineno-30-9"></a>  per AGENTS.md / shared-machine this needs the Azure VM or a dedicated run.
-</span><span id="__span-30-10"><a id="__codelineno-30-10" name="__codelineno-30-10" href="#__codelineno-30-10"></a>The 4 changed rows differ in callee signatures and types inferred from call sites (e.g. `sub_1d9e8` goes from "parameters unknown" to `(int, int)` "inferred from calls"), consistent with the call-graph facts now seeing 2,571 call sites instead of 154. This is not cited as a quality improvement.
+<div class="language-text highlight"><pre><span></span><code><span id="__span-31-1"><a id="__codelineno-31-1" name="__codelineno-31-1" href="#__codelineno-31-1"></a>Slice pre-check (MEASURED): the local FreshBench sample corpus (`~/freshbench-sample/m1`, 27 binaries / 3,252 functions over x86-64, i686, aarch64, armv7), freshbench 2.0.0-dev, `--jobs 3`. CLIs: base `4d30c8f3…` (66818edf7), head `b30efd43…` (eff2ce348), both `quick-release`.
+</span><span id="__span-31-2"><a id="__codelineno-31-2" name="__codelineno-31-2" href="#__codelineno-31-2"></a>
+</span><span id="__span-31-3"><a id="__codelineno-31-3" name="__codelineno-31-3" href="#__codelineno-31-3"></a>slice pre-check (sample corpus, 27 binaries / 3,252 rows):
+</span><span id="__span-31-4"><a id="__codelineno-31-4" name="__codelineno-31-4" href="#__codelineno-31-4"></a>  outputs: 3,248 identical, 4 changed (0 gained, 0 lost an output); all 4 in armv7-gcc-O2/bmc0__dsp/dsp
+</span><span id="__span-31-5"><a id="__codelineno-31-5" name="__codelineno-31-5" href="#__codelineno-31-5"></a>  GED perfect +0; distance (sum, changed rows) -33: 1 closer (reverse_iir_effect_prepare 749 -&gt; 716), 0 farther
+</span><span id="__span-31-6"><a id="__codelineno-31-6" name="__codelineno-31-6" href="#__codelineno-31-6"></a>  decompile CPU 157.0 s -&gt; 165.9 s (+5.6%, loaded machine)
+</span><span id="__span-31-7"><a id="__codelineno-31-7" name="__codelineno-31-7" href="#__codelineno-31-7"></a>
+</span><span id="__span-31-8"><a id="__codelineno-31-8" name="__codelineno-31-8" href="#__codelineno-31-8"></a>full M1 run: NOT RUN. The 13 GB M1 corpus is not on this machine and the shared Mac was at load ~100 with swap full;
+</span><span id="__span-31-9"><a id="__codelineno-31-9" name="__codelineno-31-9" href="#__codelineno-31-9"></a>  per AGENTS.md / shared-machine this needs the Azure VM or a dedicated run.
+</span><span id="__span-31-10"><a id="__codelineno-31-10" name="__codelineno-31-10" href="#__codelineno-31-10"></a>The 4 changed rows differ in callee signatures and types inferred from call sites (e.g. `sub_1d9e8` goes from "parameters unknown" to `(int, int)` "inferred from calls"), consistent with the call-graph facts now seeing 2,571 call sites instead of 154. This is not cited as a quality improvement.
 </span></code></pre></div>
 <p>From #1774 (Correctness Evidence):</p>
-<p><div class="language-text highlight"><pre><span></span><code><span id="__span-31-1"><a id="__codelineno-31-1" name="__codelineno-31-1" href="#__codelineno-31-1"></a>- Base `main` @ ad3ed4159 vs head e371c7bb2.
-</span><span id="__span-31-2"><a id="__codelineno-31-2" name="__codelineno-31-2" href="#__codelineno-31-2"></a>- Binary sha256: base `73914327…4a83b09`, head `5d821d0a…2f252f976`.
-</span><span id="__span-31-3"><a id="__codelineno-31-3" name="__codelineno-31-3" href="#__codelineno-31-3"></a>- 13 binaries:
-</span><span id="__span-31-4"><a id="__codelineno-31-4" name="__codelineno-31-4" href="#__codelineno-31-4"></a>  - `/usr/bin/{cut,od,md5sum,sort,grep,sed,base64}`
-</span><span id="__span-31-5"><a id="__codelineno-31-5" name="__codelineno-31-5" href="#__codelineno-31-5"></a>  - `crates/fission-dir/testdata/{ground_truth_fixture,ground_truth_fixture_o0,metamorphic_x64_o2,metamorphic_x64_o0}.elf`
-</span><span id="__span-31-6"><a id="__codelineno-31-6" name="__codelineno-31-6" href="#__codelineno-31-6"></a>  - `crates/fission-emulator/testdata/{x86_control_flow,x64_mingw_control_flow}.exe`
-</span><span id="__span-31-7"><a id="__codelineno-31-7" name="__codelineno-31-7" href="#__codelineno-31-7"></a>- 653 functions present on both sides. Three runs killed by OOM (grep both sides, sort base) were rerun one at a time.
-</span><span id="__span-31-8"><a id="__codelineno-31-8" name="__codelineno-31-8" href="#__codelineno-31-8"></a>
-</span><span id="__span-31-9"><a id="__codelineno-31-9" name="__codelineno-31-9" href="#__codelineno-31-9"></a>| category | base | head |
-</span><span id="__span-31-10"><a id="__codelineno-31-10" name="__codelineno-31-10" href="#__codelineno-31-10"></a>|---|---:|---:|
-</span><span id="__span-31-11"><a id="__codelineno-31-11" name="__codelineno-31-11" href="#__codelineno-31-11"></a>| equivalent | 256 | 259 |
-</span><span id="__span-31-12"><a id="__codelineno-31-12" name="__codelineno-31-12" href="#__codelineno-31-12"></a>| diverged | 215 | 214 |
-</span><span id="__span-31-13"><a id="__codelineno-31-13" name="__codelineno-31-13" href="#__codelineno-31-13"></a>| inconclusive | 35 | 33 |
-</span><span id="__span-31-14"><a id="__codelineno-31-14" name="__codelineno-31-14" href="#__codelineno-31-14"></a>| suspect | 38 | 38 |
-</span><span id="__span-31-15"><a id="__codelineno-31-15" name="__codelineno-31-15" href="#__codelineno-31-15"></a>| unsupported | 96 | 96 |
-</span><span id="__span-31-16"><a id="__codelineno-31-16" name="__codelineno-31-16" href="#__codelineno-31-16"></a>| harness | 13 | 13 |
-</span><span id="__span-31-17"><a id="__codelineno-31-17" name="__codelineno-31-17" href="#__codelineno-31-17"></a>- grep `0x13040` diverged → equivalent
-</span><span id="__span-31-18"><a id="__codelineno-31-18" name="__codelineno-31-18" href="#__codelineno-31-18"></a>- grep `0x13b60` inconclusive → equivalent
-</span><span id="__span-31-19"><a id="__codelineno-31-19" name="__codelineno-31-19" href="#__codelineno-31-19"></a>- sed `0x66d0` diverged → equivalent: the `rax = *slot_90` reload on the path joining the jump-table result was dropped before.
-</span><span id="__span-31-20"><a id="__codelineno-31-20" name="__codelineno-31-20" href="#__codelineno-31-20"></a>- sort `0x111a0` inconclusive → diverged: pre-existing `rbx` naming split (see out of scope 2), not this change.
+<p><div class="language-text highlight"><pre><span></span><code><span id="__span-32-1"><a id="__codelineno-32-1" name="__codelineno-32-1" href="#__codelineno-32-1"></a>- Base `main` @ ad3ed4159 vs head e371c7bb2.
+</span><span id="__span-32-2"><a id="__codelineno-32-2" name="__codelineno-32-2" href="#__codelineno-32-2"></a>- Binary sha256: base `73914327…4a83b09`, head `5d821d0a…2f252f976`.
+</span><span id="__span-32-3"><a id="__codelineno-32-3" name="__codelineno-32-3" href="#__codelineno-32-3"></a>- 13 binaries:
+</span><span id="__span-32-4"><a id="__codelineno-32-4" name="__codelineno-32-4" href="#__codelineno-32-4"></a>  - `/usr/bin/{cut,od,md5sum,sort,grep,sed,base64}`
+</span><span id="__span-32-5"><a id="__codelineno-32-5" name="__codelineno-32-5" href="#__codelineno-32-5"></a>  - `crates/fission-dir/testdata/{ground_truth_fixture,ground_truth_fixture_o0,metamorphic_x64_o2,metamorphic_x64_o0}.elf`
+</span><span id="__span-32-6"><a id="__codelineno-32-6" name="__codelineno-32-6" href="#__codelineno-32-6"></a>  - `crates/fission-emulator/testdata/{x86_control_flow,x64_mingw_control_flow}.exe`
+</span><span id="__span-32-7"><a id="__codelineno-32-7" name="__codelineno-32-7" href="#__codelineno-32-7"></a>- 653 functions present on both sides. Three runs killed by OOM (grep both sides, sort base) were rerun one at a time.
+</span><span id="__span-32-8"><a id="__codelineno-32-8" name="__codelineno-32-8" href="#__codelineno-32-8"></a>
+</span><span id="__span-32-9"><a id="__codelineno-32-9" name="__codelineno-32-9" href="#__codelineno-32-9"></a>| category | base | head |
+</span><span id="__span-32-10"><a id="__codelineno-32-10" name="__codelineno-32-10" href="#__codelineno-32-10"></a>|---|---:|---:|
+</span><span id="__span-32-11"><a id="__codelineno-32-11" name="__codelineno-32-11" href="#__codelineno-32-11"></a>| equivalent | 256 | 259 |
+</span><span id="__span-32-12"><a id="__codelineno-32-12" name="__codelineno-32-12" href="#__codelineno-32-12"></a>| diverged | 215 | 214 |
+</span><span id="__span-32-13"><a id="__codelineno-32-13" name="__codelineno-32-13" href="#__codelineno-32-13"></a>| inconclusive | 35 | 33 |
+</span><span id="__span-32-14"><a id="__codelineno-32-14" name="__codelineno-32-14" href="#__codelineno-32-14"></a>| suspect | 38 | 38 |
+</span><span id="__span-32-15"><a id="__codelineno-32-15" name="__codelineno-32-15" href="#__codelineno-32-15"></a>| unsupported | 96 | 96 |
+</span><span id="__span-32-16"><a id="__codelineno-32-16" name="__codelineno-32-16" href="#__codelineno-32-16"></a>| harness | 13 | 13 |
+</span><span id="__span-32-17"><a id="__codelineno-32-17" name="__codelineno-32-17" href="#__codelineno-32-17"></a>- grep `0x13040` diverged → equivalent
+</span><span id="__span-32-18"><a id="__codelineno-32-18" name="__codelineno-32-18" href="#__codelineno-32-18"></a>- grep `0x13b60` inconclusive → equivalent
+</span><span id="__span-32-19"><a id="__codelineno-32-19" name="__codelineno-32-19" href="#__codelineno-32-19"></a>- sed `0x66d0` diverged → equivalent: the `rax = *slot_90` reload on the path joining the jump-table result was dropped before.
+</span><span id="__span-32-20"><a id="__codelineno-32-20" name="__codelineno-32-20" href="#__codelineno-32-20"></a>- sort `0x111a0` inconclusive → diverged: pre-existing `rbx` naming split (see out of scope 2), not this change.
 </span></code></pre></div>
 (1 more lines in #1774)</p>
 <p>From #1774 (Benchmark Impact):</p>
-<div class="language-text highlight"><pre><span></span><code><span id="__span-32-1"><a id="__codelineno-32-1" name="__codelineno-32-1" href="#__codelineno-32-1"></a>slice pre-check: not run (FreshBench unavailable in this environment)
-</span><span id="__span-32-2"><a id="__codelineno-32-2" name="__codelineno-32-2" href="#__codelineno-32-2"></a>full M1 run:     not run
-</span><span id="__span-32-3"><a id="__codelineno-32-3" name="__codelineno-32-3" href="#__codelineno-32-3"></a>sweep diff:      local before/after text diff: 144 of 732 functions changed (9 binaries above)
+<div class="language-text highlight"><pre><span></span><code><span id="__span-33-1"><a id="__codelineno-33-1" name="__codelineno-33-1" href="#__codelineno-33-1"></a>slice pre-check: not run (FreshBench unavailable in this environment)
+</span><span id="__span-33-2"><a id="__codelineno-33-2" name="__codelineno-33-2" href="#__codelineno-33-2"></a>full M1 run:     not run
+</span><span id="__span-33-3"><a id="__codelineno-33-3" name="__codelineno-33-3" href="#__codelineno-33-3"></a>sweep diff:      local before/after text diff: 144 of 732 functions changed (9 binaries above)
 </span></code></pre></div>
 <p>From #1791 (Correctness Evidence):</p>
-<div class="language-text highlight"><pre><span></span><code><span id="__span-33-1"><a id="__codelineno-33-1" name="__codelineno-33-1" href="#__codelineno-33-1"></a>n/a: no decompiler output changes. The fixture's faulting instruction is `str w9, [x8]` at 0x2101a8, with x8 = 0x10. The emulator reports a write fault at 0x10 at that PC, and the minimized input replays the fault.
+<div class="language-text highlight"><pre><span></span><code><span id="__span-34-1"><a id="__codelineno-34-1" name="__codelineno-34-1" href="#__codelineno-34-1"></a>n/a: no decompiler output changes. The fixture's faulting instruction is `str w9, [x8]` at 0x2101a8, with x8 = 0x10. The emulator reports a write fault at 0x10 at that PC, and the minimized input replays the fault.
 </span></code></pre></div>
 <p>From #1792 (Correctness Evidence):</p>
-<p><div class="language-text highlight"><pre><span></span><code><span id="__span-34-1"><a id="__codelineno-34-1" name="__codelineno-34-1" href="#__codelineno-34-1"></a>**Raw hunk, od `sub_2880` (base → head).** This is the only function whose output changed across the 13 binaries.
-</span><span id="__span-34-2"><a id="__codelineno-34-2" name="__codelineno-34-2" href="#__codelineno-34-2"></a>
-</span><span id="__span-34-3"><a id="__codelineno-34-3" name="__codelineno-34-3" href="#__codelineno-34-3"></a>-        uVar381 = (uint)((unsigned long long)(uchar)"UTF-8" - 65);
-</span><span id="__span-34-4"><a id="__codelineno-34-4" name="__codelineno-34-4" href="#__codelineno-34-4"></a>+        uVar381 = (uint)((unsigned long long)(uchar)*rdi - 65);
-</span><span id="__span-34-5"><a id="__codelineno-34-5" name="__codelineno-34-5" href="#__codelineno-34-5"></a>-            cf = 4294967264 &lt;= (uint)(uchar)"UTF-8";
-</span><span id="__span-34-6"><a id="__codelineno-34-6" name="__codelineno-34-6" href="#__codelineno-34-6"></a>-            iVar395 = (uint)(uchar)"UTF-8" + 32;
-</span><span id="__span-34-7"><a id="__codelineno-34-7" name="__codelineno-34-7" href="#__codelineno-34-7"></a>+            cf = 4294967264 &lt;= (uint)(uchar)*rdi;
-</span><span id="__span-34-8"><a id="__codelineno-34-8" name="__codelineno-34-8" href="#__codelineno-34-8"></a>+            iVar395 = (uint)(uchar)*rdi + 32;
-</span><span id="__span-34-9"><a id="__codelineno-34-9" name="__codelineno-34-9" href="#__codelineno-34-9"></a>
-</span><span id="__span-34-10"><a id="__codelineno-34-10" name="__codelineno-34-10" href="#__codelineno-34-10"></a>34e8: lea  rdi,[rip+0x9d57]   ; "UTF-8"
-</span><span id="__span-34-11"><a id="__codelineno-34-11" name="__codelineno-34-11" href="#__codelineno-34-11"></a>34ef: jmp  350d
-</span><span id="__span-34-12"><a id="__codelineno-34-12" name="__codelineno-34-12" href="#__codelineno-34-12"></a>34f1: add  ecx,0x20           ; block_34f1 (the label reached by the loop)
-</span><span id="__span-34-13"><a id="__codelineno-34-13" name="__codelineno-34-13" href="#__codelineno-34-13"></a>...
-</span><span id="__span-34-14"><a id="__codelineno-34-14" name="__codelineno-34-14" href="#__codelineno-34-14"></a>34fd: add  rax,0x1
-</span><span id="__span-34-15"><a id="__codelineno-34-15" name="__codelineno-34-15" href="#__codelineno-34-15"></a>3501: add  rdi,0x1            ; rdi advances
-</span><span id="__span-34-16"><a id="__codelineno-34-16" name="__codelineno-34-16" href="#__codelineno-34-16"></a>3505: cmp  cl,dl
-</span><span id="__span-34-17"><a id="__codelineno-34-17" name="__codelineno-34-17" href="#__codelineno-34-17"></a>3507: jne  2e85
-</span><span id="__span-34-18"><a id="__codelineno-34-18" name="__codelineno-34-18" href="#__codelineno-34-18"></a>350d: movzx esi,BYTE PTR [rax]
-</span><span id="__span-34-19"><a id="__codelineno-34-19" name="__codelineno-34-19" href="#__codelineno-34-19"></a>3510: movzx r9d,BYTE PTR [rdi]  ; the load: current byte, not the literal
-</span><span id="__span-34-20"><a id="__codelineno-34-20" name="__codelineno-34-20" href="#__codelineno-34-20"></a>...
+<p><div class="language-text highlight"><pre><span></span><code><span id="__span-35-1"><a id="__codelineno-35-1" name="__codelineno-35-1" href="#__codelineno-35-1"></a>**Raw hunk, od `sub_2880` (base → head).** This is the only function whose output changed across the 13 binaries.
+</span><span id="__span-35-2"><a id="__codelineno-35-2" name="__codelineno-35-2" href="#__codelineno-35-2"></a>
+</span><span id="__span-35-3"><a id="__codelineno-35-3" name="__codelineno-35-3" href="#__codelineno-35-3"></a>-        uVar381 = (uint)((unsigned long long)(uchar)"UTF-8" - 65);
+</span><span id="__span-35-4"><a id="__codelineno-35-4" name="__codelineno-35-4" href="#__codelineno-35-4"></a>+        uVar381 = (uint)((unsigned long long)(uchar)*rdi - 65);
+</span><span id="__span-35-5"><a id="__codelineno-35-5" name="__codelineno-35-5" href="#__codelineno-35-5"></a>-            cf = 4294967264 &lt;= (uint)(uchar)"UTF-8";
+</span><span id="__span-35-6"><a id="__codelineno-35-6" name="__codelineno-35-6" href="#__codelineno-35-6"></a>-            iVar395 = (uint)(uchar)"UTF-8" + 32;
+</span><span id="__span-35-7"><a id="__codelineno-35-7" name="__codelineno-35-7" href="#__codelineno-35-7"></a>+            cf = 4294967264 &lt;= (uint)(uchar)*rdi;
+</span><span id="__span-35-8"><a id="__codelineno-35-8" name="__codelineno-35-8" href="#__codelineno-35-8"></a>+            iVar395 = (uint)(uchar)*rdi + 32;
+</span><span id="__span-35-9"><a id="__codelineno-35-9" name="__codelineno-35-9" href="#__codelineno-35-9"></a>
+</span><span id="__span-35-10"><a id="__codelineno-35-10" name="__codelineno-35-10" href="#__codelineno-35-10"></a>34e8: lea  rdi,[rip+0x9d57]   ; "UTF-8"
+</span><span id="__span-35-11"><a id="__codelineno-35-11" name="__codelineno-35-11" href="#__codelineno-35-11"></a>34ef: jmp  350d
+</span><span id="__span-35-12"><a id="__codelineno-35-12" name="__codelineno-35-12" href="#__codelineno-35-12"></a>34f1: add  ecx,0x20           ; block_34f1 (the label reached by the loop)
+</span><span id="__span-35-13"><a id="__codelineno-35-13" name="__codelineno-35-13" href="#__codelineno-35-13"></a>...
+</span><span id="__span-35-14"><a id="__codelineno-35-14" name="__codelineno-35-14" href="#__codelineno-35-14"></a>34fd: add  rax,0x1
+</span><span id="__span-35-15"><a id="__codelineno-35-15" name="__codelineno-35-15" href="#__codelineno-35-15"></a>3501: add  rdi,0x1            ; rdi advances
+</span><span id="__span-35-16"><a id="__codelineno-35-16" name="__codelineno-35-16" href="#__codelineno-35-16"></a>3505: cmp  cl,dl
+</span><span id="__span-35-17"><a id="__codelineno-35-17" name="__codelineno-35-17" href="#__codelineno-35-17"></a>3507: jne  2e85
+</span><span id="__span-35-18"><a id="__codelineno-35-18" name="__codelineno-35-18" href="#__codelineno-35-18"></a>350d: movzx esi,BYTE PTR [rax]
+</span><span id="__span-35-19"><a id="__codelineno-35-19" name="__codelineno-35-19" href="#__codelineno-35-19"></a>3510: movzx r9d,BYTE PTR [rdi]  ; the load: current byte, not the literal
+</span><span id="__span-35-20"><a id="__codelineno-35-20" name="__codelineno-35-20" href="#__codelineno-35-20"></a>...
 </span></code></pre></div>
 (19 more lines in #1792)</p>
 <p>From #1792 (Benchmark Impact):</p>
-<div class="language-text highlight"><pre><span></span><code><span id="__span-35-1"><a id="__codelineno-35-1" name="__codelineno-35-1" href="#__codelineno-35-1"></a>FreshBench: not run (unavailable in this environment).
-</span><span id="__span-35-2"><a id="__codelineno-35-2" name="__codelineno-35-2" href="#__codelineno-35-2"></a>Local decomp diff, base vs head over 13 binaries: 1 of 732 function bodies changed (od 0x2880, 3 lines, literal -&gt; *rdi).
+<div class="language-text highlight"><pre><span></span><code><span id="__span-36-1"><a id="__codelineno-36-1" name="__codelineno-36-1" href="#__codelineno-36-1"></a>FreshBench: not run (unavailable in this environment).
+</span><span id="__span-36-2"><a id="__codelineno-36-2" name="__codelineno-36-2" href="#__codelineno-36-2"></a>Local decomp diff, base vs head over 13 binaries: 1 of 732 function bodies changed (od 0x2880, 3 lines, literal -&gt; *rdi).
 </span></code></pre></div>
 <p>From #1810 (Correctness Evidence):</p>
-<div class="language-text highlight"><pre><span></span><code><span id="__span-36-1"><a id="__codelineno-36-1" name="__codelineno-36-1" href="#__codelineno-36-1"></a>- The planted store is `movl $0xdead,(%eax)` at 0x8049040, with eax = 0x10.
-</span><span id="__span-36-2"><a id="__codelineno-36-2" name="__codelineno-36-2" href="#__codelineno-36-2"></a>- The emulator reports a write fault at 0x10 at that PC, and the minimized input `465a217f` replays it.
+<div class="language-text highlight"><pre><span></span><code><span id="__span-37-1"><a id="__codelineno-37-1" name="__codelineno-37-1" href="#__codelineno-37-1"></a>- The planted store is `movl $0xdead,(%eax)` at 0x8049040, with eax = 0x10.
+</span><span id="__span-37-2"><a id="__codelineno-37-2" name="__codelineno-37-2" href="#__codelineno-37-2"></a>- The emulator reports a write fault at 0x10 at that PC, and the minimized input `465a217f` replays it.
 </span></code></pre></div>
 <p>From #1814 (Correctness Evidence):</p>
-<div class="language-text highlight"><pre><span></span><code><span id="__span-37-1"><a id="__codelineno-37-1" name="__codelineno-37-1" href="#__codelineno-37-1"></a>- The planted stores are `movl $0xdead,(%rax)` at 0x14000103a and `movl $0xdead,(%eax)` at 0x40103d, with the register holding 0x10.
-</span><span id="__span-37-2"><a id="__codelineno-37-2" name="__codelineno-37-2" href="#__codelineno-37-2"></a>- The report names a write fault at 0x10 at those PCs, and the minimized input `465a217f` replays it.
+<div class="language-text highlight"><pre><span></span><code><span id="__span-38-1"><a id="__codelineno-38-1" name="__codelineno-38-1" href="#__codelineno-38-1"></a>- The planted stores are `movl $0xdead,(%rax)` at 0x14000103a and `movl $0xdead,(%eax)` at 0x40103d, with the register holding 0x10.
+</span><span id="__span-38-2"><a id="__codelineno-38-2" name="__codelineno-38-2" href="#__codelineno-38-2"></a>- The report names a write fault at 0x10 at those PCs, and the minimized input `465a217f` replays it.
 </span></code></pre></div>
 <p>From #1815 (Correctness Evidence):</p>
-<div class="language-text highlight"><pre><span></span><code><span id="__span-38-1"><a id="__codelineno-38-1" name="__codelineno-38-1" href="#__codelineno-38-1"></a>- Before the fix, the crash report showed `pc = 0x4124f6`, which `objdump` disassembles as `cpuid` (`0f a2`) in busybox's glibc start-up. The fault was a read of `0x0` on an unmapped page.
-</span><span id="__span-38-2"><a id="__codelineno-38-2" name="__codelineno-38-2" href="#__codelineno-38-2"></a>- The x86 SLEIGH for `CPUID` (`utils/sleigh-specs/languages/x86/ia.sinc`) reads the four registers from the userop's returned pointer.
+<div class="language-text highlight"><pre><span></span><code><span id="__span-39-1"><a id="__codelineno-39-1" name="__codelineno-39-1" href="#__codelineno-39-1"></a>- Before the fix, the crash report showed `pc = 0x4124f6`, which `objdump` disassembles as `cpuid` (`0f a2`) in busybox's glibc start-up. The fault was a read of `0x0` on an unmapped page.
+</span><span id="__span-39-2"><a id="__codelineno-39-2" name="__codelineno-39-2" href="#__codelineno-39-2"></a>- The x86 SLEIGH for `CPUID` (`utils/sleigh-specs/languages/x86/ia.sinc`) reads the four registers from the userop's returned pointer.
 </span></code></pre></div>
 <p>From #1819 (Correctness Evidence):</p>
-<div class="language-text highlight"><pre><span></span><code><span id="__span-39-1"><a id="__codelineno-39-1" name="__codelineno-39-1" href="#__codelineno-39-1"></a>These are the Win32 contracts as documented for `CreateFile`, `ReadFile`, `SetFilePointer` and `SetFilePointerEx`, asserted directly on the handlers. No program's output is claimed to change beyond that.
+<div class="language-text highlight"><pre><span></span><code><span id="__span-40-1"><a id="__codelineno-40-1" name="__codelineno-40-1" href="#__codelineno-40-1"></a>These are the Win32 contracts as documented for `CreateFile`, `ReadFile`, `SetFilePointer` and `SetFilePointerEx`, asserted directly on the handlers. No program's output is claimed to change beyond that.
 </span></code></pre></div>
 <p>From #1830 (Correctness Evidence):</p>
-<div class="language-text highlight"><pre><span></span><code><span id="__span-40-1"><a id="__codelineno-40-1" name="__codelineno-40-1" href="#__codelineno-40-1"></a>28d3: mov 0xa6ee(%rip),%rax   # GOT slot cfc8 = program_invocation_name (R_X86_64_GLOB_DAT)
-</span><span id="__span-40-2"><a id="__codelineno-40-2" name="__codelineno-40-2" href="#__codelineno-40-2"></a>28ed: mov %rbx,(%rax)         # store through it; rax = 0xfffffff100000238, an HLE stub
+<div class="language-text highlight"><pre><span></span><code><span id="__span-41-1"><a id="__codelineno-41-1" name="__codelineno-41-1" href="#__codelineno-41-1"></a>28d3: mov 0xa6ee(%rip),%rax   # GOT slot cfc8 = program_invocation_name (R_X86_64_GLOB_DAT)
+</span><span id="__span-41-2"><a id="__codelineno-41-2" name="__codelineno-41-2" href="#__codelineno-41-2"></a>28ed: mov %rbx,(%rax)         # store through it; rax = 0xfffffff100000238, an HLE stub
 </span></code></pre></div>
 <p>From #1834 (Correctness Evidence):</p>
-<div class="language-text highlight"><pre><span></span><code><span id="__span-41-1"><a id="__codelineno-41-1" name="__codelineno-41-1" href="#__codelineno-41-1"></a>From the fixture's disassembly: `call fission_fuzz_unmodelled@plt; movl $0x1,(%rax)`. The stub library returns 0, but no HLE models that name. The crash depended entirely on the emulator's synthetic answer.
+<div class="language-text highlight"><pre><span></span><code><span id="__span-42-1"><a id="__codelineno-42-1" name="__codelineno-42-1" href="#__codelineno-42-1"></a>From the fixture's disassembly: `call fission_fuzz_unmodelled@plt; movl $0x1,(%rax)`. The stub library returns 0, but no HLE models that name. The crash depended entirely on the emulator's synthetic answer.
 </span></code></pre></div>
 <h2 id="quality-full-freshbench-sweep">Quality (full FreshBench sweep)<a class="headerlink" href="#quality-full-freshbench-sweep" title="Permanent link">&para;</a></h2>
 <!-- maintainer:quality -->
@@ -2529,6 +2542,7 @@ notices</code> prints the third-party notices of the data compiled into it.
 <!-- /maintainer:limitations -->
 
 <p><a href="https://github.com/fission-systems/Fission/compare/v0.7.0...v0.8.0">Compare with v0.7.0</a></p>
+<!-- excluded: #1900 (bot author) -->
 
 
 
