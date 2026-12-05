@@ -15,8 +15,9 @@ ELF·PE·Mach-O를 C로 · 버전 관리되는 JSON 계약과 MCP 서버 · 실�
 [![브라우저에서 써 보기](https://img.shields.io/badge/try_it-in_your_browser-7059F6)](https://studio.fission-systems.dev)
 [![Discussions](https://img.shields.io/github/discussions/fission-systems/Fission?color=7059F6)](https://github.com/fission-systems/Fission/discussions)
 [![Discord](https://img.shields.io/badge/Discord-join-5865F2?logo=discord&logoColor=white)](https://discord.gg/grDMvFfDRx)
+[![Patreon](https://img.shields.io/badge/Patreon-support-F96854?logo=patreon&logoColor=white)](https://www.patreon.com/c/Fissionsystem)
 
-[**웹사이트**](https://fission-systems.dev) · [**문서**](https://docs.fission-systems.dev) · [**Studio**](https://studio.fission-systems.dev) · [**블로그**](https://fission-systems.dev/blog/) · [**FreshBench**](https://bench.fission-systems.dev) · [**Discussions**](https://github.com/fission-systems/Fission/discussions) · [**Discord**](https://discord.gg/grDMvFfDRx)
+[**웹사이트**](https://fission-systems.dev) · [**문서**](https://docs.fission-systems.dev) · [**Studio**](https://studio.fission-systems.dev) · [**블로그**](https://fission-systems.dev/blog/) · [**FreshBench**](https://bench.fission-systems.dev) · [**Discussions**](https://github.com/fission-systems/Fission/discussions) · [**Discord**](https://discord.gg/grDMvFfDRx) · [**Patreon**](https://www.patreon.com/c/Fissionsystem)
 
 [English](README.md) · **한국어** · [日本語](README.ja.md) · [简体中文](README.zh-CN.md)
 
@@ -301,6 +302,8 @@ cargo fmt --all --check
 남겨 주세요. 가벼운 질문과 대화는 [Discord](https://discord.gg/grDMvFfDRx)에서 할 수 있습니다. 출력이 틀렸거나 읽기 어려운 바이너리와 주소가 가장 유용한
 [이슈](https://github.com/fission-systems/Fission/issues)입니다. Fission을 어떻게
 만들고 검사하는지에 대한 글은 [블로그](https://fission-systems.dev/blog/)에 있습니다.
+Fission이 쓸모 있었다면 [Patreon](https://www.patreon.com/c/Fissionsystem)에서 후원할 수 있습니다. 후원과 관계없이
+모든 기능은 무료이고 오픈 소스로 남습니다.
 
 Android arm64(Termux) 빌드를 기여해 준 [@cingxcong](https://github.com/cingxcong)에게 감사드립니다([#1458](https://github.com/fission-systems/Fission/pull/1458)).
 
