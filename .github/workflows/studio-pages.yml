@@ -1,13 +1,13 @@
-name: Try page
+name: Studio page
 
-# Builds the in-browser demo (web/try/ plus the fission-wasm module and the
+# Builds the in-browser demo (web/studio/ plus the fission-wasm module and the
 # sample binary) and, when another repository calls it, deploys it to that
 # repository's GitHub Pages site.
 #
 # This repository's own Pages site is docs.fission-systems.dev (gh-pages.yml),
-# and a repository has one site and one custom domain. try.fission-systems.dev
+# and a repository has one site and one custom domain. studio.fission-systems.dev
 # is therefore served by a separate repository whose workflow calls this one
-# (web/try/README.md has the caller and the setup), passing `deploy: true`.
+# (web/studio/README.md has the caller and the setup), passing `deploy: true`.
 # On a pull request or a manual run the site is only built and smoke-tested.
 
 on:
@@ -33,15 +33,15 @@ on:
         default: x86
   pull_request:
     paths:
-      - "web/try/**"
-      - ".github/workflows/try-pages.yml"
+      - "web/studio/**"
+      - ".github/workflows/studio-pages.yml"
 
 permissions:
   contents: read
 
 jobs:
   build:
-    name: Build the try site
+    name: Build the studio site
     runs-on: ubuntu-latest
     timeout-minutes: 75
     env:
@@ -90,13 +90,13 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p _site
-          node --test web/try/verdict.test.mjs web/try/functions.test.mjs
-          cp web/try/index.html web/try/app.js web/try/verdict.js web/try/functions.js web/try/worker.js web/try/wasi.js _site/
+          node --test web/studio/verdict.test.mjs web/studio/functions.test.mjs
+          cp web/studio/index.html web/studio/app.js web/studio/verdict.js web/studio/functions.js web/studio/worker.js web/studio/wasi.js _site/
           cp "target/wasm32-wasip1/$PROFILE/fission_wasm.wasm" _site/
           cp crates/fission-dir/testdata/ground_truth_fixture.elf _site/sample.elf
           touch _site/.nojekyll
           {
-            echo "### Try site"
+            echo "### Studio site"
             echo
             echo "| File | Bytes |"
             echo "|---|---|"
@@ -109,7 +109,7 @@ jobs:
           path: _site
 
   # Only when a caller asks for it with `deploy: true` (the repository serving
-  # try.fission-systems.dev): Pages deploys to the calling repository's site.
+  # studio.fission-systems.dev): Pages deploys to the calling repository's site.
   # A pull request or a manual run here, or in a fork, has no `deploy` input
   # and never deploys.
   deploy:

@@ -1,4 +1,4 @@
-// The try page: a file in, the function list, `decomp` and `verify` out.
+// The studio page: a file in, the function list, `decomp` and `verify` out.
 // Every answer is the JSON the fission-wasm module returns, which is the
 // payload `fission_cli <command> --json` prints for the same request.
 
