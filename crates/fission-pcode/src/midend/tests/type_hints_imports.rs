@@ -2992,6 +2992,36 @@ fn x86_32_slot_whose_address_a_crossed_call_is_handed_in_a_register_is_not_read(
     assert!(!call.contains('7'), "{rendered}");
 }
 
+/// The in-place shape with the address in a register every x86-32
+/// convention preserves: `push 7; mov ebx, esp; call ctor; push 0; call
+/// [three]`, and the same with `esi`. MSVC's custom conventions under `/GL`
+/// and Watcom's pass arguments in `ebx`, `esi` and `edi`, so `ctor` may
+/// still rewrite the slot through it. The arguments stop at `ctor`.
+#[test]
+fn x86_32_slot_whose_address_a_crossed_call_is_handed_in_a_preserved_register_is_not_read() {
+    let iat = 0x403028;
+    for register in [reg(0xc, 4), reg(0x18, 4)] {
+        let func = x86_32_import_caller(vec![
+            x86_32_push(0x401000, cst(7, 4), 0x88900),
+            x86_32_set_register(0x401002, register.clone(), reg(0x10, 4)),
+            x86_32_call(0x401004, 5, Some(0x401100), None),
+            x86_32_push(0x401009, cst(0, 4), 0x88500),
+            x86_32_call(0x40100b, 6, None, Some(iat)),
+        ]);
+        let context = with_callee_stack_frame(
+            x86_32_import_context(iat, "three_params", 3),
+            0x401100,
+            4,
+            4,
+        );
+
+        let rendered = render_x86_32_import_caller(&func, &context);
+        let call = printed_call(&rendered, "three_params");
+        assert!(call.contains("three_params(0"), "{register:?}\n{rendered}");
+        assert!(!call.contains('7'), "{register:?}\n{rendered}");
+    }
+}
+
 /// `push 7; mov eax, esp; push eax; mov eax, 1; call g; add esp, 4; push 0;
 /// call [three]`: `g` reads its one argument, the address of the `7`, and
 /// may write through it. No register holds the address at the call; the

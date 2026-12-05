@@ -20,9 +20,11 @@
 //! adjustment.
 //!
 //! A callee is taken to see:
-//! - the registers the calling convention does not preserve. A preserved
-//!   register is taken not to carry an argument: none does in the x86-32
-//!   conventions the cspec describes.
+//! - every register but the stack pointer. A preserved register can carry an
+//!   argument too: MSVC's custom conventions under `/GL` and Watcom's pass
+//!   arguments in `esi`, `edi` and `ebx`. The frame pointer counts as well:
+//!   it names the top of the frame, above every slot a call reads, so it
+//!   stops nothing.
 //! - every stack address stored to memory on a path to the call: its stack
 //!   arguments, and whatever it can load.
 //!
@@ -328,11 +330,6 @@ impl PreviewBuilder<'_> {
             return Some(HashMap::default());
         };
         registers.sort_by_key(|vn| (vn.space_id, vn.offset));
-        let handed_registers: Vec<Varnode> = registers
-            .iter()
-            .filter(|vn| !self.is_callee_saved_register_varnode(vn))
-            .cloned()
-            .collect();
 
         let mut in_envs: Vec<Option<SightEnv>> = vec![None; blocks.len()];
         let mut entry = SightEnv::entry();
@@ -346,7 +343,6 @@ impl PreviewBuilder<'_> {
             builder: self,
             esp: &esp,
             registers: &registers,
-            handed_registers: &handed_registers,
         };
         while let Some(block_idx) = queue.pop_front() {
             queued[block_idx] = false;
@@ -397,7 +393,6 @@ struct SightPass<'a, 'b> {
     builder: &'a PreviewBuilder<'b>,
     esp: &'a Varnode,
     registers: &'a [Varnode],
-    handed_registers: &'a [Varnode],
 }
 
 impl SightPass<'_, '_> {
@@ -564,7 +559,7 @@ impl SightPass<'_, '_> {
     fn step_call(&self, op: &PcodeOp, env: &mut SightEnv) -> CallSight {
         let stack_pointer = self.stack_pointer(env);
         let handed = self
-            .handed_registers
+            .registers
             .iter()
             .fold(env.stored, |seen, vn| seen.join(env.read(vn)));
         let left = handed.derived();
