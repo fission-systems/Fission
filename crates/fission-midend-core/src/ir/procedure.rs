@@ -424,6 +424,33 @@ pub struct NirCallPrototypeSummary {
     pub param_exceeds_stack_slot: Vec<bool>,
 }
 
+/// Stack facts read off a direct callee's own body
+/// (`fission_cspec::summarize_callee_stack_frame`), for its callers.
+///
+/// Offsets are bytes from the stack pointer at the callee's entry, so the
+/// facts mean the same on every ISA; a caller turns them into its own terms
+/// (x86-32 argument slots start past the 4-byte return address).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct NirCalleeStackFrame {
+    /// The stack pointer once the callee has returned, minus the stack
+    /// pointer at its entry: Ghidra's `extrapop`. On x86-32 a plain `ret`
+    /// gives 4 (the return address) and `ret n` gives `4 + n`, so the callee
+    /// purges `delta - 4` bytes of its caller's stack.
+    ///
+    /// `None` unless the whole body was decoded and every return leaves the
+    /// same exact value.
+    pub return_stack_delta: Option<i64>,
+    /// The callee reads or writes no stack byte at or above its entry stack
+    /// pointer except in `[0, extent)`. On x86-32 that includes the return
+    /// address its `ret` reads.
+    ///
+    /// `None` unless the whole body was decoded and every access through a
+    /// stack address has a bounded offset, no address at or above the entry
+    /// stack pointer is handed to anything (stored, passed, returned), and
+    /// the callee does not tail-jump (which hands that area to another body).
+    pub incoming_stack_extent: Option<u64>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CallEffectSummary {
     pub reads_memory: Option<bool>,

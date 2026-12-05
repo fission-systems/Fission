@@ -130,7 +130,7 @@ pub use self::tail_wrapper::{
 pub use crate::render::{PrintProfile, render_contracted_wrapper_summary};
 pub use fission_cspec::{
     ArgumentTransfer, EntryRegisterParamUse, ForwardedArgumentSlots,
-    infer_entry_register_param_arity, infer_entry_register_param_use,
+    infer_entry_register_param_arity, infer_entry_register_param_use, summarize_callee_stack_frame,
 };
 pub use fission_midend_normalize::{
     is_known_api_signature, normalize_hir_function, take_normalize_wave_stats,
